@@ -1,0 +1,70 @@
+# System screens: the PC SVG dialect and the DZI format
+
+The PC system screens are SVG files under `data/screen/` in `data3.dat` and `data4.dat`. They lay out pictures stored as DZI tile sets. This note records the markup dialect those files use and the DZI file format. The Android `libmalie.so` (APK v1.0.6) reads the same dialect, so its parser fills in what each attribute means. No story text was read into this report.
+
+## The SVG dialect
+
+### Canvas
+
+- **Screens.** Every PC screen SVG declares a `640px×360px` root and wraps its content in `<g transform='scale(0.8)'>` over 1280×720 art. That scale gives 1024×576 units, the width of the engine's 1024×600 logical screen. How the engine uses the declared 640×360 root was not traced. Some `data3` screens are a different 960×540 design, for example `menu/layout.svg`. The 18+ `title/title.svg` opens its scale wrapper and never closes it.
+- **Namespaces.** The root declares `xmlns:m=''` and `xmlns:ui=''`, so the `ui:` and `m:` prefixes carry no namespace URI.
+- **The engine's space.** The APK's own SVGs, from the same authoring tool, declare `1280px×720px` with no scale. The Android dialogs size themselves in that space: `MalieSystem_getDialogRoot(0x500, 0x2d0)` gives 1280×720, and the file dialog's `SetRect(0, 0, 0x4f6, 0x2d0)` gives 1270×720.
+- **Picture wrappers.** A picture's `.svg` draws its DZI at `scale(0.5)` (`research/pc-data.md`, "Images"). A `data1` event CG declares a 400×300 root and places the 1600×906 image at y 144.
+
+### Elements
+
+- **Pictures.** `<image id x y width height xlink:href='./name.png' opacity>`. The href names a `.png`, and the engine resolves it to the `.dzi` of the same name. The APK's own title uses the same convention.
+- **Reuse.** Pictures sit in `<defs>`, and `<use id xlink:href='#picture'/>` draws them. No `use` tag in the `data1`–`data4` SVGs (picture and screen) has `x`, `y`, `width` or `height`. A `use` is placed by its `transform` alone, and the engine ignores a `use`'s `x` and `y`.
+- **Groups.** `<g id transform opacity>`. The engine reads a group's `opacity`.
+- **Filters.** Each file defines `Add` (`feBlend mode='screen'`) and often `Multiply` (`feBlend mode='multiply'`), both with `in2='BackgroundImage'`. A picture names one with `filter='url(#Add)'`. Highlight glows use `Add`.
+- **Animation.** The engine accepts `<animate>` inside an `<image>` to animate its opacity.
+- **Movies.** `<m:movie x y width height loop type>` places a movie layer. `type='mask'` makes it an alpha movie (`research/libmalie.md`, "Movie playback").
+- **Repeated ids.** A page often repeats an id. For example, `screen_window_n` in the config game page is both a top-level `<image>` and a `<g>` that uses `#screen_window_n`. The 18+ game page has 48 such repeats, text 33 and sound 6. The engine's id table is a hash, so which entry wins decides what a `use` draws.
+
+### UI tags
+
+| Tag | Use in the PC data (`data3` and `data4` screens) | Attributes |
+|---|---|---|
+| `ui:button` | 368 tags: buttons (`*_btn`), checkboxes (`*_chk`) and radio options (`*_opt`) | `on`, `off`, `on_focus`, `off_focus`, `on_over`, `off_over`, `on_focusover`, `off_focusover`, `off_out`, `off_focusout`, `tabstop`, plus `x y width height`. Each state names a group or picture by `#id`. A plain button uses the `off*` states, a checkbox both sets. |
+| `ui:scrollbar` | 25 tags, every PC slider: the config volumes and speeds (`*_vol`), the backlog's `slider_sb` | `min`, `max`, `page`, `bar`, `slider-normal`, `slider-focus`, `slider-over`, `tabstop` |
+| `ui:include` | 40 tags: the config pages (`game`, `text`, `sound`, `voice`, `backlog`, `file`) inside `config/config.svg`, with an empty `href`, the tabs of `extra/extra.svg`, and the `as/` screens | `href` |
+| `ui:custom` | 18 tags, text areas the engine fills: `config/backlog.svg`'s `log`, `message` and `name`, the same three in the `data3` `menu/layout.svg`, the message frames' `message` and `name`, `config/sound.svg`'s `moviepreview` and `extra/cg.svg`'s `page` | `id x y width height` |
+| `ui:listbox` / `ui:item` | 8 / 61 tags: `config/file.svg`, `extra/movie.svg`, `story/story.svg` and the `as/` screens | |
+| `ui:richtext` | 17 tags: the message boxes, `select/select.svg` and the `as/` items | |
+| `ui:textedit` | 2 tags, in `messagebox/mb_input.svg` | |
+| `m:script` | 5 tags, in the title screens: `<m:script xlink:href='title.nut'/>` loads the Squirrel title script | `xlink:href` |
+| `ui:tslider`, `ui:tbutton`, `ui:scrollview` | none in the PC data. The Android engine's slider, radio button and scroll view | `ui:tslider`: `min`, `max`, `page`, `bar`, `align`, `inverse`, `normal`, `over`, `tabstop` |
+
+- **Knobs.** A PC slider names its knob states as loose `use` elements beside it, centred on 0,0, for example `<use id='bgm_knob_normal' xlink:href='#knob'/>`. Those `use` elements draw at the screen's top-left corner unless a slider takes them out of the page.
+- **Include lookups.** In the Android engine an id inside an included page is reached only as `page#id`. A plain id search covers only the host document.
+- **Unknown tags.** The Android builder (ELF `0x100700`–`0x100a20`) does not know `ui:custom`, and the Android engine has no Squirrel interpreter for `m:script`. An unknown tag still lands in the id table, so a lookup finds it and reads its bounds, but it draws nothing.
+- **Disabled look.** `ui:button` has no disabled state: the parser reads only the `on*` and `off*` states. The engine shows a disabled button by fading the group around it to half opacity.
+
+### Id conventions
+
+- Buttons end in `_btn`, checkboxes in `_chk`, radio options in `_opt` and sliders in `_vol`.
+- Picture states end in `_n` (normal), `_o` (over, usually drawn with `Add`), `_f` (focus) and `_c` (checked or active).
+- Page and track buttons are `pageprev_btn`/`pagenext_btn` and `prev_btn`/`next_btn`.
+
+## The DZI format
+
+A `.dzi` is a CRLF text file:
+
+```
+DZI
+<width>,<height>
+<levels>
+<cols>,<rows>                 level 0, full size
+<row 0: cols tile names, comma-separated>
+…
+<cols>,<rows>                 level 1, half size
+…
+```
+
+- **Levels.** Three: full, half and quarter. Tiles are 256×256.
+- **Tile names.** A name is `<picture>\<level>\<NN>`, with backslashes and no extension, relative to the `tex/` folder beside the `.dzi`. The file is `tex/<picture>/<level>/<NN>.png` or `.webp`.
+- **Tile formats.** Screen tiles are PNG. Picture tiles are WebP. The only WebP screen tiles are the 22 under `screen/messageframe/tex/` (`research/pc-data.md`, "Images"). The Android engine probes each tile's `.webp` first and falls back to the `.png`.
+- **Repeated tiles.** A tile repeated in the grid is stored once, and its name appears in several slots. `select/focus.dzi` lists level 0 as `00,01,01,03`, so slot 2 reuses tile `01`, and `focus/0/02` is not a file. `menu/bg`, `extra/cg_base` and `title.old/*` do the same.
+- **Empty tiles.** An empty name marks a fully transparent tile, with no file. `config/backlog_base`, `shortcut_base`, `sound_base`, `game_base`, `text_base` and the `extra/*_base` sets use it.
+- **Totals.** A scan of the `.dzi` grids under `screen/` counted 4,181 tile names. It counted names in the grids, not files. The archives hold 3,252 PNG and 22 WebP tiles under `data3`'s `screen/**/tex/`, and 4,083 PNG and 22 WebP under `data4`'s. The scan found no grid larger than its level.
+- **Case.** `config/back.dzi` names `Back/0/00`, while the files sit under `tex/back/`. The PC reads paths case-insensitively. Only `config/layout.svg` references `Back.png`.
