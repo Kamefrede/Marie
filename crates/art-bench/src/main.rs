@@ -27,6 +27,10 @@
 //!   at the decoder frame. Reports frames shown, late and skipped, the p50/p99 of taking a frame, of submitting its
 //!   draw and of the interval between frames, and the audio frames that arrived.
 //!
+//! - `glyphs FONT TRACE DIR`: loads every glyph the PC recorder trace `TRACE` captured from the font file `FONT`,
+//!   renders it, and compares it with the PC's PGM in `DIR` (`art_bench::glyphs`). Reports the glyph count, box,
+//!   advance and coverage mismatches, and the time to load and render them all.
+//!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
 #[cfg(target_os = "vita")]
@@ -118,6 +122,7 @@ mod vita {
                 ),
                 ["movie", file, seconds] => movie(&mut renderer, file, number(seconds)?),
                 ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
+                ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
                 _ => Err("unknown plan line".to_owned()),
             };
             let fields = measured.unwrap_or_else(|error| format!("\"error\":{}", quote(&error)));
@@ -729,6 +734,30 @@ mod vita {
                 .flat_map(|pixel| &pixel[..3]),
         );
         std::fs::write(path(frame_ppm), ppm).map_err(|error| format!("write {frame_ppm}: {error}"))
+    }
+
+    fn glyphs(font: &str, trace: &str, dir: &str) -> Result<String, String> {
+        let font = std::fs::read(path(font)).map_err(|error| format!("read font: {error}"))?;
+        let trace =
+            std::fs::read_to_string(path(trace)).map_err(|error| format!("read trace: {error}"))?;
+        let t0 = process_time_us();
+        let report = art_bench::glyphs::compare(font, &trace, |file| {
+            std::fs::read(path(&format!("{dir}/{file}")))
+                .map_err(|error| format!("{file}: {error}"))
+        })?;
+        let elapsed = process_time_us() - t0;
+        Ok(format!(
+            "\"kind\":\"glyphs\",\"glyphs\":{},\"exact\":{},\"box_mismatches\":{},\"advance_mismatches\":{},\"over_one\":{},\"max_delta\":{},\"delta_sum\":{},\"pixels\":{},\"total_ms\":{}",
+            report.glyphs,
+            report.exact(),
+            report.box_mismatches,
+            report.advance_mismatches,
+            report.over_one,
+            report.max_delta,
+            report.delta_sum,
+            report.pixels,
+            ms(elapsed),
+        ))
     }
 
     fn path(file: &str) -> String {
