@@ -3,13 +3,11 @@
 
 mod gxm;
 mod memory;
-mod shacccg;
 
 use core::ffi::{c_char, c_int};
 use core::fmt;
 
 pub use gxm::{ProgramsId, QuadId, Renderer, TextureId};
-pub use shacccg::{ShaderCompiler, Stage};
 
 unsafe extern "C" {
     fn sceDisplayWaitVblankStart() -> c_int;
@@ -23,8 +21,6 @@ pub enum Error {
     Sce { call: &'static str, code: i32 },
     /// The input or a returned object was unusable.
     Invalid(&'static str),
-    /// libshacccg rejected a shader, with its diagnostics.
-    Compile(String),
 }
 
 impl fmt::Display for Error {
@@ -32,7 +28,6 @@ impl fmt::Display for Error {
         match self {
             Self::Sce { call, code } => write!(f, "{call} returned {:#010x}", code.cast_unsigned()),
             Self::Invalid(what) => f.write_str(what),
-            Self::Compile(diagnostics) => write!(f, "shader compile failed: {diagnostics}"),
         }
     }
 }

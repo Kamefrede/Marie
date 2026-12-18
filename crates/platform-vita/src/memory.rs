@@ -147,26 +147,14 @@ impl Drop for GpuBlock {
     }
 }
 
-/// libshacccg's allocator callback: the C heap.
-pub unsafe extern "C" fn heap_alloc(size: c_uint) -> *mut c_void {
-    // SAFETY: malloc accepts any size and returns null on failure, which the caller handles.
-    unsafe { malloc(size as usize) }
-}
-
-/// libshacccg's free callback: the C heap.
-pub unsafe extern "C" fn heap_free(pointer: *mut c_void) {
-    // SAFETY: libshacccg passes back only pointers `heap_alloc` returned, or null.
-    unsafe { free(pointer) };
-}
-
 /// The shader patcher's host allocation callback: the C heap.
 pub unsafe extern "C" fn patcher_alloc(_user: *mut c_void, size: c_uint) -> *mut c_void {
-    // SAFETY: as in `heap_alloc`.
-    unsafe { heap_alloc(size) }
+    // SAFETY: malloc accepts any size and returns null on failure, which the patcher handles.
+    unsafe { malloc(size as usize) }
 }
 
 /// The shader patcher's host free callback: the C heap.
 pub unsafe extern "C" fn patcher_free(_user: *mut c_void, pointer: *mut c_void) {
-    // SAFETY: as in `heap_free`.
-    unsafe { heap_free(pointer) };
+    // SAFETY: the patcher passes back only pointers `patcher_alloc` returned, or null.
+    unsafe { free(pointer) };
 }

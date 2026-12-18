@@ -8,8 +8,6 @@ fn main() {
         "SceLibKernel_stub",
         "SceKernelThreadMgr_stub",
         "SceGxm_stub",
-        // Weak: libshacccg is loaded at run time, and the app boots without it.
-        "SceShaccCg_stub_weak",
     ] {
         println!("cargo:rustc-link-lib={stub}");
     }
