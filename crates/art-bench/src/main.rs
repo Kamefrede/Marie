@@ -7,7 +7,7 @@
 //!   the end of `FILE`.
 //! - `thread AFFINITY_MASK PRIORITY`: creates, runs and deletes one thread; both numbers take a `0x` prefix.
 //! - `draw FILE WIDTH HEIGHT FRAMES`: uploads FILE, raw RGBA, as a texture and draws it on a full-screen quad
-//!   `FRAMES` times.
+//!   `FRAMES` times, then saves the last frame as `frame.ppm`; `desktop compare-rgba` checks it against FILE.
 //!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
@@ -20,6 +20,7 @@ mod vita {
     use platform_vita::{Renderer, exit_process, log, probe_thread, process_time_us};
 
     const DIR: &str = "ux0:data/marie-bench";
+    const FRAME_PPM: &str = "frame.ppm";
     const VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_v.gxp");
     const FRAGMENT_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_f.gxp");
 
@@ -147,11 +148,18 @@ mod vita {
         }
         let frame = renderer.finish();
         let t4 = process_time_us();
-        let checksum = frame
-            .iter()
-            .fold(0_u32, |sum, &byte| sum.rotate_left(5) ^ u32::from(byte));
+        let mut ppm = format!("P6\n{} {}\n255\n", scene::WIDTH, scene::HEIGHT).into_bytes();
+        ppm.extend(
+            frame
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|pixel| &pixel[..3]),
+        );
+        std::fs::write(path(FRAME_PPM), ppm)
+            .map_err(|error| format!("write {FRAME_PPM}: {error}"))?;
         Ok(format!(
-            "\"kind\":\"draw\",\"width\":{width},\"height\":{height},\"frames\":{frames},\"read_ms\":{},\"init_ms\":{},\"upload_ms\":{},\"draw_ms\":{},\"frame_checksum\":{checksum}",
+            "\"kind\":\"draw\",\"width\":{width},\"height\":{height},\"frames\":{frames},\"read_ms\":{},\"init_ms\":{},\"upload_ms\":{},\"draw_ms\":{},\"frame\":\"{FRAME_PPM}\"",
             ms(t1 - t0),
             ms(t2 - t1),
             ms(t3 - t2),

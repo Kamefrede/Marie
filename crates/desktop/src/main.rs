@@ -1,5 +1,7 @@
 //! Desktop probe: renders the scene headless through wgpu, checks it against the CPU reference and writes a PPM.
 //! `desktop compare A.ppm B.ppm` instead diffs two frames, such as the Vita's against this one.
+//! `desktop compare-rgba FRAME.ppm IMAGE.rgba` diffs a frame against the raw 960x544 RGBA image art-bench drew
+//! full-screen; that draw has no quad edges, so every pixel counts.
 
 use std::process::ExitCode;
 use std::task::{Context, Poll, Waker};
@@ -23,9 +25,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
         [command, a, b] if command == "compare" => compare(a, b),
+        [command, frame, image] if command == "compare-rgba" => compare_rgba(frame, image),
         [] => run("frame.ppm"),
         [out] => run(out),
-        _ => Err("usage: desktop [OUT.ppm] | desktop compare A.ppm B.ppm".to_owned()),
+        _ => Err("usage: desktop [OUT.ppm] | desktop compare A.ppm B.ppm | desktop compare-rgba FRAME.ppm IMAGE.rgba".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -72,15 +75,43 @@ fn run(out: &str) -> Result<(), String> {
         .flat_map(|(x, y)| <[u8; 3]>::try_from(&scene::reference(x, y)[..3]).unwrap_or_default())
         .collect();
     println!("wrote {out}");
-    verdict("desktop vs CPU reference", &diff(&rgb, &reference))
+    verdict(
+        "desktop vs CPU reference",
+        &diff(&rgb, &reference, scene::on_quad_edge),
+    )
 }
 
 fn compare(a: &str, b: &str) -> Result<(), String> {
     let (a_rgb, b_rgb) = (read_ppm(a)?, read_ppm(b)?);
-    verdict(&format!("{a} vs {b}"), &diff(&a_rgb, &b_rgb))
+    verdict(
+        &format!("{a} vs {b}"),
+        &diff(&a_rgb, &b_rgb, scene::on_quad_edge),
+    )
 }
 
-/// Per-channel differences between two frames, split at the quad's one-pixel edge band.
+fn compare_rgba(frame: &str, image: &str) -> Result<(), String> {
+    let frame_rgb = read_ppm(frame)?;
+    let rgba = std::fs::read(image).map_err(|error| format!("read {image}: {error}"))?;
+    if rgba.len() != frame_rgb.len() / 3 * 4 {
+        return Err(format!(
+            "{image} holds {} bytes, not a {WIDTH}x{HEIGHT} RGBA image",
+            rgba.len()
+        ));
+    }
+    let image_rgb: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| &pixel[..3])
+        .copied()
+        .collect();
+    verdict(
+        &format!("{frame} vs {image}"),
+        &diff(&frame_rgb, &image_rgb, |_, _| false),
+    )
+}
+
+/// Per-channel differences between two frames, split at an edge band such as the quad's one-pixel edges.
 #[derive(Default)]
 struct Diff {
     max_outside_edges: u8,
@@ -89,7 +120,7 @@ struct Diff {
     pixels_differing: usize,
 }
 
-fn diff(a: &[u8], b: &[u8]) -> Diff {
+fn diff(a: &[u8], b: &[u8], on_edge: impl Fn(u32, u32) -> bool) -> Diff {
     let coordinates = (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y)));
     let mut result = Diff::default();
     for ((pa, pb), (x, y)) in a
@@ -106,7 +137,7 @@ fn diff(a: &[u8], b: &[u8]) -> Diff {
             .max()
             .unwrap_or(0);
         result.pixels_differing += usize::from(worst > 0);
-        if scene::on_quad_edge(x, y) {
+        if on_edge(x, y) {
             result.max_on_edges = result.max_on_edges.max(worst);
         } else {
             result.max_outside_edges = result.max_outside_edges.max(worst);

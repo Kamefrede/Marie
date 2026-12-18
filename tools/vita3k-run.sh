@@ -24,10 +24,12 @@ cp -a "$seed/pref/os0" "$seed/pref/vs0" "$seed/pref/sa0" "$pref/"
 unzip -q "$vpk" -d "$pref/ux0/app/$title_id"
 cp -a "$data/." "$bench/"
 
-# Keys from Vita3K's config.h; the rest keep their defaults.
+# Keys from Vita3K's config.h; the rest keep their defaults. Asynchronous compilation is off because Vita3K drops
+# every draw whose shader is still compiling (renderer/src/gl/draw.cpp), which blanks a bench's first frames.
 cat >"$root/config/Vita3K/config.yml" <<EOF
 pref-path: $pref/
 backend-renderer: OpenGL
+async-pipeline-compilation: false
 initial-setup: true
 show-welcome: false
 check-for-updates: false
