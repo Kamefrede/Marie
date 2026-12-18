@@ -253,6 +253,8 @@ interpreter comes only when a later title needs Squirrel.
   - **Bitmaps** follow the back buffer: `ceil(20 × 1.25 × back-buffer pixels per unit)` ppem (`0x62df4c`), stretched
     onto the 25 px layout's ink boxes. At the default 1280×720 that is 25 ppem; with `DIRECT3D/BackBufferWidth=960`
     (960×540) the PC draws 19 ppem. `glyph` matches the PC's captured bitmaps byte for byte at both sizes.
+    Two recorder runs, at 1280×720 and 960×540, laid out the same 20 message pages identically: 116 lines, 5,669
+    glyph records, 0 mismatches in line starts, pen boxes or ink boxes (`tools text-diff`).
 
   Marie on the Vita does what the PC does at 960×540: layout in 25 px metrics, 19 ppem bitmaps on quads scaled by 0.75.
   The 28 px of [L: [Glyphs and fonts](../research/vita-port-lessons.md#glyphs-and-fonts)] is the Android engine's
