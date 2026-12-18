@@ -15,10 +15,12 @@ nursery = { level = "deny", priority = -1 }
 undocumented_unsafe_blocks = "deny"
 
 [target.'cfg(target_os = "vita")'.dependencies]
+res = { path = "../res" }
 vitasdk-sys = { version = "0.3.3", features = [
     "SceAudiodec_stub",
     "SceDisplay_stub",
     "SceGxm_stub",
+    "SceIofilemgr_stub",
     "SceKernelThreadMgr_stub",
     "SceJpeg_stub",
     "SceLibKernel_stub",

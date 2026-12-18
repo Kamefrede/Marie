@@ -9,6 +9,9 @@
 //! - `draw FILE WIDTH HEIGHT FRAMES`: uploads FILE, raw RGBA, as a texture and draws it on a full-screen quad
 //!   `FRAMES` times, then saves the last frame as `frame-STEP.ppm`, STEP being the plan step's index;
 //!   `desktop compare-rgba` checks it against the 960x544 image that draw should show.
+//! - `scene ARCHIVE_SET PICTURE LEVEL [BGM]`: mounts the set's archives from `ux0:data/marie-bench/` (once per set),
+//!   then reads a scene change through `res` in 64 KiB chunks: the BGM streaming first when given, then every tile
+//!   of the DZI `PICTURE` at `LEVEL`. Sets are named in `art_bench::scene::archive_set`.
 //!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
@@ -18,7 +21,9 @@ mod vita {
     use std::fs::File;
     use std::os::unix::fs::FileExt;
 
-    use platform_vita::{Renderer, exit_process, log, probe_thread, process_time_us};
+    use art_bench::scene::{Scene, archive_set, ms, percentile, run as run_scene};
+    use platform_vita::{Archives, Renderer, exit_process, log, probe_thread, process_time_us};
+    use res::{DEFAULT_CHUNK, Vfs};
 
     const DIR: &str = "ux0:data/marie-bench";
     const VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_v.gxp");
@@ -42,6 +47,7 @@ mod vita {
         let plan = std::fs::read_to_string(format!("{DIR}/plan.txt"))
             .map_err(|error| format!("read plan.txt: {error}"))?;
         let mut renderer = None;
+        let mut mounted = None;
         let mut results = String::new();
         let steps = plan
             .lines()
@@ -60,6 +66,13 @@ mod vita {
                     number(width)?,
                     number(height)?,
                     number(frames)?,
+                ),
+                ["scene", set, picture, level, bgm @ ..] if bgm.len() <= 1 => scene_step(
+                    &mut mounted,
+                    set,
+                    picture,
+                    number(level)?,
+                    bgm.first().copied(),
                 ),
                 _ => Err("unknown plan line".to_owned()),
             };
@@ -169,6 +182,42 @@ mod vita {
         ))
     }
 
+    fn scene_step(
+        mounted: &mut Option<(String, Vfs<Archives>)>,
+        set: &str,
+        picture: &str,
+        level: usize,
+        bgm: Option<&str>,
+    ) -> Result<String, String> {
+        let mount_us = if mounted.as_ref().is_none_or(|(name, _)| name != set) {
+            let files = archive_set(set).ok_or_else(|| format!("unknown archive set {set}"))?;
+            let t0 = process_time_us();
+            let paths: Vec<String> = files.iter().map(|(file, _)| path(file)).collect();
+            let storage = Archives::open(&paths).map_err(|error| error.to_string())?;
+            let keys = files.iter().map(|&(_, key)| key).collect();
+            *mounted = Some((set.to_owned(), Vfs::mount(storage, keys)?));
+            process_time_us() - t0
+        } else {
+            0
+        };
+        let Some((_, vfs)) = mounted.as_ref() else {
+            return Err("no archives mounted".to_owned());
+        };
+        let scene = Scene {
+            picture,
+            level,
+            bgm,
+            chunk: DEFAULT_CHUNK,
+        };
+        let report = run_scene(vfs, &scene, &process_time_us)?;
+        Ok(format!(
+            "{},\"chunk\":{DEFAULT_CHUNK},\"mount_ms\":{},\"files_indexed\":{}",
+            report.json_fields(),
+            ms(mount_us),
+            vfs.index().len()
+        ))
+    }
+
     fn path(file: &str) -> String {
         if file.contains(':') {
             file.to_owned()
@@ -185,18 +234,6 @@ mod vita {
             .ok()
             .and_then(|value| T::try_from(value).ok())
             .ok_or_else(|| format!("bad number {field}"))
-    }
-
-    const fn percentile(sorted: &[u64], percent: usize) -> u64 {
-        if sorted.is_empty() {
-            return 0;
-        }
-        sorted[(sorted.len() - 1) * percent / 100]
-    }
-
-    /// Milliseconds with microsecond precision, as a JSON number.
-    fn ms(us: u64) -> String {
-        format!("{}.{:03}", us / 1000, us % 1000)
     }
 
     /// Bytes per microsecond is MB/s; printed with three decimals, as a JSON number.

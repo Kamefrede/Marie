@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/format", "crates/codec", "crates/tools", "crates/scene", "crates/platform-vita", "crates/vita-app", "crates/art-bench", "crates/desktop"]
-default-members = ["crates/format", "crates/codec", "crates/tools", "crates/scene", "crates/desktop"]
+members = ["crates/format", "crates/codec", "crates/res", "crates/tools", "crates/scene", "crates/platform-vita", "crates/vita-app", "crates/art-bench", "crates/desktop"]
+default-members = ["crates/format", "crates/codec", "crates/res", "crates/tools", "crates/scene", "crates/desktop"]
 
 [workspace.package]
 version = "0.1.0"

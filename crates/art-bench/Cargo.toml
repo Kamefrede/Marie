@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+format = { path = "../format" }
+res = { path = "../res" }
+
 [target.'cfg(target_os = "vita")'.dependencies]
 scene = { path = "../scene" }
 platform-vita = { path = "../platform-vita" }

@@ -33,7 +33,9 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 name = "art-bench"
 version = "0.1.0"
 dependencies = [
+ "format",
  "platform-vita",
+ "res",
  "scene",
 ]
 
@@ -698,6 +700,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "platform-vita"
 version = "0.1.0"
 dependencies = [
+ "res",
  "vitasdk-sys",
 ]
 
@@ -803,6 +806,13 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "res"
+version = "0.1.0"
+dependencies = [
+ "format",
+]
 
 [[package]]
 name = "rustc-hash"

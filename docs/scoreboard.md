@@ -9,7 +9,7 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 
 | Subsystem | Behaviour vs reference | Vita measured | Budget |
 |---|---|---|---|
-| Archives and title profile | `crates/format` reads all four indices (111,662 merged files); 276 files (5 pictures' DZI, `.tf` and tiles, one BGM) byte-identical to malie-extract; every DZI and `.tf` of `data3`/`data4` parses, 0 unresolved tiles; tile decode (`codec`): WebP identical to libwebp 1.5.0 on 198 `data4` tiles, PNG identical to ffmpeg on 56 | none yet | a full change reads and decodes within 250 ms, the shortest common transition |
+| Archives and title profile | `crates/format` reads all four indices (111,662 merged files); 276 files (5 pictures' DZI, `.tf` and tiles, one BGM) byte-identical to malie-extract; every DZI and `.tf` of `data3`/`data4` parses, 0 unresolved tiles; tile decode (`codec`): WebP identical to libwebp 1.5.0 on 198 `data4` tiles, PNG identical to ffmpeg on 56; `crates/res` reads a scene change through one need-by queue of 64 KiB chunks: one background's 35 level-0 and 12 level-1 tiles, with and without `bgm/54.ogg` streaming (desktop and Vita3K) | none yet; Vita3K smoke only | a full change reads and decodes within 250 ms, the shortest common transition |
 | Script interpreter | none yet | none yet | 33.3 ms frame |
 | Screens (SVG) | none yet | none yet | 33.3 ms frame |
 | Title screen (native Rust) | none yet | none yet | 33.3 ms frame |
