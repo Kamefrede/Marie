@@ -1,0 +1,413 @@
+//! Text layout and glyph draws, so two runs at different back buffers can be compared (`tools text-diff`).
+//!
+//! Static reading in `~/.cache/marie/evidence/text-size/report.md`; every hooked function is cdecl with an
+//! `push ebp; mov ebp,esp` prologue, and each call site cleans its own arguments.
+//!
+//! - `0x62dd30` (`RichString_Format`, one argument: the widget) lays a page out. After it returns, the widget's text
+//!   object (`[widget+0x1c]`) holds the rect at `+0x64`, `count` 0x38-byte records at `+0x84`, count at `+0x88`. A
+//!   `text_page` event lists every record: code point, pen box, ink box, unscaled size. It is logged once per widget
+//!   until the records change, so a page re-formatted with the same layout logs once.
+//! - `0x671290` (wrap, `(text, ?, width)`) runs inside a format: `text_wrap` gives the width it breaks at.
+//! - `0x671030` (layout font, `(?, size)`) creates the font at `trunc(size × [0x7bd678])`: `text_font` on each change.
+//! - `0x533c00` (`TextTex` factory, `(code point*, size, font, flags)`): `text_tex` with the bitmap size, tagged with the
+//!   page when a format is running.
+//! - `0x62eb80` (one glyph draw, `(record*, texture, …)`) sets the record for `0x515720` (quad draw, `(dest*, src*,
+//!   texture, flags)`), whose only caller it is. `dest` is the ink box as floats, `src` is `0, 0, texture w, texture
+//!   h`. Text is drawn every frame, so `text_quad` is logged once per record address until its quad, texture size or
+//!   world matrix changes. The view, projection and viewport go in a `text_camera` event when they change.
+#![allow(unsafe_code)]
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use detour::TypedDetour;
+
+use crate::trace;
+
+const FORMAT: usize = 0x0062_dd30;
+const WRAP: usize = 0x0067_1290;
+const LAYOUT_FONT: usize = 0x0067_1030;
+const TEXT_TEX: usize = 0x0053_3c00;
+const GLYPH_DRAW: usize = 0x0062_eb80;
+const QUAD_DRAW: usize = 0x0051_5720;
+/// The layout scale `0x6710b0` writes before a format; the layout font is `trunc(size × scale)`.
+const LAYOUT_SCALE: usize = 0x007b_d678;
+/// The `IDirect3DDevice9` the display setup stores.
+const DEVICE: usize = 0x0091_42f4;
+const RECORD_SIZE: usize = 0x38;
+/// A page longer than this is logged truncated; message pages hold a few hundred records.
+const MAX_RECORDS: usize = 4096;
+/// `IDirect3DDevice9` vtable byte offsets: `GetTransform` (slot 45), `GetViewport` (slot 48).
+const GET_TRANSFORM: usize = 0xb4;
+const GET_VIEWPORT: usize = 0xc0;
+const D3DTS_VIEW: u32 = 2;
+const D3DTS_PROJECTION: u32 = 3;
+const D3DTS_WORLD: u32 = 0x100;
+
+type Format = extern "C" fn(usize);
+type Wrap = extern "C" fn(usize, usize, i32);
+type LayoutFont = extern "C" fn(usize, i32);
+type TextTex = extern "C" fn(*const u16, i32, usize, usize) -> usize;
+type GlyphDraw = extern "C" fn(usize, usize, usize, usize, u32);
+type QuadDraw = extern "C" fn(*const f32, *const f32, usize, u32);
+type GetTransformFn = extern "system" fn(usize, u32, *mut f32) -> i32;
+type GetViewportFn = extern "system" fn(usize, *mut u32) -> i32;
+
+static FORMAT_DETOUR: OnceLock<TypedDetour<Format>> = OnceLock::new();
+static WRAP_DETOUR: OnceLock<TypedDetour<Wrap>> = OnceLock::new();
+static LAYOUT_FONT_DETOUR: OnceLock<TypedDetour<LayoutFont>> = OnceLock::new();
+static TEXT_TEX_DETOUR: OnceLock<TypedDetour<TextTex>> = OnceLock::new();
+static GLYPH_DRAW_DETOUR: OnceLock<TypedDetour<GlyphDraw>> = OnceLock::new();
+static QUAD_DRAW_DETOUR: OnceLock<TypedDetour<QuadDraw>> = OnceLock::new();
+static AT: OnceLock<fn(usize) -> usize> = OnceLock::new();
+
+#[derive(Default)]
+struct State {
+    pages: u32,
+    /// Per text object, the signature of the records last logged.
+    page_of_object: HashMap<usize, u64>,
+    /// Per record address, its page and index, so a draw names the glyph it draws.
+    record_page: HashMap<usize, (u32, usize, u16)>,
+    /// Per record address, the signature of the quad last logged.
+    quad_of_record: HashMap<usize, u64>,
+    font: Option<(i32, u32)>,
+    camera: u64,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+thread_local! {
+    /// The page a running format will get, or 0 outside a format.
+    static FORMATTING: Cell<u32> = const { Cell::new(0) };
+    static DRAWING: Cell<usize> = const { Cell::new(0) };
+}
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    f(guard.get_or_insert_with(State::default))
+}
+
+/// Reads a `T` at `address`.
+///
+/// # Safety
+/// The bytes there must be a live, readable `T`.
+const unsafe fn read<T: Copy>(address: usize) -> T {
+    // SAFETY: the caller's contract.
+    unsafe { core::ptr::with_exposed_provenance::<T>(address).read_unaligned() }
+}
+
+fn at(va: usize) -> usize {
+    AT.get().expect("detours stores the mapping")(va)
+}
+
+/// FNV-1a over 32-bit words: a change signature, not a security hash.
+fn signature(words: impl IntoIterator<Item = u32>) -> u64 {
+    words.into_iter().fold(0xcbf2_9ce4_8422_2325, |hash, word| {
+        (hash ^ u64::from(word)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+type Detours = (
+    &'static TypedDetour<Format>,
+    &'static TypedDetour<Wrap>,
+    &'static TypedDetour<LayoutFont>,
+    &'static TypedDetour<TextTex>,
+    &'static TypedDetour<GlyphDraw>,
+    &'static TypedDetour<QuadDraw>,
+);
+
+/// The six detours, for `reference::install` to enable in its transaction. `at` maps a VA to its address.
+///
+/// # Safety
+/// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
+pub unsafe fn detours(at_va: fn(usize) -> usize) -> Result<Detours, detour::Error> {
+    AT.get_or_init(|| at_va);
+    // SAFETY: each VA is the entry of a cdecl function taking these arguments (call sites `0x62e5be`, `0x670e42`,
+    // `0x670e4d`, `0x62df77`, `0x62e423`, `0x62ec60` push them); each prologue is `push ebp; mov ebp,esp`.
+    let targets = unsafe {
+        (
+            core::mem::transmute::<usize, Format>(at_va(FORMAT)),
+            core::mem::transmute::<usize, Wrap>(at_va(WRAP)),
+            core::mem::transmute::<usize, LayoutFont>(at_va(LAYOUT_FONT)),
+            core::mem::transmute::<usize, TextTex>(at_va(TEXT_TEX)),
+            core::mem::transmute::<usize, GlyphDraw>(at_va(GLYPH_DRAW)),
+            core::mem::transmute::<usize, QuadDraw>(at_va(QUAD_DRAW)),
+        )
+    };
+    // SAFETY: target and hook share each signature, and every caller passes all arguments.
+    let format = unsafe { TypedDetour::new(targets.0, format_hook as Format) }?;
+    // SAFETY: as above.
+    let wrap = unsafe { TypedDetour::new(targets.1, wrap_hook as Wrap) }?;
+    // SAFETY: as above.
+    let font = unsafe { TypedDetour::new(targets.2, font_hook as LayoutFont) }?;
+    // SAFETY: as above.
+    let tex = unsafe { TypedDetour::new(targets.3, text_tex_hook as TextTex) }?;
+    // SAFETY: as above.
+    let glyph = unsafe { TypedDetour::new(targets.4, glyph_draw_hook as GlyphDraw) }?;
+    // SAFETY: as above.
+    let quad = unsafe { TypedDetour::new(targets.5, quad_draw_hook as QuadDraw) }?;
+    Ok((
+        FORMAT_DETOUR.get_or_init(|| format),
+        WRAP_DETOUR.get_or_init(|| wrap),
+        LAYOUT_FONT_DETOUR.get_or_init(|| font),
+        TEXT_TEX_DETOUR.get_or_init(|| tex),
+        GLYPH_DRAW_DETOUR.get_or_init(|| glyph),
+        QUAD_DRAW_DETOUR.get_or_init(|| quad),
+    ))
+}
+
+extern "C" fn format_hook(widget: usize) {
+    let detour = FORMAT_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    let page = with_state(|state| {
+        state.pages += 1;
+        state.pages
+    });
+    FORMATTING.with(|formatting| formatting.set(page));
+    detour.original().call(widget);
+    FORMATTING.with(|formatting| formatting.set(0));
+    log_page(widget, page);
+}
+
+fn log_page(widget: usize, page: u32) {
+    if widget == 0 {
+        return;
+    }
+    // SAFETY: the widget the engine just formatted; `+0x1c` is its text object.
+    let object: usize = unsafe { read(widget + 0x1c) };
+    if object == 0 {
+        return;
+    }
+    // SAFETY: the text object's rect at `+0x64` (RECT), records at `+0x84`, count at `+0x88`, as `0x62dd30` writes them.
+    let (rect, records, count) = unsafe {
+        (
+            [0, 4, 8, 12].map(|offset| read::<i32>(object + 0x64 + offset)),
+            read::<usize>(object + 0x84),
+            read::<i32>(object + 0x88),
+        )
+    };
+    let count = usize::try_from(count).unwrap_or(0).min(MAX_RECORDS);
+    if records == 0 {
+        return;
+    }
+    let glyphs: Vec<[i32; 10]> = (0..count)
+        .map(|index| {
+            let record = records + index * RECORD_SIZE;
+            // SAFETY: `count` records of 0x38 bytes: code point u16 +0, pen box +4..+0x10, ink box +0x14..+0x20,
+            // unscaled size i16 +0x2a.
+            unsafe {
+                [
+                    i32::from(read::<u16>(record)),
+                    read(record + 4),
+                    read(record + 8),
+                    read(record + 0xc),
+                    read(record + 0x10),
+                    read(record + 0x14),
+                    read(record + 0x18),
+                    read(record + 0x1c),
+                    read(record + 0x20),
+                    i32::from(read::<i16>(record + 0x2a)),
+                ]
+            }
+        })
+        .collect();
+    let words = rect
+        .iter()
+        .chain(glyphs.iter().flatten())
+        .map(|&value| value.cast_unsigned());
+    let sig = signature(words);
+    let new = with_state(|state| {
+        for (index, glyph) in glyphs.iter().enumerate() {
+            let code = u16::try_from(glyph[0]).unwrap_or(0);
+            state
+                .record_page
+                .insert(records + index * RECORD_SIZE, (page, index, code));
+        }
+        state.page_of_object.insert(object, sig) != Some(sig)
+    });
+    if !new {
+        return;
+    }
+    let mut list = String::new();
+    for glyph in &glyphs {
+        if !list.is_empty() {
+            list.push(',');
+        }
+        let _ = write!(list, "[{}]", glyph.map(|value| value.to_string()).join(","));
+    }
+    trace::event(&format!(
+        "\"ev\":\"text_page\",\"page\":{page},\"object\":\"{object:#x}\",\"rect\":[{},{},{},{}],\"count\":{count},\"glyphs\":[{list}]",
+        rect[0], rect[1], rect[2], rect[3]
+    ));
+}
+
+extern "C" fn wrap_hook(text: usize, second: usize, width: i32) {
+    let detour = WRAP_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    let page = FORMATTING.with(Cell::get);
+    trace::event(&format!(
+        "\"ev\":\"text_wrap\",\"page\":{page},\"width\":{width}"
+    ));
+    detour.original().call(text, second, width);
+}
+
+extern "C" fn font_hook(first: usize, size: i32) {
+    let detour = LAYOUT_FONT_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    // SAFETY: the layout scale, an f32 in `.data`.
+    let scale: f32 = unsafe { read(at(LAYOUT_SCALE)) };
+    let key = (size, scale.to_bits());
+    if with_state(|state| state.font.replace(key) != Some(key)) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let pixels = (size as f32 * scale) as i32;
+        trace::event(&format!(
+            "\"ev\":\"text_font\",\"page\":{},\"size\":{size},\"scale\":{scale},\"pixels\":{pixels}",
+            FORMATTING.with(Cell::get)
+        ));
+    }
+    detour.original().call(first, size);
+}
+
+extern "C" fn text_tex_hook(text: *const u16, size: i32, font: usize, flags: usize) -> usize {
+    let detour = TEXT_TEX_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    let code = if text.is_null() {
+        0
+    } else {
+        // SAFETY: the factory itself reads the first unit (`cmp word [eax],0`).
+        unsafe { text.read_unaligned() }
+    };
+    let texture = detour.original().call(text, size, font, flags);
+    trace::event(&format!(
+        "\"ev\":\"text_tex\",\"page\":{},\"code_point\":{code},\"size\":{size},\"texture\":\"{texture:#x}\"",
+        FORMATTING.with(Cell::get)
+    ));
+    texture
+}
+
+extern "C" fn glyph_draw_hook(
+    record: usize,
+    texture: usize,
+    third: usize,
+    fourth: usize,
+    flags: u32,
+) {
+    let detour = GLYPH_DRAW_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    DRAWING.with(|drawing| drawing.set(record));
+    detour
+        .original()
+        .call(record, texture, third, fourth, flags);
+    DRAWING.with(|drawing| drawing.set(0));
+}
+
+/// The device's matrix for `state`, or `None` without a device or on failure.
+fn transform(device: usize, state: u32) -> Option<[f32; 16]> {
+    let mut matrix = [0f32; 16];
+    // SAFETY: a COM object's first word is its vtable; slot 45 is `GetTransform(this, state, D3DMATRIX*)`.
+    let function = unsafe {
+        core::mem::transmute::<usize, GetTransformFn>(read::<usize>(
+            read::<usize>(device) + GET_TRANSFORM,
+        ))
+    };
+    (function(device, state, matrix.as_mut_ptr()) == 0).then_some(matrix)
+}
+
+fn viewport(device: usize) -> Option<[u32; 6]> {
+    let mut viewport = [0u32; 6];
+    // SAFETY: slot 48 is `GetViewport(this, D3DVIEWPORT9*)`: x, y, width, height, then min and max z as floats.
+    let function = unsafe {
+        core::mem::transmute::<usize, GetViewportFn>(read::<usize>(
+            read::<usize>(device) + GET_VIEWPORT,
+        ))
+    };
+    (function(device, viewport.as_mut_ptr()) == 0).then_some(viewport)
+}
+
+fn floats(values: &[f32]) -> String {
+    values
+        .iter()
+        .map(f32::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+extern "C" fn quad_draw_hook(dest: *const f32, src: *const f32, texture: usize, flags: u32) {
+    let detour = QUAD_DRAW_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    let record = DRAWING.with(Cell::get);
+    if record != 0 && !dest.is_null() && !src.is_null() {
+        log_quad(record, dest, src);
+    }
+    detour.original().call(dest, src, texture, flags);
+}
+
+fn log_quad(record: usize, dest: *const f32, src: *const f32) {
+    // SAFETY: `0x62eb80` passes two four-float rects on its stack.
+    let (dest, src) = unsafe {
+        (
+            core::slice::from_raw_parts(dest, 4).to_vec(),
+            core::slice::from_raw_parts(src, 4).to_vec(),
+        )
+    };
+    // SAFETY: the device pointer in `.data`; 0 until the display setup succeeds.
+    let device: usize = unsafe { read(at(DEVICE)) };
+    if device == 0 {
+        return;
+    }
+    let world = transform(device, D3DTS_WORLD).unwrap_or_default();
+    let quad_sig = signature(
+        dest.iter()
+            .chain(&src)
+            .chain(&world)
+            .map(|value| value.to_bits()),
+    );
+    let view = transform(device, D3DTS_VIEW).unwrap_or_default();
+    let projection = transform(device, D3DTS_PROJECTION).unwrap_or_default();
+    let port = viewport(device).unwrap_or_default();
+    let camera_sig = signature(
+        view.iter()
+            .chain(&projection)
+            .map(|value| value.to_bits())
+            .chain(port),
+    );
+    let (new_quad, new_camera, place) = with_state(|state| {
+        let new_quad = state.quad_of_record.insert(record, quad_sig) != Some(quad_sig);
+        let new_camera = core::mem::replace(&mut state.camera, camera_sig) != camera_sig;
+        (
+            new_quad,
+            new_camera,
+            state.record_page.get(&record).copied(),
+        )
+    });
+    if new_camera {
+        trace::event(&format!(
+            "\"ev\":\"text_camera\",\"view\":[{}],\"projection\":[{}],\"viewport\":[{},{},{},{}]",
+            floats(&view),
+            floats(&projection),
+            port[0],
+            port[1],
+            port[2],
+            port[3]
+        ));
+    }
+    if !new_quad {
+        return;
+    }
+    let (page, index, code) = place.unwrap_or((0, 0, 0));
+    trace::event(&format!(
+        "\"ev\":\"text_quad\",\"page\":{page},\"index\":{index},\"code_point\":{code},\"dest\":[{}],\"texture_size\":[{},{}],\"world\":[{}]",
+        floats(&dest),
+        src[2],
+        src[3],
+        floats(&world)
+    ));
+}

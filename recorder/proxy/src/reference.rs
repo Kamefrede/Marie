@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
-use crate::{engine_log, glyph, iat, input, startup, trace};
+use crate::{engine_log, glyph, iat, input, startup, text, trace};
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
 /// The exe's `.text` section (`objdump -h`): RVA and virtual size.
@@ -251,6 +251,8 @@ pub fn install() -> Result<(), detour::Error> {
     let gate = unsafe { startup::gate_detour(*BASE.get().expect("attach sets BASE")) }?;
     // SAFETY: `at` maps into the allow-listed exe.
     let (char_index, load, transform, to_bitmap) = unsafe { glyph::detours(at) }?;
+    // SAFETY: as above.
+    let (format, wrap, font, text_tex, glyph_draw, quad_draw) = unsafe { text::detours(at) }?;
     let mut transaction = Transaction::new();
     transaction
         .enable(SET_SECOND_LOG.get_or_init(|| set))
@@ -260,7 +262,13 @@ pub fn install() -> Result<(), detour::Error> {
         .enable(char_index)
         .enable(load)
         .enable(transform)
-        .enable(to_bitmap);
+        .enable(to_bitmap)
+        .enable(format)
+        .enable(wrap)
+        .enable(font)
+        .enable(text_tex)
+        .enable(glyph_draw)
+        .enable(quad_draw);
     trace::event("\"ev\":\"hooks_commit\"");
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;
