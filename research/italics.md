@@ -9,7 +9,7 @@ Addresses are **ELF virtual addresses** for `libmalie.so`. Exe addresses are VAs
 ## Short answers
 
 - **Q1, what the Android engine does: parsed and ignored.** The RichString builder skips `07 0F` and `07 10` as two bytes and changes no state. Nothing else reads them.
-- **Q2, how glyphs are drawn.** One FreeType face is rasterised at 28 px into a 32×32 cell of a shared glyph atlas. The atlas is keyed by the 16-bit Shift_JIS code alone. Each glyph is then drawn as an axis-aligned textured quad. The rasteriser is `TextOut` (`0xc0134`), with the box from `_getCharGlyphRect` (`0xc0444`).
+- **Q2, how the Android engine draws glyphs.** One FreeType face is rasterised at 28 px into a 32×32 cell of a shared glyph atlas. The atlas is keyed by the 16-bit Shift_JIS code alone. Each glyph is then drawn as an axis-aligned textured quad. The rasteriser is `TextOut` (`0xc0134`), with the box from `_getCharGlyphRect` (`0xc0444`). The PC differs: its recorder capture shows AnticCezanne Pro M at 25 ppem (see `research/english-text.md`, "Fonts").
 - **Q3, how the PC draws bit `0x100`: a 15° synthetic slant of the glyph quad.** The PC never re-rasterises. It draws the upright glyph bitmap through a sheared Direct3D 9 world matrix: `x' = x + tan 15° × (bottom − y)`. `bottom` is the glyph's own ink-box bottom. The advance and layout don't change. See "How the PC draws bit `0x100`".
 - **Q4, count.** The 18+ script has **622 italic runs** in 578 messages across 247 labels. Every run opens and closes inside one message, and none nests.
 

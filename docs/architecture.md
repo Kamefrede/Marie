@@ -30,13 +30,14 @@ the same draw list for frame N. A desktop-vs-Vita comparison then reduces to one
 
 The workspace uses edition 2024 and sets `unsafe_code = "forbid"` at workspace level. Clippy's all, pedantic and nursery
 groups are denied. Builds use `panic = "abort"`, line-tables-only debuginfo and dependencies at opt-level 2.
-`platform-vita` alone overrides the forbid with `deny` plus a per-item `#[allow]`. So each unsafe block is visible and
-fenced.
+`platform-vita` and `glyph` override the forbid with `deny` plus a per-item `#[allow]`. So each unsafe block is
+visible and fenced.
 
 | Crate | Owns | May depend on | Must not |
 |---|---|---|---|
 | `format` | Pure parsers over `&[u8]`: LIBP index (the archive container), CFI cipher (the archives' block cipher; Camellia later), DZI (tiled picture descriptors), `exec.dat`, the XML/SVG tokenizer, CSV, `malie.ini`, `.tf` sidecars (per-picture framing for the 16:9 and 4:3 aspect modes) | nothing | do I/O, allocate per block in hot loops |
-| `codec` | Thin wrappers over third-party decoders: PNG, WebP, Ogg Vorbis, font rasteriser. One function per format, output into a caller-owned buffer | `format`, the decoder crates (§6) | know about textures or GPUs |
+| `codec` | Thin wrappers over third-party decoders: PNG, WebP, Ogg Vorbis. One function per format, output into a caller-owned buffer | `format`, the decoder crates (§6) | know about textures or GPUs |
+| `glyph` | Glyph outlines and coverage as the PC draws them: the FreeType binding (`face`, the crate's only unsafe code) loads unhinted CFF outlines with stem darkening on, and `raster`, a safe port of FreeType 2.7.1's smooth rasteriser (`#![forbid(unsafe_code)]`), turns them into 8-bit coverage (§6) | `freetype-sys` | know about textures or GPUs, expose FreeType handles |
 | `gfx` | Renderer interface: texture handles, the draw list, capture slots, programs and blend modes. Types and one trait, no logic | nothing | depend on the scene |
 | `trace` | Trace and input-log event types and a hand-formatted JSON Lines writer | nothing | read, align or diff traces |
 | `profile` | The title profiles as typed Rust constants (§2.1) | nothing | — |
@@ -49,12 +50,12 @@ fenced.
 | `engine` | **Thin.** The frame step and the wiring of the crates above. The `Platform` traits. The input log and compare mode (§3.5) | all of the above | own logic another crate could own |
 | `render-wgpu` | `gfx::Renderer` on wgpu (§2.6) | `gfx`, wgpu | — |
 | `platform-desktop` | Desktop `Platform`: files, threads with decrypt and decode workers, cpal audio, winit window or headless, gilrs pads. The `marie` binary | `engine`, `render-wgpu`, `codec`, winit, cpal, gilrs | — |
-| `platform-vita` | **The only unsafe crate.** SDK bindings from `vitasdk-sys`, with our own bindgen run only for what it lacks. `gfx::Renderer` on GXM. sceIo storage, audio out, pad and touch, sceAvPlayer. Thread creation with priority and core affinity. The compare-mode frame readback (§4.4). The `eboot` binary | `engine`, `gfx`, `codec` | expose raw pointers past its API |
+| `platform-vita` | **The platform's unsafe crate.** SDK bindings from `vitasdk-sys`, with our own bindgen run only for what it lacks. `gfx::Renderer` on GXM. sceIo storage, audio out, pad and touch, sceAvPlayer. Thread creation with priority and core affinity. The compare-mode frame readback (§4.4). The `eboot` binary | `engine`, `gfx`, `codec` | expose raw pointers past its API |
 | `tools` | Desktop-only bins: the trace reader, aligner and differ (`trace diff`), `frame compare`, archive lister, the tag sweeps of §7, the draw-list builder of build step 3 (§5) | anything desktop, `serde_json` | ship |
-| `art-bench` | The art benchmark Vita app (§5) | `platform-vita`, `format`, `codec`, `res` | — |
+| `art-bench` | The art benchmark Vita app (§5), and the PC glyph check it runs on the Vita and the desktop | `platform-vita`, `format`, `codec`, `glyph`, `res` | — |
 
 The graph, written as "crate <- the crates that depend on it". The reference recorder (§4.1) is its own Rust crate
-outside the workspace. It is the one other place `unsafe` is allowed.
+outside the workspace. It is one more place `unsafe` is allowed.
 
 ```
 format  <- codec, vm, scene, res          gfx   <- scene, res, render-wgpu, platform-vita
@@ -62,6 +63,7 @@ profile <- res                            trace <- vm, natives, engine
 vm, scene <- natives, saves, title        res   <- natives
 natives, saves, title <- engine           engine <- platform-desktop (marie), platform-vita (eboot)
 codec   <- platform-desktop, platform-vita
+glyph   <- art-bench (the atlas fill in scene's platforms later)
 ```
 
 `trace` has no dependencies, so the eboot never links `serde_json`. Only `tools` reads traces.
@@ -241,8 +243,12 @@ interpreter comes only when a later title needs Squirrel.
 - **Tweens are pure functions of frame time** (start, duration, easing, from, to). A tween starts on its first shown
   frame (§3.3).
 - **Text** lays out in the core: UTF-16 decode, ruby `07 01`, italics `07 0F/10`, and wrapping per
-  [R: [english-text](../research/english-text.md)]. The glyph cache is an atlas fed by `codec`'s rasteriser. The base
-  size is 28 px in a 32 px cell [L: [Glyphs and fonts](../research/vita-port-lessons.md#glyphs-and-fonts)]. `data4`'s
+  [R: [english-text](../research/english-text.md)]. The glyph cache is an atlas fed by `glyph`'s rasteriser. The PC
+  loads AnticCezanne Pro M and draws the 65 glyphs its recorder captured at 25 ppem, unhinted, with stem darkening on
+  (recorder trace `glyph` events). `malie.ini` sets `FontSize=20` on the 1024-wide logical screen, and the PC's back
+  buffer is 1280 wide, so 25 = 20 × 1280 / 1024 is the likely origin; a run at another back-buffer width settles it.
+  The 28 px of [L: [Glyphs and fonts](../research/vita-port-lessons.md#glyphs-and-fonts)] is the Android engine's
+  hard-coded `FT_Set_Pixel_Sizes(face, 28, 28)` on TsukuGoPro-M, not the PC's. A 25 px glyph fits a 32 px cell. `data4`'s
   string table holds 142 distinct UTF-16 code units: 19 control units and 123 printable characters outside voice names,
   83 of them ASCII [R: [english-text "What the text uses"](../research/english-text.md#what-the-text-uses)]. Italics are a
   draw-time slant of the upright glyph, so they add no atlas entries
@@ -523,14 +529,17 @@ The art benchmark uses product crates, but only the parts it needs: no VM and no
 draw list of one real scene change on both renderers, not the engine. Each proof stays small. The riskiest unknown, Vita throughput, comes before the largest body
 of work.
 
-## 6. Open question and dependencies
+## 6. Dependencies
 
-Open: **the glyph rasteriser.** `swash` 0.2.11 (pure Rust, MIT/Apache-2.0) matches modern FreeType to 1/255 on 135
-glyphs of both fonts, with every advance and box equal (**measured (not in repo)**). The PC links FreeType 2.6.2-2.7.x
-(**measured (not in repo)**). That curve renderer differs from 2.10+ by up to 39/255 at edges, with a mean of 0.64/255.
-Stem darkening, if the engine turns it on, changes pixels by up to 67/255 (both **measured (not in repo)**). Marie leans
-to `swash`. The test that decides it: the recorder captures the PC's rendered glyphs (§4.1, build step 2), and Marie's
-atlas is compared against them.
+Decided: **the glyph rasteriser.** Stock FreeType loads each outline: `FT_LOAD_NO_HINTING`, CFF stem darkening on at
+FreeType's default parameters. `glyph::raster`, a safe-Rust port of FreeType 2.7.1's 32-bit smooth rasteriser,
+renders it. The PC renders with FreeType 2.7.x's rasteriser, and four rounding and flattening changes since 2.8 move
+stock FreeType's own render by up to 30/255. Outlines are byte-identical from 2.7.1 to 2.15.0. The pairing matches all
+65 glyphs of the PC capture byte for byte: box, advance and every coverage byte, on the desktop and in Vita3K
+(`art-bench` `glyphs` step, `art-bench/tests/pc_glyphs.rs`). `glyph/tests/synthetic.rs` pins the rasteriser to 2.7.1's
+bytes without game data. `swash` and a patched FreeType were the alternatives: `swash` matches only modern FreeType's
+rounding, and a patch to `ftgrays.c` needs a private FreeType build on both platforms and a rebase per upgrade. On a
+FreeType upgrade, hash both fonts' outlines: a change there is the one way the pixels can move.
 
 | Part | Dependency | Why |
 |---|---|---|
@@ -539,7 +548,7 @@ atlas is compared against them.
 | `codec` | `png` 0.18.1, `image-webp` 0.2.5 | pure-Rust PNG and WebP. The art benchmark times C libpng/libwebp as the speed bar. C replaces Rust in `platform-vita` only if Rust is slower |
 | `codec` | `symphonia` 0.6.1 (MPL-2.0) | Ogg Vorbis decode. Tremor replaces it in `platform-vita` only if the art benchmark shows it misses budget |
 | desktop movies | `vp8-decoder` 0.1.3, `matroska-demuxer` 0.8.2 | WebM VP8 video in-process, on the engine's clock |
-| `codec` | glyph rasteriser | open (above) |
+| `glyph` | `freetype-sys` 0.23.0 (MIT; FreeType under the FTL) | glyph loading and stem darkening. The desktop compiles its bundled FreeType 2.13.2. The Vita links VitaSDK's stock FreeType 2.14.3 through the SDK's pkg-config files (`.cargo/config.toml`), so no FreeType is built for the Vita. Credit: "Portions of this software are copyright © The FreeType Project (www.freetype.org). All rights reserved." |
 | `tools` | `serde_json` | the trace reader, aligner and differ. `trace` and its writer stay dependency-free |
 | `platform-vita` | `vitasdk-sys` 0.3.3 | Vita SDK bindings. Our own bindgen covers only what it lacks |
 | build | open-shacccg (MIT, **measured (not in repo)**) | compiles the GXM shaders to GXP on the host |
@@ -587,4 +596,4 @@ Reference behaviour:
 | No tag requests a frame rate other than 30 or 60. Any other value becomes an open item | reference `tag` traces |
 | PC hooks reach every trace kind | recorder first slice |
 | Compare mode removes every platform difference from the draw list | the §3.5 test |
-| `swash` matches the PC's glyphs closely enough | the recorder's capture of the PC's rendered glyphs |
+| `glyph` matches the PC's glyphs beyond the 65 captured, and on hardware as in Vita3K | a wider recorder capture (other sizes, italics, ruby); a hardware run of the art-bench `glyphs` step |
