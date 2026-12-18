@@ -4,13 +4,13 @@
 #   tools/art-bench-plan.sh > plan.txt
 #
 # ux0:data/marie-bench/ must hold data1.dat to data4.dat (Steam Amantes amentes, data4 from the 18+ patch) and the
-# output of `tools bench-prep` for the pictures and the BGM below (pictures/, audio/).
+# output of `tools bench-prep` for the pictures, the BGM and the movies below (pictures/, audio/, movies/).
 set -euo pipefail
 
 archives=amantes-r18
 bgm=data/bgm/54.ogg
 pictures=(data/picture/bg/bg_01a.dzi data/picture/event/01_a.dzi)
-decoders=(rust-webp c-webp raw hw-jpeg)
+decoders=(rust-webp rust-webp-scratch c-webp raw hw-jpeg)
 
 echo "# Hardware session 1: art benchmark plan, written by tools/art-bench-plan.sh."
 echo "# Card reads: positioned reads of each chunk size from data4.dat."
@@ -33,7 +33,12 @@ for picture in "${pictures[@]}"; do
 	done
 done
 
-echo "# Audio: the original Vorbis through symphonia, the install-converted AAC and MP3 through SceAudiodec."
-echo "audio $bgm symphonia"
+echo "# Movies through SceAvPlayer: with AAC, silent with a silent AAC track, then video only, the likeliest to crash."
+echo "movie movies/title1.mp4 10"
+echo "movie movies/mv_07.silent-aac.mp4 11"
+echo "movie movies/mv_07.mp4 11"
+
+echo "# Audio last: a crash here keeps every step above. symphonia last of all: it decodes bgm/54 whole into memory."
 echo "audio audio/54.aac sceaudiodec-aac"
 echo "audio audio/54.mp3 sceaudiodec-mp3"
+echo "audio $bgm symphonia"

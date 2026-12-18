@@ -7,12 +7,28 @@
 use core::ffi::c_void;
 
 use vitasdk_sys::{
-    SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, SceJpegOutputInfo, sceJpegDecodeMJpegYCbCr,
-    sceJpegFinishMJpeg, sceJpegGetOutputInfo, sceJpegInitMJpeg, sceJpegMJpegCsc,
-    sceKernelAllocMemBlock, sceKernelFreeMemBlock, sceKernelGetMemBlockBase,
+    SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, SceJpegOutputInfo, sceJpegFinishMJpeg,
+    sceJpegGetOutputInfo, sceJpegInitMJpeg, sceJpegMJpegCsc, sceKernelAllocMemBlock,
+    sceKernelFreeMemBlock, sceKernelGetMemBlockBase,
 };
 
 use crate::{Error, check};
+
+// vita-headers declares this with `mode` third, but the firmware takes the output buffer third: a hook on a retail
+// game (GrapheneCt/HonRipper) and Vita3K's SceJpegUser.cpp both use this order. With the header's order the output
+// pointer receives `mode`, 0, and Vita3K decodes into nothing, leaving the planes zero.
+unsafe extern "C" {
+    #[link_name = "sceJpegDecodeMJpegYCbCr"]
+    fn decode_mjpeg_ycbcr(
+        jpeg: *const u8,
+        jpeg_size: u32,
+        ycbcr: *mut u8,
+        ycbcr_size: u32,
+        mode: i32,
+        coefficients: *mut c_void,
+        coefficients_size: u32,
+    ) -> i32;
+}
 
 const MJPEG_WITH_DHT: i32 = 0;
 const NO_CSC_OUTPUT: i32 = -1;
@@ -120,12 +136,12 @@ impl Mjpeg {
         // SAFETY: the YCbCr region is `ycbcr_capacity` >= `outputSize` bytes in the block, and a null coefficient
         // buffer is what a baseline decode without split decoding takes.
         let pitch = check("sceJpegDecodeMJpegYCbCr", unsafe {
-            sceJpegDecodeMJpegYCbCr(
+            decode_mjpeg_ycbcr(
                 input,
                 file_size,
-                MJPEG_WITH_DHT,
                 ycbcr,
                 info.outputSize,
+                MJPEG_WITH_DHT,
                 core::ptr::null_mut(),
                 0,
             )

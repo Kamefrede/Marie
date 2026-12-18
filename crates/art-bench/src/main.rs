@@ -15,7 +15,8 @@
 //!   every tile file of the DZI `PICTURE` at `LEVEL` as one urgent batch. The I/O thread runs on core 1 at priority
 //!   140; decode workers on cores 1 and 2 at priority 160 decode each file into its texture's memory. Then every
 //!   tile is drawn once at 1:1 over black, from the frame's top-left, and the frame is saved as `frame-STEP.ppm`.
-//!   `DECODER` is `rust-webp` or `c-webp` for the archive's tiles, or, for `tools bench-prep` files under
+//!   `DECODER` is `rust-webp`, `rust-webp-scratch` (decodes into cached memory, then copies) or `c-webp` for the
+//!   archive's tiles, or, for `tools bench-prep` files under
 //!   `pictures/`, `raw` (`.rgba`) or `hw-jpeg` (`.q1.jpg` through sceJpeg, one worker: the library is one unit).
 //!   Sets are named in `art_bench::scene::archive_set`.
 //! - `audio FILE DECODER`: decodes a whole file, `symphonia` for an archive path in the mounted set, or
@@ -248,6 +249,15 @@ mod vita {
         };
         let report = match decoder {
             "rust-webp" => run_scene(vfs, &scene, &platform(&|| Ok(rust_webp)), memory.bytes()),
+            "rust-webp-scratch" => {
+                let scratch = || {
+                    let mut cached = vec![0; TILE_BYTES];
+                    Ok(move |file: &[u8], texels: &mut [u8]| {
+                        rust_webp_scratch(&mut cached, file, texels)
+                    })
+                };
+                run_scene(vfs, &scene, &platform(&scratch), memory.bytes())
+            }
             "c-webp" => run_scene(vfs, &scene, &platform(&|| Ok(c_webp)), memory.bytes()),
             "raw" => {
                 let store = BenchStore::new(vfs, "rgba");
@@ -414,6 +424,22 @@ mod vita {
         codec::decode_webp_into(file, texels)
             .map(|image| (image.width, image.height))
             .map_err(|error| error.to_string())
+    }
+
+    /// Decodes into cached memory, then copies into the uncached texture: image-webp reads back what it wrote when it
+    /// expands RGB to RGBA, and uncached reads are slow.
+    fn rust_webp_scratch(
+        cached: &mut [u8],
+        file: &[u8],
+        texels: &mut [u8],
+    ) -> Result<(u32, u32), String> {
+        let (width, height) = rust_webp(file, cached)?;
+        let bytes = width as usize * height as usize * 4;
+        let texture = texels
+            .get_mut(..bytes)
+            .ok_or_else(|| format!("webp tile {width}x{height} larger than its texture"))?;
+        texture.copy_from_slice(&cached[..bytes]);
+        Ok((width, height))
     }
 
     fn c_webp(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
