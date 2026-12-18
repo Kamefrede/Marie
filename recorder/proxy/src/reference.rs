@@ -1,7 +1,8 @@
 //! Hooks for the reference `malie_fabula.exe` (SHA-256 `7f8dd402…32cf1`). Every address below is a VA at the exe's
 //! image base; `research/pc-reference-hooks.md` gives each one's string anchor so the next build can re-find it.
 //!
-//! - Both engine logs are switched on, and their `OutputDebugStringW` lines become `log` events.
+//! - Both engine logs are switched on (unless `MARIE_RECORDER_ENGINE_LOG=0`), and their `OutputDebugStringW` lines
+//!   become `log` events.
 //! - The native dispatcher logs each native's id, name and argument words, and for `tag` the formatted tag string.
 //! - The VM step logs each opcode `0x2D` script-function call by index and name.
 #![allow(unsafe_code)]
@@ -9,6 +10,7 @@
 use std::sync::OnceLock;
 
 use detour::{Threads, Transaction, TypedDetour};
+use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
 use crate::{iat, startup, trace};
 
@@ -18,6 +20,9 @@ pub const TEXT_RVA: usize = 0x1000;
 pub const TEXT_SIZE: usize = 0x0031_6b32;
 /// The debug log's on flag. Nothing in the exe writes it, so it is always off in retail.
 const DEBUG_LOG_ON: usize = 0x007c_3b64;
+/// The `CRITICAL_SECTION` the debug log enters and leaves around each line (`0x500969`, `0x500b6b`). Those are its only
+/// two references in the exe: retail never turns the log on, so it ships no code that initialises the lock.
+const DEBUG_LOG_LOCK: usize = 0x007c_3b7c;
 /// The second log's on flag: 1 in `.data`, cleared once by startup through `SECOND_LOG_SET`.
 const SECOND_LOG_ON: usize = 0x007b_e13c;
 const SECOND_LOG_SET: usize = 0x0069_92c0;
@@ -53,13 +58,21 @@ fn at(va: usize) -> usize {
     BASE.get().expect("BASE is set before any hook is enabled") + (va - IMAGE_BASE)
 }
 
-/// Runs in `DllMain`: switches the debug log on and routes `OutputDebugStringW` to the trace.
-/// Returns whether the import patch went in.
-pub fn attach(base: usize) -> bool {
+/// Runs in `DllMain`: when `engine_log` is set, switches the debug log on; either way routes `OutputDebugStringW` to the
+/// trace. Returns whether the import patch went in.
+pub fn attach(base: usize, engine_log: bool) -> bool {
     BASE.get_or_init(|| base);
-    // SAFETY: the allow-listed exe maps `.data` (VA 0x7ae000, virtual size 0x168aa8) read-write; the flag is an
-    // aligned u32 in it, and no host code runs yet.
-    unsafe { core::ptr::with_exposed_provenance_mut::<u32>(at(DEBUG_LOG_ON)).write(1) };
+    if engine_log {
+        // SAFETY: the allow-listed exe maps `.data` (VA 0x7ae000, virtual size 0x168aa8) read-write. The lock and the
+        // flag lie in its zero-filled tail, and no host code runs yet, so nothing can enter the lock before it is set up.
+        unsafe {
+            InitializeCriticalSection(core::ptr::with_exposed_provenance_mut::<CRITICAL_SECTION>(
+                at(DEBUG_LOG_LOCK),
+            ));
+            core::ptr::with_exposed_provenance_mut::<u32>(at(DEBUG_LOG_ON)).write(1);
+        }
+    }
+    trace::event(&format!("\"ev\":\"engine_log\",\"on\":{engine_log}"));
     let Some(original) =
         iat::patch_debug_string_import(c"KERNEL32.dll", c"OutputDebugStringW", debug_string_hook)
     else {

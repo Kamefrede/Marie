@@ -100,7 +100,11 @@ fn attach() {
         "\"ev\":\"iat\",\"import\":\"WINMM.dll!timeGetTime\",\"ok\":{patched},\"scale\":{scale},\"gate\":{gate}"
     ));
     if is_reference {
-        let routed = reference::attach(iat::host_base());
+        // MARIE_RECORDER_ENGINE_LOG=0 leaves the engine's memory untouched: with MARIE_RECORDER_HOOKS=0 and a clock scale
+        // of 1 the exe starts exactly as retail does, with only the import hooks logging.
+        let engine_log =
+            !std::env::var("MARIE_RECORDER_ENGINE_LOG").is_ok_and(|value| value == "0");
+        let routed = reference::attach(iat::host_base(), engine_log);
         trace::event(&format!(
             "\"ev\":\"iat\",\"import\":\"KERNEL32.dll!OutputDebugStringW\",\"ok\":{routed}"
         ));

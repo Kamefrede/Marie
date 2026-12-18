@@ -2,6 +2,8 @@
 # Runs the reference malie_fabula.exe once under the proxy version.dll and prints trace.jsonl's event counts.
 # Usage: run-reference.sh [seconds]   (default 60; the run is killed by PID after that)
 # MARIE_RECORDER_HOOKS=0 runs without the inline hooks (no thread suspension); the import hooks stay.
+# MARIE_RECORDER_ENGINE_LOG=0 leaves the debug log off and its lock alone. With HOOKS=0 and MARIE_RECORDER_CLOCK_SCALE=1
+# as well, the proxy writes no engine memory: the exe starts as retail does, and only the import hooks log.
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl.
 #
 # Run it from a WSL shell that can launch Windows exes. The exe starts through WMI (Win32_Process Create), outside the
@@ -21,6 +23,7 @@ dest=/mnt/d/MarieRef/fabula
 dest_win='D:\MarieRef\fabula'
 scale=${MARIE_RECORDER_CLOCK_SCALE:-4}
 hooks=${MARIE_RECORDER_HOOKS:-1}
+engine_log=${MARIE_RECORDER_ENGINE_LOG:-1}
 
 pick() { # pick <file> <fallback>: the copy next to this script, else the build output
   if [[ -f "$here/$1" ]]; then echo "$here/$1"; else echo "$2"; fi
@@ -86,8 +89,8 @@ else
   "$tools" global-save "$save"
 fi
 
-printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nmalie_fabula.exe\r\n' \
-  "$dest_win" "$scale" "$hooks" > "$dest/run-reference.cmd"
+printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nset MARIE_RECORDER_ENGINE_LOG=%s\r\nmalie_fabula.exe\r\n' \
+  "$dest_win" "$scale" "$hooks" "$engine_log" > "$dest/run-reference.cmd"
 rm -f "$dest/trace.jsonl"
 
 # The exe's single-instance lock (named semaphore LIGHT_TAP) makes a second copy exit silently at start.
@@ -114,7 +117,7 @@ cp "$trace" "$evidence/run-$n-trace.jsonl"
 echo "== trace.jsonl: $(wc -l < "$trace") lines, copied to $evidence/run-$n-trace.jsonl; events per kind"
 grep -o '"ev":"[a-z_]*"' "$trace" | sort | uniq -c | sort -rn
 echo "== setup, gate, thread, critical-section, exit and fault events (failed imports only)"
-grep -E '"ev":"(attach|fault_handler|semaphore|hooks_commit|hooks_ready|hooks_skipped|gate|thread|cs_enter_bad|exit|fault|error)"' "$trace" || true
+grep -E '"ev":"(attach|engine_log|fault_handler|semaphore|hooks_commit|hooks_ready|hooks_skipped|gate|thread|cs_enter_bad|exit|fault|error)"' "$trace" || true
 grep '"ev":"iat"' "$trace" | grep '"ok":false' || true
 echo "== archive I/O: calls per api, then the last 5"
 grep '"ev":"io"' "$trace" | grep -o '"api":"[A-Za-z]*"' | sort | uniq -c || true
