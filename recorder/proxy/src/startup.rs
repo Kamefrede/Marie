@@ -6,29 +6,36 @@
 //!   `LIGHT_TAP` as a single-instance lock; on `ERROR_ALREADY_EXISTS` (183) it skips startup and shuts down.
 //! - `gate`: the return value of the route-clear gate (`0x53f1e0`); 0 sends startup straight to shutdown.
 //! - `exit`: the code passed to `ExitProcess` or `TerminateProcess`.
-//! - `fault`: a first-chance access violation, illegal instruction or stack overflow, with its address.
+//! - `io`: `ReadFile`, `SetFilePointer`, `SetFilePointerEx` and `CloseHandle` on an archive handle (a `dataN.dat`
+//!   open), first `MAX_IO_EVENTS` only: the mount reads each archive's index through these.
+//! - `thread`: each `CreateThread` start address, flags and result.
+//! - `cs_init`: each `InitializeCriticalSection*` address and caller, first `MAX_CS_EVENTS` only.
+//! - `cs_enter_bad`: an `EnterCriticalSection` on a null pointer or a section whose `DebugInfo` is 0, which an
+//!   initialised section never has. Entering such a zeroed section makes ntdll write to `DebugInfo + 0x14`.
+//! - `fault`: see `fault.rs`.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::TypedDetour;
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
-use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_POINTERS,
-};
+use windows_sys::Win32::Storage::FileSystem::{FILE_CURRENT, SetFilePointerEx};
 
-use crate::{iat, trace};
+use crate::{fault, iat, trace};
 
 /// `research/pc-data.md` "Route-clear gate": reads `%APPDATA%\<BRAND>\<TITLE>\save\global.dat` and returns `g_ex`.
 const ROUTE_GATE: usize = 0x0053_f1e0;
 const INVALID_HANDLE: isize = -1;
-/// `EXCEPTION_CONTINUE_SEARCH`: the fault handler only watches.
-const CONTINUE_SEARCH: i32 = 0;
-const FATAL_CODES: [u32; 3] = [0xC000_0005, 0xC000_001D, 0xC000_00FD];
-/// First-chance faults the engine may handle itself; past this many the handler stops logging.
-const MAX_FAULTS: u32 = 16;
+/// Enough for the mount of every archive's index; game reads after it would flood the trace.
+const MAX_IO_EVENTS: u32 = 4096;
+const MAX_CS_EVENTS: u32 = 512;
+const MAX_BAD_CS_EVENTS: u32 = 16;
+/// Return addresses into the exe logged with a critical-section event: the first is the caller.
+const CALLER_DEPTH: usize = 4;
+/// Below this an address is in the null page range, which Windows never maps.
+const LOWEST_VALID: usize = 0x1_0000;
 
 type CreateFileW =
     extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, isize) -> isize;
@@ -37,6 +44,14 @@ type CreateSemaphoreW = extern "system" fn(*const c_void, i32, i32, *const u16) 
 type ExitProcess = extern "system" fn(u32);
 type TerminateProcess = extern "system" fn(isize, u32) -> i32;
 type Gate = extern "C" fn() -> u32;
+type ReadFile = extern "system" fn(isize, *mut c_void, u32, *mut u32, *mut c_void) -> i32;
+type SetFilePointer = extern "system" fn(isize, i32, *mut i32, u32) -> u32;
+type SetFilePointerExFn = extern "system" fn(isize, i64, *mut i64, u32) -> i32;
+type CloseHandle = extern "system" fn(isize) -> i32;
+type CreateThread =
+    extern "system" fn(*const c_void, usize, usize, *const c_void, u32, *mut u32) -> isize;
+type CriticalSectionFn = extern "system" fn(*mut c_void);
+type InitializeWithSpin = extern "system" fn(*mut c_void, u32) -> i32;
 
 static CREATE_FILE_W: OnceLock<CreateFileW> = OnceLock::new();
 static CREATE_FILE_A: OnceLock<CreateFileA> = OnceLock::new();
@@ -44,10 +59,23 @@ static CREATE_SEMAPHORE_W: OnceLock<CreateSemaphoreW> = OnceLock::new();
 static EXIT_PROCESS: OnceLock<ExitProcess> = OnceLock::new();
 static TERMINATE_PROCESS: OnceLock<TerminateProcess> = OnceLock::new();
 static GATE: OnceLock<TypedDetour<Gate>> = OnceLock::new();
-static FAULTS: AtomicU32 = AtomicU32::new(0);
+static READ_FILE: OnceLock<ReadFile> = OnceLock::new();
+static SET_FILE_POINTER: OnceLock<SetFilePointer> = OnceLock::new();
+static SET_FILE_POINTER_EX: OnceLock<SetFilePointerExFn> = OnceLock::new();
+static CLOSE_HANDLE: OnceLock<CloseHandle> = OnceLock::new();
+static CREATE_THREAD: OnceLock<CreateThread> = OnceLock::new();
+static INITIALIZE_CS: OnceLock<CriticalSectionFn> = OnceLock::new();
+static INITIALIZE_CS_SPIN: OnceLock<InitializeWithSpin> = OnceLock::new();
+static ENTER_CS: OnceLock<CriticalSectionFn> = OnceLock::new();
+/// Open archive handles; the engine keeps at most a few per archive.
+static ARCHIVES: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+static IO_EVENTS: AtomicU32 = AtomicU32::new(0);
+static CS_EVENTS: AtomicU32 = AtomicU32::new(0);
+static BAD_CS_EVENTS: AtomicU32 = AtomicU32::new(0);
 
-/// Runs in `DllMain`: patches the five imports and adds the fault handler. Logs one `iat` event per import.
+/// Runs in `DllMain`: patches the imports and adds the fault handler. Logs one `iat` event per import.
 pub fn attach() {
+    fault::mark_main_thread();
     let patch = |function: &core::ffi::CStr, replacement: usize| {
         let previous = iat::patch_address(c"KERNEL32.dll", function, replacement);
         trace::event(&format!(
@@ -86,11 +114,54 @@ pub fn attach() {
         let original = unsafe { core::mem::transmute::<usize, TerminateProcess>(previous) };
         TERMINATE_PROCESS.get_or_init(|| original);
     }
-    // SAFETY: the handler is a plain function that lives as long as the DLL, which is never unloaded.
-    let handler = unsafe { AddVectoredExceptionHandler(1, Some(fault_handler)) };
+    if let Some(previous) = patch(c"ReadFile", read_file_hook as ReadFile as usize) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, ReadFile>(previous) };
+        READ_FILE.get_or_init(|| original);
+    }
+    let seek = set_file_pointer_hook as SetFilePointer as usize;
+    if let Some(previous) = patch(c"SetFilePointer", seek) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, SetFilePointer>(previous) };
+        SET_FILE_POINTER.get_or_init(|| original);
+    }
+    let seek_ex = set_file_pointer_ex_hook as SetFilePointerExFn as usize;
+    if let Some(previous) = patch(c"SetFilePointerEx", seek_ex) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, SetFilePointerExFn>(previous) };
+        SET_FILE_POINTER_EX.get_or_init(|| original);
+    }
+    if let Some(previous) = patch(c"CloseHandle", close_handle_hook as CloseHandle as usize) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, CloseHandle>(previous) };
+        CLOSE_HANDLE.get_or_init(|| original);
+    }
+    if let Some(previous) = patch(c"CreateThread", create_thread_hook as CreateThread as usize) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, CreateThread>(previous) };
+        CREATE_THREAD.get_or_init(|| original);
+    }
+    let initialize = initialize_cs_hook as CriticalSectionFn as usize;
+    if let Some(previous) = patch(c"InitializeCriticalSection", initialize) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, CriticalSectionFn>(previous) };
+        INITIALIZE_CS.get_or_init(|| original);
+    }
+    let initialize_spin = initialize_cs_spin_hook as InitializeWithSpin as usize;
+    if let Some(previous) = patch(c"InitializeCriticalSectionAndSpinCount", initialize_spin) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, InitializeWithSpin>(previous) };
+        INITIALIZE_CS_SPIN.get_or_init(|| original);
+    }
+    let enter = enter_cs_hook as CriticalSectionFn as usize;
+    if let Some(previous) = patch(c"EnterCriticalSection", enter) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, CriticalSectionFn>(previous) };
+        ENTER_CS.get_or_init(|| original);
+    }
     trace::event(&format!(
         "\"ev\":\"fault_handler\",\"ok\":{}",
-        !handler.is_null()
+        fault::install()
     ));
 }
 
@@ -148,7 +219,242 @@ extern "system" fn create_file_w_hook(
     // SAFETY: CreateFileW's contract: a NUL-terminated UTF-16 path.
     let text = unsafe { crate::reference::wide(path) };
     log_open("W", &text, access, disposition, handle);
+    if handle != INVALID_HANDLE && is_archive(&text) {
+        ARCHIVES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(handle);
+    }
     handle
+}
+
+/// `dataN.dat` in any folder, any case: the archives the mount loop (`0x69c050`) opens.
+fn is_archive(path: &str) -> bool {
+    let name = path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    name.strip_prefix("data")
+        .and_then(|rest| rest.strip_suffix(".dat"))
+        .is_some_and(|digits| {
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn is_archive_handle(handle: isize) -> bool {
+    ARCHIVES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&handle)
+}
+
+/// Logs one `io` event while under the cap, keeping the host's last error.
+fn log_io(fields: &str) {
+    if IO_EVENTS.fetch_add(1, Ordering::Relaxed) >= MAX_IO_EVENTS {
+        return;
+    }
+    // SAFETY: reads the calling thread's last-error value.
+    let error = unsafe { GetLastError() };
+    trace::event(&format!("\"ev\":\"io\",{fields},\"error\":{error}"));
+    // SAFETY: restores the value read above.
+    unsafe { SetLastError(error) };
+}
+
+fn file_position(handle: isize) -> i64 {
+    let mut position = -1;
+    // SAFETY: a zero move from the current position only reports it; this DLL's own import, not the host's slot.
+    unsafe { SetFilePointerEx(handle as _, 0, &raw mut position, FILE_CURRENT) };
+    position
+}
+
+extern "system" fn read_file_hook(
+    handle: isize,
+    buffer: *mut c_void,
+    size: u32,
+    read: *mut u32,
+    overlapped: *mut c_void,
+) -> i32 {
+    let original = READ_FILE
+        .get()
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    if !is_archive_handle(handle) {
+        return original(handle, buffer, size, read, overlapped);
+    }
+    // SAFETY: GetLastError and SetLastError only touch the calling thread's value.
+    let saved = unsafe { GetLastError() };
+    let offset = file_position(handle);
+    // SAFETY: as above.
+    unsafe { SetLastError(saved) };
+    let ok = original(handle, buffer, size, read, overlapped);
+    // SAFETY: ReadFile's contract: `read` is null or points at a u32 it has written.
+    let count = unsafe { read.as_ref() }.copied();
+    log_io(&format!(
+        "\"api\":\"ReadFile\",\"handle\":{handle},\"offset\":{offset},\"size\":{size},\"read\":{},\"overlapped\":{},\"ok\":{}",
+        count.map_or_else(|| "null".to_owned(), |count| count.to_string()),
+        !overlapped.is_null(),
+        ok != 0
+    ));
+    ok
+}
+
+extern "system" fn set_file_pointer_hook(
+    handle: isize,
+    low: i32,
+    high: *mut i32,
+    method: u32,
+) -> u32 {
+    let original = SET_FILE_POINTER
+        .get()
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    // SAFETY: SetFilePointer's contract: `high` is null or points at the high half of the distance.
+    let high_in = unsafe { high.as_ref() }.copied();
+    let result = original(handle, low, high, method);
+    if is_archive_handle(handle) {
+        // SAFETY: as above; on return it holds the new position's high half.
+        let high_out = unsafe { high.as_ref() }.copied();
+        log_io(&format!(
+            "\"api\":\"SetFilePointer\",\"handle\":{handle},\"low\":{low},\"high\":{},\"method\":{method},\"result\":{result},\"high_out\":{}",
+            high_in.map_or_else(|| "null".to_owned(), |high| high.to_string()),
+            high_out.map_or_else(|| "null".to_owned(), |high| high.to_string())
+        ));
+    }
+    result
+}
+
+extern "system" fn set_file_pointer_ex_hook(
+    handle: isize,
+    distance: i64,
+    position: *mut i64,
+    method: u32,
+) -> i32 {
+    let original = SET_FILE_POINTER_EX
+        .get()
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    let ok = original(handle, distance, position, method);
+    if is_archive_handle(handle) {
+        // SAFETY: SetFilePointerEx's contract: `position` is null or receives the new position.
+        let reached = unsafe { position.as_ref() }.copied();
+        log_io(&format!(
+            "\"api\":\"SetFilePointerEx\",\"handle\":{handle},\"distance\":{distance},\"method\":{method},\"position\":{},\"ok\":{}",
+            reached.map_or_else(|| "null".to_owned(), |reached| reached.to_string()),
+            ok != 0
+        ));
+    }
+    ok
+}
+
+extern "system" fn close_handle_hook(handle: isize) -> i32 {
+    let original = CLOSE_HANDLE
+        .get()
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    let was_archive = {
+        let mut archives = ARCHIVES.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = archives.iter().position(|&open| open == handle);
+        let removed = index.map(|index| archives.swap_remove(index));
+        drop(archives);
+        removed.is_some()
+    };
+    let ok = original(handle);
+    if was_archive {
+        log_io(&format!(
+            "\"api\":\"CloseHandle\",\"handle\":{handle},\"ok\":{}",
+            ok != 0
+        ));
+    }
+    ok
+}
+
+extern "system" fn create_thread_hook(
+    security: *const c_void,
+    stack: usize,
+    start: usize,
+    parameter: *const c_void,
+    flags: u32,
+    id: *mut u32,
+) -> isize {
+    let original = CREATE_THREAD
+        .get()
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    let handle = original(security, stack, start, parameter, flags, id);
+    // SAFETY: reads the calling thread's last-error value.
+    let error = unsafe { GetLastError() };
+    // SAFETY: CreateThread's contract: `id` is null or receives the new thread's id.
+    let new_id = unsafe { id.as_ref() }.copied().unwrap_or(0);
+    trace::event(&format!(
+        "\"ev\":\"thread\",\"start\":\"{start:#010x}\",{},\"flags\":{flags},\"new_tid\":{new_id},\"ok\":{},\"error\":{error},{}",
+        fault::module_fields(start),
+        handle != 0,
+        fault::thread_fields()
+    ));
+    // SAFETY: restores the value read above.
+    unsafe { SetLastError(error) };
+    handle
+}
+
+/// Return addresses into the exe above the calling hook's frame; the first is the hook's caller.
+fn callers() -> String {
+    // SAFETY: the scan starts at this thread's own stack pointer.
+    let returns = unsafe { fault::exe_returns(fault::stack_pointer(), CALLER_DEPTH) };
+    fault::hex_list(&returns)
+}
+
+fn log_cs_init(api: &str, section: *mut c_void) {
+    if CS_EVENTS.fetch_add(1, Ordering::Relaxed) >= MAX_CS_EVENTS {
+        return;
+    }
+    // SAFETY: reads the calling thread's last-error value.
+    let error = unsafe { GetLastError() };
+    trace::event(&format!(
+        "\"ev\":\"cs_init\",\"api\":\"{api}\",\"cs\":\"{:#010x}\",\"callers\":[{}],{}",
+        section.expose_provenance(),
+        callers(),
+        fault::thread_fields()
+    ));
+    // SAFETY: restores the value read above.
+    unsafe { SetLastError(error) };
+}
+
+extern "system" fn initialize_cs_hook(section: *mut c_void) {
+    let original = INITIALIZE_CS
+        .get()
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    original(section);
+    log_cs_init("InitializeCriticalSection", section);
+}
+
+extern "system" fn initialize_cs_spin_hook(section: *mut c_void, spin: u32) -> i32 {
+    let original = INITIALIZE_CS_SPIN
+        .get()
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    let ok = original(section, spin);
+    log_cs_init("InitializeCriticalSectionAndSpinCount", section);
+    ok
+}
+
+extern "system" fn enter_cs_hook(section: *mut c_void) {
+    let original = ENTER_CS
+        .get()
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    let address = section.expose_provenance();
+    // RTL_CRITICAL_SECTION starts with DebugInfo, then LockCount. Initialisation sets DebugInfo to a pointer or to
+    // -1, so 0 means the section was never initialised (or was zeroed after).
+    let fields = (address >= LOWEST_VALID).then(|| {
+        // SAFETY: the engine passes its own section; the address is past the null range, so a bad one faults here
+        // just as it would in ntdll, and the fault handler logs it either way.
+        unsafe { section.cast::<[u32; 2]>().read_unaligned() }
+    });
+    let bad = fields.is_none_or(|[debug_info, _]| debug_info == 0);
+    if bad && BAD_CS_EVENTS.fetch_add(1, Ordering::Relaxed) < MAX_BAD_CS_EVENTS {
+        let [debug_info, lock_count] = fields.unwrap_or_default();
+        trace::event(&format!(
+            "\"ev\":\"cs_enter_bad\",\"cs\":\"{address:#010x}\",\"debug_info\":\"{debug_info:#010x}\",\"lock_count\":\"{lock_count:#010x}\",{},\"callers\":[{}],{}",
+            fault::module_fields(address),
+            callers(),
+            fault::thread_fields()
+        ));
+    }
+    original(section);
 }
 
 extern "system" fn create_file_a_hook(
@@ -216,27 +522,4 @@ extern "system" fn terminate_process_hook(process: isize, code: u32) -> i32 {
     TERMINATE_PROCESS
         .get()
         .map_or(0, |original| original(process, code))
-}
-
-unsafe extern "system" fn fault_handler(pointers: *mut EXCEPTION_POINTERS) -> i32 {
-    // SAFETY: the system passes valid exception pointers to a vectored handler.
-    let record = unsafe { pointers.as_ref() }.and_then(|pointers| {
-        // SAFETY: as above.
-        unsafe { pointers.ExceptionRecord.as_ref() }
-    });
-    let Some(record) = record else {
-        return CONTINUE_SEARCH;
-    };
-    let code = record.ExceptionCode.cast_unsigned();
-    if !FATAL_CODES.contains(&code) || FAULTS.fetch_add(1, Ordering::Relaxed) >= MAX_FAULTS {
-        return CONTINUE_SEARCH;
-    }
-    let detail = record.ExceptionInformation;
-    trace::event(&format!(
-        "\"ev\":\"fault\",\"code\":\"{code:#010x}\",\"address\":\"{:#010x}\",\"info\":[{},\"{:#010x}\"]",
-        record.ExceptionAddress.expose_provenance(),
-        detail[0],
-        detail[1]
-    ));
-    CONTINUE_SEARCH
 }

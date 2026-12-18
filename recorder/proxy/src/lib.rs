@@ -3,6 +3,7 @@
 
 mod clock;
 mod exports;
+mod fault;
 mod hooks;
 mod iat;
 mod reference;
@@ -106,6 +107,13 @@ fn attach() {
         startup::attach();
     }
 
+    // MARIE_RECORDER_HOOKS=0 leaves the inline hooks out: it tells a fault the proxy's thread suspension causes from
+    // one the engine causes on its own.
+    if std::env::var("MARIE_RECORDER_HOOKS").is_ok_and(|value| value == "0") {
+        trace::event("\"ev\":\"hooks_skipped\"");
+        clock::mark_ready();
+        return;
+    }
     let spawned = std::thread::Builder::new()
         .name("marie-recorder-hooks".into())
         .spawn(move || install_hooks(&host));
@@ -119,6 +127,7 @@ fn attach() {
 }
 
 fn install_hooks(host: &Host) {
+    fault::mark_hooks_thread();
     let result = match host {
         Host::Smoke(targets) => hooks::install_smoke(iat::host_base(), *targets),
         Host::Reference => reference::install(),

@@ -13,6 +13,9 @@ use detour::{Threads, Transaction, TypedDetour};
 use crate::{iat, startup, trace};
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
+/// The exe's `.text` section (`objdump -h`): RVA and virtual size.
+pub const TEXT_RVA: usize = 0x1000;
+pub const TEXT_SIZE: usize = 0x0031_6b32;
 /// The debug log's on flag. Nothing in the exe writes it, so it is always off in retail.
 const DEBUG_LOG_ON: usize = 0x007c_3b64;
 /// The second log's on flag: 1 in `.data`, cleared once by startup through `SECOND_LOG_SET`.
@@ -233,6 +236,7 @@ pub fn install() -> Result<(), detour::Error> {
         .enable(DISPATCH.get_or_init(|| dispatch))
         .enable(STEP.get_or_init(|| step))
         .enable(gate);
+    trace::event("\"ev\":\"hooks_commit\"");
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;
     // SAFETY: the second log's flag is an aligned u32 in `.data`; the engine only stores 0 or 1 there.
