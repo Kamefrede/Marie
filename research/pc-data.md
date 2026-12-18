@@ -75,6 +75,16 @@ Rotation counts are taken modulo 32. Two more rotate keys exist for other editio
 
 `data4`'s `malie.ini` sets `TITLE=Dies irae ~Acta est Fabula~` and `PRODUCT=DFX`. The root `malie.ini` of the PC release says `Dies irae ～Amantes amentes～` and `PRODUCT=DST`. Both set `ScreenWidth=1024`, `ScreenHeight=600` and an empty `Mpeg1VideoDecoder=`, which is a leftover key.
 
+### File sizes
+
+Sizes from the `data1` and `data2` indices (`data/` paths):
+
+| Group | Files | Mean | Median | Max | Over 64 KiB |
+|---|---|---|---|---|---|
+| `bgm/*.ogg` | 51 | 3,089,243 B | 2,912,255 B | 6,023,447 B | 51 |
+| `picture/**/tex/*.webp` (picture tiles) | 52,427 | 7,311 B | 6,342 B | 53,508 B | 0 |
+| `voice/**/*.ogg` | 29,998 | 68,718 B | 47,407 B | 2,280,351 B | 11,047 |
+
 ## Routes
 
 Scene labels in `exec.dat` show the structure without reading any text.
@@ -163,6 +173,20 @@ Other gates found on the way, none of them blocking on PC:
 
 - **Route purchase:** the route dialog (`route\route.svg`, six buttons `newgame_chk`, `marie_chk`, `kasumi_chk`, `kei_chk`, `rea_chk` and `close_btn`; `screen/route/` also holds unused `trial` and `buy` art) asks an ownership function (`0x005218e0`) about `complete` and the four route SKUs (`ka`, `ke`, `ma`, `re`). On PC that function is a stub that returns 1. This is the Japanese per-route sale.
 - **Script flags:** `data4`'s `title.nut` uses `g_pro` (prologue seen) and `g_ex` (Extra menu). The script compiler pre-declares `g_ex`, `g_buy`, `g_pro`, `s_scene`, `s_trial` and `g_hint` as global flags.
+
+## The two PC exes
+
+A static read with `objdump` (headers, sections and imports only). Nothing was run.
+
+| | `malie_fabula.exe` (18+ patch) | `malie.exe` (Steam release) |
+|---|---|---|
+| SHA-256 | `7f8dd40212289f08f05efe180b3c5138329980c82fe049ed7eba57d5b1732cf1` | `cfdaa598422245a36b2333f1e923c8e808412d0360c86ef83d914adf4d6ea926` |
+| PE timestamp | 2017-12-26 | 2025-01-03 |
+| Sections | `.text .rdata .data .rodata _RDATA .rsrc` | the same plus `.bind` (the SteamStub DRM wrapper) |
+| `steam_api.dll` import | none | yes |
+| Script | `data4`'s `exec.dat`, gated on `g_ex` ("Route-clear gate") | not checked |
+
+Both are 32-bit PE files at image base `0x400000`. Both mount the archives in order ("Archive format and keys"), so with `data4.dat` present, `data4`'s `exec.dat` overrides `data3`'s and is the only script `malie_fabula.exe` runs.
 
 ## Official English text
 
