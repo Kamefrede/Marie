@@ -9,11 +9,11 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 
 | Subsystem | Behaviour vs reference | Vita measured | Budget |
 |---|---|---|---|
-| Archives and title profile | `crates/format` reads all four indices (111,662 merged files); 276 files (5 pictures' DZI, `.tf` and tiles, one BGM) byte-identical to malie-extract; every DZI and `.tf` of `data3`/`data4` parses, 0 unresolved tiles; tile decode (`codec`): WebP identical to libwebp 1.5.0 on 198 `data4` tiles, PNG identical to ffmpeg on 56; `crates/res` reads a scene change through one need-by queue of 64 KiB chunks: one background's 35 level-0 and 12 level-1 tiles, with and without `bgm/54.ogg` streaming (desktop and Vita3K) | none yet; Vita3K smoke only | a full change reads and decodes within 250 ms, the shortest common transition |
+| Archives and title profile | `crates/format` reads all four indices (111,662 merged files); 276 files (5 pictures' DZI, `.tf` and tiles, one BGM) byte-identical to malie-extract; every DZI and `.tf` of `data3`/`data4` parses, 0 unresolved tiles; tile decode (`codec`): WebP identical to libwebp 1.5.0 on 198 `data4` tiles, PNG identical to ffmpeg on 56; benchmark candidates per tile: BC1/BC3 GPU blocks (`texpresso`, no decode on the Vita; min PSNR 33.9 dB) and libjpeg q90/q95 JPEG for sceJpeg (q90 min 37.4 dB), BC frames within 1 of the desktop decode in Vita3K; `crates/res` reads a scene change through one need-by queue of 64 KiB chunks: one background's 35 level-0 and 12 level-1 tiles, with and without `bgm/54.ogg` streaming (desktop and Vita3K) | none yet; Vita3K smoke only | a full change reads and decodes within 250 ms, the shortest common transition |
 | Script interpreter | none yet | none yet | 33.3 ms frame |
 | Screens (SVG) | none yet | none yet | 33.3 ms frame |
 | Title screen (native Rust) | none yet | none yet | 33.3 ms frame |
-| Text and fonts | none yet | none yet | 33.3 ms frame |
+| Text and fonts | FreeType 2.7.1 (32-bit build, stem darkening on) reproduces all 65 glyphs the PC rendered in the prologue exactly (0/255, recorder capture); no engine code yet | none yet | 33.3 ms frame |
 | Sound | Vorbis decode (`codec`) within 1 LSB of ffmpeg on 1 voice and 2 BGM | none yet | no gaps |
 | Saves | none yet | none yet | none set |
 | Movies | `tools bench-prep` converts `data4` WebM to H.264 MP4 at source size, 30 fps (2 movies: AAC, video-only, silent AAC); art-bench `movie` step plays one through `sceAvPlayer` file callbacks into a `YVU420P2_CSC1` texture | none yet; Vita3K's own player ran the AAC movie for its 10 s, then crashed its host on the video-only MP4 | 33.3 ms frame |
