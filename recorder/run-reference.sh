@@ -81,6 +81,8 @@ appdata_win=${fields[0]:-} acp=${fields[1]:-} brand=${fields[2]:-} title=${field
 echo "== ANSI code page $acp; BRAND and TITLE decoded through it"
 [[ "$acp" == 932 ]] || echo "NOTE: code page $acp is not 932, so the save folder's name is not the full-width-tilde one"
 saves=${MARIE_RECORDER_SAVES:-}
+# A run on the player's own save tree writes read flags and gallery unlocks into it (it happened once, in a skip-mode run).
+[[ -n "$saves" ]] || { echo "FAIL: set MARIE_RECORDER_SAVES=<name>: reference runs never use the player's own save"; exit 1; }
 g_pro=${MARIE_RECORDER_G_PRO:-0}
 save_root_line=
 if [[ -n "$saves" ]]; then
