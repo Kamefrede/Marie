@@ -15,8 +15,6 @@ use windows_sys::Win32::System::SystemServices::{
     IMAGE_DOS_HEADER, IMAGE_IMPORT_DESCRIPTOR, IMAGE_ORDINAL_FLAG32,
 };
 
-pub type TimeFn = extern "system" fn() -> u32;
-
 fn host_module() -> *const u8 {
     // SAFETY: a null name asks for the exe's own module handle, which stays mapped for the process lifetime.
     unsafe { GetModuleHandleW(core::ptr::null()) }
@@ -28,12 +26,27 @@ pub fn host_base() -> usize {
     host_module().expose_provenance()
 }
 
+pub type TimeFn = extern "system" fn() -> u32;
+pub type DebugStringFn = extern "system" fn(*const u16);
+
 /// Points the host's import of `dll!function` at `replacement` and returns what the slot held before.
-pub fn patch_host_import(dll: &CStr, function: &CStr, replacement: TimeFn) -> Option<TimeFn> {
+pub fn patch_time_import(dll: &CStr, function: &CStr, replacement: TimeFn) -> Option<TimeFn> {
     // SAFETY: the host module is a loaded 32-bit PE image whose imports the loader has already bound.
     let previous = unsafe { patch_import(host_module(), dll, function, replacement as usize) }?;
     // SAFETY: the slot held the loader-bound address of `dll!function`, whose signature the caller names.
     unsafe { core::mem::transmute::<usize, Option<TimeFn>>(previous) }
+}
+
+/// As `patch_time_import`, for an `OutputDebugStringW`-shaped import.
+pub fn patch_debug_string_import(
+    dll: &CStr,
+    function: &CStr,
+    replacement: DebugStringFn,
+) -> Option<DebugStringFn> {
+    // SAFETY: as in `patch_time_import`.
+    let previous = unsafe { patch_import(host_module(), dll, function, replacement as usize) }?;
+    // SAFETY: as in `patch_time_import`.
+    unsafe { core::mem::transmute::<usize, Option<DebugStringFn>>(previous) }
 }
 
 /// # Safety

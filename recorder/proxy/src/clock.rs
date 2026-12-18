@@ -14,6 +14,7 @@ struct Clock {
     base: u32,
     scale: u32,
     gate: bool,
+    log_calls: bool,
 }
 
 static CLOCK: OnceLock<Clock> = OnceLock::new();
@@ -23,8 +24,9 @@ static READY_SIGNAL: Condvar = Condvar::new();
 
 /// Patches the host's `WINMM.dll!timeGetTime`. Called from `DllMain`, before any host code runs, so no call can reach
 /// `scaled_time` between the slot swap and `CLOCK` being set.
-pub fn install(scale: u32, gate: bool) -> bool {
-    let Some(original) = iat::patch_host_import(c"WINMM.dll", c"timeGetTime", scaled_time) else {
+/// `log_calls` writes a `time` event per call: right for the smoke stub, a flood for the engine's 100 call sites.
+pub fn install(scale: u32, gate: bool, log_calls: bool) -> bool {
+    let Some(original) = iat::patch_time_import(c"WINMM.dll", c"timeGetTime", scaled_time) else {
         return false;
     };
     let base = original();
@@ -33,6 +35,7 @@ pub fn install(scale: u32, gate: bool) -> bool {
         base,
         scale,
         gate,
+        log_calls,
     });
     true
 }
@@ -68,8 +71,10 @@ extern "system" fn scaled_time() -> u32 {
     let scaled = clock
         .base
         .wrapping_add(real.wrapping_sub(clock.base).wrapping_mul(clock.scale));
-    trace::event(&format!(
-        "\"ev\":\"time\",\"real\":{real},\"scaled\":{scaled}"
-    ));
+    if clock.log_calls {
+        trace::event(&format!(
+            "\"ev\":\"time\",\"real\":{real},\"scaled\":{scaled}"
+        ));
+    }
     scaled
 }

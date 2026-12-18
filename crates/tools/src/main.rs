@@ -5,8 +5,12 @@
 //!
 //! `tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba>` writes the frame the art benchmark's `scene`
 //! step should draw from those tiles, for `desktop compare-rgba`.
+//!
+//! `tools global-save <path>` creates the Amantes amentes global save with `g_ex = 1`, which `malie_fabula.exe` needs to
+//! start. It refuses to overwrite an existing file.
 
 mod bench_prep;
+mod global_save;
 mod scene_frame;
 
 use std::path::PathBuf;
@@ -31,7 +35,8 @@ fn main() -> ExitCode {
                     &PathBuf::from(out),
                 )
             }),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba>".to_owned()),
+        Some((command, [path])) if command == "global-save" => global_save::run(&PathBuf::from(path)),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save <path>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

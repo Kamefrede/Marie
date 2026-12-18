@@ -5,6 +5,7 @@ mod clock;
 mod exports;
 mod hooks;
 mod iat;
+mod reference;
 mod trace;
 
 use std::fmt::Write as _;
@@ -91,10 +92,17 @@ fn attach() {
 
     let scale = clock_scale();
     let gate = std::env::var("MARIE_RECORDER_GATE").is_ok_and(|value| value == "1");
-    let patched = clock::install(scale, gate);
+    let is_reference = matches!(host, Host::Reference);
+    let patched = clock::install(scale, gate, !is_reference);
     trace::event(&format!(
         "\"ev\":\"iat\",\"import\":\"WINMM.dll!timeGetTime\",\"ok\":{patched},\"scale\":{scale},\"gate\":{gate}"
     ));
+    if is_reference {
+        let routed = reference::attach(iat::host_base());
+        trace::event(&format!(
+            "\"ev\":\"iat\",\"import\":\"KERNEL32.dll!OutputDebugStringW\",\"ok\":{routed}"
+        ));
+    }
 
     let spawned = std::thread::Builder::new()
         .name("marie-recorder-hooks".into())
@@ -111,7 +119,7 @@ fn attach() {
 fn install_hooks(host: &Host) {
     let result = match host {
         Host::Smoke(targets) => hooks::install_smoke(iat::host_base(), *targets),
-        Host::Reference => Ok(()),
+        Host::Reference => reference::install(),
     };
     let error = result.err().map_or_else(
         || "null".to_owned(),
