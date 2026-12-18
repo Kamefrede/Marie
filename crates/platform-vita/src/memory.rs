@@ -1,24 +1,19 @@
 //! Kernel memory blocks mapped for the GPU, and the C heap the SCE libraries call back into.
 
-use core::ffi::{c_char, c_int, c_uint, c_void};
+use core::ffi::{c_int, c_uint, c_void};
+
+use vitasdk_sys::{
+    SCE_GXM_MEMORY_ATTRIB_READ, SCE_GXM_MEMORY_ATTRIB_RW, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+    SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, sceGxmMapFragmentUsseMemory, sceGxmMapMemory,
+    sceGxmMapVertexUsseMemory, sceGxmUnmapFragmentUsseMemory, sceGxmUnmapMemory,
+    sceGxmUnmapVertexUsseMemory, sceKernelAllocMemBlock, sceKernelFreeMemBlock,
+    sceKernelGetMemBlockBase,
+};
 
 use crate::{Error, check};
 
+// newlib's heap. vitasdk-sys covers the SCE libraries only, not the C library.
 unsafe extern "C" {
-    fn sceKernelAllocMemBlock(
-        name: *const c_char,
-        kind: u32,
-        size: u32,
-        opt: *const c_void,
-    ) -> c_int;
-    fn sceKernelGetMemBlockBase(uid: c_int, base: *mut *mut c_void) -> c_int;
-    fn sceKernelFreeMemBlock(uid: c_int) -> c_int;
-    fn sceGxmMapMemory(base: *mut c_void, size: u32, attributes: u32) -> c_int;
-    fn sceGxmUnmapMemory(base: *mut c_void) -> c_int;
-    fn sceGxmMapVertexUsseMemory(base: *mut c_void, size: u32, offset: *mut c_uint) -> c_int;
-    fn sceGxmUnmapVertexUsseMemory(base: *mut c_void) -> c_int;
-    fn sceGxmMapFragmentUsseMemory(base: *mut c_void, size: u32, offset: *mut c_uint) -> c_int;
-    fn sceGxmUnmapFragmentUsseMemory(base: *mut c_void) -> c_int;
     fn malloc(size: usize) -> *mut c_void;
     fn free(pointer: *mut c_void);
 }
@@ -39,11 +34,6 @@ pub enum Mapping {
     FragmentUsse,
 }
 
-const MEMBLOCK_TYPE_USER_CDRAM_RW: u32 = 0x0940_8060;
-const MEMBLOCK_TYPE_USER_RW_UNCACHE: u32 = 0x0C20_8060;
-const GXM_MEMORY_ATTRIB_READ: u32 = 1;
-const GXM_MEMORY_ATTRIB_RW: u32 = 3;
-
 /// A kernel memory block mapped for the GPU, unmapped and freed on drop. Drop it while GXM is still initialised.
 pub struct GpuBlock {
     uid: c_int,
@@ -57,15 +47,20 @@ pub struct GpuBlock {
 impl GpuBlock {
     pub fn new(kind: Kind, size: usize, mapping: Mapping) -> Result<Self, Error> {
         let (memblock_type, align) = match kind {
-            Kind::Cdram => (MEMBLOCK_TYPE_USER_CDRAM_RW, 256 * 1024),
-            Kind::Uncached => (MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * 1024),
+            Kind::Cdram => (SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 256 * 1024),
+            Kind::Uncached => (SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * 1024),
         };
         let size = size.next_multiple_of(align);
         let size_arg =
             u32::try_from(size).map_err(|_| Error::Invalid("memory block over 4 GiB"))?;
         // SAFETY: the name is a NUL-terminated literal and a null option pointer is documented as "no options".
         let uid = check("sceKernelAllocMemBlock", unsafe {
-            sceKernelAllocMemBlock(c"gxm".as_ptr(), memblock_type, size_arg, core::ptr::null())
+            sceKernelAllocMemBlock(
+                c"gxm".as_ptr(),
+                memblock_type,
+                size_arg,
+                core::ptr::null_mut(),
+            )
         })?;
         let mut block = Self {
             uid,
@@ -83,8 +78,10 @@ impl GpuBlock {
         // SAFETY: `base` and `size` describe the whole block, which stays mapped until Drop unmaps it.
         let mapped = unsafe {
             match mapping {
-                Mapping::Read => sceGxmMapMemory(block.base, size_arg, GXM_MEMORY_ATTRIB_READ),
-                Mapping::ReadWrite => sceGxmMapMemory(block.base, size_arg, GXM_MEMORY_ATTRIB_RW),
+                Mapping::Read => sceGxmMapMemory(block.base, size_arg, SCE_GXM_MEMORY_ATTRIB_READ),
+                Mapping::ReadWrite => {
+                    sceGxmMapMemory(block.base, size_arg, SCE_GXM_MEMORY_ATTRIB_RW)
+                }
                 Mapping::VertexUsse => {
                     sceGxmMapVertexUsseMemory(block.base, size_arg, &raw mut offset)
                 }

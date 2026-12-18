@@ -1,6 +1,35 @@
 //! A double-buffered 960x544 GXM renderer that draws textured, alpha-blended quads from GXP programs.
 
-use core::ffi::{c_char, c_int, c_uint, c_void};
+use core::ffi::{c_uint, c_void};
+
+use vitasdk_sys::{
+    SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, SCE_DISPLAY_SETBUF_NEXTFRAME, SCE_GXM_ATTRIBUTE_FORMAT_F32,
+    SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+    SCE_GXM_COLOR_MASK_ALL, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+    SCE_GXM_CULL_NONE, SCE_GXM_INDEX_FORMAT_U16, SCE_GXM_INDEX_SOURCE_INDEX_16BIT,
+    SCE_GXM_MULTISAMPLE_NONE, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
+    SCE_GXM_TEXTURE_ADDR_CLAMP, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
+    SceDisplayFrameBuf, SceGxmBlendInfo, SceGxmColorSurface, SceGxmContext, SceGxmContextParams,
+    SceGxmFragmentProgram, SceGxmInitializeParams, SceGxmProgram, SceGxmRenderTarget,
+    SceGxmRenderTargetParams, SceGxmShaderPatcher, SceGxmShaderPatcherId,
+    SceGxmShaderPatcherParams, SceGxmSyncObject, SceGxmTexture, SceGxmVertexAttribute,
+    SceGxmVertexProgram, SceGxmVertexStream, SceUID, sceDisplaySetFrameBuf,
+    sceDisplayWaitVblankStart, sceGxmBeginScene, sceGxmColorSurfaceInit, sceGxmCreateContext,
+    sceGxmCreateRenderTarget, sceGxmDestroyContext, sceGxmDestroyRenderTarget,
+    sceGxmDisplayQueueAddEntry, sceGxmDisplayQueueFinish, sceGxmDraw, sceGxmEndScene, sceGxmFinish,
+    sceGxmInitialize, sceGxmProgramCheck, sceGxmProgramFindParameterByName, sceGxmProgramGetSize,
+    sceGxmProgramParameterGetResourceIndex, sceGxmSetCullMode, sceGxmSetFragmentProgram,
+    sceGxmSetFragmentTexture, sceGxmSetVertexProgram, sceGxmSetVertexStream, sceGxmSetViewport,
+    sceGxmShaderPatcherCreate, sceGxmShaderPatcherCreateFragmentProgram,
+    sceGxmShaderPatcherCreateVertexProgram, sceGxmShaderPatcherDestroy,
+    sceGxmShaderPatcherRegisterProgram, sceGxmShaderPatcherReleaseFragmentProgram,
+    sceGxmShaderPatcherReleaseVertexProgram, sceGxmShaderPatcherUnregisterProgram,
+    sceGxmSyncObjectCreate, sceGxmSyncObjectDestroy, sceGxmTerminate, sceGxmTextureInitLinear,
+    sceGxmTextureSetMagFilter, sceGxmTextureSetMinFilter, sceGxmTextureSetUAddrMode,
+    sceGxmTextureSetVAddrMode,
+};
 
 use crate::memory::{GpuBlock, Kind, Mapping, patcher_alloc, patcher_free};
 use crate::{Error, check};
@@ -15,8 +44,6 @@ const BUFFERS: usize = 2;
 const VERTEX_BYTES: u16 = 16;
 const QUAD_INDICES: [u16; 4] = [0, 1, 2, 3];
 
-const DISPLAY_PIXELFORMAT_A8B8G8R8: u32 = 0;
-const DISPLAY_SETBUF_NEXTFRAME: c_int = 1;
 const PARAMETER_BUFFER_SIZE: u32 = 16 * 1024 * 1024;
 const CONTEXT_HOST_MEM_SIZE: usize = 2 * 1024;
 const VDM_RING_SIZE: usize = 128 * 1024;
@@ -25,240 +52,14 @@ const FRAGMENT_RING_SIZE: usize = 512 * 1024;
 const FRAGMENT_USSE_RING_SIZE: usize = 16 * 1024;
 const PATCHER_BUFFER_SIZE: usize = 64 * 1024;
 const PATCHER_USSE_SIZE: usize = 64 * 1024;
-const COLOR_FORMAT_A8B8G8R8: u32 = 0;
-const TEXTURE_FORMAT_A8B8G8R8: u32 = 0x0C00_0000;
-const COLOR_SURFACE_LINEAR: u32 = 0;
-const COLOR_SURFACE_SCALE_NONE: u32 = 0;
-const OUTPUT_REGISTER_SIZE_32BIT: u32 = 0;
-const OUTPUT_REGISTER_FORMAT_UCHAR4: u32 = 1;
-const MULTISAMPLE_NONE: u32 = 0;
-const ATTRIBUTE_FORMAT_F32: u8 = 9;
-const INDEX_SOURCE_INDEX_16BIT: u16 = 0;
-const PRIMITIVE_TRIANGLE_STRIP: u32 = 0x0C00_0000;
-const INDEX_FORMAT_U16: u32 = 0;
-const CULL_NONE: u32 = 0;
-const TEXTURE_FILTER_POINT: u32 = 0;
-const TEXTURE_ADDR_CLAMP: u32 = 2;
-/// An invalid UID asks sceGxm to allocate the render target's driver memory itself.
-const UID_INVALID: c_int = -1;
-/// `SceGxmBlendInfo` as its four bytes (GCC packs the 4-bit fields low nibble first): every channel written,
-/// colour = src * `src_alpha` + dst * (1 - `src_alpha`), alpha = src + dst * (1 - `src_alpha`).
-static BLEND_ALPHA_OVER: [u8; 4] = [0x0F, 0x11, 0x54, 0x51];
-
-type Handle = *mut c_void;
-
-#[repr(C)]
-struct InitializeParams {
-    flags: u32,
-    display_queue_max_pending_count: u32,
-    display_queue_callback: unsafe extern "C" fn(*const c_void),
-    display_queue_callback_data_size: u32,
-    parameter_buffer_size: u32,
-}
-
-#[repr(C)]
-struct ContextParams {
-    host_mem: *mut c_void,
-    host_mem_size: u32,
-    vdm_ring_buffer_mem: *mut c_void,
-    vdm_ring_buffer_mem_size: u32,
-    vertex_ring_buffer_mem: *mut c_void,
-    vertex_ring_buffer_mem_size: u32,
-    fragment_ring_buffer_mem: *mut c_void,
-    fragment_ring_buffer_mem_size: u32,
-    fragment_usse_ring_buffer_mem: *mut c_void,
-    fragment_usse_ring_buffer_mem_size: u32,
-    fragment_usse_ring_buffer_offset: u32,
-}
-const _: () = assert!(size_of::<ContextParams>() == 0x2C);
-
-#[repr(C)]
-struct RenderTargetParams {
-    flags: u32,
-    width: u16,
-    height: u16,
-    scenes_per_frame: u16,
-    multisample_mode: u16,
-    multisample_locations: u32,
-    driver_mem_block: c_int,
-}
-const _: () = assert!(size_of::<RenderTargetParams>() == 0x14);
-
-type UsseAlloc = unsafe extern "C" fn(*mut c_void, c_uint, *mut c_uint) -> *mut c_void;
-type UsseFree = unsafe extern "C" fn(*mut c_void, *mut c_void);
-
-#[repr(C)]
-struct ShaderPatcherParams {
-    user_data: *mut c_void,
-    host_alloc_callback: unsafe extern "C" fn(*mut c_void, c_uint) -> *mut c_void,
-    host_free_callback: unsafe extern "C" fn(*mut c_void, *mut c_void),
-    buffer_alloc_callback: Option<unsafe extern "C" fn(*mut c_void, c_uint) -> *mut c_void>,
-    buffer_free_callback: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
-    buffer_mem: *mut c_void,
-    buffer_mem_size: u32,
-    vertex_usse_alloc_callback: Option<UsseAlloc>,
-    vertex_usse_free_callback: Option<UsseFree>,
-    vertex_usse_mem: *mut c_void,
-    vertex_usse_mem_size: u32,
-    vertex_usse_offset: u32,
-    fragment_usse_alloc_callback: Option<UsseAlloc>,
-    fragment_usse_free_callback: Option<UsseFree>,
-    fragment_usse_mem: *mut c_void,
-    fragment_usse_mem_size: u32,
-    fragment_usse_offset: u32,
-}
-const _: () = assert!(size_of::<ShaderPatcherParams>() == 0x44);
-
-#[repr(C)]
-struct VertexAttribute {
-    stream_index: u16,
-    offset: u16,
-    format: u8,
-    component_count: u8,
-    reg_index: u16,
-}
-
-#[repr(C)]
-struct VertexStream {
-    stride: u16,
-    index_source: u16,
-}
-
-/// `SceGxmColorSurface`, opaque.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ColorSurface([u32; 12]);
-
-/// `SceGxmTexture`, opaque.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Texture([u32; 4]);
-
-#[repr(C)]
-struct DisplayFrameBuf {
-    size: u32,
-    base: *mut c_void,
-    pitch: u32,
-    pixelformat: u32,
-    width: u32,
-    height: u32,
-}
+/// `SCE_UID_INVALID_UID`, a cast macro bindgen leaves out of vitasdk-sys. As a render target's driver memory
+/// block, it asks sceGxm to allocate that memory itself.
+const UID_INVALID: SceUID = -1;
 
 /// What the display queue hands its callback for each flip.
 #[repr(C)]
 struct DisplayData {
     base: *mut c_void,
-}
-
-unsafe extern "C" {
-    fn sceGxmInitialize(params: *const InitializeParams) -> c_int;
-    fn sceGxmTerminate() -> c_int;
-    fn sceGxmCreateContext(params: *const ContextParams, context: *mut Handle) -> c_int;
-    fn sceGxmDestroyContext(context: Handle) -> c_int;
-    fn sceGxmCreateRenderTarget(params: *const RenderTargetParams, target: *mut Handle) -> c_int;
-    fn sceGxmDestroyRenderTarget(target: Handle) -> c_int;
-    fn sceGxmColorSurfaceInit(
-        surface: *mut ColorSurface,
-        format: u32,
-        surface_type: u32,
-        scale_mode: u32,
-        output_register_size: u32,
-        width: u32,
-        height: u32,
-        stride_in_pixels: u32,
-        data: *mut c_void,
-    ) -> c_int;
-    fn sceGxmSyncObjectCreate(sync: *mut Handle) -> c_int;
-    fn sceGxmSyncObjectDestroy(sync: Handle) -> c_int;
-    fn sceGxmShaderPatcherCreate(params: *const ShaderPatcherParams, patcher: *mut Handle)
-    -> c_int;
-    fn sceGxmShaderPatcherDestroy(patcher: Handle) -> c_int;
-    fn sceGxmProgramCheck(program: *const c_void) -> c_int;
-    fn sceGxmProgramGetSize(program: *const c_void) -> c_uint;
-    fn sceGxmProgramFindParameterByName(
-        program: *const c_void,
-        name: *const c_char,
-    ) -> *const c_void;
-    fn sceGxmProgramParameterGetResourceIndex(parameter: *const c_void) -> c_uint;
-    fn sceGxmShaderPatcherRegisterProgram(
-        patcher: Handle,
-        program: *const c_void,
-        id: *mut Handle,
-    ) -> c_int;
-    fn sceGxmShaderPatcherUnregisterProgram(patcher: Handle, id: Handle) -> c_int;
-    fn sceGxmShaderPatcherCreateVertexProgram(
-        patcher: Handle,
-        id: Handle,
-        attributes: *const VertexAttribute,
-        attribute_count: c_uint,
-        streams: *const VertexStream,
-        stream_count: c_uint,
-        program: *mut Handle,
-    ) -> c_int;
-    fn sceGxmShaderPatcherCreateFragmentProgram(
-        patcher: Handle,
-        id: Handle,
-        output_format: u32,
-        multisample_mode: u32,
-        blend_info: *const [u8; 4],
-        vertex_program: *const c_void,
-        program: *mut Handle,
-    ) -> c_int;
-    fn sceGxmShaderPatcherReleaseVertexProgram(patcher: Handle, program: Handle) -> c_int;
-    fn sceGxmShaderPatcherReleaseFragmentProgram(patcher: Handle, program: Handle) -> c_int;
-    fn sceGxmTextureInitLinear(
-        texture: *mut Texture,
-        data: *const c_void,
-        format: u32,
-        width: c_uint,
-        height: c_uint,
-        mip_count: c_uint,
-    ) -> c_int;
-    fn sceGxmTextureSetMinFilter(texture: *mut Texture, filter: u32) -> c_int;
-    fn sceGxmTextureSetMagFilter(texture: *mut Texture, filter: u32) -> c_int;
-    fn sceGxmTextureSetUAddrMode(texture: *mut Texture, mode: u32) -> c_int;
-    fn sceGxmTextureSetVAddrMode(texture: *mut Texture, mode: u32) -> c_int;
-    fn sceGxmBeginScene(
-        context: Handle,
-        flags: c_uint,
-        target: Handle,
-        valid_region: *const c_void,
-        vertex_sync: Handle,
-        fragment_sync: Handle,
-        color_surface: *const ColorSurface,
-        depth_stencil: *const c_void,
-    ) -> c_int;
-    fn sceGxmEndScene(
-        context: Handle,
-        vertex_notification: *const c_void,
-        fragment_notification: *const c_void,
-    ) -> c_int;
-    fn sceGxmSetViewport(
-        context: Handle,
-        x_offset: f32,
-        x_scale: f32,
-        y_offset: f32,
-        y_scale: f32,
-        z_offset: f32,
-        z_scale: f32,
-    );
-    fn sceGxmSetCullMode(context: Handle, mode: u32);
-    fn sceGxmSetVertexProgram(context: Handle, program: Handle);
-    fn sceGxmSetFragmentProgram(context: Handle, program: Handle);
-    fn sceGxmSetVertexStream(context: Handle, index: c_uint, data: *const c_void) -> c_int;
-    fn sceGxmSetFragmentTexture(context: Handle, index: c_uint, texture: *const Texture) -> c_int;
-    fn sceGxmDraw(
-        context: Handle,
-        primitive: u32,
-        index_format: u32,
-        indices: *const c_void,
-        count: c_uint,
-    ) -> c_int;
-    fn sceGxmFinish(context: Handle);
-    fn sceGxmDisplayQueueAddEntry(old: Handle, new: Handle, data: *const DisplayData) -> c_int;
-    fn sceGxmDisplayQueueFinish() -> c_int;
-    fn sceDisplaySetFrameBuf(frame: *const DisplayFrameBuf, sync: c_int) -> c_int;
-    fn sceDisplayWaitVblankStart() -> c_int;
 }
 
 /// A texture uploaded with [`Renderer::texture`].
@@ -277,21 +78,21 @@ pub struct ProgramsId(usize);
 struct Programs {
     /// The GXP copies stay alive while the patcher holds them registered.
     gxp: [Vec<u32>; 2],
-    ids: [Handle; 2],
-    vertex: Handle,
-    fragment: Handle,
+    ids: [SceGxmShaderPatcherId; 2],
+    vertex: *mut SceGxmVertexProgram,
+    fragment: *mut SceGxmFragmentProgram,
     texture_unit: c_uint,
 }
 
 /// GXM, initialised with one context, one render target, two display buffers and a shader patcher.
 pub struct Renderer {
-    context: Handle,
-    target: Handle,
-    patcher: Handle,
+    context: *mut SceGxmContext,
+    target: *mut SceGxmRenderTarget,
+    patcher: *mut SceGxmShaderPatcher,
     programs: Vec<Programs>,
-    surfaces: [ColorSurface; BUFFERS],
-    syncs: [Handle; BUFFERS],
-    textures: Vec<Texture>,
+    surfaces: [SceGxmColorSurface; BUFFERS],
+    syncs: [*mut SceGxmSyncObject; BUFFERS],
+    textures: Vec<SceGxmTexture>,
     quads: Vec<*const c_void>,
     indices: *const c_void,
     /// The buffer last queued for display; the next frame draws into the other one.
@@ -308,12 +109,12 @@ impl Renderer {
     /// # Errors
     /// The first SCE call that fails.
     pub fn new() -> Result<Self, Error> {
-        let params = InitializeParams {
+        let params = SceGxmInitializeParams {
             flags: 0,
-            display_queue_max_pending_count: 2,
-            display_queue_callback: display_callback,
-            display_queue_callback_data_size: u32::try_from(size_of::<DisplayData>()).unwrap_or(4),
-            parameter_buffer_size: PARAMETER_BUFFER_SIZE,
+            displayQueueMaxPendingCount: 2,
+            displayQueueCallback: Some(display_callback),
+            displayQueueCallbackDataSize: u32::try_from(size_of::<DisplayData>()).unwrap_or(4),
+            parameterBufferSize: PARAMETER_BUFFER_SIZE,
         };
         // SAFETY: `params` is a valid InitializeParams and the callback matches its contract.
         check("sceGxmInitialize", unsafe {
@@ -324,7 +125,8 @@ impl Renderer {
             target: core::ptr::null_mut(),
             patcher: core::ptr::null_mut(),
             programs: Vec::new(),
-            surfaces: [ColorSurface([0; 12]); BUFFERS],
+            // SAFETY: SceGxmColorSurface is plain words; sceGxmColorSurfaceInit fills it before use.
+            surfaces: [unsafe { core::mem::zeroed() }; BUFFERS],
             syncs: [core::ptr::null_mut(); BUFFERS],
             textures: Vec::new(),
             quads: Vec::new(),
@@ -351,10 +153,10 @@ impl Renderer {
             check("sceGxmColorSurfaceInit", unsafe {
                 sceGxmColorSurfaceInit(
                     &raw mut self.surfaces[index],
-                    COLOR_FORMAT_A8B8G8R8,
-                    COLOR_SURFACE_LINEAR,
-                    COLOR_SURFACE_SCALE_NONE,
-                    OUTPUT_REGISTER_SIZE_32BIT,
+                    SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                    SCE_GXM_COLOR_SURFACE_LINEAR,
+                    SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
                     WIDTH,
                     HEIGHT,
                     PITCH,
@@ -379,18 +181,18 @@ impl Renderer {
             FRAGMENT_USSE_RING_SIZE,
             Mapping::FragmentUsse,
         )?;
-        let params = ContextParams {
-            host_mem: self.host_memory.as_mut_ptr().cast(),
-            host_mem_size: size_u32(CONTEXT_HOST_MEM_SIZE)?,
-            vdm_ring_buffer_mem: vdm.base(),
-            vdm_ring_buffer_mem_size: size_u32(vdm.size())?,
-            vertex_ring_buffer_mem: vertex.base(),
-            vertex_ring_buffer_mem_size: size_u32(vertex.size())?,
-            fragment_ring_buffer_mem: fragment.base(),
-            fragment_ring_buffer_mem_size: size_u32(fragment.size())?,
-            fragment_usse_ring_buffer_mem: fragment_usse.base(),
-            fragment_usse_ring_buffer_mem_size: size_u32(fragment_usse.size())?,
-            fragment_usse_ring_buffer_offset: fragment_usse.usse_offset,
+        let params = SceGxmContextParams {
+            hostMem: self.host_memory.as_mut_ptr().cast(),
+            hostMemSize: size_u32(CONTEXT_HOST_MEM_SIZE)?,
+            vdmRingBufferMem: vdm.base(),
+            vdmRingBufferMemSize: size_u32(vdm.size())?,
+            vertexRingBufferMem: vertex.base(),
+            vertexRingBufferMemSize: size_u32(vertex.size())?,
+            fragmentRingBufferMem: fragment.base(),
+            fragmentRingBufferMemSize: size_u32(fragment.size())?,
+            fragmentUsseRingBufferMem: fragment_usse.base(),
+            fragmentUsseRingBufferMemSize: size_u32(fragment_usse.size())?,
+            fragmentUsseRingBufferOffset: fragment_usse.usse_offset,
         };
         self.blocks.extend([vdm, vertex, fragment, fragment_usse]);
         // SAFETY: every buffer in `params` is mapped and owned by `self` until Drop, after the context is destroyed.
@@ -401,14 +203,14 @@ impl Renderer {
     }
 
     fn create_target(&mut self) -> Result<(), Error> {
-        let params = RenderTargetParams {
+        let params = SceGxmRenderTargetParams {
             flags: 0,
             width: u16::try_from(WIDTH).unwrap_or(u16::MAX),
             height: u16::try_from(HEIGHT).unwrap_or(u16::MAX),
-            scenes_per_frame: 1,
-            multisample_mode: 0,
-            multisample_locations: 0,
-            driver_mem_block: UID_INVALID,
+            scenesPerFrame: 1,
+            multisampleMode: 0,
+            multisampleLocations: 0,
+            driverMemBlock: UID_INVALID,
         };
         // SAFETY: `params` is valid and the out-pointer is writable.
         check("sceGxmCreateRenderTarget", unsafe {
@@ -422,24 +224,24 @@ impl Renderer {
         let vertex_usse = GpuBlock::new(Kind::Uncached, PATCHER_USSE_SIZE, Mapping::VertexUsse)?;
         let fragment_usse =
             GpuBlock::new(Kind::Uncached, PATCHER_USSE_SIZE, Mapping::FragmentUsse)?;
-        let params = ShaderPatcherParams {
-            user_data: core::ptr::null_mut(),
-            host_alloc_callback: patcher_alloc,
-            host_free_callback: patcher_free,
-            buffer_alloc_callback: None,
-            buffer_free_callback: None,
-            buffer_mem: buffer.base(),
-            buffer_mem_size: size_u32(buffer.size())?,
-            vertex_usse_alloc_callback: None,
-            vertex_usse_free_callback: None,
-            vertex_usse_mem: vertex_usse.base(),
-            vertex_usse_mem_size: size_u32(vertex_usse.size())?,
-            vertex_usse_offset: vertex_usse.usse_offset,
-            fragment_usse_alloc_callback: None,
-            fragment_usse_free_callback: None,
-            fragment_usse_mem: fragment_usse.base(),
-            fragment_usse_mem_size: size_u32(fragment_usse.size())?,
-            fragment_usse_offset: fragment_usse.usse_offset,
+        let params = SceGxmShaderPatcherParams {
+            userData: core::ptr::null_mut(),
+            hostAllocCallback: Some(patcher_alloc),
+            hostFreeCallback: Some(patcher_free),
+            bufferAllocCallback: None,
+            bufferFreeCallback: None,
+            bufferMem: buffer.base(),
+            bufferMemSize: size_u32(buffer.size())?,
+            vertexUsseAllocCallback: None,
+            vertexUsseFreeCallback: None,
+            vertexUsseMem: vertex_usse.base(),
+            vertexUsseMemSize: size_u32(vertex_usse.size())?,
+            vertexUsseOffset: vertex_usse.usse_offset,
+            fragmentUsseAllocCallback: None,
+            fragmentUsseFreeCallback: None,
+            fragmentUsseMem: fragment_usse.base(),
+            fragmentUsseMemSize: size_u32(fragment_usse.size())?,
+            fragmentUsseOffset: fragment_usse.usse_offset,
         };
         self.blocks.extend([buffer, vertex_usse, fragment_usse]);
         // SAFETY: the memory in `params` is mapped and owned by `self` until Drop, after the patcher is destroyed.
@@ -476,27 +278,28 @@ impl Renderer {
             })?;
         }
         let [vertex_header, fragment_header] =
-            [0, 1].map(|stage| programs.gxp[stage].as_ptr().cast::<c_void>());
+            [0, 1].map(|stage| programs.gxp[stage].as_ptr().cast::<SceGxmProgram>());
         let attributes = [
-            VertexAttribute {
-                stream_index: 0,
+            SceGxmVertexAttribute {
+                streamIndex: 0,
                 offset: 0,
-                format: ATTRIBUTE_FORMAT_F32,
-                component_count: 2,
-                reg_index: resource_index(vertex_header, c"aPosition")?,
+                format: u8::try_from(SCE_GXM_ATTRIBUTE_FORMAT_F32).unwrap_or(0),
+                componentCount: 2,
+                regIndex: resource_index(vertex_header, c"aPosition")?,
             },
-            VertexAttribute {
-                stream_index: 0,
+            SceGxmVertexAttribute {
+                streamIndex: 0,
                 offset: 8,
-                format: ATTRIBUTE_FORMAT_F32,
-                component_count: 2,
-                reg_index: resource_index(vertex_header, c"aTexcoord")?,
+                format: u8::try_from(SCE_GXM_ATTRIBUTE_FORMAT_F32).unwrap_or(0),
+                componentCount: 2,
+                regIndex: resource_index(vertex_header, c"aTexcoord")?,
             },
         ];
-        let stream = VertexStream {
+        let stream = SceGxmVertexStream {
             stride: VERTEX_BYTES,
-            index_source: INDEX_SOURCE_INDEX_16BIT,
+            indexSource: u16::try_from(SCE_GXM_INDEX_SOURCE_INDEX_16BIT).unwrap_or(0),
         };
+        let blend = alpha_over();
         // SAFETY: the program id is registered, the arrays hold the counts passed, and the out-pointer is valid.
         check("sceGxmShaderPatcherCreateVertexProgram", unsafe {
             sceGxmShaderPatcherCreateVertexProgram(
@@ -509,14 +312,14 @@ impl Renderer {
                 &raw mut programs.vertex,
             )
         })?;
-        // SAFETY: as above; the blend info is four bytes and the vertex header is the registered vertex GXP.
+        // SAFETY: as above; the vertex header is the registered vertex GXP.
         check("sceGxmShaderPatcherCreateFragmentProgram", unsafe {
             sceGxmShaderPatcherCreateFragmentProgram(
                 self.patcher,
                 programs.ids[1],
-                OUTPUT_REGISTER_FORMAT_UCHAR4,
-                MULTISAMPLE_NONE,
-                &raw const BLEND_ALPHA_OVER,
+                SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                SCE_GXM_MULTISAMPLE_NONE,
+                &raw const blend,
                 vertex_header,
                 &raw mut programs.fragment,
             )
@@ -535,13 +338,14 @@ impl Renderer {
         }
         let mut block = GpuBlock::new(Kind::Uncached, rgba.len(), Mapping::Read)?;
         block.write(rgba)?;
-        let mut texture = Texture([0; 4]);
+        // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
+        let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
         // SAFETY: the block holds width x height A8B8G8R8 texels and stays mapped while `self` lives.
         check("sceGxmTextureInitLinear", unsafe {
             sceGxmTextureInitLinear(
                 &raw mut texture,
                 block.base(),
-                TEXTURE_FORMAT_A8B8G8R8,
+                SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
                 width,
                 height,
                 0,
@@ -551,19 +355,19 @@ impl Renderer {
         unsafe {
             check(
                 "sceGxmTextureSetMinFilter",
-                sceGxmTextureSetMinFilter(&raw mut texture, TEXTURE_FILTER_POINT),
+                sceGxmTextureSetMinFilter(&raw mut texture, SCE_GXM_TEXTURE_FILTER_POINT),
             )?;
             check(
                 "sceGxmTextureSetMagFilter",
-                sceGxmTextureSetMagFilter(&raw mut texture, TEXTURE_FILTER_POINT),
+                sceGxmTextureSetMagFilter(&raw mut texture, SCE_GXM_TEXTURE_FILTER_POINT),
             )?;
             check(
                 "sceGxmTextureSetUAddrMode",
-                sceGxmTextureSetUAddrMode(&raw mut texture, TEXTURE_ADDR_CLAMP),
+                sceGxmTextureSetUAddrMode(&raw mut texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
             )?;
             check(
                 "sceGxmTextureSetVAddrMode",
-                sceGxmTextureSetVAddrMode(&raw mut texture, TEXTURE_ADDR_CLAMP),
+                sceGxmTextureSetVAddrMode(&raw mut texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
             )?;
         }
         self.blocks.push(block);
@@ -627,7 +431,11 @@ impl Renderer {
         };
         // SAFETY: both sync objects are live; GXM copies `data` before returning.
         check("sceGxmDisplayQueueAddEntry", unsafe {
-            sceGxmDisplayQueueAddEntry(self.syncs[self.front], self.syncs[back], &raw const data)
+            sceGxmDisplayQueueAddEntry(
+                self.syncs[self.front],
+                self.syncs[back],
+                (&raw const data).cast(),
+            )
         })?;
         self.front = back;
         Ok(())
@@ -647,7 +455,7 @@ impl Renderer {
                 0.5,
                 0.5,
             );
-            sceGxmSetCullMode(self.context, CULL_NONE);
+            sceGxmSetCullMode(self.context, SCE_GXM_CULL_NONE);
             sceGxmSetVertexProgram(self.context, programs.vertex);
             sceGxmSetFragmentProgram(self.context, programs.fragment);
         }
@@ -671,8 +479,8 @@ impl Renderer {
                     "sceGxmDraw",
                     sceGxmDraw(
                         self.context,
-                        PRIMITIVE_TRIANGLE_STRIP,
-                        INDEX_FORMAT_U16,
+                        SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
+                        SCE_GXM_INDEX_FORMAT_U16,
                         self.indices,
                         4,
                     ),
@@ -740,17 +548,17 @@ impl Drop for Renderer {
 unsafe extern "C" fn display_callback(data: *const c_void) {
     // SAFETY: GXM passes the DisplayData copied by sceGxmDisplayQueueAddEntry.
     let base = unsafe { (*data.cast::<DisplayData>()).base };
-    let frame = DisplayFrameBuf {
-        size: u32::try_from(size_of::<DisplayFrameBuf>()).unwrap_or(0),
+    let frame = SceDisplayFrameBuf {
+        size: u32::try_from(size_of::<SceDisplayFrameBuf>()).unwrap_or(0),
         base,
         pitch: PITCH,
-        pixelformat: DISPLAY_PIXELFORMAT_A8B8G8R8,
+        pixelformat: SCE_DISPLAY_PIXELFORMAT_A8B8G8R8,
         width: WIDTH,
         height: HEIGHT,
     };
     // SAFETY: `frame` describes a display buffer the renderer keeps mapped until the queue drains.
     unsafe {
-        sceDisplaySetFrameBuf(&raw const frame, DISPLAY_SETBUF_NEXTFRAME);
+        sceDisplaySetFrameBuf(&raw const frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
         sceDisplayWaitVblankStart();
     }
 }
@@ -768,13 +576,13 @@ fn to_words(gxp: &[u8]) -> Vec<u32> {
 }
 
 /// Returns the program header after sceGxmProgramCheck and a size check pass.
-fn checked_program(program: &[u32]) -> Result<*const c_void, Error> {
+fn checked_program(program: &[u32]) -> Result<*const SceGxmProgram, Error> {
     const HEADER_BYTES: usize = 0x20;
     let available = size_of_val(program);
     if available < HEADER_BYTES {
         return Err(Error::Invalid("GXP shorter than its header"));
     }
-    let header = program.as_ptr().cast::<c_void>();
+    let header = program.as_ptr().cast::<SceGxmProgram>();
     // SAFETY: at least a header's worth of bytes is readable at `header`.
     check("sceGxmProgramCheck", unsafe { sceGxmProgramCheck(header) })?;
     // SAFETY: the header passed sceGxmProgramCheck.
@@ -785,7 +593,7 @@ fn checked_program(program: &[u32]) -> Result<*const c_void, Error> {
     Ok(header)
 }
 
-fn resource_index(program: *const c_void, name: &core::ffi::CStr) -> Result<u16, Error> {
+fn resource_index(program: *const SceGxmProgram, name: &core::ffi::CStr) -> Result<u16, Error> {
     // SAFETY: `program` is a checked, registered GXP and `name` is NUL-terminated.
     let parameter = unsafe { sceGxmProgramFindParameterByName(program, name.as_ptr()) };
     if parameter.is_null() {
@@ -794,6 +602,23 @@ fn resource_index(program: *const c_void, name: &core::ffi::CStr) -> Result<u16,
     // SAFETY: `parameter` belongs to `program`.
     let index = unsafe { sceGxmProgramParameterGetResourceIndex(parameter) };
     u16::try_from(index).map_err(|_| Error::Invalid("resource index over 16 bits"))
+}
+
+/// Every channel written, colour = src * `src_alpha` + dst * (1 - `src_alpha`), alpha = src + dst * (1 - `src_alpha`).
+fn alpha_over() -> SceGxmBlendInfo {
+    let nibble = |value: u32| u8::try_from(value).unwrap_or(0);
+    SceGxmBlendInfo {
+        colorMask: nibble(SCE_GXM_COLOR_MASK_ALL),
+        _bitfield_align_1: [],
+        _bitfield_1: SceGxmBlendInfo::new_bitfield_1(
+            nibble(SCE_GXM_BLEND_FUNC_ADD),
+            nibble(SCE_GXM_BLEND_FUNC_ADD),
+            nibble(SCE_GXM_BLEND_FACTOR_SRC_ALPHA),
+            nibble(SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
+            nibble(SCE_GXM_BLEND_FACTOR_ONE),
+            nibble(SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA),
+        ),
+    }
 }
 
 fn size_u32(size: usize) -> Result<u32, Error> {

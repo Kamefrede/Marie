@@ -1,18 +1,15 @@
-//! Safe wrappers over the Vita system calls the probe needs, declared here instead of through a binding crate.
+//! Safe wrappers over the Vita system calls the probe needs, through the `vitasdk-sys` bindings.
 #![cfg(target_os = "vita")]
 
 mod gxm;
 mod memory;
 
-use core::ffi::{c_char, c_int};
+use core::ffi::c_int;
 use core::fmt;
 
 pub use gxm::{ProgramsId, QuadId, Renderer, TextureId};
 
-unsafe extern "C" {
-    fn sceDisplayWaitVblankStart() -> c_int;
-    fn sceClibPrintf(format: *const c_char, ...) -> c_int;
-}
+use vitasdk_sys::{sceClibPrintf, sceDisplayWaitVblankStart};
 
 /// Why a platform call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]

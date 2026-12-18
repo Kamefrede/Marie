@@ -13,3 +13,11 @@ all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 undocumented_unsafe_blocks = "deny"
+
+[target.'cfg(target_os = "vita")'.dependencies]
+vitasdk-sys = { version = "0.3.3", features = [
+    "SceDisplay_stub",
+    "SceGxm_stub",
+    "SceLibKernel_stub",
+    "SceSysmem_stub",
+] }
