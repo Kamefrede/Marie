@@ -6,9 +6,11 @@
 //!   `LIGHT_TAP` as a single-instance lock; on `ERROR_ALREADY_EXISTS` (183) it skips startup and shuts down.
 //! - `gate`: the return value of the route-clear gate (`0x53f1e0`); 0 sends startup straight to shutdown.
 //! - `exit`: the code passed to `ExitProcess` or `TerminateProcess`.
-//! - `io`: `ReadFile`, `SetFilePointer`, `SetFilePointerEx` and `CloseHandle` on an archive handle (a `dataN.dat`
-//!   open), first `MAX_IO_EVENTS` only, then one `io_cap` event. The mount phase, up to the route-clear gate, only
-//!   counts: `io_mount` gives its calls per API and bytes read when the gate runs (run 9: 5,361 events).
+//! - `io_file`: per archive handle (a `dataN.dat` open), its path, calls per API (`ReadFile`, `SetFilePointer`,
+//!   `SetFilePointerEx`, `CloseHandle`) and bytes read. Written when the handle closes, and every 10 s (by
+//!   the watch thread) for an open handle whose counts changed: per-read events hit a 32,768-event cap within
+//!   10 s of run 11a. The mount phase, up to the route-clear gate, only counts: `io_mount` gives its calls per API
+//!   and bytes read when the gate runs (run 9: 5,361 events).
 //! - `thread`: each `CreateThread` start address, flags and result.
 //! - `cs_init`: each `InitializeCriticalSection*` address and caller, first `MAX_CS_EVENTS` only.
 //! - `cs_enter_bad`: an `EnterCriticalSection` on a null pointer or a section whose `DebugInfo` is 0, which an
@@ -22,7 +24,6 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::TypedDetour;
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
-use windows_sys::Win32::Storage::FileSystem::{FILE_CURRENT, SetFilePointerEx};
 
 use crate::{fault, iat, trace};
 
@@ -30,7 +31,6 @@ use crate::{fault, iat, trace};
 const ROUTE_GATE: usize = 0x0053_f1e0;
 const INVALID_HANDLE: isize = -1;
 /// Run 8's archive mount alone filled a 4,096-event cap by 0.7 s; this leaves room for a 90 s run's scene reads.
-const MAX_IO_EVENTS: u32 = 32_768;
 const MAX_CS_EVENTS: u32 = 512;
 const IO_APIS: [&str; 4] = [
     "ReadFile",
@@ -75,14 +75,44 @@ static INITIALIZE_CS: OnceLock<CriticalSectionFn> = OnceLock::new();
 static INITIALIZE_CS_SPIN: OnceLock<InitializeWithSpin> = OnceLock::new();
 static ENTER_CS: OnceLock<CriticalSectionFn> = OnceLock::new();
 /// Open archive handles; the engine keeps at most a few per archive.
-static ARCHIVES: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-static IO_EVENTS: AtomicU32 = AtomicU32::new(0);
+static ARCHIVES: Mutex<Vec<Archive>> = Mutex::new(Vec::new());
 /// Archive io before the route-clear gate is the mount: counted, not logged.
 static MOUNTING: AtomicBool = AtomicBool::new(true);
 static MOUNT_CALLS: [AtomicU32; IO_APIS.len()] = [const { AtomicU32::new(0) }; IO_APIS.len()];
 static MOUNT_BYTES: AtomicU64 = AtomicU64::new(0);
 static CS_EVENTS: AtomicU32 = AtomicU32::new(0);
 static BAD_CS_EVENTS: AtomicU32 = AtomicU32::new(0);
+
+/// One open archive handle and its io since the mount ended.
+struct Archive {
+    handle: isize,
+    path: String,
+    calls: [u32; IO_APIS.len()],
+    bytes_read: u64,
+    /// Total calls at the last `io_file` event, so a flush skips an idle handle.
+    reported: u32,
+}
+
+impl Archive {
+    fn total(&self) -> u32 {
+        self.calls.iter().sum()
+    }
+
+    fn event(&self, open: bool) -> String {
+        let calls = IO_APIS
+            .iter()
+            .zip(self.calls)
+            .map(|(api, count)| format!("\"{api}\":{count}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "\"ev\":\"io_file\",\"handle\":{},\"path\":{},\"open\":{open},\"calls\":{{{calls}}},\"bytes_read\":{}",
+            self.handle,
+            trace::string(&self.path),
+            self.bytes_read
+        )
+    }
+}
 
 /// Runs in `DllMain`: patches the imports and adds the fault handler. Logs one `iat` event per import.
 pub fn attach() {
@@ -235,7 +265,13 @@ extern "system" fn create_file_w_hook(
         ARCHIVES
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(handle);
+            .push(Archive {
+                handle,
+                path: text,
+                calls: [0; IO_APIS.len()],
+                bytes_read: 0,
+                reported: 0,
+            });
     }
     handle
 }
@@ -258,7 +294,8 @@ fn is_archive_handle(handle: isize) -> bool {
     ARCHIVES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .contains(&handle)
+        .iter()
+        .any(|archive| archive.handle == handle)
 }
 
 /// Ends the mount phase once and logs its `io_mount` summary. `reason` says what ended it.
@@ -279,34 +316,39 @@ pub fn end_mount(reason: &str) {
     ));
 }
 
-/// Counts one archive io call during the mount, or logs it as an `io` event while under the cap, keeping the
-/// host's last error. `api` indexes `IO_APIS`; `fields` is only formatted when the event is written.
-fn log_io(api: usize, bytes_read: u32, fields: impl FnOnce() -> String) {
+/// Counts one archive io call: into the mount totals while mounting, else into the handle's own. `api` indexes
+/// `IO_APIS`. Takes no trace lock, so the host's last error is untouched.
+fn log_io(handle: isize, api: usize, bytes_read: u32) {
     if MOUNTING.load(Ordering::Relaxed) {
         MOUNT_CALLS[api].fetch_add(1, Ordering::Relaxed);
         MOUNT_BYTES.fetch_add(u64::from(bytes_read), Ordering::Relaxed);
         return;
     }
-    let logged = IO_EVENTS.fetch_add(1, Ordering::Relaxed);
-    if logged > MAX_IO_EVENTS {
-        return;
+    let mut archives = ARCHIVES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(archive) = archives.iter_mut().find(|archive| archive.handle == handle) {
+        archive.calls[api] += 1;
+        archive.bytes_read += u64::from(bytes_read);
     }
-    // SAFETY: reads the calling thread's last-error value.
-    let error = unsafe { GetLastError() };
-    if logged == MAX_IO_EVENTS {
-        trace::event(&format!("\"ev\":\"io_cap\",\"max\":{MAX_IO_EVENTS}"));
-    } else {
-        trace::event(&format!("\"ev\":\"io\",{},\"error\":{error}", fields()));
-    }
-    // SAFETY: restores the value read above.
-    unsafe { SetLastError(error) };
+    drop(archives);
 }
 
-fn file_position(handle: isize) -> i64 {
-    let mut position = -1;
-    // SAFETY: a zero move from the current position only reports it; this DLL's own import, not the host's slot.
-    unsafe { SetFilePointerEx(handle as _, 0, &raw mut position, FILE_CURRENT) };
-    position
+/// Writes one `io_file` event per open archive handle whose counts changed since its last one. The watch thread
+/// calls it every `IO_FLUSH`.
+pub fn flush_io() {
+    let events: Vec<String> = {
+        let mut archives = ARCHIVES.lock().unwrap_or_else(PoisonError::into_inner);
+        archives
+            .iter_mut()
+            .filter(|archive| archive.total() != archive.reported)
+            .map(|archive| {
+                archive.reported = archive.total();
+                archive.event(true)
+            })
+            .collect()
+    };
+    for event in events {
+        trace::event(&event);
+    }
 }
 
 extern "system" fn read_file_hook(
@@ -319,25 +361,12 @@ extern "system" fn read_file_hook(
     let original = READ_FILE
         .get()
         .expect("the original is stored in DllMain, before the host makes its first call");
-    if !is_archive_handle(handle) {
-        return original(handle, buffer, size, read, overlapped);
-    }
-    // SAFETY: GetLastError and SetLastError only touch the calling thread's value.
-    let saved = unsafe { GetLastError() };
-    let offset = file_position(handle);
-    // SAFETY: as above.
-    unsafe { SetLastError(saved) };
     let ok = original(handle, buffer, size, read, overlapped);
-    // SAFETY: ReadFile's contract: `read` is null or points at a u32 it has written.
-    let count = unsafe { read.as_ref() }.copied();
-    log_io(0, count.unwrap_or(0), || {
-        format!(
-            "\"api\":\"ReadFile\",\"handle\":{handle},\"offset\":{offset},\"size\":{size},\"read\":{},\"overlapped\":{},\"ok\":{}",
-            count.map_or_else(|| "null".to_owned(), |count| count.to_string()),
-            !overlapped.is_null(),
-            ok != 0
-        )
-    });
+    if is_archive_handle(handle) {
+        // SAFETY: ReadFile's contract: `read` is null or points at a u32 it has written.
+        let count = unsafe { read.as_ref() }.copied();
+        log_io(handle, 0, count.unwrap_or(0));
+    }
     ok
 }
 
@@ -350,19 +379,9 @@ extern "system" fn set_file_pointer_hook(
     let original = SET_FILE_POINTER
         .get()
         .expect("the original is stored in DllMain, before the host makes its first call");
-    // SAFETY: SetFilePointer's contract: `high` is null or points at the high half of the distance.
-    let high_in = unsafe { high.as_ref() }.copied();
     let result = original(handle, low, high, method);
     if is_archive_handle(handle) {
-        // SAFETY: as above; on return it holds the new position's high half.
-        let high_out = unsafe { high.as_ref() }.copied();
-        log_io(1, 0, || {
-            format!(
-                "\"api\":\"SetFilePointer\",\"handle\":{handle},\"low\":{low},\"high\":{},\"method\":{method},\"result\":{result},\"high_out\":{}",
-                high_in.map_or_else(|| "null".to_owned(), |high| high.to_string()),
-                high_out.map_or_else(|| "null".to_owned(), |high| high.to_string())
-            )
-        });
+        log_io(handle, 1, 0);
     }
     result
 }
@@ -378,15 +397,7 @@ extern "system" fn set_file_pointer_ex_hook(
         .expect("the original is stored in DllMain, before the host makes its first call");
     let ok = original(handle, distance, position, method);
     if is_archive_handle(handle) {
-        // SAFETY: SetFilePointerEx's contract: `position` is null or receives the new position.
-        let reached = unsafe { position.as_ref() }.copied();
-        log_io(2, 0, || {
-            format!(
-                "\"api\":\"SetFilePointerEx\",\"handle\":{handle},\"distance\":{distance},\"method\":{method},\"position\":{},\"ok\":{}",
-                reached.map_or_else(|| "null".to_owned(), |reached| reached.to_string()),
-                ok != 0
-            )
-        });
+        log_io(handle, 2, 0);
     }
     ok
 }
@@ -395,21 +406,24 @@ extern "system" fn close_handle_hook(handle: isize) -> i32 {
     let original = CLOSE_HANDLE
         .get()
         .expect("the original is stored in DllMain, before the host makes its first call");
-    let was_archive = {
+    if is_archive_handle(handle) {
+        log_io(handle, 3, 0);
+    }
+    let closed = {
         let mut archives = ARCHIVES.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = archives.iter().position(|&open| open == handle);
+        let index = archives.iter().position(|archive| archive.handle == handle);
         let removed = index.map(|index| archives.swap_remove(index));
         drop(archives);
-        removed.is_some()
+        removed
     };
     let ok = original(handle);
-    if was_archive {
-        log_io(3, 0, || {
-            format!(
-                "\"api\":\"CloseHandle\",\"handle\":{handle},\"ok\":{}",
-                ok != 0
-            )
-        });
+    // An archive closed during the mount is in `io_mount`'s totals already.
+    if let Some(archive) = closed.filter(|_| !MOUNTING.load(Ordering::Relaxed)) {
+        // SAFETY: reads the calling thread's last-error value.
+        let error = unsafe { GetLastError() };
+        trace::event(&archive.event(false));
+        // SAFETY: restores the value read above.
+        unsafe { SetLastError(error) };
     }
     ok
 }

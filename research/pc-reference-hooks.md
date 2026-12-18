@@ -214,3 +214,48 @@ then those chunks. Any slot works, quick save included (`WM_COMMAND` 40040). Its
 (`0x63ad56` with `CSIDL_PERSONAL`, `0x63adaf` with `CSIDL_APPDATA`). The proxy's `saves.rs` answers both folders
 inside `MARIE_RECORDER_SAVE_ROOT`, so a run can boot with a prepared `global.dat` (for example with `g_pro`, read by
 `title.nut` through the global-variable lookup `0x63b480`) while the player's own save stays untouched.
+
+## Advancing a message at normal pace
+
+Static reading of `malie_fabula.exe` (slice 12), partial. Run 11a held Shift+Ctrl for 3 s: the skip check
+`0x5096f0` then passed at every wait it met, 643 tags ran in about 3 s, and the script stopped at a later movie wait
+(`cancel_on` 1 from 21 s) where the posted clicks changed nothing. So the chord suits movie waits only.
+
+- `ImageWnd`'s dispatcher `0x62c160` passes mouse and key messages on while `0x7aeb60` is set (run 11a: set the
+  whole run). A `WM_KEYDOWN` first goes to `0x51b850`, `0x501ea0` and the key-config table `0x62c870`. Then the focus
+  widget (`0x6211d0`) gets it: one with flag `0x2000` takes Return, Space and `Z` (`0x5a`), all as Return
+  (`0x62c2a5`).
+- Mouse messages go to the captured widget (`0x6211e0`) through `0x6218e0`, with the lParam position (`0x62c37c`).
+- Not traced: which widget waits for a message and which of these it accepts. Slice 12's plan clicks `ImageWnd`
+  every 2 s real after one short chord. A run shows whether clicks advance; Return to `ImageWnd` is the next try.
+
+## Glyph rendering
+
+FreeType is linked into the exe. `0x50d560` (`FreeType: init`) calls `FT_Init_FreeType` (`0x5c9140`) with the
+library at `0x7e56a8`; the lock `0x7e5690` guards it.
+
+| VA | Function | Anchor |
+|---|---|---|
+| `0x5c9d90` | `FT_Get_Char_Index(face, charcode)` | reads `face->charmap` (`+0x5c`) |
+| `0x5cca80` | `FT_Set_Char_Size(face, 0, size << 6, 0, 0)` | engine calls at `0x50cc3c`, `0x50cf30`, `0x50d3c9` |
+| `0x5ca5b0` | `FT_Load_Glyph(face, index, flags)` | reads `face->glyph` (`+0x54`), `face->size` (`+0x58`), `face->driver` (`+0x60`) |
+| `0x5d0070` | `FT_Get_Glyph(slot, &glyph)` | |
+| `0x5d0130` | `FT_Glyph_Copy` | |
+| `0x5d03a0` | `FT_Glyph_Transform(glyph, &matrix, &delta)` | |
+| `0x5d01d0` | `FT_Glyph_To_Bitmap(&glyph, mode, origin, destroy)` | only caller in the engine `0x50d128` |
+| `0x5e7d20` | CFF driver init | stores `hinting_engine` 1 (Adobe) and `no_stem_darkening` 0, then the darkening parameters 500, 400, 1000, 275, 1667, 275, 2333, 0 |
+
+- **Draw** (`0x50cf..`-`0x50d2f4`): per character, `FT_Get_Char_Index`, then `FT_Load_Glyph` with flags `0x2`
+  (`FT_LOAD_NO_HINTING`), or `0x12` (`NO_HINTING | VERTICAL_LAYOUT`) for vertical text, whose glyph index comes from
+  `0x50d930` under the lock. Then `FT_Get_Glyph`, `FT_Glyph_Copy`, `FT_Glyph_Transform` with a matrix built from
+  `cos`/`sin` (`0x6a19d0`, `0x6a1810`) and a zero delta, and `FT_Glyph_To_Bitmap(&glyph, 0, 0, 1)`:
+  `FT_RENDER_MODE_NORMAL`. `FT_Render_Glyph` is never called by the engine.
+- **Measure** (`0x50cbf0`, `0x50d3e6`): the same loads, then advances from the slot's metrics.
+- **Stem darkening.** The property names (`no-stem-darkening` `0x731454`, `hinting-engine`, `darkening-parameters`)
+  are referenced only in the CFF driver's own property functions (`0x5e65a7`-`0x5e67fa`). No engine code calls
+  `FT_Property_Set`, so the driver's defaults hold: darkening on for CFF fonts, if this FreeType applies it to
+  unhinted loads. The proxy's `glyph_face` event reads the live driver fields to confirm.
+
+The proxy's `glyph.rs` hooks four of these calls (`FT_Get_Char_Index`, `FT_Load_Glyph`,
+`FT_Glyph_Transform`, `FT_Glyph_To_Bitmap`). It dumps each glyph the first time its key appears: face, size,
+code point, glyph index, load flags, render mode and matrix.

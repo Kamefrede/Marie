@@ -7,6 +7,7 @@ mod display;
 mod engine_log;
 mod exports;
 mod fault;
+mod glyph;
 mod hooks;
 mod iat;
 mod input;
@@ -123,6 +124,7 @@ fn attach() {
         direct3d::attach();
         input::attach(&exe, clock_start, scale);
         saves::attach();
+        glyph::attach(&exe);
         watch::attach();
     }
 

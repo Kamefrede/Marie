@@ -7,7 +7,12 @@
 //! ```text
 //! <scaled ms> click <window class> <x> <y>   x, y in the engine's 1024x600 logical screen
 //! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
+//! every <period scaled ms> <first scaled ms> <last scaled ms> <click or key line without its time>
 //! ```
+//!
+//! `every` repeats one input from the first time to the last at the period: the normal-pace advance, one click per
+//! message, after one `shift+control` for the opening movie. Holding Shift+Ctrl for seconds runs the skip check
+//! (`0x5096f0`) through every message wait it meets (run 11a: 643 tags in 3 s), so it suits movie waits only.
 //!
 //! Keys: `return`, `escape`, `space`, `up`, `down`, `left`, `right`, `shift`, `control`. A `+` chord holds its keys
 //! together, pressed in order and released in reverse, for the hold time (default `HOLD`).
@@ -161,6 +166,30 @@ fn parse_line(line: &str) -> Result<Input, String> {
     })
 }
 
+/// One plan line: a single input, or an `every` line's repeats.
+fn parse_entry(line: &str) -> Result<Vec<Input>, String> {
+    let Some(rest) = line.strip_prefix("every ") else {
+        return parse_line(line).map(|input| vec![input]);
+    };
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let [period, first, last, input @ ..] = words.as_slice() else {
+        return Err("expected `every <period> <first> <last> <click or key ...>`".to_owned());
+    };
+    let time = |word: &str| {
+        word.parse::<u64>()
+            .map_err(|_| format!("not a time: {word}"))
+    };
+    let (period, first, last) = (time(period)?, time(first)?, time(last)?);
+    if period == 0 || last < first {
+        return Err("`every` needs a period above 0 and first <= last".to_owned());
+    }
+    let input = input.join(" ");
+    (first..=last)
+        .step_by(usize::try_from(period).map_err(|_| "period too large".to_owned())?)
+        .map(|at| parse_line(&format!("{at} {input}")))
+        .collect()
+}
+
 /// The whole plan, or the first bad line: a plan that half runs would make the trace lie about what was sent.
 fn parse(text: &str) -> Result<Vec<Input>, String> {
     let mut inputs = Vec::new();
@@ -169,7 +198,7 @@ fn parse(text: &str) -> Result<Vec<Input>, String> {
         if line.is_empty() {
             continue;
         }
-        inputs.push(parse_line(line).map_err(|error| format!("line {number}: {error}"))?);
+        inputs.extend(parse_entry(line).map_err(|error| format!("line {number}: {error}"))?);
     }
     inputs.sort_by_key(|input| input.scaled_ms);
     Ok(inputs)
@@ -500,6 +529,22 @@ mod tests {
 
         let error = parse("1000 click APP 1 1\n2000 key APP shift+f13\n").err();
         assert_eq!(error.as_deref(), Some("line 2: unknown key: f13"));
+    }
+
+    #[test]
+    fn an_every_line_repeats_its_input_from_first_to_last() {
+        let plan =
+            "20000 key APP shift+control 500\nevery 8000 28000 52000 click ImageWnd 512 300\n";
+        let inputs = parse(plan).expect("valid plan");
+        let times: Vec<u64> = inputs.iter().map(|input| input.scaled_ms).collect();
+        assert_eq!(times, [20000, 28000, 36000, 44000, 52000]);
+        assert!(matches!(inputs[4].action, Action::Click { x: 512, y: 300 }));
+
+        let error = parse("every 0 1000 2000 click APP 1 1\n").err();
+        assert_eq!(
+            error.as_deref(),
+            Some("line 1: `every` needs a period above 0 and first <= last")
+        );
     }
 
     #[test]

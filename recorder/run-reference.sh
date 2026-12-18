@@ -13,7 +13,8 @@
 # the first-boot prologue. An existing tree is kept, so saves made in it carry over to the next run.
 # MARIE_RECORDER_BOOT_SAVE=<file> copies a save slot file into $dest/boot/ and passes it as the exe's argument: the exe
 # loads it before its main loop starts (0x53eb70 -> loadgame 0x638610), as the load screen would.
-# Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl.
+# Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl, and the
+# proxy's glyph dumps (game folder glyphs/) as glyphs-<n>/.
 #
 # Run it from a WSL shell that can launch Windows exes. The exe starts through WMI (Win32_Process Create), outside the
 # WSL process tree: a WSL-launched exe never loads DLLs from its own folder, so the proxy would not load.
@@ -135,6 +136,7 @@ fi
 printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nset MARIE_RECORDER_ENGINE_LOG=%s\r\n%smalie_fabula.exe%s\r\n' \
   "$dest_win" "$scale" "$hooks" "$engine_log" "$save_root_line" "$boot_arg" > "$dest/run-reference.cmd"
 rm -f "$dest/trace.jsonl"
+rm -rf "$dest/glyphs"
 
 # The exe's single-instance lock (named semaphore LIGHT_TAP) makes a second copy exit silently at start.
 running=$(tasklist.exe /FO CSV /NH | tr -d '\r' | grep -iE '^"malie[^"]*\.exe"' || true)
@@ -176,10 +178,18 @@ echo "== script calls and natives: count per name"
 grep -E '"ev":"(script_call|native)"' "$trace" | grep -oE '"ev":"[a-z_]*".*"name":"[^"]*"' | sed -E 's/"ev":"([a-z_]*)".*"name":"([^"]*)"/\1 \2/' | sort | uniq -c | sort -rn || true
 echo "== engine log: first lines and repeat counts"
 echo "log lines: $(grep -c '"ev":"log"' "$trace" || true); log_repeat events: $(grep -c '"ev":"log_repeat"' "$trace" || true)"
-echo "== archive I/O: the mount summary, the cap, calls per api after the mount, then the last 5"
-grep -E '"ev":"(io_mount|io_cap)"' "$trace" || true
-grep '"ev":"io"' "$trace" | grep -o '"api":"[A-Za-z]*"' | sort | uniq -c || true
-grep '"ev":"io"' "$trace" | tail -n 5 || true
+echo "== archive I/O: the mount summary, then each archive's last io_file summary"
+grep '"ev":"io_mount"' "$trace" || true
+grep '"ev":"io_file"' "$trace" | awk -F'"path":' '{ split($2, rest, ","); last[rest[1]] = $0 } END { for (path in last) print last[path] }' || true
+echo "== glyph capture: faces, then glyphs per face, size, load flags and render mode (no code points printed)"
+grep -E '"ev":"(glyph_capture|glyph_face)"' "$trace" || true
+grep '"ev":"glyph"' "$trace" | grep -oE '"family":"[^"]*","style":"[^"]*".*"y_ppem":[0-9]+,"load_flags":-?[0-9]+,"render_mode":[0-9]+' \
+  | sed -E 's/"code_point":[0-9]+,"index":[0-9]+,//' | sort | uniq -c || true
+if [[ -d "$dest/glyphs" ]]; then
+  rm -rf "$evidence/glyphs-$n"
+  cp -r "$dest/glyphs" "$evidence/glyphs-$n"
+  echo "glyph files: $(find "$dest/glyphs" -name '*.pgm' | wc -l), copied to $evidence/glyphs-$n (font data: keep out of git)"
+fi
 echo "== failed opens, then the last 5 opens"
 grep '"ev":"open"' "$trace" | grep '"ok":false' || echo "(none)"
 grep '"ev":"open"' "$trace" | tail -n 5 || true
