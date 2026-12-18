@@ -1,14 +1,20 @@
-//! Safe wrappers over the Vita system calls the probe needs, through the `vitasdk-sys` bindings.
+//! Safe wrappers over the Vita system calls and C libraries the apps need, through the `vitasdk-sys` bindings.
 #![cfg(target_os = "vita")]
 
+mod audiodec;
+mod clib;
 mod gxm;
+mod jpeg;
 mod memory;
 mod thread;
 
 use core::ffi::c_int;
 use core::fmt;
 
+pub use audiodec::{AudioCodec, AudioDecoder};
+pub use clib::{decode_png, decode_webp};
 pub use gxm::{ProgramsId, QuadId, Renderer, TextureId};
+pub use jpeg::Mjpeg;
 pub use thread::probe_thread;
 
 use vitasdk_sys::{
