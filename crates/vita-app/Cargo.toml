@@ -1,0 +1,12 @@
+[package]
+name = "vita-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+scene = { path = "../scene" }
+platform-vita = { path = "../platform-vita" }
+
+[lints]
+workspace = true

@@ -1,0 +1,7 @@
+# lld links the Vita binary about 5x faster than the SDK's ld.bfd. The -Wl flags make lld lay the ELF out as the
+# SDK's ld does: one RX and one RW segment at 0x81000000, no separate read-only or RELRO segment.
+[target.armv7-sony-vita-newlibeabihf]
+rustflags = [
+    "-Clink-arg=-fuse-ld=lld",
+    "-Clink-arg=-Wl,--no-rosegment,-znorelro,--image-base=0x81000000,-zmax-page-size=0x1000",
+]
