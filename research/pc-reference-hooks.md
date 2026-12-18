@@ -67,3 +67,25 @@ exit silently. That fits both reported exits, with and without the proxy. It is 
 `semaphore` event shows the error. `run-reference.sh` refuses to launch while a `malie*.exe` runs, and the proxy's
 startup diagnostics (`recorder/proxy/src/startup.rs`) log the semaphore, every file open, the gate's result, the exit
 code and faults.
+
+## The archive mount
+
+Static reading of the same exe. Run 3 faulted inside this path: `data4.dat` opened three times, then an access violation
+in a system DLL writing address `0x14`, before `data3.dat` was opened.
+
+| VA | What |
+|---|---|
+| `0x69c050` | Mount loop, run once (flag `0x912b90`). For each name in the table at `0x7bedbc` (`.\data9.dat` down to `.\data1.dat`) it calls `0x69f670` and stores the result at `0x912b94 + 4*i`. A missing archive stores 0 and the loop goes on: no archive depends on another being present. |
+| `0x69fb60` | Opens one archive by trying three stream classes in turn: `LFILE_I` (plain, `0x77188c`), `CFI` (`0x719ea0`), `CFI2` (`0x719ea8`). Each one opens the file, reads 16 bytes and checks `LIBP` (`0x69faf0`). The first match wins; its index (0, 1, 2) is the key selection, kept at archive `+0x118`. Three opens per archive is therefore normal. |
+| `CFI` | Read `0x4fab80`, block decrypt `0x4fa430`: the Amantes amentes rotate key. |
+| `CFI2` | Read `0x4fa9f0`, block decrypt `0x4fa310`: the Acta est Fabula rotate key. `data4` matches here, on the third open. Both classes share open `0x4fa8f0` (CRT `fopen(path, "rb")` into a 0x24-byte object) and read the file in 16-byte `fread` calls. |
+| `0x69f670` | After the match: allocates the 0x11c-byte archive object, reads the 16-byte header, then `16 + 32*records + 4*offsets` bytes of index (for this `data4`: 69,293 records and 58,701 offsets, 2,452,196 bytes) and closes the stream. Neither allocation is checked. |
+
+The exe holds only these two rotate keys; the HD and 4:3 keys from `research/pc-data.md` are absent, so it expects the
+Acta est Fabula `data4`.
+
+**Candidate for the `0x14` write.** On Windows 8 and later, entering a `CRITICAL_SECTION` that was never initialised
+(all zero) takes the contended path, where ntdll updates the counters in `DebugInfo` (`EntryCount` at `0x10`,
+`ContentionCount` at `0x14`); with a zero `DebugInfo` that is a write near null. Which counter faults first was not
+checked in ntdll. The proxy's `cs_enter_bad` event tests the hypothesis. Other writers to null + `0x14` are not ruled
+out.
