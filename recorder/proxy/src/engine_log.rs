@@ -1,4 +1,5 @@
-//! The engine's debug-log lines as trace events.
+//! The engine's debug-log lines as trace events. Each line then goes to the input plan's `on-log` and `on-tag`
+//! triggers, repeats included.
 //!
 //! - `tag`, `"source":"log"`: a line of the form `<name ...>`. The engine logs every tag it runs, whichever way it came:
 //!   the `tag` native, or the script's `FrameLayer_SendMessage` (run 8: 14 tags, all this way, none by the native).
@@ -11,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::trace;
+use crate::{input, trace};
 
 const WINDOW: Duration = Duration::from_secs(1);
 
@@ -29,12 +30,22 @@ fn is_tag(line: &str) -> bool {
         && line.ends_with('>')
 }
 
+/// A tag line's kind: `layerwait` for `<layerwait id='bg'>`.
+fn tag_kind(tag: &str) -> &str {
+    let inner = &tag[1..tag.len() - 1];
+    let end = inner
+        .find(|c: char| c.is_whitespace() || c == '/')
+        .unwrap_or(inner.len());
+    &inner[..end]
+}
+
 pub fn line(text: &str) {
     if is_tag(text) {
         trace::event(&format!(
             "\"ev\":\"tag\",\"source\":\"log\",\"text\":{}",
             trace::string(text)
         ));
+        input::on_log(text, Some(tag_kind(text)));
         return;
     }
     let (flushed, first) = count(text);
@@ -47,6 +58,7 @@ pub fn line(text: &str) {
     if first {
         trace::event(&format!("\"ev\":\"log\",\"text\":{}", trace::string(text)));
     }
+    input::on_log(text, None);
 }
 
 /// Counts `text` in the current window. Returns the repeat counts of a window that has just ended, and whether
@@ -89,6 +101,9 @@ mod tests {
         assert!(!is_tag("< stack 1"));
         assert!(!is_tag("insert(1): 0"));
         assert!(!is_tag("<open"));
+        assert_eq!(tag_kind("<layerwait id='bg' parent='back'>"), "layerwait");
+        assert_eq!(tag_kind("<layerclear>"), "layerclear");
+        assert_eq!(tag_kind("<msgframe/>"), "msgframe");
     }
 
     #[test]

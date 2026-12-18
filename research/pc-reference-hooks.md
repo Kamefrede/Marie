@@ -228,6 +228,12 @@ Static reading of `malie_fabula.exe` (slice 12), partial. Run 11a held Shift+Ctr
 - Mouse messages go to the captured widget (`0x6211e0`) through `0x6218e0`, with the lParam position (`0x62c37c`).
 - Not traced: which widget waits for a message and which of these it accepts. Slice 12's plan clicks `ImageWnd`
   every 2 s real after one short chord. A run shows whether clicks advance; Return to `ImageWnd` is the next try.
+- Run 12's chord at 5 s real came before the movie wait: "enable cancel" logged at 7.3 s real, against 2.7 s in run
+  10. Startup time varies, so slice 13's plans fire on engine events instead (`on-log`, `on-tag`, `on-call` in
+  `recorder/proxy/src/input.rs`).
+- A message wait starts at the script call `_ms_pause` (mid-page) or `_ms_page` (page end). Run 11a's calls follow
+  one pattern: `_ms_message`, then `_ms_out` before each `_ms_pause` and the closing `_ms_page`, then `_ms_clear`
+  (329 `_ms_pause`, 134 `_ms_page`, 134 `_ms_message`). Its debug line "[n] pause time" carries a changing number.
 
 ## Glyph rendering
 

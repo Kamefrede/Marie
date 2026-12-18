@@ -1,6 +1,6 @@
 //! Scripted input for the reference exe: `input-plan.txt` next to the exe lists mouse clicks and key presses, each at
-//! a time on the engine's scaled clock. A thread of the proxy's own posts them to the named window with
-//! `PostMessageW` and logs each as an `input` event. No plan file, no thread.
+//! a time on the engine's scaled clock or on an engine event. A thread of the proxy's own posts them to the named
+//! window with `PostMessageW` and logs each as an `input` event. No plan file, no input.
 //!
 //! Plan lines, `#` starts a comment:
 //!
@@ -8,11 +8,28 @@
 //! <scaled ms> click <window class> <x> <y>   x, y in the engine's 1024x600 logical screen
 //! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
 //! every <period scaled ms> <first scaled ms> <last scaled ms> <click or key line without its time>
+//! on-log "<engine log line>" [options] <click or key line without its time>
+//! on-tag <tag kind> [options] <click or key line without its time>
+//! on-call <script function> [options] <click or key line without its time>
 //! ```
 //!
-//! `every` repeats one input from the first time to the last at the period: the normal-pace advance, one click per
-//! message, after one `shift+control` for the opening movie. Holding Shift+Ctrl for seconds runs the skip check
-//! (`0x5096f0`) through every message wait it meets (run 11a: 643 tags in 3 s), so it suits movie waits only.
+//! `every` repeats one input from the first time to the last at the period.
+//!
+//! The `on-` lines fire each time their event happens, so they follow the engine whatever its startup time (run 10
+//! logged "enable cancel" at 2.7 s real, run 12 at 7.3 s). `on-log` matches a whole debug-log line exactly, `on-tag`
+//! a logged tag's kind (`layerwait` for `<layerwait ...>`), `on-call` a script function the VM calls. Options:
+//! - `after <real ms>`: the delay from the event to the input (default 0).
+//! - `max <n>`: fire only the first n times.
+//! - `until "<engine log line>"`: a key input stays held until that line is logged, its hold time being the cap.
+//!
+//! Each event an `on-` line matches is an `input_trigger` event, `"fires":false` once past `max`.
+//!
+//! Message waits are the script calls `_ms_pause` (mid-page) and `_ms_page` (page end). Run 11a called them in a
+//! fixed pattern, `_ms_message`, then `_ms_out` before each `_ms_pause` and the closing `_ms_page`, then `_ms_clear`.
+//! The engine's own "pause time" log line carries a changing number, so `on-log` cannot match it.
+//!
+//! Holding Shift+Ctrl runs the skip check (`0x5096f0`) through every message wait it meets (run 11a: 643 tags in 3 s),
+//! so the chord suits movie waits only: `on-log "enable cancel" ... until "disable cancel"`.
 //!
 //! Keys: `return`, `escape`, `space`, `up`, `down`, `left`, `right`, `shift`, `control`. A `+` chord holds its keys
 //! together, pressed in order and released in reverse, for the hold time (default `HOLD`).
@@ -61,6 +78,8 @@ const KEY_UP_FLAGS: u16 = 0xc000;
 const VK_LBUTTON: u16 = 0x01;
 /// How long a click's button or a key stays held: several engine frames at any clock scale.
 const HOLD: Duration = Duration::from_millis(100);
+/// How often a hold with `until` checks for its log line: well under one engine frame.
+const UNTIL_POLL: Duration = Duration::from_millis(1);
 /// `GetAsyncKeyState`'s "down now" bit.
 const KEY_DOWN_BIT: i16 = i16::MIN;
 
@@ -190,29 +209,138 @@ fn parse_entry(line: &str) -> Result<Vec<Input>, String> {
         .collect()
 }
 
+/// What starts a trigger line's input.
+#[derive(Debug, PartialEq, Eq)]
+enum On {
+    /// An engine debug-log line, whole and exact.
+    Log(String),
+    /// A tag the engine logs, by its kind: `layerwait` for `<layerwait ...>`.
+    Tag(String),
+    /// A script function the VM calls, by name: `_ms_pause`.
+    Call(String),
+}
+
+/// A plan line that fires on an engine event instead of at a time.
+struct Trigger {
+    line: usize,
+    on: On,
+    /// Real time from the event to the input.
+    after: Duration,
+    max: Option<u32>,
+    /// A log line that ends a key hold early; the key's hold time is then its cap.
+    until: Option<String>,
+    window: String,
+    action: Action,
+    fired: AtomicU32,
+    released: AtomicBool,
+}
+
+#[derive(Default)]
+struct Plan {
+    timed: Vec<Input>,
+    triggers: Vec<Trigger>,
+}
+
+/// Splits a line into words, a `"..."` run being one word without its quotes.
+fn words(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut rest = line.trim_start();
+    while !rest.is_empty() {
+        if let Some(quoted) = rest.strip_prefix('"') {
+            let end = quoted.find('"').ok_or("unclosed quote")?;
+            words.push(quoted[..end].to_owned());
+            rest = quoted[end + 1..].trim_start();
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            words.push(rest[..end].to_owned());
+            rest = rest[end..].trim_start();
+        }
+    }
+    Ok(words)
+}
+
+fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
+    const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>` or `on-call <function>`, then \
+                         [after <real ms>] [max <n>] [until \"<log text>\"] and a click or key input";
+    let words = words(text)?;
+    let [kind, subject, rest @ ..] = words.as_slice() else {
+        return Err(USAGE.to_owned());
+    };
+    let on = match kind.as_str() {
+        "on-log" => On::Log(subject.clone()),
+        "on-tag" => On::Tag(subject.clone()),
+        "on-call" => On::Call(subject.clone()),
+        _ => return Err(USAGE.to_owned()),
+    };
+    let (mut after, mut max, mut until) = (Duration::ZERO, None, None);
+    let mut rest = rest;
+    loop {
+        match rest {
+            [option, value, tail @ ..] if option == "after" => {
+                after = Duration::from_millis(
+                    value.parse().map_err(|_| format!("not a delay: {value}"))?,
+                );
+                rest = tail;
+            }
+            [option, value, tail @ ..] if option == "max" => {
+                max = Some(value.parse().map_err(|_| format!("not a count: {value}"))?);
+                rest = tail;
+            }
+            [option, value, tail @ ..] if option == "until" => {
+                until = Some(value.clone());
+                rest = tail;
+            }
+            _ => break,
+        }
+    }
+    let input = parse_line(&format!("0 {}", rest.join(" ")))?;
+    if until.is_some() && !matches!(input.action, Action::Keys { .. }) {
+        return Err("`until` needs a key input".to_owned());
+    }
+    Ok(Trigger {
+        line,
+        on,
+        after,
+        max,
+        until,
+        window: input.window,
+        action: input.action,
+        fired: AtomicU32::new(0),
+        released: AtomicBool::new(false),
+    })
+}
+
 /// The whole plan, or the first bad line: a plan that half runs would make the trace lie about what was sent.
-fn parse(text: &str) -> Result<Vec<Input>, String> {
-    let mut inputs = Vec::new();
+fn parse(text: &str) -> Result<Plan, String> {
+    let mut plan = Plan::default();
     for (number, line) in (1..).zip(text.lines()) {
         let line = line.split('#').next().unwrap_or_default().trim();
         if line.is_empty() {
             continue;
         }
-        inputs.extend(parse_entry(line).map_err(|error| format!("line {number}: {error}"))?);
+        let at = |error| format!("line {number}: {error}");
+        if line.starts_with("on-") {
+            plan.triggers.push(parse_trigger(number, line).map_err(at)?);
+        } else {
+            plan.timed.extend(parse_entry(line).map_err(at)?);
+        }
     }
-    inputs.sort_by_key(|input| input.scaled_ms);
-    Ok(inputs)
+    plan.timed.sort_by_key(|input| input.scaled_ms);
+    Ok(plan)
 }
 
-/// Runs in `DllMain`: reads the plan and starts the thread that posts it. `start` is when the clock scaling began.
+static TRIGGERS: OnceLock<Vec<Trigger>> = OnceLock::new();
+
+/// Runs in `DllMain`: reads the plan, arms its triggers and starts the thread that posts its timed inputs. `start` is
+/// when the clock scaling began.
 pub fn attach(exe: &Path, start: Instant, scale: u32) {
     let path = exe.with_file_name(PLAN_FILE);
     let Ok(text) = std::fs::read_to_string(&path) else {
         trace::event("\"ev\":\"input_plan\",\"found\":false");
         return;
     };
-    let inputs = match parse(&text) {
-        Ok(inputs) => inputs,
+    let plan = match parse(&text) {
+        Ok(plan) => plan,
         Err(error) => {
             trace::event(&format!(
                 "\"ev\":\"input_plan\",\"found\":true,\"error\":{}",
@@ -222,19 +350,86 @@ pub fn attach(exe: &Path, start: Instant, scale: u32) {
         }
     };
     trace::event(&format!(
-        "\"ev\":\"input_plan\",\"found\":true,\"inputs\":{},\"scale\":{scale}",
-        inputs.len()
+        "\"ev\":\"input_plan\",\"found\":true,\"inputs\":{},\"triggers\":{},\"scale\":{scale}",
+        plan.timed.len(),
+        plan.triggers.len()
     ));
     patch_imports();
+    if !plan.triggers.is_empty() {
+        TRIGGERS.get_or_init(|| plan.triggers);
+    }
+    if plan.timed.is_empty() {
+        return;
+    }
+    let timed = plan.timed;
+    spawn(move || run(&timed, start, scale.max(1)));
+}
+
+fn spawn(work: impl FnOnce() + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("marie-recorder-input".into())
-        .spawn(move || run(&inputs, start, scale.max(1)));
+        .spawn(work);
     if let Err(error) = spawned {
         trace::event(&format!(
             "\"ev\":\"error\",\"what\":{}",
             trace::string(&error.to_string())
         ));
     }
+}
+
+/// An engine debug-log line: fires `on-log` triggers, `on-tag` triggers when the line is a tag, and ends `until` holds.
+pub fn on_log(text: &str, tag_kind: Option<&str>) {
+    let Some(triggers) = TRIGGERS.get() else {
+        return;
+    };
+    for trigger in triggers {
+        if trigger.until.as_deref() == Some(text) {
+            trigger.released.store(true, Ordering::Relaxed);
+        }
+        let hit = match &trigger.on {
+            On::Log(line) => line == text,
+            On::Tag(kind) => tag_kind == Some(kind.as_str()),
+            On::Call(_) => false,
+        };
+        if hit {
+            fire(trigger, text);
+        }
+    }
+}
+
+/// A script function call the VM is about to run: fires `on-call` triggers.
+pub fn on_call(name: &str) {
+    let Some(triggers) = TRIGGERS.get() else {
+        return;
+    };
+    for trigger in triggers {
+        if matches!(&trigger.on, On::Call(function) if function == name) {
+            fire(trigger, name);
+        }
+    }
+}
+
+/// Logs an `input_trigger` event and posts the trigger's input on a thread of its own after its delay. Runs on the
+/// engine's thread, so it never waits.
+fn fire(trigger: &'static Trigger, event: &str) {
+    let count = trigger.fired.fetch_add(1, Ordering::Relaxed) + 1;
+    let within = trigger.max.is_none_or(|max| count <= max);
+    trace::event(&format!(
+        "\"ev\":\"input_trigger\",\"line\":{},\"event\":{},\"count\":{count},\"after_ms\":{},\"fires\":{within}",
+        trigger.line,
+        trace::string(event),
+        trigger.after.as_millis()
+    ));
+    if !within {
+        return;
+    }
+    trigger.released.store(false, Ordering::Relaxed);
+    spawn(move || {
+        std::thread::sleep(trigger.after);
+        let head = format!("\"trigger\":{},\"count\":{count}", trigger.line);
+        let until = trigger.until.as_ref().map(|_| &trigger.released);
+        post(&trigger.window, &trigger.action, &head, until);
+    });
 }
 
 /// Points the exe's `USER32` input imports at the hooks below and logs one `iat` event per import.
@@ -357,7 +552,8 @@ fn run(inputs: &[Input], start: Instant, scale: u32) {
     for input in inputs {
         let due = start + Duration::from_millis(input.scaled_ms / u64::from(scale));
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        post(input);
+        let head = format!("\"scaled_ms\":{}", input.scaled_ms);
+        post(&input.window, &input.action, &head, None);
     }
 }
 
@@ -433,19 +629,36 @@ fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> bool {
     unsafe { PostMessageW(window, message, wparam, lparam) != 0 }
 }
 
-fn post(input: &Input) {
-    let window = target(&input.window);
+/// Holds for `hold`, or until `released` turns true when given. Returns whether `released` ended it.
+fn hold_keys(hold: Duration, released: Option<&AtomicBool>) -> bool {
+    let Some(released) = released else {
+        std::thread::sleep(hold);
+        return false;
+    };
+    let end = Instant::now() + hold;
+    while Instant::now() < end {
+        if released.load(Ordering::Relaxed) {
+            return true;
+        }
+        std::thread::sleep(UNTIL_POLL);
+    }
+    false
+}
+
+/// Posts one input and logs it as an `input` event that starts with `label` (its time or its trigger). A key input with
+/// `released` holds until that flag turns true, its hold time being the cap.
+fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>) {
+    let window = target(class);
     let head = format!(
-        "\"ev\":\"input\",\"scaled_ms\":{},\"window\":{},\"hwnd\":\"{:#x}\"",
-        input.scaled_ms,
-        trace::string(&input.window),
+        "\"ev\":\"input\",{label},\"window\":{},\"hwnd\":\"{:#x}\"",
+        trace::string(class),
         window.expose_provenance()
     );
     if window.is_null() {
         trace::event(&format!("{head},\"ok\":false"));
         return;
     }
-    match &input.action {
+    match action {
         Action::Click { x, y } => {
             let (width, height) = client_size(window);
             let px = x * width / LOGICAL_WIDTH;
@@ -481,7 +694,13 @@ fn post(input: &Input) {
                 set_held(vk, true);
                 ok &= send(window, WM_KEYDOWN, usize::from(vk), lparam(1, scan));
             }
-            std::thread::sleep(*hold);
+            let held_from = Instant::now();
+            let ended_by = if hold_keys(*hold, released) {
+                "until"
+            } else {
+                "hold"
+            };
+            let held_ms = held_from.elapsed().as_millis();
             for &(vk, scan) in keys.iter().rev() {
                 ok &= send(
                     window,
@@ -492,7 +711,7 @@ fn post(input: &Input) {
                 set_held(vk, false);
             }
             trace::event(&format!(
-                "{head},\"action\":\"key\",\"key\":{},\"hold_ms\":{},\"ok\":{ok}",
+                "{head},\"action\":\"key\",\"key\":{},\"hold_ms\":{},\"held_ms\":{held_ms},\"ended_by\":\"{ended_by}\",\"ok\":{ok}",
                 trace::string(name),
                 hold.as_millis()
             ));
@@ -507,7 +726,7 @@ mod tests {
     #[test]
     fn plan_parses_sorted_and_rejects_a_bad_line_whole() {
         let plan = "# comment\n9000 key APP return\n\n4000 click ImageWnd 512 300  # cancel\n12000 key APP shift+control 2000\n";
-        let inputs = parse(plan).expect("valid plan");
+        let inputs = parse(plan).expect("valid plan").timed;
         let times: Vec<u64> = inputs.iter().map(|input| input.scaled_ms).collect();
         assert_eq!(times, [4000, 9000, 12000]);
         assert!(matches!(inputs[0].action, Action::Click { x: 512, y: 300 }));
@@ -535,7 +754,7 @@ mod tests {
     fn an_every_line_repeats_its_input_from_first_to_last() {
         let plan =
             "20000 key APP shift+control 500\nevery 8000 28000 52000 click ImageWnd 512 300\n";
-        let inputs = parse(plan).expect("valid plan");
+        let inputs = parse(plan).expect("valid plan").timed;
         let times: Vec<u64> = inputs.iter().map(|input| input.scaled_ms).collect();
         assert_eq!(times, [20000, 28000, 36000, 44000, 52000]);
         assert!(matches!(inputs[4].action, Action::Click { x: 512, y: 300 }));
@@ -545,6 +764,59 @@ mod tests {
             error.as_deref(),
             Some("line 1: `every` needs a period above 0 and first <= last")
         );
+    }
+
+    #[test]
+    fn on_lines_parse_their_event_options_and_input() {
+        let plan = concat!(
+            "on-log \"enable cancel\" max 3 until \"disable cancel\" key APP shift+control 20000\n",
+            "1000 click APP 1 1\n",
+            "on-call _ms_pause after 1500 click ImageWnd 512 300 # advance\n",
+            "on-tag layerwait key ImageWnd return\n",
+        );
+        let plan = parse(plan).expect("valid plan");
+        assert_eq!(plan.timed.len(), 1);
+        let [chord, pause, tag] = plan.triggers.as_slice() else {
+            panic!("three triggers")
+        };
+        assert_eq!(
+            (&chord.on, chord.line, chord.max, chord.until.as_deref()),
+            (
+                &On::Log("enable cancel".to_owned()),
+                1,
+                Some(3),
+                Some("disable cancel")
+            )
+        );
+        assert!(
+            matches!(&chord.action, Action::Keys { name, hold, .. } if name == "shift+control" && *hold == Duration::from_secs(20))
+        );
+        assert_eq!(
+            (&pause.on, pause.after, pause.window.as_str()),
+            (
+                &On::Call("_ms_pause".to_owned()),
+                Duration::from_millis(1500),
+                "ImageWnd"
+            )
+        );
+        assert!(matches!(pause.action, Action::Click { x: 512, y: 300 }));
+        assert_eq!(
+            (&tag.on, tag.after, tag.max),
+            (&On::Tag("layerwait".to_owned()), Duration::ZERO, None)
+        );
+
+        let error = parse("on-log \"enable cancel\" until \"x\" click APP 1 1\n").err();
+        assert_eq!(error.as_deref(), Some("line 1: `until` needs a key input"));
+        let error = parse("on-log \"enable cancel key APP return\n").err();
+        assert_eq!(error.as_deref(), Some("line 1: unclosed quote"));
+    }
+
+    #[test]
+    fn a_hold_with_until_ends_when_released() {
+        let released = AtomicBool::new(true);
+        assert!(hold_keys(Duration::from_secs(5), Some(&released)));
+        released.store(false, Ordering::Relaxed);
+        assert!(!hold_keys(Duration::from_millis(5), Some(&released)));
     }
 
     #[test]

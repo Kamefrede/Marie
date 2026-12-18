@@ -4,7 +4,7 @@
 # MARIE_RECORDER_HOOKS=0 runs without the inline hooks (no thread suspension); the import hooks stay.
 # MARIE_RECORDER_DLL=<path> runs another proxy build, such as the minimal-export control (MARIE_PROXY_EXPORTS=minimal).
 # MARIE_RECORDER_INPUT_PLAN=<path> copies that file into the game folder as input-plan.txt: the proxy posts its clicks and
-# key presses (format in recorder/proxy/src/input.rs). Without it, any earlier input-plan.txt is removed.
+# key presses, at times or on engine events (format in recorder/proxy/src/input.rs). Without it, any earlier input-plan.txt is removed.
 # MARIE_RECORDER_ENGINE_LOG=0 leaves the debug log off and its lock alone. With HOOKS=0 and MARIE_RECORDER_CLOCK_SCALE=1
 # as well, the proxy writes no engine memory: the exe starts as retail does, and only the import hooks log.
 # MARIE_RECORDER_SAVES=<name> runs on a separate save tree, $dest/saves-<name>: the proxy answers the exe's AppData and
@@ -166,6 +166,9 @@ grep -E '"ev":"(attach|engine_log|fault_handler|semaphore|hooks_commit|hooks_rea
 grep '"ev":"iat"' "$trace" | grep '"ok":false' || true
 echo "== input plan and each injected input"
 grep -E '"ev":"(input_plan|input|input_state)"' "$trace" || true
+echo "== input triggers: events matched per plan line (fired, then past max), and the first five firings"
+grep '"ev":"input_trigger"' "$trace" | grep -oE '"line":[0-9]+|"fires":(true|false)' | paste -d' ' - - | sort | uniq -c || true
+grep '"ev":"input_trigger"' "$trace" | head -5 || true
 grep '"ev":"iat"' "$trace" | grep 'USER32' || true
 echo "== save folders, the boot save's load line, cancel state, and the watched flags when they change"
 grep '"ev":"save_folder"' "$trace" || true
