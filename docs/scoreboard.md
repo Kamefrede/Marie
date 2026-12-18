@@ -10,7 +10,7 @@ Behaviour counts come from trace comparisons against the PC engine; Vita numbers
 | Archives and title profile | none yet | none yet | read within a transition |
 | Script interpreter | none yet | none yet | 33.3 ms frame |
 | Screens (SVG) | none yet | none yet | 33.3 ms frame |
-| Title script (Squirrel) | none yet | none yet | 33.3 ms frame |
+| Title screen (native Rust) | none yet | none yet | 33.3 ms frame |
 | Text and fonts | none yet | none yet | 33.3 ms frame |
 | Sound | none yet | none yet | no gaps |
 | Saves | none yet | none yet | none set |

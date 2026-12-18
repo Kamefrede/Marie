@@ -1,0 +1,492 @@
+# Marie engine architecture
+
+This is the design a newcomer builds Marie from. Every claim names the fact it rests on. Every guess is marked
+**assumption**, and section 7 lists each one with the test that settles it.
+
+Citations: `[R: note]` points at a note in [research/](../research/). `[L: section]` points at a section of
+[the lessons note](../research/vita-port-lessons.md). A fact marked **measured (not in repo)** comes from a measurement
+whose files live outside the repository.
+
+## 0. The shape in one paragraph
+
+A deterministic engine core (formats, script VM, scene model) takes ticks, input, finished loads and audio positions.
+It returns a **draw list**, audio commands, load requests and **trace events**. The core does no I/O, spawns no threads
+and reads no clock. Two thin platform layers own everything else. The Vita layer is the only `unsafe` crate: GXM, sceIo,
+sceAudioOut, sceCtrl, sceTouch, sceAvPlayer and threads. The desktop layer uses wgpu, winit, cpal and gilrs. Two inputs
+depend on the platform: when a load finishes and where the audio is. So every input is logged per frame, and a
+**compare mode** fixes those two inputs (§3.5). Under compare mode, desktop and Vita3K produce the same draw list for
+frame N. A desktop-vs-Vita comparison then reduces to one question: do two renderers draw one draw list alike (§4.4)?
+
+## 1. Crates and their boundaries
+
+The workspace uses edition 2024 and sets `unsafe_code = "forbid"` at workspace level. Clippy's all, pedantic and nursery
+groups are denied. Builds use `panic = "abort"`, line-tables-only debuginfo and dependencies at opt-level 2.
+`platform-vita` alone overrides the forbid with `deny` plus a per-item `#[allow]`. So each unsafe block is visible and
+fenced.
+
+| Crate | Owns | May depend on | Must not |
+|---|---|---|---|
+| `format` | Pure parsers over `&[u8]`: LIBP index, CFI cipher (Camellia later), DZI, `exec.dat`, the XML/SVG tokenizer, CSV, `malie.ini`, `.tf` sidecars | nothing | do I/O, allocate per block in hot loops |
+| `codec` | Thin wrappers over third-party decoders: PNG, WebP, Ogg Vorbis, font rasteriser. One function per format, output into a caller-owned buffer | `format`, the decoder crates (§6) | know about textures or GPUs |
+| `gfx` | Renderer interface: texture handles, the draw list, capture slots, programs and blend modes. Types and one trait, no logic | nothing | depend on the scene |
+| `trace` | Trace and input-log event types, the line writer (no dependency), reader, aligner and differ | nothing (the reader uses `serde_json`) | — |
+| `profile` | The title profiles as typed Rust constants (§2.1) | nothing | — |
+| `vm` | The Malie VM: opcodes 0x00-0x33, variable memory, call stack, natives as a trait, yields for waits | `format` | know about screens or time |
+| `scene` | Layer tree, SVG screen model and widgets, tweens and easing, text layout and the glyph cache policy, effects and transitions, DZI level choice. Builds the draw list | `format`, `gfx` | touch the VM, read files |
+| `res` | The VFS over a `Storage` trait. The resource manager: requests, need-by order, chunked streams (§2.1), caches, byte budgets, fenced frees | `format`, `gfx`, `profile` | do I/O itself, spawn threads, read a clock |
+| `natives` | `tag`, `FrameLayer_SendMessage`, `System_*`, `qj_flag`: native calls become scene commands and resource requests. Emits the script-boundary trace events (§4.1) | `vm`, `scene`, `res`, `trace` | — |
+| `saves` | Save format and slots: VM memory and scene state to bytes and back | `vm`, `scene` | do I/O (bytes go to the platform) |
+| `title` | The Dies irae title screen, native Rust copied from `title.nut` (§2.4) | `vm`, `scene` | — |
+| `engine` | **Thin.** The frame step and the wiring of the crates above. The `Platform` traits. The input log and compare mode (§3.5) | all of the above | own logic another crate could own |
+| `render-wgpu` | `gfx::Renderer` on wgpu (§2.6) | `gfx`, wgpu | — |
+| `platform-desktop` | Desktop `Platform`: files, threads, cpal audio, winit window or headless, gilrs pads. The `marie` binary | `engine`, `render-wgpu`, winit, cpal, gilrs | — |
+| `platform-vita` | **The only unsafe crate.** SDK bindings from `vitasdk-sys`, with our own bindgen run only for what it lacks. `gfx::Renderer` on GXM. sceIo storage, audio out, pad and touch, sceAvPlayer. Thread creation with priority and core affinity. The `eboot` binary | `engine`, `gfx`, `codec` | expose raw pointers past its API |
+| `tools` | Desktop-only bins: `trace diff`, `frame compare`, archive lister, prefetch index builder (§3.4) | anything desktop | ship |
+| `art-bench` | The art benchmark Vita app (§5) | `platform-vita`, `format`, `codec`, `res` | — |
+
+The graph, written as "crate <- the crates that depend on it". The reference recorder (§4.1) is its own Rust crate
+outside the workspace. It is the one other place `unsafe` is allowed.
+
+```
+format  <- codec, vm, scene, res          gfx   <- scene, res, render-wgpu, platform-vita
+profile <- res                            trace <- natives, engine
+vm, scene <- natives, saves, title        res   <- natives
+natives, saves, title <- engine           engine <- platform-desktop (marie), platform-vita (eboot)
+```
+
+Why this cut:
+
+- **The core never sees a platform.** Everything up to `engine` runs headless in `cargo test` on the desktop, in
+  compare mode (§3.5). Trace replays of whole scenes run there.
+- **`gfx` is a leaf**, so a replayed draw list needs no engine.
+- **`codec` isolates the art benchmark's choices.** A decoder swap touches one crate (§6).
+- **Turnaround is a layout rule, not an assumption.** Cargo re-runs rustc on every dependent of a changed crate, even
+  for a private body edit. In a one-crate engine of 16,001 generated lines, every leaf edit cost 1.46-1.53 s
+  (**measured (not in repo)**). So the crate that depends on everything stays thin. An edit pays for its own crate plus
+  its slowest chain of dependents.
+
+What an edit recompiles. The measured analogue (**measured (not in repo)**): the same 400 generated modules split into 8
+crates of about 2,000 lines under a 15-line wiring crate. It ran on a desktop host with 12 threads, 5 rounds each. The
+one-crate control rerun gave 1.47-1.53 s.
+
+| Edit in | Rebuilds | Analogue measured | Time |
+|---|---|---|---|
+| `engine` | `engine`, one binary | edit in the wiring crate | 0.16-0.17 s |
+| `natives`, `saves` or `title` | itself, `engine`, one binary | edit in one of the 8 crates (c3 0.20, engine 0.02, app 0.13 s) | 0.35 s |
+| `vm`, `scene`, `res` | itself, up to 3 middle crates in parallel, `engine`, one binary | lies between the rows around it | not measured |
+| `format`, `gfx` | itself and every crate above it, in parallel | edit in a leaf used by all 8 crates (each 0.29-0.33 s) | 0.50-0.53 s |
+
+Limits of the analogue: generated code is not real code. Nothing linked wgpu or packaged a Vita build, and Vita
+packaging adds about 30 ms. The wide-leaf row spends about 2.5 s of CPU, so it slows on fewer cores. The rule: time the
+edit-to-binary turnaround on every new crate and on every crate past about 2,000 lines. Split a crate whose own compile
+passes 0.5 s.
+
+## 2. Data flow
+
+```
+data1..N.dat + title profile
+   -> format (LIBP index, CFI) -> res VFS (one merged index, one handle per archive)
+   -> res requests -> platform workers: chunked reads, decrypt, decode into texture or PCM memory
+   -> engine frame step: logged inputs (t, input, completions, audio positions) -> VM -> natives -> scene at time t
+   -> scene builds gfx::DrawList + audio commands + trace events
+   -> platform: Renderer::submit(draw list), audio mixer, trace sink
+```
+
+### 2.1 Archives and the title profile
+
+- **Profile.** Each title and edition gets one typed Rust constant. A data format comes only when enough titles need
+  one. A profile holds the archive set and mount order, path root, container and alignment, cipher and rotate key, exec
+  location and text encoding, extra natives (`qj_flag`), image pipeline, logical resolution and SVG id bindings. Dies
+  irae `data3` and `data4` are two editions with different rotate keys
+  [R: [pc-data "Archive format and keys"](../research/pc-data.md#archive-format-and-keys)]. The engine targets the LIBP
+  generation first.
+- **One merged index at boot.** Mount `data1..dataN` in order. A later archive overrides a path: `data4` overrides
+  41,031 paths [R: [pc-data](../research/pc-data.md#archive-format-and-keys)]. The merged index is a sorted,
+  case-insensitive path table [R: [system-screens](../research/system-screens.md#the-dzi-format)]. A lookup miss never
+  touches the card. The old engine made 3,132 failed lookups per config open
+  [L: [Card and file I/O](../research/vita-port-lessons.md#card-and-file-io)].
+- **One handle per archive, positioned reads.** The old engine reopened the archive per file and read field by field.
+  That cost 1,060 opens per config open and 4,671 reads per music file
+  [L: [Card and file I/O](../research/vita-port-lessons.md#card-and-file-io)]. Marie reads a file with `pread` over its
+  byte range and decrypts it in place, block by block. Data is 1 KiB aligned [R: [pc-data](../research/pc-data.md)].
+- **Every read is at most one chunk (64 KiB).** A read in flight cannot be pre-empted, so read size bounds how long an
+  urgent tile waits. `data1`'s 51 BGM files average 3,089,244 B, with a maximum of 6,023,447 B (**measured (not in
+  repo)**). Read whole at the unverified 2.9 MB/s, one file blocks the queue 1.07 s (2.08 s for the largest). A 64 KiB
+  chunk takes about 22 ms, under a frame. Tiles and voices (mean 67,161 B, **measured (not in repo)**) are one or two
+  chunks. The largest music file is 92 reads, not the old 4,671. **Assumption**: 64 KiB reads reach near full card
+  speed. The art benchmark measures 64 KiB, 256 KiB and 1 MiB reads and sets the size.
+- **Index cost.** `data1` has 82,346 records [R: [pc-data](../research/pc-data.md)], 2.6 MB at 32 B each.
+  **Assumption**: all four indices read at boot in under 2 s. The art benchmark measures the card speed
+  [L: [Card and file I/O](../research/vita-port-lessons.md#card-and-file-io)]. The fallback caches the merged index on
+  `ux0:`.
+
+### 2.2 Resources: decode, caches, budgets
+
+- **Requests, not calls.** The core asks `res` for a resource by path and kind: texture tile, PCM clip, BGM stream, font,
+  SVG or CSV. Platform workers read, decrypt and decode. Completions come back as messages. The frame step drains them
+  once per frame and logs them (§3.5). Outside compare mode the frame thread never waits on a load (§3).
+- **Streams are chunk sequences.** BGM, voices over one chunk and movies are streams. `res` queues each stream's next
+  chunk with a need-by time equal to its ring's underflow time. A music change needs only its first chunks urgently. The
+  rest queue behind pictures. A stopped stream drops its queued chunks.
+- **Decode straight into GPU-visible memory.** The worker writes into the texture's own memory. On the Vita that memory
+  is GXM-mapped, so there is no upload step and no GL context. The old port's deadlocks and context waits came from
+  uploads crossing threads
+  [L: [Threads, priorities and locks](../research/vita-port-lessons.md#threads-priorities-and-locks);
+  [GPU](../research/vita-port-lessons.md#gpu-gxm-and-the-display)]. On the desktop the worker writes staging memory,
+  which `render-wgpu` uploads.
+- **Fenced frees.** A released texture is freed only after the GPU finished the last frame that drew it. Writing what the
+  GPU still reads caused the old port's 85 MiB vertex blow-up
+  [L: [GPU, GXM and the display](../research/vita-port-lessons.md#gpu-gxm-and-the-display)].
+- **Budgets.** Fixed pools are sized at boot: 365 MiB user RAM, 112 MiB CDRAM, 26 MiB phycont
+  [L: [Memory](../research/vita-port-lessons.md#memory)]. Phycont belongs to sceAvPlayer: one 800x600 movie needs about
+  19.5-21.5 MiB [L: [Movies](../research/vita-port-lessons.md#movies)]. Long-lived surfaces (display buffers, capture
+  targets) are allocated first, since VRAM spilled with 2.7-10 MiB free through fragmentation
+  [L: [GPU](../research/vita-port-lessons.md#gpu-gxm-and-the-display)]. Thread stacks count in the RAM budget
+  [L: [Threads](../research/vita-port-lessons.md#threads-priorities-and-locks)].
+- **Caches.** Each pool has a byte-bounded LRU. One texture serves each tile file, shared by every use. The old engine
+  loaded `knob.dzi` 50 times per config open
+  [L: [Decoding and textures](../research/vita-port-lessons.md#decoding-and-textures)]. Idle-texture reuse is bounded:
+  16 tiles kept 90 % [L: [Memory](../research/vita-port-lessons.md#memory)].
+- **DZI level by on-screen scale.** The scene picks the coarsest level that is not magnified on this display.
+  **Assumption with a large payoff**: a 1600x1200 picture is drawn at `scale(0.5)`
+  [R: [pc-data "Images"](../research/pc-data.md#images)], about 750 px wide on a 960 px screen. So level 1 (800 px)
+  suffices, and level 0 (4x the tiles) never loads on the Vita. The art benchmark checks this against real layouts. If
+  it holds, picture reads drop about 4x.
+- **Formats.** Picture tiles are 256x256 lossy WebP. Screen tiles are PNG, including 4-bit palettes. Masks are
+  mixed-type 8-bit PNGs. Audio is Ogg Vorbis. Movies are WebM VP8
+  [R: [pc-data "Images"](../research/pc-data.md#images), ["Audio and movies"](../research/pc-data.md#audio-and-movies)]
+  [L: [Decoding and textures](../research/vita-port-lessons.md#decoding-and-textures)]. The Vita cannot decode VP8 in
+  hardware, so movies are converted to H.264 MP4 at install [L: [Movies](../research/vita-port-lessons.md#movies)].
+  Whether pictures are also converted at install waits on the art benchmark. Its picture candidates are the original
+  WebP/PNG, raw, GPU-compressed and hardware JPEG (`sceJpeg`). `symphonia` decodes Vorbis. The art benchmark also times
+  the Vita's hardware decoder (`SceAudiodec`: AAC and MP3, no Vorbis) on install-converted audio, with the re-encode's
+  quality loss. Movie reads go through sceAvPlayer's file-replacement callbacks into the same chunked queue.
+  **Assumption**: those callbacks keep up with playback. Hardware session 1 tests it.
+
+### 2.3 Script interpreter and natives
+
+- **The VM** runs `exec.dat` as is: 107 functions, 43 natives, opcodes per the corrected operand table
+  [R: [splice "VM facts"](../research/splice.md#vm-facts)] [R: [pc-data "exec.dat"](../research/pc-data.md#execdat)].
+  Natives bind by the script's own names
+  [R: [script-natives Q2](../research/script-natives.md#q2-how-libmalieso-resolves-a-native)].
+- **Natives that matter.** 16 natives have call sites. `FrameLayer_SendMessage` (27,523 sites) and `tag` (26,514) carry
+  almost all behaviour [R: [script-natives Q1](../research/script-natives.md#q1-natives-called-by-the-18-script)].
+  `qj_flag` starts as identity, the exact Android behaviour. PC QuickJump replay is a later feature decision
+  [R: [script-natives Q4](../research/script-natives.md#q4-qj_flag-in-malie_fabulaexe)].
+- **Waits are yields.** `System_Await`, `<wait>`, `<layerwait>`, voice waits and key waits make the VM return a wait
+  condition. The frame step resumes the VM when the condition holds. On the PC, voice waits and `getbgmtime` follow the
+  audio clock [L: [Sound](../research/vita-port-lessons.md#sound)]. So each track's sample position is a logged input
+  (§3.5).
+- **A step budget.** The VM runs until it yields or spends a per-frame instruction budget. **Assumption**: one frame's
+  script work is far below 33 ms on the Vita. The Android VM is 32 KB of code. The profiler reports VM time per frame
+  from hardware session 1.
+
+### 2.4 Where the Squirrel title script fits
+
+Dies irae's PC data has exactly one live Squirrel script, `screen/title/title.nut`. It is about 450 lines over a 22-name
+API. Android replaced it with native code that copies it nearly line for line.
+
+The `title` crate is Dies irae's title screen as native Rust, copied line for line from `title.nut`, as light's own port
+team did. It covers both editions' scripts (`data3`: seven buttons, `data4`: six), and the profile picks which one runs.
+There is no title trait and no Squirrel interpreter, because one implementation needs neither. An interpreter comes only
+when a later title needs Squirrel.
+
+### 2.5 Scene and layer model
+
+- **One layer tree** holds story layers (bg, chara, event, message window), screens loaded from SVG, and movies. The
+  SVG dialect is the one in [R: [system-screens](../research/system-screens.md#the-svg-dialect)]:
+  `image`/`use`/`g` with `transform` and `opacity`, `ui:button` states, `ui:scrollbar`, `ui:include`, `ui:custom` text
+  areas, listboxes, `feBlend` screen and multiply filters, and `<animate>` on opacity. Quirks are spec. `use` ignores
+  `x`/`y`. Repeated ids resolve as the engine's hash did. A missing `#id` draws nothing
+  [L: [The original engine's behaviour](../research/vita-port-lessons.md#the-original-engines-behaviour)].
+- **Tweens are pure functions of frame time** (start, duration, easing, from, to). A tween starts on its first shown
+  frame (§3.3).
+- **Text** lays out in the core: UTF-16 decode, ruby `07 01`, italics `07 0F/10`, and wrapping per
+  [R: [english-text](../research/english-text.md)]. The glyph cache is an atlas fed by `codec`'s rasteriser. The base
+  size is 28 px in a 32 px cell. The converted script uses 214 distinct glyph codes
+  [L: [Glyphs and fonts](../research/vita-port-lessons.md#glyphs-and-fonts)], so the atlas can be filled at boot.
+- **Effects and transitions**: blur, break, ef, hana, run, overlap, layers, chip, shake
+  [L: [The original engine's behaviour](../research/vita-port-lessons.md#the-original-engines-behaviour)]. The overlap
+  transition reads one capture target kept alive for the whole run, not one per change. In one old boot, 134 of 137
+  framebuffers were per-change captures [L: [GPU](../research/vita-port-lessons.md#gpu-gxm-and-the-display)].
+- **The draw list** is what crosses into the renderer. It holds ordered passes, each into the display or a capture
+  slot. Each pass is a list of quads: texture handle, source rect, four destination corners, colour factor, blend mode
+  and program. The original needs texture, colour, Gaussian blur and YUV programs, with alpha, additive and multiply
+  blends. The PC data adds screen blend (`feBlend mode='screen'`)
+  [R: [system-screens](../research/system-screens.md#the-svg-dialect)] and the mask transition. Every draw sets its full
+  state, so no state leaks between draws. Leaked state caused the old port's black frames
+  [L: [GPU](../research/vita-port-lessons.md#gpu-gxm-and-the-display)].
+- **Logical space.** The profile gives the layout space. The scene scales it to the 960x544 display in the draw list,
+  with no intermediate 1280x720 target. **Assumption**: PC screens lay out in 1024x576 units
+  [R: [system-screens "Canvas"](../research/system-screens.md#canvas)] and scale by 0.9375 to 960x540 with 2 px bars.
+  How the PC uses its 1024x600 `malie.ini` size and the 640x360 root is untraced
+  [R: [system-screens](../research/system-screens.md#canvas)]. Step 3 of the build order (§5) settles it against the
+  reference.
+
+### 2.6 Renderer and audio backends
+
+- **GXM** (Vita) uses one 960x544 colour surface pair in CDRAM, with no depth or stencil
+  [L: [GPU](../research/vita-port-lessons.md#gpu-gxm-and-the-display)]. A per-frame vertex ring never writes what the
+  last frames read. The programs above are compiled on the host with open-shacccg and shipped as GXP. A shader
+  open-shacccg rejects is compiled once with libshacccg on a Vita instead. open-shacccg rejects some constructs, for
+  example a constructed position with z = 0.5. So each shader is checked when added. Hardware session 1 checks
+  open-shacccg GXP on a real Vita. Movies draw through a `YVU420P2_CSC1` texture pointed at the decoder frame, one frame
+  taken per draw, with at least 4 buffers [L: [Movies](../research/vita-port-lessons.md#movies)].
+- **wgpu** (desktop) draws the same draw list. The development desktop reaches its GPU through Dozen (Vulkan over
+  D3D12) under WSL. The instance uses `Backends::VULKAN | GL` with `InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER`
+  set in code, because wgpu skips Dozen otherwise. It requests a `HighPerformance` adapter and logs the adapter, backend
+  and driver at start. The engine refuses to start on a `DeviceType::Cpu` adapter, with no override. On Dozen the
+  renderer matched a CPU float reference within 1 per channel, while llvmpipe missed it on 1,562 px
+  (**measured (not in repo)**). Harness logs tolerate Dozen's "not a conformant Vulkan implementation" stderr line.
+- **Desktop movies** use `vp8-decoder` and `matroska-demuxer` for video, and `symphonia` for the movie's Vorbis track.
+  One engine clock drives both: frame n shows at n/30 s. A fallback decoder comes only when one is needed, and then it
+  is libvpx in-process.
+- **Audio** has one mixer output and five tracks (BGM, voice, SE, system, movie) with linear volume `v/100`
+  [L: [Sound](../research/vita-port-lessons.md#sound)]. The mixer pulls PCM from rings that decode workers fill ahead.
+  It publishes each track's sample position. The mixer clamps, because some sound effects peak about 0.18 over full
+  scale (**measured (not in repo)**). Movie audio comes from `sceAvPlayerGetAudioData` into its own 1,024-sample port
+  [L: [Movies](../research/vita-port-lessons.md#movies)].
+
+## 3. Threads and timing on the Vita
+
+### 3.1 Threads
+
+**Assumption**: the app gets three cores, and the fourth is the system's. The art benchmark creates threads with each
+affinity mask. Lower priority numbers run first, and the scheduler is strict. VitaSDK pthreads start at 159. Audio at
+150 stopped starving where 160 starved
+[L: [Threads, priorities and locks](../research/vita-port-lessons.md#threads-priorities-and-locks)].
+
+| Thread | Core | Priority (lower first) | Does | Never does |
+|---|---|---|---|---|
+| Audio mixer | 2 | highest of ours (proposed 64) | mixes tracks into 512-frame grains, `sceAudioOutOutput` | decode, allocate, lock with a waiter below it |
+| Movie audio | 2 | just below mixer | `sceAvPlayerGetAudioData` into its port. Joined before `sceAvPlayerStop` [L: [Movies](../research/vita-port-lessons.md#movies)] | — |
+| Frame | 0 | above all workers (proposed 96) | input, VM, scene, draw list, GXM submit, drain completions | read a file, decode, wait on a load (outside compare mode) |
+| Audio decode | 1 | above I/O (proposed 120) | keeps BGM and voice rings ahead | — |
+| I/O | 1 | proposed 140 | one queue of positioned reads of at most one chunk. After each chunk, picks the earliest need-by time | decode, read more than one chunk at once |
+| Decode workers (2) | 1, 2 | lowest (proposed 160) | decrypt, decode PNG/WebP straight into texture memory | touch GXM state |
+| sceAvPlayer internals | system | system | — | — |
+
+The proposed numbers are placeholders ordered by deadline. Vita3K ignores priorities, so only hardware session 1 can
+check them [L: [Threads](../research/vita-port-lessons.md#threads-priorities-and-locks)]. Every wait re-checks its
+predicate, because wakes can be spurious. A screen's pending loads are cancelled or completed before the screen is
+freed [L: [Threads](../research/vita-port-lessons.md#threads-priorities-and-locks)]. One I/O thread is deliberate. The
+card is the bottleneck [L: [Card and file I/O](../research/vita-port-lessons.md#card-and-file-io)], and one queue orders
+reads by need-by time instead of interleaving seeks. Chunking makes the order hold: a tile waits at most one chunk
+behind music. The art benchmark tests one reader against two.
+
+### 3.2 How loads stay off the frame thread
+
+The frame thread only enqueues requests and drains completions. A layer whose texture is not ready is a **late layer**.
+The trace counts it with its frame, path and ms late. Outside compare mode nothing blocks the frame thread on the card.
+So the old engine's frozen frames of 355 ms-1.1 s
+[L: [The engine clock](../research/vita-port-lessons.md#the-engine-clock-fades-and-timing)] cannot happen. Lateness
+becomes a counted, visible defect.
+
+### 3.3 The clock, and why fades never skip
+
+- **Frame time is display time.** At 30 fps a frame flips every second vblank. The frame step evaluates the scene at
+  `t` = the vblank at which this frame will be shown. It reads `t` from the display callback's counter, not from a wall
+  clock mid-frame. In compare mode `t` is the frame number times 1000/30 ms (§3.5).
+- **An animation starts on its first shown frame**, so its first frame shows its opening value. The old pops came from
+  starting on the request frame and then losing frames to tile loads
+  [L: [The engine clock "Fades that pop"](../research/vita-port-lessons.md#the-engine-clock-fades-and-timing)].
+- **No clock cap.** When a frame misses its flip, the next frame shows the animation where it should be at that wall
+  time. One frame is dropped, and the fade is not cut. The profiler counts each miss as a frame over 33.3 ms, with p50
+  and p99 per scene type
+  [L: [The engine clock "A useful profiler split"](../research/vita-port-lessons.md#the-engine-clock-fades-and-timing)].
+  **60 fps** is the same model with a flip every vblank. It is enabled where the profiler shows headroom.
+- **Scripted durations are exact.** A tag's declared `time=` sets the duration. The comparison checks declared values
+  exactly and shown durations within one frame (§4).
+
+### 3.4 How a scene change hides its loading
+
+1. **Prefetch during reading.** A static pass over `VM_CODE` and the string table runs at boot or at install. It lists,
+   per message, what the script names before the next message. That covers tag strings, VM_DATA constants pushed
+   before `tag` calls [R: [script-natives Q1](../research/script-natives.md#q1-natives-called-by-the-18-script),
+   [splice "VM facts"](../research/splice.md#vm-facts)], and voice file names. Voice names sit in message text as
+   `07 08 name 00`, with 27,325 voice starts [R: [english-text](../research/english-text.md)]. While the player reads
+   message N, the I/O queue loads what message N+1 needs, voice included. At a choice or a flag branch, every possible
+   next message's needs are loaded.
+   Prefetch has **two tiers, sized by budget**. Read-ahead keeps compressed file bytes in a RAM budget as far ahead as
+   it allows, nearest first, every branch within the budget. Decode-ahead turns only the next message or two into
+   textures. The art benchmark sets both budgets: card speed sets how far reads must run ahead, and decode ms per
+   picture sets how early decoding starts. In `data3` all 31,317 `tag` sites push a constant just before the call
+   (**measured (not in repo)**). For the 3 multi-argument sites only the last argument was checked.
+2. **Transitions start ready.** When the script starts a scene change, the old frame is captured into the capture slot
+   in one draw. The new layers are requested if not already resident. The transition's start time is set when the new
+   layers' chosen DZI level is resident. The old screen stays live meanwhile. A music change at the same moment does not
+   delay this, because only its first chunks are urgent (§2.2).
+3. **A delayed start is a defect, not a feature.** When step 2 waits, the trace marks a late start with its duration.
+   The delayed start is the only fallback. Marie never holds frames to draw coarse tiles, and here no coarse picture is
+   drawn. The target is zero late starts, and the fix for a recorded late start is better prefetch.
+4. **Budget.** The art benchmark checks the scoreboard's "read within a transition" budget
+   ([scoreboard](scoreboard.md)). A full-screen change is one CG at the chosen level plus sprites. It must read and
+   decode within the shortest common transition. The benchmark times it alone and with the largest BGM
+   (6,023,447 B) queued first. Skip mode draws about 15 fps with transitions 1-12 frames apart
+   [R: [controls "Frame pacing"](../research/controls.md#frame-pacing);
+   L: [GPU](../research/vita-port-lessons.md#gpu-gxm-and-the-display)], so skip prefetches deeper.
+
+### 3.5 Inputs, the input log and compare mode
+
+Per frame, the inputs are `t`, input events, load completions (request id, result) and each track's sample position.
+`engine` writes them, one line per frame, to an **input log** beside the trace. Nothing else enters the core. So a log
+replays to the same draw lists and trace on any platform, a hardware session's included. Two inputs depend on the
+platform. One save load took a 99 ms load frame in Vita3K and 3-4.6 s of black on hardware
+[L: [Card and file I/O](../research/vita-port-lessons.md#card-and-file-io)]. So a load-gated transition starts on
+different frames per build. **Compare mode**, a switch in both platforms, fixes those two inputs:
+
+- **Loads finish on a fixed frame.** A request made in frame N completes before frame N+1's step, however long it takes.
+- **The audio clock is the frame clock.** A track's position advances 1,600 samples (48 kHz at 30 fps) per frame since
+  it started. A voice wait ends on the frame where that position passes the voice's decoded length. Nothing reads a
+  device position.
+- **`t` is the frame number times 1000/30 ms**, not the vblank counter.
+
+How desktop and Vita3K line up under compare mode:
+
+- **Frames.** Both run the same save and input log, so frame N gets identical inputs and an identical draw list on both.
+  The `frame` event carries a draw-list hash. `frame-compare` checks the hashes, then the pixels. Equal hashes with
+  different pixels is a renderer difference. Different hashes is a core bug.
+- **Traces.** Compare-mode traces from two platforms match exactly, `t` and `f` included. Against the PC reference,
+  compare-mode shown durations hold no load lateness. So §4.3 step 4 checks script timing alone. Lateness is measured
+  in normal mode, from `late` events on hardware. Headless `cargo test` runs in compare mode, so voice waits end.
+
+**Test** (after build step 4 in §5): play one overlap transition as is, and again with 50 ms injected per read. Compare
+mode must not differ.
+
+## 4. The behaviour trace
+
+### 4.1 Who writes it
+
+- **The reference** is `malie_fabula.exe` from the official 18+ patch, built 2017-12-26. The orchestrator launches it
+  from WSL interop with a proxy `version.dll`. The proxy turns on the engine's own debug log and hooks `tag` and the
+  native dispatcher. It hooks VM opcode `0x2D` for script-function calls (`_ms_message`, `MALIE_*`). It scales
+  `timeGetTime`, and it boots a scene from a save given as argv. This exe has no SteamStub encryption and no Steam
+  dependency, and it plays all of `data4`. The Steam release's exe is encrypted and needs a Steam login. Without the
+  Act I/II DLC it shows the common route only. `malie_fabula.exe` starts only when the Amantes amentes global save has
+  `g_ex` [R: [pc-data "Route-clear gate"](../research/pc-data.md#route-clear-gate)], so the setup writes a prepared
+  save. Hook addresses are found in this exe by their string anchors. Revisit the choice when `data3` needs a behaviour
+  this exe cannot show, or when the 2025 Steam rebuild proves to differ.
+- **The recorder crate** is Rust on `i686-pc-windows-gnu` with the MinGW linker. It uses inline hooks with `detour`
+  0.11.1, a hand-written IAT patcher on `windows-sys`, and exports forwarded from a `.def` file. A one-run smoke test in
+  a stub 32-bit exe comes before the game.
+- **Marie**: `natives` emits the same events at the same semantic points: the `tag` native's input string, every native
+  call and every script-function call. `engine` adds events only Marie knows: frames and late loads.
+
+Both traces are written at the script's calls into the engine. So they compare without matching the original's
+internals. Comparisons are behavioural.
+
+### 4.2 Format
+
+The trace is JSON Lines, one event per line. A hand-rolled writer writes it on both sides, so neither the engine nor the
+DLL takes a dependency for it. The header line names the producer, inputs and mode. Every other line is one event.
+
+```
+{"v":1,"producer":"marie|pc-ref","mode":"normal|compare","title":"dies-irae","edition":"data4","exec_sha":"a2f352d3…","build":"<git or exe sha>","start":"save:<hash>"}
+{"seq":812,"t":51233,"rt":12808,"f":1537,"k":"tag","name":"effect","attrs":{"time":"500","type":"overlap"}}
+```
+
+Fields:
+
+- `seq` is a per-trace counter.
+- `t` is engine time in ms, unscaled. On the PC it is the scaled `timeGetTime` divided back by the scale factor. In Marie
+  it is frame time (§3.3).
+- `rt` is real host ms, PC only, for audit.
+- `f` is Marie's frame number, absent on the PC.
+- `k` is the kind.
+
+Anchor kinds: `label` (name), `msg` (string-table index and the FNV-1a 64 hash of the UTF-16 text, with no text per the
+spoiler rule), `choice` (option count, picked index), `screen` (open or close, SVG path), `save` and `load` (slot).
+
+Other kinds: `tag` (name, and attributes: paths, ids, declared `time=`), `native` (name, and arguments as ints or VM_DATA
+offsets), `call` (script function name, such as `MALIE_SOUND`), `wait` (begin or end, kind: time, key, voice or layer,
+declared ms), `sound` (track, op, path, volume), `flag` (name, value) and `input` (injected key or touch). Marie alone
+writes `frame` (draw-list hash, draws, late layers, CPU ms per stage) and `late` (path, ms late).
+
+**Assumption**: the PC hooks reach every kind above except `frame` and `late`. `wait` end times on the PC need the
+`System_*` native returns, which the dispatcher hook sees. The recorder's first slice proves it.
+
+### 4.3 Alignment and diff
+
+1. Split both traces at anchors (`label`, `msg`, `choice`, `screen`, `save`, `load`).
+2. Align the anchor sequences with a Myers diff. An unmatched anchor is a divergence. The diff reports it with its
+   `seq` and stops there, because everything after a control-flow split is noise.
+3. Inside each matched segment, compare the ordered `tag`, `call`, `native`, `sound` and `flag` streams exactly, after
+   normalising path case and attribute order.
+4. Timing: declared durations must be equal. Shown durations must agree within one Marie frame, 33.3 ms, with Marie's
+   trace taken in compare mode (§3.5). A shown duration is a `wait` begin to end, or the `t` between anchors under auto
+   mode. Voice waits are excluded on the PC when its clock is scaled, since DirectSound plays at real speed.
+5. Output: the first divergence with five events of context on each side, and per-kind match counts. The counts fill
+   the scoreboard's cells.
+
+Traces carry labels, ids, paths and hashes only, per the spoiler rule in [CLAUDE.md](../CLAUDE.md). Debug output with
+script text stays out of every report
+[L: [The original engine's behaviour](../research/vita-port-lessons.md#the-original-engines-behaviour)].
+
+### 4.4 Frames: desktop against Vita3K
+
+- Both builds render the **same draw list** for frame N. In build step 3 (§5) that is the replayed capture. Later it is
+  the engine's own output for one save and input log in compare mode (§3.5), checked by the draw-list hash first.
+- The desktop reads its render target back to PPM. Vita3K reads the colour surface back after `sceGxmFinish` at a
+  requested frame and writes it as PPM to `ux0:data`. `tools frame-compare` passes at a maximum difference of 1 per
+  channel outside a 1 px band around quad edges. It reports the differing pixel count. A first GXM triangle slice met
+  this bar (**measured (not in repo)**).
+- Vita3K proves pixels, bytes, uploads and draws, not time ([lessons intro](../research/vita-port-lessons.md)). Its
+  OpenGL surface cache can show stale colours
+  [L: [Vita3K quirks](../research/vita-port-lessons.md#vita3k-quirks)]. So a mismatch is checked against its Vulkan
+  backend before it counts as our bug.
+
+## 5. Build order, riskiest first
+
+| Order | Step | Builds | Proves | Kills the design if |
+|---|---|---|---|---|
+| 1 | Art benchmark, hardware session 1 | `format` (LIBP, CFI, DZI), `codec` (PNG, WebP, Vorbis), `res` v0 (chunked queue), `platform-vita` v0 (sceIo pread, threads with affinity, GXM textured quads), `art-bench` | Card MB/s (the unverified 2.9) per chunk size. Ms per tile for read, decode and draw, per candidate format, hardware JPEG included. Rust against C decoders. `symphonia` against `SceAudiodec`. open-shacccg GXP on hardware. Level-1 sufficiency. One full-screen change against the shortest transition, alone and behind the largest BGM. Cores available. Priority behaviour. sceAvPlayer video-only and with audio, via file-replacement callbacks: the install-time converter adds a silent track only if the Vita rejects video-only | a full change cannot fit a transition in any format. Then install-time conversion becomes mandatory, and its size cost goes to the owner |
+| 2 | Recorder | recorder crate (`detour`, smoke test first), `trace` writer and reader | The PC route works and the trace kinds are reachable | the hooks cannot see waits or tags. Then the trace shrinks to what the debug log gives |
+| 3 | Capture and replay, hardware session 2 | `gfx`, `render-wgpu`, GXM renderer behind `gfx::Renderer`, `scene` v0 (layers, tweens, overlap transition), `tools frame-compare` | The draw list carries a real scene change. Both renderers agree. GXM meets 33.3 ms for it on hardware | GXM cannot draw a real change in budget. Then the draw list design changes before anything is built on it |
+| 4 | Interpreter, in parallel with screens | `vm`, `natives`, thin `engine` with input log and compare mode, headless desktop runs, `trace diff` | Labels, messages, tags and waits match the reference for whole scenes. The §3.5 test passes | — |
+| 5 | Screens | `scene` SVG model and widgets, `title` | Title, menu, config and save/load match traces and frames | — |
+| 6 | Text, sound, saves, movies, in the order the traces show | glyph atlas, mixer and rings, `saves`, sceAvPlayer path | Each scoreboard row moves. Hardware session 3 runs at the title screen plus one full chapter | — |
+| 7 | Playthrough, hardware session 4 | — | A full playthrough at a locked 30 fps with no game-breaking bugs. One full sweep against the reference before release | — |
+
+The art benchmark uses product crates, but only the parts it needs: no VM and no scene. Build step 3 uses a captured
+draw list, not the engine. Each proof stays small. The riskiest unknown, Vita throughput, comes before the largest body
+of work.
+
+## 6. Open question and dependencies
+
+Open: **the glyph rasteriser.** `swash` 0.2.11 (pure Rust, MIT/Apache-2.0) matches modern FreeType to 1/255 on 135
+glyphs of both fonts, with every advance and box equal (**measured (not in repo)**). The PC links FreeType 2.6.2-2.7.x.
+That curve renderer differs from 2.10+ by up to 39/255 at edges, with a mean of 0.64/255. Stem darkening, if the engine
+turns it on, changes pixels by up to 67/255. Marie leans to `swash`. The test that decides it: the recorder captures the
+PC's own glyph atlas, and Marie's atlas is compared against it.
+
+| Part | Dependency | Why |
+|---|---|---|
+| desktop platform | `winit`, `cpal`, `gilrs` | window, audio out and pads on the desktop |
+| desktop renderer | `wgpu` | one renderer over Vulkan (Dozen) or GL |
+| `codec` | `png` 0.18.1, `image-webp` 0.2.5 | pure-Rust PNG and WebP. The art benchmark times C libpng/libwebp as the speed bar. C replaces Rust in `platform-vita` only if Rust is slower |
+| `codec` | `symphonia` 0.6.1 (MPL-2.0) | Ogg Vorbis decode. Tremor replaces it in `platform-vita` only if the art benchmark shows it misses budget |
+| desktop movies | `vp8-decoder` 0.1.3, `matroska-demuxer` 0.8.2 | WebM VP8 video in-process, on the engine's clock |
+| `codec` | glyph rasteriser | open (above) |
+| `tools`, `trace` | `serde_json` | the trace reader. The writer stays dependency-free |
+| `platform-vita` | `vitasdk-sys` 0.3.3 | Vita SDK bindings. Our own bindgen covers only what it lacks |
+| build | open-shacccg (MIT) | compiles the GXM shaders to GXP on the host |
+| recorder | `detour` 0.11.1, `windows-sys`, MinGW i686 | inline hooks, the IAT patcher and the 32-bit Windows target |
+| art benchmark only | VitaSDK `libwebp` package | the C speed bar for WebP |
+| later | `camellia` (RustCrypto) | the cipher of pre-CFI titles. Not needed until one is ported |
+
+## 7. Assumptions in one place
+
+| Assumption | Settled by |
+|---|---|
+| Card read speed (2.9 MB/s unverified) and index read at boot under 2 s | art benchmark |
+| 64 KiB reads reach near full card speed. A full change fits a transition behind the largest BGM | art benchmark, hardware session 1 |
+| sceAvPlayer file-replacement reads keep up through the chunked queue | hardware session 1 |
+| DZI level 1 suffices for pictures on the Vita | art benchmark against real layouts |
+| Three cores for the app. The proposed thread priorities avoid starvation | art benchmark, hardware session 1 |
+| Tag arguments are VM_DATA constants: holds for `data3` (**measured (not in repo)**), `data4` and other titles unchecked | `tools` sweep per edition |
+| Every voice a message plays is named by `07 08` in its text | `tools` sweep: voices found against voice files |
+| One frame's VM work is small | frame profiler, hardware sessions 1-2 |
+| PC hooks reach every trace kind | recorder first slice |
+| 1024x576 logical layout scaled to 960x540 | build step 3 against the reference |
+| Compare mode removes every platform difference from the draw list | the §3.5 test |
+| `swash` matches the PC's glyphs closely enough | the recorder's capture of the PC glyph atlas |
