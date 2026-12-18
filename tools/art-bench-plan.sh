@@ -10,7 +10,7 @@ set -euo pipefail
 archives=r18-patch
 bgm=data/bgm/54.ogg
 pictures=(data/picture/bg/bg_01a.dzi data/picture/event/01_a.dzi)
-decoders=(rust-webp rust-webp-scratch c-webp raw hw-jpeg)
+decoders=(rust-webp rust-webp-scratch c-webp raw hw-jpeg-q90 hw-jpeg-q95 gpu-bc)
 
 echo "# Hardware session 1: art benchmark plan, written by tools/art-bench-plan.sh."
 echo "# Card reads: positioned reads of each chunk size from data4.dat."

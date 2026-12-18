@@ -6,7 +6,7 @@ use std::os::unix::fs::FileExt;
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use art_bench::scene::{self, Platform, Scene, TILE_BYTES};
+use art_bench::scene::{self, Platform, Scene, TILE_BYTES, Texels};
 use res::{DEFAULT_CHUNK, Storage, Vfs};
 
 struct Files(Vec<File>);
@@ -49,7 +49,7 @@ fn scene_change_reads_every_tile_with_and_without_music() {
                 decoder: &|| {
                     Ok(|file: &[u8], texels: &mut [u8]| {
                         codec::decode_webp_into(file, texels)
-                            .map(|image| (image.width, image.height))
+                            .map(|image| (image.width, image.height, Texels::Rgba8))
                             .map_err(|error| error.to_string())
                     })
                 },

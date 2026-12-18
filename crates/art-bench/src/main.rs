@@ -17,7 +17,8 @@
 //!   tile is drawn once at 1:1 over black, from the frame's top-left, and the frame is saved as `frame-STEP.ppm`.
 //!   `DECODER` is `rust-webp`, `rust-webp-scratch` (decodes into cached memory, then copies) or `c-webp` for the
 //!   archive's tiles, or, for `tools bench-prep` files under
-//!   `pictures/`, `raw` (`.rgba`) or `hw-jpeg` (`.q1.jpg` through sceJpeg, one worker: the library is one unit).
+//!   `pictures/`, `raw` (`.rgba`), `hw-jpeg-q90` or `hw-jpeg-q95` (`.q90.jpg`, `.q95.jpg` through sceJpeg, one
+//!   worker: the library is one unit) or `gpu-bc` (`.bc`: BC1 or BC3 blocks copied as they are, the GPU samples them).
 //!   Sets are named in `art_bench::scene::archive_set`.
 //! - `audio FILE DECODER`: decodes a whole file, `symphonia` for an archive path in the mounted set, or
 //!   `sceaudiodec-aac` / `sceaudiodec-mp3` for a `tools bench-prep` file, and reports the speed as x realtime.
@@ -38,14 +39,14 @@ mod vita {
 
     use art_bench::movie::{Playback, letterbox};
     use art_bench::scene::{
-        Platform, Role, Scene, TILE, TILE_BYTES, TileStore, archive_set, ms, percentile,
+        Platform, Role, Scene, TILE, TILE_BYTES, Texels, TileStore, archive_set, ms, percentile,
         run as run_scene,
     };
     use format::libp::Entry;
     use platform_vita::{
-        Archives, AudioCodec, AudioDecoder, Mjpeg, Movie, ProgramsId, Renderer, TextureMemory,
-        decode_webp_into, exit_process, log, place_current_thread, probe_thread, process_time_us,
-        wait_vblank,
+        Archives, AudioCodec, AudioDecoder, Mjpeg, Movie, ProgramsId, Renderer, TexelFormat,
+        TextureMemory, decode_webp_into, exit_process, log, place_current_thread, probe_thread,
+        process_time_us, wait_vblank,
     };
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
 
@@ -245,7 +246,7 @@ mod vita {
             level,
             bgm,
             chunk: DEFAULT_CHUNK,
-            decoders: if decoder == "hw-jpeg" { 1 } else { 2 },
+            decoders: if decoder.starts_with("hw-jpeg") { 1 } else { 2 },
         };
         let report = match decoder {
             "rust-webp" => run_scene(vfs, &scene, &platform(&|| Ok(rust_webp)), memory.bytes()),
@@ -263,8 +264,19 @@ mod vita {
                 let store = BenchStore::new(vfs, "rgba");
                 run_scene(&store, &scene, &platform(&|| Ok(raw)), memory.bytes())
             }
-            "hw-jpeg" => {
-                let store = BenchStore::new(vfs, "q1.jpg");
+            "gpu-bc" => {
+                let store = BenchStore::new(vfs, "bc");
+                run_scene(&store, &scene, &platform(&|| Ok(gpu_bc)), memory.bytes())
+            }
+            "hw-jpeg-q90" | "hw-jpeg-q95" => {
+                let store = BenchStore::new(
+                    vfs,
+                    if decoder.ends_with("90") {
+                        "q90.jpg"
+                    } else {
+                        "q95.jpg"
+                    },
+                );
                 let jpeg = || {
                     let mut mjpeg = Mjpeg::new(MAX_JPEG_BYTES, TILE, TILE)
                         .map_err(|error| error.to_string())?;
@@ -276,10 +288,17 @@ mod vita {
         }?;
 
         let draw_started = process_time_us();
-        let layouts: Vec<(usize, u32, u32)> = report
+        let layouts: Vec<(usize, u32, u32, TexelFormat)> = report
             .decoded
             .iter()
-            .map(|file| (file.offset, file.width, file.height))
+            .map(|file| {
+                let format = match file.texels {
+                    Texels::Rgba8 => TexelFormat::A8B8G8R8,
+                    Texels::Bc1 => TexelFormat::Bc1,
+                    Texels::Bc3 => TexelFormat::Bc3,
+                };
+                (file.offset, file.width, file.height, format)
+            })
             .collect();
         let drawn = draw_tiles(
             renderer,
@@ -420,9 +439,9 @@ mod vita {
         place_current_thread(mask, priority).map_err(|error| format!("{role:?}: {error}"))
     }
 
-    fn rust_webp(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
+    fn rust_webp(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32, Texels), String> {
         codec::decode_webp_into(file, texels)
-            .map(|image| (image.width, image.height))
+            .map(|image| (image.width, image.height, Texels::Rgba8))
             .map_err(|error| error.to_string())
     }
 
@@ -432,34 +451,60 @@ mod vita {
         cached: &mut [u8],
         file: &[u8],
         texels: &mut [u8],
-    ) -> Result<(u32, u32), String> {
-        let (width, height) = rust_webp(file, cached)?;
+    ) -> Result<(u32, u32, Texels), String> {
+        let (width, height, _) = rust_webp(file, cached)?;
         let bytes = width as usize * height as usize * 4;
         let texture = texels
             .get_mut(..bytes)
             .ok_or_else(|| format!("webp tile {width}x{height} larger than its texture"))?;
         texture.copy_from_slice(&cached[..bytes]);
-        Ok((width, height))
+        Ok((width, height, Texels::Rgba8))
     }
 
-    fn c_webp(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
-        decode_webp_into(file, texels).map_err(|error| error.to_string())
+    fn c_webp(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32, Texels), String> {
+        decode_webp_into(file, texels)
+            .map(|(width, height)| (width, height, Texels::Rgba8))
+            .map_err(|error| error.to_string())
     }
 
     /// A bench-prep `.rgba` tile has no header: it is a full `TILE`-wide tile, as every picture tile is.
-    fn raw(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
+    fn raw(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32, Texels), String> {
         let row = TILE as usize * 4;
         if file.len() > texels.len() || !file.len().is_multiple_of(row) {
             return Err(format!("raw tile of {} bytes", file.len()));
         }
         texels[..file.len()].copy_from_slice(file);
         let height = u32::try_from(file.len() / row).map_err(|_| "raw tile too tall")?;
-        Ok((TILE, height))
+        Ok((TILE, height, Texels::Rgba8))
+    }
+
+    /// A bench-prep `.bc` tile: width and height as little-endian u16s, then BC1 or BC3 blocks, told apart by their
+    /// size. The blocks are copied into the texture as they are.
+    fn gpu_bc(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32, Texels), String> {
+        let (size, blocks) = file.split_at_checked(4).ok_or("bc tile without its size")?;
+        let width = u32::from(u16::from_le_bytes([size[0], size[1]]));
+        let height = u32::from(u16::from_le_bytes([size[2], size[3]]));
+        let (_, layout) = [
+            (TexelFormat::Bc1, Texels::Bc1),
+            (TexelFormat::Bc3, Texels::Bc3),
+        ]
+        .into_iter()
+        .find(|(format, _)| format.bytes(width, height) == blocks.len())
+        .ok_or_else(|| format!("bc tile {width}x{height} of {} bytes", blocks.len()))?;
+        texels
+            .get_mut(..blocks.len())
+            .ok_or_else(|| format!("bc tile {width}x{height} larger than its texture"))?
+            .copy_from_slice(blocks);
+        Ok((width, height, layout))
     }
 
     /// Decodes through sceJpeg and copies into the texture with alpha forced opaque: JPEG has none, and the CSC's
     /// alpha byte is not documented.
-    fn hw_jpeg(mjpeg: &mut Mjpeg, file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
+    fn hw_jpeg(
+        mjpeg: &mut Mjpeg,
+        file: &[u8],
+        texels: &mut [u8],
+    ) -> Result<(u32, u32, Texels), String> {
         let (width, height, rgba) = mjpeg.decode(file).map_err(|error| error.to_string())?;
         if rgba.len() > texels.len() {
             return Err(format!(
@@ -474,7 +519,7 @@ mod vita {
         {
             *to = [from[0], from[1], from[2], 255];
         }
-        Ok((width, height))
+        Ok((width, height, Texels::Rgba8))
     }
 
     /// The renderer and its one program pair, made on first use: GXM allows one renderer per process, and
@@ -497,7 +542,7 @@ mod vita {
         renderer: &mut Renderer,
         programs: ProgramsId,
         memory: TextureMemory,
-        layouts: &[(usize, u32, u32)],
+        layouts: &[(usize, u32, u32, TexelFormat)],
         cells: &[Option<usize>],
         cols: u32,
     ) -> Result<Vec<u8>, platform_vita::Error> {
@@ -508,7 +553,7 @@ mod vita {
             let Some(file) = *file else {
                 continue;
             };
-            let (_, width, height) = layouts[file];
+            let (_, width, height, _) = layouts[file];
             let (x, y) = ((cell % cols) * TILE, (cell / cols) * TILE);
             let quad = renderer.quad(&strip(x, y, width, height))?;
             draws.push((quad, textures[file]));

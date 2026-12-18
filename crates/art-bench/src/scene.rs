@@ -97,12 +97,21 @@ pub struct Platform<'a, P, M, N> {
     pub now: &'a N,
 }
 
-/// A decoded tile file: where its texels start in the scene's texture memory, and its size.
+/// How a decoder left a tile's texels: RGBA, or blocks the GPU samples as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Texels {
+    Rgba8,
+    Bc1,
+    Bc3,
+}
+
+/// A decoded tile file: where its texels start in the scene's texture memory, its size and layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decoded {
     pub offset: usize,
     pub width: u32,
     pub height: u32,
+    pub texels: Texels,
 }
 
 /// What a scene step measured. Times are microseconds; `*_at` are clock readings.
@@ -181,7 +190,7 @@ enum Message {
 
 struct Done {
     file: usize,
-    result: Result<(u32, u32), String>,
+    result: Result<(u32, u32, Texels), String>,
     us: u64,
     at: u64,
 }
@@ -209,7 +218,7 @@ where
     T: TileStore,
     P: Fn(Role) -> Result<(i32, i32), String> + Sync,
     M: Fn() -> Result<D, String> + Sync,
-    D: FnMut(&[u8], &mut [u8]) -> Result<(u32, u32), String>,
+    D: FnMut(&[u8], &mut [u8]) -> Result<(u32, u32, Texels), String>,
     N: Fn() -> u64 + Sync,
 {
     let queue = Queue::new(scene.chunk);
@@ -261,7 +270,7 @@ fn decode_worker<P, M, D, N>(
 ) where
     P: Fn(Role) -> Result<(i32, i32), String>,
     M: Fn() -> Result<D, String>,
-    D: FnMut(&[u8], &mut [u8]) -> Result<(u32, u32), String>,
+    D: FnMut(&[u8], &mut [u8]) -> Result<(u32, u32, Texels), String>,
     N: Fn() -> u64,
 {
     let role = Role::Decoder(worker);
@@ -418,6 +427,7 @@ impl Measure<'_> {
                 offset: file * TILE_BYTES,
                 width: 0,
                 height: 0,
+                texels: Texels::Rgba8,
             })
             .collect();
         let mut slots: Vec<Option<&mut [u8]>> = slots.into_iter().map(Some).collect();
@@ -467,7 +477,7 @@ impl Measure<'_> {
         let count = self.decoded.len();
         for done in std::mem::take(&mut self.decoded) {
             let file = done.file;
-            let (width, height) = done
+            let (width, height, texels) = done
                 .result
                 .map_err(|error| format!("tile file {file}: {error}"))?;
             if width > TILE || height > TILE {
@@ -475,6 +485,7 @@ impl Measure<'_> {
             }
             self.report.decoded[file].width = width;
             self.report.decoded[file].height = height;
+            self.report.decoded[file].texels = texels;
             self.report.decode_us[file] = done.us;
             self.report.all_decoded_us = done.at - queued;
         }

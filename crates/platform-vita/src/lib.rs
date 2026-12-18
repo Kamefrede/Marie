@@ -15,7 +15,7 @@ use core::fmt;
 
 pub use audiodec::{AudioCodec, AudioDecoder};
 pub use clib::{decode_png, decode_webp, decode_webp_into};
-pub use gxm::{ProgramsId, QuadId, Renderer, TextureId, TextureMemory};
+pub use gxm::{ProgramsId, QuadId, Renderer, TexelFormat, TextureId, TextureMemory};
 pub use jpeg::Mjpeg;
 pub use movie::{AudioFormat, AudioReport, Movie, VideoFrame};
 pub use storage::Archives;

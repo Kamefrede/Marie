@@ -11,7 +11,8 @@ use vitasdk_sys::{
     SCE_GXM_MULTISAMPLE_NONE, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
     SCE_GXM_TEXTURE_ADDR_CLAMP, SCE_GXM_TEXTURE_FILTER_LINEAR, SCE_GXM_TEXTURE_FILTER_POINT,
-    SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, SceDisplayFrameBuf,
+    SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,
+    SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, SceDisplayFrameBuf,
     SceGxmBlendInfo, SceGxmColorSurface, SceGxmContext, SceGxmContextParams, SceGxmFragmentProgram,
     SceGxmInitializeParams, SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams,
     SceGxmShaderPatcher, SceGxmShaderPatcherId, SceGxmShaderPatcherParams, SceGxmSyncObject,
@@ -61,6 +62,36 @@ const UID_INVALID: SceUID = -1;
 #[repr(C)]
 struct DisplayData {
     base: *mut c_void,
+}
+
+/// How a texture's texels are stored: four bytes a texel, or 4x4 blocks of BC1 (8 bytes) or BC3 (16 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TexelFormat {
+    A8B8G8R8,
+    Bc1,
+    Bc3,
+}
+
+impl TexelFormat {
+    /// The bytes a `width` x `height` texture of this format takes, rows packed.
+    #[must_use]
+    pub const fn bytes(self, width: u32, height: u32) -> usize {
+        let (width, height) = (width as usize, height as usize);
+        let blocks = width.div_ceil(4) * height.div_ceil(4);
+        match self {
+            Self::A8B8G8R8 => width * height * 4,
+            Self::Bc1 => blocks * 8,
+            Self::Bc3 => blocks * 16,
+        }
+    }
+
+    const fn gxm(self) -> vitasdk_sys::SceGxmTextureFormat {
+        match self {
+            Self::A8B8G8R8 => SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
+            Self::Bc1 => SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,
+            Self::Bc3 => SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
+        }
+    }
 }
 
 /// A texture uploaded with [`Renderer::texture`].
@@ -367,7 +398,7 @@ impl Renderer {
         }
         let mut block = GpuBlock::new(Kind::Uncached, rgba.len(), Mapping::Read)?;
         block.write(rgba)?;
-        let texture = linear_texture(block.base(), width, height)?;
+        let texture = linear_texture(block.base(), TexelFormat::A8B8G8R8, width, height)?;
         self.drawables.push(block);
         self.textures.push(texture);
         Ok(TextureId(self.textures.len() - 1))
@@ -419,7 +450,7 @@ impl Renderer {
         Ok(TextureId(index))
     }
 
-    /// Takes `memory` and makes one texture per `(offset, width, height)` in it, each `width` x `height` A8B8G8R8
+    /// Takes `memory` and makes one texture per `(offset, width, height, format)` in it, each `width` x `height`
     /// texels, rows packed, from byte `offset`. Sampled like [`Renderer::texture`].
     ///
     /// # Errors
@@ -428,13 +459,13 @@ impl Renderer {
     pub fn textures_in(
         &mut self,
         mut memory: TextureMemory,
-        layouts: &[(usize, u32, u32)],
+        layouts: &[(usize, u32, u32, TexelFormat)],
     ) -> Result<Vec<TextureId>, Error> {
         let size = memory.block.size();
         let base = memory.bytes().as_mut_ptr();
         let mut ids = Vec::with_capacity(layouts.len());
-        for &(offset, width, height) in layouts {
-            let bytes = width as usize * height as usize * 4;
+        for &(offset, width, height, format) in layouts {
+            let bytes = format.bytes(width, height);
             if offset.checked_add(bytes).is_none_or(|end| end > size) {
                 return Err(Error::Invalid("texture overruns its memory"));
             }
@@ -444,7 +475,7 @@ impl Renderer {
             // SAFETY: `offset` + `bytes` lies within the block, checked above.
             let texels = unsafe { base.add(offset) };
             self.textures
-                .push(linear_texture(texels.cast(), width, height)?);
+                .push(linear_texture(texels.cast(), format, width, height)?);
             ids.push(TextureId(self.textures.len() - 1));
         }
         self.drawables.push(memory.block);
@@ -630,19 +661,17 @@ impl Drop for Renderer {
 }
 
 /// A linear A8B8G8R8 texture over `base`, sampled with point filtering and clamped edges.
-fn linear_texture(base: *mut c_void, width: u32, height: u32) -> Result<SceGxmTexture, Error> {
+fn linear_texture(
+    base: *mut c_void,
+    format: TexelFormat,
+    width: u32,
+    height: u32,
+) -> Result<SceGxmTexture, Error> {
     // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
     let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
-    // SAFETY: the caller's memory holds width x height A8B8G8R8 texels and stays mapped while the texture is used.
+    // SAFETY: the caller's memory holds width x height texels of `format` and stays mapped while the texture is used.
     check("sceGxmTextureInitLinear", unsafe {
-        sceGxmTextureInitLinear(
-            &raw mut texture,
-            base,
-            SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
-            width,
-            height,
-            0,
-        )
+        sceGxmTextureInitLinear(&raw mut texture, base, format.gxm(), width, height, 0)
     })?;
     // SAFETY: `texture` was initialised above.
     unsafe {
