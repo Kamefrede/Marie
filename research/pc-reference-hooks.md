@@ -265,3 +265,17 @@ library at `0x7e56a8`; the lock `0x7e5690` guards it.
 The proxy's `glyph.rs` hooks four of these calls (`FT_Get_Char_Index`, `FT_Load_Glyph`,
 `FT_Glyph_Transform`, `FT_Glyph_To_Bitmap`). It dumps each glyph the first time its key appears: face, size,
 code point, glyph index, load flags, render mode and matrix.
+
+## Text layout and glyph draws
+
+Static reading in the text-size evidence (`0x62dd30` and its callees); `recorder/proxy/src/text.rs` hooks these, all
+cdecl with a `push ebp; mov ebp,esp` prologue. `tools text-diff` compares two traces' pages.
+
+| What | VA | Evidence |
+|---|---|---|
+| `RichString_Format(widget)` | `0x62dd30` | Callers `0x62e5be`, `0x62e904`. After it returns, `[widget+0x1c]` holds the rect at `+0x64`, the 0x38-byte records at `+0x84` and their count at `+0x88`. Logged as `text_page` once per text object until the records change. |
+| Wrap `(text, ?, width)` | `0x671290` | Only caller `0x670e42`; `width` is the rect's width (`0x670e10`). Logged as `text_wrap`. |
+| Layout font `(?, size)` | `0x671030` | Nine callers; creates the font at `cvttss2si(size × [0x7bd678])` (`0x671079`) when the size changes. Logged as `text_font` on change. |
+| `TextTex` factory `(code point*, size, font, flags)` | `0x533c00` | Callers `0x53485e`, `0x58df95`, `0x62df77` (the format's per-glyph bitmap, size from the ceil at `0x62df65`). Logged as `text_tex`. |
+| Glyph draw `(record*, texture, …, flags)` | `0x62eb80` | Only caller `0x62e423`, once per glyph per frame. |
+| Quad draw `(dest*, src*, texture, flags)` | `0x515720` | Only caller `0x62ec60`: `dest` is the record's ink box as floats, `src` is `0, 0, texture width, height`. Logged as `text_quad` once per record until the quad, texture size or `D3DTS_WORLD` changes; view, projection and viewport as `text_camera` on change. |

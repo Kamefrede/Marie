@@ -10,10 +10,14 @@
 //! start. It refuses to overwrite an existing file. `--replace-own` rewrites a file only when its bytes are exactly that
 //! save. `--g-pro` adds `g_pro = 1`, which makes `title.nut` show the title instead of the first-boot prologue; use it
 //! only for a separate save tree (`MARIE_RECORDER_SAVE_ROOT`), never the player's own.
+//!
+//! `tools text-diff <a.jsonl> <b.jsonl>` compares the text layout two recorder traces logged: pages, line breaks and
+//! positions. It fails when a paired page differs or no page pairs up.
 
 mod bench_prep;
 mod global_save;
 mod scene_frame;
+mod text_diff;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -43,7 +47,10 @@ fn main() -> ExitCode {
                 Err(error) => Err(error),
             }
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path>".to_owned()),
+        Some((command, [a, b])) if command == "text-diff" => {
+            text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
+        }
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
