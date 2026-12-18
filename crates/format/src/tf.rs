@@ -1,0 +1,135 @@
+//! `.tf` sidecars: how a 4:3 picture is framed on a 16:9 screen and on a 4:3 one. Each line is
+//! `<aspect>,<transform list>`, for example `16:9,translate(0 48)`.
+
+use crate::TextError;
+
+/// `p' = scale * p + offset` per axis, in the picture's layout units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform {
+    pub scale: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl Transform {
+    const IDENTITY: Self = Self {
+        scale: [1.0, 1.0],
+        offset: [0.0, 0.0],
+    };
+
+    /// Appends one operation; a list applies right to left, as SVG's does.
+    fn then(self, op: &str, args: &[f32]) -> Option<Self> {
+        let Self { scale, offset } = self;
+        match (op, args) {
+            ("scale", &[s]) => Some(Self {
+                scale: [scale[0] * s, scale[1] * s],
+                offset,
+            }),
+            ("scale", &[x, y]) => Some(Self {
+                scale: [scale[0] * x, scale[1] * y],
+                offset,
+            }),
+            ("translate", &[x, y]) => Some(Self {
+                scale,
+                offset: [
+                    scale[0].mul_add(x, offset[0]),
+                    scale[1].mul_add(y, offset[1]),
+                ],
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Frame {
+    Affine(Transform),
+    /// `position(x y z)`, alone on its line. One `data4` picture uses it; what it does is not traced yet.
+    Position([f32; 3]),
+}
+
+impl Frame {
+    fn parse(line: usize, text: &str) -> Result<Self, TextError> {
+        let bad = TextError {
+            line,
+            what: "bad transform",
+        };
+        let mut transform = Transform::IDENTITY;
+        let mut rest = text.trim();
+        while !rest.is_empty() {
+            let (op, tail) = rest.split_once('(').ok_or(bad)?;
+            let (args, tail) = tail.split_once(')').ok_or(bad)?;
+            let args: Vec<f32> = args
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|arg| !arg.is_empty())
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .map_err(|_| bad)?;
+            rest = tail.trim_start();
+            if let ("position", &[x, y, z]) = (op.trim(), args.as_slice()) {
+                return if rest.is_empty() && transform == Transform::IDENTITY {
+                    Ok(Self::Position([x, y, z]))
+                } else {
+                    Err(TextError {
+                        line,
+                        what: "position mixed with other transforms",
+                    })
+                };
+            }
+            transform = transform.then(op.trim(), &args).ok_or(TextError {
+                line,
+                what: "unknown transform",
+            })?;
+        }
+        Ok(Self::Affine(transform))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Framing {
+    /// The `16:9` line.
+    pub wide: Frame,
+    /// The `4:3` line.
+    pub standard: Frame,
+}
+
+impl Framing {
+    /// # Errors
+    /// When a line is malformed, or the 16:9 or 4:3 line is missing or repeated.
+    pub fn parse(bytes: &[u8]) -> Result<Self, TextError> {
+        let mut wide = None;
+        let mut standard = None;
+        for (line, text) in crate::lines(bytes)? {
+            if text.is_empty() {
+                continue;
+            }
+            let (aspect, transform) = text.split_once(',').ok_or(TextError {
+                line,
+                what: "missing the aspect",
+            })?;
+            let slot = match aspect {
+                "16:9" => &mut wide,
+                "4:3" => &mut standard,
+                _ => {
+                    return Err(TextError {
+                        line,
+                        what: "unknown aspect",
+                    });
+                }
+            };
+            if slot.replace(Frame::parse(line, transform)?).is_some() {
+                return Err(TextError {
+                    line,
+                    what: "repeated aspect",
+                });
+            }
+        }
+        let missing = TextError {
+            line: 0,
+            what: "missing the 16:9 or 4:3 line",
+        };
+        Ok(Self {
+            wide: wide.ok_or(missing)?,
+            standard: standard.ok_or(missing)?,
+        })
+    }
+}

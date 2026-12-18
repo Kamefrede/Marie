@@ -22,6 +22,8 @@ All four Acta est Fabula routes are present in the PC release. The 18+ patch is 
 
 "Entries" counts files. The index also holds directory records: 82,346 records in `data1`, 6,798 in `data3` and 69,293 in `data4`.
 
+The Steam install read on 2026-12-18 has a newer `data3`: 84,934,656 bytes, 7,525 records, 4,681 files. Its `data1`, `data2` and `data4` record counts match the table (`data2` holds 20,467 records and 20,435 offset-table slots). `crates/format`'s real-data test prints these counts.
+
 SHA-256:
 
 - `data1.dat` `2efe8aa9ffd16e23a6b80a098946079fa6e124f16c4264657685097238d576a2`
@@ -53,7 +55,7 @@ rotate key R, Amantes amentes  = 0x39653542 0x76706367 0x69454462 0x71334334
 rotate key R, Acta est Fabula  = 0x36433567 0x68357567 0x6e416278 0x44657969
 
 decrypt the block at file offset p (p a multiple of 16):
-  o = p & 15; every byte but block[o] is XORed with block[o]
+  every byte but block[0] is XORed with block[0]
   k(d) = K[((p >> 4) + d) & 31] ^ 0xA5
   w0..w3 = the block as four u32
   w0 = rotr(w0 ^ rotr(R0, k(0)), k(12))
@@ -143,6 +145,7 @@ Neither archive contains `data/system/patch.dat`. The exe also probes `.\data\sy
 - **PC release (`data1`):** backgrounds and event CGs are 1600×906 (16:9). Sprites vary in size.
 - **18+ (`data4`):** backgrounds are 1600×1200 (133 of 137) and event CGs are 1600×1200 (539 of the non-18+ ones and 59 of 60 `h*`). The 18+ CGs are 4:3.
 - **Framing:** every `data4` picture has a `.tf` sidecar with two lines, for example `16:9,translate(0 48)` and `4:3,scale(1.000000) translate(0 0)`. It tells the engine how to frame the 4:3 picture on a 16:9 screen, so the 18+ mode has both a 16:9 crop and a 4:3 layout. The exe also has a "screen aspect ratio" menu entry.
+- **`.tf` operations:** a survey of all 1,660 `.tf` files `data3` and `data4` serve found `translate(x y)`, `scale(s)`, non-uniform `scale(sx sy)` (37 files, all on the 4:3 line) and lists of up to four operations, such as a zoom about a point. One `data4` event picture's 16:9 line is `position(x y z)` alone; what it does is not traced.
 - **UI:** PNG plus DZI under `screen/`, laid out by SVG (`640×360` or `960×540` logical) and Squirrel scripts (`title.nut`, with `screenSize` 1280×720, and 1920×1080 in `title.new`). Thumbnails are 256×144 PNG, and the 18+ gallery thumbnails are 128×96 PNG.
 - **Masks:** `picture/mask/*.png` are 8-bit PNGs of mixed colour type and size. `data1` holds 39: 640×480 (6), 800×600 (22), 1024×600 (7) and 1024×576 (4), as palette (colour type 3, 27 files), RGB (type 2, 9) and RGBA (type 6, 3). `data4` holds 21: 640×480 (6) and 800×600 (15), as palette (8), RGB (12) and one greyscale (type 0), `cross.png`.
 
