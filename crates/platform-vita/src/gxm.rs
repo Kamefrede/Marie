@@ -100,8 +100,35 @@ pub struct Renderer {
     front: usize,
     /// Context host memory, freed after the context.
     host_memory: Vec<u64>,
-    /// Every block the GPU reads or writes; the first `BUFFERS` are the display buffers.
+    /// Every block the GPU reads or writes for the renderer's life; the first `BUFFERS` are the display buffers.
     blocks: Vec<GpuBlock>,
+    /// The blocks behind `textures` and `quads`, freed by [`Renderer::release`].
+    drawables: Vec<GpuBlock>,
+}
+
+/// GPU-mapped memory the CPU fills with texels before [`Renderer::textures_in`] takes it.
+///
+/// Create it after the [`Renderer`], and hand it over or drop it before the renderer goes.
+pub struct TextureMemory {
+    block: GpuBlock,
+}
+
+impl TextureMemory {
+    /// Allocates at least `bytes` of uncached memory, mapped for GPU reads.
+    ///
+    /// # Errors
+    /// The failing SCE call.
+    pub fn new(bytes: usize) -> Result<Self, Error> {
+        Ok(Self {
+            block: GpuBlock::new(Kind::Uncached, bytes, Mapping::Read)?,
+        })
+    }
+
+    pub const fn bytes(&mut self) -> &mut [u8] {
+        let len = self.block.size();
+        // SAFETY: the block is `size` bytes of mapped memory this value owns, borrowed mutably with `self`.
+        unsafe { core::slice::from_raw_parts_mut(self.block.base().cast::<u8>(), len) }
+    }
 }
 
 impl Renderer {
@@ -135,6 +162,7 @@ impl Renderer {
             front: BUFFERS - 1,
             host_memory: vec![0; CONTEXT_HOST_MEM_SIZE / 8],
             blocks: Vec::new(),
+            drawables: Vec::new(),
         };
         renderer.create_display_buffers()?;
         renderer.create_context()?;
@@ -339,39 +367,8 @@ impl Renderer {
         }
         let mut block = GpuBlock::new(Kind::Uncached, rgba.len(), Mapping::Read)?;
         block.write(rgba)?;
-        // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
-        let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
-        // SAFETY: the block holds width x height A8B8G8R8 texels and stays mapped while `self` lives.
-        check("sceGxmTextureInitLinear", unsafe {
-            sceGxmTextureInitLinear(
-                &raw mut texture,
-                block.base(),
-                SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
-                width,
-                height,
-                0,
-            )
-        })?;
-        // SAFETY: `texture` was initialised above.
-        unsafe {
-            check(
-                "sceGxmTextureSetMinFilter",
-                sceGxmTextureSetMinFilter(&raw mut texture, SCE_GXM_TEXTURE_FILTER_POINT),
-            )?;
-            check(
-                "sceGxmTextureSetMagFilter",
-                sceGxmTextureSetMagFilter(&raw mut texture, SCE_GXM_TEXTURE_FILTER_POINT),
-            )?;
-            check(
-                "sceGxmTextureSetUAddrMode",
-                sceGxmTextureSetUAddrMode(&raw mut texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
-            )?;
-            check(
-                "sceGxmTextureSetVAddrMode",
-                sceGxmTextureSetVAddrMode(&raw mut texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
-            )?;
-        }
-        self.blocks.push(block);
+        let texture = linear_texture(block.base(), width, height)?;
+        self.drawables.push(block);
         self.textures.push(texture);
         Ok(TextureId(self.textures.len() - 1))
     }
@@ -422,6 +419,46 @@ impl Renderer {
         Ok(TextureId(index))
     }
 
+    /// Takes `memory` and makes one texture per `(offset, width, height)` in it, each `width` x `height` A8B8G8R8
+    /// texels, rows packed, from byte `offset`. Sampled like [`Renderer::texture`].
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] when a texture overruns the memory, is not 16-byte aligned or its width is not a multiple
+    /// of 8 (a linear texture's row stride), or the failing SCE call.
+    pub fn textures_in(
+        &mut self,
+        mut memory: TextureMemory,
+        layouts: &[(usize, u32, u32)],
+    ) -> Result<Vec<TextureId>, Error> {
+        let size = memory.block.size();
+        let base = memory.bytes().as_mut_ptr();
+        let mut ids = Vec::with_capacity(layouts.len());
+        for &(offset, width, height) in layouts {
+            let bytes = width as usize * height as usize * 4;
+            if offset.checked_add(bytes).is_none_or(|end| end > size) {
+                return Err(Error::Invalid("texture overruns its memory"));
+            }
+            if !offset.is_multiple_of(16) || !width.is_multiple_of(8) {
+                return Err(Error::Invalid("texture misaligned for a linear layout"));
+            }
+            // SAFETY: `offset` + `bytes` lies within the block, checked above.
+            let texels = unsafe { base.add(offset) };
+            self.textures
+                .push(linear_texture(texels.cast(), width, height)?);
+            ids.push(TextureId(self.textures.len() - 1));
+        }
+        self.drawables.push(memory.block);
+        Ok(ids)
+    }
+
+    /// Waits for the GPU, then frees every texture and quad; their ids become invalid.
+    pub fn release(&mut self) {
+        self.wait_idle();
+        self.textures.clear();
+        self.quads.clear();
+        self.drawables.clear();
+    }
+
     /// Uploads a quad as a four-vertex triangle strip of (x, y, u, v), x and y in normalised device coordinates.
     ///
     /// # Errors
@@ -435,7 +472,7 @@ impl Renderer {
         let mut block = GpuBlock::new(Kind::Uncached, bytes.len(), Mapping::Read)?;
         block.write(&bytes)?;
         self.quads.push(block.base().cast_const());
-        self.blocks.push(block);
+        self.drawables.push(block);
         Ok(QuadId(self.quads.len() - 1))
     }
 
@@ -585,10 +622,48 @@ impl Drop for Renderer {
                 sceGxmSyncObjectDestroy(sync);
             }
         }
+        self.drawables.clear();
         self.blocks.clear();
         // SAFETY: nothing GXM created is left.
         unsafe { sceGxmTerminate() };
     }
+}
+
+/// A linear A8B8G8R8 texture over `base`, sampled with point filtering and clamped edges.
+fn linear_texture(base: *mut c_void, width: u32, height: u32) -> Result<SceGxmTexture, Error> {
+    // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
+    let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
+    // SAFETY: the caller's memory holds width x height A8B8G8R8 texels and stays mapped while the texture is used.
+    check("sceGxmTextureInitLinear", unsafe {
+        sceGxmTextureInitLinear(
+            &raw mut texture,
+            base,
+            SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
+            width,
+            height,
+            0,
+        )
+    })?;
+    // SAFETY: `texture` was initialised above.
+    unsafe {
+        check(
+            "sceGxmTextureSetMinFilter",
+            sceGxmTextureSetMinFilter(&raw mut texture, SCE_GXM_TEXTURE_FILTER_POINT),
+        )?;
+        check(
+            "sceGxmTextureSetMagFilter",
+            sceGxmTextureSetMagFilter(&raw mut texture, SCE_GXM_TEXTURE_FILTER_POINT),
+        )?;
+        check(
+            "sceGxmTextureSetUAddrMode",
+            sceGxmTextureSetUAddrMode(&raw mut texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
+        )?;
+        check(
+            "sceGxmTextureSetVAddrMode",
+            sceGxmTextureSetVAddrMode(&raw mut texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
+        )?;
+    }
+    Ok(texture)
 }
 
 /// Flips the display to the buffer in `data`, a `DisplayData`, on the display queue's thread.

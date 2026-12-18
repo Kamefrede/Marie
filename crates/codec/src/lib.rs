@@ -107,6 +107,18 @@ pub fn decode_png(file: &[u8], rgba: &mut Vec<u8>) -> Result<Image, Error> {
 ///
 /// When the file is not a still WebP image.
 pub fn decode_webp(file: &[u8], rgba: &mut Vec<u8>) -> Result<Image, Error> {
+    let (width, height) = image_webp::WebPDecoder::new(Cursor::new(file))?.dimensions();
+    rgba.clear();
+    rgba.resize(pixel_count(Image { width, height })? * 4, 0);
+    decode_webp_into(file, rgba)
+}
+
+/// Decodes a still WebP file into the front of `rgba`, RGBA8 with rows packed.
+///
+/// # Errors
+///
+/// When the file is not a still WebP image or `rgba` is too small for it.
+pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<Image, Error> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(file))?;
     if decoder.is_animated() {
         return Err(Error::Unsupported("webp: animated"));
@@ -114,9 +126,10 @@ pub fn decode_webp(file: &[u8], rgba: &mut Vec<u8>) -> Result<Image, Error> {
     let (width, height) = decoder.dimensions();
     let image = Image { width, height };
     let pixels = pixel_count(image)?;
+    if pixels * 4 > rgba.len() {
+        return Err(Error::Unsupported("webp: larger than its output buffer"));
+    }
     let channels = if decoder.has_alpha() { 4 } else { 3 };
-    rgba.clear();
-    rgba.resize(pixels * 4, 0);
     decoder.read_image(&mut rgba[..pixels * channels])?;
     expand_to_rgba(rgba, pixels, channels);
     Ok(image)

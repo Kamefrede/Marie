@@ -33,6 +33,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 name = "art-bench"
 version = "0.1.0"
 dependencies = [
+ "codec",
  "format",
  "platform-vita",
  "res",
@@ -1050,6 +1051,7 @@ name = "tools"
 version = "0.1.0"
 dependencies = [
  "codec",
+ "format",
  "serde_json",
 ]
 

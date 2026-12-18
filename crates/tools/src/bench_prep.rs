@@ -17,7 +17,7 @@ use serde_json::json;
 const JPEG_SCALES: [u32; 2] = [1, 2];
 /// ffmpeg's colour conversions: bilinear chroma resampling with exact rounding. Its default conversion of a WebP
 /// tile to RGBA lands 43 dB from libwebp's; this one lands 56 dB away, so it barely colours the JPEG figures.
-const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_inp";
+pub const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_inp";
 /// AAC and MP3 bitrate per channel, in kbit/s.
 const KBPS_PER_CHANNEL: u32 = 96;
 /// H.264 High 3.1 at the source's size, 30 fps CFR, AAC-LC stereo: the encode `research/vita-port-lessons.md`
@@ -428,7 +428,7 @@ fn error_stats(differences: impl Iterator<Item = u32>, peak: f64) -> (f64, u32) 
 }
 
 /// Runs ffmpeg quietly, overwriting outputs, and returns its standard output.
-fn ffmpeg(args: &[&str]) -> Result<Vec<u8>, String> {
+pub fn ffmpeg(args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-nostdin", "-y"])
         .args(args)

@@ -2,8 +2,12 @@
 //!
 //! `tools bench-prep <out-dir> <file>...` writes the art benchmark's inputs: each `.dzi` picture's tiles as shipped,
 //! as raw RGBA and as JPEG, each `.ogg` as AAC and MP3, and each `.webm` movie as H.264 MP4, with a quality report against the decoded original.
+//!
+//! `tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba>` writes the frame the art benchmark's `scene`
+//! step should draw from those tiles, for `desktop compare-rgba`.
 
 mod bench_prep;
+mod scene_frame;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,10 +19,19 @@ fn main() -> ExitCode {
             &PathBuf::from(&rest[0]),
             &rest[1..].iter().map(PathBuf::from).collect::<Vec<_>>(),
         ),
-        _ => Err(
-            "usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>..."
-                .to_owned(),
-        ),
+        Some((command, [bench, dzi, level, ext, out])) if command == "scene-frame" => level
+            .parse()
+            .map_err(|_| format!("bad level {level}"))
+            .and_then(|level| {
+                scene_frame::run(
+                    &PathBuf::from(bench),
+                    &PathBuf::from(dzi),
+                    level,
+                    ext,
+                    &PathBuf::from(out),
+                )
+            }),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

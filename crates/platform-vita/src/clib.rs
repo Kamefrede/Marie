@@ -117,6 +117,42 @@ pub fn decode_png(file: &[u8], rgba: &mut Vec<u8>) -> Result<(u32, u32), Error> 
 ///
 /// When libwebp rejects the file.
 pub fn decode_webp(file: &[u8], rgba: &mut Vec<u8>) -> Result<(u32, u32), Error> {
+    let (width, height) = webp_size(file)?;
+    rgba.clear();
+    rgba.resize(width as usize * height as usize * 4, 0);
+    decode_webp_into(file, rgba)
+}
+
+/// Decodes a WebP file with libwebp into the front of `rgba` (RGBA8, rows packed). Returns width and height.
+///
+/// # Errors
+///
+/// When libwebp rejects the file or `rgba` is too small for it.
+pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<(u32, u32), Error> {
+    let (width, height) = webp_size(file)?;
+    let stride = width as usize * 4;
+    let bytes = stride * height as usize;
+    if bytes > rgba.len() {
+        return Err(Error::Invalid("webp larger than its output buffer"));
+    }
+    let stride_arg = c_int::try_from(stride).map_err(|_| Error::Invalid("webp too wide"))?;
+    // SAFETY: `rgba` has at least `bytes` writable bytes, `height` rows of `stride`, and `file` outlives the call.
+    let written = unsafe {
+        WebPDecodeRGBAInto(
+            file.as_ptr(),
+            file.len(),
+            rgba.as_mut_ptr(),
+            bytes,
+            stride_arg,
+        )
+    };
+    if written.is_null() {
+        return Err(Error::Invalid("WebPDecodeRGBAInto failed"));
+    }
+    Ok((width, height))
+}
+
+fn webp_size(file: &[u8]) -> Result<(u32, u32), Error> {
     let (mut width, mut height): (c_int, c_int) = (0, 0);
     // SAFETY: `file` outlives the call and the two out-pointers are valid.
     if unsafe { WebPGetInfo(file.as_ptr(), file.len(), &raw mut width, &raw mut height) } == 0 {
@@ -125,22 +161,5 @@ pub fn decode_webp(file: &[u8], rgba: &mut Vec<u8>) -> Result<(u32, u32), Error>
     let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
         return Err(Error::Invalid("webp size negative"));
     };
-    let stride = width as usize * 4;
-    rgba.clear();
-    rgba.resize(stride * height as usize, 0);
-    let stride_arg = c_int::try_from(stride).map_err(|_| Error::Invalid("webp too wide"))?;
-    // SAFETY: `rgba` is `rgba.len()` writable bytes, `height` rows of `stride`, and `file` outlives the call.
-    let written = unsafe {
-        WebPDecodeRGBAInto(
-            file.as_ptr(),
-            file.len(),
-            rgba.as_mut_ptr(),
-            rgba.len(),
-            stride_arg,
-        )
-    };
-    if written.is_null() {
-        return Err(Error::Invalid("WebPDecodeRGBAInto failed"));
-    }
     Ok((width, height))
 }

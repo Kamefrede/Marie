@@ -18,6 +18,15 @@ pub trait Storage: Sync {
     fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String>;
 }
 
+/// Where [`Queue::serve`] reads chunks from: the mounted archives, or anything else that maps an [`Entry`] to bytes.
+pub trait Source: Sync {
+    /// Reads `len` bytes of `entry` from `start`, a block-aligned offset within it, ready to use.
+    ///
+    /// # Errors
+    /// When the bytes cannot be read.
+    fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String>;
+}
+
 /// The archives mounted in order into one merged index, each with its cipher key.
 pub struct Vfs<S> {
     storage: S,
@@ -62,7 +71,9 @@ impl<S: Storage> Vfs<S> {
     pub const fn index(&self) -> &MergedIndex {
         &self.index
     }
+}
 
+impl<S: Storage> Source for Vfs<S> {
     /// Reads and decrypts `len` bytes of `entry` from `start`, a block-aligned offset within it.
     fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String> {
         let key = self
@@ -144,10 +155,39 @@ impl Queue {
     /// Queues `entry` as a sequence of chunks under `tag`: chunk `n` must be ready by `need_by + n * step`. Returns
     /// the chunk count.
     pub fn request(&self, tag: u32, entry: Entry, need_by: u64, step: u64, now: u64) -> u32 {
+        let chunks = self.push(&mut self.lock(), tag, entry, need_by, step, now);
+        self.ready.notify_one();
+        chunks
+    }
+
+    /// Queues every `(tag, entry)` under one lock, all due by `need_by` with no step between chunks, so the I/O
+    /// thread serves nothing else between them that is due later.
+    pub fn request_batch(
+        &self,
+        requests: impl IntoIterator<Item = (u32, Entry)>,
+        need_by: u64,
+        now: u64,
+    ) {
+        let mut state = self.lock();
+        for (tag, entry) in requests {
+            self.push(&mut state, tag, entry, need_by, 0, now);
+        }
+        drop(state);
+        self.ready.notify_one();
+    }
+
+    fn push(
+        &self,
+        state: &mut State,
+        tag: u32,
+        entry: Entry,
+        need_by: u64,
+        step: u64,
+        now: u64,
+    ) -> u32 {
         let chunks = u32::try_from(entry.read_len().div_ceil(u64::from(self.chunk)))
             .unwrap_or(u32::MAX)
             .max(1);
-        let mut state = self.lock();
         for index in 0..chunks {
             state.sequence += 1;
             let pending = Pending {
@@ -161,8 +201,6 @@ impl Queue {
             };
             state.heap.push(Reverse(pending));
         }
-        drop(state);
-        self.ready.notify_one();
         chunks
     }
 
@@ -183,12 +221,7 @@ impl Queue {
     }
 
     /// The I/O loop: waits for a request, reads the earliest need-by chunk, hands it to `sink`, until closed.
-    pub fn serve<S: Storage>(
-        &self,
-        vfs: &Vfs<S>,
-        now: impl Fn() -> u64,
-        mut sink: impl FnMut(Chunk),
-    ) {
+    pub fn serve(&self, source: &impl Source, now: impl Fn() -> u64, mut sink: impl FnMut(Chunk)) {
         while let Some(pending) = self.next() {
             let (archive, offset, size) = pending.entry;
             let entry = Entry {
@@ -203,7 +236,7 @@ impl Queue {
                 .min(u64::from(self.chunk));
             let bytes = usize::try_from(len)
                 .map_err(|_| "chunk too large".to_owned())
-                .and_then(|len| vfs.read(entry, start, len));
+                .and_then(|len| source.read(entry, start, len));
             sink(Chunk {
                 tag: pending.tag,
                 index: pending.index,
@@ -270,6 +303,25 @@ mod tests {
                 (9, 0, 1000),
                 (1, 0, 1050),
                 (2, 0, 1050),
+                (9, 1, 1100),
+                (9, 2, 1200),
+                (9, 3, 1300)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_batch_is_served_before_a_stream_chunk_due_later() {
+        let queue = Queue::new(64);
+        queue.request(9, entry(200), 1000, 100, 0);
+        queue.request_batch([(1, entry(10)), (2, entry(100))], 1050, 5);
+        assert_eq!(
+            drain(&queue),
+            [
+                (9, 0, 1000),
+                (1, 0, 1050),
+                (2, 0, 1050),
+                (2, 1, 1050),
                 (9, 1, 1100),
                 (9, 2, 1200),
                 (9, 3, 1300)

@@ -3,7 +3,9 @@
 use core::ffi::{c_int, c_void};
 
 use vitasdk_sys::{
-    SceSize, sceKernelCreateThread, sceKernelDeleteThread, sceKernelStartThread,
+    SceSize, sceKernelChangeThreadCpuAffinityMask, sceKernelChangeThreadPriority,
+    sceKernelCreateThread, sceKernelDeleteThread, sceKernelGetThreadCpuAffinityMask,
+    sceKernelGetThreadCurrentPriority, sceKernelGetThreadId, sceKernelStartThread,
     sceKernelWaitThreadEnd,
 };
 
@@ -60,4 +62,31 @@ fn run(thread: c_int) -> Result<(), Error> {
             "the probe thread ended with an unexpected status",
         ))
     }
+}
+
+/// Moves the calling thread to `affinity_mask` and `priority`, so a `std` thread can take its place in the design's
+/// thread table. Returns the mask and priority the kernel reports afterwards.
+///
+/// # Errors
+/// The first SCE call that fails.
+pub fn place_current_thread(affinity_mask: i32, priority: i32) -> Result<(i32, i32), Error> {
+    // SAFETY: no arguments, no preconditions.
+    let thread = check("sceKernelGetThreadId", unsafe { sceKernelGetThreadId() })?;
+    // SAFETY: `thread` is the calling thread, alive for the whole call.
+    check("sceKernelChangeThreadCpuAffinityMask", unsafe {
+        sceKernelChangeThreadCpuAffinityMask(thread, affinity_mask)
+    })?;
+    // SAFETY: as above.
+    check("sceKernelChangeThreadPriority", unsafe {
+        sceKernelChangeThreadPriority(thread, priority)
+    })?;
+    // SAFETY: as above.
+    let mask = check("sceKernelGetThreadCpuAffinityMask", unsafe {
+        sceKernelGetThreadCpuAffinityMask(thread)
+    })?;
+    // SAFETY: no arguments, no preconditions.
+    let current = check("sceKernelGetThreadCurrentPriority", unsafe {
+        sceKernelGetThreadCurrentPriority()
+    })?;
+    Ok((mask, current))
 }

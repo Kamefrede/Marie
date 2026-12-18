@@ -6,7 +6,7 @@ use std::os::unix::fs::FileExt;
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use art_bench::scene::{self, Scene};
+use art_bench::scene::{self, Platform, Scene, TILE_BYTES};
 use res::{DEFAULT_CHUNK, Storage, Vfs};
 
 struct Files(Vec<File>);
@@ -42,14 +42,34 @@ fn scene_change_reads_every_tile_with_and_without_music() {
                 level,
                 bgm,
                 chunk: DEFAULT_CHUNK,
+                decoders: 2,
             };
-            let report = scene::run(&vfs, &scene, &now).unwrap();
+            let platform = Platform {
+                place: &|_| Ok((0, 0)),
+                decoder: &|| {
+                    Ok(|file: &[u8], texels: &mut [u8]| {
+                        codec::decode_webp_into(file, texels)
+                            .map(|image| (image.width, image.height))
+                            .map_err(|error| error.to_string())
+                    })
+                },
+                now: &now,
+            };
+            let mut memory = vec![0; 40 * TILE_BYTES];
+            let report = scene::run(&vfs, &scene, &platform, &mut memory).unwrap();
             println!(
                 "level {level} bgm {}: {{{}}}",
                 bgm.is_some(),
                 report.json_fields()
             );
-            assert_eq!(report.tile_us.len(), report.files);
+            assert_eq!(report.read_us.len(), report.files);
+            assert!(
+                report
+                    .decoded
+                    .iter()
+                    .all(|file| file.width > 0 && file.height > 0)
+            );
+            assert_eq!(report.placed.len(), 3);
             assert!(report.tiles >= report.files && report.files > 0);
             if bgm.is_some() {
                 assert!(report.bgm_chunks >= 1);

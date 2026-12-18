@@ -10,9 +10,16 @@
 //! - `draw FILE WIDTH HEIGHT FRAMES`: uploads FILE, raw RGBA, as a texture and draws it on a full-screen quad
 //!   `FRAMES` times, then saves the last frame as `frame-STEP.ppm`, STEP being the plan step's index;
 //!   `desktop compare-rgba` checks it against the 960x544 image that draw should show.
-//! - `scene ARCHIVE_SET PICTURE LEVEL [BGM]`: mounts the set's archives from `ux0:data/marie-bench/` (once per set),
-//!   then reads a scene change through `res` in 64 KiB chunks: the BGM streaming first when given, then every tile
-//!   of the DZI `PICTURE` at `LEVEL`. Sets are named in `art_bench::scene::archive_set`.
+//! - `scene ARCHIVE_SET PICTURE LEVEL DECODER [BGM]`: mounts the set's archives from `ux0:data/marie-bench/` (once
+//!   per set), then runs a scene change through `res` in 64 KiB chunks: the BGM streaming first when given, then
+//!   every tile file of the DZI `PICTURE` at `LEVEL` as one urgent batch. The I/O thread runs on core 1 at priority
+//!   140; decode workers on cores 1 and 2 at priority 160 decode each file into its texture's memory. Then every
+//!   tile is drawn once at 1:1 over black, from the frame's top-left, and the frame is saved as `frame-STEP.ppm`.
+//!   `DECODER` is `rust-webp` or `c-webp` for the archive's tiles, or, for `tools bench-prep` files under
+//!   `pictures/`, `raw` (`.rgba`) or `hw-jpeg` (`.q1.jpg` through sceJpeg, one worker: the library is one unit).
+//!   Sets are named in `art_bench::scene::archive_set`.
+//! - `audio FILE DECODER`: decodes a whole file, `symphonia` for an archive path in the mounted set, or
+//!   `sceaudiodec-aac` / `sceaudiodec-mp3` for a `tools bench-prep` file, and reports the speed as x realtime.
 //! - `movie FILE SECONDS`: plays the H.264 MP4 `FILE` through `SceAvPlayer` for up to `SECONDS`, reading it through
 //!   file-replacement callbacks, and draws each decoded frame letterboxed through a `YVU420P2_CSC1` texture pointed
 //!   at the decoder frame. Reports frames shown, late and skipped, the p50/p99 of taking a frame, of submitting its
@@ -26,16 +33,33 @@ mod vita {
     use std::fs::File;
     use std::os::unix::fs::FileExt;
 
+    use std::sync::OnceLock;
+
     use art_bench::movie::{Playback, letterbox};
-    use art_bench::scene::{Scene, archive_set, ms, percentile, run as run_scene};
-    use platform_vita::{
-        Archives, Movie, Renderer, exit_process, log, probe_thread, process_time_us, wait_vblank,
+    use art_bench::scene::{
+        Platform, Role, Scene, TILE, TILE_BYTES, TileStore, archive_set, ms, percentile,
+        run as run_scene,
     };
-    use res::{DEFAULT_CHUNK, Vfs};
+    use format::libp::Entry;
+    use platform_vita::{
+        Archives, AudioCodec, AudioDecoder, Mjpeg, Movie, ProgramsId, Renderer, TextureMemory,
+        decode_webp_into, exit_process, log, place_current_thread, probe_thread, process_time_us,
+        wait_vblank,
+    };
+    use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
 
     const DIR: &str = "ux0:data/marie-bench";
     const VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_v.gxp");
     const FRAGMENT_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_f.gxp");
+    /// Texture memory for this many tile files per scene step; a 1600x2400 event picture has 70 at level 0.
+    const MAX_TILE_FILES: usize = 80;
+    /// Bench-prep files take archive numbers from here up, after the mounted archives.
+    const BENCH_ARCHIVE: u8 = 128;
+    const CORE_1: i32 = 0x20000;
+    const CORE_2: i32 = 0x40000;
+    const IO_PRIORITY: i32 = 140;
+    const DECODER_PRIORITY: i32 = 160;
+    const MAX_JPEG_BYTES: usize = 256 * 1024;
 
     pub fn main() {
         let lines = match run() {
@@ -80,14 +104,18 @@ mod vita {
                     number(height)?,
                     number(frames)?,
                 ),
-                ["scene", set, picture, level, bgm @ ..] if bgm.len() <= 1 => scene_step(
+                ["scene", set, picture, level, decoder, bgm @ ..] if bgm.len() <= 1 => scene_step(
+                    &mut renderer,
                     &mut mounted,
+                    &format!("frame-{index}.ppm"),
                     set,
                     picture,
                     number(level)?,
+                    decoder,
                     bgm.first().copied(),
                 ),
                 ["movie", file, seconds] => movie(&mut renderer, file, number(seconds)?),
+                ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
                 _ => Err("unknown plan line".to_owned()),
             };
             let fields = measured.unwrap_or_else(|error| format!("\"error\":{}", quote(&error)));
@@ -158,7 +186,7 @@ mod vita {
     }
 
     fn draw(
-        renderer: &mut Option<Renderer>,
+        renderer: &mut Option<(Renderer, ProgramsId)>,
         frame_ppm: &str,
         file: &str,
         width: u32,
@@ -169,32 +197,18 @@ mod vita {
         let t0 = process_time_us();
         let rgba = std::fs::read(path(file)).map_err(|error| format!("read: {error}"))?;
         let t1 = process_time_us();
-        if renderer.is_none() {
-            *renderer = Some(Renderer::new().map_err(gxm)?);
-        }
-        let Some(renderer) = renderer.as_mut() else {
-            return Err("no renderer".to_owned());
-        };
+        let (renderer, programs) = gpu(renderer).map_err(gxm)?;
         let t2 = process_time_us();
-        let programs = renderer.programs(VERTEX_GXP, FRAGMENT_GXP).map_err(gxm)?;
         let texture = renderer.texture(width, height, &rgba).map_err(gxm)?;
         let quad = renderer.quad(&scene::full_frame()).map_err(gxm)?;
         let t3 = process_time_us();
         for _ in 0..frames {
-            renderer.frame(programs, &[(quad, texture)]).map_err(gxm)?;
+            renderer.frame(*programs, &[(quad, texture)]).map_err(gxm)?;
         }
         let frame = renderer.finish();
         let t4 = process_time_us();
-        let mut ppm = format!("P6\n{} {}\n255\n", scene::WIDTH, scene::HEIGHT).into_bytes();
-        ppm.extend(
-            frame
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|pixel| &pixel[..3]),
-        );
-        std::fs::write(path(frame_ppm), ppm)
-            .map_err(|error| format!("write {frame_ppm}: {error}"))?;
+        renderer.release();
+        write_ppm(frame_ppm, &frame)?;
         Ok(format!(
             "\"kind\":\"draw\",\"width\":{width},\"height\":{height},\"frames\":{frames},\"read_ms\":{},\"init_ms\":{},\"upload_ms\":{},\"draw_ms\":{},\"frame\":\"{frame_ppm}\"",
             ms(t1 - t0),
@@ -204,55 +218,93 @@ mod vita {
         ))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one plan line's fields plus the state steps share"
+    )]
     fn scene_step(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
         mounted: &mut Option<(String, Vfs<Archives>)>,
+        frame_ppm: &str,
         set: &str,
         picture: &str,
         level: usize,
+        decoder: &str,
         bgm: Option<&str>,
     ) -> Result<String, String> {
-        let mount_us = if mounted.as_ref().is_none_or(|(name, _)| name != set) {
-            let files = archive_set(set).ok_or_else(|| format!("unknown archive set {set}"))?;
-            let t0 = process_time_us();
-            let paths: Vec<String> = files.iter().map(|(file, _)| path(file)).collect();
-            let storage = Archives::open(&paths).map_err(|error| error.to_string())?;
-            let keys = files.iter().map(|&(_, key)| key).collect();
-            *mounted = Some((set.to_owned(), Vfs::mount(storage, keys)?));
-            process_time_us() - t0
-        } else {
-            0
-        };
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let mount_us = mount(mounted, set)?;
         let Some((_, vfs)) = mounted.as_ref() else {
             return Err("no archives mounted".to_owned());
         };
+        let (renderer, programs) = gpu(renderer).map_err(gxm)?;
+        let mut memory = TextureMemory::new(MAX_TILE_FILES * TILE_BYTES).map_err(gxm)?;
         let scene = Scene {
             picture,
             level,
             bgm,
             chunk: DEFAULT_CHUNK,
+            decoders: if decoder == "hw-jpeg" { 1 } else { 2 },
         };
-        let report = run_scene(vfs, &scene, &process_time_us)?;
+        let report = match decoder {
+            "rust-webp" => run_scene(vfs, &scene, &platform(&|| Ok(rust_webp)), memory.bytes()),
+            "c-webp" => run_scene(vfs, &scene, &platform(&|| Ok(c_webp)), memory.bytes()),
+            "raw" => {
+                let store = BenchStore::new(vfs, "rgba");
+                run_scene(&store, &scene, &platform(&|| Ok(raw)), memory.bytes())
+            }
+            "hw-jpeg" => {
+                let store = BenchStore::new(vfs, "q1.jpg");
+                let jpeg = || {
+                    let mut mjpeg = Mjpeg::new(MAX_JPEG_BYTES, TILE, TILE)
+                        .map_err(|error| error.to_string())?;
+                    Ok(move |file: &[u8], texels: &mut [u8]| hw_jpeg(&mut mjpeg, file, texels))
+                };
+                run_scene(&store, &scene, &platform(&jpeg), memory.bytes())
+            }
+            _ => return Err(format!("unknown decoder {decoder}")),
+        }?;
+
+        let draw_started = process_time_us();
+        let layouts: Vec<(usize, u32, u32)> = report
+            .decoded
+            .iter()
+            .map(|file| (file.offset, file.width, file.height))
+            .collect();
+        let drawn = draw_tiles(
+            renderer,
+            *programs,
+            memory,
+            &layouts,
+            &report.cells,
+            report.cols,
+        );
+        let drawn_at = process_time_us();
+        renderer.release();
+        let frame = drawn.map_err(gxm)?;
+        write_ppm(frame_ppm, &frame)?;
         Ok(format!(
-            "{},\"chunk\":{DEFAULT_CHUNK},\"mount_ms\":{},\"files_indexed\":{}",
+            "{},\"decoder\":\"{decoder}\",\"chunk\":{DEFAULT_CHUNK},\"draw_ms\":{},\"drawn_ms\":{},\"mount_ms\":{},\"files_indexed\":{},\"frame\":\"{frame_ppm}\"",
             report.json_fields(),
+            ms(drawn_at - draw_started),
+            ms(drawn_at - report.tiles_queued_at),
             ms(mount_us),
             vfs.index().len()
         ))
     }
 
-    fn movie(renderer: &mut Option<Renderer>, file: &str, seconds: u64) -> Result<String, String> {
+    fn movie(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        file: &str,
+        seconds: u64,
+    ) -> Result<String, String> {
         let gxm = |error: platform_vita::Error| error.to_string();
         let full = path(file);
         let bytes = std::fs::metadata(&full)
             .map_err(|error| format!("stat: {error}"))?
             .len();
-        if renderer.is_none() {
-            *renderer = Some(Renderer::new().map_err(gxm)?);
-        }
-        let Some(renderer) = renderer.as_mut() else {
-            return Err("no renderer".to_owned());
-        };
-        let programs = renderer.programs(VERTEX_GXP, FRAGMENT_GXP).map_err(gxm)?;
+        let (renderer, programs) = gpu(renderer).map_err(gxm)?;
+        let programs = *programs;
         let t0 = process_time_us();
         let storage = Archives::open(&[full]).map_err(gxm)?;
         let mut movie = Movie::open(storage, 0, 0, bytes).map_err(gxm)?;
@@ -304,7 +356,7 @@ mod vita {
             playback.draw_us.push(process_time_us() - t3);
         }
         // The decoder takes its frames back on close, so the GPU must be done with them first.
-        let _ = renderer.finish();
+        renderer.release();
         let audio = movie.audio();
         let read_errors = movie.read_errors();
         let alloc_failures = movie.frame_alloc_failures();
@@ -334,6 +386,278 @@ mod vita {
             ms(closed - t4),
             optional(error),
         ))
+    }
+
+    type Placer = fn(Role) -> Result<(i32, i32), String>;
+    type Clock = fn() -> u64;
+
+    fn platform<M>(decoder: &M) -> Platform<'_, Placer, M, Clock> {
+        const PLACE: Placer = place;
+        const NOW: Clock = process_time_us;
+        Platform {
+            place: &PLACE,
+            decoder,
+            now: &NOW,
+        }
+    }
+
+    fn place(role: Role) -> Result<(i32, i32), String> {
+        let (mask, priority) = match role {
+            Role::Io => (CORE_1, IO_PRIORITY),
+            Role::Decoder(0) => (CORE_1, DECODER_PRIORITY),
+            Role::Decoder(_) => (CORE_2, DECODER_PRIORITY),
+        };
+        place_current_thread(mask, priority).map_err(|error| format!("{role:?}: {error}"))
+    }
+
+    fn rust_webp(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
+        codec::decode_webp_into(file, texels)
+            .map(|image| (image.width, image.height))
+            .map_err(|error| error.to_string())
+    }
+
+    fn c_webp(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
+        decode_webp_into(file, texels).map_err(|error| error.to_string())
+    }
+
+    /// A bench-prep `.rgba` tile has no header: it is a full `TILE`-wide tile, as every picture tile is.
+    fn raw(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
+        let row = TILE as usize * 4;
+        if file.len() > texels.len() || !file.len().is_multiple_of(row) {
+            return Err(format!("raw tile of {} bytes", file.len()));
+        }
+        texels[..file.len()].copy_from_slice(file);
+        let height = u32::try_from(file.len() / row).map_err(|_| "raw tile too tall")?;
+        Ok((TILE, height))
+    }
+
+    /// Decodes through sceJpeg and copies into the texture with alpha forced opaque: JPEG has none, and the CSC's
+    /// alpha byte is not documented.
+    fn hw_jpeg(mjpeg: &mut Mjpeg, file: &[u8], texels: &mut [u8]) -> Result<(u32, u32), String> {
+        let (width, height, rgba) = mjpeg.decode(file).map_err(|error| error.to_string())?;
+        if rgba.len() > texels.len() {
+            return Err(format!(
+                "jpeg tile {width}x{height} larger than its texture"
+            ));
+        }
+        for (to, from) in texels
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(rgba.as_chunks::<4>().0)
+        {
+            *to = [from[0], from[1], from[2], 255];
+        }
+        Ok((width, height))
+    }
+
+    /// The renderer and its one program pair, made on first use: GXM allows one renderer per process, and
+    /// registering the programs again each step would fill the patcher's memory.
+    fn gpu(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+    ) -> Result<&mut (Renderer, ProgramsId), platform_vita::Error> {
+        if renderer.is_none() {
+            let mut made = Renderer::new()?;
+            let programs = made.programs(VERTEX_GXP, FRAGMENT_GXP)?;
+            *renderer = Some((made, programs));
+        }
+        renderer
+            .as_mut()
+            .ok_or(platform_vita::Error::Invalid("no renderer"))
+    }
+
+    /// Draws black over the whole frame, then every grid cell's tile at 1:1 from the top-left corner.
+    fn draw_tiles(
+        renderer: &mut Renderer,
+        programs: ProgramsId,
+        memory: TextureMemory,
+        layouts: &[(usize, u32, u32)],
+        cells: &[Option<usize>],
+        cols: u32,
+    ) -> Result<Vec<u8>, platform_vita::Error> {
+        let black = renderer.texture(8, 8, &[0, 0, 0, 255].repeat(64))?;
+        let textures = renderer.textures_in(memory, layouts)?;
+        let mut draws = vec![(renderer.quad(&scene::full_frame())?, black)];
+        for (cell, file) in (0..).zip(cells) {
+            let Some(file) = *file else {
+                continue;
+            };
+            let (_, width, height) = layouts[file];
+            let (x, y) = ((cell % cols) * TILE, (cell / cols) * TILE);
+            let quad = renderer.quad(&strip(x, y, width, height))?;
+            draws.push((quad, textures[file]));
+        }
+        renderer.frame(programs, &draws)?;
+        Ok(renderer.finish())
+    }
+
+    /// A pixel rectangle as the triangle strip `Renderer::quad` takes, in normalised device coordinates.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "pixel coordinates stay far below 2^24"
+    )]
+    fn strip(x: u32, y: u32, width: u32, height: u32) -> [[f32; 4]; 4] {
+        let ndc_x = |x: u32| x as f32 / (scene::WIDTH / 2) as f32 - 1.0;
+        let ndc_y = |y: u32| 1.0 - y as f32 / (scene::HEIGHT / 2) as f32;
+        let (left, right) = (ndc_x(x), ndc_x(x + width));
+        let (top, bottom) = (ndc_y(y), ndc_y(y + height));
+        [
+            [left, top, 0.0, 0.0],
+            [left, bottom, 0.0, 1.0],
+            [right, top, 1.0, 0.0],
+            [right, bottom, 1.0, 1.0],
+        ]
+    }
+
+    /// The archives plus `tools bench-prep` tile files: `pictures/<picture>/<level>/<NN>.<ext>`.
+    struct BenchStore<'a> {
+        vfs: &'a Vfs<Archives>,
+        ext: &'static str,
+        files: OnceLock<(Archives, Vec<u32>)>,
+    }
+
+    impl<'a> BenchStore<'a> {
+        const fn new(vfs: &'a Vfs<Archives>, ext: &'static str) -> Self {
+            Self {
+                vfs,
+                ext,
+                files: OnceLock::new(),
+            }
+        }
+    }
+
+    impl Source for BenchStore<'_> {
+        fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String> {
+            let Some(file) = entry.archive.checked_sub(BENCH_ARCHIVE) else {
+                return self.vfs.read(entry, start, len);
+            };
+            let (files, _) = self.files.get().ok_or("bench files not open")?;
+            let end = u64::from(entry.size).min(start + len as u64);
+            let mut bytes = vec![0; usize::try_from(end.saturating_sub(start)).unwrap_or(0)];
+            files.read_at(file, start, &mut bytes)?;
+            Ok(bytes)
+        }
+    }
+
+    impl TileStore for BenchStore<'_> {
+        fn lookup(&self, path: &str) -> Option<Entry> {
+            self.vfs.lookup(path)
+        }
+
+        fn entries(&self, stems: &[String]) -> Result<Vec<Entry>, String> {
+            let paths = stems
+                .iter()
+                .map(|stem| {
+                    let (_, tile) = stem
+                        .split_once("/tex/")
+                        .ok_or_else(|| format!("{stem} is not a tile path"))?;
+                    Ok(path(&format!("pictures/{tile}.{}", self.ext)))
+                })
+                .collect::<Result<Vec<String>, String>>()?;
+            let sizes = paths
+                .iter()
+                .map(|path| {
+                    let len = std::fs::metadata(path)
+                        .map_err(|error| format!("{path}: {error}"))?
+                        .len();
+                    u32::try_from(len).map_err(|_| format!("{path} is over 4 GiB"))
+                })
+                .collect::<Result<Vec<u32>, String>>()?;
+            if paths.len() > usize::from(u8::MAX - BENCH_ARCHIVE) {
+                return Err(format!("{} bench files in one step", paths.len()));
+            }
+            let archives = Archives::open(&paths).map_err(|error| error.to_string())?;
+            let entries = (BENCH_ARCHIVE..)
+                .zip(&sizes)
+                .map(|(archive, &size)| Entry {
+                    archive,
+                    offset: 0,
+                    size,
+                })
+                .collect();
+            self.files
+                .set((archives, sizes))
+                .map_err(|_| "bench files opened twice")?;
+            Ok(entries)
+        }
+    }
+
+    fn mount(mounted: &mut Option<(String, Vfs<Archives>)>, set: &str) -> Result<u64, String> {
+        if mounted.as_ref().is_some_and(|(name, _)| name == set) {
+            return Ok(0);
+        }
+        let files = archive_set(set).ok_or_else(|| format!("unknown archive set {set}"))?;
+        let t0 = process_time_us();
+        let paths: Vec<String> = files.iter().map(|(file, _)| path(file)).collect();
+        let storage = Archives::open(&paths).map_err(|error| error.to_string())?;
+        let keys = files.iter().map(|&(_, key)| key).collect();
+        *mounted = Some((set.to_owned(), Vfs::mount(storage, keys)?));
+        Ok(process_time_us() - t0)
+    }
+
+    fn audio(
+        mounted: Option<&(String, Vfs<Archives>)>,
+        file: &str,
+        decoder: &str,
+    ) -> Result<String, String> {
+        let platform_error = |error: platform_vita::Error| error.to_string();
+        let t0 = process_time_us();
+        let bytes = if decoder == "symphonia" {
+            let (_, vfs) = mounted.ok_or("audio from the archive needs a scene step first")?;
+            let entry = vfs
+                .lookup(file)
+                .ok_or_else(|| format!("{file} is not in the archives"))?;
+            vfs.read(
+                entry,
+                0,
+                usize::try_from(entry.read_len()).map_err(|_| "file too large")?,
+            )?
+        } else {
+            std::fs::read(path(file)).map_err(|error| format!("read: {error}"))?
+        };
+        let t1 = process_time_us();
+        let mut pcm = Vec::new();
+        let (rate, channels) = match decoder {
+            "symphonia" => codec::decode_vorbis(&bytes, &mut pcm)
+                .map(|format| (format.rate, u32::from(format.channels)))
+                .map_err(|error| error.to_string())?,
+            "sceaudiodec-aac" | "sceaudiodec-mp3" => {
+                let codec = if decoder.ends_with("aac") {
+                    AudioCodec::AacAdts
+                } else {
+                    AudioCodec::Mp3
+                };
+                AudioDecoder::new(codec)
+                    .and_then(|mut decoder| decoder.decode(&bytes, &mut pcm))
+                    .map_err(platform_error)?
+            }
+            _ => return Err(format!("unknown audio decoder {decoder}")),
+        };
+        let t2 = process_time_us();
+        let frames = pcm.len() as u64 / u64::from(channels.max(1));
+        let decode_us = t2 - t1;
+        // Audio seconds per decode second, in thousandths.
+        let realtime_milli = frames * 1_000_000_000 / u64::from(rate.max(1)) / decode_us.max(1);
+        Ok(format!(
+            "\"kind\":\"audio\",\"decoder\":\"{decoder}\",\"bytes\":{},\"rate\":{rate},\"channels\":{channels},\"frames\":{frames},\"read_ms\":{},\"decode_ms\":{},\"x_realtime\":{}.{:03}",
+            bytes.len(),
+            ms(t1 - t0),
+            ms(decode_us),
+            realtime_milli / 1000,
+            realtime_milli % 1000,
+        ))
+    }
+
+    fn write_ppm(frame_ppm: &str, frame: &[u8]) -> Result<(), String> {
+        let mut ppm = format!("P6\n{} {}\n255\n", scene::WIDTH, scene::HEIGHT).into_bytes();
+        ppm.extend(
+            frame
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|pixel| &pixel[..3]),
+        );
+        std::fs::write(path(frame_ppm), ppm).map_err(|error| format!("write {frame_ppm}: {error}"))
     }
 
     fn path(file: &str) -> String {

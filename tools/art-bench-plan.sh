@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Writes hardware session 1's art-bench plan.txt to standard output.
+#
+#   tools/art-bench-plan.sh > plan.txt
+#
+# ux0:data/marie-bench/ must hold data1.dat to data4.dat (Steam Amantes amentes, data4 from the 18+ patch) and the
+# output of `tools bench-prep` for the pictures and the BGM below (pictures/, audio/).
+set -euo pipefail
+
+archives=amantes-r18
+bgm=data/bgm/54.ogg
+pictures=(data/picture/bg/bg_01a.dzi data/picture/event/01_a.dzi)
+decoders=(rust-webp c-webp raw hw-jpeg)
+
+echo "# Hardware session 1: art benchmark plan, written by tools/art-bench-plan.sh."
+echo "# Card reads: positioned reads of each chunk size from data4.dat."
+for chunk in 65536 262144 1048576; do
+	echo "read data4.dat $chunk 33554432"
+done
+
+echo "# Thread placement: cores 0, 1, 2, the system's fourth, all three, any."
+for mask in 0x10000 0x20000 0x40000 0x80000 0x70000 0; do
+	echo "thread $mask 160"
+done
+
+echo "# Scene changes: one background and one event picture at levels 0 and 1, each decoder, alone and behind $bgm."
+for picture in "${pictures[@]}"; do
+	for level in 0 1; do
+		for decoder in "${decoders[@]}"; do
+			echo "scene $archives $picture $level $decoder"
+			echo "scene $archives $picture $level $decoder $bgm"
+		done
+	done
+done
+
+echo "# Audio: the original Vorbis through symphonia, the install-converted AAC and MP3 through SceAudiodec."
+echo "audio $bgm symphonia"
+echo "audio audio/54.aac sceaudiodec-aac"
+echo "audio audio/54.mp3 sceaudiodec-mp3"
