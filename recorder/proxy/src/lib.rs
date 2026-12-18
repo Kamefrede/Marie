@@ -2,10 +2,12 @@
 //! the import table, installs inline hooks from a thread of its own, and writes `trace.jsonl` next to the exe.
 
 mod clock;
+mod display;
 mod exports;
 mod fault;
 mod hooks;
 mod iat;
+mod lookups;
 mod reference;
 mod startup;
 mod trace;
@@ -109,6 +111,8 @@ fn attach() {
             "\"ev\":\"iat\",\"import\":\"KERNEL32.dll!OutputDebugStringW\",\"ok\":{routed}"
         ));
         startup::attach();
+        lookups::attach();
+        display::attach();
     }
 
     // MARIE_RECORDER_HOOKS=0 leaves the inline hooks out: it tells a fault the proxy's thread suspension causes from

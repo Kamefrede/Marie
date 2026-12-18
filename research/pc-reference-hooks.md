@@ -90,3 +90,20 @@ Acta est Fabula `data4`.
 `ContentionCount` at `0x14`); with a zero `DebugInfo` that is a write near null. Which counter faults first was not
 checked in ntdll. The proxy's `cs_enter_bad` event tests the hypothesis. Other writers to null + `0x14` are not ruled
 out.
+
+## The display setup
+
+Static reading of the same exe. Runs 5a and 5b (recorder slice 5) both faulted reading address 0 at `0x50fa77`, right
+after the debug log's `FreeType: init` line. The null pointer is the Direct3D 9 device, not a font.
+
+| VA | What |
+|---|---|
+| `0x53f036` | `0x4fe8c0`: registers the class and creates the main window (`CreateWindowExW`, ex-style `0x200`, style `0x06cb0000`, 1024x600); the handle goes to `0x91449c`. Not checked. |
+| `0x53e695` | `0x4fe990`: creates the render child of `0x91449c` (style `0x44000000`, `WS_CHILD | WS_CLIPSIBLINGS`); the handle goes to `0x914288`. Not checked. |
+| `0x63b5ff` | Calls the Direct3D init `0x517600` with `[0x914288]` and ignores its result. The next calls are `FreeType: init` (`0x50d560`), then the first clear. |
+| `0x517600` | Logs `Direct3D: init`, calls `Direct3DCreate9(32)` (object at `0x914490`), logs the adapter identifier (`Direct3D Driver: …`), then `0x517160`. On a 0 result it releases the object and returns 0; only on success does it store the device at `0x9142f4`. |
+| `0x517160` | `GetAdapterDisplayMode`; a 24-bit mode (`D3DFMT_R8G8B8`, 20) shows a message box and fails. Otherwise windowed present parameters (backbuffer from the caller, the display format, one buffer, `DISCARD`, flags `0x11`, interval one) and `CreateDevice(0, type, hwnd, flags, …)` over the eight pairs at `0x7afa98`: HAL with `0x24`, `0x44`, `0x84`, REF with `0x84`, `0x24`, `0x44`, SW with `0x84`, `0x24`. `0x24` is software vertex processing, `0x44` hardware, `0x84` mixed, each with `MULTITHREADED`. All eight failing returns 0. |
+| `0x50fa70` | The first clear: `mov eax,[0x9142f4]; mov ecx,[eax]` (the faulting read), then `Clear(0, 0, D3DCLEAR_TARGET, color, 1.0, 0)` through vtable `+0xac`. |
+
+So runs 5a and 5b reached the clear with no device: every `CreateDevice` attempt failed. The proxy's `display.rs`
+logs the windows, the process's session and desktop, and each `CreateDevice` attempt's HRESULT.
