@@ -10,7 +10,7 @@
 //! - `0x671290` (wrap, `(text, ?, width)`) runs inside a format: `text_wrap` gives the width it breaks at.
 //! - `0x671030` (layout font, `(?, size)`) creates the font at `trunc(size × [0x7bd678])`: `text_font` on each change.
 //! - `0x533c00` (`TextTex` factory, `(code point*, size, font, flags)`): `text_tex` with the bitmap size, tagged with the
-//!   page when a format is running.
+//!   page when a format is running; outside a format, once per code point and size.
 //! - `0x62eb80` (one glyph draw, `(record*, texture, …)`) sets the record for `0x515720` (quad draw, `(dest*, src*,
 //!   texture, flags)`), whose only caller it is. `dest` is the ink box as floats, `src` is `0, 0, texture w, texture
 //!   h`. Text is drawn every frame, so `text_quad` is logged once per record address until its quad, texture size or
@@ -18,7 +18,7 @@
 #![allow(unsafe_code)]
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -73,6 +73,8 @@ struct State {
     /// Per record address, the signature of the quad last logged.
     quad_of_record: HashMap<usize, u64>,
     font: Option<(i32, u32)>,
+    /// `(code point, size)` pairs made outside a format, logged once each: those callers' rate is unknown.
+    loose_textures: HashSet<(u16, i32)>,
     camera: u64,
 }
 
@@ -284,9 +286,12 @@ extern "C" fn text_tex_hook(text: *const u16, size: i32, font: usize, flags: usi
         unsafe { text.read_unaligned() }
     };
     let texture = detour.original().call(text, size, font, flags);
+    let page = FORMATTING.with(Cell::get);
+    if page == 0 && !with_state(|state| state.loose_textures.insert((code, size))) {
+        return texture;
+    }
     trace::event(&format!(
-        "\"ev\":\"text_tex\",\"page\":{},\"code_point\":{code},\"size\":{size},\"texture\":\"{texture:#x}\"",
-        FORMATTING.with(Cell::get)
+        "\"ev\":\"text_tex\",\"page\":{page},\"code_point\":{code},\"size\":{size},\"texture\":\"{texture:#x}\"",
     ));
     texture
 }
