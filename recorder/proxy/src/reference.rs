@@ -29,6 +29,11 @@ const SECOND_LOG_SET: usize = 0x0069_92c0;
 const NATIVE_DISPATCH: usize = 0x0068_52e0;
 const FUNCTION_LOOKUP: usize = 0x0069_91e0;
 const VM_STEP: usize = 0x0068_43a0;
+/// The VM's state flags. The step runs an opcode only when bit 0 is set and bit 1 is clear; otherwise it returns 0
+/// without reading `code[ip]`, which may then be stale.
+const VM_STATE: usize = 0x008a_f97c;
+const VM_STATE_RUNNING: u32 = 1;
+const VM_STATE_HALTED: u32 = 2;
 const VM_IP: usize = 0x008a_f974;
 const VM_CODE: usize = 0x008a_f984;
 const VM_FUNCTIONS: usize = 0x008a_f998;
@@ -37,6 +42,7 @@ const FORMAT: usize = 0x006a_b6fa;
 const TAG_NATIVE: usize = 0x0064_e060;
 
 const OPCODE_CALL: u8 = 0x2d;
+const ENTRY_NAME_WORD: usize = 2;
 /// `tag` formats into 0x200 UTF-16 units, the same as the engine.
 const TAG_TEXT_UNITS: usize = 0x200;
 /// Longest name or log line read from engine memory, in UTF-16 units: the debug log's own buffer size.
@@ -121,14 +127,14 @@ extern "C" fn set_second_log_hook(_on: u32) -> u32 {
     detour.original().call(1)
 }
 
-/// A function-table entry: `[0]` the UTF-16 name, `[4]` the kind (1 cdecl native, 2 stdcall native), `[0xc]` the
-/// native's address or the script function's code offset.
+/// A function-table entry, built at `0x6851e0`: `[0]` its own table index, `[4]` the kind (1 cdecl native, 2 stdcall
+/// native), `[8]` the UTF-16 name, `[0xc]` the native's address or the script function's code offset.
 fn entry_name(entry: *const u32) -> String {
     if entry.is_null() {
         return String::new();
     }
-    // SAFETY: a non-null entry from the engine's own lookup; its first word is the name pointer.
-    let name = unsafe { entry.read() };
+    // SAFETY: a non-null entry from the engine's own lookup; its third word is the name pointer.
+    let name = unsafe { entry.add(ENTRY_NAME_WORD).read() };
     // SAFETY: the engine stores a NUL-terminated UTF-16 name there.
     unsafe { wide(core::ptr::with_exposed_provenance::<u16>(name as usize)) }
 }
@@ -200,9 +206,11 @@ fn read_global(va: usize) -> u32 {
 }
 
 extern "C" fn step_hook() -> u32 {
+    let state = read_global(VM_STATE);
+    let runs = state & VM_STATE_RUNNING != 0 && state & VM_STATE_HALTED == 0;
     let ip = read_global(VM_IP) as usize;
     let code = read_global(VM_CODE) as usize;
-    if code != 0 {
+    if runs && code != 0 {
         // SAFETY: the VM is about to read this opcode byte itself.
         let opcode = unsafe { core::ptr::with_exposed_provenance::<u8>(code + ip).read() };
         if opcode == OPCODE_CALL {
