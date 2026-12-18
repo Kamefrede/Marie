@@ -35,7 +35,7 @@ fenced.
 
 | Crate | Owns | May depend on | Must not |
 |---|---|---|---|
-| `format` | Pure parsers over `&[u8]`: LIBP index (the archive container), CFI cipher (the archives' block cipher; Camellia later), DZI (tiled picture descriptors), `exec.dat`, the XML/SVG tokenizer, CSV, `malie.ini`, `.tf` sidecars (font metric files beside the fonts) | nothing | do I/O, allocate per block in hot loops |
+| `format` | Pure parsers over `&[u8]`: LIBP index (the archive container), CFI cipher (the archives' block cipher; Camellia later), DZI (tiled picture descriptors), `exec.dat`, the XML/SVG tokenizer, CSV, `malie.ini`, `.tf` sidecars (per-picture framing for the 16:9 and 4:3 aspect modes) | nothing | do I/O, allocate per block in hot loops |
 | `codec` | Thin wrappers over third-party decoders: PNG, WebP, Ogg Vorbis, font rasteriser. One function per format, output into a caller-owned buffer | `format`, the decoder crates (§6) | know about textures or GPUs |
 | `gfx` | Renderer interface: texture handles, the draw list, capture slots, programs and blend modes. Types and one trait, no logic | nothing | depend on the scene |
 | `trace` | Trace and input-log event types and a hand-formatted JSON Lines writer | nothing | read, align or diff traces |
@@ -127,12 +127,12 @@ data1..N.dat + title profile
   [L: [Card and file I/O](../research/vita-port-lessons.md#card-and-file-io)]. Marie reads a file with `pread` over its
   byte range and decrypts it in place, block by block. Data is 1 KiB aligned [R: [pc-data](../research/pc-data.md)].
 - **Every read is at most one chunk (64 KiB).** **Assumption**: a card read in flight cannot be pre-empted, so read
-  size bounds how long an urgent tile waits. `data1`'s 51 BGM files average 3,089,243 B, with a maximum of 6,023,447 B
+  size bounds how long an urgent tile waits. `data1`'s 51 BGM files average 3,089,243 B, with a maximum of 6,023,447 B. `data4`'s largest, `bgm/54.ogg`, is 16,826,898 B
   [R: [pc-data "File sizes"](../research/pc-data.md#file-sizes)]. Read whole at the unverified 2.9 MB/s, one file blocks
-  the queue 1.07 s (2.08 s for the largest). A 64 KiB chunk takes about 22 ms, under a frame. Picture tiles average
+  the queue 1.07 s (5.8 s for `data4`'s largest). A 64 KiB chunk takes about 22 ms, under a frame. Picture tiles average
   7,311 B with a maximum of 53,508 B, so every tile is one chunk. Voices average 68,718 B, and 11,047 of 29,998 span two
-  chunks or more [R: [pc-data "File sizes"](../research/pc-data.md#file-sizes)]. The largest music file is 92 reads, not
-  the old 4,671. **Assumption**: 64 KiB reads reach near full card speed. The art benchmark measures 64 KiB, 256 KiB and
+  chunks or more [R: [pc-data "File sizes"](../research/pc-data.md#file-sizes)]. The largest music file is 257 reads, against the old engine's 4,671 for a
+  smaller file. **Assumption**: 64 KiB reads reach near full card speed. The art benchmark measures 64 KiB, 256 KiB and
   1 MiB reads and sets the size.
 - **Index cost.** `data1` has 82,346 records [R: [pc-data](../research/pc-data.md)], 2.6 MB at 32 B each.
   **Assumption**: all four indices read at boot in under 2 s. The art benchmark measures the card speed
@@ -385,7 +385,7 @@ becomes a counted, visible defect.
    values on `data4`'s `<cg>` tags (minimum 10 ms, median 1,000 ms). Another 916 `<cg>` tags are cuts with time 0, and
    only prefetch hides their loads (**measured (not in repo)**). **Assumption**: a `time=` value with no unit is in
    milliseconds, like the values marked `ms` (only 3 non-zero `<cg>` values lack a unit, so the 5th percentile holds either way). The benchmark times it alone and with the largest BGM
-   (6,023,447 B) queued first. Skip mode draws about 15 fps with transitions 1-12 frames apart
+   (16,826,898 B) queued first. Skip mode draws about 15 fps with transitions 1-12 frames apart
    [R: [controls "Frame pacing"](../research/controls.md#frame-pacing);
    L: [GPU](../research/vita-port-lessons.md#gpu-gxm-and-the-display)], so skip prefetches deeper.
 
