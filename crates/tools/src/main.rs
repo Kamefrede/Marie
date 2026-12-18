@@ -7,7 +7,8 @@
 //! step should draw from those tiles, for `desktop compare-rgba`.
 //!
 //! `tools global-save <path>` creates the Amantes amentes global save with `g_ex = 1`, which `malie_fabula.exe` needs to
-//! start. It refuses to overwrite an existing file.
+//! start. It refuses to overwrite an existing file. `--replace-own` rewrites a file only when its bytes are exactly that
+//! save.
 
 mod bench_prep;
 mod global_save;
@@ -35,8 +36,11 @@ fn main() -> ExitCode {
                     &PathBuf::from(out),
                 )
             }),
-        Some((command, [path])) if command == "global-save" => global_save::run(&PathBuf::from(path)),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save <path>".to_owned()),
+        Some((command, [path])) if command == "global-save" => global_save::run(&PathBuf::from(path), false),
+        Some((command, [flag, path])) if command == "global-save" && flag == "--replace-own" => {
+            global_save::run(&PathBuf::from(path), true)
+        }
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] <path>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
