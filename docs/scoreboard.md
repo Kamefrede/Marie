@@ -17,7 +17,7 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 | Sound | none yet | none yet | no gaps |
 | Saves | none yet | none yet | none set |
 | Movies | none yet | none yet | 33.3 ms frame |
-| Renderer (GXM) | none yet | none yet | 33.3 ms frame |
+| Renderer (GXM) | probe frame (clear plus alpha-blended textured quad, open-shacccg GXP) matches the desktop frame in Vita3K: max channel diff 1 | none yet | 33.3 ms frame |
 
 ## Dies irae ~Amantes amentes~
 
