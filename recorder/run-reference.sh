@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the reference malie_fabula.exe once under the proxy version.dll and prints trace.jsonl's event counts.
 # Usage: run-reference.sh [seconds]   (default 60; the run is killed by PID after that)
+# Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl.
 #
 # Run it from a WSL shell that can launch Windows exes. The exe starts through WMI (Win32_Process Create), outside the
 # WSL process tree: a WSL-launched exe never loads DLLs from its own folder, so the proxy would not load.
@@ -10,6 +11,9 @@ set -euo pipefail
 
 seconds=${1:-60}
 here=$(cd "$(dirname "$0")" && pwd)
+evidence=${MARIE_EVIDENCE:-$here}
+# A non-login WSL shell may lack the Windows PATH entries; powershell.exe, cmd.exe and taskkill.exe live here.
+export PATH="$PATH:/mnt/c/Windows/System32:/mnt/c/Windows/System32/WindowsPowerShell/v1.0"
 steam="/mnt/d/Steam/steamapps/common/Dies irae ~Amantes amentes~"
 r18="$HOME/.cache/marie/game/r18"
 dest=/mnt/d/MarieRef/fabula
@@ -32,24 +36,32 @@ cp -u "$r18/malie_fabula.exe" "$r18/data4.dat" "$dest/"
 cp "$dll" "$dest/version.dll"
 # malie_fabula.exe imports no steam_api.dll, so it needs no steam_appid.txt.
 
-# The route-clear gate reads %APPDATA%\light\<TITLE>\save\global.dat, TITLE from the install's malie.ini [SYSTEM].
-title=$(python3 -I - "$dest/malie.ini" <<'PY'
-import sys
-raw = open(sys.argv[1], 'rb').read()
-text = raw.decode('utf-16') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else raw.decode('cp932')
-section = None
-for line in text.splitlines():
-    line = line.strip()
-    if line.startswith('['):
-        section = line.strip('[]').upper()
-    elif section == 'SYSTEM' and line.upper().startswith('TITLE='):
-        print(line.split('=', 1)[1].strip())
-        break
-PY
-)
-[[ -n "$title" ]] || { echo "FAIL: no [SYSTEM] TITLE in $dest/malie.ini"; exit 1; }
-appdata=$(wslpath "$(powershell.exe -NoProfile -Command '[Environment]::GetFolderPath("ApplicationData")' | tr -d '\r')")
-save="$appdata/light/$title/save/global.dat"
+# The route-clear gate (research/pc-data.md) builds %APPDATA%\<BRAND>\<TITLE>\save\global.dat. It reads BRAND and
+# TITLE from malie.ini [SYSTEM] with GetPrivateProfileStringW, which decodes the CP932 file through the system ANSI
+# code page; so the save folder's name depends on that code page. Windows itself resolves the path here.
+cat > "$dest/save-path.ps1" <<'PS'
+$ini = [System.IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'malie.ini'))
+$text = [System.Text.Encoding]::Default.GetString($ini)
+$section = ''; $values = @{}
+foreach ($line in $text -split "`r?`n") {
+  $line = $line.Trim()
+  if ($line.StartsWith('[')) { $section = $line.Trim('[', ']').ToUpperInvariant(); continue }
+  $pair = $line.Split('=', 2)
+  if ($section -eq 'SYSTEM' -and $pair.Count -eq 2) { $values[$pair[0].Trim().ToUpperInvariant()] = $pair[1].Trim() }
+}
+$appdata = [Environment]::GetFolderPath('ApplicationData')
+$fields = @($appdata, [System.Text.Encoding]::Default.CodePage, $values['BRAND'], $values['TITLE'])
+[Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($fields -join "`n"))
+PS
+resolved=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dest_win\save-path.ps1" | tr -d '\r')
+mapfile -t fields < <(printf '%s' "$resolved" | base64 -d | iconv -f UTF-16LE -t UTF-8)
+appdata_win=${fields[0]:-} acp=${fields[1]:-} brand=${fields[2]:-} title=${fields[3]:-}
+[[ -n "$appdata_win" ]] || { echo "FAIL: the %APPDATA% lookup came back empty"; exit 1; }
+[[ -n "$brand" && -n "$title" ]] || { echo "FAIL: malie.ini [SYSTEM] lacks BRAND or TITLE"; exit 1; }
+appdata=$(wslpath "$appdata_win")
+echo "== ANSI code page $acp; BRAND and TITLE decoded through it"
+[[ "$acp" == 932 ]] || echo "NOTE: code page $acp is not 932, so the save folder's name is not the full-width-tilde one"
+save="$appdata/$brand/$title/save/global.dat"
 if [[ -e "$save" ]]; then
   echo "== keeping the existing save $save"
   python3 -I - "$save" <<'PY' || echo "WARNING: the existing save has no g_ex = 1; malie_fabula.exe will exit at start"
@@ -76,6 +88,14 @@ printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER
   "$dest_win" "$scale" > "$dest/run-reference.cmd"
 rm -f "$dest/trace.jsonl"
 
+# The exe's single-instance lock (named semaphore LIGHT_TAP) makes a second copy exit silently at start.
+running=$(tasklist.exe /FO CSV /NH | tr -d '\r' | grep -iE '^"malie[^"]*\.exe"' || true)
+if [[ -n "$running" ]]; then
+  echo "FAIL: a Malie exe is already running and holds the single-instance lock; close it first:"
+  echo "$running"
+  exit 1
+fi
+
 echo "== launching through WMI for $seconds s"
 pid=$(powershell.exe -NoProfile -Command "(Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c \"$dest_win\\run-reference.cmd\"'; CurrentDirectory='$dest_win'}).ProcessId" | tr -d '\r')
 [[ "$pid" =~ ^[0-9]+$ ]] || { echo "FAIL: WMI launch returned '$pid'"; exit 1; }
@@ -85,7 +105,14 @@ taskkill.exe /PID "$pid" /T /F || echo "(the process tree had already exited)"
 
 trace="$dest/trace.jsonl"
 [[ -f "$trace" ]] || { echo "FAIL: no $trace: the proxy did not load"; exit 1; }
-echo "== trace.jsonl: $(wc -l < "$trace") lines, events per kind"
+mkdir -p "$evidence"
+n=1
+while [[ -e "$evidence/run-$n-trace.jsonl" ]]; do n=$((n + 1)); done
+cp "$trace" "$evidence/run-$n-trace.jsonl"
+echo "== trace.jsonl: $(wc -l < "$trace") lines, copied to $evidence/run-$n-trace.jsonl; events per kind"
 grep -o '"ev":"[a-z_]*"' "$trace" | sort | uniq -c | sort -rn
-echo "== setup events"
-grep -E '"ev":"(attach|iat|hooks_ready|gate|error)"' "$trace"
+echo "== setup, gate, exit and fault events"
+grep -E '"ev":"(attach|iat|fault_handler|semaphore|hooks_ready|gate|exit|fault|error)"' "$trace" || true
+echo "== failed opens, then the last 5 opens"
+grep '"ev":"open"' "$trace" | grep '"ok":false' || echo "(none)"
+grep '"ev":"open"' "$trace" | tail -n 5 || true
