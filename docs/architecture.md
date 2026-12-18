@@ -384,7 +384,7 @@ becomes a counted, visible defect.
    decode within the shortest common transition: 250 ms. That is the 5th percentile of the 4,065 non-zero `time=`
    values on `data4`'s `<cg>` tags (minimum 10 ms, median 1,000 ms). Another 916 `<cg>` tags are cuts with time 0, and
    only prefetch hides their loads (**measured (not in repo)**). **Assumption**: a `time=` value with no unit is in
-   seconds. The benchmark times it alone and with the largest BGM
+   milliseconds, like the values marked `ms` (only 3 non-zero `<cg>` values lack a unit, so the 5th percentile holds either way). The benchmark times it alone and with the largest BGM
    (6,023,447 B) queued first. Skip mode draws about 15 fps with transitions 1-12 frames apart
    [R: [controls "Frame pacing"](../research/controls.md#frame-pacing);
    L: [GPU](../research/vita-port-lessons.md#gpu-gxm-and-the-display)], so skip prefetches deeper.
@@ -556,7 +556,7 @@ Storage and loading:
 | Card read speed (2.9 MB/s unverified) and index read at boot under 2 s | art benchmark |
 | A card read in flight cannot be pre-empted, so chunk size bounds an urgent read's wait | art benchmark: an urgent tile queued behind a long read |
 | 64 KiB reads reach near full card speed. A full change fits 250 ms behind the largest BGM | art benchmark, hardware session 1 |
-| A `time=` value with no unit is in seconds, so the shortest common transition is 250 ms | reference traces of tags with unit-less times |
+| A `time=` value with no unit is in milliseconds, like the values marked `ms` | reference traces of tags with unit-less times |
 | The prefetch pass over the script fits the boot budget | art benchmark, timed on hardware |
 | DZI level 1 suffices for pictures on the Vita | art benchmark against real layouts |
 | Tag arguments are VM_DATA constants: holds for `data3` and `data4` (**measured (not in repo)**), other titles unchecked | `tools` sweep per title |
