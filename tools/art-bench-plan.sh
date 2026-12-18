@@ -3,7 +3,7 @@
 #
 #   tools/art-bench-plan.sh > plan.txt
 #
-# ux0:data/marie-bench/ must hold data1.dat to data4.dat (Steam Amantes amentes, data4 from the 18+ patch) and the
+# ux0:data/marie-bench/ must hold data4.dat (from the 18+ patch) and the
 # output of `tools bench-prep` for the pictures, the BGM and the movies below (pictures/, audio/, movies/).
 set -euo pipefail
 
