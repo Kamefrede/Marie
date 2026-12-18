@@ -7,7 +7,7 @@
 # output of `tools bench-prep` for the pictures, the BGM and the movies below (pictures/, audio/, movies/).
 set -euo pipefail
 
-archives=amantes-r18
+archives=r18-patch
 bgm=data/bgm/54.ogg
 pictures=(data/picture/bg/bg_01a.dzi data/picture/event/01_a.dzi)
 decoders=(rust-webp rust-webp-scratch c-webp raw hw-jpeg)
