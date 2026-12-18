@@ -9,12 +9,12 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 
 | Subsystem | Behaviour vs reference | Vita measured | Budget |
 |---|---|---|---|
-| Archives and title profile | `crates/format` reads all four indices (111,662 merged files); 276 files (5 pictures' DZI, `.tf` and tiles, one BGM) byte-identical to malie-extract; every DZI and `.tf` of `data3`/`data4` parses, 0 unresolved tiles | none yet | a full change reads and decodes within 250 ms, the shortest common transition |
+| Archives and title profile | `crates/format` reads all four indices (111,662 merged files); 276 files (5 pictures' DZI, `.tf` and tiles, one BGM) byte-identical to malie-extract; every DZI and `.tf` of `data3`/`data4` parses, 0 unresolved tiles; tile decode (`codec`): WebP identical to libwebp 1.5.0 on 198 `data4` tiles, PNG identical to ffmpeg on 56 | none yet | a full change reads and decodes within 250 ms, the shortest common transition |
 | Script interpreter | none yet | none yet | 33.3 ms frame |
 | Screens (SVG) | none yet | none yet | 33.3 ms frame |
 | Title screen (native Rust) | none yet | none yet | 33.3 ms frame |
 | Text and fonts | none yet | none yet | 33.3 ms frame |
-| Sound | none yet | none yet | no gaps |
+| Sound | Vorbis decode (`codec`) within 1 LSB of ffmpeg on 1 voice and 2 BGM | none yet | no gaps |
 | Saves | none yet | none yet | none set |
 | Movies | none yet | none yet | 33.3 ms frame |
 | Renderer (GXM) | probe frame (clear plus alpha-blended textured quad, open-shacccg GXP) matches the desktop frame in Vita3K: max channel diff 1 | none yet | 33.3 ms frame |

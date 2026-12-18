@@ -1,0 +1,356 @@
+//! Writes the art benchmark's inputs and a quality report, one JSON object per line in `quality.jsonl`:
+//! a `source` line per original file (its desktop decode time) and a `converted` line per derived file (its size,
+//! PSNR and maximum error against the decoded original).
+//!
+//! ffmpeg encodes and decodes the derived files; the originals decode through the `codec` crate, as the engine does.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use serde_json::json;
+
+/// ffmpeg's MJPEG quantiser scales (`-q:v`). Its DQT is the MPEG-1 intra matrix times the scale, not libjpeg's
+/// quality tables, so libjpeg's quality 90 and 95 have no exact ffmpeg setting: scale 1 is the finest it writes.
+const JPEG_SCALES: [u32; 2] = [1, 2];
+/// ffmpeg's colour conversions: bilinear chroma resampling with exact rounding. Its default conversion of a WebP
+/// tile to RGBA lands 43 dB from libwebp's; this one lands 56 dB away, so it barely colours the JPEG figures.
+const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_inp";
+/// AAC and MP3 bitrate per channel, in kbit/s.
+const KBPS_PER_CHANNEL: u32 = 96;
+/// How far a decoded AAC or MP3 stream may lag the original: encoder delay plus decoder priming.
+const MAX_AUDIO_LAG: usize = 4096;
+
+pub fn run(out: &Path, inputs: &[PathBuf]) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
+    let report_path = out.join("quality.jsonl");
+    let mut report = fs::File::create(&report_path)
+        .map_err(|error| format!("{}: {error}", report_path.display()))?;
+    for input in inputs {
+        let lines = match input.extension().and_then(|extension| extension.to_str()) {
+            Some("dzi") => picture(out, input)?,
+            Some("ogg") => audio(out, input)?,
+            _ => return Err(format!("{}: neither a .dzi nor an .ogg", input.display())),
+        };
+        for line in lines {
+            writeln!(report, "{line}")
+                .map_err(|error| format!("{}: {error}", report_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn picture(out: &Path, dzi: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let text = fs::read_to_string(dzi).map_err(|error| format!("{}: {error}", dzi.display()))?;
+    let dir = dzi.parent().unwrap_or_else(|| Path::new("."));
+    let name = stem(dzi);
+    let mut lines = Vec::new();
+    for (level, tile) in tile_names(&text).map_err(|error| format!("{}: {error}", dzi.display()))? {
+        // A DZI lists every grid cell; cells left empty in the picture have no file.
+        let Some(source) = ["webp", "png"]
+            .iter()
+            .map(|extension| {
+                dir.join("tex")
+                    .join(tile.replace('\\', "/"))
+                    .with_extension(extension)
+            })
+            .find(|path| path.is_file())
+        else {
+            continue;
+        };
+        let tile_dir = out.join("pictures").join(&name).join(level.to_string());
+        fs::create_dir_all(&tile_dir)
+            .map_err(|error| format!("{}: {error}", tile_dir.display()))?;
+        let tile_stem = stem(&source);
+        let label = format!("pictures/{name}/{level}/{tile_stem}");
+        let file = fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+        let extension = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default();
+        let original = tile_dir.join(format!("{tile_stem}.{extension}"));
+        fs::write(&original, &file).map_err(|error| format!("{}: {error}", original.display()))?;
+
+        let mut rgba = Vec::new();
+        let started = Instant::now();
+        let image = match extension {
+            "png" => codec::decode_png(&file, &mut rgba),
+            _ => codec::decode_webp(&file, &mut rgba),
+        }
+        .map_err(|error| format!("{}: {error}", source.display()))?;
+        let decode_us = started.elapsed().as_micros();
+        let raw = tile_dir.join(format!("{tile_stem}.rgba"));
+        fs::write(&raw, &rgba).map_err(|error| format!("{}: {error}", raw.display()))?;
+        let translucent = rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
+        lines.push(json!({
+            "kind": "source", "file": format!("{label}.{extension}"), "bytes": file.len(),
+            "width": image.width, "height": image.height, "translucent": translucent,
+            "decoder": format!("codec::{extension}"), "decode_us": decode_us,
+            "raw_file": format!("{label}.rgba"), "raw_bytes": rgba.len(),
+        }));
+        let reference = ffmpeg(&[
+            "-i",
+            path_arg(&original)?,
+            "-f",
+            "rawvideo",
+            "-sws_flags",
+            SWS_FLAGS,
+            "-pix_fmt",
+            "rgba",
+            "-",
+        ])?;
+        let (psnr, max_error) = rgb_error(&rgba, &reference)?;
+        lines.push(json!({
+            "kind": "crosscheck", "file": format!("{label}.{extension}"), "against": "ffmpeg",
+            "psnr_db": psnr, "max_error": max_error,
+        }));
+
+        for scale in JPEG_SCALES {
+            let jpeg = tile_dir.join(format!("{tile_stem}.q{scale}.jpg"));
+            ffmpeg(&[
+                "-i",
+                path_arg(&original)?,
+                "-sws_flags",
+                SWS_FLAGS,
+                "-pix_fmt",
+                "yuvj420p",
+                "-qmin",
+                "1",
+                "-q:v",
+                &scale.to_string(),
+                path_arg(&jpeg)?,
+            ])?;
+            let back = ffmpeg(&[
+                "-i",
+                path_arg(&jpeg)?,
+                "-f",
+                "rawvideo",
+                "-sws_flags",
+                SWS_FLAGS,
+                "-pix_fmt",
+                "rgba",
+                "-",
+            ])?;
+            let (psnr, max_error) = rgb_error(&rgba, &back)?;
+            lines.push(json!({
+                "kind": "converted", "file": format!("{label}.q{scale}.jpg"),
+                "bytes": file_len(&jpeg)?, "ffmpeg_qscale": scale, "sampling": "4:2:0",
+                "psnr_db": psnr, "max_error": max_error, "alpha_lost": translucent,
+            }));
+        }
+    }
+    Ok(lines)
+}
+
+/// Each tile path in a DZI, with its level: `DZI`, `width,height`, the level count, then per level its
+/// `columns,rows` line followed by one line of comma-separated tile paths per row.
+fn tile_names(text: &str) -> Result<Vec<(usize, String)>, String> {
+    let mut lines = text.lines().map(str::trim);
+    if lines.next() != Some("DZI") {
+        return Err("not a DZI".to_owned());
+    }
+    let _size = lines.next();
+    let levels: usize = lines
+        .next()
+        .and_then(|line| line.parse().ok())
+        .ok_or("no level count")?;
+    let mut tiles = Vec::new();
+    for level in 0..levels {
+        let grid = lines.next().ok_or("grid line missing")?;
+        let rows: usize = grid
+            .split(',')
+            .nth(1)
+            .and_then(|rows| rows.parse().ok())
+            .ok_or("grid line malformed")?;
+        for _ in 0..rows {
+            let row = lines.next().ok_or("tile row missing")?;
+            tiles.extend(
+                row.split(',')
+                    .filter(|name| !name.is_empty())
+                    .map(|name| (level, name.to_owned())),
+            );
+        }
+    }
+    Ok(tiles)
+}
+
+fn audio(out: &Path, ogg: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let file = fs::read(ogg).map_err(|error| format!("{}: {error}", ogg.display()))?;
+    let audio_dir = out.join("audio");
+    fs::create_dir_all(&audio_dir).map_err(|error| format!("{}: {error}", audio_dir.display()))?;
+    let name = stem(ogg);
+    let original = audio_dir.join(format!("{name}.ogg"));
+    fs::write(&original, &file).map_err(|error| format!("{}: {error}", original.display()))?;
+
+    let mut pcm = Vec::new();
+    let started = Instant::now();
+    let format = codec::decode_vorbis(&file, &mut pcm)
+        .map_err(|error| format!("{}: {error}", ogg.display()))?;
+    let decode_us = started.elapsed().as_micros();
+    let mut lines = vec![json!({
+        "kind": "source", "file": format!("audio/{name}.ogg"), "bytes": file.len(), "rate": format.rate,
+        "channels": format.channels, "samples": pcm.len(), "decoder": "codec::vorbis", "decode_us": decode_us,
+    })];
+    let channels = format.channels.to_string();
+    let rate = format.rate.to_string();
+    let reference = s16(&ffmpeg(&[
+        "-i",
+        path_arg(&original)?,
+        "-f",
+        "s16le",
+        "-ac",
+        &channels,
+        "-ar",
+        &rate,
+        "-",
+    ])?);
+    let (psnr, max_error) = pcm_error(&pcm, &reference);
+    lines.push(json!({
+        "kind": "crosscheck", "file": format!("audio/{name}.ogg"), "against": "ffmpeg", "psnr_db": psnr,
+        "max_error": max_error, "samples": reference.len(),
+    }));
+
+    let bitrate = format!("{}k", KBPS_PER_CHANNEL * u32::from(format.channels));
+    // ADTS AAC and tagless MP3: SceAudiodec takes bare frames, and a Xing or ID3 header is not one.
+    for (extension, encoder_args) in [
+        ("aac", ["-c:a", "aac", "-f", "adts"].as_slice()),
+        (
+            "mp3",
+            [
+                "-c:a",
+                "libmp3lame",
+                "-id3v2_version",
+                "0",
+                "-write_xing",
+                "0",
+                "-f",
+                "mp3",
+            ]
+            .as_slice(),
+        ),
+    ] {
+        let converted = audio_dir.join(format!("{name}.{extension}"));
+        let mut args = vec!["-i", path_arg(&original)?, "-b:a", &bitrate];
+        args.extend_from_slice(encoder_args);
+        args.push(path_arg(&converted)?);
+        ffmpeg(&args)?;
+        let back = s16(&ffmpeg(&[
+            "-i",
+            path_arg(&converted)?,
+            "-f",
+            "s16le",
+            "-ac",
+            &channels,
+            "-ar",
+            &rate,
+            "-",
+        ])?);
+        let channel_count = usize::from(format.channels);
+        let lag = best_lag(&pcm, &back, channel_count);
+        let (psnr, max_error) = pcm_error(&pcm, &back[lag * channel_count..]);
+        lines.push(json!({
+            "kind": "converted", "file": format!("audio/{name}.{extension}"), "bytes": file_len(&converted)?,
+            "bitrate": bitrate, "lag_frames": lag, "psnr_db": psnr, "max_error": max_error,
+            "frames_decoded": back.len() / channel_count, "frames_original": pcm.len() / channel_count,
+        }));
+    }
+    Ok(lines)
+}
+
+fn s16(bytes: &[u8]) -> Vec<i16> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| i16::from_le_bytes(pair))
+        .collect()
+}
+
+/// The lag, in frames, at which `decoded` best matches `original` over their first second.
+fn best_lag(original: &[i16], decoded: &[i16], channels: usize) -> usize {
+    let window = (44_100 * channels).min(original.len());
+    (0..=MAX_AUDIO_LAG)
+        .take_while(|lag| lag * channels + window <= decoded.len())
+        .min_by_key(|lag| {
+            let shifted = &decoded[lag * channels..lag * channels + window];
+            original[..window]
+                .iter()
+                .zip(shifted)
+                .map(|(&a, &b)| (i64::from(a) - i64::from(b)).unsigned_abs().pow(2))
+                .sum::<u64>()
+        })
+        .unwrap_or(0)
+}
+
+/// PSNR in dB (peak 32767) and the largest sample difference over the frames both streams hold.
+fn pcm_error(original: &[i16], decoded: &[i16]) -> (f64, u32) {
+    let pairs = original
+        .iter()
+        .zip(decoded)
+        .map(|(&a, &b)| (i32::from(a) - i32::from(b)).unsigned_abs());
+    error_stats(pairs, 32_767.0)
+}
+
+/// PSNR in dB (peak 255) and the largest channel difference over the colour channels, alpha ignored.
+fn rgb_error(original: &[u8], decoded: &[u8]) -> Result<(f64, u32), String> {
+    if original.len() != decoded.len() {
+        return Err(format!(
+            "decoded JPEG is {} bytes, the original {}",
+            decoded.len(),
+            original.len()
+        ));
+    }
+    let pairs = original
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(decoded.as_chunks::<4>().0)
+        .flat_map(|(a, b)| (0..3).map(move |channel| u32::from(a[channel].abs_diff(b[channel]))));
+    Ok(error_stats(pairs, 255.0))
+}
+
+fn error_stats(differences: impl Iterator<Item = u32>, peak: f64) -> (f64, u32) {
+    let (mut squares, mut count, mut max_error) = (0.0, 0.0, 0);
+    for difference in differences {
+        squares += f64::from(difference).powi(2);
+        count += 1.0;
+        max_error = max_error.max(difference);
+    }
+    let mse = squares / count;
+    (10.0 * (peak * peak / mse).log10(), max_error)
+}
+
+/// Runs ffmpeg quietly, overwriting outputs, and returns its standard output.
+fn ffmpeg(args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y"])
+        .args(args)
+        .output()
+        .map_err(|error| format!("ffmpeg: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ffmpeg {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn path_arg(path: &Path) -> Result<&str, String> {
+    path.to_str()
+        .ok_or_else(|| format!("{}: not UTF-8", path.display()))
+}
+
+fn file_len(path: &Path) -> Result<u64, String> {
+    Ok(fs::metadata(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .len())
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
+}

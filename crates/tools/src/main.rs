@@ -1,0 +1,27 @@
+//! Host-only commands for preparing and checking the Vita apps' inputs.
+//!
+//! `tools bench-prep <out-dir> <file>...` writes the art benchmark's inputs: each `.dzi` picture's tiles as shipped,
+//! as raw RGBA and as JPEG, and each `.ogg` as AAC and MP3, with a quality report against the decoded original.
+
+mod bench_prep;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.split_first() {
+        Some((command, rest)) if command == "bench-prep" && rest.len() >= 2 => bench_prep::run(
+            &PathBuf::from(&rest[0]),
+            &rest[1..].iter().map(PathBuf::from).collect::<Vec<_>>(),
+        ),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg>...".to_owned()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
