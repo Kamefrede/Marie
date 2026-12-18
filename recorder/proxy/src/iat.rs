@@ -49,6 +49,13 @@ pub fn patch_debug_string_import(
     unsafe { core::mem::transmute::<usize, Option<DebugStringFn>>(previous) }
 }
 
+/// Points the host's import of `dll!function` at the function address `replacement` and returns the slot's old
+/// address. The caller transmutes that back to the import's own signature.
+pub fn patch_address(dll: &CStr, function: &CStr, replacement: usize) -> Option<usize> {
+    // SAFETY: as in `patch_time_import`.
+    unsafe { patch_import(host_module(), dll, function, replacement) }
+}
+
 /// # Safety
 /// `module` must be the base of a loaded 32-bit PE image. No other thread may call through the slot while it is
 /// swapped (a 4-byte aligned store is atomic on x86).

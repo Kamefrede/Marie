@@ -26,8 +26,15 @@ Each row gives the anchor that re-finds the point in another build. "Registratio
 ## The route-clear gate's save
 
 The gate at `0x53f1e0` builds `%APPDATA%` (`SHGetFolderPathW` with CSIDL `0x1a`) + the string at `0x9151c0` + `TITLE`
-(`GetPrivateProfileStringW(L"SYSTEM", L"TITLE", L"", buf, 0x40, L".\\malie.ini")`) + L"save\\global.dat". The string at
-`0x9151c0` is built at run time and was not traced; research/pc-data.md gives it as the brand, `light`.
+(`GetPrivateProfileStringW(L"SYSTEM", L"TITLE", L"", buf, 0x40, L".\\malie.ini")`) + L"save\\global.dat", joined by
+`0x69a2d0`, which adds the `\` separators. The string at `0x9151c0` is `[SYSTEM] BRAND` from the same ini, read at
+`0x63a1a7` (default L"ブランド名") and logged as L"Brand: %s\r\n" through the debug log.
+
+**Code page:** `malie.ini` is CP932 without a BOM, so `GetPrivateProfileStringW` decodes it through the system ANSI code
+page. The gate's first title check (`0x53f214`) converts the exe's own CP932 copy through the same code page
+(`MultiByteToWideChar(CP_ACP, …)`), so that check passes on any locale. The save folder's name does not: on a code page
+other than 932 the two full-width tildes decode to other characters, and the gate looks in that folder.
+`recorder/run-reference.sh` asks Windows for the code page and builds the path through it.
 
 The reader at `0x53f2f7`..`0x53f39a` and the engine's string writer (`0x698f90`) fix the layout, all little-endian:
 
@@ -37,3 +44,26 @@ The reader at `0x53f2f7`..`0x53f39a` and the engine's string writer (`0x698f90`)
 
 The gate returns the value of the record named `g_ex` when its size is 4 and logs L"flag: %d\r\n".
 `tools global-save <path>` writes exactly one such record with value 1.
+
+## Exits before the window
+
+Run 2 (slice 2) logged 25 lines, the last a `streaio : registerclass` line, then the process was gone. The debug log
+was forced on, yet `Brand: …` never appeared; startup (`0x53e630`) reaches that log at `0x53e6b7` → `0x63b5d0` →
+`0x61de30` → `0x63a170` with no branch, long before it calls the gate at `0x53e900`. So the exit comes before
+`0x53e630` runs, and the gate is not the cause of that run's exit.
+
+`WinMain`'s path from the stream classes to startup, in order:
+
+| VA | What | Exit when |
+|---|---|---|
+| `0x53ef90` | `0x519030`: stream manager setup (the 25 log lines) | |
+| `0x53efb2` | second-log setter called with 0 | |
+| `0x53efbc` | `.\malie.exe` exists? If not, `SetCurrentDirectoryW` to the exe's folder | |
+| `0x53f01e` | `0x509420(L"LIGHT_TAP")`: `CreateSemaphoreW(0, 0, 1, name)`, then `GetLastError() == 183` | another process holds the semaphore: skips `0x53e630`, straight to shutdown |
+| `0x53f044` | `0x53e630`: startup, which calls the gate | |
+
+Any running Malie exe of this family (a leftover hidden `malie_fabula.exe`, or the Steam `malie.exe`) makes a new one
+exit silently. That fits both reported exits, with and without the proxy. It is a hypothesis until a run's
+`semaphore` event shows the error. `run-reference.sh` refuses to launch while a `malie*.exe` runs, and the proxy's
+startup diagnostics (`recorder/proxy/src/startup.rs`) log the semaphore, every file open, the gate's result, the exit
+code and faults.

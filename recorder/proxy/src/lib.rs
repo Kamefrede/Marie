@@ -6,6 +6,7 @@ mod exports;
 mod hooks;
 mod iat;
 mod reference;
+mod startup;
 mod trace;
 
 use std::fmt::Write as _;
@@ -102,6 +103,7 @@ fn attach() {
         trace::event(&format!(
             "\"ev\":\"iat\",\"import\":\"KERNEL32.dll!OutputDebugStringW\",\"ok\":{routed}"
         ));
+        startup::attach();
     }
 
     let spawned = std::thread::Builder::new()

@@ -10,9 +10,9 @@ use std::sync::OnceLock;
 
 use detour::{Threads, Transaction, TypedDetour};
 
-use crate::{iat, trace};
+use crate::{iat, startup, trace};
 
-const IMAGE_BASE: usize = 0x0040_0000;
+pub const IMAGE_BASE: usize = 0x0040_0000;
 /// The debug log's on flag. Nothing in the exe writes it, so it is always off in retail.
 const DEBUG_LOG_ON: usize = 0x007c_3b64;
 /// The second log's on flag: 1 in `.data`, cleared once by startup through `SECOND_LOG_SET`.
@@ -70,7 +70,7 @@ pub fn attach(base: usize) -> bool {
 ///
 /// # Safety
 /// `text` must be null or point to a readable NUL-terminated UTF-16 string.
-unsafe fn wide(text: *const u16) -> String {
+pub unsafe fn wide(text: *const u16) -> String {
     if text.is_null() {
         return String::new();
     }
@@ -225,11 +225,14 @@ pub fn install() -> Result<(), detour::Error> {
     let dispatch = unsafe { TypedDetour::new(dispatch_target, dispatch_hook as Dispatch) }?;
     // SAFETY: as above.
     let step = unsafe { TypedDetour::new(step_target, step_hook as Step) }?;
+    // SAFETY: `BASE` is the allow-listed exe's load address.
+    let gate = unsafe { startup::gate_detour(*BASE.get().expect("attach sets BASE")) }?;
     let mut transaction = Transaction::new();
     transaction
         .enable(SET_SECOND_LOG.get_or_init(|| set))
         .enable(DISPATCH.get_or_init(|| dispatch))
-        .enable(STEP.get_or_init(|| step));
+        .enable(STEP.get_or_init(|| step))
+        .enable(gate);
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;
     // SAFETY: the second log's flag is an aligned u32 in `.data`; the engine only stores 0 or 1 there.
