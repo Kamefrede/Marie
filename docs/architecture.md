@@ -244,11 +244,19 @@ interpreter comes only when a later title needs Squirrel.
   frame (§3.3).
 - **Text** lays out in the core: UTF-16 decode, ruby `07 01`, italics `07 0F/10`, and wrapping per
   [R: [english-text](../research/english-text.md)]. The glyph cache is an atlas fed by `glyph`'s rasteriser. The PC
-  loads AnticCezanne Pro M and draws the 65 glyphs its recorder captured at 25 ppem, unhinted, with stem darkening on
-  (recorder trace `glyph` events). `malie.ini` sets `FontSize=20` on the 1024-wide logical screen, and the PC's back
-  buffer is 1280 wide, so 25 = 20 × 1280 / 1024 is the likely origin; a run at another back-buffer width settles it.
+  loads AnticCezanne Pro M, unhinted, with stem darkening on. It keeps two sizes apart (**measured (not in repo)**:
+  static reading of `malie_fabula.exe` plus two recorder runs):
+  - **Layout** always uses a 25 px font: `(int)(FontSize 20 × 1.25)`, the 1.25 a constant at `0x7bd62c` that nothing
+    writes. Advances are `(horiAdvance + 63) >> 6`, with no kerning. Wrapping (`0x671290`) and line pitch
+    (`0x672430`, ascent + (ascent + descent) / 2 + descent) run in those integer pixels, so line breaks never depend on
+    the screen.
+  - **Bitmaps** follow the back buffer: `ceil(20 × 1.25 × back-buffer pixels per unit)` ppem (`0x62df4c`), stretched
+    onto the 25 px layout's ink boxes. At the default 1280×720 that is 25 ppem; with `DIRECT3D/BackBufferWidth=960`
+    (960×540) the PC draws 19 ppem. `glyph` matches the PC's captured bitmaps byte for byte at both sizes.
+
+  Marie on the Vita does what the PC does at 960×540: layout in 25 px metrics, 19 ppem bitmaps on quads scaled by 0.75.
   The 28 px of [L: [Glyphs and fonts](../research/vita-port-lessons.md#glyphs-and-fonts)] is the Android engine's
-  hard-coded `FT_Set_Pixel_Sizes(face, 28, 28)` on TsukuGoPro-M, not the PC's. A 25 px glyph fits a 32 px cell. `data4`'s
+  hard-coded `FT_Set_Pixel_Sizes(face, 28, 28)` on TsukuGoPro-M, not the PC's. A 19 px glyph fits a 32 px cell. `data4`'s
   string table holds 142 distinct UTF-16 code units: 19 control units and 123 printable characters outside voice names,
   83 of them ASCII [R: [english-text "What the text uses"](../research/english-text.md#what-the-text-uses)]. Italics are a
   draw-time slant of the upright glyph, so they add no atlas entries
