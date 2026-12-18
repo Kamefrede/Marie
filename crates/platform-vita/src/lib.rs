@@ -3,13 +3,17 @@
 
 mod gxm;
 mod memory;
+mod thread;
 
 use core::ffi::c_int;
 use core::fmt;
 
 pub use gxm::{ProgramsId, QuadId, Renderer, TextureId};
+pub use thread::probe_thread;
 
-use vitasdk_sys::{sceClibPrintf, sceDisplayWaitVblankStart};
+use vitasdk_sys::{
+    sceClibPrintf, sceDisplayWaitVblankStart, sceKernelExitProcess, sceKernelGetProcessTimeWide,
+};
 
 /// Why a platform call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,4 +52,18 @@ pub fn log(line: &str) {
 pub fn wait_vblank() {
     // SAFETY: no arguments, no preconditions.
     unsafe { sceDisplayWaitVblankStart() };
+}
+
+/// Microseconds since the process started (`sceKernelGetProcessTimeWide`).
+#[must_use]
+pub fn process_time_us() -> u64 {
+    // SAFETY: no arguments, no preconditions.
+    unsafe { sceKernelGetProcessTimeWide() }
+}
+
+/// Ends the process with exit code 0.
+pub fn exit_process() -> ! {
+    // SAFETY: no preconditions; the call does not return.
+    unsafe { sceKernelExitProcess(0) };
+    unreachable!("sceKernelExitProcess returned")
 }

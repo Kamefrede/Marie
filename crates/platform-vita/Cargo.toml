@@ -18,6 +18,7 @@ undocumented_unsafe_blocks = "deny"
 vitasdk-sys = { version = "0.3.3", features = [
     "SceDisplay_stub",
     "SceGxm_stub",
+    "SceKernelThreadMgr_stub",
     "SceLibKernel_stub",
     "SceSysmem_stub",
 ] }

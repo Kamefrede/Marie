@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Runs a Vita bench app once in a fresh, headless, muted Vita3K and copies its results out.
+#
+#   tools/vita3k-run.sh ROOT VPK TITLE_ID DATA_DIR [TIMEOUT_S]
+#
+# ROOT is created fresh: the firmware (os0, vs0, sa0) comes from the seed, the settings file is written here.
+# DATA_DIR's files are copied into ux0:data/marie-bench/. The run ends when the app writes done.txt there or
+# after TIMEOUT_S seconds (default 120); ux0:data/marie-bench/ is then copied to ROOT/out/.
+# MARIE_VITA3K_SEED: a folder holding pref/{os0,vs0,sa0} (default ~/.cache/marie/vita3k-seed).
+# VITA3K_APPRUN: the Vita3K binary (default the shared build).
+set -euo pipefail
+(($# >= 4)) || { sed -n 4,11p "$0" >&2; exit 2; }
+root="$(realpath -m "$1")" vpk="$(realpath "$2")" title_id="$3" data="$(realpath "$4")" timeout_s="${5:-120}"
+seed="${MARIE_VITA3K_SEED:-$HOME/.cache/marie/vita3k-seed}"
+vita3k="${VITA3K_APPRUN:-$HOME/.cache/vita-shared/vita3k/build/bin/Release/Vita3K}"
+# Xvfb -displayfd fails under WSLg, which owns /tmp/.X11-unix, so the display number is fixed.
+display=":${MARIE_DISPLAY:-77}"
+
+[[ -e "$root" ]] && { echo "$root exists; give a fresh folder" >&2; exit 2; }
+pref="$root/pref"
+bench="$pref/ux0/data/marie-bench"
+mkdir -p "$pref/ux0/app/$title_id" "$bench" "$root/config/Vita3K" "$root/cache/Vita3K" "$root/data"
+cp -a "$seed/pref/os0" "$seed/pref/vs0" "$seed/pref/sa0" "$pref/"
+unzip -q "$vpk" -d "$pref/ux0/app/$title_id"
+cp -a "$data/." "$bench/"
+
+# Keys from Vita3K's config.h; the rest keep their defaults.
+cat >"$root/config/Vita3K/config.yml" <<EOF
+pref-path: $pref/
+backend-renderer: OpenGL
+initial-setup: true
+show-welcome: false
+check-for-updates: false
+show-compile-shaders: false
+show-live-area-screen: false
+audio-volume: 0
+log-level: 2
+EOF
+
+Xvfb "$display" -noreset -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+xvfb=$!
+env -u PULSE_SERVER DISPLAY="$display" SDL_AUDIODRIVER=dummy GALLIUM_DRIVER=llvmpipe \
+    XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" XDG_DATA_HOME="$root/data" \
+    "$vita3k" --frontend sdl -r "$title_id" >"$root/vita3k.log" 2>&1 &
+vita3k_pid=$!
+trap 'kill -9 "$vita3k_pid" 2>/dev/null; kill "$xvfb" 2>/dev/null; true' EXIT
+
+end=$((SECONDS + timeout_s))
+outcome=timeout
+while ((SECONDS < end)); do
+    [[ -f "$bench/done.txt" ]] && { outcome=done; break; }
+    kill -0 "$vita3k_pid" 2>/dev/null || { outcome=vita3k-exited; break; }
+    sleep 0.5
+done
+kill -9 "$vita3k_pid" 2>/dev/null || true
+wait "$vita3k_pid" 2>/dev/null || true
+cp -a "$bench" "$root/out"
+grep -a -E '\*\*\* TTY: |\[export_sceClibPrintf\]: ' "$root/vita3k.log" >"$root/tty.txt" || true
+echo "outcome $outcome after $((SECONDS)) s; results in $root/out"
+[[ "$outcome" == done ]]
