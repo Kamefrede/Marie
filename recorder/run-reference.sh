@@ -7,6 +7,12 @@
 # key presses (format in recorder/proxy/src/input.rs). Without it, any earlier input-plan.txt is removed.
 # MARIE_RECORDER_ENGINE_LOG=0 leaves the debug log off and its lock alone. With HOOKS=0 and MARIE_RECORDER_CLOCK_SCALE=1
 # as well, the proxy writes no engine memory: the exe starts as retail does, and only the import hooks log.
+# MARIE_RECORDER_SAVES=<name> runs on a separate save tree, $dest/saves-<name>: the proxy answers the exe's AppData and
+# Documents lookups with folders inside it, so the player's own save is neither read nor written. A new tree gets a
+# global.dat with g_ex = 1; with MARIE_RECORDER_G_PRO=1 also g_pro = 1, which makes title.nut show the title instead of
+# the first-boot prologue. An existing tree is kept, so saves made in it carry over to the next run.
+# MARIE_RECORDER_BOOT_SAVE=<file> copies a save slot file into $dest/boot/ and passes it as the exe's argument: the exe
+# loads it before its main loop starts (0x53eb70 -> loadgame 0x638610), as the load screen would.
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl.
 #
 # Run it from a WSL shell that can launch Windows exes. The exe starts through WMI (Win32_Process Create), outside the
@@ -71,34 +77,63 @@ mapfile -t fields < <(printf '%s' "$resolved" | base64 -d | iconv -f UTF-16LE -t
 appdata_win=${fields[0]:-} acp=${fields[1]:-} brand=${fields[2]:-} title=${fields[3]:-}
 [[ -n "$appdata_win" ]] || { echo "FAIL: the %APPDATA% lookup came back empty"; exit 1; }
 [[ -n "$brand" && -n "$title" ]] || { echo "FAIL: malie.ini [SYSTEM] lacks BRAND or TITLE"; exit 1; }
-appdata=$(wslpath "$appdata_win")
 echo "== ANSI code page $acp; BRAND and TITLE decoded through it"
 [[ "$acp" == 932 ]] || echo "NOTE: code page $acp is not 932, so the save folder's name is not the full-width-tilde one"
+saves=${MARIE_RECORDER_SAVES:-}
+g_pro=${MARIE_RECORDER_G_PRO:-0}
+save_root_line=
+if [[ -n "$saves" ]]; then
+  [[ "$saves" =~ ^[a-z0-9-]+$ ]] || { echo "FAIL: MARIE_RECORDER_SAVES must be lowercase letters, digits and dashes"; exit 1; }
+  appdata="$dest/saves-$saves/appdata"
+  mkdir -p "$appdata" "$dest/saves-$saves/documents"
+  save_root_line="set MARIE_RECORDER_SAVE_ROOT=$dest_win\\saves-$saves"$'\r\n'
+  echo "== separate save tree $dest/saves-$saves (the player's own save is not used)"
+else
+  [[ "$g_pro" == 0 ]] || { echo "FAIL: MARIE_RECORDER_G_PRO needs MARIE_RECORDER_SAVES: g_pro never goes into the player's own save"; exit 1; }
+  appdata=$(wslpath "$appdata_win")
+fi
 save="$appdata/$brand/$title/save/global.dat"
 if [[ -e "$save" ]]; then
-  echo "== keeping the existing save $save"
+  echo "== keeping the existing save $save; its flags:"
   python3 -I - "$save" <<'PY' || echo "WARNING: the existing save has no g_ex = 1; malie_fabula.exe will exit at start"
 import struct, sys
 data = open(sys.argv[1], 'rb').read()
 count, at = struct.unpack_from('<I', data)[0], 4
+flags = {}
 for _ in range(count):
     length = struct.unpack_from('<I', data, at)[0]; at += 4
     raw = data[at:at + (length & 0x7fffffff)]; at += length & 0x7fffffff
     name = raw.decode('utf-16le' if length & 0x80000000 else 'cp932').rstrip('\0')
     size = struct.unpack_from('<I', data, at)[0]; at += 4
-    if name == 'g_ex' and size == 4 and struct.unpack_from('<I', data, at)[0] != 0:
-        sys.exit(0)
+    if name in ('g_ex', 'g_pro') and size == 4:
+        flags[name] = struct.unpack_from('<I', data, at)[0]
     at += size
-sys.exit(1)
+print(f"  records {count}, g_ex {flags.get('g_ex')}, g_pro {flags.get('g_pro')}")
+sys.exit(0 if flags.get('g_ex') else 1)
 PY
 else
-  echo "== creating $save with g_ex = 1"
+  flags=()
+  [[ "$g_pro" == 1 ]] && flags=(--g-pro)
+  echo "== creating $save with g_ex = 1${flags:+ and g_pro = 1}"
   mkdir -p "$(dirname "$save")"
-  "$tools" global-save "$save"
+  "$tools" global-save "${flags[@]}" "$save"
 fi
 
-printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nset MARIE_RECORDER_ENGINE_LOG=%s\r\nmalie_fabula.exe\r\n' \
-  "$dest_win" "$scale" "$hooks" "$engine_log" > "$dest/run-reference.cmd"
+boot_arg=
+rm -rf "$dest/boot"
+if [[ -n "${MARIE_RECORDER_BOOT_SAVE:-}" ]]; then
+  boot_name=$(basename "$MARIE_RECORDER_BOOT_SAVE")
+  # 0x53eac0 skips -mce and any argument whose extension is cfg; it copies the rest into a MAX_PATH buffer unchecked.
+  [[ "${boot_name##*.}" != cfg && "$boot_name" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "FAIL: boot save name '$boot_name' must be plain ASCII and not end in .cfg"; exit 1; }
+  [[ -f "$MARIE_RECORDER_BOOT_SAVE" ]] || { echo "FAIL: missing $MARIE_RECORDER_BOOT_SAVE"; exit 1; }
+  mkdir -p "$dest/boot"
+  cp "$MARIE_RECORDER_BOOT_SAVE" "$dest/boot/$boot_name"
+  boot_arg=" \"$dest_win\\boot\\$boot_name\""
+  echo "== booting from save $boot_name ($(sha256sum < "$MARIE_RECORDER_BOOT_SAVE" | cut -c1-16))"
+fi
+
+printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nset MARIE_RECORDER_ENGINE_LOG=%s\r\n%smalie_fabula.exe%s\r\n' \
+  "$dest_win" "$scale" "$hooks" "$engine_log" "$save_root_line" "$boot_arg" > "$dest/run-reference.cmd"
 rm -f "$dest/trace.jsonl"
 
 # The exe's single-instance lock (named semaphore LIGHT_TAP) makes a second copy exit silently at start.
@@ -130,6 +165,11 @@ grep '"ev":"iat"' "$trace" | grep '"ok":false' || true
 echo "== input plan and each injected input"
 grep -E '"ev":"(input_plan|input|input_state)"' "$trace" || true
 grep '"ev":"iat"' "$trace" | grep 'USER32' || true
+echo "== save folders, the boot save's load line, cancel state, and the watched flags when they change"
+grep '"ev":"save_folder"' "$trace" || true
+grep '"ev":"iat"' "$trace" | grep 'SHELL32' || true
+grep -E '"text":"(loadgame : |enable cancel|disable cancel)' "$trace" | sed -E 's/("text":"loadgame : )[^"]*/\1<path>/' || true
+grep '"ev":"watch"' "$trace" | awk -F'"ev":"watch",' '$2 != last { print; last = $2 }' || true
 echo "== tags: count per source and kind (tag text stays out of this output)"
 grep '"ev":"tag"' "$trace" | grep -oE '"source":"[a-z]*","text":"<[A-Za-z:_]*' | sed 's/"text":"</kind /' | sort | uniq -c || true
 echo "== script calls and natives: count per name"

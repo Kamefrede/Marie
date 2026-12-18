@@ -157,7 +157,60 @@ Static reading of `malie_fabula.exe` (slice 10). Addresses are VAs at the image 
 - `GetForegroundWindow` is called at `0x4ff3e7` (a `WM_TIMER` handler) and `0x517d0b`. `GetFocus` at `0x4febe3`
   (`WM_ACTIVATE`).
 
-Not traced: which of these the movie `layerwait` cancel reads. The proxy covers all of them. It posts to the plan's
-window, holds the button or key for 100 ms through a `GetAsyncKeyState` hook, returns the click point from a
-`GetCursorPos` hook, and answers `GetActiveWindow` with `APP` when the real call returns null. The flag `0x7aeb60`
-is engine state, not focus; if inputs still change nothing, read it at each input next.
+The proxy posts to the plan's window, holds the button or key through a `GetAsyncKeyState` hook, returns the click
+point from a `GetCursorPos` hook, and answers `GetActiveWindow` with `APP` when the real call returns null.
+
+## What ends the movie wait
+
+Static reading of `malie_fabula.exe` (slice 11). Run 10 held Return and the left button and changed nothing; this is
+why.
+
+- **The handler.** `layerwait` with `type='movie'` runs `0x65a160` (dispatched from `0x6591ba` on the tag name).
+  With `cancel` other than `disable`, and either the movie already seen (`0x647ed0` on its `src`) or `s_sceneskip`
+  (`0x88f9a8`) set, it waits once on `0x65b860` (the movie layer's state 3), then logs `enable cancel` (`0x65b6c0`,
+  sets `0x8911a8`). In every case it then waits on `0x65b830`, then logs `disable cancel` (`0x65b690`). Run 10 logged
+  `enable cancel` at 2.7 s and never `disable cancel`.
+- **The wait loop** `0x53e570(predicate, layer)` pumps messages (`PeekMessageW`, `GetMessageW`, accelerators,
+  `DispatchMessageW`) and idles through `0x53e200` until the predicate returns 0. Posted clicks are dispatched, but
+  nothing in the predicate reads them.
+- **The predicate** `0x65b830`: the movie still plays (`0x51f940`) and the skip check `0x5096f0` fails. A looping
+  movie never stops, so only the skip check ends the wait.
+- **The skip check** `0x5096f0` returns 1 when all of these hold:
+  - the `APP` window is not minimised (`IsIconic`);
+  - skip is allowed (`0x5096c0`): the skip-unread setting `0x88bfec` is 1 (menu command 40023), or `s_sceneskip`
+    is set, or **Shift** is held (`0x5095f0(VK_SHIFT)`);
+  - neither `0x7c37cc` nor `0x7e56f8` is set;
+  - one of: **Ctrl** held (`0x5095f0(VK_CONTROL)`), gamepad button 7 (`0x4e86a0`), the skip mode `0x61ec70`, or
+    the skip run flag `0x88f9a0` (set by `0x64f620`).
+- Both key reads go through `0x5095f0`, which needs `GetActiveWindow() == APP`.
+
+So the prologue's movie ends on Shift+Ctrl held (Ctrl alone once skip-unread is on), never on a click, Return or
+Escape. The `ImageWnd` input flag `0x7aeb60` plays no part in it. Its writers: `0x64e390` clears it and `0x64e3f0`
+sets it, and `0x64dae0` (play a label) calls the two around starting the label; `0x64ee60` and `0x64ee00` clear it
+for the duration of a screen fade. The proxy's `watch` event logs the flag and the skip check's inputs each second.
+
+## Booting from a save
+
+Static reading of `malie_fabula.exe` (slice 11), the same mechanism the `malie.exe` reading found.
+
+- `0x53eac0`, called by startup at `0x53e889`, splits `GetCommandLineW` with `CommandLineToArgvW`. `-mce` sets
+  `0x7f12ec`. Any other argument whose extension (`0x69a1b0`) is not `cfg`, or that has none, is copied to the buffer
+  `0x7f1328` with no length check; the last such argument wins.
+- `0x53eb70`, called once at `0x53e988` after the render timer is set and before the main loop `0x53df40`: when the
+  buffer is not empty, runs the script function `system_onLoad`, fades (`0x64db20(1, 0)`), loads the file through
+  `0x638610`, then `0x6493c0`, `0x53e200`, and fades back in over 1000 ms.
+- `0x638610` logs `loadgame : %s` through the second log, opens the path directly (`0x699620`, not the archives),
+  seeks to `0x2028`, reads a `ROU1` chunk (`0x638b40`), the script state (`0x6278b0`), a `QJI1` chunk (`0x4fde70`),
+  then applies the save (`0x6387d0`, `0x61fd90`, `0x61fee0(1)`, `0x64f5c0`). An unopenable path is skipped silently.
+
+A boot save is therefore one save slot file this exe wrote: an `0x2028`-byte header (its thumbnail and slot text),
+then those chunks. Any slot works, quick save included (`WM_COMMAND` 40040). Its file name and folder come from
+`malie.ini` (`SaveNumFormat`, `QuickSave`) under the save folder. The route-clear gate still runs first.
+`run-reference.sh` passes one with `MARIE_RECORDER_BOOT_SAVE`.
+
+## A separate save tree
+
+`SHGetFolderPathW` has three callers: the route-clear gate (`0x53f232`, `CSIDL_APPDATA`) and the save paths
+(`0x63ad56` with `CSIDL_PERSONAL`, `0x63adaf` with `CSIDL_APPDATA`). The proxy's `saves.rs` answers both folders
+inside `MARIE_RECORDER_SAVE_ROOT`, so a run can boot with a prepared `global.dat` (for example with `g_pro`, read by
+`title.nut` through the global-variable lookup `0x63b480`) while the player's own save stays untouched.

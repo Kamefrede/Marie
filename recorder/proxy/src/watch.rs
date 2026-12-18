@@ -1,0 +1,57 @@
+//! Once a second (real time), one `watch` event with the engine flags that decide whether the prologue's movie wait
+//! ends (`research/pc-reference-hooks.md`, "What ends the movie wait"). Reads only; a thread of the proxy's own.
+#![allow(unsafe_code)]
+
+use std::time::Duration;
+
+use crate::{iat, reference, trace};
+
+/// Name and VA of each watched `u32`, all in `.data` (VA `0x7ae000`, virtual size `0x168aa8`).
+const FLAGS: [(&str, usize); 8] = [
+    // `ImageWnd`'s dispatcher `0x62c160` drops mouse and key messages while this is 0.
+    ("input_on", 0x007a_eb60),
+    // Set to 1 by "enable cancel" (`0x65b6c0`) when the movie wait starts waiting on the skip check.
+    ("cancel_on", 0x0089_11a8),
+    // 1 lets Ctrl skip unread text without Shift (menu command 40023 sets it through `0x629730`).
+    ("skip_unread", 0x0088_bfec),
+    // `s_sceneskip`, set by `0x64f600`; also lets Ctrl skip without Shift.
+    ("scene_skip", 0x0088_f9a8),
+    // Set by `0x64f620` with a start time; the skip check passes while it is set.
+    ("skip_run", 0x0088_f9a0),
+    // Either one set makes the skip check fail.
+    ("block_7c37cc", 0x007c_37cc),
+    ("block_7e56f8", 0x007e_56f8),
+    // The skip mode `0x61ec70` reads first.
+    ("skip_mode", 0x0087_6088),
+];
+
+pub fn attach() {
+    let spawned = std::thread::Builder::new()
+        .name("marie-recorder-watch".into())
+        .spawn(run);
+    if let Err(error) = spawned {
+        trace::event(&format!(
+            "\"ev\":\"error\",\"what\":{}",
+            trace::string(&error.to_string())
+        ));
+    }
+}
+
+fn run() {
+    let base = iat::host_base();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let fields: Vec<String> = FLAGS
+            .iter()
+            .map(|&(name, va)| {
+                let address = base + (va - reference::IMAGE_BASE);
+                // SAFETY: the allow-listed exe maps `.data` read-write for the whole process lifetime, and every VA
+                // above lies inside it. A torn read of an aligned u32 cannot happen on x86.
+                let value =
+                    unsafe { core::ptr::with_exposed_provenance::<u32>(address).read_volatile() };
+                format!("\"{name}\":{value}")
+            })
+            .collect();
+        trace::event(&format!("\"ev\":\"watch\",{}", fields.join(",")));
+    }
+}

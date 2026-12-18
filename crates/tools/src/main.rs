@@ -8,7 +8,8 @@
 //!
 //! `tools global-save <path>` creates the Amantes amentes global save with `g_ex = 1`, which `malie_fabula.exe` needs to
 //! start. It refuses to overwrite an existing file. `--replace-own` rewrites a file only when its bytes are exactly that
-//! save.
+//! save. `--g-pro` adds `g_pro = 1`, which makes `title.nut` show the title instead of the first-boot prologue; use it
+//! only for a separate save tree (`MARIE_RECORDER_SAVE_ROOT`), never the player's own.
 
 mod bench_prep;
 mod global_save;
@@ -36,11 +37,13 @@ fn main() -> ExitCode {
                     &PathBuf::from(out),
                 )
             }),
-        Some((command, [path])) if command == "global-save" => global_save::run(&PathBuf::from(path), false),
-        Some((command, [flag, path])) if command == "global-save" && flag == "--replace-own" => {
-            global_save::run(&PathBuf::from(path), true)
+        Some((command, [flags @ .., path])) if command == "global-save" => {
+            match global_save::Options::parse(flags) {
+                Ok(options) => global_save::run(&PathBuf::from(path), options),
+                Err(error) => Err(error),
+            }
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] <path>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -6,8 +6,15 @@
 //!
 //! ```text
 //! <scaled ms> click <window class> <x> <y>   x, y in the engine's 1024x600 logical screen
-//! <scaled ms> key <window class> <return|escape|space|up|down|left|right>
+//! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
 //! ```
+//!
+//! Keys: `return`, `escape`, `space`, `up`, `down`, `left`, `right`, `shift`, `control`. A `+` chord holds its keys
+//! together, pressed in order and released in reverse, for the hold time (default `HOLD`).
+//!
+//! The movie `layerwait` with cancel enabled (`0x65a160`) ends only when the movie stops or the skip check `0x5096f0`
+//! passes, and that check reads held keys alone: Ctrl, with Shift held or the skip-unread setting on. Clicks and
+//! Return never end it (`research/pc-reference-hooks.md`, "What ends the movie wait"), so `shift+control` does.
 //!
 //! The window is the process's top-level `APP` window, or a child of it with that class (`ImageWnd` covers its client
 //! area, so a real click lands there). Logical coordinates are scaled to the target's client size at post time.
@@ -69,8 +76,15 @@ static APP_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_OVERRIDES: AtomicU32 = AtomicU32::new(0);
 
 enum Action {
-    Click { x: i32, y: i32 },
-    Key { name: String, vk: u16, scan: u16 },
+    Click {
+        x: i32,
+        y: i32,
+    },
+    Keys {
+        name: String,
+        keys: Vec<(u16, u16)>,
+        hold: Duration,
+    },
 }
 
 struct Input {
@@ -89,6 +103,8 @@ fn key(name: &str) -> Option<(u16, u16)> {
         "up" => (0x26, 0x48),
         "right" => (0x27, 0x4d),
         "down" => (0x28, 0x50),
+        "shift" => (0x10, 0x2a),
+        "control" => (0x11, 0x1d),
         _ => return None,
     })
 }
@@ -108,21 +124,31 @@ fn parse_line(line: &str) -> Result<Input, String> {
                 y: number(y)?,
             },
         ),
-        [time, "key", window, name] => {
-            let (vk, scan) = key(name).ok_or_else(|| format!("unknown key: {name}"))?;
+        [time, "key", window, name, hold @ ..] if hold.len() <= 1 => {
+            let keys = name
+                .split('+')
+                .map(|part| key(part).ok_or_else(|| format!("unknown key: {part}")))
+                .collect::<Result<Vec<_>, _>>()?;
+            let hold = match hold {
+                [ms] => {
+                    Duration::from_millis(ms.parse().map_err(|_| format!("not a hold time: {ms}"))?)
+                }
+                _ => HOLD,
+            };
             (
                 time,
                 window,
-                Action::Key {
+                Action::Keys {
                     name: (*name).to_owned(),
-                    vk,
-                    scan,
+                    keys,
+                    hold,
                 },
             )
         }
         _ => {
             return Err(
-                "expected `<ms> click <class> <x> <y>` or `<ms> key <class> <name>`".to_owned(),
+                "expected `<ms> click <class> <x> <y>` or `<ms> key <class> <key>[+<key>...] [hold ms]`"
+                    .to_owned(),
             );
         }
     };
@@ -420,21 +446,26 @@ fn post(input: &Input) {
                 screen.x, screen.y
             ));
         }
-        Action::Key { name, vk, scan } => {
-            set_held(*vk, true);
-            let pressed = send(window, WM_KEYDOWN, usize::from(*vk), lparam(1, *scan));
-            std::thread::sleep(HOLD);
-            let released = send(
-                window,
-                WM_KEYUP,
-                usize::from(*vk),
-                lparam(1, *scan | KEY_UP_FLAGS),
-            );
-            set_held(*vk, false);
-            let ok = pressed & released;
+        Action::Keys { name, keys, hold } => {
+            let mut ok = true;
+            for &(vk, scan) in keys {
+                set_held(vk, true);
+                ok &= send(window, WM_KEYDOWN, usize::from(vk), lparam(1, scan));
+            }
+            std::thread::sleep(*hold);
+            for &(vk, scan) in keys.iter().rev() {
+                ok &= send(
+                    window,
+                    WM_KEYUP,
+                    usize::from(vk),
+                    lparam(1, scan | KEY_UP_FLAGS),
+                );
+                set_held(vk, false);
+            }
             trace::event(&format!(
-                "{head},\"action\":\"key\",\"key\":{},\"ok\":{ok}",
-                trace::string(name)
+                "{head},\"action\":\"key\",\"key\":{},\"hold_ms\":{},\"ok\":{ok}",
+                trace::string(name),
+                hold.as_millis()
             ));
         }
     }
@@ -446,22 +477,28 @@ mod tests {
 
     #[test]
     fn plan_parses_sorted_and_rejects_a_bad_line_whole() {
-        let plan = "# comment\n9000 key APP return\n\n4000 click ImageWnd 512 300  # cancel\n";
+        let plan = "# comment\n9000 key APP return\n\n4000 click ImageWnd 512 300  # cancel\n12000 key APP shift+control 2000\n";
         let inputs = parse(plan).expect("valid plan");
         let times: Vec<u64> = inputs.iter().map(|input| input.scaled_ms).collect();
-        assert_eq!(times, [4000, 9000]);
+        assert_eq!(times, [4000, 9000, 12000]);
         assert!(matches!(inputs[0].action, Action::Click { x: 512, y: 300 }));
         assert_eq!(inputs[0].window, "ImageWnd");
-        assert!(matches!(
-            inputs[1].action,
-            Action::Key {
-                vk: 0x0d,
-                scan: 0x1c,
-                ..
-            }
-        ));
+        let Action::Keys { keys, hold, .. } = &inputs[1].action else {
+            panic!("a key input")
+        };
+        assert_eq!((keys.as_slice(), *hold), ([(0x0d, 0x1c)].as_slice(), HOLD));
+        let Action::Keys { keys, hold, .. } = &inputs[2].action else {
+            panic!("a chord input")
+        };
+        assert_eq!(
+            (keys.as_slice(), *hold),
+            (
+                [(0x10, 0x2a), (0x11, 0x1d)].as_slice(),
+                Duration::from_secs(2)
+            )
+        );
 
-        let error = parse("1000 click APP 1 1\n2000 key APP f13\n").err();
+        let error = parse("1000 click APP 1 1\n2000 key APP shift+f13\n").err();
         assert_eq!(error.as_deref(), Some("line 2: unknown key: f13"));
     }
 

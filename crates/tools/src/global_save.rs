@@ -1,5 +1,6 @@
 //! Writes the Amantes amentes global save that `malie_fabula.exe`'s route-clear gate reads: one 4-byte record `g_ex`
-//! set to 1 (research/pc-data.md "Route-clear gate"). The layout is the engine's own writer's: a u32 record count,
+//! set to 1 (research/pc-data.md "Route-clear gate"), and with `--g-pro` a second, `g_pro` set to 1, which `title.nut`
+//! reads to skip the first-boot prologue. The layout is the engine's own writer's: a u32 record count,
 //! then per record a u32 name length in bytes with the top bit set (UTF-16), the UTF-16LE name with its NUL, a u32
 //! value size and the value, all little-endian.
 
@@ -26,19 +27,41 @@ fn record(name: &str, value: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-fn bytes() -> Vec<u8> {
-    [
-        1u32.to_le_bytes().as_slice(),
-        &record("g_ex", &1u32.to_le_bytes()),
-    ]
-    .concat()
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    pub replace_own: bool,
+    pub g_pro: bool,
+}
+
+impl Options {
+    pub fn parse(flags: &[String]) -> Result<Self, String> {
+        let mut options = Self::default();
+        for flag in flags {
+            match flag.as_str() {
+                "--replace-own" => options.replace_own = true,
+                "--g-pro" => options.g_pro = true,
+                _ => return Err(format!("unknown global-save flag: {flag}")),
+            }
+        }
+        Ok(options)
+    }
+}
+
+fn bytes(g_pro: bool) -> Vec<u8> {
+    let set = 1u32.to_le_bytes();
+    let mut records = vec![record("g_ex", &set)];
+    if g_pro {
+        records.push(record("g_pro", &set));
+    }
+    let count = u32::try_from(records.len()).expect("two records at most");
+    [count.to_le_bytes().to_vec(), records.concat()].concat()
 }
 
 /// Creates `path` with the save. An existing file is never touched, except with `replace_own` when its bytes are
-/// exactly the save this tool writes; another file is refused either way.
-pub fn run(path: &Path, replace_own: bool) -> Result<(), String> {
-    let save = bytes();
-    if replace_own {
+/// exactly the save this tool writes with the same options; another file is refused either way.
+pub fn run(path: &Path, options: Options) -> Result<(), String> {
+    let save = bytes(options.g_pro);
+    if options.replace_own {
         match std::fs::read(path) {
             Ok(existing) if existing == save => {
                 return std::fs::write(path, &save)
@@ -80,7 +103,12 @@ mod tests {
         let path = dir.join("global.dat");
         let _ = std::fs::remove_file(&path);
 
-        run(&path, false).unwrap();
+        let own = Options::default();
+        let replace = Options {
+            replace_own: true,
+            g_pro: false,
+        };
+        run(&path, own).unwrap();
         let written = std::fs::read(&path).unwrap();
         let expected: &[u8] = &[
             1, 0, 0, 0, // record count
@@ -91,18 +119,36 @@ mod tests {
         ];
         assert_eq!(written, expected);
 
-        assert!(run(&path, false).unwrap_err().contains("not overwriting"));
-        run(&path, true).unwrap();
+        assert!(run(&path, own).unwrap_err().contains("not overwriting"));
+        run(&path, replace).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), expected);
 
         std::fs::write(&path, b"player save").unwrap();
-        assert!(run(&path, false).unwrap_err().contains("not overwriting"));
-        assert!(run(&path, true).unwrap_err().contains("not overwriting"));
+        assert!(run(&path, own).unwrap_err().contains("not overwriting"));
+        assert!(run(&path, replace).unwrap_err().contains("not overwriting"));
         assert_eq!(std::fs::read(&path).unwrap(), b"player save");
 
         std::fs::remove_file(&path).unwrap();
-        run(&path, true).unwrap();
+        run(&path, replace).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), expected);
+
+        let g_pro = Options {
+            replace_own: true,
+            g_pro: true,
+        };
+        assert!(run(&path, g_pro).unwrap_err().contains("not overwriting"));
+        std::fs::remove_file(&path).unwrap();
+        run(&path, g_pro).unwrap();
+        let written = std::fs::read(&path).unwrap();
+        assert_eq!(&written[..4], &[2, 0, 0, 0]);
+        assert_eq!(&written[4..expected.len()], &expected[4..]);
+        let g_pro_record: &[u8] = &[
+            12, 0, 0, 0x80, // name: 12 bytes of UTF-16
+            b'g', 0, b'_', 0, b'p', 0, b'r', 0, b'o', 0, 0, 0, // "g_pro\0"
+            4, 0, 0, 0, // value size
+            1, 0, 0, 0, // g_pro = 1
+        ];
+        assert_eq!(&written[expected.len()..], g_pro_record);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

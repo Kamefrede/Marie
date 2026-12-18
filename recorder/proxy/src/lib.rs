@@ -13,8 +13,10 @@ mod input;
 mod lookups;
 mod modules;
 mod reference;
+mod saves;
 mod startup;
 mod trace;
+mod watch;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -120,6 +122,8 @@ fn attach() {
         display::attach();
         direct3d::attach();
         input::attach(&exe, clock_start, scale);
+        saves::attach();
+        watch::attach();
     }
 
     // MARIE_RECORDER_HOOKS=0 leaves the inline hooks out: it tells a fault the proxy's thread suspension causes from
