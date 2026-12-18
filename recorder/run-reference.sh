@@ -2,6 +2,7 @@
 # Runs the reference malie_fabula.exe once under the proxy version.dll and prints trace.jsonl's event counts.
 # Usage: run-reference.sh [seconds]   (default 60; the run is killed by PID after that)
 # MARIE_RECORDER_HOOKS=0 runs without the inline hooks (no thread suspension); the import hooks stay.
+# MARIE_RECORDER_DLL=<path> runs another proxy build, such as the minimal-export control (MARIE_PROXY_EXPORTS=minimal).
 # MARIE_RECORDER_ENGINE_LOG=0 leaves the debug log off and its lock alone. With HOOKS=0 and MARIE_RECORDER_CLOCK_SCALE=1
 # as well, the proxy writes no engine memory: the exe starts as retail does, and only the import hooks log.
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl.
@@ -28,7 +29,7 @@ engine_log=${MARIE_RECORDER_ENGINE_LOG:-1}
 pick() { # pick <file> <fallback>: the copy next to this script, else the build output
   if [[ -f "$here/$1" ]]; then echo "$here/$1"; else echo "$2"; fi
 }
-dll=$(pick version.dll "$here/target/i686-pc-windows-gnu/release/version.dll")
+dll=${MARIE_RECORDER_DLL:-$(pick version.dll "$here/target/i686-pc-windows-gnu/release/version.dll")}
 tools=$(pick tools "$here/../target/debug/tools")
 for input in "$dll" "$tools" "$steam/malie.ini" "$r18/malie_fabula.exe" "$r18/data4.dat"; do
   [[ -e "$input" ]] || { echo "FAIL: missing $input"; exit 1; }
@@ -125,3 +126,11 @@ grep '"ev":"io"' "$trace" | tail -n 5 || true
 echo "== failed opens, then the last 5 opens"
 grep '"ev":"open"' "$trace" | grep '"ok":false' || echo "(none)"
 grep '"ev":"open"' "$trace" | tail -n 5 || true
+echo "== display: windows, display-mode changes, Direct3D calls, devices and probes"
+grep -E '"ev":"(desktop|window|display_settings|d3d_create|d3d_call|d3d_device|driver_load|probe_windows|probe_create|d3d_probe)"' "$trace" || true
+echo "== VERSION.dll: what resolves to the proxy, and every module importing from it"
+grep -E '"ev":"(version_dll|version_imports|dll_watch)"' "$trace" || true
+echo "== modules per snapshot, then DLL loads and unloads during CreateDevice"
+grep '"ev":"module"' "$trace" | grep -o '"when":"[a-z_]*"' | sort | uniq -c || true
+grep '"ev":"module"' "$trace" | grep '"when":"first_create_device"' | grep -o '"path":"[^"]*"' || true
+grep '"ev":"dll_load"' "$trace" || true

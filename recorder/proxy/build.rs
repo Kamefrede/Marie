@@ -8,8 +8,16 @@ const SMOKE_VARS: [&str; 3] = [
 
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
-    println!("cargo:rustc-cdylib-link-arg={dir}/exports.def");
-    println!("cargo:rerun-if-changed=exports.def");
+    // MARIE_PROXY_EXPORTS=minimal forwards only the three functions the exe imports, as slices 1 to 6 did. It is the
+    // control for the Direct3D failure: a driver DLL importing any other VERSION.dll function binds to this proxy.
+    println!("cargo:rerun-if-env-changed=MARIE_PROXY_EXPORTS");
+    let exports = match std::env::var("MARIE_PROXY_EXPORTS").as_deref() {
+        Ok("minimal") => "exports-minimal.def",
+        Ok("full") | Err(_) => "exports.def",
+        Ok(other) => panic!("MARIE_PROXY_EXPORTS must be full or minimal, not {other}"),
+    };
+    println!("cargo:rustc-cdylib-link-arg={dir}/{exports}");
+    println!("cargo:rerun-if-changed={exports}");
     // MinGW names the DLL entry `_DllMain` and Rust emits the stdcall `_DllMain@12`; the fixup links the two on purpose.
     println!("cargo:rustc-cdylib-link-arg=-Wl,--enable-stdcall-fixup");
 

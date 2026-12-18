@@ -106,4 +106,23 @@ after the debug log's `FreeType: init` line. The null pointer is the Direct3D 9 
 | `0x50fa70` | The first clear: `mov eax,[0x9142f4]; mov ecx,[eax]` (the faulting read), then `Clear(0, 0, D3DCLEAR_TARGET, color, 1.0, 0)` through vtable `+0xac`. |
 
 So runs 5a and 5b reached the clear with no device: every `CreateDevice` attempt failed. The proxy's `display.rs`
-logs the windows, the process's session and desktop, and each `CreateDevice` attempt's HRESULT.
+logs the windows, the process's session and desktop, and `direct3d.rs` each `CreateDevice` attempt's HRESULT.
+
+Run 6 ruled out the desktop and the windows: the process is on `WinSta0\Default` in the console session, both
+windows are live, and the HAL attempts fail with `D3DERR_NOTAVAILABLE`. A plain D3D9 program launched the same way
+gets a HAL device with the same present parameters. The static path holds nothing unusual:
+
+- `0x517600` runs on the main thread: `Direct3DCreate9(32)` through the import thunk `0x614a86` (no
+  `Direct3DCreate9Ex` import), `GetAdapterIdentifier(0, 0)`, then `GetSystemDirectoryW`, `PathAppendW` and a
+  `VERSION.dll` version query on the driver file for the log line.
+- `0x517160` calls only `GetAdapterDisplayMode(0)` (vtable `+0x20`) before the `CreateDevice` loop (vtable
+  `+0x40`). No `CheckDeviceType`, `CheckDeviceFormat` or `GetDeviceCaps` comes first.
+- `ChangeDisplaySettingsW` / `ExW` are called only from `0x50685a`, `0x5071fe` and `0x507239`; whether startup
+  reaches them before the init is logged as `display_settings`.
+
+One difference is the proxy itself. It is the process's `version.dll`, and slices 1 to 6 forwarded only the three
+functions the exe imports. A DLL loaded later that imports any other `VERSION.dll` function binds to the proxy and
+fails to load. The Direct3D user-mode driver is loaded inside `CreateDevice`. The proxy now forwards all 17
+functions; a build with `MARIE_PROXY_EXPORTS=minimal` keeps the old three as the control. `modules.rs` logs every
+module, every DLL loaded during the attempts, and each module's `VERSION.dll` imports with whether the proxy exports
+them.

@@ -1,14 +1,11 @@
-//! The reference exe's window and Direct3D 9 device setup. Startup ignores the result of its Direct3D init
-//! (`0x517600`, called at `0x63b5ff`): when `IDirect3D9::CreateDevice` fails for all eight device-type and
-//! vertex-processing pairs (`0x517160`, table `0x7afa98`), the device pointer `0x9142f4` stays 0 and the first clear
-//! (`0x50fa70`, vtable `+0xac`) reads address 0. These events show which step fails:
+//! The reference exe's windows and display mode. These events show which step of the display setup fails before the
+//! Direct3D init (`direct3d.rs`):
 //!
 //! - `desktop`: on the first `CreateWindowExW`, the process's session, the active console session, and the names of
 //!   its window station and desktop. Only `WinSta0` in the console session can show a window or drive the GPU.
 //! - `window`: each `CreateWindowExW` class (name or atom), style, size, parent, result and last error.
-//! - `d3d_create`: the `Direct3DCreate9` SDK version and whether it returned an object.
-//! - `d3d_device`: each `IDirect3D9::CreateDevice` attempt with its arguments, the present parameters, whether the
-//!   focus window is a live window, and the HRESULT.
+//! - `display_settings`: each `ChangeDisplaySettingsW` / `ChangeDisplaySettingsExW` call (static callers `0x50685a`,
+//!   `0x5071fe`, `0x507239`) with the requested mode and the result.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -23,17 +20,17 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     GetProcessWindowStation, GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
-use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
 
 use crate::{lookups, trace};
 
-/// `IDirect3D9` has 17 methods; `CreateDevice` is the last.
-const D3D9_METHODS: usize = 17;
-const CREATE_DEVICE_SLOT: usize = 16;
-/// `D3DPRESENT_PARAMETERS` is 14 dwords on 32-bit Windows.
-const PRESENT_DWORDS: usize = 14;
 /// A class argument below this is an atom, not a string pointer.
 const ATOM_LIMIT: usize = 0x1_0000;
+/// `DEVMODEW` field offsets: `dmFields`, `dmBitsPerPel`, `dmPelsWidth`, `dmPelsHeight`, `dmDisplayFrequency`.
+const DEVMODE_FIELDS: usize = 72;
+const DEVMODE_BITS: usize = 168;
+const DEVMODE_WIDTH: usize = 172;
+const DEVMODE_HEIGHT: usize = 176;
+const DEVMODE_FREQUENCY: usize = 184;
 
 type CreateWindowExW = extern "system" fn(
     u32,
@@ -49,20 +46,13 @@ type CreateWindowExW = extern "system" fn(
     isize,
     *const c_void,
 ) -> isize;
-type Direct3DCreate9 = extern "system" fn(u32) -> *mut *const usize;
-type CreateDevice = extern "system" fn(
-    *mut c_void,
-    u32,
-    u32,
-    isize,
-    u32,
-    *mut [u32; PRESENT_DWORDS],
-    *mut *mut c_void,
-) -> i32;
+type ChangeDisplaySettingsW = extern "system" fn(*const u8, u32) -> i32;
+type ChangeDisplaySettingsExW =
+    extern "system" fn(*const u16, *const u8, isize, u32, *const c_void) -> i32;
 
 static CREATE_WINDOW: OnceLock<CreateWindowExW> = OnceLock::new();
-static D3D_CREATE: OnceLock<Direct3DCreate9> = OnceLock::new();
-static CREATE_DEVICE: OnceLock<CreateDevice> = OnceLock::new();
+static CHANGE_SETTINGS: OnceLock<ChangeDisplaySettingsW> = OnceLock::new();
+static CHANGE_SETTINGS_EX: OnceLock<ChangeDisplaySettingsExW> = OnceLock::new();
 static DESKTOP_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Runs in `DllMain`. Each transmute turns the slot's old value, the loader-bound address of that import, back into
@@ -74,11 +64,17 @@ pub fn attach() {
         let original = unsafe { core::mem::transmute::<usize, CreateWindowExW>(previous) };
         CREATE_WINDOW.get_or_init(|| original);
     }
-    let create = direct3d_create_hook as Direct3DCreate9 as usize;
-    if let Some(previous) = lookups::patch(c"d3d9.dll", c"Direct3DCreate9", create) {
+    let change = change_settings_hook as ChangeDisplaySettingsW as usize;
+    if let Some(previous) = lookups::patch(c"USER32.dll", c"ChangeDisplaySettingsW", change) {
         // SAFETY: see above.
-        let original = unsafe { core::mem::transmute::<usize, Direct3DCreate9>(previous) };
-        D3D_CREATE.get_or_init(|| original);
+        let original = unsafe { core::mem::transmute::<usize, ChangeDisplaySettingsW>(previous) };
+        CHANGE_SETTINGS.get_or_init(|| original);
+    }
+    let change_ex = change_settings_ex_hook as ChangeDisplaySettingsExW as usize;
+    if let Some(previous) = lookups::patch(c"USER32.dll", c"ChangeDisplaySettingsExW", change_ex) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, ChangeDisplaySettingsExW>(previous) };
+        CHANGE_SETTINGS_EX.get_or_init(|| original);
     }
 }
 
@@ -175,67 +171,53 @@ extern "system" fn create_window_hook(
     window
 }
 
-extern "system" fn direct3d_create_hook(sdk: u32) -> *mut *const usize {
-    let original = D3D_CREATE
+/// The requested mode from a `DEVMODEW`: fields mask, bits per pixel, size and frequency.
+fn mode_fields(mode: *const u8) -> String {
+    if mode.is_null() {
+        return "null".to_owned();
+    }
+    // SAFETY: ChangeDisplaySettings' contract: a non-null mode points at a whole DEVMODEW, which is longer than
+    // every offset read here.
+    let read = |offset: usize| unsafe { mode.add(offset).cast::<u32>().read_unaligned() };
+    format!(
+        "{{\"fields\":\"{:#x}\",\"bits\":{},\"width\":{},\"height\":{},\"frequency\":{}}}",
+        read(DEVMODE_FIELDS),
+        read(DEVMODE_BITS),
+        read(DEVMODE_WIDTH),
+        read(DEVMODE_HEIGHT),
+        read(DEVMODE_FREQUENCY)
+    )
+}
+
+extern "system" fn change_settings_hook(mode: *const u8, flags: u32) -> i32 {
+    let original = CHANGE_SETTINGS
         .get()
         .expect("the original is stored in DllMain, before the host makes its first call");
-    let object = original(sdk);
-    let wrapped = !object.is_null() && wrap_create_device(object);
+    let result = original(mode, flags);
     trace::event(&format!(
-        "\"ev\":\"d3d_create\",\"sdk\":{sdk},\"ok\":{},\"create_device_hooked\":{wrapped}",
-        !object.is_null()
+        "\"ev\":\"display_settings\",\"api\":\"ChangeDisplaySettingsW\",\"mode\":{},\"flags\":\"{flags:#x}\",\"result\":{result}",
+        mode_fields(mode)
     ));
-    object
+    result
 }
 
-/// Points the object at a copy of its vtable whose `CreateDevice` slot is the hook. d3d9.dll's own vtable is
-/// read-only and shared; the copy touches only this object.
-fn wrap_create_device(object: *mut *const usize) -> bool {
-    // SAFETY: a COM object starts with its vtable pointer; IDirect3D9's vtable has `D3D9_METHODS` entries.
-    let methods = unsafe { object.read().cast::<[usize; D3D9_METHODS]>().read() };
-    // SAFETY: the slot holds d3d9.dll's CreateDevice, whose signature `CreateDevice` names.
-    let original =
-        unsafe { core::mem::transmute::<usize, CreateDevice>(methods[CREATE_DEVICE_SLOT]) };
-    CREATE_DEVICE.get_or_init(|| original);
-    let mut copy = Box::new(methods);
-    copy[CREATE_DEVICE_SLOT] = create_device_hook as CreateDevice as usize;
-    // The object may outlive any owner here, so the copy lives for the process.
-    let table: &'static [usize; D3D9_METHODS] = Box::leak(copy);
-    // SAFETY: the object is the host's own, freshly created; its first field is the vtable pointer.
-    unsafe { object.write(table.as_ptr()) };
-    true
-}
-
-extern "system" fn create_device_hook(
-    this: *mut c_void,
-    adapter: u32,
-    device_type: u32,
-    focus: isize,
+extern "system" fn change_settings_ex_hook(
+    device: *const u16,
+    mode: *const u8,
+    window: isize,
     flags: u32,
-    present: *mut [u32; PRESENT_DWORDS],
-    device: *mut *mut c_void,
+    parameter: *const c_void,
 ) -> i32 {
-    let original = CREATE_DEVICE
+    let original = CHANGE_SETTINGS_EX
         .get()
-        .expect("the original is stored before the vtable copy is installed");
-    // SAFETY: CreateDevice's contract: `present` points at the caller's D3DPRESENT_PARAMETERS.
-    let before = unsafe { present.as_ref() }.copied();
-    // SAFETY: IsWindow accepts any value and reports whether it names a live window.
-    let focus_live = unsafe { IsWindow(focus as _) } != 0;
-    let result = original(this, adapter, device_type, focus, flags, present, device);
-    // SAFETY: CreateDevice's contract: `device` points at the out pointer it fills on success.
-    let created = unsafe { device.as_ref() }.is_some_and(|device| !device.is_null());
-    let fields = before.map_or_else(
-        || "null".to_owned(),
-        |[width, height, format, count, multisample, quality, swap, window, windowed, depth, depth_format, present_flags, refresh, interval]| {
-            format!(
-                "{{\"width\":{width},\"height\":{height},\"format\":{format},\"count\":{count},\"multisample\":{multisample},\"quality\":{quality},\"swap\":{swap},\"window\":\"{window:#x}\",\"windowed\":{windowed},\"depth\":{depth},\"depth_format\":{depth_format},\"flags\":\"{present_flags:#x}\",\"refresh\":{refresh},\"interval\":\"{interval:#x}\"}}"
-            )
-        },
-    );
+        .expect("the original is stored in DllMain, before the host makes its first call");
+    let result = original(device, mode, window, flags, parameter);
+    // SAFETY: a null or NUL-terminated device name, as the API takes.
+    let device_name = unsafe { crate::reference::wide(device) };
     trace::event(&format!(
-        "\"ev\":\"d3d_device\",\"adapter\":{adapter},\"type\":{device_type},\"focus\":\"{focus:#x}\",\"focus_live\":{focus_live},\"flags\":\"{flags:#x}\",\"present\":{fields},\"hr\":\"{:#010x}\",\"ok\":{created}",
-        result.cast_unsigned()
+        "\"ev\":\"display_settings\",\"api\":\"ChangeDisplaySettingsExW\",\"device\":{},\"mode\":{},\"flags\":\"{flags:#x}\",\"result\":{result}",
+        trace::string(&device_name),
+        mode_fields(mode)
     ));
     result
 }

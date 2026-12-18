@@ -1,4 +1,4 @@
-//! The DLL's one code export, `DllMain`. The three `VERSION.dll` functions are forwarders in `exports.def`: the
+//! The DLL's one code export, `DllMain`. Every `VERSION.dll` function is a forwarder in `exports.def`: the
 //! loader resolves them straight to the system DLL, so none of our code runs for them.
 #![allow(unsafe_code)]
 
