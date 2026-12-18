@@ -4,10 +4,12 @@
 mod clock;
 mod direct3d;
 mod display;
+mod engine_log;
 mod exports;
 mod fault;
 mod hooks;
 mod iat;
+mod input;
 mod lookups;
 mod modules;
 mod reference;
@@ -99,6 +101,7 @@ fn attach() {
     let scale = clock_scale();
     let gate = std::env::var("MARIE_RECORDER_GATE").is_ok_and(|value| value == "1");
     let is_reference = matches!(host, Host::Reference);
+    let clock_start = std::time::Instant::now();
     let patched = clock::install(scale, gate, !is_reference);
     trace::event(&format!(
         "\"ev\":\"iat\",\"import\":\"WINMM.dll!timeGetTime\",\"ok\":{patched},\"scale\":{scale},\"gate\":{gate}"
@@ -116,6 +119,7 @@ fn attach() {
         lookups::attach();
         display::attach();
         direct3d::attach();
+        input::attach(&exe, clock_start, scale);
     }
 
     // MARIE_RECORDER_HOOKS=0 leaves the inline hooks out: it tells a fault the proxy's thread suspension causes from

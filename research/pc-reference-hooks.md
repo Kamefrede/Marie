@@ -14,7 +14,7 @@ Each row gives the anchor that re-finds the point in another build. "Registratio
 | Debug log lock | `0x7c3b7c` | A `CRITICAL_SECTION` the debug log enters at `0x50096e` and leaves at `0x500b70`. Those two `push 0x7c3b7c` are its only references: no dword from `0x7c3b58` to `0x7c3b9c` appears elsewhere in the file as a base, so no initialiser exists. It lies in `.data`'s zero-filled tail, and retail never sets it up. Entering it zeroed faults in ntdll writing `DebugInfo + 0x14` (recorder slice 4, both runs). The proxy calls `InitializeCriticalSection` on it before it sets the gate. The log's other state is valid at load: the line buffer `0x7ae30c` is a `std::wstring` stored initialised (capacity 7, size 0), and the line history `0x7c3b6c` is a zeroed, so empty, `std::vector<std::wstring>`, freed by the atexit destructor `0x715100`. Nothing reads that history, so it grows by every logged line. |
 | Second log `log2(fmt, ...)` | `0x699340` | The other caller of `OutputDebugStringW` (`0x69937e`); called with L"open error : %s\n" (`0x71fbf0`) by the file opener `0x6812d0`. |
 | Second log gate | `0x7be13c` | `cmp [0x7be13c],0` at `0x699353`. Initial value 1. The only writer is the setter `0x6992c0` (stores its argument, returns the old value), called once, with 0, at `0x53efb2` in startup. The log formats on the stack and calls `OutputDebugStringW`; it takes no lock and reads no other state. |
-| `tag` native | `0x64e060` | Registration: L"tag" (`0x767de0`, pushed at `0x63b20b`). C varargs `tag(fmt, ...)`: `_vsnwprintf(buf, 0x200, fmt, va)` (`0x6ab6fa`), parse (`0x6497d0`), then logs the string through `0x500930` with L"%s\n" (`0x71a634`). |
+| `tag` native | `0x64e060` | Registration: L"tag" (`0x767de0`, pushed at `0x63b20b`). C varargs `tag(fmt, ...)`: `_vsnwprintf(buf, 0x200, fmt, va)` (`0x6ab6fa`), parse (`0x6497d0`), then logs the string through `0x500930` with L"%s\n" (`0x71a634`). Run 8 (first boot, 60 s) never called it: all 14 tags it logged came from script functions such as `MALIE_MOVIE`, which pass the tag string as the 4th argument of `FrameLayer_SendMessage` (message 240; labels use 250). The engine log prints every tag it runs, so the recorder takes tags from log lines of the form `<name ...>`. |
 | Native dispatcher | `0x6852e0` | cdecl `(funcman, id, args, argc)`. Called only by VM opcodes 3 and 4 (`0x6844c6`). Looks the entry up with `0x6991e0(funcman[1], id)`, then calls `0x685150(entry, args, argc)`. |
 | Native call by kind | `0x685150` | Entry `[4]` kind, `[0xc]` function. Kind 1 calls `0x6853e0`, which pushes `argc` words in reverse and calls cdecl (caller cleans); kind 2 calls `0x685420`. The registration's `1` is the kind, so every registered native is cdecl with its VM argument words as C arguments. |
 | Function entry | `0x6851e0` | Allocates 0x10 bytes: `[0]` the entry's own table index (from `0x699160`), `[4]` kind, `[8]` UTF-16 name (copied by `0x698be0`; `0x6852b0` keys the name hash with it), `[0xc]` native address or script code offset. |
@@ -24,6 +24,13 @@ Each row gives the anchor that re-finds the point in another build. "Registratio
 | `timeGetTime` | IAT `0x718510` | `WINMM.dll`, 100 call sites. |
 | `GetTickCount` | IAT `0x718210` | `KERNEL32.dll`, 8 call sites. Not scaled by the recorder yet. |
 | `OutputDebugStringW` | IAT `0x7181f0` | `KERNEL32.dll`. Callers: the two logs and the CRT (`0x6c2fcd`). |
+
+## First boot skips the title
+
+`data4`'s `title.nut`: after the logo tweens, `showLogo_onComplete` plays label `maliescenario` with flag `f` = 0 when
+`g_pro` is unset, and shows the title only when it is set. Run 8 matches: no title buttons, then labels `a0`, `r_0`,
+`r_0_1_pro` and a looping movie layer whose `layerwait` has cancel enabled. New Game (`newgame_btn`, x 527, y 410,
+226x41 under `scale(0.8)` in `screen/title/title.svg`) sets `f` = 1 and plays the same label.
 
 ## The route-clear gate's save
 

@@ -2,7 +2,7 @@
 //! image base; `research/pc-reference-hooks.md` gives each one's string anchor so the next build can re-find it.
 //!
 //! - Both engine logs are switched on (unless `MARIE_RECORDER_ENGINE_LOG=0`), and their `OutputDebugStringW` lines
-//!   become `log` events.
+//!   become events through `engine_log.rs`.
 //! - The native dispatcher logs each native's id, name and argument words, and for `tag` the formatted tag string.
 //! - The VM step logs each opcode `0x2D` script-function call by index and name.
 #![allow(unsafe_code)]
@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
-use crate::{iat, startup, trace};
+use crate::{engine_log, iat, startup, trace};
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
 /// The exe's `.text` section (`objdump -h`): RVA and virtual size.
@@ -111,10 +111,7 @@ pub unsafe fn wide(text: *const u16) -> String {
 extern "system" fn debug_string_hook(text: *const u16) {
     // SAFETY: OutputDebugStringW's contract: a NUL-terminated string.
     let line = unsafe { wide(text) };
-    trace::event(&format!(
-        "\"ev\":\"log\",\"text\":{}",
-        trace::string(line.trim_end_matches(['\r', '\n']))
-    ));
+    engine_log::line(line.trim_end_matches(['\r', '\n']));
     if let Some(original) = DEBUG_STRING.get() {
         original(text);
     }
@@ -190,7 +187,7 @@ extern "C" fn dispatch_hook(functions: u32, id: u32, args: *const u32, count: u3
     // SAFETY: a non-null entry's fourth word is the native's address.
     if !entry.is_null() && unsafe { entry.add(3).read() } as usize == at(TAG_NATIVE) {
         trace::event(&format!(
-            "\"ev\":\"tag\",\"text\":{}",
+            "\"ev\":\"tag\",\"source\":\"native\",\"text\":{}",
             trace::string(&tag_text(args, count))
         ));
     }

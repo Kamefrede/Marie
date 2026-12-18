@@ -3,6 +3,8 @@
 # Usage: run-reference.sh [seconds]   (default 60; the run is killed by PID after that)
 # MARIE_RECORDER_HOOKS=0 runs without the inline hooks (no thread suspension); the import hooks stay.
 # MARIE_RECORDER_DLL=<path> runs another proxy build, such as the minimal-export control (MARIE_PROXY_EXPORTS=minimal).
+# MARIE_RECORDER_INPUT_PLAN=<path> copies that file into the game folder as input-plan.txt: the proxy posts its clicks and
+# key presses (format in recorder/proxy/src/input.rs). Without it, any earlier input-plan.txt is removed.
 # MARIE_RECORDER_ENGINE_LOG=0 leaves the debug log off and its lock alone. With HOOKS=0 and MARIE_RECORDER_CLOCK_SCALE=1
 # as well, the proxy writes no engine memory: the exe starts as retail does, and only the import hooks log.
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl.
@@ -40,6 +42,11 @@ mkdir -p "$dest"
 cp -ru "$steam/." "$dest/"
 cp -u "$r18/malie_fabula.exe" "$r18/data4.dat" "$dest/"
 cp "$dll" "$dest/version.dll"
+if [[ -n "${MARIE_RECORDER_INPUT_PLAN:-}" ]]; then
+  cp "$MARIE_RECORDER_INPUT_PLAN" "$dest/input-plan.txt"
+else
+  rm -f "$dest/input-plan.txt"
+fi
 # malie_fabula.exe imports no steam_api.dll, so it needs no steam_appid.txt.
 
 # The route-clear gate (research/pc-data.md) builds %APPDATA%\<BRAND>\<TITLE>\save\global.dat. It reads BRAND and
@@ -120,6 +127,14 @@ grep -o '"ev":"[a-z_]*"' "$trace" | sort | uniq -c | sort -rn
 echo "== setup, gate, thread, critical-section, exit and fault events (failed imports only)"
 grep -E '"ev":"(attach|engine_log|fault_handler|semaphore|hooks_commit|hooks_ready|hooks_skipped|gate|thread|cs_enter_bad|exit|fault|error)"' "$trace" || true
 grep '"ev":"iat"' "$trace" | grep '"ok":false' || true
+echo "== input plan and each injected input"
+grep -E '"ev":"(input_plan|input)"' "$trace" || true
+echo "== tags: count per source and kind (tag text stays out of this output)"
+grep '"ev":"tag"' "$trace" | grep -oE '"source":"[a-z]*","text":"<[A-Za-z:_]*' | sed 's/"text":"</kind /' | sort | uniq -c || true
+echo "== script calls and natives: count per name"
+grep -E '"ev":"(script_call|native)"' "$trace" | grep -oE '"ev":"[a-z_]*".*"name":"[^"]*"' | sed -E 's/"ev":"([a-z_]*)".*"name":"([^"]*)"/\1 \2/' | sort | uniq -c | sort -rn || true
+echo "== engine log: first lines and repeat counts"
+echo "log lines: $(grep -c '"ev":"log"' "$trace" || true); log_repeat events: $(grep -c '"ev":"log_repeat"' "$trace" || true)"
 echo "== archive I/O: calls per api, then the last 5"
 grep '"ev":"io"' "$trace" | grep -o '"api":"[A-Za-z]*"' | sort | uniq -c || true
 grep '"ev":"io"' "$trace" | tail -n 5 || true

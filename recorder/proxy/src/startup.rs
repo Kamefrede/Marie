@@ -28,8 +28,8 @@ use crate::{fault, iat, trace};
 /// `research/pc-data.md` "Route-clear gate": reads `%APPDATA%\<BRAND>\<TITLE>\save\global.dat` and returns `g_ex`.
 const ROUTE_GATE: usize = 0x0053_f1e0;
 const INVALID_HANDLE: isize = -1;
-/// Enough for the mount of every archive's index; game reads after it would flood the trace.
-const MAX_IO_EVENTS: u32 = 4096;
+/// Run 8's archive mount alone filled a 4,096-event cap by 0.7 s; this leaves room for a 90 s run's scene reads.
+const MAX_IO_EVENTS: u32 = 32_768;
 const MAX_CS_EVENTS: u32 = 512;
 const MAX_BAD_CS_EVENTS: u32 = 16;
 /// Return addresses into the exe logged with a critical-section event: the first is the caller.
