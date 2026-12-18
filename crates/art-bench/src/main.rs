@@ -7,7 +7,8 @@
 //!   the end of `FILE`.
 //! - `thread AFFINITY_MASK PRIORITY`: creates, runs and deletes one thread; both numbers take a `0x` prefix.
 //! - `draw FILE WIDTH HEIGHT FRAMES`: uploads FILE, raw RGBA, as a texture and draws it on a full-screen quad
-//!   `FRAMES` times, then saves the last frame as `frame.ppm`; `desktop compare-rgba` checks it against FILE.
+//!   `FRAMES` times, then saves the last frame as `frame-STEP.ppm`, STEP being the plan step's index;
+//!   `desktop compare-rgba` checks it against the 960x544 image that draw should show.
 //!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
@@ -20,7 +21,6 @@ mod vita {
     use platform_vita::{Renderer, exit_process, log, probe_thread, process_time_us};
 
     const DIR: &str = "ux0:data/marie-bench";
-    const FRAME_PPM: &str = "frame.ppm";
     const VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_v.gxp");
     const FRAGMENT_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_f.gxp");
 
@@ -55,6 +55,7 @@ mod vita {
                 ["thread", mask, priority] => Ok(thread(number(mask)?, number(priority)?)),
                 ["draw", file, width, height, frames] => draw(
                     &mut renderer,
+                    &format!("frame-{index}.ppm"),
                     file,
                     number(width)?,
                     number(height)?,
@@ -123,6 +124,7 @@ mod vita {
 
     fn draw(
         renderer: &mut Option<Renderer>,
+        frame_ppm: &str,
         file: &str,
         width: u32,
         height: u32,
@@ -156,10 +158,10 @@ mod vita {
                 .iter()
                 .flat_map(|pixel| &pixel[..3]),
         );
-        std::fs::write(path(FRAME_PPM), ppm)
-            .map_err(|error| format!("write {FRAME_PPM}: {error}"))?;
+        std::fs::write(path(frame_ppm), ppm)
+            .map_err(|error| format!("write {frame_ppm}: {error}"))?;
         Ok(format!(
-            "\"kind\":\"draw\",\"width\":{width},\"height\":{height},\"frames\":{frames},\"read_ms\":{},\"init_ms\":{},\"upload_ms\":{},\"draw_ms\":{},\"frame\":\"{FRAME_PPM}\"",
+            "\"kind\":\"draw\",\"width\":{width},\"height\":{height},\"frames\":{frames},\"read_ms\":{},\"init_ms\":{},\"upload_ms\":{},\"draw_ms\":{},\"frame\":\"{frame_ppm}\"",
             ms(t1 - t0),
             ms(t2 - t1),
             ms(t3 - t2),
