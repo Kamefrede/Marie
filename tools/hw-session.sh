@@ -42,6 +42,7 @@ usage() { sed -n 4,13p "$0" >&2; exit 2; }
 note() { echo "[$(date +%H:%M:%S)] $*"; }
 
 # Runs vita-agent and prints only its final JSON line; fails when that line is missing or its status is not ok.
+# `fs upload` ends with the native reply itself, which has no status field; vita-agent's exit code already covers it.
 va() {
     local out last
     out="$(timeout "$call_limit_s" "$va_bin" "$@")" || {
@@ -49,7 +50,7 @@ va() {
         return 1
     }
     last="$(grep '^{' <<<"$out" | tail -n 1)"
-    jq -e '.status == "ok"' >/dev/null 2>&1 <<<"$last" || {
+    jq -e '.status == "ok" or (has("status") | not)' >/dev/null 2>&1 <<<"$last" || {
         echo "vita-agent $1 $2 returned: ${last:-$(tail -c 600 <<<"$out")}" >&2
         return 1
     }
@@ -164,7 +165,7 @@ upload() {
     note "upload $dest ($bytes B, about $(seconds_for "$bytes") s)"
     started=$SECONDS
     va fs upload "${flags[@]}" "$(realpath "$src")" "$dest" |
-        jq -e '.result.complete == true and .result.verified == true' >/dev/null ||
+        jq -e '.code == 0 and .complete == true and .verified == true' >/dev/null ||
         die "upload of $dest not confirmed complete and verified"
     elapsed=$((SECONDS - started))
     ((bytes > 8388608 && elapsed > 0)) && echo $((bytes / elapsed)) >"$state/rate"
