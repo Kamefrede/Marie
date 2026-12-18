@@ -128,14 +128,16 @@ echo "== setup, gate, thread, critical-section, exit and fault events (failed im
 grep -E '"ev":"(attach|engine_log|fault_handler|semaphore|hooks_commit|hooks_ready|hooks_skipped|gate|thread|cs_enter_bad|exit|fault|error)"' "$trace" || true
 grep '"ev":"iat"' "$trace" | grep '"ok":false' || true
 echo "== input plan and each injected input"
-grep -E '"ev":"(input_plan|input)"' "$trace" || true
+grep -E '"ev":"(input_plan|input|input_state)"' "$trace" || true
+grep '"ev":"iat"' "$trace" | grep 'USER32' || true
 echo "== tags: count per source and kind (tag text stays out of this output)"
 grep '"ev":"tag"' "$trace" | grep -oE '"source":"[a-z]*","text":"<[A-Za-z:_]*' | sed 's/"text":"</kind /' | sort | uniq -c || true
 echo "== script calls and natives: count per name"
 grep -E '"ev":"(script_call|native)"' "$trace" | grep -oE '"ev":"[a-z_]*".*"name":"[^"]*"' | sed -E 's/"ev":"([a-z_]*)".*"name":"([^"]*)"/\1 \2/' | sort | uniq -c | sort -rn || true
 echo "== engine log: first lines and repeat counts"
 echo "log lines: $(grep -c '"ev":"log"' "$trace" || true); log_repeat events: $(grep -c '"ev":"log_repeat"' "$trace" || true)"
-echo "== archive I/O: calls per api, then the last 5"
+echo "== archive I/O: the mount summary, the cap, calls per api after the mount, then the last 5"
+grep -E '"ev":"(io_mount|io_cap)"' "$trace" || true
 grep '"ev":"io"' "$trace" | grep -o '"api":"[A-Za-z]*"' | sort | uniq -c || true
 grep '"ev":"io"' "$trace" | tail -n 5 || true
 echo "== failed opens, then the last 5 opens"

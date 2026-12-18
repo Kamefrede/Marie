@@ -134,3 +134,30 @@ fails to load. The Direct3D user-mode driver is loaded inside `CreateDevice`. Th
 functions; a build with `MARIE_PROXY_EXPORTS=minimal` keeps the old three as the control. `modules.rs` logs every
 module, every DLL loaded during the attempts, and each module's `VERSION.dll` imports with whether the proxy exports
 them.
+
+## How the exe reads input
+
+Static reading of `malie_fabula.exe` (slice 10). Addresses are VAs at the image base `0x400000`.
+
+- **DirectInput is for gamepads only.** `0x4e8740` calls `DirectInput8Create` (object at `0x914520`), then
+  `EnumDevices(DI8DEVCLASS_GAMECTRL, 0x4e8db0, …, DIEDFL_ATTACHEDONLY)`. The callback creates the one device at
+  `0x914524`. Its cooperative level is `0xa` (background, non-exclusive). No keyboard or mouse device exists, so a
+  DirectInput device hook cannot carry clicks or keys.
+- **Clicks and keys are window messages on `ImageWnd`.** Its class (`0x4ff9e0`) has the procedure `0x4fffa0`.
+  Mouse messages `0x201`-`0x205`, `WM_KEYDOWN`, `WM_CHAR` and `0x10d`-`0x10f` go to `0x62c160`. That function drops
+  every mouse and key message while the flag `0x7aeb60` is 0 (getter `0x50a980`, setter `0x50a990`, set from
+  `0x64e3a0`-`0x64f639`). Otherwise a click goes to the widget under capture (`0x6211e0`) with the lParam position.
+- **The `APP` window rewrites a click's position.** Its procedure handles `WM_LBUTTONDOWN` and `WM_LBUTTONUP` at
+  `0x4ff543`: `GetCursorPos`, `ScreenToClient(ImageWnd)`, then `PostMessageW(ImageWnd, msg, 0, point)`. A click
+  posted to `APP` lands where the real cursor is.
+- **Held state needs the window to be active.** `0x509570` (mouse buttons, honouring `SM_SWAPBUTTON`) and
+  `0x5095f0` (keys) return `GetAsyncKeyState` only when `0x53ebd0` holds: `GetActiveWindow() == [0x91449c]`, the
+  `APP` window. The gamepad key-repeat poller `0x4ff890` has the same check. `0x53e540` (active, or the active
+  window's parent is `APP`) gates `WM_ACTIVATEAPP` handling at `0x4fec20`.
+- `GetForegroundWindow` is called at `0x4ff3e7` (a `WM_TIMER` handler) and `0x517d0b`. `GetFocus` at `0x4febe3`
+  (`WM_ACTIVATE`).
+
+Not traced: which of these the movie `layerwait` cancel reads. The proxy covers all of them. It posts to the plan's
+window, holds the button or key for 100 ms through a `GetAsyncKeyState` hook, returns the click point from a
+`GetCursorPos` hook, and answers `GetActiveWindow` with `APP` when the real call returns null. The flag `0x7aeb60`
+is engine state, not focus; if inputs still change nothing, read it at each input next.

@@ -126,6 +126,9 @@ fn attach() {
     // one the engine causes on its own.
     if std::env::var("MARIE_RECORDER_HOOKS").is_ok_and(|value| value == "0") {
         trace::event("\"ev\":\"hooks_skipped\"");
+        if is_reference {
+            startup::end_mount("hooks_skipped");
+        }
         clock::mark_ready();
         return;
     }
@@ -137,6 +140,9 @@ fn attach() {
             "\"ev\":\"error\",\"what\":{}",
             trace::string(&error.to_string())
         ));
+        if is_reference {
+            startup::end_mount("hooks_failed");
+        }
         clock::mark_ready();
     }
 }
@@ -147,10 +153,14 @@ fn install_hooks(host: &Host) {
         Host::Smoke(targets) => hooks::install_smoke(iat::host_base(), *targets),
         Host::Reference => reference::install(),
     };
+    let failed = result.is_err();
     let error = result.err().map_or_else(
         || "null".to_owned(),
         |error| trace::string(&error.to_string()),
     );
     trace::event(&format!("\"ev\":\"hooks_ready\",\"error\":{error}"));
+    if failed && matches!(host, Host::Reference) {
+        startup::end_mount("hooks_failed");
+    }
     clock::mark_ready();
 }

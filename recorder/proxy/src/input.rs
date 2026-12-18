@@ -11,12 +11,26 @@
 //!
 //! The window is the process's top-level `APP` window, or a child of it with that class (`ImageWnd` covers its client
 //! area, so a real click lands there). Logical coordinates are scaled to the target's client size at post time.
+//!
+//! Posted messages alone do not reach every reader (`research/pc-reference-hooks.md`, "How the exe reads input"):
+//! - The `APP` window's procedure (`0x4ff543`) forwards a button message to `ImageWnd` with the position from
+//!   `GetCursorPos`, not the message's lParam.
+//! - Held-button and held-key checks go through `GetAsyncKeyState` (wrappers `0x509570`, `0x5095f0`). Both return 0
+//!   unless `GetActiveWindow()` is the `APP` window (`0x53ebd0`), so a background window reads nothing held.
+//!
+//! So with a plan, the proxy also patches the exe's `USER32` imports: `GetAsyncKeyState` ORs in the plan's held
+//! buttons and keys, `GetCursorPos` returns the plan's last click point, and `GetActiveWindow` returns the `APP`
+//! window when the real call returns null. Real input passes through. Each injected change is an `input_state` event.
 #![allow(unsafe_code)]
 
+use core::ffi::CStr;
 use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -24,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
-use crate::trace;
+use crate::{iat, trace};
 
 const PLAN_FILE: &str = "input-plan.txt";
 const TOP_CLASS: &str = "APP";
@@ -32,6 +46,27 @@ const LOGICAL_WIDTH: i32 = 1024;
 const LOGICAL_HEIGHT: i32 = 600;
 /// `WM_KEYUP`'s lParam high-word flags: previous key state down (bit 30) and transition up (bit 31).
 const KEY_UP_FLAGS: u16 = 0xc000;
+const VK_LBUTTON: u16 = 0x01;
+/// How long a click's button or a key stays held: several engine frames at any clock scale.
+const HOLD: Duration = Duration::from_millis(100);
+/// `GetAsyncKeyState`'s "down now" bit.
+const KEY_DOWN_BIT: i16 = i16::MIN;
+
+type GetAsyncKeyState = extern "system" fn(i32) -> i16;
+type GetCursorPos = extern "system" fn(*mut POINT) -> i32;
+type GetActiveWindow = extern "system" fn() -> HWND;
+
+static GET_ASYNC_KEY_STATE: OnceLock<GetAsyncKeyState> = OnceLock::new();
+static GET_CURSOR_POS: OnceLock<GetCursorPos> = OnceLock::new();
+static GET_ACTIVE_WINDOW: OnceLock<GetActiveWindow> = OnceLock::new();
+/// One bit per virtual key the plan holds down.
+static HELD: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+static CURSOR_SET: AtomicBool = AtomicBool::new(false);
+static CURSOR_X: AtomicI32 = AtomicI32::new(0);
+static CURSOR_Y: AtomicI32 = AtomicI32::new(0);
+/// The `APP` window once found, as an address; 0 until then.
+static APP_WINDOW: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_OVERRIDES: AtomicU32 = AtomicU32::new(0);
 
 enum Action {
     Click { x: i32, y: i32 },
@@ -135,6 +170,7 @@ pub fn attach(exe: &Path, start: Instant, scale: u32) {
         "\"ev\":\"input_plan\",\"found\":true,\"inputs\":{},\"scale\":{scale}",
         inputs.len()
     ));
+    patch_imports();
     let spawned = std::thread::Builder::new()
         .name("marie-recorder-input".into())
         .spawn(move || run(&inputs, start, scale.max(1)));
@@ -144,6 +180,122 @@ pub fn attach(exe: &Path, start: Instant, scale: u32) {
             trace::string(&error.to_string())
         ));
     }
+}
+
+/// Points the exe's `USER32` input imports at the hooks below and logs one `iat` event per import.
+fn patch_imports() {
+    let patch = |function: &CStr, replacement: usize| {
+        let previous = iat::patch_address(c"USER32.dll", function, replacement);
+        trace::event(&format!(
+            "\"ev\":\"iat\",\"import\":{},\"ok\":{}",
+            trace::string(&format!("USER32.dll!{}", function.to_string_lossy())),
+            previous.is_some()
+        ));
+        previous
+    };
+    // Each transmute turns the slot's old value, the loader-bound address of that import, back into its signature.
+    let key_state = async_key_state_hook as GetAsyncKeyState as usize;
+    if let Some(previous) = patch(c"GetAsyncKeyState", key_state) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, GetAsyncKeyState>(previous) };
+        GET_ASYNC_KEY_STATE.get_or_init(|| original);
+    }
+    if let Some(previous) = patch(c"GetCursorPos", cursor_pos_hook as GetCursorPos as usize) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, GetCursorPos>(previous) };
+        GET_CURSOR_POS.get_or_init(|| original);
+    }
+    let active = active_window_hook as GetActiveWindow as usize;
+    if let Some(previous) = patch(c"GetActiveWindow", active) {
+        // SAFETY: see above.
+        let original = unsafe { core::mem::transmute::<usize, GetActiveWindow>(previous) };
+        GET_ACTIVE_WINDOW.get_or_init(|| original);
+    }
+}
+
+fn held_bit(vk: u16) -> (usize, u32) {
+    (usize::from(vk / 32 % 8), 1 << (vk % 32))
+}
+
+fn is_held(vk: u16) -> bool {
+    let (word, bit) = held_bit(vk);
+    HELD[word].load(Ordering::Relaxed) & bit != 0
+}
+
+fn set_held(vk: u16, down: bool) {
+    let (word, bit) = held_bit(vk);
+    if down {
+        HELD[word].fetch_or(bit, Ordering::Relaxed);
+    } else {
+        HELD[word].fetch_and(!bit, Ordering::Relaxed);
+    }
+    trace::event(&format!(
+        "\"ev\":\"input_state\",\"vk\":{vk},\"down\":{down}"
+    ));
+}
+
+fn set_cursor(x: i32, y: i32) {
+    CURSOR_X.store(x, Ordering::Relaxed);
+    CURSOR_Y.store(y, Ordering::Relaxed);
+    CURSOR_SET.store(true, Ordering::Relaxed);
+    trace::event(&format!("\"ev\":\"input_state\",\"cursor\":[{x},{y}]"));
+}
+
+extern "system" fn async_key_state_hook(vk: i32) -> i16 {
+    let original = GET_ASYNC_KEY_STATE
+        .get()
+        .expect("the original is stored before the slot is swapped");
+    let real = original(vk);
+    let held = u16::try_from(vk).is_ok_and(is_held);
+    if held { real | KEY_DOWN_BIT } else { real }
+}
+
+extern "system" fn cursor_pos_hook(point: *mut POINT) -> i32 {
+    let original = GET_CURSOR_POS
+        .get()
+        .expect("the original is stored before the slot is swapped");
+    if !CURSOR_SET.load(Ordering::Relaxed) || point.is_null() {
+        return original(point);
+    }
+    // SAFETY: GetCursorPos's contract: a non-null `point` is writable.
+    unsafe {
+        point.write(POINT {
+            x: CURSOR_X.load(Ordering::Relaxed),
+            y: CURSOR_Y.load(Ordering::Relaxed),
+        });
+    }
+    1
+}
+
+/// The real active window, or the `APP` window when the real call says another thread's window is active: the
+/// engine reads held input only while it believes it is active.
+extern "system" fn active_window_hook() -> HWND {
+    let original = GET_ACTIVE_WINDOW
+        .get()
+        .expect("the original is stored before the slot is swapped");
+    let real = original();
+    if !real.is_null() {
+        return real;
+    }
+    let app = app_window();
+    if !app.is_null() && ACTIVE_OVERRIDES.fetch_add(1, Ordering::Relaxed) == 0 {
+        trace::event(&format!(
+            "\"ev\":\"input_state\",\"active_override\":\"{:#x}\"",
+            app.expose_provenance()
+        ));
+    }
+    app
+}
+
+/// The `APP` window, found once and cached.
+fn app_window() -> HWND {
+    let cached = APP_WINDOW.load(Ordering::Relaxed);
+    if cached != 0 {
+        return core::ptr::with_exposed_provenance_mut(cached);
+    }
+    let found = top_window();
+    APP_WINDOW.store(found.expose_provenance(), Ordering::Relaxed);
+    found
 }
 
 fn run(inputs: &[Input], start: Instant, scale: u32) {
@@ -187,7 +339,7 @@ fn top_window() -> HWND {
 }
 
 fn target(class: &str) -> HWND {
-    let top = top_window();
+    let top = app_window();
     if class == TOP_CLASS || top.is_null() {
         return top;
     }
@@ -243,30 +395,43 @@ fn post(input: &Input) {
             let (width, height) = client_size(window);
             let px = x * width / LOGICAL_WIDTH;
             let py = y * height / LOGICAL_HEIGHT;
+            let mut screen = POINT { x: px, y: py };
+            // SAFETY: `window` is a live window; `screen` holds a client point and receives the screen point.
+            unsafe { ClientToScreen(window, &raw mut screen) };
+            set_cursor(screen.x, screen.y);
             let position = lparam(
                 u16::try_from(px).unwrap_or(0),
                 u16::try_from(py).unwrap_or(0),
             );
-            let ok = send(window, WM_MOUSEMOVE, 0, position)
+            set_held(VK_LBUTTON, true);
+            let pressed = send(window, WM_MOUSEMOVE, 0, position)
                 & send(
                     window,
                     WM_LBUTTONDOWN,
                     usize::try_from(MK_LBUTTON).unwrap_or(1),
                     position,
-                )
-                & send(window, WM_LBUTTONUP, 0, position);
+                );
+            std::thread::sleep(HOLD);
+            let released = send(window, WM_LBUTTONUP, 0, position);
+            set_held(VK_LBUTTON, false);
+            let ok = pressed & released;
             trace::event(&format!(
-                "{head},\"action\":\"click\",\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"ok\":{ok}"
+                "{head},\"action\":\"click\",\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"screen\":[{},{}],\"ok\":{ok}",
+                screen.x, screen.y
             ));
         }
         Action::Key { name, vk, scan } => {
-            let ok = send(window, WM_KEYDOWN, usize::from(*vk), lparam(1, *scan))
-                & send(
-                    window,
-                    WM_KEYUP,
-                    usize::from(*vk),
-                    lparam(1, *scan | KEY_UP_FLAGS),
-                );
+            set_held(*vk, true);
+            let pressed = send(window, WM_KEYDOWN, usize::from(*vk), lparam(1, *scan));
+            std::thread::sleep(HOLD);
+            let released = send(
+                window,
+                WM_KEYUP,
+                usize::from(*vk),
+                lparam(1, *scan | KEY_UP_FLAGS),
+            );
+            set_held(*vk, false);
+            let ok = pressed & released;
             trace::event(&format!(
                 "{head},\"action\":\"key\",\"key\":{},\"ok\":{ok}",
                 trace::string(name)
@@ -304,5 +469,15 @@ mod tests {
     fn lparam_packs_low_and_high_words() {
         assert_eq!(lparam(512, 300), 300 << 16 | 512);
         assert_eq!(lparam(1, 0x1c | KEY_UP_FLAGS).cast_unsigned(), 0xc01c_0001);
+    }
+
+    #[test]
+    fn held_keys_set_and_clear_their_own_bit() {
+        set_held(0x0d, true);
+        set_held(0xa2, true);
+        assert!(is_held(0x0d) && is_held(0xa2) && !is_held(0x0e));
+        set_held(0x0d, false);
+        assert!(!is_held(0x0d) && is_held(0xa2));
+        set_held(0xa2, false);
     }
 }
