@@ -9,3 +9,8 @@ rustflags = [
 # vitasdk-sys's build script needs VITASDK; a VITASDK already in the environment wins.
 [env]
 VITASDK = "/usr/local/vitasdk"
+# freetype-sys finds VitaSDK's stock libfreetype through the SDK's pkg-config files. The target suffix keeps these off
+# desktop builds, whose pkg-config lookups (ALSA for cpal) must see the host's files.
+PKG_CONFIG_ALLOW_CROSS_armv7_sony_vita_newlibeabihf = "1"
+PKG_CONFIG_LIBDIR_armv7_sony_vita_newlibeabihf = "/usr/local/vitasdk/arm-vita-eabi/lib/pkgconfig"
+PKG_CONFIG_SYSROOT_DIR_armv7_sony_vita_newlibeabihf = "/"

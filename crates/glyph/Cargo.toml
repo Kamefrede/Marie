@@ -1,0 +1,24 @@
+[package]
+name = "glyph"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The FreeType binding needs unsafe, so this crate overrides the workspace forbid with deny plus a per-item allow in
+# `face`, as platform-vita does. The rasteriser module forbids unsafe outright.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+
+# The desktop compiles freetype-sys's bundled FreeType. The Vita links VitaSDK's stock libfreetype.a, found through
+# pkg-config with the SDK's .pc files.
+[target.'cfg(not(target_os = "vita"))'.dependencies]
+freetype-sys = { version = "0.23.0", features = ["bundled"] }
+
+[target.'cfg(target_os = "vita")'.dependencies]
+freetype-sys = "0.23.0"
