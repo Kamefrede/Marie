@@ -10,14 +10,14 @@ use vitasdk_sys::{
     SCE_GXM_CULL_NONE, SCE_GXM_INDEX_FORMAT_U16, SCE_GXM_INDEX_SOURCE_INDEX_16BIT,
     SCE_GXM_MULTISAMPLE_NONE, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
     SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
-    SCE_GXM_TEXTURE_ADDR_CLAMP, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
-    SceDisplayFrameBuf, SceGxmBlendInfo, SceGxmColorSurface, SceGxmContext, SceGxmContextParams,
-    SceGxmFragmentProgram, SceGxmInitializeParams, SceGxmProgram, SceGxmRenderTarget,
-    SceGxmRenderTargetParams, SceGxmShaderPatcher, SceGxmShaderPatcherId,
-    SceGxmShaderPatcherParams, SceGxmSyncObject, SceGxmTexture, SceGxmVertexAttribute,
-    SceGxmVertexProgram, SceGxmVertexStream, SceUID, sceDisplaySetFrameBuf,
-    sceDisplayWaitVblankStart, sceGxmBeginScene, sceGxmColorSurfaceInit, sceGxmCreateContext,
-    sceGxmCreateRenderTarget, sceGxmDestroyContext, sceGxmDestroyRenderTarget,
+    SCE_GXM_TEXTURE_ADDR_CLAMP, SCE_GXM_TEXTURE_FILTER_LINEAR, SCE_GXM_TEXTURE_FILTER_POINT,
+    SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, SceDisplayFrameBuf,
+    SceGxmBlendInfo, SceGxmColorSurface, SceGxmContext, SceGxmContextParams, SceGxmFragmentProgram,
+    SceGxmInitializeParams, SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams,
+    SceGxmShaderPatcher, SceGxmShaderPatcherId, SceGxmShaderPatcherParams, SceGxmSyncObject,
+    SceGxmTexture, SceGxmVertexAttribute, SceGxmVertexProgram, SceGxmVertexStream, SceUID,
+    sceDisplaySetFrameBuf, sceDisplayWaitVblankStart, sceGxmBeginScene, sceGxmColorSurfaceInit,
+    sceGxmCreateContext, sceGxmCreateRenderTarget, sceGxmDestroyContext, sceGxmDestroyRenderTarget,
     sceGxmDisplayQueueAddEntry, sceGxmDisplayQueueFinish, sceGxmDraw, sceGxmEndScene, sceGxmFinish,
     sceGxmInitialize, sceGxmProgramCheck, sceGxmProgramFindParameterByName, sceGxmProgramGetSize,
     sceGxmProgramParameterGetResourceIndex, sceGxmSetCullMode, sceGxmSetFragmentProgram,
@@ -32,6 +32,7 @@ use vitasdk_sys::{
 };
 
 use crate::memory::{GpuBlock, Kind, Mapping, patcher_alloc, patcher_free};
+use crate::movie::VideoFrame;
 use crate::{Error, check};
 
 const WIDTH: u32 = 960;
@@ -373,6 +374,52 @@ impl Renderer {
         self.blocks.push(block);
         self.textures.push(texture);
         Ok(TextureId(self.textures.len() - 1))
+    }
+
+    /// Points a texture at a decoder frame, sampled through the hardware's YUV-to-RGB conversion
+    /// (`YVU420P2_CSC1`) with bilinear filtering. Pass the texture back in to re-point it at each new frame.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an id from another renderer, or the failing SCE call.
+    pub fn movie_texture(
+        &mut self,
+        texture: Option<TextureId>,
+        frame: &VideoFrame,
+    ) -> Result<TextureId, Error> {
+        // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
+        let mut initialised: SceGxmTexture = unsafe { core::mem::zeroed() };
+        // SAFETY: the decoder frame is padded NV12 of this size in phycont memory mapped for GPU reads, and stays
+        // valid until the take after next (`VideoFrame`).
+        check("sceGxmTextureInitLinear", unsafe {
+            sceGxmTextureInitLinear(
+                &raw mut initialised,
+                frame.data.cast_const().cast(),
+                SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1,
+                frame.padded_width(),
+                frame.padded_height(),
+                0,
+            )
+        })?;
+        // SAFETY: `initialised` was initialised above.
+        unsafe {
+            check(
+                "sceGxmTextureSetMinFilter",
+                sceGxmTextureSetMinFilter(&raw mut initialised, SCE_GXM_TEXTURE_FILTER_LINEAR),
+            )?;
+            check(
+                "sceGxmTextureSetMagFilter",
+                sceGxmTextureSetMagFilter(&raw mut initialised, SCE_GXM_TEXTURE_FILTER_LINEAR),
+            )?;
+        }
+        let Some(TextureId(index)) = texture else {
+            self.textures.push(initialised);
+            return Ok(TextureId(self.textures.len() - 1));
+        };
+        *self
+            .textures
+            .get_mut(index)
+            .ok_or(Error::Invalid("unknown texture"))? = initialised;
+        Ok(TextureId(index))
     }
 
     /// Uploads a quad as a four-vertex triangle strip of (x, y, u, v), x and y in normalised device coordinates.

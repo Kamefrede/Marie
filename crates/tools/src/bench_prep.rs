@@ -20,6 +20,33 @@ const JPEG_SCALES: [u32; 2] = [1, 2];
 const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_inp";
 /// AAC and MP3 bitrate per channel, in kbit/s.
 const KBPS_PER_CHANNEL: u32 = 96;
+/// H.264 High 3.1 at the source's size, 30 fps CFR, AAC-LC stereo: the encode `research/vita-port-lessons.md`
+/// "Movies" records. 800x600 needs level 3.1.
+const H264_ARGS: [&str; 22] = [
+    "-c:v",
+    "libx264",
+    "-preset",
+    "slow",
+    "-crf",
+    "20",
+    "-profile:v",
+    "high",
+    "-level:v",
+    "3.1",
+    "-pix_fmt",
+    "yuv420p",
+    "-fps_mode",
+    "cfr",
+    "-r",
+    "30",
+    "-g",
+    "60",
+    "-bf",
+    "2",
+    "-maxrate",
+    "4M",
+];
+const AAC_ARGS: [&str; 6] = ["-c:a", "aac", "-b:a", "128k", "-ac", "2"];
 /// How far a decoded AAC or MP3 stream may lag the original: encoder delay plus decoder priming.
 const MAX_AUDIO_LAG: usize = 4096;
 
@@ -32,7 +59,10 @@ pub fn run(out: &Path, inputs: &[PathBuf]) -> Result<(), String> {
         let lines = match input.extension().and_then(|extension| extension.to_str()) {
             Some("dzi") => picture(out, input)?,
             Some("ogg") => audio(out, input)?,
-            _ => return Err(format!("{}: neither a .dzi nor an .ogg", input.display())),
+            Some("webm") => movie(out, input)?,
+            _ => {
+                return Err(format!("{}: not a .dzi, .ogg or .webm", input.display()));
+            }
         };
         for line in lines {
             writeln!(report, "{line}")
@@ -257,6 +287,81 @@ fn audio(out: &Path, ogg: &Path) -> Result<Vec<serde_json::Value>, String> {
         }));
     }
     Ok(lines)
+}
+
+/// Converts a `WebM` to H.264 MP4. A movie with audio keeps it as AAC. A silent movie gets two files: video only,
+/// and with a silent AAC track, because whether `SceAvPlayer` plays a video-only MP4 is what the benchmark asks.
+fn movie(out: &Path, webm: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let movie_dir = out.join("movies");
+    fs::create_dir_all(&movie_dir).map_err(|error| format!("{}: {error}", movie_dir.display()))?;
+    let name = stem(webm);
+    let source = path_arg(webm)?;
+    let has_audio = !ffprobe(&[
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index",
+        source,
+    ])?
+    .trim()
+    .is_empty();
+    let duration = ffprobe(&["-show_entries", "format=duration", source])?;
+    let duration = duration.trim();
+    let mut lines = vec![json!({
+        "kind": "source", "file": format!("movies/{name}.webm"), "bytes": file_len(webm)?,
+        "has_audio": has_audio, "duration_s": duration,
+    })];
+    let mut variants = vec![(format!("{name}.mp4"), has_audio, false)];
+    if !has_audio {
+        variants.push((format!("{name}.silent-aac.mp4"), true, true));
+    }
+    for (file, audio, silent_track) in variants {
+        let converted = movie_dir.join(&file);
+        let mut args = vec!["-i", source];
+        if silent_track {
+            // -shortest with -fps_mode cfr never ends, so -t ends the silent track at the movie's length.
+            args.extend(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]);
+            args.extend(["-map", "0:v", "-map", "1:a", "-t", duration]);
+        }
+        args.extend(H264_ARGS);
+        if audio {
+            args.extend(AAC_ARGS);
+        } else {
+            args.push("-an");
+        }
+        args.extend(["-movflags", "+faststart", path_arg(&converted)?]);
+        ffmpeg(&args)?;
+        let streams = ffprobe(&[
+            "-show_entries",
+            "stream=codec_name,width,height,nb_frames",
+            "-of",
+            "compact",
+            path_arg(&converted)?,
+        ])?;
+        lines.push(json!({
+            "kind": "converted", "file": format!("movies/{file}"), "bytes": file_len(&converted)?,
+            "audio": if silent_track { "silent aac" } else if audio { "aac" } else { "none" },
+            "streams": streams.lines().collect::<Vec<_>>(),
+        }));
+    }
+    Ok(lines)
+}
+
+/// Runs ffprobe with plain, keyless output and returns its standard output.
+fn ffprobe(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-of", "default=noprint_wrappers=1:nokey=1"])
+        .args(args)
+        .output()
+        .map_err(|error| format!("ffprobe: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ffprobe {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn s16(bytes: &[u8]) -> Vec<i16> {

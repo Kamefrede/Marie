@@ -4,10 +4,10 @@ use core::ffi::{c_int, c_uint, c_void};
 
 use vitasdk_sys::{
     SCE_GXM_MEMORY_ATTRIB_READ, SCE_GXM_MEMORY_ATTRIB_RW, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-    SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, sceGxmMapFragmentUsseMemory, sceGxmMapMemory,
-    sceGxmMapVertexUsseMemory, sceGxmUnmapFragmentUsseMemory, sceGxmUnmapMemory,
-    sceGxmUnmapVertexUsseMemory, sceKernelAllocMemBlock, sceKernelFreeMemBlock,
-    sceKernelGetMemBlockBase,
+    SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+    sceGxmMapFragmentUsseMemory, sceGxmMapMemory, sceGxmMapVertexUsseMemory,
+    sceGxmUnmapFragmentUsseMemory, sceGxmUnmapMemory, sceGxmUnmapVertexUsseMemory,
+    sceKernelAllocMemBlock, sceKernelFreeMemBlock, sceKernelGetMemBlockBase,
 };
 
 use crate::{Error, check};
@@ -15,14 +15,17 @@ use crate::{Error, check};
 // newlib's heap. vitasdk-sys covers the SCE libraries only, not the C library.
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut c_void;
-    fn free(pointer: *mut c_void);
+    pub fn memalign(alignment: usize, size: usize) -> *mut c_void;
+    pub fn free(pointer: *mut c_void);
 }
 
-/// Where a block lives: video memory (256 KiB units) or uncached main memory (4 KiB units).
+/// Where a block lives: video memory (256 KiB units), uncached main memory (4 KiB units) or physically contiguous
+/// uncached main memory (1 MiB units), which video decoder output needs.
 #[derive(Clone, Copy)]
 pub enum Kind {
     Cdram,
     Uncached,
+    Phycont,
 }
 
 /// How the GPU sees a block.
@@ -44,11 +47,18 @@ pub struct GpuBlock {
     pub usse_offset: u32,
 }
 
+// SAFETY: the block is kernel memory owned by this value alone; mapping and freeing it are valid from any thread.
+unsafe impl Send for GpuBlock {}
+
 impl GpuBlock {
     pub fn new(kind: Kind, size: usize, mapping: Mapping) -> Result<Self, Error> {
         let (memblock_type, align) = match kind {
             Kind::Cdram => (SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 256 * 1024),
             Kind::Uncached => (SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * 1024),
+            Kind::Phycont => (
+                SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
+                1024 * 1024,
+            ),
         };
         let size = size.next_multiple_of(align);
         let size_arg =

@@ -6,6 +6,7 @@ mod clib;
 mod gxm;
 mod jpeg;
 mod memory;
+mod movie;
 mod storage;
 mod thread;
 
@@ -16,6 +17,7 @@ pub use audiodec::{AudioCodec, AudioDecoder};
 pub use clib::{decode_png, decode_webp};
 pub use gxm::{ProgramsId, QuadId, Renderer, TextureId};
 pub use jpeg::Mjpeg;
+pub use movie::{AudioFormat, AudioReport, Movie, VideoFrame};
 pub use storage::Archives;
 pub use thread::probe_thread;
 

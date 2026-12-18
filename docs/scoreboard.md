@@ -16,7 +16,7 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 | Text and fonts | none yet | none yet | 33.3 ms frame |
 | Sound | Vorbis decode (`codec`) within 1 LSB of ffmpeg on 1 voice and 2 BGM | none yet | no gaps |
 | Saves | none yet | none yet | none set |
-| Movies | none yet | none yet | 33.3 ms frame |
+| Movies | `tools bench-prep` converts `data4` WebM to H.264 MP4 at source size, 30 fps (2 movies: AAC, video-only, silent AAC); art-bench `movie` step plays one through `sceAvPlayer` file callbacks into a `YVU420P2_CSC1` texture | none yet; Vita3K's own player ran the AAC movie for its 10 s, then crashed its host on the video-only MP4 | 33.3 ms frame |
 | Renderer (GXM) | probe frame (clear plus alpha-blended textured quad, open-shacccg GXP) matches the desktop frame in Vita3K: max channel diff 1 | none yet | 33.3 ms frame |
 
 ## Dies irae ~Amantes amentes~

@@ -17,7 +17,9 @@ undocumented_unsafe_blocks = "deny"
 [target.'cfg(target_os = "vita")'.dependencies]
 res = { path = "../res" }
 vitasdk-sys = { version = "0.3.3", features = [
+    "SceAudio_stub",
     "SceAudiodec_stub",
+    "SceAvPlayer_stub",
     "SceDisplay_stub",
     "SceGxm_stub",
     "SceIofilemgr_stub",

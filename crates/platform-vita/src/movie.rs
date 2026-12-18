@@ -1,0 +1,395 @@
+//! Movie playback through `SceAvPlayer`: the file read through a positioned reader, decoder frames in phycont memory
+//! the GPU reads, one video frame taken per call, and audio frames fed to their own `sceAudioOut` port.
+//!
+//! The start follows the shipped ports: `autoStart` on, no event callback, no `EnableStream` or `Start`
+//! (`research/vita-port-lessons.md` "Movies").
+
+use core::ffi::{c_char, c_int, c_void};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use vitasdk_sys::{
+    SCE_AUDIO_OUT_MODE_STEREO, SCE_AUDIO_OUT_PORT_TYPE_BGM, SceAvPlayerEventReplacement,
+    SceAvPlayerFileReplacement, SceAvPlayerFrameInfo, SceAvPlayerHandle, SceAvPlayerInitData,
+    SceAvPlayerMemReplacement, sceAudioOutOpenPort, sceAudioOutOutput, sceAudioOutReleasePort,
+    sceAvPlayerAddSource, sceAvPlayerClose, sceAvPlayerGetAudioData, sceAvPlayerGetVideoData,
+    sceAvPlayerInit, sceAvPlayerIsActive, sceAvPlayerStop,
+};
+
+use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
+use crate::{Error, check};
+
+/// Decoder output buffers. Each take hands the previous frame back to the decoder while the GPU may still read the
+/// two before it; lessons "Movies" asks for at least 4, and other ports use 5.
+const VIDEO_BUFFERS: i32 = 5;
+const BASE_PRIORITY: u32 = 0xA0;
+/// AAC frames are 1,024 samples.
+const AUDIO_GRAIN: c_int = 1024;
+const AUDIO_POLL: Duration = Duration::from_millis(2);
+/// `sceAvPlayerAddSource` refuses a name without a known extension; the file callbacks ignore the name.
+const SOURCE_NAME: &core::ffi::CStr = c"movie.mp4";
+
+/// The movie's bytes: `len` bytes from `offset` in archive `archive` of a positioned reader.
+struct Files {
+    storage: Box<dyn res::Storage + Send>,
+    archive: u8,
+    offset: u64,
+    len: u64,
+    read_errors: AtomicU32,
+}
+
+/// Decoder output frames, each a phycont block mapped for GPU reads.
+struct Frames {
+    blocks: Mutex<Vec<GpuBlock>>,
+    alloc_failures: AtomicU32,
+}
+
+/// What the audio thread saw.
+#[derive(Default)]
+struct AudioStats {
+    frames: AtomicU32,
+    first: Mutex<Option<AudioFormat>>,
+    error: Mutex<Option<String>>,
+}
+
+/// The format of the first audio frame the player returned.
+#[derive(Clone, Copy, Debug)]
+pub struct AudioFormat {
+    pub channels: u16,
+    pub rate: u32,
+    /// `SceAvPlayerAudio::size` as the player filled it.
+    pub size: u32,
+}
+
+/// The audio thread's counts so far.
+#[derive(Clone, Debug)]
+pub struct AudioReport {
+    pub frames: u32,
+    pub first: Option<AudioFormat>,
+    pub error: Option<String>,
+}
+
+/// A decoded video frame: NV12 (`YVU420P2`), padded to 16-pixel multiples. It stays valid until the next
+/// [`Movie::take_video`], and the GPU must be done reading it before the take after that.
+pub struct VideoFrame {
+    pub(crate) data: *mut u8,
+    pub width: u32,
+    pub height: u32,
+    pub timestamp_ms: u64,
+}
+
+impl VideoFrame {
+    /// The frame's height as the decoder lays it out: 600 lines become 608.
+    #[must_use]
+    pub const fn padded_height(&self) -> u32 {
+        self.height.next_multiple_of(16)
+    }
+
+    #[must_use]
+    pub const fn padded_width(&self) -> u32 {
+        self.width.next_multiple_of(16)
+    }
+}
+
+struct AudioFeed {
+    stop: Arc<AtomicBool>,
+    stats: Arc<AudioStats>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// One playing movie. Only one may exist at a time: `SceAvPlayer` keeps its state in module globals.
+pub struct Movie {
+    handle: SceAvPlayerHandle,
+    audio: AudioFeed,
+    // The player reads both through raw pointers until `sceAvPlayerClose`, in Drop.
+    files: Box<Files>,
+    frames: Box<Frames>,
+}
+
+impl Movie {
+    /// Starts playing `len` bytes from `offset` of `archive` in `storage`, an H.264 MP4.
+    ///
+    /// # Errors
+    /// `sceAvPlayerInit` or `sceAvPlayerAddSource` failing.
+    pub fn open<S: res::Storage + Send + 'static>(
+        storage: S,
+        archive: u8,
+        offset: u64,
+        len: u64,
+    ) -> Result<Self, Error> {
+        let files = Box::new(Files {
+            storage: Box::new(storage),
+            archive,
+            offset,
+            len,
+            read_errors: AtomicU32::new(0),
+        });
+        let frames = Box::new(Frames {
+            blocks: Mutex::new(Vec::new()),
+            alloc_failures: AtomicU32::new(0),
+        });
+        let mut init = SceAvPlayerInitData {
+            memoryReplacement: SceAvPlayerMemReplacement {
+                objectPointer: (&raw const *frames).cast_mut().cast(),
+                allocate: Some(memory_alloc),
+                deallocate: Some(memory_free),
+                allocateTexture: Some(frame_alloc),
+                deallocateTexture: Some(frame_free),
+            },
+            fileReplacement: SceAvPlayerFileReplacement {
+                objectPointer: (&raw const *files).cast_mut().cast(),
+                open: Some(file_open),
+                close: Some(file_close),
+                readOffset: Some(file_read),
+                size: Some(file_size),
+            },
+            eventReplacement: SceAvPlayerEventReplacement {
+                objectPointer: core::ptr::null_mut(),
+                eventCallback: None,
+            },
+            debugLevel: 0,
+            basePriority: BASE_PRIORITY,
+            numOutputVideoFrameBuffers: VIDEO_BUFFERS,
+            autoStart: 1,
+            reserved: [0; 3],
+            defaultLanguage: c"en".as_ptr(),
+        };
+        // SAFETY: every callback matches its contract, and both object pointers are boxes the returned Movie keeps
+        // alive until it closes the player.
+        let handle = check("sceAvPlayerInit", unsafe { sceAvPlayerInit(&raw mut init) })?;
+        let stats = Arc::new(AudioStats::default());
+        let mut movie = Self {
+            handle,
+            audio: AudioFeed {
+                stop: Arc::new(AtomicBool::new(false)),
+                stats: Arc::clone(&stats),
+                thread: None,
+            },
+            files,
+            frames,
+        };
+        // SAFETY: the handle is live and the name is NUL-terminated.
+        check("sceAvPlayerAddSource", unsafe {
+            sceAvPlayerAddSource(handle, SOURCE_NAME.as_ptr())
+        })?;
+        let stop = Arc::clone(&movie.audio.stop);
+        movie.audio.thread = Some(std::thread::spawn(move || {
+            feed_audio(handle, &stop, &stats);
+        }));
+        Ok(movie)
+    }
+
+    /// The next decoded frame when one is due, handing the previous one back to the decoder.
+    pub fn take_video(&mut self) -> Option<VideoFrame> {
+        // SAFETY: SceAvPlayerFrameInfo is plain data the call fills.
+        let mut info: SceAvPlayerFrameInfo = unsafe { core::mem::zeroed() };
+        // SAFETY: the handle is live and `info` is writable.
+        let got = unsafe { sceAvPlayerGetVideoData(self.handle, &raw mut info) };
+        if got == 0 || info.pData.is_null() {
+            return None;
+        }
+        // SAFETY: a video frame fills the `video` member of the details union.
+        let video = unsafe { info.details.video };
+        Some(VideoFrame {
+            data: info.pData,
+            width: video.width,
+            height: video.height,
+            timestamp_ms: info.timeStamp,
+        })
+    }
+
+    /// False once the player has played to the end or failed.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        // SAFETY: the handle is live.
+        unsafe { sceAvPlayerIsActive(self.handle) != 0 }
+    }
+
+    #[must_use]
+    pub fn audio(&self) -> AudioReport {
+        let stats = &self.audio.stats;
+        AudioReport {
+            frames: stats.frames.load(Ordering::Relaxed),
+            first: *stats.first.lock().unwrap_or_else(PoisonError::into_inner),
+            error: stats
+                .error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        }
+    }
+
+    /// File reads the positioned reader failed.
+    #[must_use]
+    pub fn read_errors(&self) -> u32 {
+        self.files.read_errors.load(Ordering::Relaxed)
+    }
+
+    /// Decoder frame allocations that failed or came back misaligned.
+    #[must_use]
+    pub fn frame_alloc_failures(&self) -> u32 {
+        self.frames.alloc_failures.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Movie {
+    fn drop(&mut self) {
+        // The audio thread polls a decoder pointer that the stop clears, so it is joined first.
+        self.audio.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.audio.thread.take() {
+            let _ = thread.join();
+        }
+        // SAFETY: the handle is live, no other thread uses it now, and it is closed once.
+        unsafe {
+            sceAvPlayerStop(self.handle);
+            sceAvPlayerClose(self.handle);
+        }
+    }
+}
+
+fn feed_audio(handle: SceAvPlayerHandle, stop: &AtomicBool, stats: &AudioStats) {
+    let mut port = None;
+    let fail = |error: String| {
+        stats
+            .error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(error);
+    };
+    while !stop.load(Ordering::Acquire) {
+        // SAFETY: SceAvPlayerFrameInfo is plain data the call fills.
+        let mut info: SceAvPlayerFrameInfo = unsafe { core::mem::zeroed() };
+        // SAFETY: the handle stays live until Drop joins this thread.
+        let got = unsafe { sceAvPlayerGetAudioData(handle, &raw mut info) };
+        if got == 0 || info.pData.is_null() {
+            std::thread::sleep(AUDIO_POLL);
+            continue;
+        }
+        stats.frames.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: an audio frame fills the `audio` member of the details union.
+        let audio = unsafe { info.details.audio };
+        stats
+            .first
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(AudioFormat {
+                channels: audio.channelCount,
+                rate: audio.sampleRate,
+                size: audio.size,
+            });
+        if audio.channelCount != 2 {
+            fail(format!("audio frame with {} channels", audio.channelCount));
+            continue;
+        }
+        if port.is_none() {
+            let rate = c_int::try_from(audio.sampleRate).unwrap_or(0);
+            // SAFETY: plain values; the port is released below.
+            let opened = check("sceAudioOutOpenPort", unsafe {
+                sceAudioOutOpenPort(
+                    SCE_AUDIO_OUT_PORT_TYPE_BGM,
+                    AUDIO_GRAIN,
+                    rate,
+                    SCE_AUDIO_OUT_MODE_STEREO,
+                )
+            });
+            port = opened.map_err(|error| fail(error.to_string())).ok();
+        }
+        let Some(port) = port else {
+            continue;
+        };
+        // SAFETY: the frame holds 1,024 stereo 16-bit samples and stays valid until the next GetAudioData.
+        let output = unsafe { sceAudioOutOutput(port, info.pData.cast_const().cast()) };
+        if let Err(error) = check("sceAudioOutOutput", output) {
+            fail(error.to_string());
+        }
+    }
+    if let Some(port) = port {
+        // SAFETY: the port was opened above and is released once.
+        unsafe { sceAudioOutReleasePort(port) };
+    }
+}
+
+/// The player's general allocations: the C heap.
+unsafe extern "C" fn memory_alloc(_object: *mut c_void, alignment: u32, size: u32) -> *mut c_void {
+    // SAFETY: memalign takes any power-of-two alignment and returns null on failure, which the player handles.
+    unsafe { memalign(alignment.max(8) as usize, size as usize) }
+}
+
+unsafe extern "C" fn memory_free(_object: *mut c_void, pointer: *mut c_void) {
+    // SAFETY: the player frees only what `memory_alloc` returned, or null.
+    unsafe { free(pointer) };
+}
+
+unsafe extern "C" fn frame_alloc(object: *mut c_void, alignment: u32, size: u32) -> *mut c_void {
+    // SAFETY: the object pointer is the Movie's `Frames` box, alive until the player closes.
+    let frames = unsafe { &*object.cast::<Frames>() };
+    let block = GpuBlock::new(Kind::Phycont, size as usize, Mapping::Read)
+        .ok()
+        .filter(|block| (block.base() as usize).is_multiple_of(alignment.max(1) as usize));
+    let Some(block) = block else {
+        frames.alloc_failures.fetch_add(1, Ordering::Relaxed);
+        return core::ptr::null_mut();
+    };
+    let base = block.base();
+    frames
+        .blocks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(block);
+    base
+}
+
+unsafe extern "C" fn frame_free(object: *mut c_void, pointer: *mut c_void) {
+    // SAFETY: as in `frame_alloc`.
+    let frames = unsafe { &*object.cast::<Frames>() };
+    frames
+        .blocks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|block| block.base() != pointer);
+}
+
+const unsafe extern "C" fn file_open(_object: *mut c_void, _name: *const c_char) -> c_int {
+    0
+}
+
+const unsafe extern "C" fn file_close(_object: *mut c_void) -> c_int {
+    0
+}
+
+unsafe extern "C" fn file_read(
+    object: *mut c_void,
+    buffer: *mut u8,
+    position: u64,
+    length: u32,
+) -> c_int {
+    // SAFETY: the object pointer is the Movie's `Files` box, alive until the player closes.
+    let files = unsafe { &*object.cast::<Files>() };
+    let Some(rest) = files.len.checked_sub(position) else {
+        return -1;
+    };
+    let Ok(len) = usize::try_from(u64::from(length).min(rest)) else {
+        return -1;
+    };
+    if len == 0 {
+        return 0;
+    }
+    // SAFETY: the player hands a buffer writable for `length` >= `len` bytes for the duration of the call.
+    let buf = unsafe { core::slice::from_raw_parts_mut(buffer, len) };
+    if files
+        .storage
+        .read_at(files.archive, files.offset + position, buf)
+        .is_err()
+    {
+        files.read_errors.fetch_add(1, Ordering::Relaxed);
+        return -1;
+    }
+    c_int::try_from(len).unwrap_or(c_int::MAX)
+}
+
+unsafe extern "C" fn file_size(object: *mut c_void) -> u64 {
+    // SAFETY: as in `file_read`.
+    unsafe { &*object.cast::<Files>() }.len
+}
