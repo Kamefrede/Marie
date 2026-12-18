@@ -13,7 +13,7 @@ const HEIGHT: usize = 544;
 const TILE: usize = 256;
 
 /// Composes `level` of `dzi` from the `tools bench-prep` tiles under `bench`, reading `<NN>.<ext>` per tile: `webp`
-/// through the `codec` crate, `rgba` as is, anything else through ffmpeg.
+/// through the `codec` crate, `rgba` as is, `bc` through texpresso, anything else through ffmpeg.
 pub fn run(bench: &Path, dzi: &Path, level: usize, ext: &str, out: &Path) -> Result<(), String> {
     let text = fs::read(dzi).map_err(|error| format!("{}: {error}", dzi.display()))?;
     let dzi = Dzi::parse(&text).map_err(|error| format!("{}: {error}", dzi.display()))?;
@@ -68,6 +68,8 @@ fn decode(file: &Path, ext: &str) -> Result<(usize, Vec<u8>), String> {
             Ok((image.width as usize, rgba))
         }
         "rgba" => Ok((TILE, bytes()?)),
+        "bc" => decode_bc(&bytes()?)
+            .ok_or_else(|| format!("{}: not a bench-prep BC tile", file.display())),
         _ => {
             let path = file
                 .to_str()
@@ -86,4 +88,17 @@ fn decode(file: &Path, ext: &str) -> Result<(usize, Vec<u8>), String> {
             Ok((TILE, rgba))
         }
     }
+}
+
+/// A bench-prep `.bc` tile: width and height as little-endian u16s, then BC1 or BC3 blocks, told apart by their size.
+fn decode_bc(file: &[u8]) -> Option<(usize, Vec<u8>)> {
+    let (size, blocks) = file.split_at_checked(4)?;
+    let width = usize::from(u16::from_le_bytes([size[0], size[1]]));
+    let height = usize::from(u16::from_le_bytes([size[2], size[3]]));
+    let format = [texpresso::Format::Bc1, texpresso::Format::Bc3]
+        .into_iter()
+        .find(|format| format.compressed_size(width, height) == blocks.len())?;
+    let mut rgba = vec![0; width * height * 4];
+    format.decompress(blocks, width, height, &mut rgba);
+    Some((width, rgba))
 }

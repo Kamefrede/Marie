@@ -2,7 +2,8 @@
 //! a `source` line per original file (its desktop decode time) and a `converted` line per derived file (its size,
 //! PSNR and maximum error against the decoded original).
 //!
-//! ffmpeg encodes and decodes the derived files; the originals decode through the `codec` crate, as the engine does.
+//! `ImageMagick` encodes the JPEGs and texpresso the BC1/BC3 tiles, ffmpeg the rest and every decode back except BC's;
+//! the originals decode through the `codec` crate, as the engine does.
 
 use std::fs;
 use std::io::Write as _;
@@ -12,9 +13,9 @@ use std::time::Instant;
 
 use serde_json::json;
 
-/// ffmpeg's MJPEG quantiser scales (`-q:v`). Its DQT is the MPEG-1 intra matrix times the scale, not libjpeg's
-/// quality tables, so libjpeg's quality 90 and 95 have no exact ffmpeg setting: scale 1 is the finest it writes.
-const JPEG_SCALES: [u32; 2] = [1, 2];
+/// libjpeg qualities, encoded by `ImageMagick`: ffmpeg's MJPEG encoder writes the MPEG-1 intra matrix times a scale,
+/// never libjpeg's quality tables.
+const JPEG_QUALITIES: [u32; 2] = [90, 95];
 /// ffmpeg's colour conversions: bilinear chroma resampling with exact rounding. Its default conversion of a WebP
 /// tile to RGBA lands 43 dB from libwebp's; this one lands 56 dB away, so it barely colours the JPEG figures.
 pub const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_inp";
@@ -137,41 +138,141 @@ fn picture(out: &Path, dzi: &Path) -> Result<Vec<serde_json::Value>, String> {
             "psnr_db": psnr, "max_error": max_error,
         }));
 
-        for scale in JPEG_SCALES {
-            let jpeg = tile_dir.join(format!("{tile_stem}.q{scale}.jpg"));
-            ffmpeg(&[
-                "-i",
-                path_arg(&original)?,
-                "-sws_flags",
-                SWS_FLAGS,
-                "-pix_fmt",
-                "yuvj420p",
-                "-qmin",
-                "1",
-                "-q:v",
-                &scale.to_string(),
-                path_arg(&jpeg)?,
-            ])?;
-            let back = ffmpeg(&[
-                "-i",
-                path_arg(&jpeg)?,
-                "-f",
-                "rawvideo",
-                "-sws_flags",
-                SWS_FLAGS,
-                "-pix_fmt",
-                "rgba",
-                "-",
-            ])?;
-            let (psnr, max_error) = rgb_error(&rgba, &back)?;
-            lines.push(json!({
-                "kind": "converted", "file": format!("{label}.q{scale}.jpg"),
-                "bytes": file_len(&jpeg)?, "ffmpeg_qscale": scale, "sampling": "4:2:0",
-                "psnr_db": psnr, "max_error": max_error, "alpha_lost": translucent,
-            }));
+        for quality in JPEG_QUALITIES {
+            lines.push(jpeg(
+                &raw, &tile_dir, &tile_stem, &label, image, &rgba, quality,
+            )?);
         }
+        lines.push(block_compressed(
+            &tile_dir,
+            &tile_stem,
+            &label,
+            image,
+            &rgba,
+            translucent,
+        )?);
     }
     Ok(lines)
+}
+
+/// Writes `<tile>.q<quality>.jpg` from the decoded tile with `ImageMagick`, at 4:2:0 (sceJpeg takes up to 4:2:2) and
+/// alpha dropped, and measures it decoded back through ffmpeg.
+fn jpeg(
+    raw: &Path,
+    tile_dir: &Path,
+    tile_stem: &str,
+    label: &str,
+    image: codec::Image,
+    rgba: &[u8],
+    quality: u32,
+) -> Result<serde_json::Value, String> {
+    let jpeg = tile_dir.join(format!("{tile_stem}.q{quality}.jpg"));
+    run_quietly(
+        "magick",
+        &[
+            "-size",
+            &format!("{}x{}", image.width, image.height),
+            "-depth",
+            "8",
+            &format!("rgba:{}", path_arg(raw)?),
+            "-alpha",
+            "off",
+            "-sampling-factor",
+            "4:2:0",
+            "-quality",
+            &quality.to_string(),
+            path_arg(&jpeg)?,
+        ],
+    )?;
+    let file = fs::read(&jpeg).map_err(|error| format!("{}: {error}", jpeg.display()))?;
+    let back = ffmpeg(&[
+        "-i",
+        path_arg(&jpeg)?,
+        "-f",
+        "rawvideo",
+        "-sws_flags",
+        SWS_FLAGS,
+        "-pix_fmt",
+        "rgba",
+        "-",
+    ])?;
+    let (psnr, max_error) = rgb_error(rgba, &back)?;
+    Ok(json!({
+        "kind": "converted", "file": format!("{label}.q{quality}.jpg"), "bytes": file.len(),
+        "encoder": "imagemagick", "quality": quality, "sampling": "4:2:0",
+        "luma_dqt_zigzag_first8": luma_dqt_first8(&file), "psnr_db": psnr, "max_error": max_error,
+        "alpha_lost": rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255),
+    }))
+}
+
+/// The first eight entries, in file (zigzag) order, of the 8-bit DQT table 0, or `None` when there is none.
+fn luma_dqt_first8(jpeg: &[u8]) -> Option<Vec<u8>> {
+    let mut at = 2;
+    while at + 4 <= jpeg.len() && jpeg[at] == 0xFF {
+        let marker = jpeg[at + 1];
+        let len = usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        let body = jpeg.get(at + 4..at + 2 + len)?;
+        if marker == 0xDB && body.first() == Some(&0) {
+            return body.get(1..9).map(<[u8]>::to_vec);
+        }
+        if marker == 0xDA {
+            return None;
+        }
+        at += 2 + len;
+    }
+    None
+}
+
+/// Writes `<tile>.bc`: the width and height as little-endian u16s, then the tile as BC3 when it has any translucent
+/// texel and BC1 otherwise, so the block count and the file size give the format. Measures it decoded back.
+fn block_compressed(
+    tile_dir: &Path,
+    tile_stem: &str,
+    label: &str,
+    image: codec::Image,
+    rgba: &[u8],
+    translucent: bool,
+) -> Result<serde_json::Value, String> {
+    let (width, height) = (image.width as usize, image.height as usize);
+    let format = if translucent {
+        texpresso::Format::Bc3
+    } else {
+        texpresso::Format::Bc1
+    };
+    let mut blocks = vec![0; format.compressed_size(width, height)];
+    let started = Instant::now();
+    format.compress(
+        rgba,
+        width,
+        height,
+        texpresso::Params::default(),
+        &mut blocks,
+    );
+    let encode_ms = started.elapsed().as_millis();
+    let mut back = vec![0; rgba.len()];
+    format.decompress(&blocks, width, height, &mut back);
+    let (psnr, max_error) = rgb_error(rgba, &back)?;
+    let alpha_max_error = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(back.as_chunks::<4>().0)
+        .map(|(a, b)| a[3].abs_diff(b[3]))
+        .max()
+        .unwrap_or(0);
+    let bc = tile_dir.join(format!("{tile_stem}.bc"));
+    let mut file = Vec::with_capacity(4 + blocks.len());
+    for size in [image.width, image.height] {
+        let size = u16::try_from(size).map_err(|_| format!("{label}: tile over 65535 px"))?;
+        file.extend(size.to_le_bytes());
+    }
+    file.extend(blocks);
+    fs::write(&bc, &file).map_err(|error| format!("{}: {error}", bc.display()))?;
+    Ok(json!({
+        "kind": "converted", "file": format!("{label}.bc"), "bytes": file.len(),
+        "encoder": "texpresso", "format": format!("{format:?}"), "encode_ms": encode_ms,
+        "psnr_db": psnr, "max_error": max_error, "alpha_max_error": alpha_max_error,
+    }))
 }
 
 /// Each tile path in a DZI, with its level: `DZI`, `width,height`, the level count, then per level its
@@ -429,14 +530,20 @@ fn error_stats(differences: impl Iterator<Item = u32>, peak: f64) -> (f64, u32) 
 
 /// Runs ffmpeg quietly, overwriting outputs, and returns its standard output.
 pub fn ffmpeg(args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-y"])
+    let mut quiet = vec!["-v", "error", "-nostdin", "-y"];
+    quiet.extend_from_slice(args);
+    run_quietly("ffmpeg", &quiet)
+}
+
+/// Runs a host command and returns its standard output, or its standard error when it fails.
+fn run_quietly(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = Command::new(program)
         .args(args)
         .output()
-        .map_err(|error| format!("ffmpeg: {error}"))?;
+        .map_err(|error| format!("{program}: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "ffmpeg {}: {}",
+            "{program} {}: {}",
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
         ));

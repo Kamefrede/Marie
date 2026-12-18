@@ -1,7 +1,7 @@
 //! Host-only commands for preparing and checking the Vita apps' inputs.
 //!
 //! `tools bench-prep <out-dir> <file>...` writes the art benchmark's inputs: each `.dzi` picture's tiles as shipped,
-//! as raw RGBA and as JPEG, each `.ogg` as AAC and MP3, and each `.webm` movie as H.264 MP4, with a quality report against the decoded original.
+//! as raw RGBA, as libjpeg quality 90 and 95 JPEG and as BC1/BC3, each `.ogg` as AAC and MP3, and each `.webm` movie as H.264 MP4, with a quality report against the decoded original.
 //!
 //! `tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba>` writes the frame the art benchmark's `scene`
 //! step should draw from those tiles, for `desktop compare-rgba`.
