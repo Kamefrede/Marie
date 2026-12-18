@@ -1,0 +1,5 @@
+LIBRARY version.dll
+EXPORTS
+GetFileVersionInfoSizeW = "C:\Windows\System32\version.GetFileVersionInfoSizeW"
+GetFileVersionInfoW = "C:\Windows\System32\version.GetFileVersionInfoW"
+VerQueryValueW = "C:\Windows\System32\version.VerQueryValueW"

@@ -1,0 +1,26 @@
+# The reference recorder: a proxy version.dll that traces the original 32-bit Windows engine.
+# Its own workspace, built only for i686-pc-windows-gnu. Besides platform-vita, the one place
+# unsafe code is allowed: each crate denies it and opens it per audited module.
+[workspace]
+resolver = "3"
+members = ["proxy", "smoke-stub"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+warnings = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+panic = "abort"
+debug = "line-tables-only"

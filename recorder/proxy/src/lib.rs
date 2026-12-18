@@ -1,0 +1,122 @@
+//! The reference recorder's proxy `version.dll`. On load it identifies the host exe by hash, scales its clock through
+//! the import table, installs inline hooks from a thread of its own, and writes `trace.jsonl` next to the exe.
+
+mod clock;
+mod exports;
+mod hooks;
+mod iat;
+mod trace;
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+
+/// `malie_fabula.exe` from the official 18+ patch, built 2017-12-26.
+const REFERENCE_SHA256: &str = "7f8dd40212289f08f05efe180b3c5138329980c82fe049ed7eba57d5b1732cf1";
+const DEFAULT_CLOCK_SCALE: u32 = 4;
+
+enum Host {
+    Smoke(hooks::SmokeTargets),
+    Reference,
+}
+
+impl Host {
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::Smoke(_) => "smoke",
+            Self::Reference => "reference",
+        }
+    }
+}
+
+fn identify(sha256: &str) -> Option<Host> {
+    if sha256 == REFERENCE_SHA256 {
+        return Some(Host::Reference);
+    }
+    if option_env!("MARIE_SMOKE_SHA256") != Some(sha256) {
+        return None;
+    }
+    // build.rs checks that the RVAs are set and hex whenever the hash is.
+    let rva = |hex: Option<&str>| hex.and_then(|hex| u32::from_str_radix(hex, 16).ok());
+    Some(Host::Smoke(hooks::SmokeTargets {
+        cdecl_rva: rva(option_env!("MARIE_SMOKE_CDECL_RVA"))?,
+        stdcall_rva: rva(option_env!("MARIE_SMOKE_STDCALL_RVA"))?,
+    }))
+}
+
+fn sha256_hex(path: &Path) -> std::io::Result<String> {
+    let digest = Sha256::digest(std::fs::read(path)?);
+    Ok(digest
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        }))
+}
+
+fn clock_scale() -> u32 {
+    std::env::var("MARIE_RECORDER_CLOCK_SCALE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_CLOCK_SCALE)
+}
+
+/// Runs inside `DllMain` under the loader lock: only file reads, one import slot swap and a thread start. The inline
+/// hooks suspend threads, so they go in from the new thread once the lock is released.
+fn attach() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if trace::open(&exe.with_file_name("trace.jsonl")).is_err() {
+        return;
+    }
+    let sha256 = match sha256_hex(&exe) {
+        Ok(sha256) => sha256,
+        Err(error) => {
+            trace::event(&format!(
+                "\"ev\":\"error\",\"what\":{}",
+                trace::string(&error.to_string())
+            ));
+            return;
+        }
+    };
+    let host = identify(&sha256);
+    let host_name = host.as_ref().map_or("unknown", Host::name);
+    trace::event(&format!(
+        "\"ev\":\"attach\",\"exe_sha256\":\"{sha256}\",\"host\":\"{host_name}\",\"allowed\":{}",
+        host.is_some()
+    ));
+    let Some(host) = host else { return };
+
+    let scale = clock_scale();
+    let gate = std::env::var("MARIE_RECORDER_GATE").is_ok_and(|value| value == "1");
+    let patched = clock::install(scale, gate);
+    trace::event(&format!(
+        "\"ev\":\"iat\",\"import\":\"WINMM.dll!timeGetTime\",\"ok\":{patched},\"scale\":{scale},\"gate\":{gate}"
+    ));
+
+    let spawned = std::thread::Builder::new()
+        .name("marie-recorder-hooks".into())
+        .spawn(move || install_hooks(&host));
+    if let Err(error) = spawned {
+        trace::event(&format!(
+            "\"ev\":\"error\",\"what\":{}",
+            trace::string(&error.to_string())
+        ));
+        clock::mark_ready();
+    }
+}
+
+fn install_hooks(host: &Host) {
+    let result = match host {
+        Host::Smoke(targets) => hooks::install_smoke(iat::host_base(), *targets),
+        Host::Reference => Ok(()),
+    };
+    let error = result.err().map_or_else(
+        || "null".to_owned(),
+        |error| trace::string(&error.to_string()),
+    );
+    trace::event(&format!("\"ev\":\"hooks_ready\",\"error\":{error}"));
+    clock::mark_ready();
+}
