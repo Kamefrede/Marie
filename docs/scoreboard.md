@@ -17,7 +17,7 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 | Sound | Vorbis decode (`codec`) within 1 LSB of ffmpeg on 1 voice and 2 BGM | hardware session 2: one 11-minute BGM streamed whole: symphonia Vorbis 15.8x realtime (about 6% of a core), SceAudiodec AAC 6.0x and MP3 8.5x | no gaps |
 | Saves | none yet | none yet | none set |
 | Movies | `tools bench-prep` converts `data4` WebM to H.264 MP4 at source size, 30 fps (2 movies: AAC, video-only, silent AAC); art-bench `movie` step plays one through `sceAvPlayer` file callbacks into a `YVU420P2_CSC1` texture | hardware session 3: all three movies play through sceAvPlayer with 0 late or skipped frames; first frame 486-613 ms after open | 33.3 ms frame |
-| Renderer (GXM) | probe frame (clear plus alpha-blended textured quad, open-shacccg GXP) matches the desktop frame in Vita3K: max channel diff 1 | hardware session 2: textured quads draw (7 draw-probe variants); every WebP and raw picture step drew | 33.3 ms frame |
+| Renderer (GXM) | probe frame (clear plus alpha-blended textured quad, open-shacccg GXP) matches the desktop frame in Vita3K: max channel diff 1. `gfx::Renderer` draw list (libshacccg GXP, `tools/build-shaders-vita3k.sh`) replays build step 3's scene change in Vita3K: frames 0, 1, 22 max channel diff 0, 0, 1; mid-mask frames 6, 11, 16 max 4, 98% of the >1 pixels inside the mask ramp (cause unproven). Not run on hardware | hardware session 2: textured quads draw (7 draw-probe variants); every WebP and raw picture step drew | 33.3 ms frame |
 
 ## Dies irae ~Amantes amentes~
 
