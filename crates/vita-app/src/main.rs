@@ -6,6 +6,10 @@
 //! picture change ends on (`change-N.ppm`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
 //! it when both are there; `frames.csv` counts the mixer's underrun frames so far.
+//! `global.dat`, when present, is a PC global save (`tools global-save --g-pro`): with `g_pro` set the title waits for
+//! a press instead of playing the prologue. The pad and the front panel answer the title; `inputs.txt`, when present,
+//! adds scripted input as `marie --inputs` reads it, so title runs stay unattended. `shots.txt`, when present, lists
+//! frames to write as `shot-<frame>.ppm`, as `marie --shots` does.
 
 #[cfg(target_os = "vita")]
 mod sound;
@@ -19,7 +23,7 @@ mod vita {
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-    use engine::{Engine, Pictures};
+    use engine::{Engine, Input, Pictures};
     use format::cfi::RotateKey;
     use format::dzi::Dzi;
     use format::exec::Exec;
@@ -28,8 +32,8 @@ mod vita {
     use format::svg;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
-        Archives, Renderer, TexelFormat, TextureMemory, exit_process, free_memory, log,
-        place_current_thread, process_time_us,
+        Archives, Buttons, Controls, Renderer, Sample, TexelFormat, TextureMemory, exit_process,
+        free_memory, log, place_current_thread, process_time_us,
     };
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
@@ -85,6 +89,8 @@ mod vita {
             offset: [f32; 2],
         },
         Fill([u8; 4]),
+        /// A screen's SVG text.
+        Text(String),
         /// A whole PNG picture, or with no place a mask.
         Rgba {
             rgba: Vec<u8>,
@@ -113,6 +119,7 @@ mod vita {
         Loading,
         Layer(Layer),
         Mask(TextureId),
+        Text(String),
         Failed(String),
     }
 
@@ -121,6 +128,10 @@ mod vita {
         Picture(String),
         Mask(String),
         Chara(String),
+        /// A screen's SVG text.
+        Svg(String),
+        /// A screen's DZI, one unit wide.
+        Screen(String),
     }
 
     impl Job {
@@ -128,7 +139,7 @@ mod vita {
             match self {
                 Self::Picture(name) => format!("picture:{name}"),
                 Self::Mask(name) => format!("mask:{name}"),
-                Self::Chara(path) => path.clone(),
+                Self::Chara(path) | Self::Svg(path) | Self::Screen(path) => path.clone(),
             }
         }
     }
@@ -232,7 +243,7 @@ mod vita {
                     ..
                 }) => tiles.iter().map(|tile| tile.texture).collect(),
                 Slot::Mask(mask) => vec![*mask],
-                Slot::Layer(_) | Slot::Loading | Slot::Failed(_) => Vec::new(),
+                Slot::Layer(_) | Slot::Text(_) | Slot::Loading | Slot::Failed(_) => Vec::new(),
             };
             self.residency.insert(key, bytes, textures, self.frame);
             Ok(slot)
@@ -241,6 +252,7 @@ mod vita {
         /// The textures of `decoded` as a slot, with the bytes of texture memory they take.
         fn make(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
             match decoded {
+                Decoded::Text(text) => Ok((0, Slot::Text(text))),
                 Decoded::Fill(fill) => Ok((
                     0,
                     Slot::Layer(Layer {
@@ -341,6 +353,7 @@ mod vita {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Layer(layer)) => Ok(Some(layer.clone())),
                 Some(Slot::Mask(_)) => Err(format!("{key} decoded as a mask")),
+                Some(Slot::Text(_)) => Err(format!("{key} decoded as text")),
                 Some(Slot::Failed(error)) => Err(error.clone()),
             }
         }
@@ -355,7 +368,9 @@ mod vita {
             match self.poll(Job::Mask(name.to_owned())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Mask(mask)) => Ok(Some(*mask)),
-                Some(Slot::Layer(_)) => Err(format!("mask {name} decoded as a picture")),
+                Some(Slot::Layer(_) | Slot::Text(_)) => {
+                    Err(format!("mask {name} decoded as a picture"))
+                }
                 Some(Slot::Failed(error)) => Err(error.clone()),
             }
         }
@@ -369,6 +384,20 @@ mod vita {
             self.layer(Job::Chara(format!(
                 "data/picture/chara/{name}/{dress}/{expression}.svg"
             )))
+        }
+
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            let path = format!("data/{path}");
+            match self.poll(Job::Svg(path.clone())) {
+                None | Some(Slot::Loading) => Ok(None),
+                Some(Slot::Text(text)) => Ok(Some(text.clone())),
+                Some(Slot::Layer(_) | Slot::Mask(_)) => Err(format!("{path} decoded as a picture")),
+                Some(Slot::Failed(error)) => Err(error.clone()),
+            }
+        }
+
+        fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+            self.layer(Job::Screen(format!("data/{path}")))
         }
 
         fn look_ahead(&mut self, on: bool) {
@@ -397,6 +426,13 @@ mod vita {
                 Job::Picture(name) => self.picture(name),
                 Job::Chara(path) => self.svg(path),
                 Job::Mask(name) => self.png(&format!("data/picture/mask/{name}.png"), false),
+                Job::Svg(path) => String::from_utf8(read(&self.vfs, path)?)
+                    .map(Decoded::Text)
+                    .map_err(|error| format!("{path}: {error}")),
+                Job::Screen(path) => {
+                    let (inflated, width, _) = self.dzi(path)?;
+                    Ok(placed(inflated, (1.0 / to_f32(width), [0.0, 0.0])))
+                }
             }
         }
 
@@ -614,10 +650,32 @@ mod vita {
             trace::fnv1a64(rgba)
         )
         .map_err(|error| error.to_string())?;
+        write_ppm(&format!("{OUT}/change-{index}.ppm"), rgba)
+    }
+
+    fn write_ppm(path: &str, rgba: &[u8]) -> Result<(), String> {
         let mut ppm = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
         ppm.extend(rgba.as_chunks::<4>().0.iter().flat_map(|pixel| &pixel[..3]));
-        let path = format!("{OUT}/change-{index}.ppm");
-        fs::write(&path, ppm).map_err(|error| format!("{path}: {error}"))
+        fs::write(path, ppm).map_err(|error| format!("{path}: {error}"))
+    }
+
+    /// The frames `shots.txt` lists (one comma-separated line, as `marie --shots`), written as `shot-<frame>.ppm`.
+    fn shots() -> Result<Vec<u64>, String> {
+        let path = format!("{DIR}/shots.txt");
+        match fs::read_to_string(&path) {
+            Ok(text) => text
+                .trim()
+                .split(',')
+                .map(|frame| {
+                    frame
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("{path}: not a frame: {frame}"))
+                })
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(format!("{path}: {error}")),
+        }
     }
 
     /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
@@ -818,6 +876,91 @@ mod vita {
         Ok(written)
     }
 
+    /// The player's input: the scripted lines of `inputs.txt`, then what the pad and the front panel newly report.
+    struct Player {
+        controls: Option<Controls>,
+        last: Sample,
+        script: Vec<(u64, Input)>,
+    }
+
+    impl Player {
+        fn start() -> Result<Self, String> {
+            let path = format!("{DIR}/inputs.txt");
+            let script = match fs::read_to_string(&path) {
+                Ok(text) => {
+                    Input::parse_script(&text).map_err(|error| format!("{path}: {error}"))?
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => return Err(format!("{path}: {error}")),
+            };
+            let controls = Controls::start()
+                .inspect_err(|error| log(&format!("marie: no pad or touch: {error}")))
+                .ok();
+            Ok(Self {
+                controls,
+                last: Sample::default(),
+                script,
+            })
+        }
+
+        /// The inputs before frame `frame`'s step. The pad follows research/controls.md's Western map: Cross
+        /// confirms, Up and Left move the focus back, Down and Right forward. A finger on the front panel hovers, so
+        /// the button under it lights, and lifting it taps where it last was.
+        fn inputs(&mut self, frame: u64) -> Vec<Input> {
+            let mut inputs: Vec<Input> = self
+                .script
+                .iter()
+                .filter(|(at, _)| *at == frame)
+                .map(|(_, input)| *input)
+                .collect();
+            let Some(controls) = &self.controls else {
+                return inputs;
+            };
+            let now = match controls.sample() {
+                Ok(now) => now,
+                Err(error) => {
+                    log(&format!("marie: pad sample: {error}"));
+                    return inputs;
+                }
+            };
+            let pressed = now.buttons.pressed_since(self.last.buttons);
+            if pressed.has(Buttons::CROSS) {
+                inputs.push(Input::Confirm);
+            }
+            if pressed.has(Buttons::UP) || pressed.has(Buttons::LEFT) {
+                inputs.push(Input::Back);
+            }
+            if pressed.has(Buttons::DOWN) || pressed.has(Buttons::RIGHT) {
+                inputs.push(Input::Forward);
+            }
+            match (self.last.touch, now.touch) {
+                (_, Some([x, y])) if self.last.touch != now.touch => {
+                    inputs.push(Input::Hover { x, y });
+                }
+                (Some([x, y]), None) => {
+                    inputs.push(Input::Tap { x, y });
+                    inputs.push(Input::Hover { x: -1.0, y: -1.0 });
+                }
+                _ => {}
+            }
+            self.last = now;
+            inputs
+        }
+    }
+
+    /// Whether `global.dat` (a PC global save, `tools global-save --g-pro`) has the prologue seen.
+    fn g_pro() -> Result<bool, String> {
+        let path = format!("{DIR}/global.dat");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("{path}: {error}")),
+        };
+        let value =
+            format::global::value(&bytes, "g_pro").map_err(|error| format!("{path}: {error}"))?;
+        Ok(value.is_some_and(|value| value != 0))
+    }
+
     fn run() -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv()?;
@@ -829,6 +972,9 @@ mod vita {
         let mut text = Window::new(read(&vfs, FONT)?, [0.0, AREA_TOP], &mut loader.renderer)?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
         let mut engine = Engine::new(&exec, Vec::new(), white)?;
+        engine.g_pro = g_pro()?;
+        let mut player = Player::start()?;
+        let shots = shots()?;
         let sound = crate::sound::Sound::start(DIR)
             .inspect_err(|error| log(&format!("marie: no sound: {error}")))
             .ok();
@@ -844,6 +990,9 @@ mod vita {
                 break format!("{end:?}");
             }
             sample_memory(&mut memory, frame)?;
+            for input in player.inputs(frame) {
+                engine.input(input)?;
+            }
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
@@ -878,6 +1027,13 @@ mod vita {
                 sound.as_ref().map_or(0, crate::sound::Sound::underruns)
             )
             .map_err(|error| error.to_string())?;
+            if shots.contains(&frame) {
+                let rgba = loader
+                    .renderer
+                    .read_frame()
+                    .map_err(|error| error.to_string())?;
+                write_ppm(&format!("{OUT}/shot-{frame}.ppm"), &rgba)?;
+            }
             written =
                 write_ended_changes(&mut changes, written, frame, &engine, &mut loader, &list)?;
         };
