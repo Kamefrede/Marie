@@ -22,6 +22,12 @@ pub const fn frame_time(frame: u64) -> Micros {
     frame * 1_000_000 / 30
 }
 
+/// The first frame whose time is `time` or later.
+#[must_use]
+pub const fn first_frame_at(time: Micros) -> u64 {
+    (time * 30).div_ceil(1_000_000)
+}
+
 /// Where the platform's resources come in: pictures by script name, made drawable.
 pub trait Pictures {
     /// The full-screen layer for picture `name`, every tile resident.
@@ -120,8 +126,15 @@ impl<'a> Engine<'a> {
                 .vm
                 .run(&mut self.natives, sink, STEP_BUDGET)
                 .map_err(|error| format!("frame {}: VM error {error}", self.frame))?;
+            let changes_before = self.changes.len();
             self.apply(time, pictures);
             match stop {
+                Stop::Wait(Wait::Transition) => {
+                    let end = self.changes[changes_before..]
+                        .last()
+                        .map(|change| change.end);
+                    self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
+                }
                 Stop::Wait(Wait::Time(ms)) => {
                     let frames = u64::from(ms).div_ceil(1000 / 30).max(1);
                     self.resume_at = Some(self.frame + frames);

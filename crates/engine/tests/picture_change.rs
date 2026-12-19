@@ -1,5 +1,6 @@
 //! A picture change end to end: the script's `tag` call reaches the natives, the engine changes the scene, and the
-//! draw lists show the transition and then the new picture alone.
+//! draw lists show the transition and then the new picture alone. The script waits inside `<cg>` until the
+//! transition ends, as the PC does (research/cg-blocking.md).
 
 use engine::{Engine, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -85,11 +86,9 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
     let mut tags = Tags::default();
 
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
-    assert_eq!(tags.0, ["cg", "layer"]);
+    assert_eq!(tags.0, ["cg"], "the script blocks inside <cg>");
     assert_eq!(engine.changes.len(), 1);
-    assert_eq!(engine.end, Some(engine::End::Script));
-    let unknown: Vec<_> = engine.natives.unknown.keys().collect();
-    assert_eq!(unknown, [&natives::Unknown::Tag("layer".into())]);
+    assert_eq!(engine.end, None);
     assert_eq!(
         first.passes.len(),
         2,
@@ -102,9 +101,15 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
 
     // 100 ms is three frames at 30 per second: frame 3 shows the picture alone.
     let mut last = first;
-    for _ in 1..=3 {
+    for frame in 1..=3 {
         last = engine.step(&mut tags, &mut Fixed).unwrap();
+        let resumed = frame == 3;
+        assert_eq!(tags.0.len() == 2, resumed, "frame {frame}");
     }
+    assert_eq!(tags.0, ["cg", "layer"]);
+    assert_eq!(engine.end, Some(engine::End::Script));
+    let unknown: Vec<_> = engine.natives.unknown.keys().collect();
+    assert_eq!(unknown, [&natives::Unknown::Tag("layer".into())]);
     assert_eq!(last.passes.len(), 1);
     let sources: Vec<_> = last.passes[0]
         .quads

@@ -30,6 +30,9 @@ pub enum Wait {
     Dialog(u32),
     /// A choice the input log does not answer, or answers with an option that cannot be picked.
     Unanswered,
+    /// The picture change just commanded, until its transition ends. The PC blocks the script inside `<cg>` for
+    /// at least the transition's `time` (research/cg-blocking.md).
+    Transition,
 }
 
 /// A scene change a native asked for. Durations are in milliseconds.
@@ -90,7 +93,7 @@ impl<'a> Natives<'a> {
         *self.unknown.entry(unknown).or_default() += 1;
     }
 
-    fn tag(&mut self, text: &str, sink: &mut impl Sink) {
+    fn tag(&mut self, text: &str, sink: &mut impl Sink) -> Option<Wait> {
         let (name, attrs) = tag::parse(text);
         sink.event(&Event::Tag {
             name,
@@ -106,7 +109,7 @@ impl<'a> Natives<'a> {
             "cg" => {
                 let Some(src) = attr("src") else {
                     self.count(Unknown::Tag("cg without src".to_owned()));
-                    return;
+                    return None;
                 };
                 self.commands.push(Command::Cg {
                     src: src.to_owned(),
@@ -115,10 +118,12 @@ impl<'a> Natives<'a> {
                         .map(str::to_owned),
                     ms: attr("time").map_or(0, tag::millis),
                 });
+                return Some(Wait::Transition);
             }
             "layerclear" => self.commands.push(Command::LayerClear),
             _ => self.count(Unknown::Tag(name.to_owned())),
         }
+        None
     }
 }
 
@@ -147,7 +152,7 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
         match (function.name.as_str(), args) {
             ("tag", [text, ..]) => {
                 if let Some(text) = self.data(*text) {
-                    self.tag(&text, sink);
+                    outcome.wait = self.tag(&text, sink);
                 }
             }
             ("qj_flag", _) => outcome.value = first,
