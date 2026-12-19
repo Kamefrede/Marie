@@ -5,8 +5,11 @@
 #                                              folder and data*.dat files (read-only)
 #   tools/hw-session.sh push DATA_DIR          copies DATA_DIR's files into ux0:data/marie-bench/, skipping files the
 #                                              Vita already holds with the same size and SHA-256 (job)
+#   tools/hw-session.sh stage RUN_DIR          moves the previous run's control files (inputs.txt, load.dat, ...) out of
+#                                              ux0:data/marie-bench/ into prev/STAMP/, then pushes RUN_DIR's files (job)
 #   tools/hw-session.sh install VPK            uploads VPK to ux0:data/marie-bench-pkg/ and installs it (job)
-#   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID, waits for ux0:data/marie-bench/out/done.txt or
+#   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID (art-bench ARTB*, needing plan.txt, or vita-app LCHK*,
+#                                              needing data4.dat), waits for ux0:data/marie-bench/out/done.txt or
 #                                              TIMEOUT_S, records performance samples and events, then pulls the out/
 #                                              folder (job)
 #   tools/hw-session.sh status [JOB_DIR]       the newest (or given) job's state and log tail
@@ -14,7 +17,7 @@
 #
 # A job runs detached and returns at once; `status` follows it. One job runs at a time. Nothing on the Vita is deleted:
 # a changed input is overwritten (vita-agent keeps the replaced file as a hidden .old copy), and a run first moves the
-# previous run's outputs into ux0:data/marie-bench/prev/STAMP/.
+# previous run's outputs into ux0:data/marie-bench/prev/STAMP/, and stage moves the previous run's control files there.
 # Inputs live in ux0:data/marie-bench/ (push), outputs in ux0:data/marie-bench/out/ (the app writes results.jsonl,
 # done.txt and frames there). Run touches only out/: it archives and pulls that folder and never moves an input.
 # vita-agent has no command that hashes a file already on the Vita, so the PC keeps a ledger of every file it
@@ -36,13 +39,15 @@ jobs="$evidence/jobs"
 bench=ux0:data/marie-bench
 outputs=$bench/out
 pkg_dir=ux0:data/marie-bench-pkg
+# Files the apps read from $bench to pick a run's mode; a file left over from an earlier run changes the next one.
+control_files=(inputs.txt play.txt save.txt load.dat shots.txt compare.txt plan.txt frames.txt global.dat)
 protected_title=P3VB00001
 # No transfer rate has been measured yet; the first upload over 8 MiB replaces this guess in $state/rate.
 assumed_rate=1500000
 call_limit_s="${MARIE_HW_CALL_LIMIT_S:-250}"
 
 die() { echo "hw-session: $*" >&2; exit 1; }
-usage() { sed -n 4,13p "$0" >&2; exit 2; }
+usage() { sed -n 4,17p "$0" >&2; exit 2; }
 note() { echo "[$(date +%H:%M:%S)] $*"; }
 
 # Runs vita-agent and prints only its final JSON line; fails when that line is missing or its status is not ok.
@@ -292,6 +297,33 @@ for i in range(count):
     start_job install "$vpk" "$title"
 }
 
+job_stage() {
+    local run_dir="$1" stamp kind name bytes modified moved=0
+    local -A control=()
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    for name in "${control_files[@]}"; do control[$name]=1; done
+    while IFS=$'\t' read -r kind name bytes modified; do
+        [[ "$kind" != directory && -n "${control[$name]:-}" ]] || continue
+        ((moved++)) || vita_mkdir_p "$bench/prev/$stamp"
+        va fs move "$bench/$name" "$bench/prev/$stamp/$name" >/dev/null
+        note "moved earlier control file $name to prev/$stamp/"
+    done < <(vita_entries "$bench")
+    note "staging $run_dir"
+    job_push "$run_dir"
+}
+
+cmd_stage() {
+    local run_dir="${1:?RUN_DIR}"
+    [[ -d "$run_dir" ]] || die "$run_dir is not a directory"
+    run_dir="$(realpath "$run_dir")"
+    require_config
+    require_connected
+    require_no_run
+    require_no_app
+    echo "stage: $run_dir ($(find -L "$run_dir" -type f | wc -l) files)"
+    start_job stage "$run_dir"
+}
+
 # Moves every file the previous run left in out/ into prev/STAMP/.
 archive_outputs() {
     local stamp="$1" kind name bytes modified moved=0
@@ -352,7 +384,7 @@ job_run() {
 }
 
 cmd_run() {
-    local title="${1:?TITLE_ID}" timeout_s="${2:?TIMEOUT_S}"
+    local title="${1:?TITLE_ID}" timeout_s="${2:?TIMEOUT_S}" needed
     [[ "$title" =~ ^[A-Z0-9]{9}$ ]] || die "TITLE_ID must be 9 uppercase letters or digits"
     [[ "$timeout_s" =~ ^[0-9]+$ ]] && ((timeout_s >= 1 && timeout_s <= 3600)) || die "TIMEOUT_S must be 1..3600"
     refuse_protected "$title"
@@ -360,7 +392,12 @@ cmd_run() {
     require_connected
     require_no_run
     require_no_app
-    vita_exists "$bench/plan.txt" || die "$bench/plan.txt is missing; push the inputs first"
+    case "$title" in
+    ARTB*) needed=plan.txt ;;
+    LCHK*) needed=data4.dat ;;
+    *) die "$title is neither art-bench (ARTB*) nor vita-app (LCHK*)" ;;
+    esac
+    vita_exists "$bench/$needed" || die "$bench/$needed is missing; push the inputs first"
     start_job "run-$title" "$title" "$timeout_s"
 }
 
@@ -448,6 +485,7 @@ cmd_status() {
 case "${1:-}" in
 check) cmd_check ;;
 push) shift; cmd_push "$@" ;;
+stage) shift; cmd_stage "$@" ;;
 install) shift; cmd_install "$@" ;;
 run) shift; cmd_run "$@" ;;
 status) shift; cmd_status "$@" ;;
