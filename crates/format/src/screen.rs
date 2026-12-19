@@ -9,25 +9,25 @@ use crate::svg::attribute;
 use crate::tf::{Frame, Transform};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Screen<'a> {
+pub struct Screen {
     /// The root's declared `width`/`height`, `px` dropped.
     pub size: [f32; 2],
-    pub nodes: Vec<Node<'a>>,
+    pub nodes: Vec<Node>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Node<'a> {
-    pub id: Option<&'a str>,
+pub struct Node {
+    pub id: Option<String>,
     /// Inside `<defs>`: found by id, never drawn in place.
     pub defined: bool,
-    pub kind: Kind<'a>,
+    pub kind: Kind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Kind<'a> {
+pub enum Kind {
     /// `rect` is x, y, width, height in the parent's units.
     Image {
-        href: &'a str,
+        href: String,
         rect: [f32; 4],
         opacity: f32,
         /// `filter='url(#Add)'`: the file's `Add` filter, a screen blend.
@@ -35,19 +35,19 @@ pub enum Kind<'a> {
     },
     /// Draws the node `href` (`#id`) names, placed by its own `transform` alone.
     Use {
-        href: &'a str,
+        href: String,
         transform: Transform,
         animate: Option<Animate>,
     },
     Group {
         transform: Transform,
         opacity: f32,
-        children: Vec<Node<'a>>,
+        children: Vec<Node>,
     },
     /// `ui:button`: the hit box and each state attribute (`off`, `off_focus`, ...) with the `#id` it shows.
     Button {
         rect: [f32; 4],
-        states: Vec<(&'a str, &'a str)>,
+        states: Vec<(&'static str, String)>,
     },
 }
 
@@ -64,9 +64,9 @@ pub struct Animate {
 
 /// The first element of `nodes`, at any depth, with id `id`.
 #[must_use]
-pub fn find<'s, 'a>(nodes: &'s [Node<'a>], id: &str) -> Option<&'s Node<'a>> {
+pub fn find<'s>(nodes: &'s [Node], id: &str) -> Option<&'s Node> {
     nodes.iter().find_map(|node| {
-        if node.id == Some(id) {
+        if node.id.as_deref() == Some(id) {
             return Some(node);
         }
         match &node.kind {
@@ -77,7 +77,7 @@ pub fn find<'s, 'a>(nodes: &'s [Node<'a>], id: &str) -> Option<&'s Node<'a>> {
 }
 
 /// Each open group's attributes and inside-`<defs>` flag, with its children so far. The bottom entry is the document.
-type Group<'a> = Vec<(Option<(&'a str, bool)>, Vec<Node<'a>>)>;
+type Group<'a> = Vec<(Option<(&'a str, bool)>, Vec<Node>)>;
 
 const STATES: [&str; 10] = [
     "on",
@@ -96,9 +96,9 @@ const STATES: [&str; 10] = [
 ///
 /// # Errors
 /// What is malformed: a tag never closed, a number or transform that does not parse.
-pub fn parse<'a>(text: &'a str) -> Result<Screen<'a>, String> {
+pub fn parse(text: &str) -> Result<Screen, String> {
     let mut size = None;
-    let mut open: Group<'a> = vec![(None, Vec::new())];
+    let mut open: Group<'_> = vec![(None, Vec::new())];
     let mut defs = 0_usize;
     // Depth of an element whose content is skipped (filter, animate, script), with its name.
     let mut skipping: Option<(&str, usize)> = None;
@@ -145,10 +145,14 @@ pub fn parse<'a>(text: &'a str) -> Result<Screen<'a>, String> {
             .last()
             .is_some_and(|(group, _)| group.is_some_and(|(_, defined)| defined));
         let defined = defs > 0 && !inside_defined;
-        let id = attribute(body, "id");
-        let push = |open: &mut Group<'a>, kind: Kind<'a>| {
+        let id = attribute(body, "id").map(str::to_owned);
+        let push = |open: &mut Group<'_>, kind: Kind| {
             if let Some((_, nodes)) = open.last_mut() {
-                nodes.push(Node { id, defined, kind });
+                nodes.push(Node {
+                    id: id.clone(),
+                    defined,
+                    kind,
+                });
             }
         };
         match name {
@@ -165,26 +169,9 @@ pub fn parse<'a>(text: &'a str) -> Result<Screen<'a>, String> {
             "g" => open.push((Some((body, defined)), Vec::new())),
             "image" | "ui:button" => push(&mut open, leaf(name, body)?),
             "use" => {
-                let mut animate = None;
-                if !empty {
-                    let (content, after) = rest.split_once("</use>").ok_or("a use never closed")?;
-                    animate = content
-                        .find("<animate ")
-                        .map(|at| {
-                            let tag = &content[at + 1..];
-                            opacity_animate(tag.split('>').next().unwrap_or(tag))
-                        })
-                        .transpose()?;
-                    rest = after;
-                }
-                push(
-                    &mut open,
-                    Kind::Use {
-                        href: attribute(body, "xlink:href").ok_or("a use without xlink:href")?,
-                        transform: transform(body)?,
-                        animate,
-                    },
-                );
+                let (kind, after) = use_element(body, rest, empty)?;
+                rest = after;
+                push(&mut open, kind);
             }
             _ if !empty => skipping = Some((name, 1)),
             _ => {}
@@ -198,11 +185,38 @@ pub fn parse<'a>(text: &'a str) -> Result<Screen<'a>, String> {
     Ok(Screen { size, nodes })
 }
 
+/// A `<use>` and the text after it: its own `</use>` and `<animate>` when it is not empty.
+fn use_element<'t>(body: &str, rest: &'t str, empty: bool) -> Result<(Kind, &'t str), String> {
+    let (animate, after) = if empty {
+        (None, rest)
+    } else {
+        let (content, tail) = rest.split_once("</use>").ok_or("a use never closed")?;
+        let animate = content
+            .find("<animate ")
+            .map(|at| {
+                let tag = &content[at + 1..];
+                opacity_animate(tag.split('>').next().unwrap_or(tag))
+            })
+            .transpose()?;
+        (animate, tail)
+    };
+    let kind = Kind::Use {
+        href: attribute(body, "xlink:href")
+            .ok_or("a use without xlink:href")?
+            .to_owned(),
+        transform: transform(body)?,
+        animate,
+    };
+    Ok((kind, after))
+}
+
 /// An `<image>` or `ui:button`.
-fn leaf<'a>(name: &str, body: &'a str) -> Result<Kind<'a>, String> {
+fn leaf(name: &str, body: &str) -> Result<Kind, String> {
     if name == "image" {
         return Ok(Kind::Image {
-            href: attribute(body, "xlink:href").ok_or("an image without xlink:href")?,
+            href: attribute(body, "xlink:href")
+                .ok_or("an image without xlink:href")?
+                .to_owned(),
             rect: rect(body)?,
             opacity: number_or(body, "opacity", 1.0)?,
             add: attribute(body, "filter") == Some("url(#Add)"),
@@ -212,7 +226,7 @@ fn leaf<'a>(name: &str, body: &'a str) -> Result<Kind<'a>, String> {
         rect: rect(body)?,
         states: STATES
             .into_iter()
-            .filter_map(|state| Some((state, attribute(body, state)?)))
+            .filter_map(|state| Some((state, attribute(body, state)?.to_owned())))
             .collect(),
     })
 }
@@ -250,7 +264,7 @@ fn close_group(open: &mut Group<'_>) -> Result<(), String> {
         return Err("a </g> with no open group".to_owned());
     };
     let node = Node {
-        id: attribute(body, "id"),
+        id: attribute(body, "id").map(str::to_owned),
         defined,
         kind: Kind::Group {
             transform: transform(body)?,
@@ -350,7 +364,10 @@ mod tests {
             button.kind,
             Kind::Button {
                 rect: [12.0, 21.0, 26.0, 38.0],
-                states: vec![("off", "#a_normal"), ("off_over", "#a_over")],
+                states: vec![
+                    ("off", "#a_normal".to_owned()),
+                    ("off_over", "#a_over".to_owned())
+                ],
             }
         );
         let Kind::Group { children, .. } = &find(&screen.nodes, "a_over").unwrap().kind else {

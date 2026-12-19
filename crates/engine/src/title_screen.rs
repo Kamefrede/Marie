@@ -22,7 +22,8 @@ const G_EX: bool = false;
 const FPS: f32 = 30.0;
 
 pub struct TitleScreen {
-    svg: Option<String>,
+    /// `title.svg`, parsed once: in `Vita3K` a parse took 544 us against 89 us for a frame's resolve.
+    screen: Option<screen::Screen>,
     /// The button the pad and Return act on.
     pub focus: Button,
     /// The button under the pointer.
@@ -40,7 +41,7 @@ impl TitleScreen {
     #[must_use]
     pub const fn new(frame: u64) -> Self {
         Self {
-            svg: None,
+            screen: None,
             focus: title::FOCUSED,
             over: None,
             entered: [frame; BUTTONS.len()],
@@ -63,21 +64,18 @@ impl TitleScreen {
                 reported.push(error);
             }
         };
-        if self.svg.is_none() {
+        if self.screen.is_none() {
             match pictures.screen(SVG) {
-                Ok(text) => self.svg = text,
+                Ok(Some(text)) => match screen::parse(&text) {
+                    Ok(parsed) => self.screen = Some(parsed),
+                    Err(error) => report(&mut self.reported, format!("{SVG}: {error}")),
+                },
+                Ok(None) => {}
                 Err(error) => report(&mut self.reported, error),
             }
         }
-        let Some(svg) = self.svg.as_deref() else {
+        let Some(parsed) = &self.screen else {
             return &self.layers;
-        };
-        let parsed = match screen::parse(svg) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                report(&mut self.reported, format!("{SVG}: {error}"));
-                return &self.layers;
-            }
         };
         let state = |id: &str| {
             let Some(index) = id
@@ -96,7 +94,7 @@ impl TitleScreen {
             let frames = frame.saturating_sub(self.entered[index]);
             (name, to_f32(frames) / FPS)
         };
-        for placed in scene::screen::resolve(&parsed, state) {
+        for placed in scene::screen::resolve(parsed, state) {
             let name = placed
                 .href
                 .trim_start_matches("./")

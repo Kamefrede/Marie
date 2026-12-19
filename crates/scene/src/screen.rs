@@ -24,10 +24,10 @@ pub struct Placed<'a> {
 /// The state is an attribute name such as `off_focus`, with the seconds since the button entered it. A state's `<animate>`s run from that entry (**assumed**: the SVG's `begin='0'`
 /// read as the moment the state group shows; not traced on the PC).
 #[must_use]
-pub fn resolve<'a>(
-    screen: &Screen<'a>,
+pub fn resolve(
+    screen: &Screen,
     state: impl Fn(&str) -> (&'static str, f32),
-) -> Vec<Placed<'a>> {
+) -> Vec<Placed<'_>> {
     let mut walk = Walk {
         all: &screen.nodes,
         states: Vec::new(),
@@ -40,7 +40,7 @@ pub fn resolve<'a>(
 }
 
 struct Walk<'s, 'a, F> {
-    all: &'s [Node<'a>],
+    all: &'a [Node],
     /// The ids a button state names: drawn only by their button.
     states: Vec<&'a str>,
     state: &'s F,
@@ -48,7 +48,7 @@ struct Walk<'s, 'a, F> {
 }
 
 impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
-    fn collect_states(&mut self, nodes: &[Node<'a>]) {
+    fn collect_states(&mut self, nodes: &'a [Node]) {
         for node in nodes {
             match &node.kind {
                 Kind::Button { states, .. } => self
@@ -60,17 +60,23 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         }
     }
 
-    fn nodes(&mut self, nodes: &[Node<'a>], at: Transform, opacity: f32, clock: f32) {
-        let shown: Vec<&Node<'a>> = nodes
+    fn nodes(&mut self, nodes: &'a [Node], at: Transform, opacity: f32, clock: f32) {
+        let shown: Vec<&Node> = nodes
             .iter()
-            .filter(|node| !node.defined && !node.id.is_some_and(|id| self.states.contains(&id)))
+            .filter(|node| {
+                !node.defined
+                    && !node
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| self.states.contains(&id))
+            })
             .collect();
         for node in shown {
             self.node(node, at, opacity, clock);
         }
     }
 
-    fn node(&mut self, node: &Node<'a>, at: Transform, opacity: f32, clock: f32) {
+    fn node(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
         let all = self.all;
         let target = |href: &str| href.strip_prefix('#').and_then(|id| find(all, id));
         match &node.kind {
@@ -107,7 +113,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 children,
             } => self.nodes(children, then(at, *transform), opacity * own, clock),
             Kind::Button { states, .. } => {
-                let (wanted, since) = (self.state)(node.id.unwrap_or_default());
+                let (wanted, since) = (self.state)(node.id.as_deref().unwrap_or_default());
                 let shown = states
                     .iter()
                     .find(|(name, _)| *name == wanted)
