@@ -15,6 +15,7 @@ pub const PICTURE_BUDGET: usize = 192 << 20;
 pub const PICTURE_ESTIMATE: usize = 70 * 256 * 256;
 
 struct Entry {
+    key: String,
     bytes: usize,
     textures: Vec<TextureId>,
     /// The last frame the key was pinned on, so the last frame that could have drawn its textures.
@@ -23,9 +24,12 @@ struct Entry {
 
 pub struct Residency {
     budget: usize,
-    entries: BTreeMap<String, Entry>,
-    /// The key each resident texture belongs to, so a frame marks only the keys its textures name.
-    owners: HashMap<TextureId, String>,
+    /// Resident keys by slot; a slot is reused once its key is evicted.
+    entries: Vec<Option<Entry>>,
+    slots: HashMap<String, usize>,
+    /// The slot owning each resident texture, indexed by texture id, so a frame marks only the keys its textures
+    /// name without hashing.
+    owners: Vec<Option<usize>>,
     resident: usize,
     /// Keys requested and not inserted yet, with the bytes each is expected to take.
     loading: BTreeMap<String, usize>,
@@ -44,8 +48,9 @@ impl Residency {
     pub fn new(budget: usize) -> Self {
         Self {
             budget,
-            entries: BTreeMap::new(),
-            owners: HashMap::new(),
+            entries: Vec::new(),
+            slots: HashMap::new(),
+            owners: Vec::new(),
             resident: 0,
             loading: BTreeMap::new(),
             ahead: BTreeSet::new(),
@@ -63,7 +68,7 @@ impl Residency {
 
     #[must_use]
     pub fn is_resident(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
+        self.slots.contains_key(key)
     }
 
     /// Records that the current frame asked for `key`, pinning it for this frame.
@@ -79,15 +84,16 @@ impl Residency {
     /// Whether a lookahead may request `key`, expected to take `bytes`: the pinned and loading bytes plus `bytes`
     /// stay within the budget. Pins `key` for the lookahead when it may.
     pub fn admit_ahead(&mut self, key: &str, bytes: usize) -> bool {
-        if self.entries.contains_key(key) || self.loading.contains_key(key) {
+        if self.slots.contains_key(key) || self.loading.contains_key(key) {
             self.ahead.insert(key.to_owned());
             return true;
         }
         let pinned: usize = self
             .entries
             .iter()
-            .filter(|(key, entry)| self.pinned(key, entry))
-            .map(|(_, entry)| entry.bytes)
+            .flatten()
+            .filter(|entry| self.pinned(entry))
+            .map(|entry| entry.bytes)
             .sum();
         let loading: usize = self.loading.values().sum();
         if pinned + loading + bytes > self.budget {
@@ -111,22 +117,32 @@ impl Residency {
     /// Records `key` as resident on `frame` with its textures and their bytes.
     pub fn insert(&mut self, key: &str, bytes: usize, textures: Vec<TextureId>, frame: u64) {
         self.loading.remove(key);
-        if let Some(old) = self.entries.remove(key) {
-            self.resident -= old.bytes;
-            self.retire(frame, old.textures);
+        if let Some(&slot) = self.slots.get(key) {
+            self.remove(slot, Some(frame));
+        }
+        let slot = self
+            .entries
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(self.entries.len());
+        if slot == self.entries.len() {
+            self.entries.push(None);
         }
         self.resident += bytes;
         for texture in &textures {
-            self.owners.insert(*texture, key.to_owned());
+            let index = owner_index(*texture);
+            if index >= self.owners.len() {
+                self.owners.resize(index + 1, None);
+            }
+            self.owners[index] = Some(slot);
         }
-        self.entries.insert(
-            key.to_owned(),
-            Entry {
-                bytes,
-                textures,
-                used: frame,
-            },
-        );
+        self.slots.insert(key.to_owned(), slot);
+        self.entries[slot] = Some(Entry {
+            key: key.to_owned(),
+            bytes,
+            textures,
+            used: frame,
+        });
     }
 
     /// Ends `frame`: keys holding a texture in `referenced` are marked used, and unpinned keys are evicted least
@@ -138,19 +154,21 @@ impl Residency {
     ) -> Vec<String> {
         let mut previous = None;
         for texture in referenced {
-            let Some(key) = self.owners.get(&texture) else {
+            let Some(&Some(slot)) = self.owners.get(owner_index(texture)) else {
                 continue;
             };
-            if previous == Some(key) {
+            if previous == Some(slot) {
                 continue;
             }
-            previous = Some(key);
-            if let Some(entry) = self.entries.get_mut(key) {
+            previous = Some(slot);
+            if let Some(Some(entry)) = self.entries.get_mut(slot) {
                 entry.used = frame;
             }
         }
         for key in self.asked.iter().chain(&self.ahead) {
-            if let Some(entry) = self.entries.get_mut(key) {
+            if let Some(&slot) = self.slots.get(key)
+                && let Some(Some(entry)) = self.entries.get_mut(slot)
+            {
                 entry.used = frame;
             }
         }
@@ -158,20 +176,17 @@ impl Residency {
         self.last = Some(frame);
         let mut evicted = Vec::new();
         while self.resident > self.budget {
-            let oldest = self
-                .entries
-                .iter()
+            let oldest = (0..self.entries.len())
+                .filter_map(|slot| Some((slot, self.entries[slot].as_ref()?)))
                 .filter(|(_, entry)| entry.used < frame)
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(key, _)| key.clone());
-            let Some(key) = oldest else {
+                .min_by(|(_, a), (_, b)| (a.used, &a.key).cmp(&(b.used, &b.key)))
+                .map(|(slot, _)| slot);
+            let Some(slot) = oldest else {
                 break;
             };
-            if let Some(entry) = self.entries.remove(&key) {
-                self.resident -= entry.bytes;
-                self.retire(entry.used, entry.textures);
+            if let Some(key) = self.remove(slot, None) {
+                evicted.push(key);
             }
-            evicted.push(key);
         }
         evicted
     }
@@ -187,15 +202,29 @@ impl Residency {
             .collect()
     }
 
-    /// Retires `textures`, last drawable on frame `fence`.
-    fn retire(&mut self, fence: u64, textures: Vec<TextureId>) {
-        for texture in &textures {
-            self.owners.remove(texture);
+    /// Removes `slot`'s key and retires its textures, last drawable on frame `fence`, or on the last frame the key
+    /// was used when `fence` is None. Returns the key.
+    fn remove(&mut self, slot: usize, fence: Option<u64>) -> Option<String> {
+        let entry = self.entries.get_mut(slot)?.take()?;
+        self.slots.remove(&entry.key);
+        self.resident -= entry.bytes;
+        for texture in &entry.textures {
+            if let Some(owner) = self.owners.get_mut(owner_index(*texture)) {
+                *owner = None;
+            }
         }
-        self.retired.push((fence, textures));
+        let fence = fence.unwrap_or(entry.used);
+        self.retired.push((fence, entry.textures));
+        Some(entry.key)
     }
 
-    fn pinned(&self, key: &str, entry: &Entry) -> bool {
-        self.last == Some(entry.used) || self.asked.contains(key) || self.ahead.contains(key)
+    fn pinned(&self, entry: &Entry) -> bool {
+        self.last == Some(entry.used)
+            || self.asked.contains(&entry.key)
+            || self.ahead.contains(&entry.key)
     }
+}
+
+fn owner_index(texture: TextureId) -> usize {
+    usize::try_from(texture.0).unwrap_or(usize::MAX)
 }
