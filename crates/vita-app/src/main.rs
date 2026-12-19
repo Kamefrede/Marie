@@ -762,7 +762,7 @@ mod vita {
         let mut times = create(&format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,submit_us,resident_bytes"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,submit_us,resident_bytes"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -796,16 +796,21 @@ mod vita {
             let mut list = engine.step(&mut writer, &mut loader)?;
             loader.end_frame(frame, engine.textures());
             let stepped = process_time_us();
-            text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
+            text.typeset(&exec, &engine.page)?;
+            let typeset = process_time_us();
+            text.upload(&mut loader.renderer)?;
+            text.extend(&mut list);
             let texted = process_time_us();
             loader.submit(frame, &list)?;
             let submitted = process_time_us();
             writeln!(
                 times,
-                "{frame},{},{},{},{},{}",
+                "{frame},{},{},{},{},{},{},{}",
                 stepped - started - loader.load_us,
                 loader.load_us,
                 texted - stepped,
+                typeset - stepped,
+                texted - typeset,
                 submitted - texted,
                 loader.residency.resident()
             )

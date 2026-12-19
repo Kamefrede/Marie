@@ -389,7 +389,7 @@ impl Window {
     /// was laid out again into [`Window::records`].
     ///
     /// # Errors
-    /// As [`Window::records`], or when the atlas fails to rasterise or upload.
+    /// As [`Window::typeset`] and [`Window::upload`].
     pub fn draw<R: gfx::Renderer>(
         &mut self,
         exec: &format::exec::Exec,
@@ -400,20 +400,48 @@ impl Window {
     where
         R::Error: core::fmt::Debug,
     {
-        let changed = messages != self.shown;
-        if changed {
-            self.records = self.records(exec, messages)?;
-            self.quads = self
-                .typesetter
-                .quads(&self.records, self.atlas, DISPLAY_SCALE, self.offset)
-                .map_err(|error| format!("page of messages {messages:?}: {error:?}"))?;
-            if self.typesetter.atlas.take_dirty() {
-                renderer
-                    .update(self.atlas, self.typesetter.atlas.rgba())
-                    .map_err(|error| format!("glyph atlas: {error:?}"))?;
-            }
-            messages.clone_into(&mut self.shown);
+        let changed = self.typeset(exec, messages)?;
+        self.upload(renderer)?;
+        self.extend(list);
+        Ok(changed)
+    }
+
+    /// Lays out the page of `messages` and rasterises its new glyphs into the atlas, when the page changed since the
+    /// last call. True when it changed.
+    ///
+    /// # Errors
+    /// As [`Window::records`], or when the atlas fails to rasterise.
+    pub fn typeset(&mut self, exec: &format::exec::Exec, messages: &[u32]) -> Result<bool, String> {
+        if messages == self.shown {
+            return Ok(false);
         }
+        self.records = self.records(exec, messages)?;
+        self.quads = self
+            .typesetter
+            .quads(&self.records, self.atlas, DISPLAY_SCALE, self.offset)
+            .map_err(|error| format!("page of messages {messages:?}: {error:?}"))?;
+        messages.clone_into(&mut self.shown);
+        Ok(true)
+    }
+
+    /// Uploads the atlas when [`Window::typeset`] changed it.
+    ///
+    /// # Errors
+    /// When `renderer` fails to replace the atlas texture.
+    pub fn upload<R: gfx::Renderer>(&mut self, renderer: &mut R) -> Result<(), String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        if self.typesetter.atlas.take_dirty() {
+            renderer
+                .update(self.atlas, self.typesetter.atlas.rgba())
+                .map_err(|error| format!("glyph atlas: {error:?}"))?;
+        }
+        Ok(())
+    }
+
+    /// Adds the shown page's quads to the frame's display pass.
+    pub fn extend(&self, list: &mut gfx::DrawList) {
         if let Some(display) = list
             .passes
             .iter_mut()
@@ -421,7 +449,6 @@ impl Window {
         {
             display.quads.extend_from_slice(&self.quads);
         }
-        Ok(changed)
     }
 }
 
