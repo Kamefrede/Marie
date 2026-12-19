@@ -55,7 +55,12 @@
 //!
 //! So with a plan, the proxy also patches the exe's `USER32` imports: `GetAsyncKeyState` ORs in the plan's held
 //! buttons and keys, `GetCursorPos` returns the plan's last click point, and `GetActiveWindow` returns the `APP`
-//! window when the real call returns null. Real input passes through. Each injected change is an `input_state` event.
+//! window unless the real answer is `APP` or one of its own windows (parent `APP`, such as a dialog). Real input
+//! passes through. Each injected change is an `input_state` event, each change of the real answer an `active_real`.
+//!
+//! The engine also paces frames on `GetActiveWindow`: its tick `0x53e200` renders at 15 fps instead of the `FPS`
+//! setting unless `0x53e540` (active is `APP` or a child of it) holds. Recorder 18 ran at 15 fps from 4 s on, with the
+//! old null-only override, so the real answer was another window; the trace now names it.
 #![allow(unsafe_code)]
 
 use core::ffi::CStr;
@@ -72,8 +77,8 @@ use windows_sys::Win32::System::Power::{
 use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClientRect, GetWindowThreadProcessId, PostMessageW, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    FindWindowExW, GetClassNameW, GetClientRect, GetParent, GetWindowThreadProcessId, PostMessageW,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
 use crate::{iat, trace};
@@ -107,6 +112,8 @@ static CURSOR_Y: AtomicI32 = AtomicI32::new(0);
 /// The `APP` window once found, as an address; 0 until then.
 static APP_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_OVERRIDES: AtomicU32 = AtomicU32::new(0);
+/// The last real `GetActiveWindow` answer, as an address.
+static ACTIVE_REAL: AtomicUsize = AtomicUsize::new(0);
 
 enum Action {
     Click {
@@ -557,24 +564,60 @@ extern "system" fn cursor_pos_hook(point: *mut POINT) -> i32 {
     1
 }
 
-/// The real active window, or the `APP` window when the real call says another thread's window is active: the
-/// engine reads held input only while it believes it is active.
+/// The real active window when it is `APP` or one of its own windows, else the `APP` window: the engine reads held
+/// input and renders at its full frame rate only while it believes it is active.
 extern "system" fn active_window_hook() -> HWND {
     let original = GET_ACTIVE_WINDOW
         .get()
         .expect("the original is stored before the slot is swapped");
     let real = original();
-    if !real.is_null() {
+    let app = app_window();
+    if ACTIVE_REAL.swap(real.expose_provenance(), Ordering::Relaxed) != real.expose_provenance() {
+        log_active_real(real, app);
+    }
+    if app.is_null() || real == app {
         return real;
     }
-    let app = app_window();
-    if !app.is_null() && ACTIVE_OVERRIDES.fetch_add(1, Ordering::Relaxed) == 0 {
+    // SAFETY: GetParent accepts any handle, null or stale included, and returns null for those.
+    if !real.is_null() && unsafe { GetParent(real) } == app {
+        return real;
+    }
+    if ACTIVE_OVERRIDES.fetch_add(1, Ordering::Relaxed) == 0 {
         trace::event(&format!(
             "\"ev\":\"input_state\",\"active_override\":\"{:#x}\"",
             app.expose_provenance()
         ));
     }
     app
+}
+
+fn log_active_real(real: HWND, app: HWND) {
+    let mut class = [0u16; 64];
+    let mut process = 0;
+    let (length, parent) = if real.is_null() {
+        (0, core::ptr::null_mut())
+    } else {
+        // SAFETY: `class` is writable for its stated length; a stale handle makes these calls fail, not fault.
+        unsafe {
+            GetWindowThreadProcessId(real, &raw mut process);
+            (GetClassNameW(real, class.as_mut_ptr(), 64), GetParent(real))
+        }
+    };
+    let class = String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or(0)]);
+    // SAFETY: no preconditions.
+    let own = process == unsafe { GetCurrentProcessId() };
+    trace::event(&format!(
+        "\"ev\":\"active_real\",\"hwnd\":\"{:#x}\",\"class\":{},\"own_process\":{own},\"parent\":\"{:#x}\",\"app\":\"{:#x}\"",
+        real.expose_provenance(),
+        trace::string(&class),
+        parent.expose_provenance(),
+        app.expose_provenance()
+    ));
+}
+
+/// Overrides of the real `GetActiveWindow` answer so far.
+pub fn active_overrides() -> u32 {
+    ACTIVE_OVERRIDES.load(Ordering::Relaxed)
 }
 
 /// The `APP` window, found once and cached.

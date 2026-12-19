@@ -119,6 +119,8 @@ struct Shown {
 #[derive(Default)]
 struct State {
     objects: HashMap<usize, Shown>,
+    /// The object whose page started last.
+    latest: usize,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -174,6 +176,7 @@ pub unsafe fn enable(
 /// `text.rs` logged a new page on `object`: its reveal starts over.
 pub fn page(object: usize, page: u32, records: usize, count: usize) {
     with_state(|state| {
+        state.latest = object;
         let range = state
             .objects
             .get(&object)
@@ -221,6 +224,21 @@ pub fn drawn(record: usize) {
         shown.fresh += 1;
         shown.highest = shown.highest.max(Some(index));
     });
+}
+
+/// The last started page's `"page"`, `"revealed"` and `"glyphs"` fields, for the once-a-second `watch`.
+pub fn progress() -> String {
+    with_state(|state| {
+        state.objects.get(&state.latest).map_or_else(
+            || "\"page\":null,\"revealed\":0,\"glyphs\":0".to_owned(),
+            |shown| {
+                format!(
+                    "\"page\":{},\"revealed\":{},\"glyphs\":{}",
+                    shown.page, shown.drawn_count, shown.count
+                )
+            },
+        )
+    })
 }
 
 /// Presents so far.

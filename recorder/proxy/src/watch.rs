@@ -1,12 +1,14 @@
 //! Once a second (real time), one `watch` event with the engine flags that decide whether the prologue's movie wait
 //! ends (`research/pc-reference-hooks.md`, "What ends the movie wait"). Reads only; a thread of the proxy's own.
-//! It also carries `frames`, the Presents so far (`reveal.rs`), so a stalled or spinning render loop shows.
+//! It also carries `frames`, the Presents so far, and the last started page with its glyphs revealed (`reveal.rs`),
+//! so a stalled reveal or a 15 fps engine shows without a timeline; `active_overrides` counts `GetActiveWindow`
+//! answers the input plan replaced (`input.rs`).
 //! Every tenth tick it also flushes the archives' `io_file` summaries (`startup::flush_io`).
 #![allow(unsafe_code)]
 
 use std::time::Duration;
 
-use crate::{iat, reference, reveal, startup, trace};
+use crate::{iat, input, reference, reveal, startup, trace};
 
 /// Name and VA of each watched `u32`, all in `.data` (VA `0x7ae000`, virtual size `0x168aa8`).
 const FLAGS: [(&str, usize); 8] = [
@@ -63,8 +65,10 @@ fn run() {
             })
             .collect();
         trace::event(&format!(
-            "\"ev\":\"watch\",\"frames\":{},{}",
+            "\"ev\":\"watch\",\"frames\":{},{},\"active_overrides\":{},{}",
             reveal::frames(),
+            reveal::progress(),
+            input::active_overrides(),
             fields.join(",")
         ));
     }
