@@ -189,6 +189,35 @@ impl gfx::Renderer for Renderer {
         Ok(TextureId(index))
     }
 
+    fn update(&mut self, texture: TextureId, rgba: &[u8]) -> Result<(), String> {
+        let texture = usize::try_from(texture.0)
+            .ok()
+            .and_then(|index| self.textures.get(index))
+            .ok_or_else(|| format!("texture {} is unknown", texture.0))?;
+        let size = texture.size();
+        if usize::try_from(u64::from(size.width) * u64::from(size.height) * 4).ok()
+            != Some(rgba.len())
+        {
+            return Err(format!(
+                "{} bytes are not a {}x{} RGBA image",
+                rgba.len(),
+                size.width,
+                size.height
+            ));
+        }
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width * 4),
+                rows_per_image: None,
+            },
+            size,
+        );
+        Ok(())
+    }
+
     fn submit(&mut self, list: &DrawList) -> Result<(), String> {
         let mut encoder = self
             .device

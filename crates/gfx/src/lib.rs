@@ -99,6 +99,12 @@ pub trait Renderer {
     /// When `rgba` is not that size, or the backend cannot hold the texture.
     fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, Self::Error>;
 
+    /// Replaces every texel of `texture`, an [`Renderer::upload`]ed texture, with `rgba` of the same size.
+    ///
+    /// # Errors
+    /// When the texture is unknown, `rgba` is not its size, or the backend fails.
+    fn update(&mut self, texture: TextureId, rgba: &[u8]) -> Result<(), Self::Error>;
+
     /// Draws one frame and presents it.
     ///
     /// # Errors

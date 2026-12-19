@@ -20,6 +20,7 @@ use vitasdk_sys::{
     sceGxmShaderPatcherCreateFragmentProgram, sceGxmShaderPatcherCreateVertexProgram,
     sceGxmShaderPatcherRegisterProgram, sceGxmShaderPatcherReleaseFragmentProgram,
     sceGxmShaderPatcherReleaseVertexProgram, sceGxmShaderPatcherUnregisterProgram,
+    sceGxmTextureGetHeight, sceGxmTextureGetWidth,
 };
 
 use super::{
@@ -388,6 +389,36 @@ impl gfx::Renderer for Renderer {
         u32::try_from(state.textures.len() - 2)
             .map(TextureId)
             .map_err(|_| Error::Invalid("too many textures"))
+    }
+
+    fn update(&mut self, texture: TextureId, rgba: &[u8]) -> Result<(), Error> {
+        // The GPU may still read the texture for the last frame.
+        self.wait_idle();
+        let (texture, block) = usize::try_from(texture.0)
+            .ok()
+            .and_then(|index| self.draw_list_state().ok()?.textures.get_mut(index + 1))
+            .ok_or(Error::Invalid("unknown texture"))?;
+        let Some(block) = block else {
+            return Err(Error::Invalid(
+                "texture shares its memory and cannot be replaced",
+            ));
+        };
+        // SAFETY: `texture` is a live texture this renderer initialised.
+        let (width, height) = unsafe {
+            (
+                sceGxmTextureGetWidth(texture),
+                sceGxmTextureGetHeight(texture),
+            )
+        };
+        let row_bytes = width as usize * 4;
+        if rgba.len() != row_bytes * height as usize {
+            return Err(Error::Invalid("texture bytes do not match its size"));
+        }
+        let stride = width.next_multiple_of(8) as usize * 4;
+        for (row, texels) in rgba.chunks_exact(row_bytes).enumerate() {
+            block.write(row * stride, texels)?;
+        }
+        Ok(())
     }
 
     fn submit(&mut self, list: &DrawList) -> Result<(), Error> {
