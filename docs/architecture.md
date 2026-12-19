@@ -37,6 +37,7 @@ visible and fenced.
 |---|---|---|---|
 | `format` | Pure parsers over `&[u8]`: LIBP index (the archive container), CFI cipher (the archives' block cipher; Camellia later), DZI (tiled picture descriptors), `exec.dat`, the XML/SVG tokenizer, CSV, `malie.ini`, `.tf` sidecars (per-picture framing for the 16:9 and 4:3 aspect modes) | nothing | do I/O, allocate per block in hot loops |
 | `codec` | Thin wrappers over third-party decoders: PNG, WebP, Ogg Vorbis. One function per format, output into a caller-owned buffer | `format`, the decoder crates (§6) | know about textures or GPUs |
+| `audio` | The mixer: BGM, SE, voice and system-voice channels, linear volume and fades, a clamped stereo mix at the PCM's rate (no resampling). Fed decoded PCM; publishes each channel's position and an underrun count (§2.6) | `codec` | do I/O, spawn threads, read a clock |
 | `glyph` | Glyph outlines and coverage as the PC draws them: the FreeType binding (`face`, the crate's only unsafe code) loads unhinted CFF outlines with stem darkening on, and `raster`, a safe port of FreeType 2.7.1's smooth rasteriser (`#![forbid(unsafe_code)]`), turns them into 8-bit coverage (§6) | `freetype-sys` | know about textures or GPUs, expose FreeType handles |
 | `gfx` | Renderer interface: texture handles, the draw list, capture slots, programs and blend modes. Types and one trait, no logic | nothing | depend on the scene |
 | `trace` | Trace and input-log event types and a hand-formatted JSON Lines writer | nothing | read, align or diff traces |
@@ -49,8 +50,8 @@ visible and fenced.
 | `title` | The Dies irae title screen, native Rust copied from `title.nut` (§2.4) | `vm`, `scene` | — |
 | `engine` | **Thin.** The frame step and the wiring of the crates above. The `Platform` traits. The input log and compare mode (§3.5) | all of the above | own logic another crate could own |
 | `render-wgpu` | `gfx::Renderer` on wgpu (§2.6) | `gfx`, wgpu | — |
-| `platform-desktop` | Desktop `Platform`: files, threads with decrypt and decode workers, cpal audio, winit window or headless, gilrs pads. The `marie` binary | `engine`, `render-wgpu`, `codec`, winit, cpal, gilrs | — |
-| `platform-vita` | **The platform's unsafe crate.** SDK bindings from `vitasdk-sys`, with our own bindgen run only for what it lacks. `gfx::Renderer` on GXM. sceIo storage, audio out, pad and touch, sceAvPlayer. Thread creation with priority and core affinity. The compare-mode frame readback (§4.4). The `eboot` binary | `engine`, `gfx`, `codec` | expose raw pointers past its API |
+| `platform-desktop` | Desktop `Platform`: files, threads with decrypt and decode workers, the `audio` mix out through cpal (headless: to a WAV), winit window or headless, gilrs pads. The `marie` binary | `engine`, `render-wgpu`, `codec`, `audio`, winit, cpal, gilrs | — |
+| `platform-vita` | **The platform's unsafe crate.** SDK bindings from `vitasdk-sys`, with our own bindgen run only for what it lacks. `gfx::Renderer` on GXM. sceIo storage, the `audio` mix out through sceAudioOut, pad and touch, sceAvPlayer. Thread creation with priority and core affinity. The compare-mode frame readback (§4.4). The `eboot` binary | `engine`, `gfx`, `codec`, `audio` | expose raw pointers past its API |
 | `tools` | Desktop-only bins: the trace reader, aligner and differ (`trace diff`), `frame compare`, archive lister, the tag sweeps of §7, the draw-list builder of build step 3 (§5) | anything desktop, `serde_json` | ship |
 | `install` | The PC-side install step, shipped in the desktop build: the player's archives to the Vita install folder. Today the picture packs ([picture-pack](../research/picture-pack.md)) and their manifest | `format`, `codec`, `res`, texpresso, `lz4_flex`, `sha2` | run on the Vita |
 | `art-bench` | The art benchmark Vita app (§5), and the PC glyph check it runs on the Vita and the desktop | `platform-vita`, `format`, `codec`, `glyph`, `res` | — |
@@ -63,7 +64,8 @@ format  <- codec, vm, scene, res          gfx   <- scene, res, render-wgpu, plat
 profile <- res                            trace <- vm, natives, engine
 vm, scene <- natives, saves, title        res   <- natives
 natives, saves, title <- engine           engine <- platform-desktop (marie), platform-vita (eboot)
-codec   <- platform-desktop, platform-vita
+codec   <- audio, platform-desktop, platform-vita
+audio   <- platform-desktop, platform-vita
 glyph   <- art-bench (the atlas fill in scene's platforms later)
 ```
 
@@ -109,7 +111,7 @@ data1..N.dat + title profile
    -> res requests -> platform workers (calling codec): chunked reads, decrypt, decode into texture or PCM memory
    -> engine frame step: logged inputs (t, input, completions, audio positions) -> VM -> natives -> scene at time t
    -> scene builds gfx::DrawList + audio commands; vm and natives emit trace events
-   -> platform: Renderer::submit(draw list), audio mixer, trace sink
+   -> platform: Renderer::submit(draw list), audio commands to the `audio` mixer, trace sink
 ```
 
 ### 2.1 Archives and the title profile
@@ -304,12 +306,13 @@ interpreter comes only when a later title needs Squirrel.
 - **Desktop movies** use `vp8-decoder` and `matroska-demuxer` for video, and `symphonia` for the movie's Vorbis track.
   One engine clock drives both: frame n shows at n/30 s. A fallback decoder comes only when one is needed, and then it
   is libvpx in-process.
-- **Audio** has one mixer output and five tracks with linear volume `v/100`
-  [L: [Sound](../research/vita-port-lessons.md#sound)]. The tracks are BGM, voice, SE (sound effects), system sounds and
-  movie audio. That split is Marie's design: one track per sound kind the script and screens address. The original ran
-  six sound threads into one output [L: [Sound](../research/vita-port-lessons.md#sound)]. The mixer pulls PCM from
-  rings that decode workers fill ahead.
-  It publishes each track's sample position. The mixer clamps, because some sound effects peak about 0.18 over full
+- **Audio** has one mixer output, the `audio` crate, with four channels and linear volume `v/100`
+  [L: [Sound](../research/vita-port-lessons.md#sound)]. The channels are BGM, voice, SE (sound effects) and system
+  voice. That split is Marie's design: one channel per sound kind the script and screens address. The original ran
+  six sound threads into one output [L: [Sound](../research/vita-port-lessons.md#sound)]. The platform pushes decoded
+  PCM into each channel's queue and keeps the BGM queue ahead from a chunked stream; the mixer runs at the files'
+  44.1 kHz and does not resample.
+  It publishes each channel's sample position and counts underruns. The mixer clamps, because some sound effects peak about 0.18 over full
   scale (**measured (not in repo)**). Movie audio comes from `sceAvPlayerGetAudioData` into its own 1,024-sample port
   [L: [Movies](../research/vita-port-lessons.md#movies)].
 
