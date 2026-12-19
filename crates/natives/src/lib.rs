@@ -23,6 +23,8 @@ const MESSAGE_VOICE: u32 = 142;
 /// Music track `n` (`bgm/NN`) starts unless it is already playing, and the music fades out over a time in ms
 /// (`0x64d8b0`, `0x64d8e0`).
 const MESSAGE_MUSIC: u32 = 140;
+/// The speaker of the coming message, kept for the page's backlog entry (`0x652fa0` into `0x88fa10`).
+const MESSAGE_SPEAKER: u32 = 172;
 const MESSAGE_MUSIC_STOP: u32 = 141;
 /// The choice messages: open, one option each, show. An option word carries `OPTION_ENABLED` when it can be picked.
 const MESSAGE_CHOICE_OPEN: u32 = 115;
@@ -87,6 +89,8 @@ pub enum Command {
     Message(u32),
     /// `_ms_clear`: the page empties.
     MessageClear,
+    /// The page's speaker is `name` until the page empties.
+    Speaker { name: String },
     /// Voice line `name` (`voice/`) plays now.
     Voice { name: String },
     /// `<se>`: sound effect `src` (`se/<src>.ogg`) plays once.
@@ -406,6 +410,10 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                         fade: seconds(rest.get(1).copied().unwrap_or(0)),
                     });
                 }
+                MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
+                    Some(name) => self.commands.push(Command::Speaker { name }),
+                    None => self.count(Unknown::Message(MESSAGE_SPEAKER)),
+                },
                 MESSAGE_VOICE => match rest.get(1).and_then(|&name| self.data(name)) {
                     Some(name) => self.commands.push(Command::Voice { name }),
                     None => self.count(Unknown::Message(MESSAGE_VOICE), sink),

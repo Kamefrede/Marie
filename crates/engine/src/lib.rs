@@ -199,6 +199,9 @@ pub struct Engine<'a> {
     pub late_layers: Vec<(u64, String, u64)>,
     /// The message indices on the window's page, in arrival order.
     pub page: Vec<u32>,
+    /// Who speaks on the page, for its backlog entry: the PC keeps the last message 172 until `_ms_clear` files the
+    /// entry (`0x652530`).
+    pub speaker: Option<String>,
     /// Pages cleared since the platform last took them.
     pub pages: Vec<Vec<u32>>,
     /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
@@ -257,6 +260,7 @@ impl<'a> Engine<'a> {
             late_starts: Vec::new(),
             late_layers: Vec::new(),
             page: Vec::new(),
+            speaker: None,
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
@@ -396,7 +400,8 @@ impl<'a> Engine<'a> {
                 | Command::MessageClear
                 | Command::Se { .. }
                 | Command::Sound { .. }
-                | Command::Voice { .. } => {
+                | Command::Voice { .. }
+                | Command::Speaker { .. } => {
                     requested -= 1;
                     continue;
                 }
@@ -666,6 +671,22 @@ impl<'a> Engine<'a> {
     }
 
     /// Applies held commands in order until one waits for its pictures, counting each late one.
+    /// Traces the pictures and masks found missing since the counts `missing` and `masks`.
+    fn trace_missing(&self, missing: usize, masks: usize, sink: &mut impl Sink) {
+        for (_, error) in &self.missing[missing..] {
+            sink.event(&Event::Missing {
+                kind: "picture",
+                error,
+            });
+        }
+        for (_, error) in &self.missing_masks[masks..] {
+            sink.event(&Event::Missing {
+                kind: "mask",
+                error,
+            });
+        }
+    }
+
     fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         while let Some(command) = self.held.front() {
             let command = command.clone();
@@ -683,6 +704,10 @@ impl<'a> Engine<'a> {
                 }
                 Command::Message(index) => {
                     self.page.push(*index);
+                    true
+                }
+                Command::Speaker { name } => {
+                    self.speaker = Some(name.clone());
                     true
                 }
                 Command::Voice { name } => {
@@ -705,6 +730,7 @@ impl<'a> Engine<'a> {
                     true
                 }
                 Command::MessageClear => {
+                    self.speaker = None;
                     if !self.page.is_empty() {
                         self.pages.push(std::mem::take(&mut self.page));
                     }
@@ -718,18 +744,7 @@ impl<'a> Engine<'a> {
                 self.held_since.get_or_insert(self.frame);
                 return;
             }
-            for (_, error) in &self.missing[missing..] {
-                sink.event(&Event::Missing {
-                    kind: "picture",
-                    error,
-                });
-            }
-            for (_, error) in &self.missing_masks[masks..] {
-                sink.event(&Event::Missing {
-                    kind: "mask",
-                    error,
-                });
-            }
+            self.trace_missing(missing, masks, sink);
             self.held.pop_front();
             let Some(since) = self.held_since.take() else {
                 continue;
@@ -761,7 +776,8 @@ impl<'a> Engine<'a> {
                 | Command::MessageClear
                 | Command::Se { .. }
                 | Command::Sound { .. }
-                | Command::Voice { .. } => {}
+                | Command::Voice { .. }
+                | Command::Speaker { .. } => {}
             }
         }
     }
