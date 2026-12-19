@@ -79,6 +79,16 @@ pub enum Stop<W> {
     End,
 }
 
+/// Where a run stood: registers and stack, not variable memory. The engine keeps one at `main@title` and returns to
+/// it when a scenario ends (`research/title-flow.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumePoint {
+    stack: Vec<u32>,
+    ip: u32,
+    sp: u32,
+    fp: u32,
+}
+
 pub struct Vm<'a> {
     exec: &'a Exec,
     /// Function-table positions by function id.
@@ -143,6 +153,24 @@ impl<'a> Vm<'a> {
         self.fp = STACK_BYTES;
         self.stack[(self.sp / 4) as usize] = END;
         Ok(())
+    }
+
+    #[must_use]
+    pub fn resume_point(&self) -> ResumePoint {
+        ResumePoint {
+            stack: self.stack.clone(),
+            ip: self.ip,
+            sp: self.sp,
+            fp: self.fp,
+        }
+    }
+
+    /// Continues from a resume point; variable memory keeps its current values.
+    pub fn resume(&mut self, point: &ResumePoint) {
+        self.stack.clone_from(&point.stack);
+        self.ip = point.ip;
+        self.sp = point.sp;
+        self.fp = point.fp;
     }
 
     /// Reads a variable's 32-bit value at a byte address.
@@ -596,6 +624,26 @@ mod tests {
         code.extend((-7i32).to_le_bytes());
         code.extend([0x11, 2, 0x17]);
         assert_eq!(run(store_and_stop(code), 0).0, (-3i32).cast_unsigned());
+    }
+
+    #[test]
+    fn resume_returns_to_the_point_and_keeps_variables() {
+        // wait (yields); pop; push 0; load; inc; push 0; store; pop; end
+        let code = vec![
+            0x04, 1, 0, 0x0E, 0x11, 0, 0x06, 0x29, 0x11, 0, 0x07, 0x0E, 0x05,
+        ];
+        let exec = exec(code, 0);
+        let mut vm = Vm::new(&exec);
+        vm.start_label("start").unwrap();
+        let mut natives = Recorder::default();
+        let mut log = Log::default();
+        assert_eq!(vm.run(&mut natives, &mut log, 1000), Ok(Stop::Wait(())));
+        let point = vm.resume_point();
+        assert_eq!(vm.run(&mut natives, &mut log, 1000), Ok(Stop::End));
+        vm.resume(&point);
+        assert_eq!(vm.run(&mut natives, &mut log, 1000), Ok(Stop::End));
+        assert_eq!(vm.variable(0), Some(2));
+        assert_eq!(natives.0.len(), 1, "the wait before the point runs once");
     }
 
     #[test]
