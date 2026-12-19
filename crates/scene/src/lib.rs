@@ -65,6 +65,31 @@ pub enum Content {
     Fill { colour: Rgba, rect: [f32; 4] },
     /// Tiles of one DZI level, in picture pixels.
     Picture(Vec<Tile>),
+    /// A movie in one texture the platform rewrites each frame with the frame [`Scene::movie_frames`] names, counted
+    /// at [`MOVIE_FPS`] from `start`.
+    Movie { tile: Tile, start: Micros },
+}
+
+/// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
+pub const MOVIE_FPS: u64 = 30;
+
+impl Layer {
+    /// The textures this layer draws from, none for a fill.
+    #[must_use]
+    pub fn tiles(&self) -> &[Tile] {
+        match &self.content {
+            Content::Picture(tiles) => tiles,
+            Content::Movie { tile, .. } => core::slice::from_ref(tile),
+            Content::Fill { .. } => &[],
+        }
+    }
+
+    /// Starts a movie layer's clock at `time`; any other layer is unchanged.
+    pub const fn start_movie(&mut self, time: Micros) {
+        if let Content::Movie { start, .. } = &mut self.content {
+            *start = time;
+        }
+    }
 }
 
 impl Content {
@@ -132,6 +157,24 @@ impl Scene {
             },
             old: core::mem::take(&mut self.layers),
         });
+    }
+
+    /// Each drawn movie's texture with the frame it shows at `time`, counted from its start without wrapping and
+    /// rounded, since frame times are whole microseconds.
+    #[must_use]
+    pub fn movie_frames(&self, time: Micros) -> Vec<(TextureId, u64)> {
+        let old = self.overlap.iter().flat_map(|overlap| &overlap.old);
+        self.layers
+            .iter()
+            .chain(old)
+            .filter_map(|layer| match layer.content {
+                Content::Movie { tile, start } => Some((
+                    tile.texture,
+                    (time.saturating_sub(start) * MOVIE_FPS + 500_000) / 1_000_000,
+                )),
+                Content::Fill { .. } | Content::Picture(_) => None,
+            })
+            .collect()
     }
 
     /// The draw list for frame time `time`.
@@ -262,8 +305,8 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
                     [r, g, b, a * opacity],
                 ));
             }
-            Content::Picture(tiles) => {
-                quads.extend(tiles.iter().map(|tile| {
+            Content::Picture(_) | Content::Movie { .. } => {
+                quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
                     let [width, height] =
                         [tile.width, tile.height].map(|value| to_f32(value.into()));

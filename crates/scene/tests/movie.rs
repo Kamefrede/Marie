@@ -1,0 +1,55 @@
+//! A `<cg>` movie: one texture drawn like a one-tile picture, its frame counted at 30 a second from the layer's start,
+//! and still counted while an overlap fades it out as the old picture.
+
+use gfx::{CaptureSlot, Source, TextureId};
+use scene::{Content, Layer, Scene, Tile, Tween};
+
+const FRAME: u64 = 1_000_000 / 30;
+const MOVIE: TextureId = TextureId(4);
+
+const fn movie(start: u64) -> Layer {
+    let mut layer = Layer {
+        content: Content::Movie {
+            tile: Tile {
+                texture: MOVIE,
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+            start: 0,
+        },
+        scale: [1.2; 2],
+        offset: [0.0, -88.0],
+        opacity: Tween::constant(1.0),
+        blend: gfx::Blend::Alpha,
+    };
+    layer.start_movie(start);
+    layer
+}
+
+#[test]
+fn counts_frames_from_the_layer_start_and_draws_one_quad() {
+    let scene = Scene {
+        white: TextureId(0),
+        layers: vec![movie(100 * FRAME)],
+        overlap: None,
+    };
+    assert_eq!(scene.movie_frames(99 * FRAME), vec![(MOVIE, 0)]);
+    assert_eq!(scene.movie_frames(100 * FRAME), vec![(MOVIE, 0)]);
+    assert_eq!(scene.movie_frames(150 * FRAME), vec![(MOVIE, 50)]);
+    let list = scene.frame(150 * FRAME);
+    assert_eq!(list.passes[0].quads.len(), 1);
+    assert_eq!(list.passes[0].quads[0].source, Source::Texture(MOVIE));
+}
+
+#[test]
+fn keeps_counting_while_an_overlap_replaces_it() {
+    let mut scene = Scene {
+        white: TextureId(0),
+        layers: vec![movie(0)],
+        overlap: None,
+    };
+    scene.begin_overlap(30 * FRAME, 30 * FRAME, CaptureSlot(0), None);
+    assert_eq!(scene.movie_frames(40 * FRAME), vec![(MOVIE, 40)]);
+}

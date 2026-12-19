@@ -18,6 +18,7 @@
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
 
 mod archives;
+mod movie;
 mod reveal;
 mod sound;
 
@@ -43,6 +44,7 @@ use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
 use crate::archives::Archives;
+use crate::movie::Movie;
 
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
@@ -66,6 +68,8 @@ struct Pixels {
 /// A layer as a worker decodes it: tiles not yet uploaded.
 struct Decoded {
     fill: Option<[u8; 4]>,
+    /// The movie whose first frame `tiles` holds.
+    movie: Option<Movie>,
     /// The bytes this picture's texture memory takes on the Vita.
     vita_bytes: usize,
     tiles: Vec<Pixels>,
@@ -121,6 +125,9 @@ struct Loader {
     /// Set while the engine's lookahead asks for pictures.
     ahead: bool,
     frame: u64,
+    /// Every resident movie by the texture it draws into.
+    movies: HashMap<TextureId, Movie>,
+    movie_rgba: Vec<u8>,
 }
 
 impl Loader {
@@ -166,6 +173,8 @@ impl Loader {
             residency: Residency::new(picture_budget()),
             ahead: false,
             frame: 0,
+            movies: HashMap::new(),
+            movie_rgba: Vec::new(),
         }
     }
 
@@ -213,6 +222,7 @@ impl Loader {
     /// Frees the evicted textures the GPU finished drawing by frame `completed`.
     fn free(&mut self, completed: u64) {
         for texture in self.residency.fenced(completed) {
+            self.movies.remove(&texture);
             self.renderer.free(texture);
         }
     }
@@ -227,6 +237,22 @@ impl Loader {
         }
         let content = if let Some(fill) = decoded.fill {
             Content::fill(fill)
+        } else if let Some(movie) = decoded.movie {
+            let first = decoded.tiles.first().ok_or("a movie with no frame")?;
+            let texture = self
+                .renderer
+                .upload(first.width, first.height, &first.rgba)?;
+            self.movies.insert(texture, movie);
+            Content::Movie {
+                tile: Tile {
+                    texture,
+                    x: 0,
+                    y: 0,
+                    width: first.width,
+                    height: first.height,
+                },
+                start: 0,
+            }
         } else {
             let mut tiles = Vec::with_capacity(decoded.tiles.len());
             for tile in decoded.tiles {
@@ -240,19 +266,30 @@ impl Loader {
             }
             Content::Picture(tiles)
         };
-        let textures = match &content {
-            Content::Picture(tiles) => tiles.iter().map(|tile| tile.texture).collect(),
-            Content::Fill { .. } => Vec::new(),
-        };
-        self.residency
-            .insert(key, decoded.vita_bytes, textures, self.frame);
-        Ok(Slot::Layer(Layer {
+        let layer = Layer {
             content,
             scale: decoded.scale,
             offset: decoded.offset,
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
-        }))
+        };
+        let textures = layer.tiles().iter().map(|tile| tile.texture).collect();
+        self.residency
+            .insert(key, decoded.vita_bytes, textures, self.frame);
+        Ok(Slot::Layer(layer))
+    }
+
+    /// Writes each movie's frame from `frames` into its texture, when the texture holds another.
+    fn play_movies(&mut self, frames: Vec<(TextureId, u64)>) -> Result<(), String> {
+        for (texture, frame) in frames {
+            let Some(movie) = self.movies.get_mut(&texture) else {
+                continue;
+            };
+            if movie.show(frame, &mut self.movie_rgba)? {
+                self.renderer.update(texture, &self.movie_rgba)?;
+            }
+        }
+        Ok(())
     }
 
     fn layer(&mut self, job: Job) -> Result<Option<Layer>, String> {
@@ -299,6 +336,7 @@ fn decode(
             let (tiles, vita_bytes, width, _) = decode_dzi(vfs, packs, dzis, path, rgba)?;
             Ok(Decoded {
                 fill: None,
+                movie: None,
                 vita_bytes,
                 tiles,
                 scale: [1.0 / to_f32(width); 2],
@@ -311,6 +349,7 @@ fn decode(
                 .map_err(|error| format!("{path}: {error}"))?;
             Ok(Decoded {
                 fill: None,
+                movie: None,
                 vita_bytes: vita_rgba_bytes(image.width, image.height),
                 tiles: vec![whole(rgba, image.width, image.height)],
                 scale: [1.0; 2],
@@ -361,7 +400,14 @@ fn decode_picture(
             dzis.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(path.clone());
-            Err(format!("movie layer, not yet: {path}"))
+            let movie =
+                Movie::open(read(vfs, &path)?, rgba).map_err(|error| format!("{path}: {error}"))?;
+            let tile = whole(rgba, movie.width, movie.height);
+            let bytes = vita_rgba_bytes(movie.width, movie.height);
+            let [width, height] = [movie.width, movie.height].map(to_f32);
+            let mut decoded = fit(vec![tile], bytes, width, height);
+            decoded.movie = Some(movie);
+            Ok(decoded)
         }
     }
 }
@@ -391,6 +437,7 @@ fn decode_svg_in(
         svg::Picture::Fill(fill) => {
             return Ok(Decoded {
                 fill: Some(fill),
+                movie: None,
                 vita_bytes: 0,
                 tiles: Vec::new(),
                 scale: [1.0; 2],
@@ -416,6 +463,7 @@ fn decode_svg_in(
     };
     Ok(Decoded {
         fill: None,
+        movie: None,
         vita_bytes,
         tiles,
         scale: [page_x * placement.0, page_y * placement.0],
@@ -443,6 +491,7 @@ fn decode_unit(
         .ok_or_else(|| format!("story picture {path} not found"))?;
     let unit = |tiles, vita_bytes, width: u32, height: u32| Decoded {
         fill: None,
+        movie: None,
         vita_bytes,
         tiles,
         scale: [1.0 / to_f32(width), 1.0 / to_f32(height)],
@@ -567,6 +616,7 @@ fn fit(tiles: Vec<Pixels>, vita_bytes: usize, width: f32, height: f32) -> Decode
     let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
     Decoded {
         fill: None,
+        movie: None,
         vita_bytes,
         tiles,
         scale: [scale; 2],
@@ -697,6 +747,7 @@ fn run(
         let mut list = engine.step(&mut writer, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
+        loader.play_movies(engine.scene.movie_frames(engine::frame_time(frame)))?;
         sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
         text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;

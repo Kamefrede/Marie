@@ -12,6 +12,7 @@ path = "src/main.rs"
 audio = { path = "../audio" }
 codec = { path = "../codec" }
 install = { path = "../install" }
+matroska-demuxer = "0.8.2"
 engine = { path = "../engine" }
 format = { path = "../format" }
 glyph = { path = "../glyph" }
@@ -21,6 +22,7 @@ res = { path = "../res" }
 saves = { path = "../saves" }
 scene = { path = "../scene" }
 trace = { path = "../trace" }
+vp8-decoder = "0.1.3"
 
 [lints]
 workspace = true

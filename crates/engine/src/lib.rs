@@ -1016,10 +1016,7 @@ impl<'a> Engine<'a> {
             .chain(charas)
             .chain(old)
             .chain(title)
-            .flat_map(|layer| match &layer.content {
-                Content::Picture(tiles) => tiles.as_slice(),
-                Content::Fill { .. } => &[],
-            })
+            .flat_map(Layer::tiles)
             .map(|tile| tile.texture);
         tiles.chain(mask)
     }
@@ -1227,7 +1224,7 @@ impl<'a> Engine<'a> {
         } else {
             pictures.picture(src)
         };
-        let layer = match layer {
+        let mut layer = match layer {
             Ok(Some(layer)) => layer,
             Ok(None) => return false,
             Err(error) => {
@@ -1246,6 +1243,7 @@ impl<'a> Engine<'a> {
         };
         let duration = Micros::from(ms) * 1000;
         self.scene.begin_overlap(time, duration, OVERLAP_SLOT, mask);
+        layer.start_movie(time);
         self.back = Some(layer);
         self.charas.clear();
         if self.restoring > 0 {
