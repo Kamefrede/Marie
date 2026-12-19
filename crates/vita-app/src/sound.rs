@@ -3,13 +3,12 @@
 //! thread pulls 512-frame grains into `sceAudioOut`. The two share no lock (architecture §3.1).
 
 use std::io::{self, Write};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use audio::{Channel, Feeder, Meter};
 use codec::Decoded;
 use engine::Audio;
-use format::cfi::RotateKey;
 use format::libp::Entry;
 use platform_vita::{Archives, AudioOut, log, place_current_thread};
 use res::{Source as _, Vfs};
@@ -34,14 +33,12 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Mounts the sound archives under `dir` and starts the decode and mixer threads. Sound reads the PC copy's
-    /// `data1.dat` (BGM, SE) and `data2.dat` (voices); `data4.dat` holds no sound file, so without the PC archives
-    /// there is no sound.
-    pub fn start(dir: &str) -> Result<Self, String> {
-        let paths = [format!("{dir}/data1.dat"), format!("{dir}/data2.dat")];
-        let archives = Archives::open(&paths).map_err(|error| error.to_string())?;
-        let vfs = Vfs::mount(archives, vec![RotateKey::AMANTES_AMENTES; 2])?;
-        log(&format!("marie: sound mounts {} archives", paths.len()));
+    /// Starts the decode and mixer threads on `vfs`, the run's archives. Sound reads the PC copy's `data1.dat` (BGM,
+    /// SE) and `data2.dat` (voices) under `dir`; `data4.dat` holds no sound file, so without them there is no sound.
+    pub fn start(dir: &str, vfs: Arc<Vfs<Archives>>) -> Result<Self, String> {
+        for path in [format!("{dir}/data1.dat"), format!("{dir}/data2.dat")] {
+            std::fs::metadata(&path).map_err(|error| format!("{path}: {error}"))?;
+        }
 
         let (feeder, mut mixer) = audio::mixer(RATE);
         let meter = feeder.meter();
@@ -133,7 +130,7 @@ struct Stream {
 }
 
 struct Decoder {
-    vfs: Vfs<Archives>,
+    vfs: Arc<Vfs<Archives>>,
     feeder: Feeder,
     /// At most one per channel: a new file on a channel replaces the one playing there.
     streams: Vec<Stream>,

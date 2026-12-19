@@ -784,19 +784,19 @@ mod vita {
         }
     }
 
-    /// data4, with the PC copy's `data1`-`data3` under it when all three are present, merged as the PC merges them
-    /// (a later archive's file overrides an earlier one): some story pictures (`blood/N`) sit only in `data1`-`data3`.
-    fn mount_pictures() -> Result<Vfs<Archives>, String> {
-        let pc: Vec<String> = (1..=3).map(|n| format!("{DIR}/data{n}.dat")).collect();
-        let mut paths = Vec::new();
-        let mut keys = Vec::new();
-        if pc.iter().all(|path| fs::metadata(path).is_ok()) {
-            paths.extend(pc);
-            keys.extend([RotateKey::AMANTES_AMENTES; 3]);
-        }
+    /// data4, with whichever of the PC copy's `data1`-`data3` are present under it, merged as the PC merges them (a
+    /// later archive's file overrides an earlier one). Pictures and sound share the one index: some story pictures
+    /// (`blood/N`) sit only in `data1`-`data3`, and sound only there; a second index of `data1` and `data2` for
+    /// sound alone did not fit the 48 MiB heap.
+    fn mount_archives() -> Result<Vfs<Archives>, String> {
+        let mut paths: Vec<String> = (1..=3)
+            .map(|n| format!("{DIR}/data{n}.dat"))
+            .filter(|path| fs::metadata(path).is_ok())
+            .collect();
+        let mut keys = vec![RotateKey::AMANTES_AMENTES; paths.len()];
         paths.push(format!("{DIR}/data4.dat"));
         keys.push(RotateKey::ACTA_EST_FABULA);
-        log(&format!("marie: pictures mount {} archives", paths.len()));
+        log(&format!("marie: mounts {} archives", paths.len()));
         let archives = Archives::open(&paths).map_err(|error| error.to_string())?;
         Vfs::mount(archives, keys)
     }
@@ -804,7 +804,7 @@ mod vita {
     /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
     /// frame thread's loader, the white texture and data4.
     fn new_loader() -> Result<(Loader, TextureId, Arc<Vfs<Archives>>), String> {
-        let vfs = Arc::new(mount_pictures()?);
+        let vfs = Arc::new(mount_archives()?);
         let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
         let white = renderer
             .upload(1, 1, &[255; 4])
@@ -1145,8 +1145,8 @@ mod vita {
     }
 
     /// The sound threads, or none when the data folder has no sound archives: the run goes on silent.
-    fn start_sound() -> Option<crate::sound::Sound> {
-        crate::sound::Sound::start(DIR)
+    fn start_sound(vfs: &Arc<Vfs<Archives>>) -> Option<crate::sound::Sound> {
+        crate::sound::Sound::start(DIR, Arc::clone(vfs))
             .inspect_err(|error| log(&format!("marie: no sound: {error}")))
             .ok()
     }
@@ -1220,7 +1220,7 @@ mod vita {
         let mut engine = start_engine(&exec, white, &player, &mut loader)?;
         let mut save_at = save_at()?;
         let shots = shots()?;
-        let mut sound = start_sound();
+        let mut sound = start_sound(&vfs);
         let max_frames = max_frames();
         let mut written = 0;
         let end = loop {
