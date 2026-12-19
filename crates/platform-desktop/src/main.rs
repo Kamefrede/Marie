@@ -5,7 +5,7 @@
 //! desktop frames can be compared with the Vita's. `pictures.txt` lists every DZI the run read, lookahead requests
 //! included: the install set `tools vita-install --pictures` converts for a device folder that covers the same run.
 //! `audio.wav` is the run's sound mix, one frame's 1/30 s per frame, and `audio.csv` where each sound starts in it.
-//! Sound reads `data4` alone, or with `--sound <PC game dir>` also that copy's `data1` and `data2`.
+//! Pictures and sound read `data4` alone, or with `--pc <PC game dir>` that copy's `data1`-`data3` merged under it.
 //! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
 //! takes the first enabled option, a picks file its option indices in order.
 //! `--global <save>` reads a PC global save (`tools global-save`); with `g_pro` set the title waits for a press instead
@@ -16,13 +16,13 @@
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
 
+mod archives;
 mod reveal;
 mod sound;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -31,16 +31,17 @@ use std::time::Instant;
 
 use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
 use engine::{Engine, Found, Input, Pictures};
-use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
 use format::svg;
 use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
 use res::picture::{self, Kind};
-use res::{Source as _, Storage, Vfs};
+use res::{Source as _, Vfs};
 use scene::text::{Align, FONT, GLYPHS_AHEAD, Labels, Window};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
+
+use crate::archives::Archives;
 
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
@@ -51,16 +52,6 @@ const AREA_HEIGHT: f32 = 540.0;
 const FONT_SIZE: i32 = 20;
 /// The PC's message window rect, as its `text_page` records give it.
 const MESSAGE_RECT: [i32; 4] = [203, 58, 1071, 667];
-
-struct Archive(File);
-
-impl Storage for Archive {
-    fn read_at(&self, _archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String> {
-        self.0
-            .read_exact_at(buf, offset)
-            .map_err(|error| format!("data4 at {offset}: {error}"))
-    }
-}
 
 /// A decoded tile in CPU memory, waiting for the frame thread to upload it.
 struct Pixels {
@@ -117,7 +108,7 @@ const WORKERS: usize = 4;
 
 struct Loader {
     renderer: render_wgpu::Renderer,
-    vfs: Arc<Vfs<Archive>>,
+    vfs: Arc<Vfs<Archives>>,
     slots: HashMap<String, Slot>,
     jobs: Option<mpsc::Sender<Job>>,
     done: mpsc::Receiver<(String, Result<Decoded, String>)>,
@@ -133,7 +124,7 @@ struct Loader {
 
 impl Loader {
     fn start(
-        vfs: &Arc<Vfs<Archive>>,
+        vfs: &Arc<Vfs<Archives>>,
         packs: Option<&Path>,
         renderer: render_wgpu::Renderer,
     ) -> Self {
@@ -282,7 +273,7 @@ impl Loader {
     }
 }
 
-fn read(vfs: &Vfs<Archive>, path: &str) -> Result<Vec<u8>, String> {
+fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
     let entry = vfs
         .lookup(path)
         .ok_or_else(|| format!("{path} is not in data4"))?;
@@ -293,7 +284,7 @@ fn read(vfs: &Vfs<Archive>, path: &str) -> Result<Vec<u8>, String> {
 /// With `packs`, DZI tiles come from that Vita install folder's packs instead of the lossless tiles. Every DZI read
 /// joins `dzis`.
 fn decode(
-    vfs: &Vfs<Archive>,
+    vfs: &Vfs<Archives>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     job: &Job,
@@ -339,7 +330,7 @@ fn whole(rgba: &[u8], width: u32, height: u32) -> Pixels {
 }
 
 fn decode_picture(
-    vfs: &Vfs<Archive>,
+    vfs: &Vfs<Archives>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     name: &str,
@@ -370,7 +361,7 @@ fn decode_picture(
 }
 
 fn decode_svg(
-    vfs: &Vfs<Archive>,
+    vfs: &Vfs<Archives>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
@@ -381,7 +372,7 @@ fn decode_svg(
 
 /// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
 fn decode_svg_in(
-    vfs: &Vfs<Archive>,
+    vfs: &Vfs<Archives>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
@@ -432,7 +423,7 @@ fn decode_svg_in(
 /// A story SVG's image `path` in the unit square: its stem through the picture search order's `.svg`, `.png` then
 /// `.dzi` (**assumed** from the archive: `dead/NN_1.png` hrefs exist only as `.svg` and `.dzi`).
 fn decode_unit(
-    vfs: &Vfs<Archive>,
+    vfs: &Vfs<Archives>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
@@ -469,7 +460,7 @@ fn decode_unit(
 
 /// The tiles of `path`'s level [`LEVEL`], and the picture's width and height.
 fn decode_dzi(
-    vfs: &Vfs<Archive>,
+    vfs: &Vfs<Archives>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
@@ -660,15 +651,11 @@ fn run(
     out: &Path,
     max_frames: u64,
     packs: Option<&Path>,
-    steam: Option<&Path>,
+    pc: Option<&Path>,
     mut choices: Option<Choices>,
     options: &Options,
 ) -> Result<(), String> {
-    let archive = File::open(data4).map_err(|error| format!("{}: {error}", data4.display()))?;
-    let vfs = Arc::new(Vfs::mount(
-        Archive(archive),
-        vec![RotateKey::ACTA_EST_FABULA],
-    )?);
+    let vfs = Arc::new(archives::mount(data4, pc)?);
     let mut renderer = render_wgpu::Renderer::headless()?;
     let white = renderer.upload(1, 1, &[255; 4])?;
     let exec =
@@ -685,7 +672,7 @@ fn run(
             .map_err(|error| format!("{}: {error}", frames_path.display()))?,
     );
     writeln!(frames, "frame,step_us,vita_bytes").map_err(|error| error.to_string())?;
-    let mut sound = sound::Sound::new(out, sound::mount(data4, steam)?)?;
+    let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
     let end = loop {
         if engine.frame >= max_frames {
@@ -1046,7 +1033,7 @@ fn take_input(
     Ok(true)
 }
 
-const USAGE: &str = "usage: marie [--packs <install dir>] [--sound <PC game dir>] [--choices first|<picks file>] \
+const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
                      [--save-at <frame> <file>] [--load <file>] <data4.dat> <out dir> <frames>";
 
@@ -1076,7 +1063,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut args = args.as_slice();
     let mut packs = None;
-    let mut steam = None;
+    let mut pc = None;
     let mut choices = None;
     let mut options = Options::default();
     loop {
@@ -1085,8 +1072,8 @@ fn main() -> ExitCode {
                 packs = Some(PathBuf::from(dir));
                 args = rest;
             }
-            [flag, dir, rest @ ..] if flag == "--sound" => {
-                steam = Some(PathBuf::from(dir));
+            [flag, dir, rest @ ..] if flag == "--pc" => {
+                pc = Some(PathBuf::from(dir));
                 args = rest;
             }
             [flag, policy, rest @ ..] if flag == "--choices" => {
@@ -1153,7 +1140,7 @@ fn main() -> ExitCode {
         Path::new(out),
         frames,
         packs.as_deref(),
-        steam.as_deref(),
+        pc.as_deref(),
         choices,
         &options,
     ) {

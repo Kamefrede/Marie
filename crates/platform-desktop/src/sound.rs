@@ -4,55 +4,22 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Seek as _, SeekFrom, Write as _};
-use std::os::unix::fs::FileExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
 use audio::{Channel, Feeder, Mixer};
 use codec::Decoded;
 use engine::Audio;
-use format::cfi::RotateKey;
 use format::libp::Entry;
-use res::{Source as _, Storage, Vfs};
+use res::{Source as _, Vfs};
+
+use crate::archives::Archives;
 
 /// The mix rate. All SE files and all but 17 BGM and voice files are 44.1 kHz; the rest are resampled to it.
 const RATE: u32 = 44_100;
 const FRAMES_PER_FRAME: usize = RATE as usize / 30;
 /// BGM is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
 const BGM_CHUNK: u64 = 64 * 1024;
-
-/// The archives sound reads from, one file per mounted archive.
-pub struct Archives(Vec<(PathBuf, File)>);
-
-impl Storage for Archives {
-    fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String> {
-        let (path, file) = self
-            .0
-            .get(usize::from(archive))
-            .ok_or("unmounted archive")?;
-        file.read_exact_at(buf, offset)
-            .map_err(|error| format!("{} at {offset}: {error}", path.display()))
-    }
-}
-
-/// Mounts the sound archives: `data4` alone, or with `steam`, the PC copy's `data1` (BGM, SE) and `data2` (voices)
-/// under it. `marie`'s pictures stay on `data4` alone either way.
-pub fn mount(data4: &Path, steam: Option<&Path>) -> Result<Vfs<Archives>, String> {
-    let mut archives = Vec::new();
-    if let Some(steam) = steam {
-        for name in ["data1.dat", "data2.dat"] {
-            archives.push((steam.join(name), RotateKey::AMANTES_AMENTES));
-        }
-    }
-    archives.push((data4.to_owned(), RotateKey::ACTA_EST_FABULA));
-    let mut files = Vec::new();
-    let mut keys = Vec::new();
-    for (path, key) in archives {
-        let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        files.push((path, file));
-        keys.push(key);
-    }
-    Vfs::mount(Archives(files), keys)
-}
 
 struct Bgm {
     entry: Entry,
@@ -69,7 +36,7 @@ struct Pending {
 }
 
 pub struct Sound {
-    vfs: Vfs<Archives>,
+    vfs: Arc<Vfs<Archives>>,
     feeder: Feeder,
     mixer: Mixer,
     bgm: Option<Bgm>,
@@ -82,7 +49,7 @@ pub struct Sound {
 }
 
 impl Sound {
-    pub fn new(out: &Path, vfs: Vfs<Archives>) -> Result<Self, String> {
+    pub fn new(out: &Path, vfs: Arc<Vfs<Archives>>) -> Result<Self, String> {
         let wav_path = out.join("audio.wav");
         let mut wav = BufWriter::new(
             File::create(&wav_path).map_err(|error| format!("{}: {error}", wav_path.display()))?,
