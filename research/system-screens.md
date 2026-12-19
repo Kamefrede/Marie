@@ -46,6 +46,18 @@ The PC system screens are SVG files under `data/screen/` in `data3.dat` and `dat
 - Picture states end in `_n` (normal), `_o` (over, usually drawn with `Add`), `_f` (focus) and `_c` (checked or active).
 - Page and track buttons are `pageprev_btn`/`pagenext_btn` and `prev_btn`/`next_btn`.
 
+## The choice screen
+
+The PC draws a script choice (frame-layer messages 115-117) from `data4`'s `screen/select/select.svg`. Read statically from `malie_fabula.exe`, which builds the choice page at `0x571140` (called from `0x571510`). Read from code unless marked **assumed**.
+
+- **Template.** `select.svg` is one option, not the page: a `749px×58px` root, `scale(0.8)` over two 936×72 DZIs, `normal` and `focus`, both at x 0, y 8. One `ui:button` (`button`, x 2, y 10, 931×69, `tabstop`) names four groups: `button_normal`, `button_over`, `button_focus` and `button_focusover`.
+- **Text.** Two `ui:richtext` defs carry the option text: `text` (white) and `text_focus` (red), both at x 2, y 10, 931×69, font size 24, black edge. The normal and over groups use `text`, the focus groups `text_focus`. The engine fills `select%d#text` and `select%d#text_focus` with the option's string. The text's alignment inside the 931×69 box is **assumed** centred: not traced.
+- **States.** `button_focus` blinks `focus` (opacity 1, 0, 1 over 1 s, spline ease, repeating). `button_over` fades `focus` in over 0.5 s and grows the option to 1.01x about its centre (467.5, 44.5) over 0.13 s. `button_focusover` holds `focus` at 1 and the 1.01x scale. Each group also uses `#frame`, which `select.svg` does not define: it draws nothing.
+- **Page.** The engine writes an SVG: `<svg width='W' height='H'>` with the screen size from `0x517320`, then one `<ui:include id='select<i+1>' transform='translate(x,y)' xlink:href='./select/select.svg?opacity=<o>'/>` per option. The step is the template's `width` and `height` attributes, 749 and 58 (`0x636fc0`).
+- **Place.** For horizontal text, `x = (W - 749) / 2` and `y_i = max(0, 400 - n·58) + i·58`, truncated to integers, for `n` options: the stack ends at y 400. Vertical text (a setting whose string starts with `@`) lays the options in columns from the right instead. An option may carry its own `translate` string (`0x652170`), which replaces the computed place. With W = 1024 (**assumed**: the logical width, per the screens' 1024×576 units) a two-option choice sits at x 137, y 284 and 342.
+- **Opacity.** `?opacity=` carries a 0–100 setting (`0x88bfd0`, clamped by its setter `0x6295a0`) over 100. Which config value it is was not traced; **assumed** the message window's opacity.
+- **Hidden options.** Whether `n` counts options the script hides was not traced; hidden options are not shown (`research/playthrough.md`).
+
 ## The DZI format
 
 A `.dzi` is a CRLF text file:
