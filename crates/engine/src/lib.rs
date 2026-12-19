@@ -13,6 +13,12 @@ use vm::{Stop, Vm};
 
 /// Instructions per frame before the VM yields to the frame step.
 const STEP_BUDGET: u32 = 200_000;
+/// How far the lookahead runs the script ahead of a message wait, in instructions per branch.
+const LOOKAHEAD_BUDGET: u32 = 1_000_000;
+/// Messages the lookahead runs past (architecture §3.4: decode-ahead covers the next message or two).
+const LOOKAHEAD_MESSAGES: u32 = 2;
+/// Pictures one lookahead requests at most, nearest first.
+const LOOKAHEAD_PICTURES: usize = 16;
 /// The dialog `main` opens for the title screen. The reference's title starts the game by running label
 /// `maliescenario` afresh (step 4's report: its trace shows none of `main@adv`'s natives after the dialog).
 const TITLE_DIALOG: u32 = 441;
@@ -250,6 +256,9 @@ impl<'a> Engine<'a> {
             && let Some(stop) = self.stopped.take()
         {
             self.settle(&stop)?;
+            if matches!(stop, Stop::Wait(Wait::Key)) {
+                self.look_ahead(pictures);
+            }
         }
         self.scene.layers = self.compose(time);
         let list = self.scene.frame(time);
@@ -285,6 +294,75 @@ impl<'a> Engine<'a> {
             Stop::Wait(Wait::Key | Wait::Dialog(_)) | Stop::Budget => {}
         }
         Ok(())
+    }
+
+    /// At a message wait, requests the pictures the script names over the next messages, and at a choice over
+    /// every branch's next messages, so they are resident before the change (architecture §3.4).
+    fn look_ahead(&self, pictures: &mut impl Pictures) {
+        let mut commands = Vec::new();
+        if let Some(options) = self.run_ahead(Vec::new(), &mut commands) {
+            for pick in options {
+                self.run_ahead(vec![pick], &mut commands);
+            }
+        }
+        let mut dresses: BTreeMap<&str, &str> = self
+            .charas
+            .iter()
+            .map(|chara| (chara.name.as_str(), chara.dress.as_str()))
+            .collect();
+        let mut requested = 0;
+        for command in &commands {
+            if requested == LOOKAHEAD_PICTURES {
+                break;
+            }
+            requested += 1;
+            // A failed request is reported when the script applies the command; a lookahead only warms the load.
+            let _ = match command {
+                Command::Cg { src, mask, .. } => {
+                    if let Some(mask) = mask {
+                        let _ = pictures.mask(mask);
+                    }
+                    pictures.picture(src)
+                }
+                Command::Layer { src: Some(src), .. } => pictures.picture(src),
+                Command::Char {
+                    name,
+                    dress,
+                    expression,
+                    ..
+                } => {
+                    if let Some(dress) = dress {
+                        dresses.insert(name, dress);
+                    }
+                    match dresses.get(name.as_str()) {
+                        Some(dress) => pictures.chara(name, dress, expression),
+                        None => continue,
+                    }
+                }
+                Command::Layer { src: None, .. } | Command::LayerClear | Command::CharClear => {
+                    requested -= 1;
+                    continue;
+                }
+            };
+        }
+    }
+
+    /// Runs a copy of the script [`LOOKAHEAD_MESSAGES`] message waits ahead with choices answered from `picks`, adding the scene
+    /// commands it issues. Returns the enabled options when it stops at an unanswered choice.
+    fn run_ahead(&self, picks: Vec<u32>, commands: &mut Vec<Command>) -> Option<Vec<u32>> {
+        let mut vm = self.vm.clone();
+        let mut natives = self.natives.speculative(picks);
+        let mut messages = 0;
+        loop {
+            let stop = vm.run(&mut natives, &mut Silent, LOOKAHEAD_BUDGET).ok()?;
+            commands.append(&mut natives.commands);
+            match stop {
+                Stop::Wait(Wait::Transition | Wait::Layers | Wait::Time(_)) => {}
+                Stop::Wait(Wait::Key) if messages + 1 < LOOKAHEAD_MESSAGES => messages += 1,
+                Stop::Wait(Wait::Unanswered) => return natives.unanswered.take(),
+                Stop::Wait(Wait::Key | Wait::Dialog(_)) | Stop::Budget | Stop::End => return None,
+            }
+        }
     }
 
     /// When the last running layer or character tween ends.
@@ -532,4 +610,11 @@ impl<'a> Engine<'a> {
             }
         }
     }
+}
+
+/// Drops the trace events of a lookahead run: the script has not reached them yet.
+struct Silent;
+
+impl Sink for Silent {
+    fn event(&mut self, _: &Event<'_>) {}
 }

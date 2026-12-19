@@ -259,3 +259,82 @@ fn a_change_that_fails_after_loading_is_missing_not_late() {
         "the script carries on past the missing picture"
     );
 }
+
+/// Pictures that become resident on the frame after their first request, as a load off the frame thread does.
+#[derive(Default)]
+struct NextFrame {
+    frame: u64,
+    requested: Vec<(String, u64)>,
+}
+
+impl NextFrame {
+    fn ready(&mut self, key: String) -> bool {
+        let frame = self.frame;
+        let Some(&(_, at)) = self.requested.iter().find(|(name, _)| *name == key) else {
+            self.requested.push((key, frame));
+            return false;
+        };
+        at < frame
+    }
+}
+
+impl Pictures for NextFrame {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        if !self.ready(format!("picture:{name}")) {
+            return Ok(None);
+        }
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+        if !self.ready(format!("mask:{name}")) {
+            return Ok(None);
+        }
+        Fixed.mask(name)
+    }
+}
+
+/// `main`: a message page (a key wait), then `<cg src='pic' mask='m' time='100ms'>`, then the end.
+fn message_then_cg() -> Exec {
+    let mut exec = exec();
+    exec.functions.push(Function {
+        name: "FrameLayer_SendMessage".into(),
+        id: 1,
+        offset: 0,
+    });
+    exec.code = vec![
+        0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x09, 0, 0x04, 0, 1, 0x0E, 0x05,
+    ];
+    exec
+}
+
+#[test]
+fn a_message_wait_requests_the_next_messages_pictures_so_the_change_starts_on_time() {
+    let exec = message_then_cg();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let mut pictures = NextFrame::default();
+
+    engine.step(&mut tags, &mut pictures).unwrap();
+    assert_eq!(tags.0.len(), 0, "the script waits on the page");
+    let requested: Vec<_> = pictures
+        .requested
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect();
+    assert_eq!(
+        requested,
+        ["mask:m", "picture:pic"],
+        "requested before the script names them"
+    );
+
+    pictures.frame = 1;
+    engine.step(&mut tags, &mut pictures).unwrap();
+    assert_eq!(
+        tags.0,
+        ["cg"],
+        "the change starts on the frame the script reaches it"
+    );
+    assert_eq!(engine.changes.len(), 1);
+    assert_eq!(engine.late_starts.len(), 0);
+}

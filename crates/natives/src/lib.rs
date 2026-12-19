@@ -82,6 +82,7 @@ pub enum Unknown {
     Native(String),
 }
 
+#[derive(Clone)]
 pub struct Natives<'a> {
     exec: &'a Exec,
     arguments: Vec<Arg>,
@@ -91,6 +92,8 @@ pub struct Natives<'a> {
     options: Option<Vec<u32>>,
     shown: Option<Vec<u32>>,
     picks: std::vec::IntoIter<u32>,
+    /// The enabled options of the choice the last [`Wait::Unanswered`] stopped at.
+    pub unanswered: Option<Vec<u32>>,
 }
 
 impl<'a> Natives<'a> {
@@ -105,6 +108,18 @@ impl<'a> Natives<'a> {
             options: None,
             shown: None,
             picks: picks.into_iter(),
+            unanswered: None,
+        }
+    }
+
+    /// A copy that issues no earlier commands and answers choices from `picks`, for running the script ahead.
+    #[must_use]
+    pub fn speculative(&self, picks: Vec<u32>) -> Self {
+        Self {
+            commands: Vec::new(),
+            picks: picks.into_iter(),
+            unanswered: None,
+            ..self.clone()
         }
     }
 
@@ -245,14 +260,20 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                         .get(*picked as usize)
                         .is_some_and(|word| word & OPTION_ENABLED != 0)
                 };
-                match self.picks.next().filter(enabled) {
-                    Some(picked) => {
-                        let count = u32::try_from(options.len()).unwrap_or(u32::MAX);
-                        sink.event(&Event::Choice { count, picked });
-                        outcome.value = picked;
-                    }
-                    None => outcome.wait = Some(Wait::Unanswered),
-                }
+                let Some(picked) = self.picks.next().filter(enabled) else {
+                    self.unanswered = Some(
+                        (0..)
+                            .zip(&options)
+                            .filter(|&(_, word)| word & OPTION_ENABLED != 0)
+                            .map(|(pick, _)| pick)
+                            .collect(),
+                    );
+                    outcome.wait = Some(Wait::Unanswered);
+                    return outcome;
+                };
+                let count = u32::try_from(options.len()).unwrap_or(u32::MAX);
+                sink.event(&Event::Choice { count, picked });
+                outcome.value = picked;
             }
             ("FrameLayer_SendMessage", [_, code, rest @ ..]) => match *code {
                 MESSAGE_PAGE | MESSAGE_PAUSE => outcome.wait = Some(Wait::Key),

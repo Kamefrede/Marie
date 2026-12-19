@@ -89,6 +89,7 @@ pub struct ResumePoint {
     fp: u32,
 }
 
+#[derive(Clone)]
 pub struct Vm<'a> {
     exec: &'a Exec,
     /// Function-table positions by function id.
