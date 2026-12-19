@@ -33,6 +33,11 @@
 //!   renders it, and compares it with the PC's PGM in `DIR` (`art_bench::glyphs`). Reports the glyph count, box,
 //!   advance and coverage mismatches, and the time to load and render them all.
 //!
+//! - `jpeg-probe FILE`: calls `sceJpegGetOutputInfo` on the JPEG `FILE` with the input in each memory type
+//!   (`platform_vita::ProbeMemory`) at offsets 256 and 4096 into its block, and the output-info struct on the stack
+//!   or in its own physically contiguous block; where that passes, decodes to YCbCr too. Logs and reports every
+//!   placement's return codes.
+//!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
 #[cfg(target_os = "vita")]
@@ -50,9 +55,9 @@ mod vita {
     };
     use format::libp::Entry;
     use platform_vita::{
-        Archives, AudioCodec, AudioDecoder, Mjpeg, Movie, ProgramsId, Renderer, TexelFormat,
-        TextureMemory, decode_webp_into, exit_process, log, place_current_thread, probe_thread,
-        process_time_us, wait_vblank,
+        Archives, AudioCodec, AudioDecoder, Mjpeg, Movie, ProbeMemory, ProgramsId, Renderer,
+        TexelFormat, TextureMemory, decode_webp_into, exit_process, log, place_current_thread,
+        probe_jpeg, probe_thread, process_time_us, wait_vblank,
     };
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
 
@@ -130,6 +135,7 @@ mod vita {
                 ["movie", file, seconds] => movie(&mut renderer, file, number(seconds)?),
                 ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
                 ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
+                ["jpeg-probe", file] => jpeg_probe(file),
                 _ => Err("unknown plan line".to_owned()),
             };
             let fields = measured.unwrap_or_else(|error| format!("\"error\":{}", quote(&error)));
@@ -741,6 +747,55 @@ mod vita {
             realtime_milli / 1000,
             realtime_milli % 1000,
         ))
+    }
+
+    fn jpeg_probe(file: &str) -> Result<String, String> {
+        let bytes = std::fs::read(path(file)).map_err(|error| format!("read: {error}"))?;
+        let mut outcomes = Vec::new();
+        for memory in ProbeMemory::ALL {
+            for info_in_phycont in [false, true] {
+                for input_offset in [256, 4096] {
+                    let placement = format!(
+                        "\"input\":\"{}\",\"info\":\"{}\",\"align\":{input_offset}",
+                        memory.name(),
+                        if info_in_phycont {
+                            "phycont-nc"
+                        } else {
+                            "stack"
+                        },
+                    );
+                    log(&format!("art-bench: jpeg-probe {placement}"));
+                    let outcome = match probe_jpeg(&bytes, memory, info_in_phycont, input_offset) {
+                        Ok(outcome) => format!(
+                            "{placement},\"output_info\":\"{}\",\"width\":{},\"height\":{},\"output_size\":{},\"decode\":{},\"ycbcr_nonzero\":{}",
+                            hex(outcome.output_info),
+                            outcome.width,
+                            outcome.height,
+                            outcome.output_size,
+                            outcome.decode.map_or_else(
+                                || "null".to_owned(),
+                                |code| format!("\"{}\"", hex(code))
+                            ),
+                            outcome.ycbcr_nonzero,
+                        ),
+                        Err(error) => {
+                            format!("{placement},\"error\":{}", quote(&error.to_string()))
+                        }
+                    };
+                    log(&format!("art-bench: jpeg-probe {outcome}"));
+                    outcomes.push(format!("{{{outcome}}}"));
+                }
+            }
+        }
+        Ok(format!(
+            "\"kind\":\"jpeg-probe\",\"bytes\":{},\"outcomes\":[{}]",
+            bytes.len(),
+            outcomes.join(",")
+        ))
+    }
+
+    fn hex(code: i32) -> String {
+        format!("{:#010x}", code.cast_unsigned())
     }
 
     fn write_ppm(frame_ppm: &str, frame: &[u8]) -> Result<(), String> {

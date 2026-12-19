@@ -23,6 +23,9 @@ for mask in 0x10000 0x20000 0x40000 0x80000 0x70000 0; do
 	echo "thread $mask 160"
 done
 
+echo "# sceJpeg memory placements on one tile, before the hw-jpeg scene steps need them."
+echo "jpeg-probe pictures/bg_01a/0/00.q90.jpg"
+
 echo "# Scene changes: one background and one event picture at levels 0 and 1, each decoder, alone and behind $bgm."
 for picture in "${pictures[@]}"; do
 	for level in 0 1; do
