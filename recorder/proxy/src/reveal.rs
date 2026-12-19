@@ -30,7 +30,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::{Transaction, TypedDetour};
 
-use crate::{clock, trace};
+use crate::{clock, input, trace};
 
 const RANGE: usize = 0x0062_e4b0;
 const FADE: usize = 0x0062_e830;
@@ -175,6 +175,7 @@ pub unsafe fn enable(
 
 /// `text.rs` logged a new page on `object`: its reveal starts over.
 pub fn page(object: usize, page: u32, records: usize, count: usize) {
+    input::on_page();
     with_state(|state| {
         state.latest = object;
         let range = state

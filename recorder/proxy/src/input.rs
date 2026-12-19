@@ -23,6 +23,10 @@
 //! - `after <real ms>`: the delay from the event to the input (default 0).
 //! - `max <n>`: fire only the first n times.
 //! - `until "<engine log line>"`: a key input stays held until that line is logged, its hold time being the cap.
+//! - `repeat <real ms>`: a click repeats at that period until the script moves on, a `_ms_*` call or a new page. A
+//!   message wait ignores a click for an unknown time after it starts (recorder 20: 1.5 s ignored, 2.5 s taken), so
+//!   the plan clicks until one lands. Each click is an `input` event with its `repeat` number; a click due after the
+//!   script moved on is not sent.
 //!
 //! Each event an `on-` line matches is an `input_trigger` event, `"fires":false` once past `max`.
 //!
@@ -114,6 +118,8 @@ static APP_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_OVERRIDES: AtomicU32 = AtomicU32::new(0);
 /// The last real `GetActiveWindow` answer, as an address.
 static ACTIVE_REAL: AtomicUsize = AtomicUsize::new(0);
+/// Counts the script's steps past a wait: `_ms_*` calls and new pages. A `repeat` click stops when it changes.
+static SCRIPT_STEP: AtomicU32 = AtomicU32::new(0);
 
 enum Action {
     Click {
@@ -247,6 +253,8 @@ struct Trigger {
     max: Option<u32>,
     /// A log line that ends a key hold early; the key's hold time is then its cap.
     until: Option<String>,
+    /// A click's period while the script stays on the step that fired it.
+    repeat: Option<Duration>,
     window: String,
     action: Action,
     fired: AtomicU32,
@@ -279,7 +287,7 @@ fn words(line: &str) -> Result<Vec<String>, String> {
 
 fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
     const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>`, `on-call <function>` or `on-message <code>`, then \
-                         [after <real ms>] [max <n>] [until \"<log text>\"] and a click or key input";
+                         [after <real ms>] [max <n>] [until \"<log text>\"] [repeat <real ms>] and a click or key input";
     let words = words(text)?;
     let [kind, subject, rest @ ..] = words.as_slice() else {
         return Err(USAGE.to_owned());
@@ -295,7 +303,7 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         ),
         _ => return Err(USAGE.to_owned()),
     };
-    let (mut after, mut max, mut until) = (Duration::ZERO, None, None);
+    let (mut after, mut max, mut until, mut repeat) = (Duration::ZERO, None, None, None);
     let mut rest = rest;
     loop {
         match rest {
@@ -313,6 +321,16 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
                 until = Some(value.clone());
                 rest = tail;
             }
+            [option, value, tail @ ..] if option == "repeat" => {
+                let period: u64 = value
+                    .parse()
+                    .map_err(|_| format!("not a period: {value}"))?;
+                if period == 0 {
+                    return Err("`repeat` needs a period above 0".to_owned());
+                }
+                repeat = Some(Duration::from_millis(period));
+                rest = tail;
+            }
             _ => break,
         }
     }
@@ -320,12 +338,16 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
     if until.is_some() && !matches!(input.action, Action::Keys { .. }) {
         return Err("`until` needs a key input".to_owned());
     }
+    if repeat.is_some() && !matches!(input.action, Action::Click { .. }) {
+        return Err("`repeat` needs a click input".to_owned());
+    }
     Ok(Trigger {
         line,
         on,
         after,
         max,
         until,
+        repeat,
         window: input.window,
         action: input.action,
         fired: AtomicU32::new(0),
@@ -432,16 +454,25 @@ pub fn on_log(text: &str, tag_kind: Option<&str>) {
     }
 }
 
-/// A script function call the VM is about to run: fires `on-call` triggers.
+/// A script function call the VM is about to run: fires `on-call` triggers. A `_ms_*` call ends `repeat` clicks
+/// before any trigger fires, so a click fired on it repeats until the next one.
 pub fn on_call(name: &str) {
     let Some(triggers) = TRIGGERS.get() else {
         return;
     };
+    if name.starts_with("_ms_") {
+        SCRIPT_STEP.fetch_add(1, Ordering::Relaxed);
+    }
     for trigger in triggers {
         if matches!(&trigger.on, On::Call(function) if function == name) {
             fire(trigger, name);
         }
     }
+}
+
+/// A new text page started: ends `repeat` clicks.
+pub fn on_page() {
+    SCRIPT_STEP.fetch_add(1, Ordering::Relaxed);
 }
 
 /// A `FrameLayer_SendMessage` the script is about to send: fires `on-message` triggers.
@@ -471,11 +502,26 @@ fn fire(trigger: &'static Trigger, event: &str) {
         return;
     }
     trigger.released.store(false, Ordering::Relaxed);
+    let step = SCRIPT_STEP.load(Ordering::Relaxed);
     spawn(move || {
         std::thread::sleep(trigger.after);
         let head = format!("\"trigger\":{},\"count\":{count}", trigger.line);
-        let until = trigger.until.as_ref().map(|_| &trigger.released);
-        post(&trigger.window, &trigger.action, &head, until);
+        let Some(period) = trigger.repeat else {
+            let until = trigger.until.as_ref().map(|_| &trigger.released);
+            post(&trigger.window, &trigger.action, &head, until);
+            return;
+        };
+        let mut repeat: u32 = 1;
+        while SCRIPT_STEP.load(Ordering::Relaxed) == step {
+            post(
+                &trigger.window,
+                &trigger.action,
+                &format!("{head},\"repeat\":{repeat}"),
+                None,
+            );
+            repeat += 1;
+            std::thread::sleep(period);
+        }
     });
 }
 
@@ -857,12 +903,21 @@ mod tests {
             "on-call _ms_pause after 1500 click ImageWnd 512 300 # advance\n",
             "on-tag layerwait key ImageWnd return\n",
             "on-message 117 after 2000 key ImageWnd down\n",
+            "on-call _ms_page after 500 repeat 1000 click ImageWnd 512 300\n",
         );
         let plan = parse(plan).expect("valid plan");
         assert_eq!(plan.timed.len(), 1);
-        let [chord, pause, tag, choice] = plan.triggers.as_slice() else {
-            panic!("four triggers")
+        let [chord, pause, tag, choice, page] = plan.triggers.as_slice() else {
+            panic!("five triggers")
         };
+        assert_eq!(
+            (page.after, page.repeat, pause.repeat),
+            (
+                Duration::from_millis(500),
+                Some(Duration::from_secs(1)),
+                None
+            )
+        );
         assert_eq!(
             (&chord.on, chord.line, chord.max, chord.until.as_deref()),
             (
@@ -896,6 +951,16 @@ mod tests {
 
         let error = parse("on-log \"enable cancel\" until \"x\" click APP 1 1\n").err();
         assert_eq!(error.as_deref(), Some("line 1: `until` needs a key input"));
+        let error = parse("on-call _ms_pause repeat 1000 key APP return\n").err();
+        assert_eq!(
+            error.as_deref(),
+            Some("line 1: `repeat` needs a click input")
+        );
+        let error = parse("on-call _ms_pause repeat 0 click APP 1 1\n").err();
+        assert_eq!(
+            error.as_deref(),
+            Some("line 1: `repeat` needs a period above 0")
+        );
         let error = parse("on-log \"enable cancel key APP return\n").err();
         assert_eq!(error.as_deref(), Some("line 1: unclosed quote"));
         let error = parse("on-message show key APP return\n").err();
