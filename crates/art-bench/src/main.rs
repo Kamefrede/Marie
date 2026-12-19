@@ -41,6 +41,11 @@
 //!   or in its own physically contiguous block; where that passes, decodes to YCbCr too. Logs and reports every
 //!   placement's return codes.
 //!
+//! - `shacccg MODULE SOURCE STAGE OUTPUT`: loads Sony's runtime Cg compiler from the `.suprx` `MODULE`, compiles the
+//!   Cg file `SOURCE` (entry `main`) for `STAGE`, `vertex` or `fragment`, writes the GXP to `out/OUTPUT`, and
+//!   unloads the compiler. Reports the program size and the load and compile times. `tools/build-shaders-vita3k.sh`
+//!   runs these steps in `Vita3K` for the shaders open-shacccg cannot compile.
+//!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
 #[cfg(target_os = "vita")]
@@ -59,8 +64,9 @@ mod vita {
     use format::libp::Entry;
     use platform_vita::{
         Archives, AudioCodec, AudioDecoder, DrawProbe, Filter, Mjpeg, Movie, ProbeMemory,
-        ProgramsId, Renderer, TexelFormat, TextureMemory, decode_webp_into, exit_process, log,
-        place_current_thread, probe_jpeg, probe_thread, process_time_us, wait_vblank,
+        ProgramsId, Renderer, ShaderCompiler, Stage, TexelFormat, TextureMemory, decode_webp_into,
+        exit_process, log, place_current_thread, probe_jpeg, probe_thread, process_time_us,
+        wait_vblank,
     };
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
 
@@ -140,6 +146,9 @@ mod vita {
                 ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
                 ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
                 ["jpeg-probe", file] => jpeg_probe(file),
+                ["shacccg", module, source, stage, output] => {
+                    shacccg(module, source, stage, output)
+                }
                 _ => Err("unknown plan line".to_owned()),
             };
             let fields = measured.unwrap_or_else(|error| format!("\"error\":{}", quote(&error)));
@@ -191,6 +200,34 @@ mod vita {
             mb_per_s(end, elapsed),
             ms(percentile(&per_read, 50)),
             ms(percentile(&per_read, 99)),
+        ))
+    }
+
+    fn shacccg(module: &str, source: &str, stage: &str, output: &str) -> Result<String, String> {
+        let stage = match stage {
+            "vertex" => Stage::Vertex,
+            "fragment" => Stage::Fragment,
+            _ => return Err(format!("unknown stage {stage}")),
+        };
+        let text = std::fs::read_to_string(path(source))
+            .map_err(|error| format!("read source: {error}"))?;
+        let module = std::ffi::CString::new(path(module)).map_err(|_| "module path holds a NUL")?;
+        let t0 = process_time_us();
+        let compiler = ShaderCompiler::load(&module).map_err(|error| error.to_string())?;
+        let t1 = process_time_us();
+        let result = compiler.compile(&text, stage);
+        let t2 = process_time_us();
+        let version = compiler.version();
+        compiler.unload().map_err(|error| error.to_string())?;
+        let program = result.map_err(|error| error.to_string())?;
+        std::fs::write(format!("{OUT}/{output}"), &program)
+            .map_err(|error| format!("write: {error}"))?;
+        Ok(format!(
+            "\"kind\":\"shacccg\",\"version\":{},\"bytes\":{},\"load_ms\":{},\"compile_ms\":{}",
+            quote(&version),
+            program.len(),
+            ms(t1 - t0),
+            ms(t2 - t1),
         ))
     }
 

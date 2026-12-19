@@ -14,7 +14,7 @@ use crate::{Error, check};
 
 // newlib's heap. vitasdk-sys covers the SCE libraries only, not the C library.
 unsafe extern "C" {
-    fn malloc(size: usize) -> *mut c_void;
+    pub fn malloc(size: usize) -> *mut c_void;
     pub fn memalign(alignment: usize, size: usize) -> *mut c_void;
     pub fn free(pointer: *mut c_void);
 }
