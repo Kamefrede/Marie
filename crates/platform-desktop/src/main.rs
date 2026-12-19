@@ -13,8 +13,8 @@
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
 //! `hover <x> <y>` or `tap <x> <y>` in display pixels. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
-//! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame;
-//! `--load <file>` starts from one instead of first boot.
+//! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
+//! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
 
 mod reveal;
 mod sound;
@@ -618,6 +618,9 @@ fn run(
         }
         try_save(&engine, &mut save_at)?;
         if !take_input(&mut engine, choices.as_mut(), options, &mut writer)? {
+            if let Some((_, path)) = save_at.take() {
+                write_save(&engine, &path)?;
+            }
             break "unanswered choice".to_owned();
         }
         let started = Instant::now();
@@ -916,27 +919,28 @@ impl Choices {
 
 /// Writes a save to the file in `save_at` once its frame is reached and the engine takes one, then clears it.
 fn try_save(engine: &Engine<'_>, save_at: &mut Option<(u64, PathBuf)>) -> Result<(), String> {
-    let Some((at, path)) = save_at else {
-        return Ok(());
-    };
-    if engine.frame < *at {
+    if save_at.as_ref().is_none_or(|(at, _)| engine.frame < *at) || engine.save().is_err() {
         return Ok(());
     }
-    let Ok(save) = engine.save() else {
-        return Ok(());
-    };
-    fs::write(&*path, save.to_bytes()?).map_err(|error| format!("{}: {error}", path.display()))?;
-    let at_choice = if engine.choice().is_some() {
+    if let Some((_, path)) = save_at.take() {
+        write_save(engine, &path)?;
+    }
+    Ok(())
+}
+
+fn write_save(engine: &Engine<'_>, path: &Path) -> Result<(), String> {
+    let save = engine.save()?;
+    fs::write(path, save.to_bytes()?).map_err(|error| format!("{}: {error}", path.display()))?;
+    let at = if engine.choice().is_some() {
         "a choice"
     } else {
         "a key wait"
     };
     println!(
-        "saved at frame {} ({at_choice}) to {}",
+        "saved at frame {} ({at}) to {}",
         engine.frame,
         path.display()
     );
-    *save_at = None;
     Ok(())
 }
 
