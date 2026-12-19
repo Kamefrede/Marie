@@ -1,7 +1,9 @@
-//! A `WebM` movie decoded on the frame thread one VP8 frame at a time, looping as the PC loops a picture that is a
+//! A `WebM` movie decoded on its own thread one VP8 frame at a time, looping as the PC loops a picture that is a
 //! movie (research/movie-backend.md, loop flag per caller).
 
 use std::io::Cursor;
+use std::sync::mpsc;
+use std::thread;
 
 use matroska_demuxer::{Frame, MatroskaFile, TrackType};
 use scene::MOVIE_FPS;
@@ -116,5 +118,74 @@ fn to_rgba(picture: &vp8_decoder::Picture<'_>, rgba: &mut Vec<u8>) {
                 255,
             ]);
         }
+    }
+}
+
+/// A [`Movie`] decoded on its own thread, one movie frame ahead of the frame thread, which only uploads.
+pub struct Player {
+    requests: mpsc::Sender<(u64, Vec<u8>)>,
+    frames: mpsc::Receiver<Decoded>,
+    /// The slot the thread is decoding ahead.
+    ahead: Option<u64>,
+    spare: Vec<u8>,
+}
+
+/// A slot's frame, the buffer it was decoded into, and whether the buffer holds a new picture.
+type Decoded = (u64, Result<bool, String>, Vec<u8>);
+
+impl Player {
+    pub fn start(mut movie: Movie) -> Self {
+        let (requests, queue) = mpsc::channel::<(u64, Vec<u8>)>();
+        let (decoded, frames) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok((slot, mut rgba)) = queue.recv() {
+                let shown = movie.show(slot, &mut rgba);
+                if decoded.send((slot, shown, rgba)).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            requests,
+            frames,
+            ahead: None,
+            spare: Vec::new(),
+        }
+    }
+
+    /// Hands `upload` movie frame `slot` when it differs from the frame shown last, then starts decoding the next
+    /// slot. Waits for the thread when the slot was not the one decoded ahead, so the shown frame never depends on
+    /// timing.
+    pub fn show(
+        &mut self,
+        slot: u64,
+        upload: impl FnOnce(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.ahead != Some(slot) {
+            self.request(slot)?;
+        }
+        let rgba = loop {
+            let (decoded, shown, rgba) =
+                self.frames.recv().map_err(|_| "the movie thread stopped")?;
+            if decoded == slot {
+                if shown? {
+                    upload(&rgba)?;
+                }
+                break rgba;
+            }
+            self.spare = rgba;
+        };
+        self.request(slot + 1)?;
+        self.spare = rgba;
+        Ok(())
+    }
+
+    fn request(&mut self, slot: u64) -> Result<(), String> {
+        let rgba = core::mem::take(&mut self.spare);
+        self.requests
+            .send((slot, rgba))
+            .map_err(|_| "the movie thread stopped")?;
+        self.ahead = Some(slot);
+        Ok(())
     }
 }

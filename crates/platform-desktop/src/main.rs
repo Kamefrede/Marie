@@ -44,7 +44,7 @@ use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
 use crate::archives::Archives;
-use crate::movie::Movie;
+use crate::movie::{Movie, Player};
 
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
@@ -126,8 +126,7 @@ struct Loader {
     ahead: bool,
     frame: u64,
     /// Every resident movie by the texture it draws into.
-    movies: HashMap<TextureId, Movie>,
-    movie_rgba: Vec<u8>,
+    movies: HashMap<TextureId, Player>,
 }
 
 impl Loader {
@@ -174,7 +173,6 @@ impl Loader {
             ahead: false,
             frame: 0,
             movies: HashMap::new(),
-            movie_rgba: Vec::new(),
         }
     }
 
@@ -242,7 +240,7 @@ impl Loader {
             let texture = self
                 .renderer
                 .upload(first.width, first.height, &first.rgba)?;
-            self.movies.insert(texture, movie);
+            self.movies.insert(texture, Player::start(movie));
             Content::Movie {
                 tile: Tile {
                     texture,
@@ -282,12 +280,11 @@ impl Loader {
     /// Writes each movie's frame from `frames` into its texture, when the texture holds another.
     fn play_movies(&mut self, frames: Vec<(TextureId, u64)>) -> Result<(), String> {
         for (texture, frame) in frames {
-            let Some(movie) = self.movies.get_mut(&texture) else {
+            let Some(player) = self.movies.get_mut(&texture) else {
                 continue;
             };
-            if movie.show(frame, &mut self.movie_rgba)? {
-                self.renderer.update(texture, &self.movie_rgba)?;
-            }
+            let renderer = &mut self.renderer;
+            player.show(frame, |rgba| renderer.update(texture, rgba))?;
         }
         Ok(())
     }
