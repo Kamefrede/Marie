@@ -14,6 +14,9 @@
 //! `tools text-diff <a.jsonl> <b.jsonl>` compares the text layout two recorder traces logged: pages, line breaks and
 //! positions. It fails when a paired page differs or no page pairs up.
 //!
+//! `tools text-timeline <a.jsonl> [<b.jsonl>]` prints each page's reveal timeline from a recorder trace (frames per
+//! glyph, pauses, segments, the complete frame), or diffs two traces' timelines page by page.
+//!
 //! `tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl>` runs the 18+ script headless from label `main`, with
 //! stub natives and auto-advanced waits, for at most `frames` frames, and writes Marie's behaviour trace. Choices are
 //! answered from the input log, one `{"k":"choice","picked":<index>}` line per choice in order; the run stops at the
@@ -41,6 +44,7 @@ mod replay;
 mod scene_frame;
 mod tag_text;
 mod text_diff;
+mod text_timeline;
 mod trace_align;
 mod vita_install;
 mod vm_run;
@@ -112,7 +116,10 @@ fn main() -> ExitCode {
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
+        Some((command, [a, b @ ..])) if command == "text-timeline" && b.len() <= 1 => {
+            text_timeline::run(&PathBuf::from(a), b.first().map(PathBuf::from).as_deref())
+        }
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

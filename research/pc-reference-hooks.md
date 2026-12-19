@@ -295,3 +295,21 @@ Static reading of `malie_fabula.exe` (step 4, anchors slice). Addresses are VAs 
   logs it as `native_ret`.
 - **Not settled statically:** which option has focus when the choice opens, and whether the cursor skips disabled
   options. The run's `native_ret` records the pick either way, so Marie's input log is written from it.
+
+## When a glyph becomes visible
+
+Static reading of the text widget's draw `0x62e030` (glyph loop `0x62e250`-`0x62e44d`), recorder slice 17. Not run yet.
+
+- The text object (`[widget+0x1c]`) holds the visible range in record indices: records below `+0xa4` draw at full
+  alpha, records at or past `+0xa8` are skipped, and records between fade by the progress float `+0xa0` (0 to 1,
+  per-record threshold from the range length; `0x6600e0` supplies a softness term). The widget alpha `[ctx+0x40]`
+  scales all of it. A record reaches the glyph draw `0x62eb80` only with a non-zero 8-bit alpha and a texture
+  (`0x5352a0`), so its first draw is its first visible frame.
+- Setters: `0x62e4b0 (widget, from, to)` writes `+0xa4`/`+0xa8`; `0x62e830 (widget, f32)` writes `+0xa0` under the
+  lock `0x88c274`; `0x62e8b0 (widget, text)` sets the text, `+0xa4 = 0`, `+0xa8 = 0x69a990(text)`, then formats.
+- The message window advances one segment per wait: `0x522884` sets the range from the previous wait's end to the
+  next (`[obj+0xf4]` counts segments, `0x69abe0` maps a segment to its record index) and the progress to 0; the
+  frame update moves the progress (`0x522c62` and others). `0x523763` shows the page through the current segment at
+  once (range 0..end, progress 1).
+- `recorder/proxy/src/reveal.rs` hooks both setters and counts frames by `IDirect3DDevice9::Present` on a copy of the
+  device vtable; `tools text-timeline` prints and diffs the timelines.
