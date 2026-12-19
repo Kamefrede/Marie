@@ -5,8 +5,9 @@ use std::fs;
 use std::path::Path;
 
 use format::dzi::Dzi;
+use install::level::unswizzle_blocks;
 
-use crate::bench_prep::{SWS_FLAGS, ffmpeg, unswizzle_blocks};
+use crate::bench_prep::{SWS_FLAGS, ffmpeg};
 
 const WIDTH: usize = 960;
 const HEIGHT: usize = 544;

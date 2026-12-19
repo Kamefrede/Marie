@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use install::level::swizzle_blocks;
 use serde_json::json;
 
 /// libjpeg qualities, encoded by `ImageMagick`: ffmpeg's MJPEG encoder writes the MPEG-1 intra matrix times a scale,
@@ -279,54 +280,6 @@ fn block_compressed(
         "encoder": "texpresso", "format": format!("{format:?}"), "encode_ms": encode_ms,
         "psnr_db": psnr, "max_error": max_error, "alpha_max_error": alpha_max_error,
     }))
-}
-
-/// Lays out `columns` x `rows` blocks of `block_bytes`, rows packed, swizzled in the power-of-two grid that holds
-/// them, as a GXM swizzled texture of that size reads them; the padding blocks are zero. Real GXM samples block
-/// formats only swizzled.
-pub fn swizzle_blocks(linear: &[u8], block_bytes: usize, columns: usize, rows: usize) -> Vec<u8> {
-    let (stored_columns, stored_rows) = (columns.next_power_of_two(), rows.next_power_of_two());
-    let mut swizzled = vec![0; stored_columns * stored_rows * block_bytes];
-    for (n, block) in linear.chunks_exact(block_bytes).enumerate() {
-        let at =
-            swizzled_index(n % columns, n / columns, stored_columns, stored_rows) * block_bytes;
-        swizzled[at..at + block_bytes].copy_from_slice(block);
-    }
-    swizzled
-}
-
-/// The `columns` x `rows` blocks, rows packed, that [`swizzle_blocks`] laid out in `swizzled`.
-pub fn unswizzle_blocks(
-    swizzled: &[u8],
-    block_bytes: usize,
-    columns: usize,
-    rows: usize,
-) -> Vec<u8> {
-    let (stored_columns, stored_rows) = (columns.next_power_of_two(), rows.next_power_of_two());
-    let mut linear = Vec::with_capacity(columns * rows * block_bytes);
-    for y in 0..rows {
-        for x in 0..columns {
-            let at = swizzled_index(x, y, stored_columns, stored_rows) * block_bytes;
-            linear.extend_from_slice(&swizzled[at..at + block_bytes]);
-        }
-    }
-    linear
-}
-
-/// Where block (`x`, `y`) sits in a swizzled power-of-two grid: Morton order, y in the lowest bit, over squares of
-/// the shorter side, which follow one another along the longer side. `Vita3K`'s `encode_morton`, applied in block
-/// units as its `resolve_z_order_compressed_image` does (vita3k/renderer/src/texture/format.cpp).
-const fn swizzled_index(x: usize, y: usize, columns: usize, rows: usize) -> usize {
-    let square = if columns < rows { columns } else { rows };
-    let k = square.trailing_zeros();
-    let mut index = ((x | y) >> k) << (2 * k);
-    let mut bit = 0;
-    while bit < k {
-        index |= ((y >> bit) & 1) << (2 * bit);
-        index |= ((x >> bit) & 1) << (2 * bit + 1);
-        bit += 1;
-    }
-    index
 }
 
 /// Each tile path in a DZI, with its level: `DZI`, `width,height`, the level count, then per level its
@@ -619,31 +572,4 @@ fn file_len(path: &Path) -> Result<u64, String> {
 fn stem(path: &Path) -> String {
     path.file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{swizzle_blocks, unswizzle_blocks};
-
-    #[test]
-    fn swizzled_blocks_round_trip() {
-        for (columns, rows) in [(64, 64), (64, 9), (5, 64), (1, 1), (3, 7)] {
-            let linear: Vec<u8> = (0..columns * rows * 2)
-                .map(|n| u8::try_from(n % 251).unwrap_or(0))
-                .collect();
-            let swizzled = swizzle_blocks(&linear, 2, columns, rows);
-            assert_eq!(
-                swizzled.len(),
-                columns.next_power_of_two() * rows.next_power_of_two() * 2
-            );
-            assert_eq!(unswizzle_blocks(&swizzled, 2, columns, rows), linear);
-        }
-    }
-
-    #[test]
-    fn swizzled_order_matches_gxm() {
-        let linear: Vec<u8> = (0..8).collect();
-        assert_eq!(swizzle_blocks(&linear, 1, 4, 2), [0, 4, 1, 5, 2, 6, 3, 7]);
-        assert_eq!(swizzle_blocks(&linear, 1, 2, 4), [0, 2, 1, 3, 4, 6, 5, 7]);
-    }
 }

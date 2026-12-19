@@ -1,0 +1,17 @@
+[package]
+name = "install"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The PC-side install step: converts the player's PC game files into the Vita install folder.
+[dependencies]
+codec = { path = "../codec" }
+format = { path = "../format" }
+lz4_flex = "0.11"
+res = { path = "../res" }
+sha2 = "0.10"
+texpresso = "2.0.2"
+
+[lints]
+workspace = true
