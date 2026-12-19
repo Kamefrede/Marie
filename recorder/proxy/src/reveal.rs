@@ -15,7 +15,8 @@
 //! - The glyph draw marks its record; at each `Present` (`direct3d.rs`) one `text_reveal` per page whose drawn set grew
 //!   that frame: the frame, the count drawn so far and the highest index reached.
 //!
-//! Every event carries `frame` (Presents so far) and `ms` (the engine's scaled `timeGetTime`).
+//! Every event carries `frame` (Presents so far) and `ms` (the engine's scaled `timeGetTime`). `present_result` logs
+//! `Present`'s HRESULT whenever it differs from the previous frame's, so a lost device or an occluded window shows.
 //!
 //! `MARIE_RECORDER_TEXT_TIMING` picks the hooks: a comma-separated subset of `range`, `fade` and `frame` (the `Present`
 //! detour); unset means all three, empty means none. `text_timing` logs the pick, so one failed run is bisected in one
@@ -24,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::{Transaction, TypedDetour};
@@ -41,6 +42,7 @@ type Fade = extern "C" fn(usize, f32);
 static RANGE_DETOUR: OnceLock<TypedDetour<Range>> = OnceLock::new();
 static FADE_DETOUR: OnceLock<TypedDetour<Fade>> = OnceLock::new();
 static FRAME: AtomicU32 = AtomicU32::new(0);
+static PRESENT_RESULT: AtomicI32 = AtomicI32::new(0);
 static TIMING: OnceLock<Timing> = OnceLock::new();
 
 /// Which reveal hooks go in.
@@ -221,9 +223,22 @@ pub fn drawn(record: usize) {
     });
 }
 
-/// A `Present` returned: logs the pages whose drawn set grew this frame, then counts the frame.
-pub fn frame_end() {
+/// Presents so far.
+pub fn frames() -> u32 {
+    FRAME.load(Ordering::Relaxed)
+}
+
+/// A `Present` returned `result`: logs a changed result and the pages whose drawn set grew this frame, then counts
+/// the frame.
+pub fn frame_end(result: i32) {
     let mut lines = Vec::new();
+    if PRESENT_RESULT.swap(result, Ordering::Relaxed) != result {
+        lines.push(format!(
+            "\"ev\":\"present_result\",{},\"hr\":\"{:#010x}\"",
+            stamp(),
+            result.cast_unsigned()
+        ));
+    }
     with_state(|state| {
         for (object, shown) in &mut state.objects {
             if shown.fresh == 0 {

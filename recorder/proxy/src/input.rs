@@ -66,6 +66,9 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
 use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -344,6 +347,17 @@ fn parse(text: &str) -> Result<Plan, String> {
 
 static TRIGGERS: OnceLock<Vec<Trigger>> = OnceLock::new();
 
+/// An unattended run must not idle the display off: recorder 17b's engine stopped taking clicks 25 s in, when its
+/// render loop jumped from 60 to about 500 ticks a second, the pattern of a lost or occluded device. The flags hold
+/// while the calling thread, the exe's main thread, lives; `display_on` logs whether the call took.
+fn keep_display_on() {
+    // SAFETY: SetThreadExecutionState takes flags only.
+    let previous = unsafe {
+        SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
+    };
+    trace::event(&format!("\"ev\":\"display_on\",\"ok\":{}", previous != 0));
+}
+
 /// Runs in `DllMain`: reads the plan, arms its triggers and starts the thread that posts its timed inputs. `start` is
 /// when the clock scaling began.
 pub fn attach(exe: &Path, start: Instant, scale: u32) {
@@ -368,6 +382,7 @@ pub fn attach(exe: &Path, start: Instant, scale: u32) {
         plan.triggers.len()
     ));
     patch_imports();
+    keep_display_on();
     if !plan.triggers.is_empty() {
         TRIGGERS.get_or_init(|| plan.triggers);
     }

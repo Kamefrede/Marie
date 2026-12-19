@@ -391,7 +391,7 @@ extern "system" fn present_hook(
         .get()
         .expect("the detour is stored before it is enabled");
     let result = detour.original().call(this, source, dest, window, dirty);
-    reveal::frame_end();
+    reveal::frame_end(result);
     result
 }
 
