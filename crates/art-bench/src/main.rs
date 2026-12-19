@@ -55,6 +55,8 @@
 //!   into texture memory as its block arrives (`art_bench::pack`). `BGM` is `-`, or an archive path in the set `SET`,
 //!   mounted as for `scene`, streamed from before the packs are queued. Reports when each pack is read and ready to
 //!   draw; the first pack's tiles are drawn at 1:1 over black and saved as `frame-STEP.ppm`.
+//! - `inflate VARIANT SET CHUNK_BYTES BGM FILE...`: the `pack` step with the tiles inflated as `VARIANT` says
+//!   (`art_bench::pack::Inflate`): `direct` (as `pack`), `staged`, `cached`, `direct-N` or `staged-N` (N workers).
 //!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
@@ -67,6 +69,7 @@ mod vita {
     use std::sync::OnceLock;
 
     use art_bench::movie::{Playback, letterbox};
+    use art_bench::pack::Inflate;
     use art_bench::scene::{
         Platform, Role, Scene, TILE, TILE_BYTES, Texels, TileStore, archive_set, ms, percentile,
         run as run_scene,
@@ -158,11 +161,20 @@ mod vita {
                     &mut renderer,
                     &mut mounted,
                     &format!("frame-{index}.ppm"),
-                    set,
-                    number(chunk)?,
-                    bgm,
+                    (set, number(chunk)?, bgm),
+                    Inflate::Direct,
                     files,
                 ),
+                ["inflate", variant, set, chunk, bgm, files @ ..] if !files.is_empty() => {
+                    pack_step(
+                        &mut renderer,
+                        &mut mounted,
+                        &format!("frame-{index}.ppm"),
+                        (set, number(chunk)?, bgm),
+                        Inflate::parse(variant)?,
+                        files,
+                    )
+                }
                 ["movie", file, seconds] => movie(&mut renderer, file, number(seconds)?),
                 ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
                 ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
@@ -534,9 +546,8 @@ mod vita {
         renderer: &mut Option<(Renderer, ProgramsId)>,
         mounted: &mut Option<(String, Vfs<Archives>)>,
         frame_ppm: &str,
-        set: &str,
-        chunk: u32,
-        bgm: &str,
+        (set, chunk, bgm): (&str, u32, &str),
+        inflate: Inflate,
         files: &[&str],
     ) -> Result<String, String> {
         let gxm = |error: platform_vita::Error| error.to_string();
@@ -577,15 +588,14 @@ mod vita {
             chunk,
             &packs,
             bgm,
+            inflate,
             &place,
             &process_time_us,
             memory.bytes(),
         )?;
 
-        let first = report.loads.first().ok_or("no pack")?;
-        let pack = first.pack().ok_or("no pack header")?;
-        let layouts: Vec<(usize, u32, u32, TexelFormat)> = first
-            .placed()
+        let (pack, placed) = report.loads.first().ok_or("no pack")?;
+        let layouts: Vec<(usize, u32, u32, TexelFormat)> = placed
             .iter()
             .map(|placed| {
                 let format = match placed.tile.format {
