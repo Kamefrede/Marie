@@ -90,6 +90,21 @@ No file in `data3` or `data4` contains `m:movie`. The only `mask` strings are im
 
 `MalieSystem_GetMoviePath` (`0x98b3c`) tries `.\data\movie\<name>` with `svg`, `png`, `webm` (`FUN_000987ac`), then the product default folders and the `EVENT` content path with `webm` only (`FUN_00098814`). `MalieSystem_GetMoviePath2` (`0x98b14`) tries `.\data\picture\event\<name>.webm`. `j2k` is not probed for movies. Every candidate goes through `FileSys_IsExist`, which sees archive entries.
 
+### Loop flag per caller (PC exe)
+
+`libmalie.so` is not on this machine, so `SVG_CreateFromMovie` `0xf214c` was not read. The PC exe (`malie_fabula.exe`, r18) builds the same
+`<m:movie id='movie' x='0' y='%d' ... loop='%s'/>` string at `0x666bd0` (string `0x76b1d0`), writing `true` when its loop argument is
+non-zero and an empty string otherwise. It has three callers through `0x665ec0` and `0x665f10`:
+
+| Caller | What it opens | Loop |
+|---|---|---|
+| `0x638240`, picture loader by extension (`png`, `j2k`, `jpeg`, `bmp`, `jpg`, `ani`, `webm`) | a picture name that resolves to `.webm`, as `<cg src=mv_11>` does | 1, always (`push 0x1` at `0x6383dd`) |
+| `0x51d700`, `<param src-type='movie' src= loop=>` | a layer with a movie source | the `loop` attribute equals `true` (`wcscmp` at `0x51d830`) |
+| `0x56fca3`, movie playback after an `mpg`/`webm` extension test | the movie mode | 0 |
+
+So a picture that is a movie loops: a `<cg>` movie never holds its last frame, it restarts. Not read: whether the restart is seamless
+(the Android `vpxThread` offsets timestamps by the segment duration, which is).
+
 ### Silent movies
 
 **The engine never completes a silent movie.** `vpxThread` queues the audio job only when it finds an audio track. Without it, the audio flag `+0x58` stays `0`, and `WebmPlayer_isComplete` requires it to be `2`. So on Android a non-looping silent movie never sends notify `0x66` and `Movie3DLayer_isPlay` stays true. Either those 32 movies only play looped or cancellable (the engine has `<layerwait ... type='movie' cancel='%s'>`), or the Android build has a bug there. How the script ends them (loop, cancel or never) needs a bytecode trace of `MALIE_MOVIE` and `<layerwait>`.
