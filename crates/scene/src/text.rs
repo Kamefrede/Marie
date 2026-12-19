@@ -23,6 +23,9 @@ pub const ATLAS_SIZE: u32 = 256;
 pub const GLYPHS_AHEAD: usize = 4;
 /// The baseline below a line's top. The PC's ink boxes hang off it.
 pub const BASELINE: i32 = 22;
+/// The glyphs [`Window::new`] typesets once at boot: hiragana, katakana, a kanji and a Latin letter, which every
+/// Japanese font maps.
+const WARM_CODES: [u32; 4] = [0x3042, 0x30A2, 0x6F22, 0x0041];
 
 /// One laid-out character: its code point and pen box `[left, top, right, bottom]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,8 +394,14 @@ impl Window {
     where
         R::Error: core::fmt::Debug,
     {
-        let typesetter = Typesetter::new(font, DRAW_PPEM, ATLAS_SIZE)
+        let mut typesetter = Typesetter::new(font, DRAW_PPEM, ATLAS_SIZE)
             .map_err(|error| format!("font: {error:?}"))?;
+        // The first glyph through FreeType and the rasteriser cost 38 ms on Vita3K's frame 0, against under 1 ms for
+        // the next (message-text-8), so a few glyphs go through at boot and the atlas starts empty again.
+        typesetter
+            .prepare(WARM_CODES, WARM_CODES.len())
+            .map_err(|error| format!("font warm-up: {error:?}"))?;
+        typesetter.atlas.clear();
         let mut atlas = || {
             renderer
                 .upload(ATLAS_SIZE, ATLAS_SIZE, typesetter.atlas.rgba())
