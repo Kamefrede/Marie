@@ -67,13 +67,15 @@ pub enum Content {
     Picture(Vec<Tile>),
 }
 
-/// A layer: its content placed by `scale` then `offset` (display pixels), at `opacity`.
+/// A layer: its content placed by `scale` then `offset` (display pixels), at `opacity`, combined by `blend`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub content: Content,
     pub scale: f32,
     pub offset: [f32; 2],
     pub opacity: Tween,
+    /// [`Blend::Alpha`], or [`Blend::Screen`] for a screen's `Add` pictures.
+    pub blend: Blend,
 }
 
 /// The overlap transition: the layers shown before it, captured once into `slot` on its first frame, drawn over the
@@ -223,8 +225,11 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
             uv: [0.0, 0.0, 1.0, 1.0],
             corners,
             colour,
-            program: Program::Texture,
-            blend: Blend::Alpha,
+            program: match layer.blend {
+                Blend::Screen => Program::Premultiplied,
+                Blend::Alpha | Blend::ReplaceAlpha => Program::Texture,
+            },
+            blend: layer.blend,
         };
         match &layer.content {
             Content::Fill(colour) => {

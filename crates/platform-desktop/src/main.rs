@@ -8,6 +8,8 @@
 //! Sound reads `data4` alone, or with `--sound <PC game dir>` also that copy's `data1` and `data2`.
 //! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
 //! takes the first enabled option, a picks file its option indices in order.
+//! `--global <save>` reads a PC global save (`tools global-save`); with `g_pro` set the title waits for a press instead
+//! of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`.
 
 mod sound;
 
@@ -79,6 +81,8 @@ enum Job {
     Picture(String),
     Mask(String),
     Chara(String),
+    /// A screen's DZI, one unit wide.
+    Screen(String),
 }
 
 impl Job {
@@ -86,7 +90,7 @@ impl Job {
         match self {
             Self::Picture(name) => format!("picture:{name}"),
             Self::Mask(name) => format!("mask:{name}"),
-            Self::Chara(path) => path.clone(),
+            Self::Chara(path) | Self::Screen(path) => path.clone(),
         }
     }
 }
@@ -104,6 +108,7 @@ const WORKERS: usize = 4;
 
 struct Loader {
     renderer: render_wgpu::Renderer,
+    vfs: Arc<Vfs<Archive>>,
     slots: HashMap<String, Slot>,
     jobs: Option<mpsc::Sender<Job>>,
     done: mpsc::Receiver<(String, Result<Decoded, String>)>,
@@ -151,6 +156,7 @@ impl Loader {
             .collect();
         Self {
             renderer,
+            vfs: Arc::clone(vfs),
             slots: HashMap::new(),
             jobs: Some(jobs),
             done,
@@ -244,6 +250,7 @@ impl Loader {
             scale: decoded.scale,
             offset: decoded.offset,
             opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
         }))
     }
 
@@ -286,6 +293,16 @@ fn decode(
     match job {
         Job::Picture(name) => decode_picture(vfs, packs, dzis, name, rgba),
         Job::Chara(path) => decode_svg(vfs, packs, dzis, path, rgba),
+        Job::Screen(path) => {
+            let (tiles, vita_bytes, width, _) = decode_dzi(vfs, packs, dzis, path, rgba)?;
+            Ok(Decoded {
+                fill: None,
+                vita_bytes,
+                tiles,
+                scale: 1.0 / to_f32(width),
+                offset: [0.0, 0.0],
+            })
+        }
         Job::Mask(name) => {
             let path = format!("data/picture/mask/{name}.png");
             let image = codec::decode_png(&read(vfs, &path)?, rgba)
@@ -520,6 +537,18 @@ impl Pictures for Loader {
         )))
     }
 
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        let path = format!("data/{path}");
+        let bytes = read(&self.vfs, &path)?;
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|error| format!("{path}: {error}"))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        self.layer(Job::Screen(format!("data/{path}")))
+    }
+
     fn look_ahead(&mut self, on: bool) {
         if on {
             self.residency.begin_look_ahead();
@@ -547,6 +576,7 @@ fn run(
     packs: Option<&Path>,
     steam: Option<&Path>,
     mut choices: Option<Choices>,
+    options: &Options,
 ) -> Result<(), String> {
     let archive = File::open(data4).map_err(|error| format!("{}: {error}", data4.display()))?;
     let vfs = Arc::new(Vfs::mount(
@@ -562,6 +592,12 @@ fn run(
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut writer = trace_writer(&exec, out)?;
     let mut engine = Engine::new(&exec, Vec::new(), white)?;
+    if let Some(save) = &options.global {
+        let bytes = fs::read(save).map_err(|error| format!("{}: {error}", save.display()))?;
+        engine.g_pro = format::global::value(&bytes, "g_pro")
+            .map_err(|error| format!("{}: {error}", save.display()))?
+            .is_some_and(|value| value != 0);
+    }
     let frames_path = out.join("frames.csv");
     let mut frames = BufWriter::new(
         File::create(&frames_path)
@@ -599,6 +635,10 @@ fn run(
         }
         writeln!(frames, "{frame},{step_us},{}", loader.residency.resident())
             .map_err(|error| error.to_string())?;
+        if options.shots.contains(&frame) {
+            let rgba = loader.renderer.read_frame()?;
+            write_ppm(&out.join(format!("shot-{frame}.ppm")), &rgba)?;
+        }
         let time = engine::frame_time(frame);
         let ended = engine.changes[written..]
             .iter()
@@ -826,7 +866,14 @@ impl Choices {
     }
 }
 
-const USAGE: &str = "usage: marie [--packs <install dir>] [--sound <PC game dir>] [--choices first|<picks file>] <data4.dat> <out dir> <frames>";
+const USAGE: &str = "usage: marie [--packs <install dir>] [--sound <PC game dir>] [--choices first|<picks file>] \
+                     [--global <save>] [--shots <frame,...>] <data4.dat> <out dir> <frames>";
+
+#[derive(Default)]
+struct Options {
+    global: Option<PathBuf>,
+    shots: Vec<u64>,
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -834,6 +881,7 @@ fn main() -> ExitCode {
     let mut packs = None;
     let mut steam = None;
     let mut choices = None;
+    let mut options = Options::default();
     loop {
         match args {
             [flag, dir, rest @ ..] if flag == "--packs" => {
@@ -854,6 +902,18 @@ fn main() -> ExitCode {
                 }
                 args = rest;
             }
+            [flag, save, rest @ ..] if flag == "--global" => {
+                options.global = Some(PathBuf::from(save));
+                args = rest;
+            }
+            [flag, list, rest @ ..] if flag == "--shots" => {
+                let Ok(shots) = list.split(',').map(str::parse).collect() else {
+                    eprintln!("--shots takes frame numbers separated by commas");
+                    return ExitCode::FAILURE;
+                };
+                options.shots = shots;
+                args = rest;
+            }
             _ => break,
         }
     }
@@ -872,6 +932,7 @@ fn main() -> ExitCode {
         packs.as_deref(),
         steam.as_deref(),
         choices,
+        &options,
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

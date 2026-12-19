@@ -1,0 +1,142 @@
+//! The title dialog drawn from `data4`'s `screen/title/title.svg`: its pictures with each button in its state, placed
+//! in the display by architecture §2.5's logical space.
+
+use format::screen;
+use gfx::Blend;
+use scene::{Layer, Tween};
+use title::{BUTTONS, Button};
+
+use crate::Pictures;
+
+const SVG: &str = "screen/title/title.svg";
+const DIR: &str = "screen/title";
+/// The title lays out in 1024x576 units (its 1280x720 art under the root's `scale(0.8)`), drawn at 960x540 below a
+/// 2 px bar (architecture §2.5, an assumption until the reference's title frame is captured).
+const SCALE: f32 = 960.0 / 1024.0;
+const TOP: f32 = 2.0;
+/// [`crate::frame_time`]'s rate.
+const FPS: f32 = 30.0;
+
+pub struct TitleScreen {
+    svg: Option<String>,
+    /// The button the pad and Return act on.
+    pub focus: Button,
+    /// The button under the pointer.
+    pub over: Option<Button>,
+    /// The frame each button of [`BUTTONS`] entered its state on; its animates run from there.
+    entered: [u64; BUTTONS.len()],
+    /// What failed to load, reported once each.
+    reported: Vec<String>,
+    /// The layers last drawn, so their textures stay resident.
+    pub layers: Vec<Layer>,
+}
+
+impl TitleScreen {
+    /// The title as `onComplete` leaves it: New Game focused.
+    #[must_use]
+    pub const fn new(frame: u64) -> Self {
+        Self {
+            svg: None,
+            focus: title::FOCUSED,
+            over: None,
+            entered: [frame; BUTTONS.len()],
+            reported: Vec::new(),
+            layers: Vec::new(),
+        }
+    }
+
+    /// The layers frame `frame` shows, top last. Pictures still loading are left out; failures join `missing` once.
+    pub fn draw(
+        &mut self,
+        frame: u64,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> &[Layer] {
+        self.layers.clear();
+        let mut report = |reported: &mut Vec<String>, error: String| {
+            if !reported.contains(&error) {
+                missing.push((frame, format!("title screen: {error}")));
+                reported.push(error);
+            }
+        };
+        if self.svg.is_none() {
+            match pictures.screen(SVG) {
+                Ok(text) => self.svg = text,
+                Err(error) => report(&mut self.reported, error),
+            }
+        }
+        let Some(svg) = self.svg.as_deref() else {
+            return &self.layers;
+        };
+        let parsed = match screen::parse(svg) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                report(&mut self.reported, format!("{SVG}: {error}"));
+                return &self.layers;
+            }
+        };
+        let state = |id: &str| {
+            let Some(index) = id
+                .strip_suffix("_btn")
+                .and_then(|stem| BUTTONS.iter().position(|button| button.id() == stem))
+            else {
+                return ("off", 0.0);
+            };
+            let button = BUTTONS[index];
+            let name = match (self.focus == button, self.over == Some(button)) {
+                (false, false) => "off",
+                (true, false) => "off_focus",
+                (false, true) => "off_over",
+                (true, true) => "off_focusover",
+            };
+            let frames = frame.saturating_sub(self.entered[index]);
+            (name, to_f32(frames) / FPS)
+        };
+        for placed in scene::screen::resolve(&parsed, state) {
+            let name = placed
+                .href
+                .trim_start_matches("./")
+                .trim_end_matches(".png");
+            let path = format!("{DIR}/{name}.dzi");
+            let picture = match pictures.screen_picture(&path) {
+                Ok(Some(picture)) => picture,
+                Ok(None) => continue,
+                Err(error) => {
+                    report(&mut self.reported, error);
+                    continue;
+                }
+            };
+            let [left, top, right, _] = placed.rect;
+            self.layers.push(Layer {
+                scale: (right - left) * SCALE * picture.scale,
+                offset: [left * SCALE, top.mul_add(SCALE, TOP)],
+                opacity: Tween::constant(placed.opacity),
+                blend: if placed.add {
+                    Blend::Screen
+                } else {
+                    Blend::Alpha
+                },
+                content: picture.content,
+            });
+        }
+        &self.layers
+    }
+
+    /// Moves the focus or the pointer's button; a button whose state changes restarts its animates at `frame`.
+    pub fn set(&mut self, frame: u64, focus: Button, over: Option<Button>) {
+        for (index, button) in BUTTONS.into_iter().enumerate() {
+            let was = (self.focus == button, self.over == Some(button));
+            let now = (focus == button, over == Some(button));
+            if was != now {
+                self.entered[index] = frame;
+            }
+        }
+        self.focus = focus;
+        self.over = over;
+    }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "values stay below 2^24")]
+const fn to_f32(value: u64) -> f32 {
+    value as f32
+}

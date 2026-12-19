@@ -88,6 +88,7 @@ where
             scale: 1.0,
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
         }],
         overlap: None,
     };
@@ -102,6 +103,7 @@ where
         scale: SCALE,
         offset: [0.0, TOP],
         opacity: Tween::constant(1.0),
+        blend: gfx::Blend::Alpha,
     });
     Ok(scene)
 }

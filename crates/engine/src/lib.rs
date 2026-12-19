@@ -3,6 +3,7 @@
 //! (scripted durations) or by input (the reader's advance, which headless runs give on the next frame).
 
 pub mod residency;
+pub mod title_screen;
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -10,6 +11,7 @@ use format::exec::Exec;
 use gfx::{CaptureSlot, DrawList, TextureId};
 use natives::{Command, Natives, Wait};
 use scene::{Content, Layer, Micros, Scene, Tween};
+use title_screen::TitleScreen;
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
 
@@ -78,6 +80,25 @@ pub trait Pictures {
         ))
     }
 
+    /// The text of screen SVG `path` (an archive path below `data/`, such as `screen/title/title.svg`) once read.
+    ///
+    /// # Errors
+    /// When the file cannot be found or read, or the platform does not draw screens yet (the default).
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Err(format!("screen {path}: not drawn on this platform yet"))
+    }
+
+    /// A screen's picture `path` (a DZI below `data/`) scaled to one unit wide at the origin, once every tile is
+    /// resident.
+    ///
+    /// # Errors
+    /// When the picture cannot be found, read or decoded, or the platform does not draw screens yet (the default).
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        Err(format!(
+            "screen picture {path}: not drawn on this platform yet"
+        ))
+    }
+
     /// Marks the calls that follow, until the next call with `false`, as lookahead requests: the platform may
     /// refuse a new one that would exceed its byte budget, and pins the ones it takes until the next lookahead.
     fn look_ahead(&mut self, _on: bool) {}
@@ -121,6 +142,7 @@ impl Story {
             scale: base.scale * scale,
             offset: [place(0), place(1)],
             opacity: self.opacity,
+            blend: gfx::Blend::Alpha,
         })
     }
 }
@@ -173,6 +195,11 @@ pub struct Engine<'a> {
     pub frame: u64,
     resume_at: Option<u64>,
     title_done: bool,
+    /// The global save's `g_pro` (the prologue seen): the title waits for a press instead of playing the prologue.
+    /// Read before the first step.
+    pub g_pro: bool,
+    /// The title dialog while it waits for a press.
+    pub title: Option<TitleScreen>,
     pub changes: Vec<Change>,
     /// The `<cg>` picture under every other layer.
     back: Option<Layer>,
@@ -246,6 +273,8 @@ impl<'a> Engine<'a> {
             frame: 0,
             resume_at: None,
             title_done: false,
+            g_pro: false,
+            title: None,
             changes: Vec::new(),
             back: None,
             stories: BTreeMap::new(),
@@ -293,7 +322,8 @@ impl<'a> Engine<'a> {
     ) -> Result<DrawList, String> {
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
-        if self.end.is_none() && self.stopped.is_none() && self.choice().is_none() && due {
+        let waiting = self.choice().is_some() || self.title.is_some();
+        if self.end.is_none() && self.stopped.is_none() && !waiting && due {
             self.resume_at = None;
             let stop = self
                 .vm
@@ -309,11 +339,18 @@ impl<'a> Engine<'a> {
         {
             self.settle(&stop)?;
             // The title dialog restarts the script at the scenario, whose first page no message wait precedes.
-            if matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG))) {
+            let waits_for_title = self.title.is_some();
+            if matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
+                && !waits_for_title
+            {
                 self.ahead = self.look_ahead(pictures);
             }
         }
         self.scene.layers = self.compose(time);
+        if let Some(title) = &mut self.title {
+            let shown = title.draw(self.frame, pictures, &mut self.missing);
+            self.scene.layers.extend_from_slice(shown);
+        }
         let list = self.scene.frame(time);
         self.frame += 1;
         Ok(list)
@@ -338,9 +375,15 @@ impl<'a> Engine<'a> {
             }
             Stop::Wait(Wait::Dialog(TITLE_DIALOG)) if !self.title_done => {
                 self.title_done = true;
-                self.vm
-                    .start_label("maliescenario")
-                    .map_err(|error| error.to_string())?;
+                match title::open(self.g_pro) {
+                    Some(title::Action::PlayLabel { label, .. }) => self
+                        .vm
+                        .start_label(label)
+                        .map_err(|error| error.to_string())?,
+                    Some(title::Action::NotYet(_)) | None => {
+                        self.title = Some(TitleScreen::new(self.frame));
+                    }
+                }
             }
             Stop::End => self.end = Some(End::Script),
             Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::Unanswered) | Stop::Budget => {}
@@ -429,6 +472,7 @@ impl<'a> Engine<'a> {
             .iter()
             .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]));
         let old = self.scene.overlap.iter().flat_map(|overlap| &overlap.old);
+        let title = self.title.iter().flat_map(|title| &title.layers);
         let mask = self.scene.overlap.iter().filter_map(|overlap| overlap.mask);
         let tiles = self
             .back
@@ -436,6 +480,7 @@ impl<'a> Engine<'a> {
             .chain(stories)
             .chain(charas)
             .chain(old)
+            .chain(title)
             .flat_map(|layer| match &layer.content {
                 Content::Picture(tiles) => tiles.as_slice(),
                 Content::Fill(_) => &[],
@@ -622,6 +667,7 @@ impl<'a> Engine<'a> {
                 scale: 1.0,
                 offset: [0.0, 0.0],
                 opacity: Tween::constant(1.0),
+                blend: gfx::Blend::Alpha,
             }))
         } else {
             pictures.picture(src)

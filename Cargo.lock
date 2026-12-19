@@ -270,6 +270,7 @@ dependencies = [
  "gfx",
  "natives",
  "scene",
+ "title",
  "trace",
  "vm",
 ]

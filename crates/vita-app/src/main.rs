@@ -248,6 +248,7 @@ mod vita {
                         scale: 1.0,
                         offset: [0.0, 0.0],
                         opacity: Tween::constant(1.0),
+                        blend: gfx::Blend::Alpha,
                     }),
                 )),
                 Decoded::Rgba {
@@ -278,6 +279,7 @@ mod vita {
                             scale,
                             offset,
                             opacity: Tween::constant(1.0),
+                            blend: gfx::Blend::Alpha,
                         }),
                     ))
                 }
@@ -317,6 +319,7 @@ mod vita {
                             scale,
                             offset,
                             opacity: Tween::constant(1.0),
+                            blend: gfx::Blend::Alpha,
                         }),
                     ))
                 }

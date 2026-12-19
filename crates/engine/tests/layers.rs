@@ -24,6 +24,7 @@ fn picture(texture: TextureId) -> Layer {
         scale: 1.0,
         offset: [10.0, 20.0],
         opacity: Tween::constant(1.0),
+        blend: gfx::Blend::Alpha,
     }
 }
 
