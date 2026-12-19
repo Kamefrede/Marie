@@ -165,7 +165,11 @@ impl Movie {
         };
         // SAFETY: every callback matches its contract, and both object pointers are boxes the returned Movie keeps
         // alive until it closes the player.
-        let handle = check("sceAvPlayerInit", unsafe { sceAvPlayerInit(&raw mut init) })?;
+        let handle = unsafe { sceAvPlayerInit(&raw mut init) };
+        // The firmware module returns a pointer to its player, which is negative as an i32, and null on failure.
+        if handle == 0 {
+            return Err(Error::Invalid("sceAvPlayerInit returned no player"));
+        }
         let stats = Arc::new(AudioStats::default());
         let mut movie = Self {
             handle,
