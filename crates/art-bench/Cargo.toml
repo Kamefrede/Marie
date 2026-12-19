@@ -15,6 +15,10 @@ scene = { path = "../scene" }
 [target.'cfg(target_os = "vita")'.dependencies]
 platform-vita = { path = "../platform-vita", features = ["shacccg"] }
 
+[features]
+# Draw masks with the precise mask program (platform-vita `precise-mask`).
+precise-mask = ["platform-vita/precise-mask"]
+
 [lints]
 workspace = true
 

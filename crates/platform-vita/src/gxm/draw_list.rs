@@ -33,7 +33,11 @@ use gfx::{Blend, CaptureSlot, DrawList, Program, Quad, Source, Target, TextureId
 
 const VERTEX_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_v.gxp");
 const TEXTURE_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_texture_f.gxp");
+#[cfg(not(feature = "precise-mask"))]
 const MASK_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_mask_f.gxp");
+/// The same source compiled with fast math and fast precision off: the mask precision test's second variant.
+#[cfg(feature = "precise-mask")]
+const MASK_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_mask_f-precise.gxp");
 const RED_ALPHA_GXP: &[u8] =
     include_bytes!("../../../vita-app/shaders/shacccg/gfx_red_alpha_f.gxp");
 /// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter: as render-wgpu.
