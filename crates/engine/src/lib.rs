@@ -304,6 +304,9 @@ pub struct Engine<'a> {
     pub late_layers: Vec<(u64, String, u64)>,
     /// The message indices on the window's page, in arrival order.
     pub page: Vec<u32>,
+    /// How the window places the page's text block: the last message 173's, kept across pages as the PC keeps it
+    /// (`0x8912ac`).
+    pub align: scene::text::Align,
     /// The page's record count and the record index of each of its click pauses (`07 06`).
     page_records: usize,
     page_pauses: Vec<usize>,
@@ -317,8 +320,8 @@ pub struct Engine<'a> {
     /// Who speaks on the page, for its backlog entry: the PC keeps the last message 172 until `_ms_clear` files the
     /// entry (`0x652530`).
     pub speaker: Option<String>,
-    /// Pages cleared since the platform last took them.
-    pub pages: Vec<Vec<u32>>,
+    /// Pages cleared since the platform last took them, each with the alignment it showed with.
+    pub pages: Vec<(Vec<u32>, scene::text::Align)>,
     /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
     pub ahead: Vec<u32>,
     /// Audio commands since the platform last took them, in script order.
@@ -383,6 +386,7 @@ impl<'a> Engine<'a> {
             late_starts: Vec::new(),
             late_layers: Vec::new(),
             page: Vec::new(),
+            align: scene::text::Align::Top,
             page_records: 0,
             page_pauses: Vec::new(),
             reveal_from: 0,
@@ -648,7 +652,8 @@ impl<'a> Engine<'a> {
         self.reveal_to = 0;
         self.reveal_cut = None;
         if !self.page.is_empty() {
-            self.pages.push(std::mem::take(&mut self.page));
+            self.pages
+                .push((std::mem::take(&mut self.page), self.align));
         }
     }
 
@@ -718,6 +723,7 @@ impl<'a> Engine<'a> {
                 | Command::Message(_)
                 | Command::MessageClear
                 | Command::MessageOut
+                | Command::MessageAlign { .. }
                 | Command::Se { .. }
                 | Command::Sound { .. }
                 | Command::MusicStop { .. }
@@ -1040,6 +1046,10 @@ impl<'a> Engine<'a> {
                     self.next_segment(time);
                     true
                 }
+                Command::MessageAlign { flags } => {
+                    self.align = scene::text::Align::from_flags(*flags);
+                    true
+                }
                 Command::Speaker { name } => {
                     self.speaker = Some(name.clone());
                     true
@@ -1083,35 +1093,40 @@ impl<'a> Engine<'a> {
             if self.missing.len() > missing {
                 continue;
             }
-            let frames = self.frame - since;
-            match command {
-                Command::Cg { .. } => {
-                    let change = self.changes.len() - 1;
-                    sink.event(&Event::LateStart {
-                        change: u32::try_from(change).unwrap_or(u32::MAX),
-                        frames: u32::try_from(frames).unwrap_or(u32::MAX),
-                    });
-                    self.late_starts.push(LateStart { change, frames });
-                }
-                Command::Layer { id, .. } => {
-                    self.late_layers
-                        .push((self.frame, format!("layer {id}"), frames));
-                }
-                Command::Char { name, .. } => {
-                    self.late_layers
-                        .push((self.frame, format!("character {name}"), frames));
-                }
-                Command::LayerClear
-                | Command::CharClear
-                | Command::Message(_)
-                | Command::MessageClear
-                | Command::MessageOut
-                | Command::Se { .. }
-                | Command::Sound { .. }
-                | Command::MusicStop { .. }
-                | Command::Voice { .. }
-                | Command::Speaker { .. } => {}
+            self.record_late(&command, self.frame - since, sink);
+        }
+    }
+
+    /// Records `command`, applied `frames` frames after it was first refused, as a late start.
+    fn record_late(&mut self, command: &Command, frames: u64, sink: &mut impl Sink) {
+        match command {
+            Command::Cg { .. } => {
+                let change = self.changes.len() - 1;
+                sink.event(&Event::LateStart {
+                    change: u32::try_from(change).unwrap_or(u32::MAX),
+                    frames: u32::try_from(frames).unwrap_or(u32::MAX),
+                });
+                self.late_starts.push(LateStart { change, frames });
             }
+            Command::Layer { id, .. } => {
+                self.late_layers
+                    .push((self.frame, format!("layer {id}"), frames));
+            }
+            Command::Char { name, .. } => {
+                self.late_layers
+                    .push((self.frame, format!("character {name}"), frames));
+            }
+            Command::LayerClear
+            | Command::CharClear
+            | Command::Message(_)
+            | Command::MessageClear
+            | Command::MessageOut
+            | Command::MessageAlign { .. }
+            | Command::Se { .. }
+            | Command::Sound { .. }
+            | Command::MusicStop { .. }
+            | Command::Voice { .. }
+            | Command::Speaker { .. } => {}
         }
     }
 }

@@ -1038,7 +1038,7 @@ mod vita {
             if let Some(sound) = &sound {
                 sound.play(audio);
             }
-            text.typeset(&exec, &engine.page)?;
+            text.typeset(&exec, &engine.page, engine.align)?;
             text.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
             let typeset = process_time_us();
             text.upload(&mut loader.renderer)?;

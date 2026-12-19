@@ -99,24 +99,66 @@ pub struct Placed {
     pub pen: [i32; 4],
 }
 
-/// The message box the PC lays text into, from its `text_page` rect and `text_wrap` width.
+/// The container the PC places a page's text block in (`0x670be0`'s first rect), and its wrap width and line height.
+///
+/// A line is `line_height + line_height / 2` high, `A + (A + D) / 2 + D` with ascent A and descent D, and a glyph's pen
+/// top sits `line_height / 2` below its line's top (`0x6724d0`, message-text-10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub left: i32,
     pub top: i32,
+    pub height: i32,
     pub wrap: i32,
     pub line_height: i32,
-    pub pitch: i32,
 }
 
-/// The prologue's message box: rect `[203, 58, 1071, 667]`, wrap 866, first line top 70, line pitch 37.
+impl Frame {
+    const fn pitch(self) -> i32 {
+        self.line_height + self.line_height / 2
+    }
+}
+
+/// The prologue's message box: container `[203, 58, 1069, 665]` (recorder-wine-6 `text_place`), wrap 866, 25 px lines
+/// 37 apart.
 pub const MESSAGE: Frame = Frame {
     left: 203,
-    top: 70,
+    top: 58,
+    height: 607,
     wrap: 866,
     line_height: 25,
-    pitch: 37,
 };
+
+/// Where the text block sits in its container's height.
+///
+/// It is the high nibble of message 173's flags, which `0x650fb0` stores and the line placer `0x672430` passes to
+/// `0x670be0`. The placer forces the low nibble, so the block never moves sideways.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+}
+
+impl Align {
+    #[must_use]
+    pub const fn from_flags(flags: u8) -> Self {
+        match flags >> 4 {
+            1 => Self::Middle,
+            2 => Self::Bottom,
+            _ => Self::Top,
+        }
+    }
+
+    /// The top of a block `height` high in `frame`, as `0x670be0` places it: the centring halves with C's truncation.
+    const fn block_top(self, frame: Frame, height: i32) -> i32 {
+        match self {
+            Self::Top => frame.top,
+            Self::Middle => frame.top + (frame.height - height) / 2,
+            Self::Bottom => frame.top + frame.height - height,
+        }
+    }
+}
 
 /// What a message holds once its control codes are read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,13 +201,18 @@ fn tokens(codes: &[u32]) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Lays `items` into `frame`.
+/// Lays `items` into `frame`, the block of lines placed by `align`.
 ///
 /// `width` is a character's pen width in layout pixels: the PC rounds each advance up.
 #[must_use]
-pub fn layout(items: &[Item], frame: Frame, width: impl Fn(u32) -> i32) -> Vec<Placed> {
+pub fn layout(
+    items: &[Item],
+    frame: Frame,
+    align: Align,
+    width: impl Fn(u32) -> i32,
+) -> Vec<Placed> {
     let mut placed = Vec::new();
-    let mut top = frame.top;
+    let mut top = 0;
     for paragraph in items.split(|item| *item == Item::Newline) {
         let codes: Vec<u32> = paragraph
             .iter()
@@ -224,8 +271,13 @@ pub fn layout(items: &[Item], frame: Frame, width: impl Fn(u32) -> i32) -> Vec<P
                 }
                 x += gap;
             }
-            top += frame.pitch;
+            top += frame.pitch();
         }
+    }
+    let shift = align.block_top(frame, top) + frame.line_height / 2;
+    for place in &mut placed {
+        place.pen[1] += shift;
+        place.pen[3] += shift;
     }
     placed
 }
@@ -291,17 +343,22 @@ impl Typesetter {
         Ok(metrics)
     }
 
-    /// Lays `items` into `frame` as the PC's records.
+    /// Lays `items` into `frame`, placed by `align`, as the PC's records.
     ///
     /// # Errors
     /// When a character has no glyph.
-    pub fn page(&mut self, items: &[Item], frame: Frame) -> Result<Vec<Record>, Error> {
+    pub fn page(
+        &mut self,
+        items: &[Item],
+        frame: Frame,
+        align: Align,
+    ) -> Result<Vec<Record>, Error> {
         for item in items {
             if let Item::Char(code) = *item {
                 self.metrics(code)?;
             }
         }
-        let placed = layout(items, frame, |code| {
+        let placed = layout(items, frame, align, |code| {
             self.metrics.get(&code).map_or(0, |metrics| metrics.0)
         });
         Ok(placed
@@ -446,8 +503,9 @@ pub struct Window {
     prepared: Vec<u32>,
     /// Where the PC's 1280x720 origin lies on the display.
     offset: [f32; 2],
-    /// The messages the shown page was laid out from, its records and its quads.
+    /// The messages and alignment the shown page was laid out from, its records and its quads.
     shown: Vec<u32>,
+    shown_align: Align,
     pub records: Vec<Record>,
     quads: Vec<Quad>,
     /// The record each of [`Window::quads`] draws.
@@ -487,13 +545,14 @@ impl Window {
             prepared: Vec::new(),
             offset,
             shown: Vec::new(),
+            shown_align: Align::Top,
             records: Vec::new(),
             quads: Vec::new(),
             quad_records: Vec::new(),
         })
     }
 
-    /// Lays out the page of `messages`.
+    /// Lays out the page of `messages`, placed by `align`.
     ///
     /// # Errors
     /// When a message is not in the table or a character has no glyph.
@@ -501,6 +560,7 @@ impl Window {
         &mut self,
         exec: &format::exec::Exec,
         messages: &[u32],
+        align: Align,
     ) -> Result<Vec<Record>, String> {
         let mut page = Vec::new();
         for &index in messages {
@@ -510,7 +570,7 @@ impl Window {
             page.extend(items(&units).0);
         }
         self.typesetter
-            .page(&page, MESSAGE)
+            .page(&page, MESSAGE, align)
             .map_err(|error| format!("page of messages {messages:?}: {error:?}"))
     }
 
@@ -523,6 +583,7 @@ impl Window {
         &mut self,
         exec: &format::exec::Exec,
         messages: &[u32],
+        align: Align,
         reveal: Reveal,
         list: &mut gfx::DrawList,
         renderer: &mut R,
@@ -530,7 +591,7 @@ impl Window {
     where
         R::Error: core::fmt::Debug,
     {
-        let changed = self.typeset(exec, messages)?;
+        let changed = self.typeset(exec, messages, align)?;
         self.upload(renderer)?;
         self.extend(list, reveal);
         Ok(changed)
@@ -541,11 +602,16 @@ impl Window {
     ///
     /// # Errors
     /// As [`Window::records`], or when the atlas fails to rasterise.
-    pub fn typeset(&mut self, exec: &format::exec::Exec, messages: &[u32]) -> Result<bool, String> {
-        if messages == self.shown {
+    pub fn typeset(
+        &mut self,
+        exec: &format::exec::Exec,
+        messages: &[u32],
+        align: Align,
+    ) -> Result<bool, String> {
+        if messages == self.shown && align == self.shown_align {
             return Ok(false);
         }
-        self.records = self.records(exec, messages)?;
+        self.records = self.records(exec, messages, align)?;
         self.quads = self
             .typesetter
             .quads(
@@ -563,6 +629,7 @@ impl Window {
             .map(|(index, _)| index)
             .collect();
         messages.clone_into(&mut self.shown);
+        self.shown_align = align;
         self.unuploaded = true;
         Ok(true)
     }
@@ -737,12 +804,12 @@ mod tests {
     fn a_wrapped_line_spreads_its_slack_between_tokens_and_the_last_line_does_not() {
         let frame = Frame {
             left: 0,
-            top: 0,
+            top: -1,
+            height: 100,
             wrap: 25,
             line_height: 2,
-            pitch: 3,
         };
-        let placed = layout(&chars("aa bb cc"), frame, |_| 4);
+        let placed = layout(&chars("aa bb cc"), frame, Align::Top, |_| 4);
         let lefts: Vec<[i32; 2]> = placed.iter().map(|p| [p.pen[0], p.pen[1]]).collect();
         // Line 1 "aa bb " natural 20 (trailing space aside): slack 5 over 3 gaps = 1 each.
         assert_eq!(
@@ -764,16 +831,16 @@ mod tests {
     fn an_empty_paragraph_leaves_no_blank_line() {
         let frame = Frame {
             left: 0,
-            top: 0,
+            top: -1,
+            height: 100,
             wrap: 100,
             line_height: 2,
-            pitch: 3,
         };
         let mut items = chars("a");
         items.extend([Item::Newline, Item::Newline]);
         items.extend(chars("b"));
         items.push(Item::Newline);
-        let tops: Vec<i32> = layout(&items, frame, |_| 4)
+        let tops: Vec<i32> = layout(&items, frame, Align::Top, |_| 4)
             .iter()
             .map(|p| p.pen[1])
             .collect();
@@ -811,5 +878,24 @@ mod tests {
         assert_eq!(reveal_ms(10, 37), 203);
         assert_eq!(reveal_ms(10, 110), 605);
         assert_eq!(reveal_ms(10, 0), 0);
+    }
+
+    #[test]
+    fn message_173s_centring_puts_a_two_line_block_where_the_pc_does() {
+        let items = chars("a");
+        let two_lines = [items.clone(), vec![Item::Newline], items].concat();
+        let tops = |align| -> Vec<i32> {
+            layout(&two_lines, MESSAGE, align, |_| 10)
+                .iter()
+                .map(|p| p.pen[1])
+                .collect()
+        };
+        // recorder-wine-6 page 2: block 74 high placed at 58 + (607 - 74) / 2 = 324, its first glyph 12 lower.
+        assert_eq!(tops(Align::from_flags(0x1f)), [336, 373]);
+        assert_eq!(tops(Align::from_flags(0x0f)), [70, 107]);
+        assert_eq!(
+            tops(Align::Bottom),
+            [58 + 607 - 74 + 12, 58 + 607 - 37 + 12]
+        );
     }
 }

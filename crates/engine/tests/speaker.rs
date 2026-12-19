@@ -4,6 +4,7 @@ use engine::{Engine, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
+use scene::text::Align;
 use trace::{Event, Sink};
 
 struct NoPictures;
@@ -73,6 +74,6 @@ fn message_172_names_the_speaker_until_the_page_clears() {
 
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     assert_eq!(engine.speaker, None);
-    assert_eq!(engine.pages, [vec![0]]);
+    assert_eq!(engine.pages, [(vec![0], Align::Top)]);
     assert!(engine.natives.unknown.is_empty());
 }

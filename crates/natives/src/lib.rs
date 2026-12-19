@@ -28,11 +28,20 @@ const MESSAGE_MUSIC: u32 = 140;
 /// The speaker of the coming message, kept for the page's backlog entry (`0x652fa0` into `0x88fa10`).
 const MESSAGE_SPEAKER: u32 = 172;
 const MESSAGE_MUSIC_STOP: u32 = 141;
+/// The text block's position in the window, a numpad-style argument the PC maps to a flags byte through the table at
+/// `0x65ffa0` (message-text-9).
+const MESSAGE_ALIGN: u32 = 173;
 /// The choice messages: open, one option each, show. An option word carries `OPTION_ENABLED` when it can be picked.
 const MESSAGE_CHOICE_OPEN: u32 = 115;
 const MESSAGE_CHOICE_OPTION: u32 = 116;
 const MESSAGE_CHOICE_SHOW: u32 = 117;
 const OPTION_ENABLED: u32 = 0x1_0000;
+
+fn align_flags(position: u32) -> Option<u8> {
+    const FLAGS: [u8; 10] = [0x00, 0x10, 0x20, 0x01, 0x11, 0x21, 0x02, 0x12, 0x00, 0x22];
+    FLAGS.get(usize::try_from(position).ok()?).copied()
+}
+
 /// What the VM waits for when a native yields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wait {
@@ -93,6 +102,9 @@ pub enum Command {
     MessageClear,
     /// `_ms_out`: the page's next segment starts its reveal.
     MessageOut,
+    /// Message 173: the window places its text block by `flags`, the PC's `0x65ffa0` byte (high nibble vertical, low
+    /// nibble horizontal), until the next message 173.
+    MessageAlign { flags: u8 },
     /// The page's speaker is `name` until the page empties.
     Speaker { name: String },
     /// Voice line `name` (`voice/`) plays now.
@@ -403,6 +415,10 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                 },
                 MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
                 MESSAGE_OUT => self.commands.push(Command::MessageOut),
+                MESSAGE_ALIGN => match rest.first().and_then(|&position| align_flags(position)) {
+                    Some(flags) => self.commands.push(Command::MessageAlign { flags }),
+                    None => self.count(Unknown::Message(MESSAGE_ALIGN), sink),
+                },
                 MESSAGE_MUSIC => match rest.first() {
                     Some(&track) if track > 0 => {
                         self.music(track, rest.get(1).copied().unwrap_or(0));

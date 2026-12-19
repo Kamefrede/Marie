@@ -36,7 +36,7 @@ use format::svg;
 use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
 use res::picture::{self, Kind};
 use res::{Source as _, Storage, Vfs};
-use scene::text::{FONT, GLYPHS_AHEAD, Window};
+use scene::text::{Align, FONT, GLYPHS_AHEAD, Window};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -671,7 +671,9 @@ fn run(
             written += 1;
         }
     };
-    engine.pages.push(std::mem::take(&mut engine.page));
+    engine
+        .pages
+        .push((std::mem::take(&mut engine.page), engine.align));
     text.pages(&exec, &mut engine.pages)?;
     writer.finish().map_err(|error| error.to_string())?;
     frames.flush().map_err(|error| error.to_string())?;
@@ -735,17 +737,17 @@ impl TextLog {
         })
     }
 
-    fn pages(&mut self, exec: &Exec, pages: &mut Vec<Vec<u32>>) -> Result<(), String> {
-        for page in pages.drain(..).filter(|page| !page.is_empty()) {
-            self.page(exec, &page)?;
+    fn pages(&mut self, exec: &Exec, pages: &mut Vec<(Vec<u32>, Align)>) -> Result<(), String> {
+        for (page, align) in pages.drain(..).filter(|(page, _)| !page.is_empty()) {
+            self.page(exec, &page, align)?;
         }
         Ok(())
     }
 
-    fn page(&mut self, exec: &Exec, messages: &[u32]) -> Result<(), String> {
+    fn page(&mut self, exec: &Exec, messages: &[u32], align: Align) -> Result<(), String> {
         let records: Vec<String> = self
             .window
-            .records(exec, messages)?
+            .records(exec, messages, align)?
             .iter()
             .map(|record| {
                 let [left, top, right, bottom] = record.pen;
@@ -784,7 +786,9 @@ impl TextLog {
     ) -> Result<(), String> {
         let (page, reveal) = (&engine.page, engine.reveal());
         let frame = engine.frame.saturating_sub(1);
-        let changed = self.window.draw(exec, page, reveal, list, renderer)?;
+        let changed = self
+            .window
+            .draw(exec, page, engine.align, reveal, list, renderer)?;
         let records = if page.is_empty() {
             0
         } else {
