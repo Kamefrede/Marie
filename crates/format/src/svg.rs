@@ -93,7 +93,7 @@ pub(crate) fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-fn colour(value: &str) -> Option<[u8; 4]> {
+pub(crate) fn colour(value: &str) -> Option<[u8; 4]> {
     match value {
         "black" => return Some([0, 0, 0, 255]),
         "white" => return Some([255, 255, 255, 255]),

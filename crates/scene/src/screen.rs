@@ -5,18 +5,39 @@
 //! no group of its own). The groups a button's states name sit in the page, not in `<defs>`, in `title.svg`; they draw
 //! only through their button, as a slider's knobs leave the page (`research/system-screens.md`, "Knobs"). Drawing the pictures is the platform's: they are DZIs it loads like any other.
 
-use format::screen::{Animate, Kind, Node, Screen, find};
+use format::screen::{Animate, Calc, Kind, Node, Screen, find};
 use format::tf::Transform;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed<'a> {
-    /// The picture's href as written, `./name.png` for `name.dzi`.
-    pub href: &'a str,
-    /// Left, top, right, bottom in the root's units.
+    pub paint: Paint<'a>,
+    /// Left, top, right, bottom in the root's units; a mirrored picture has right before left or bottom above top.
     pub rect: [f32; 4],
     pub opacity: f32,
     /// The `Add` filter: a screen blend over what lies below.
     pub add: bool,
+}
+
+/// What a placed rectangle shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paint<'a> {
+    /// The picture's href as written, `./name.png` for `name.dzi`.
+    Picture(&'a str),
+    Fill([u8; 4]),
+}
+
+/// What story picture `screen` shows `seconds` after it showed.
+#[must_use]
+pub fn play(screen: &Screen, seconds: f32) -> Vec<Placed<'_>> {
+    let state = |_: &str| ("off", 0.0);
+    let mut walk = Walk {
+        all: &screen.nodes,
+        states: Vec::new(),
+        state: &state,
+        placed: Vec::new(),
+    };
+    walk.nodes(&screen.nodes, Transform::IDENTITY, 1.0, seconds);
+    walk.placed
 }
 
 /// What `screen` shows with each button in `state(button id)`.
@@ -52,7 +73,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                     .states
                     .extend(states.iter().filter_map(|(_, href)| href.strip_prefix('#'))),
                 Kind::Group { children, .. } => self.collect_states(children),
-                Kind::Image { .. } | Kind::Use { .. } | Kind::Scale(_) => {}
+                _ => {}
             }
         }
     }
@@ -86,11 +107,27 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 let [left, top] = apply(at, [*x, *y]);
                 let [right, bottom] = apply(at, [x + width, y + height]);
                 self.placed.push(Placed {
-                    href,
+                    paint: Paint::Picture(href),
                     rect: [left, top, right, bottom],
                     opacity: opacity * own,
                     add: *add,
                 });
+            }
+            Kind::Rect {
+                rect: [x, y, width, height],
+                fill,
+                opacity: own,
+            } => {
+                let [left, top] = apply(at, [*x, *y]);
+                let [right, bottom] = apply(at, [x + width, y + height]);
+                if fill[3] > 0 {
+                    self.placed.push(Placed {
+                        paint: Paint::Fill(*fill),
+                        rect: [left, top, right, bottom],
+                        opacity: opacity * own,
+                        add: false,
+                    });
+                }
             }
             Kind::Use {
                 href,
@@ -99,7 +136,8 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             } => {
                 let own = animate
                     .as_ref()
-                    .map_or(1.0, |animate| value(animate, clock));
+                    .and_then(|animate| value(animate, clock))
+                    .unwrap_or(1.0);
                 if let Some(used) = target(href) {
                     self.node(used, then(at, *transform), opacity * own, clock);
                 }
@@ -107,20 +145,14 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             Kind::Group {
                 transform,
                 opacity: own,
+                fps,
                 children,
             } => {
-                let grown = children.iter().find_map(|child| match &child.kind {
-                    Kind::Scale(animate) => Some(value(animate, clock)),
-                    _ => None,
-                });
-                let scale = grown.map_or(Transform::IDENTITY, |grown| Transform {
-                    scale: [grown; 2],
-                    offset: [0.0; 2],
-                });
-                let inner = then(then(at, *transform), scale);
-                self.nodes(children, inner, opacity * own, clock);
+                let clock = fps.map_or(clock, |fps| (clock * fps).floor() / fps);
+                let (inner, own) = animated(children, *transform, *own, clock);
+                self.nodes(children, then(at, inner), opacity * own, clock);
             }
-            Kind::Scale(_) => {}
+            Kind::Scale(_) | Kind::Opacity(_) | Kind::Translate { .. } | Kind::Audio(_) => {}
             Kind::Button { states, .. } => {
                 let (wanted, since) = (self.state)(node.id.as_deref().unwrap_or_default());
                 let shown = states
@@ -135,34 +167,108 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
     }
 }
 
-/// `animate`'s value `seconds` after it began.
-fn value(animate: &Animate, seconds: f32) -> f32 {
+/// A group's transform and opacity at `clock`, its children's animations applied: a translate after (`sum`) or in
+/// place of its own transform, then a scale; an opacity in place of its own.
+fn animated(children: &[Node], own: Transform, opacity: f32, clock: f32) -> (Transform, f32) {
+    let mut transform = own;
+    let mut opacity = opacity;
+    for child in children {
+        match &child.kind {
+            Kind::Translate { x, y, sum } => {
+                let (Some(x), Some(y)) = (value(x, clock), value(y, clock)) else {
+                    continue;
+                };
+                let moved = Transform {
+                    scale: [1.0; 2],
+                    offset: [x, y],
+                };
+                transform = if *sum { then(own, moved) } else { moved };
+            }
+            Kind::Opacity(animate) => opacity = value(animate, clock).unwrap_or(opacity),
+            _ => {}
+        }
+    }
+    let grown = children.iter().find_map(|child| match &child.kind {
+        Kind::Scale(animate) => value(animate, clock),
+        _ => None,
+    });
+    let scale = grown.map_or(Transform::IDENTITY, |grown| Transform {
+        scale: [grown; 2],
+        offset: [0.0; 2],
+    });
+    (then(transform, scale), opacity)
+}
+
+/// `animate`'s value `seconds` after its parent showed; `None` before its `begin`.
+fn value(animate: &Animate, seconds: f32) -> Option<f32> {
+    let seconds = seconds - animate.begin;
+    if seconds < 0.0 {
+        return None;
+    }
     let last = animate.values.last().copied().unwrap_or(1.0);
     if animate.dur <= 0.0 {
-        return last;
+        return Some(last);
     }
     let mut progress = seconds / animate.dur;
     if animate.repeat {
         progress = progress.fract();
     } else if progress >= 1.0 {
-        return last;
+        return Some(last);
     }
-    let keys = animate.key_times.iter().zip(&animate.values);
+    Some(between(animate, progress))
+}
+
+/// `animate`'s value at `progress`, a fraction of its duration below 1.
+fn between(animate: &Animate, progress: f32) -> f32 {
+    let last = animate.values.last().copied().unwrap_or(1.0);
+    if animate.calc == Calc::Discrete {
+        return animate
+            .key_times
+            .iter()
+            .zip(&animate.values)
+            .take_while(|&(&key, _)| key <= progress)
+            .last()
+            .map_or(last, |(_, &value)| value);
+    }
+    let keys = animate.key_times.iter().zip(&animate.values).enumerate();
     let mut before = (0.0, animate.values.first().copied().unwrap_or(1.0));
-    for (&key, &to) in keys {
+    for (index, (&key, &to)) in keys {
         if progress <= key {
             let (from_key, from) = before;
             let span = key - from_key;
-            let along = if span > 0.0 {
+            let mut along = if span > 0.0 {
                 (progress - from_key) / span
             } else {
                 1.0
             };
+            if let Calc::Spline(splines) = &animate.calc
+                && let Some(spline) = index.checked_sub(1).and_then(|at| splines.get(at))
+            {
+                along = ease(*spline, along);
+            }
             return (to - from).mul_add(along, from);
         }
         before = (key, to);
     }
     last
+}
+
+/// The cubic Bezier easing `[x1, y1, x2, y2]` (from 0,0 to 1,1) at time fraction `x`, its parameter found by bisection.
+fn ease([x1, y1, x2, y2]: [f32; 4], x: f32) -> f32 {
+    let curve = |a: f32, b: f32, t: f32| {
+        let u = 1.0 - t;
+        (3.0 * u * u * t).mul_add(a, (3.0 * u * t * t).mul_add(b, t * t * t))
+    };
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..24 {
+        let middle = f32::midpoint(low, high);
+        if curve(x1, x2, middle) < x {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    curve(y1, y2, f32::midpoint(low, high))
 }
 
 /// `outer` applied after `inner`.
@@ -185,7 +291,7 @@ const fn apply(transform: Transform, [x, y]: [f32; 2]) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Placed, resolve};
+    use super::{Paint, Placed, play, resolve};
 
     const SCREEN: &str = "<svg width='640px' height='360px'>
         <g transform='scale(0.5)'>
@@ -221,13 +327,13 @@ mod tests {
     fn a_button_shows_its_state_group_through_the_scale_wrapper() {
         let screen = format::screen::parse(SCREEN).unwrap();
         let frame = Placed {
-            href: "./frame.png",
+            paint: Paint::Picture("./frame.png"),
             rect: [0.0, 0.0, 640.0, 360.0],
             opacity: 1.0,
             add: false,
         };
         let a = |href, add| Placed {
-            href,
+            paint: Paint::Picture(href),
             rect: [5.0, 10.0, 20.0, 30.0],
             opacity: 0.5,
             add,
@@ -283,5 +389,43 @@ mod tests {
         assert_eq!(glow("off_over", 0.0), Some(0.0));
         assert_eq!(glow("off_over", 0.1), Some(0.5));
         assert_eq!(glow("off_over", 3.0), Some(1.0));
+    }
+
+    const STORY: &str = "<svg width='800' height='600' xmlns:a='' xmlns:m=''>
+        <rect x='0' y='0' width='800' height='600' fill='white' opacity='0'>
+          <animate attributeName='opacity' begin='0' dur='1s' keyTimes='0;1' values='1;0' fill='freeze'/>
+        </rect>
+        <rect x='0' y='0' width='400' height='600' fill='{$color}'>
+          <animateTransform attributeName='transform' type='translate' begin='0' dur='1' calcMode='spline'
+            keyTimes='0;1' keySplines='0 0 1 1' values='-400,0;0 0' fill='freeze' additive='sum'/>
+        </rect>
+        <defs><image id='n' x='0' y='0' width='10' height='10' xlink:href='./n.svg' transform='scale(-1,1)'/></defs>
+        <g m:plugin='cellanimation' m:fps='10'>
+          <use xlink:href='#n'><animate attributeName='opacity' dur='0.2' calcMode='discrete' values='1;0'
+            repeatCount='indefinite'/></use>
+        </g>
+        <a:audio xlink:href='./s.wav'/>
+        </svg>";
+
+    #[test]
+    fn a_story_picture_flashes_slides_and_steps_its_cells() {
+        let text = format::screen::bind(STORY, "color=black");
+        let screen = format::screen::parse(&text).unwrap();
+        let at = |seconds| play(&screen, seconds);
+        let start = at(0.0);
+        assert_eq!(start[0].paint, Paint::Fill([255; 4]));
+        assert_eq!(start[0].opacity, 1.0);
+        assert_eq!(start[1].paint, Paint::Fill([0, 0, 0, 255]));
+        assert_eq!(start[1].rect, [-400.0, 0.0, 0.0, 600.0]);
+        assert_eq!(start[2].rect, [0.0, 0.0, -10.0, 10.0]);
+        let half = at(0.5);
+        assert_eq!(half[0].opacity, 0.5);
+        assert!((half[1].rect[0] + 200.0).abs() < 0.01, "{:?}", half[1].rect);
+        assert_eq!(at(3.0)[0].opacity, 0.0);
+        assert_eq!(at(3.0)[1].rect[0], 0.0);
+        let cell = |seconds| at(seconds)[2].opacity;
+        assert_eq!(cell(0.05), 1.0);
+        assert_eq!(cell(0.15), 0.0);
+        assert_eq!(cell(0.25), 1.0);
     }
 }

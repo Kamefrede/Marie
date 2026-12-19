@@ -102,10 +102,10 @@ impl ChoiceScreen {
             };
             let seconds = to_f32(frame.saturating_sub(since)) / FPS;
             for placed in scene::screen::resolve(parsed, |_| (state, seconds)) {
-                let name = placed
-                    .href
-                    .trim_start_matches("./")
-                    .trim_end_matches(".png");
+                let scene::screen::Paint::Picture(href) = placed.paint else {
+                    continue;
+                };
+                let name = href.trim_start_matches("./").trim_end_matches(".png");
                 let path = format!("{DIR}/{name}.dzi");
                 let picture = match pictures.screen_picture(&path) {
                     Ok(Some(picture)) => picture,

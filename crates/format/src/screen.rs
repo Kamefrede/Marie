@@ -4,8 +4,13 @@
 //! name), `<use>` of an id, and `ui:button` hit boxes naming a group per state. `<defs>` content is kept for lookup
 //! and never drawn in place. A `<use>`'s opacity `<animate>` is kept; filters and scripts are skipped; an open group at
 //! the end of the file closes there, as the 18+ title's scale wrapper needs.
+//!
+//! Story pictures (`dead0`, `dead1`, `close`, `noise`, `blood2`) add `<rect>` fills, opacity `<animate>`s and translate
+//! `<animateTransform>`s inside groups, images and rects, spline and discrete timing, mirrored images, `<a:audio>` and
+//! `m:plugin='cellanimation'` groups. An image or rect with a transform or animated children reads as a group of its
+//! own (its transform and opacity on the group) holding the bare element, so every animation lives in a group.
 
-use crate::svg::attribute;
+use crate::svg::{attribute, colour};
 use crate::tf::{Frame, Transform};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,8 +47,24 @@ pub enum Kind {
     Group {
         transform: Transform,
         opacity: f32,
+        /// `m:plugin='cellanimation'`'s `m:fps`: the clock inside steps at this rate (**assumed**; the PC plugin was
+        /// not read).
+        fps: Option<f32>,
         children: Vec<Node>,
     },
+    /// A `<rect>` filled with one colour.
+    Rect {
+        rect: [f32; 4],
+        fill: [u8; 4],
+        opacity: f32,
+    },
+    /// An opacity `<animate>` in a group: the group's opacity over time, in place of its own.
+    Opacity(Animate),
+    /// A translate `<animateTransform>` in a group: `x` and `y` over time, after the group's transform when `sum`
+    /// (`additive='sum'`), in place of it otherwise.
+    Translate { x: Animate, y: Animate, sum: bool },
+    /// `<a:audio>`: a sound the picture plays when it shows.
+    Audio(String),
     /// An `<animateTransform type='scale' additive='sum'>` in a group: the group's scale over time, after its own
     /// transform. It draws nothing.
     Scale(Animate),
@@ -61,8 +82,21 @@ pub struct Animate {
     pub dur: f32,
     pub key_times: Vec<f32>,
     pub values: Vec<f32>,
-    /// `repeatDur='indefinite'`; otherwise the last value holds (`fill='freeze'`).
+    /// `repeatDur` or `repeatCount` `indefinite`; otherwise the last value holds (`fill='freeze'`).
     pub repeat: bool,
+    /// Seconds after the start before it runs; until then the animated attribute keeps its own value.
+    pub begin: f32,
+    pub calc: Calc,
+}
+
+/// How an [`Animate`] moves between its values.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Calc {
+    Linear,
+    /// Each value holds until the next key time.
+    Discrete,
+    /// `keySplines`: one cubic Bezier `x1 y1 x2 y2` easing per interval.
+    Spline(Vec<[f32; 4]>),
 }
 
 /// The first element of `nodes`, at any depth, with id `id`.
@@ -159,7 +193,7 @@ pub fn parse(text: &str) -> Result<Screen, String> {
         if closing.is_some() {
             match name {
                 "defs" => defs = defs.saturating_sub(1),
-                "g" => close_group(&mut open)?,
+                "g" | "image" | "rect" => close_group(&mut open)?,
                 _ => {}
             }
             continue;
@@ -182,18 +216,24 @@ pub fn parse(text: &str) -> Result<Screen, String> {
         match name {
             "svg" => size = Some([length(body, "width")?, length(body, "height")?]),
             "defs" if !empty => defs += 1,
-            "g" if empty => push(
-                &mut open,
-                Kind::Group {
-                    transform: transform(body)?,
-                    opacity: number_or(body, "opacity", 1.0)?,
-                    children: Vec::new(),
-                },
-            ),
+            "g" if empty => push(&mut open, group(body, Vec::new())?),
             "g" => open.push((Some((body, defined)), Vec::new())),
-            "image" | "ui:button" => push(&mut open, leaf(name, body)?),
+            "image" | "rect" if !empty => {
+                open.push((Some((body, defined)), vec![bare(leaf(name, body)?)]));
+            }
+            "image" | "rect" if attribute(body, "transform").is_some() => {
+                push(&mut open, group(body, vec![bare(leaf(name, body)?)])?);
+            }
+            "image" | "rect" | "ui:button" => push(&mut open, leaf(name, body)?),
+            "a:audio" => push(&mut open, audio(body)?),
+            "animate" if empty && attribute(body, "attributeName") == Some("opacity") => {
+                push(&mut open, Kind::Opacity(animate(body)?));
+            }
             "animateTransform" if attribute(body, "type") == Some("scale") => {
                 push(&mut open, Kind::Scale(animate(body)?));
+            }
+            "animateTransform" if attribute(body, "type") == Some("translate") => {
+                push(&mut open, translate(body)?);
             }
             "use" => {
                 let (kind, after) = use_element(body, rest, empty)?;
@@ -237,8 +277,65 @@ fn use_element<'t>(body: &str, rest: &'t str, empty: bool) -> Result<(Kind, &'t 
     Ok((kind, after))
 }
 
-/// An `<image>` or `ui:button`.
+fn audio(body: &str) -> Result<Kind, String> {
+    let href = attribute(body, "xlink:href")
+        .or_else(|| attribute(body, "href"))
+        .ok_or("an a:audio without href")?;
+    Ok(Kind::Audio(href.to_owned()))
+}
+
+/// An image or rect whose transform and opacity its wrapping group carries.
+fn bare(kind: Kind) -> Node {
+    let kind = match kind {
+        Kind::Image {
+            href, rect, add, ..
+        } => Kind::Image {
+            href,
+            rect,
+            opacity: 1.0,
+            add,
+        },
+        Kind::Rect { rect, fill, .. } => Kind::Rect {
+            rect,
+            fill,
+            opacity: 1.0,
+        },
+        other => other,
+    };
+    Node {
+        id: None,
+        defined: false,
+        kind,
+    }
+}
+
+fn group(body: &str, children: Vec<Node>) -> Result<Kind, String> {
+    let fps = if attribute(body, "m:plugin") == Some("cellanimation") {
+        Some(number_or(body, "m:fps", 0.0)?).filter(|fps| *fps > 0.0)
+    } else {
+        None
+    };
+    Ok(Kind::Group {
+        transform: transform(body)?,
+        opacity: number_or(body, "opacity", 1.0)?,
+        fps,
+        children,
+    })
+}
+
+/// An `<image>`, `<rect>` or `ui:button`.
 fn leaf(name: &str, body: &str) -> Result<Kind, String> {
+    if name == "rect" {
+        // An empty or unread fill draws nothing.
+        let fill = attribute(body, "fill")
+            .and_then(|fill| colour(fill.trim()))
+            .unwrap_or([0; 4]);
+        return Ok(Kind::Rect {
+            rect: rect(body)?,
+            fill,
+            opacity: number_or(body, "opacity", 1.0)?,
+        });
+    }
     if name == "image" {
         return Ok(Kind::Image {
             href: attribute(body, "xlink:href")
@@ -266,27 +363,115 @@ fn opacity_animate(body: &str) -> Result<Animate, String> {
 }
 
 fn animate(body: &str) -> Result<Animate, String> {
-    let list = |name| -> Result<Vec<f32>, String> {
-        attribute(body, name)
-            .ok_or_else(|| format!("an <animate> without {name}"))?
-            .split(';')
-            .map(|value| {
-                value
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("{name} {value:?} is not a number"))
-            })
+    let values = numbers(body, "values")?;
+    with_values(body, values)
+}
+
+/// A translate `<animateTransform>`: each value `x,y` or `x y`, a lone `x` moving along x only.
+fn translate(body: &str) -> Result<Kind, String> {
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for value in attribute(body, "values")
+        .ok_or("an <animateTransform> without values")?
+        .split(';')
+    {
+        let mut pair = value
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                part.parse::<f32>()
+                    .map_err(|_| format!("translate {value:?} is not a number pair"))
+            });
+        xs.push(pair.next().unwrap_or(Ok(0.0))?);
+        ys.push(pair.next().unwrap_or(Ok(0.0))?);
+    }
+    Ok(Kind::Translate {
+        x: with_values(body, xs)?,
+        y: with_values(body, ys)?,
+        sum: attribute(body, "additive") == Some("sum"),
+    })
+}
+
+/// `body`'s timing around `values`; key times default to even steps, as SVG's do.
+fn with_values(body: &str, values: Vec<f32>) -> Result<Animate, String> {
+    if values.is_empty() {
+        return Err("an <animate> without values".to_owned());
+    }
+    let discrete = attribute(body, "calcMode") == Some("discrete");
+    let key_times = if attribute(body, "keyTimes").is_some() {
+        numbers(body, "keyTimes")?
+    } else {
+        let steps = if discrete {
+            values.len()
+        } else {
+            values.len() - 1
+        }
+        .max(1);
+        (0..values.len())
+            .map(|step| to_f32(step) / to_f32(steps))
             .collect()
     };
-    let (key_times, values) = (list("keyTimes")?, list("values")?);
-    if key_times.len() != values.len() || values.is_empty() {
+    if key_times.len() != values.len() {
         return Err("an <animate> whose keyTimes and values differ in length".to_owned());
     }
+    let calc = match attribute(body, "calcMode") {
+        Some("discrete") => Calc::Discrete,
+        Some("spline") => Calc::Spline(splines(body)?),
+        _ => Calc::Linear,
+    };
+    let indefinite = |name| attribute(body, name) == Some("indefinite");
     Ok(Animate {
-        dur: number_or(body, "dur", 0.0)?,
+        dur: seconds(body, "dur")?,
         key_times,
         values,
-        repeat: attribute(body, "repeatDur") == Some("indefinite"),
+        repeat: indefinite("repeatDur") || indefinite("repeatCount"),
+        begin: seconds(body, "begin")?,
+        calc,
+    })
+}
+
+#[allow(clippy::cast_precision_loss, reason = "a handful of animation steps")]
+const fn to_f32(count: usize) -> f32 {
+    count as f32
+}
+
+fn numbers(body: &str, name: &str) -> Result<Vec<f32>, String> {
+    attribute(body, name)
+        .ok_or_else(|| format!("an <animate> without {name}"))?
+        .split(';')
+        .map(|value| {
+            value
+                .trim()
+                .parse()
+                .map_err(|_| format!("{name} {value:?} is not a number"))
+        })
+        .collect()
+}
+
+fn splines(body: &str) -> Result<Vec<[f32; 4]>, String> {
+    let list = attribute(body, "keySplines").ok_or("a spline <animate> without keySplines")?;
+    list.split(';')
+        .map(|spline| {
+            let points: Vec<f32> = spline
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|part| !part.is_empty())
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .map_err(|_| format!("keySpline {spline:?} is not four numbers"))?;
+            <[f32; 4]>::try_from(points)
+                .map_err(|_| format!("keySpline {spline:?} is not four numbers"))
+        })
+        .collect()
+}
+
+/// A clock value such as `0.4` or `0.266667s`; absent is 0.
+fn seconds(body: &str, name: &str) -> Result<f32, String> {
+    attribute(body, name).map_or(Ok(0.0), |value| {
+        value
+            .trim()
+            .trim_end_matches('s')
+            .parse()
+            .map_err(|_| format!("{name} {value:?} is not a clock value"))
     })
 }
 
@@ -297,11 +482,7 @@ fn close_group(open: &mut Group<'_>) -> Result<(), String> {
     let node = Node {
         id: attribute(body, "id").map(str::to_owned),
         defined,
-        kind: Kind::Group {
-            transform: transform(body)?,
-            opacity: number_or(body, "opacity", 1.0)?,
-            children,
-        },
+        kind: group(body, children)?,
     };
     if let Some((_, nodes)) = open.last_mut() {
         nodes.push(node);
@@ -348,7 +529,7 @@ fn rect(body: &str) -> Result<[f32; 4], String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Animate, Kind, bind, find, parse, split_query};
+    use super::{Animate, Calc, Kind, bind, find, parse, split_query};
 
     const SCREEN: &str = "<svg width='640px' height='360px' xmlns:ui=''>
         <defs><filter id='Add'><feBlend mode='screen'/></filter></defs>
@@ -415,6 +596,8 @@ mod tests {
                 key_times: vec![0.0, 1.0],
                 values: vec![0.0, 1.0],
                 repeat: false,
+                begin: 0.0,
+                calc: Calc::Linear,
             })
         );
     }

@@ -95,10 +95,10 @@ impl TitleScreen {
             (name, to_f32(frames) / FPS)
         };
         for placed in scene::screen::resolve(parsed, state) {
-            let name = placed
-                .href
-                .trim_start_matches("./")
-                .trim_end_matches(".png");
+            let scene::screen::Paint::Picture(href) = placed.paint else {
+                continue;
+            };
+            let name = href.trim_start_matches("./").trim_end_matches(".png");
             let path = format!("{DIR}/{name}.dzi");
             let picture = match pictures.screen_picture(&path) {
                 Ok(Some(picture)) => picture,
