@@ -824,7 +824,9 @@ impl<'a> Engine<'a> {
         let speed = scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED];
         let ms = scene::text::reveal_ms(self.reveal_to - self.reveal_from, speed);
         let natural = self.reveal_start + ms * 1000;
-        self.reveal_cut.map_or(natural, |cut| cut.min(natural))
+        // A click during the window's fade cuts the reveal as it starts.
+        self.reveal_cut
+            .map_or(natural, |cut| cut.clamp(self.reveal_start, natural))
     }
 
     /// The reader's click or tap. During a reveal it shows the segment whole from this frame, as on the PC, and the
@@ -903,7 +905,8 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// `_ms_out`: the next segment, up to the next click pause or the page's end, starts its reveal at `time`.
+    /// `_ms_out` at `time`: the next segment, up to the next click pause or the page's end, starts its reveal once
+    /// the window has shown.
     fn next_segment(&mut self, time: Micros) {
         let from = self.reveal_to;
         let to = self
@@ -912,16 +915,17 @@ impl<'a> Engine<'a> {
             .copied()
             .find(|&pause| pause > from)
             .unwrap_or(self.page_records);
-        self.reveal_from = from;
-        self.reveal_to = to;
-        self.reveal_start = time;
-        self.reveal_cut = None;
-        // `_ms_out` sets the window's flag again (`0x650bb0` calls `0x65fed0(1)`), and the window shows as the
-        // segment's reveal starts (recorder-wine-11 run 3: each show on the reveal's first frame).
+        // `_ms_out` sets the window's flag again (`0x650bb0` calls `0x65fed0(1)`) and shows the window. The show
+        // blocks the script until its fade ends (`0x662650`), and the reveal starts then (recorder-wine-11 to 16: 54
+        // shows, the first `text_range` 0-4 ms after the show returns).
         self.window.hidden = false;
         let shown = self.message_window.show(true, time);
         let plate = self.plate().map(str::to_owned);
         self.message_window.show_name(plate.as_deref(), shown);
+        self.reveal_from = from;
+        self.reveal_to = to;
+        self.reveal_start = shown;
+        self.reveal_cut = None;
     }
 
     /// The name the speaker name plate shows: the page's speaker when the window's frame has a name box.

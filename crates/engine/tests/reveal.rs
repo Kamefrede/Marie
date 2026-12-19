@@ -1,5 +1,6 @@
-//! A page reveals one segment per `_ms_out`, up to its next click pause, at 25 ms per glyph slot. A key wait resumes
-//! one frame after the segment shows whole, and a click during the reveal shows it whole at once, as on the PC.
+//! A page reveals one segment per `_ms_out`, up to its next click pause, at 25 ms per glyph slot, once the window's
+//! 0.3 s show has run. A key wait resumes one frame after the segment shows whole, and a click during the reveal shows
+//! it whole at once, as on the PC.
 
 use engine::{Engine, Input, MaskError, Mode, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -97,8 +98,15 @@ fn a_page_reveals_up_to_each_click_pause_and_a_click_completes_the_segment() {
     );
     assert!(first.progress.abs() < f32::EPSILON);
 
-    // Frame 2 (67 ms) is inside the first segment's 125 ms reveal: the click shows it whole on that frame.
+    // The window's 0.3 s show holds the reveal: nothing shows through frame 9 (300 ms), the first glyph on frame 10.
+    for _ in 1..=9 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        assert!(engine.reveal().progress.abs() < f32::EPSILON);
+    }
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    assert!(engine.reveal().progress > 0.0);
+
+    // Frame 11 (367 ms) is inside the first segment's 125 ms reveal from 300 ms: the click shows it whole on that frame.
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     assert_eq!(
@@ -110,7 +118,8 @@ fn a_page_reveals_up_to_each_click_pause_and_a_click_completes_the_segment() {
         }
     );
 
-    // The next segment starts on frame 3 (100 ms) instead of frame 5, the frame after the 125 ms reveal ends.
+    // The next segment starts on frame 12 (400 ms) instead of frame 14, the frame after the reveal ends at 425 ms.
+    // The window is shown already, so nothing holds it.
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     assert_eq!(
         engine.reveal(),
@@ -121,8 +130,8 @@ fn a_page_reveals_up_to_each_click_pause_and_a_click_completes_the_segment() {
         }
     );
 
-    // Unclicked, the second segment's 175 ms reveal ends at 275 ms, shown whole on frame 9; the advance comes on 10.
-    assert_eq!(frame_cleared(&mut engine), 10);
+    // Unclicked, the second segment's 175 ms reveal ends at 575 ms, shown whole on frame 18; the advance comes on 19.
+    assert_eq!(frame_cleared(&mut engine), 19);
     assert_eq!(engine.pages, [(vec![0], Align::Top, NOVEL)]);
     assert!(engine.natives.unknown.is_empty());
 }
