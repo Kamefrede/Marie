@@ -43,6 +43,9 @@ pub enum Program {
     /// The sampled texel's red channel as alpha, colour black: with [`Blend::ReplaceAlpha`] it writes a
     /// greyscale mask into the target's alpha.
     RedAsAlpha,
+    /// The sampled texel times the colour factor, its colour then multiplied by its alpha: the premultiplied source
+    /// [`Blend::Screen`] takes.
+    Premultiplied,
 }
 
 /// How a quad's colour combines with the target.
@@ -52,9 +55,8 @@ pub enum Blend {
     Alpha,
     /// The target's colour kept and its alpha replaced by `src_alpha`.
     ReplaceAlpha,
-    /// SVG's `feBlend mode='screen'`, the PC screens' `Add` filter: colour `src + dst * (1 - src)`, alpha kept. The
-    /// program's colour is the premultiplied source, so a quad sets its opacity in the colour's RGB; the texel's own
-    /// alpha is not applied (the `Add` pictures are assumed black-backed and opaque).
+    /// SVG's `feBlend mode='screen'`, the PC screens' `Add` filter: colour `src + dst * (1 - src)`, alpha kept, for a
+    /// premultiplied source ([`Program::Premultiplied`]).
     Screen,
 }
 

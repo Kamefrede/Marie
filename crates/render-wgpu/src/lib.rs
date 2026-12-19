@@ -41,6 +41,10 @@ struct Varyings {
     let factor = clamp((texel.a + RAMP - in.parameter * (1.0 + RAMP)) / RAMP, 0.0, 1.0);
     return vec4(texel.rgb * in.colour.rgb, in.colour.a * factor);
 }
+@fragment fn premultiplied(in: Varyings) -> @location(0) vec4<f32> {
+    let texel = textureSample(image, bilinear, in.uv) * in.colour;
+    return vec4(texel.rgb * texel.a, texel.a);
+}
 @fragment fn red_as_alpha(in: Varyings) -> @location(0) vec4<f32> {
     return vec4(0.0, 0.0, 0.0, textureSample(image, bilinear, in.uv).r * in.colour.a);
 }
@@ -108,7 +112,7 @@ impl Renderer {
             ),
         });
         let mut pipelines = HashMap::new();
-        for entry in ["texture", "masked", "red_as_alpha"] {
+        for entry in ["texture", "masked", "red_as_alpha", "premultiplied"] {
             for blend in [Blend::Alpha, Blend::ReplaceAlpha, Blend::Screen] {
                 pipelines.insert((entry, blend), pipeline(&device, &shader, entry, blend));
             }
@@ -155,6 +159,7 @@ impl Renderer {
             Program::Texture => "texture",
             Program::Mask { .. } => "masked",
             Program::RedAsAlpha => "red_as_alpha",
+            Program::Premultiplied => "premultiplied",
         };
         let pipeline = &self.pipelines[&(entry, quad.blend)];
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -402,7 +407,7 @@ fn vertex_bytes(quad: &Quad) -> Vec<u8> {
     let [left, top, right, bottom] = quad.uv;
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
-        Program::Texture | Program::RedAsAlpha => 0.0,
+        Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
         Program::Mask { progress } => progress,
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));

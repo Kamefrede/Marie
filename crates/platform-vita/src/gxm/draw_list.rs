@@ -42,6 +42,8 @@ const MASK_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_ma
 const MASK_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_mask_f-precise.gxp");
 const RED_ALPHA_GXP: &[u8] =
     include_bytes!("../../../vita-app/shaders/shacccg/gfx_red_alpha_f.gxp");
+const PREMULTIPLIED_GXP: &[u8] =
+    include_bytes!("../../../vita-app/shaders/shacccg/gfx_premultiplied_f.gxp");
 /// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter: as render-wgpu.
 const VERTEX_FLOATS: usize = 9;
 const QUAD_BYTES: usize = 4 * VERTEX_FLOATS * 4;
@@ -55,6 +57,7 @@ enum Fragment {
     Texture,
     Mask,
     RedAsAlpha,
+    Premultiplied,
 }
 
 /// How a patched fragment program blends: one of [`Blend`], or the opaque write that clears a target.
@@ -124,9 +127,15 @@ impl Renderer {
 
     fn new_draw_list_state(&mut self) -> Result<DrawListState, Error> {
         let mut state = DrawListState {
-            gxp: [VERTEX_GXP, TEXTURE_GXP, MASK_GXP, RED_ALPHA_GXP]
-                .map(to_words)
-                .into(),
+            gxp: [
+                VERTEX_GXP,
+                TEXTURE_GXP,
+                MASK_GXP,
+                RED_ALPHA_GXP,
+                PREMULTIPLIED_GXP,
+            ]
+            .map(to_words)
+            .into(),
             ids: Vec::new(),
             vertex: core::ptr::null_mut(),
             fragments: HashMap::new(),
@@ -185,6 +194,7 @@ impl Renderer {
             (Fragment::Texture, 1),
             (Fragment::Mask, 2),
             (Fragment::RedAsAlpha, 3),
+            (Fragment::Premultiplied, 4),
         ] {
             let header = state.gxp[index].as_ptr().cast::<SceGxmProgram>();
             state
@@ -220,6 +230,7 @@ impl Renderer {
             Fragment::Texture => 1,
             Fragment::Mask => 2,
             Fragment::RedAsAlpha => 3,
+            Fragment::Premultiplied => 4,
         };
         let blend = blend_info(write);
         let mut program = core::ptr::null_mut();
@@ -324,6 +335,7 @@ impl Renderer {
                 Program::Texture => Fragment::Texture,
                 Program::Mask { .. } => Fragment::Mask,
                 Program::RedAsAlpha => Fragment::RedAsAlpha,
+                Program::Premultiplied => Fragment::Premultiplied,
             };
             let program = self.fragment_program(fragment, Write::Blend(quad.blend))?;
             let texture = self.source_texture(quad.source)?;
@@ -675,7 +687,7 @@ fn vertex_bytes(quad: &Quad) -> Vec<u8> {
     let [left, top, right, bottom] = quad.uv;
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
-        Program::Texture | Program::RedAsAlpha => 0.0,
+        Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
         Program::Mask { progress } => progress,
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
