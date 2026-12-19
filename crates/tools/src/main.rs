@@ -36,11 +36,16 @@
 //! draws it through wgpu and writes the asked frames, their edge bands and the art benchmark's data folder for the
 //! same replay on the Vita (`replay` module).
 //!
+//! `tools chapter-sweep <trace.jsonl> --from <label> --to <label>` counts what a `marie` run met between two script
+//! labels: frames, messages, picture changes, choices, gaps not taken yet, missing pictures, late starts and the peak
+//! Vita picture bytes (`chapter_sweep` module).
+//!
 //! `tools frame-compare <a.ppm> <b.ppm> [edges.pgm]` compares two frames per channel and fails over 1 outside the
 //! edge band.
 
 mod archives;
 mod bench_prep;
+mod chapter_sweep;
 mod frame_compare;
 mod global_save;
 mod replay;
@@ -119,6 +124,11 @@ fn main() -> ExitCode {
                 edges.first().map(PathBuf::from).as_deref(),
             )
         }
+        Some((command, [trace, from_flag, from, to_flag, to]))
+            if command == "chapter-sweep" && from_flag == "--from" && to_flag == "--to" =>
+        {
+            chapter_sweep::run(&PathBuf::from(trace), from, to)
+        }
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
@@ -136,7 +146,7 @@ fn main() -> ExitCode {
                 _ => Err("usage: tools text-timeline [--frames] <a.jsonl> [<b.jsonl>]".to_owned()),
             }
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

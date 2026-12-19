@@ -62,6 +62,16 @@ pub enum Event<'a> {
         volume: Option<f32>,
         fade: Option<f32>,
     },
+    /// A tag, message code or native (`kind`) the run met and does not take yet, by name: a counted gap.
+    Unknown {
+        kind: &'a str,
+        name: &'a str,
+    },
+    /// A picture or mask (`kind`) the platform could not supply, and why: a counted defect.
+    Missing {
+        kind: &'a str,
+        error: &'a str,
+    },
 }
 
 pub trait Sink {
@@ -159,31 +169,12 @@ impl<W: io::Write> Sink for Writer<W> {
             Event::Native { name, args } => {
                 line.push_str("\"native\",\"name\":");
                 string(line, name);
-                line.push_str(",\"args\":[");
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        line.push(',');
-                    }
-                    let _ = match arg {
-                        Arg::Int(value) => write!(line, "{value}"),
-                        Arg::Data(offset) => write!(line, "{{\"data\":{offset}}}"),
-                    };
-                }
-                line.push(']');
+                native_args(line, args);
             }
             Event::Tag { name, attrs } => {
                 line.push_str("\"tag\",\"name\":");
                 string(line, name);
-                line.push_str(",\"attrs\":{");
-                for (i, (key, value)) in attrs.iter().enumerate() {
-                    if i > 0 {
-                        line.push(',');
-                    }
-                    string(line, key);
-                    line.push(':');
-                    string(line, value);
-                }
-                line.push('}');
+                tag_attrs(line, attrs);
             }
             Event::Wait { begin, kind, ms } => {
                 let phase = if begin { "begin" } else { "end" };
@@ -224,11 +215,50 @@ impl<W: io::Write> Sink for Writer<W> {
                     let _ = write!(line, ",\"fade\":{fade}");
                 }
             }
+            Event::Unknown { kind, name } => {
+                line.push_str("\"unknown\",\"kind\":");
+                string(line, kind);
+                line.push_str(",\"name\":");
+                string(line, name);
+            }
+            Event::Missing { kind, error } => {
+                line.push_str("\"missing\",\"kind\":");
+                string(line, kind);
+                line.push_str(",\"error\":");
+                string(line, error);
+            }
         }
         line.push_str("}\n");
         self.seq += 1;
         self.flush_line();
     }
+}
+
+fn native_args(line: &mut String, args: &[Arg]) {
+    line.push_str(",\"args\":[");
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            line.push(',');
+        }
+        let _ = match arg {
+            Arg::Int(value) => write!(line, "{value}"),
+            Arg::Data(offset) => write!(line, "{{\"data\":{offset}}}"),
+        };
+    }
+    line.push(']');
+}
+
+fn tag_attrs(line: &mut String, attrs: &[(&str, &str)]) {
+    line.push_str(",\"attrs\":{");
+    for (i, (key, value)) in attrs.iter().enumerate() {
+        if i > 0 {
+            line.push(',');
+        }
+        string(line, key);
+        line.push(':');
+        string(line, value);
+    }
+    line.push('}');
 }
 
 fn string(line: &mut String, text: &str) {

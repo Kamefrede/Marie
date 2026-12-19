@@ -168,7 +168,13 @@ impl<'a> Natives<'a> {
         Some(String::from_utf16_lossy(&units))
     }
 
-    fn count(&mut self, unknown: Unknown) {
+    fn count(&mut self, unknown: Unknown, sink: &mut impl Sink) {
+        let (kind, name) = match &unknown {
+            Unknown::Tag(name) => ("tag", name.clone()),
+            Unknown::Message(code) => ("message", code.to_string()),
+            Unknown::Native(name) => ("native", name.clone()),
+        };
+        sink.event(&Event::Unknown { kind, name: &name });
         *self.unknown.entry(unknown).or_default() += 1;
     }
 
@@ -187,7 +193,7 @@ impl<'a> Natives<'a> {
         match name {
             "cg" => {
                 let Some(src) = attr("src") else {
-                    self.count(Unknown::Tag("cg without src".to_owned()));
+                    self.count(Unknown::Tag("cg without src".to_owned()), sink);
                     return None;
                 };
                 self.commands.push(Command::Cg {
@@ -202,30 +208,30 @@ impl<'a> Natives<'a> {
             "layerclear" => self.commands.push(Command::LayerClear),
             "layerwait" => return Some(Wait::Layers),
             "charclear" => self.commands.push(Command::CharClear),
-            "char" => self.char(&attrs),
-            "layer" => self.layer(&attrs),
+            "char" => self.char(&attrs, sink),
+            "layer" => self.layer(&attrs, sink),
             "se" => match attr("src") {
                 Some(src) => self.commands.push(Command::Se {
                     src: src.to_owned(),
                 }),
-                None => self.count(Unknown::Tag("se without src".to_owned())),
+                None => self.count(Unknown::Tag("se without src".to_owned()), sink),
             },
-            "sound" => self.sound(&attrs),
-            _ => self.count(Unknown::Tag(name.to_owned())),
+            "sound" => self.sound(&attrs, sink),
+            _ => self.count(Unknown::Tag(name.to_owned()), sink),
         }
         None
     }
 
-    fn char(&mut self, attrs: &[(&str, &str)]) {
+    fn char(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
         let attr = |key| tag::attr(attrs, key).filter(|value| !value.is_empty());
         let (Some(name), Some(expression)) = (attr("na"), attr("ex")) else {
-            self.count(Unknown::Tag("char without na or ex".to_owned()));
+            self.count(Unknown::Tag("char without na or ex".to_owned()), sink);
             return;
         };
         let place = attr("pl").and_then(|place| {
             let x = tag::char_place(place);
             if x.is_none() {
-                self.count(Unknown::Tag(format!("char pl={place}")));
+                self.count(Unknown::Tag(format!("char pl={place}")), sink);
             }
             x
         });
@@ -238,11 +244,11 @@ impl<'a> Natives<'a> {
         });
     }
 
-    fn sound(&mut self, attrs: &[(&str, &str)]) {
+    fn sound(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
         const TAKEN: [&str; 3] = ["src", "volume", "fade-time"];
         for &(key, _) in attrs {
             if !TAKEN.contains(&key) {
-                self.count(Unknown::Tag(format!("sound {key}")));
+                self.count(Unknown::Tag(format!("sound {key}")), sink);
             }
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
@@ -255,17 +261,17 @@ impl<'a> Natives<'a> {
         });
     }
 
-    fn layer(&mut self, attrs: &[(&str, &str)]) {
+    fn layer(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
         const TAKEN: [&str; 7] = [
             "id", "src", "position", "center", "scale", "opacity", "time",
         ];
         let Some(id) = tag::attr(attrs, "id") else {
-            self.count(Unknown::Tag("layer without id".to_owned()));
+            self.count(Unknown::Tag("layer without id".to_owned()), sink);
             return;
         };
         for &(key, _) in attrs {
             if !TAKEN.contains(&key) {
-                self.count(Unknown::Tag(format!("layer {key}")));
+                self.count(Unknown::Tag(format!("layer {key}")), sink);
             }
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
@@ -351,12 +357,12 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                 MESSAGE_CHOICE_SHOW => self.shown = self.options.take(),
                 MESSAGE_APPEND => match rest {
                     [_, index, ..] => self.commands.push(Command::Message(*index)),
-                    _ => self.count(Unknown::Message(MESSAGE_APPEND)),
+                    _ => self.count(Unknown::Message(MESSAGE_APPEND), sink),
                 },
                 MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
-                other => self.count(Unknown::Message(other)),
+                other => self.count(Unknown::Message(other), sink),
             },
-            _ => self.count(Unknown::Native(function.name.clone())),
+            _ => self.count(Unknown::Native(function.name.clone()), sink),
         }
         outcome
     }

@@ -687,6 +687,7 @@ impl<'a> Engine<'a> {
         while let Some(command) = self.held.front() {
             let command = command.clone();
             let missing = self.missing.len();
+            let masks = self.missing_masks.len();
             let applied = match &command {
                 Command::LayerClear => {
                     self.stories.clear();
@@ -733,6 +734,18 @@ impl<'a> Engine<'a> {
             if !applied {
                 self.held_since.get_or_insert(self.frame);
                 return;
+            }
+            for (_, error) in &self.missing[missing..] {
+                sink.event(&Event::Missing {
+                    kind: "picture",
+                    error,
+                });
+            }
+            for (_, error) in &self.missing_masks[masks..] {
+                sink.event(&Event::Missing {
+                    kind: "mask",
+                    error,
+                });
             }
             self.held.pop_front();
             let Some(since) = self.held_since.take() else {
