@@ -20,6 +20,22 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 | Movies | `tools bench-prep` converts `data4` WebM to H.264 MP4 at source size, 30 fps (2 movies: AAC, video-only, silent AAC); art-bench `movie` step plays one through `sceAvPlayer` file callbacks into a `YVU420P2_CSC1` texture | hardware session 3: all three movies play through sceAvPlayer with 0 late or skipped frames; first frame 486-613 ms after open | 33.3 ms frame |
 | Renderer (GXM) | probe frame (clear plus alpha-blended textured quad, open-shacccg GXP) matches the desktop frame in Vita3K: max channel diff 1. `gfx::Renderer` draw list (libshacccg GXP, `tools/build-shaders-vita3k.sh`) replays build step 3's scene change in Vita3K: frames 0, 1, 22 max channel diff 0, 0, 1; mid-mask frames 6, 11, 16 max 4, 98% of the >1 pixels inside the mask ramp (cause unproven; not source half precision: `gfx_mask_f.cg` is all `float`; not libshacccg's fast math or fast precision in Vita3K either: the `precise-mask` program, compiled with both off, gives byte-identical frames there; on hardware too, the default and precise programs give byte-identical replay frames, max channel 0, 0, 4, 3, 4, 2 against the desktop with 2,097, 666, 2,157 pixels over 1 on frames 6, 11, 16, so the product keeps the default program). libshacccg (SceShaccCg import, `ShaderCompiler`) sits behind platform-vita's `shacccg` feature, enabled by art-bench only. `vita-app` draws the engine's prologue from BC picture packs (`Renderer::upload_in`) in Vita3K: of 62 change frames, 20 (fills) equal the desktop's, 42 (pictures) differ by max channel 5-54, all of it BC loss: against a desktop run drawing the packs' own texpresso decode, every one of the 62 frames is within max channel 2 (689 pixels over 1 in all 62 frames, 204 at most in one); With characters and SVG pictures (frames 0-2,800, 59 changes, against `marie --packs`, the desktop drawing the packs' BC decode): 20 frames equal, 38 within max channel 2, 1 at max 3; 41,598 pixels over 1 in all, 32,909 of them in one 4-layer frame and 8,060 in the max-3 frame (cause unproven). `vita-app` imports no SceShaccCg. Hardware (prototype session, main 71305e0, prologue to the first choice): the trace matches `marie --packs` event for event (11,846, load-timing events aside); 110 change frames: the 97 before the first device-only missing picture are within max channel 11, p99 3 (70 within max 3; the max 7-11 frames carry characters or layered events, cause unproven); after it, 2 frames show a missing picture. `marie` writes `pictures.txt`, the DZIs a run reads (lookahead included), and `tools vita-install --pictures` converts exactly that set | hardware session 2: textured quads draw (7 draw-probe variants); every WebP and raw picture step drew | 33.3 ms frame |
 
+## Chapter 1 (Acta est Fabula)
+
+The game's own boundary: label `r_1` (after the prologue `r_0`/`r_0_1_pro`) up to label `r_2`; every common-route chapter is a label
+`r_<n>` with scenes `r_<n>_<n>_<x>`, and `r_1` closes with a fade to black and a layer clear right before `r_2`. Run: desktop `marie`,
+`MARIE_FIRST_CHOICE=1`, 9,900 frames (`tools/chapter-sweep.py run r_1 r_2`).
+
+| Measure | `r_1` |
+|---|---|
+| Frames, messages, choices | 7,056 frames (2,690-9,746), 1,107 messages, 1 choice (2 options, picked 0) |
+| Picture changes | 128, 31 late starts, 85 late layers |
+| Missing pictures | 15: 8 multi-image SVG (`noise` x6 incl. one at the close, `dead0`), 6 `dead1?id=..` query pictures, 1 `close?color=black`; movie layer `mv_11` is in the prologue, not `r_1` |
+| Tags not taken | `se` 31, `msgframe` 16, `message` 10, `wait` 8, `sestop` 7, `shake` 1, `layercamera` 1 (sound branch takes `se` and `sound`) |
+| Messages not taken (code) | 142 x665, 172 x568, 141 x22, 140 x21, 173 x15, 250 x14, 230-232 x10, 191 x8, 190 x4, 240 x2 |
+| Peak resident picture bytes (Vita) | 201,170,944 (191.9 MiB of the 192 MiB budget: eviction runs) |
+| Vita pack bytes, movies | not measured: `tools vita-install` needs `data1`-`data3`, absent here |
+
 ## Dies irae ~Amantes amentes~
 
 `data1`-`data3` alone. No rows yet. This edition comes after Acta est Fabula.
