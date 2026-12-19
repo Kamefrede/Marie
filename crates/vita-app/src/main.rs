@@ -5,7 +5,7 @@
 //! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
 //! copy's `data1.dat`-`data3.dat` under it when all three are there), and the picture packs
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
-//! picture change ends on (`change-N.ppm`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
+//! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
 //! it when both are there; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
 //! frame and channel that starved.
@@ -15,7 +15,8 @@
 //! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
 //! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
-//! after it.
+//! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
+//! back and writes `change-N.ppm`; a normal run skips both.
 
 #[cfg(target_os = "vita")]
 mod sound;
@@ -1224,22 +1225,32 @@ mod vita {
         Ok(times)
     }
 
-    /// Writes the picture changes that ended by `frame` from the frame just drawn; returns how many are written.
+    /// Whether `compare.txt` asks for the change frames: a read-back and a PPM per picture change are benchmark output.
+    fn compares() -> Result<bool, String> {
+        let path = format!("{DIR}/compare.txt");
+        fs::exists(&path).map_err(|error| format!("{path}: {error}"))
+    }
+
+    /// Writes the picture changes that ended by `frame` from the frame just drawn, when the run compares; counts them
+    /// in `written`.
     fn write_ended_changes(
         changes: &mut BufWriter<File>,
-        mut written: usize,
+        written: &mut Option<usize>,
         frame: u64,
         engine: &Engine,
         loader: &mut Loader,
         list: &gfx::DrawList,
-    ) -> Result<usize, String> {
+    ) -> Result<(), String> {
+        let Some(written) = written else {
+            return Ok(());
+        };
         let time = engine::frame_time(frame);
-        let ended = engine.changes[written..]
+        let ended = engine.changes[*written..]
             .iter()
             .take_while(|change| change.end <= time && change.frame < frame)
             .count();
         if ended == 0 {
-            return Ok(written);
+            return Ok(());
         }
         let rgba = loader
             .renderer
@@ -1252,11 +1263,11 @@ mod vita {
             .map(|pass| pass.quads.len())
             .sum();
         let layers = engine.scene.layers.len();
-        for change in &engine.changes[written..written + ended] {
-            write_change(changes, written, change.frame, frame, layers, quads, &rgba)?;
-            written += 1;
+        for change in &engine.changes[*written..*written + ended] {
+            write_change(changes, *written, change.frame, frame, layers, quads, &rgba)?;
+            *written += 1;
         }
-        Ok(written)
+        Ok(())
     }
 
     /// The player's input: the scripted lines of `inputs.txt`, then what the pad and the front panel newly report.
@@ -1495,7 +1506,7 @@ mod vita {
         let mut sound = start_sound(&vfs);
         let max_frames = max_frames();
         site(c"frame loop");
-        let mut written = 0;
+        let mut written = compares()?.then_some(0);
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -1556,8 +1567,7 @@ mod vita {
                     )
                     .map_err(|error| error.to_string())?;
             }
-            written =
-                write_ended_changes(&mut changes, written, frame, &engine, &mut loader, &list)?;
+            write_ended_changes(&mut changes, &mut written, frame, &engine, &mut loader, &list)?;
         };
         writer
             .finish()
