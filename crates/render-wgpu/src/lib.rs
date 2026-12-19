@@ -25,7 +25,6 @@ struct Varyings {
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var bilinear: sampler;
-@group(0) @binding(2) var mask: texture_2d<f32>;
 @vertex fn vs(
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
@@ -38,10 +37,12 @@ struct Varyings {
     return textureSample(image, bilinear, in.uv) * in.colour;
 }
 @fragment fn masked(in: Varyings) -> @location(0) vec4<f32> {
-    let m = textureSample(mask, bilinear, in.uv).r;
-    let factor = clamp((m + RAMP - in.parameter * (1.0 + RAMP)) / RAMP, 0.0, 1.0);
-    let colour = textureSample(image, bilinear, in.uv) * in.colour;
-    return vec4(colour.rgb, colour.a * factor);
+    let texel = textureSample(image, bilinear, in.uv);
+    let factor = clamp((texel.a + RAMP - in.parameter * (1.0 + RAMP)) / RAMP, 0.0, 1.0);
+    return vec4(texel.rgb * in.colour.rgb, in.colour.a * factor);
+}
+@fragment fn red_as_alpha(in: Varyings) -> @location(0) vec4<f32> {
+    return vec4(0.0, 0.0, 0.0, textureSample(image, bilinear, in.uv).r * in.colour.a);
 }
 ";
 
@@ -52,8 +53,8 @@ pub struct Renderer {
     captures: HashMap<CaptureSlot, wgpu::Texture>,
     textures: Vec<wgpu::Texture>,
     sampler: wgpu::Sampler,
-    texture_pipeline: wgpu::RenderPipeline,
-    mask_pipeline: wgpu::RenderPipeline,
+    /// One pipeline per fragment entry point and blend.
+    pipelines: HashMap<(&'static str, Blend), wgpu::RenderPipeline>,
 }
 
 impl Renderer {
@@ -94,8 +95,12 @@ impl Renderer {
                 SHADER.replace("RAMP", &format!("{MASK_RAMP:?}")).into(),
             ),
         });
-        let texture_pipeline = pipeline(&device, &shader, "texture");
-        let mask_pipeline = pipeline(&device, &shader, "masked");
+        let mut pipelines = HashMap::new();
+        for entry in ["texture", "masked", "red_as_alpha"] {
+            for blend in [Blend::Alpha, Blend::ReplaceAlpha] {
+                pipelines.insert((entry, blend), pipeline(&device, &shader, entry, blend));
+            }
+        }
         Ok(Self {
             device,
             queue,
@@ -103,8 +108,7 @@ impl Renderer {
             captures: HashMap::new(),
             textures: Vec::new(),
             sampler,
-            texture_pipeline,
-            mask_pipeline,
+            pipelines,
         })
     }
 
@@ -124,7 +128,7 @@ impl Renderer {
 
     fn bind_group(&self, quad: &Quad) -> Result<(&wgpu::RenderPipeline, wgpu::BindGroup), String> {
         let image = self.view(quad.source)?;
-        let mut entries = vec![
+        let entries = [
             wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::TextureView(&image),
@@ -134,19 +138,12 @@ impl Renderer {
                 resource: wgpu::BindingResource::Sampler(&self.sampler),
             },
         ];
-        let mask_view;
-        let pipeline = match quad.program {
-            Program::Texture => &self.texture_pipeline,
-            Program::Mask { mask, .. } => {
-                mask_view = self.view(Source::Texture(mask))?;
-                entries.push(wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&mask_view),
-                });
-                &self.mask_pipeline
-            }
+        let entry = match quad.program {
+            Program::Texture => "texture",
+            Program::Mask { .. } => "masked",
+            Program::RedAsAlpha => "red_as_alpha",
         };
-        let Blend::Alpha = quad.blend;
+        let pipeline = &self.pipelines[&(entry, quad.blend)];
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
@@ -306,7 +303,12 @@ fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     fragment: &str,
+    blend: Blend,
 ) -> wgpu::RenderPipeline {
+    let (blend, write_mask) = match blend {
+        Blend::Alpha => (wgpu::BlendState::ALPHA_BLENDING, wgpu::ColorWrites::ALL),
+        Blend::ReplaceAlpha => (wgpu::BlendState::REPLACE, wgpu::ColorWrites::ALPHA),
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),
         layout: None,
@@ -334,8 +336,8 @@ fn pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: FORMAT,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
+                blend: Some(blend),
+                write_mask,
             })],
         }),
         multiview_mask: None,
@@ -348,8 +350,8 @@ fn vertex_bytes(quad: &Quad) -> Vec<u8> {
     let [left, top, right, bottom] = quad.uv;
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
-        Program::Texture => 0.0,
-        Program::Mask { progress, .. } => progress,
+        Program::Texture | Program::RedAsAlpha => 0.0,
+        Program::Mask { progress } => progress,
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
     quad.corners

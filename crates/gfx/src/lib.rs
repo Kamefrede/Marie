@@ -29,23 +29,29 @@ pub enum Source {
     Capture(CaptureSlot),
 }
 
-/// How a quad's fragment colour is made. Every program multiplies its result by the quad's colour factor.
+/// How a quad's fragment colour is made. Every program samples one texture: the Vita's shader compiler,
+/// open-shacccg, refuses a fragment program with two samplers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Program {
-    /// The sampled texel.
+    /// The sampled texel times the colour factor.
     Texture,
-    /// The sampled texel, its alpha scaled by a transition mask at `progress` (0 to 1). `mask` is stretched over
-    /// the quad and its red channel `m` (0 to 1) gives the factor `clamp((m + R - progress * (1 + R)) / R, 0, 1)`
-    /// with `R` = [`MASK_RAMP`]: 1 everywhere at progress 0, 0 everywhere at 1, and in between a ramp `R` wide that
-    /// sweeps from low mask values to high.
-    Mask { mask: TextureId, progress: f32 },
+    /// The sampled texel's colour times the colour factor, with its alpha read as a transition mask value `m`
+    /// (0 to 1): the output alpha is the factor's alpha times `clamp((m + R - progress * (1 + R)) / R, 0, 1)`, `R`
+    /// being [`MASK_RAMP`]. That is 1 everywhere at progress 0, 0 everywhere at 1, and in between a ramp `R` wide
+    /// that sweeps from low mask values to high. [`Program::RedAsAlpha`] puts the mask there.
+    Mask { progress: f32 },
+    /// The sampled texel's red channel as alpha, colour black: with [`Blend::ReplaceAlpha`] it writes a
+    /// greyscale mask into the target's alpha.
+    RedAsAlpha,
 }
 
 /// How a quad's colour combines with the target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Blend {
     /// `src * src_alpha + dst * (1 - src_alpha)`; alpha `src_alpha + dst_alpha * (1 - src_alpha)`.
     Alpha,
+    /// The target's colour kept and its alpha replaced by `src_alpha`.
+    ReplaceAlpha,
 }
 
 /// One textured quad. Textures are sampled bilinearly with clamped edges.
@@ -106,5 +112,5 @@ pub trait Renderer {
     fn read_frame(&mut self) -> Result<Vec<u8>, Self::Error>;
 }
 
-/// The width of [`Program::Mask`]'s ramp in mask units.
+/// The width of [`Program::Mask`]'s ramp in mask units. The Vita's `gfx_mask_f.cg` repeats it.
 pub const MASK_RAMP: f32 = 0.25;

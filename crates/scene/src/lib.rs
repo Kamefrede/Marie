@@ -76,6 +76,8 @@ pub struct Layer {
 
 /// The overlap transition: the layers shown before it, captured once into `slot` on its first frame, drawn over the
 /// new layers and faded out by `progress` through `mask`, or evenly without one.
+///
+/// The capture keeps the mask's red channel in its alpha, so the fade samples one texture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlap {
     pub slot: CaptureSlot,
@@ -139,28 +141,42 @@ impl Scene {
             };
         }
         let mut display = shown(&self.layers);
-        let mut passes = Vec::with_capacity(2);
-        if time == overlap.progress.start {
-            passes.push(Pass {
-                target: Target::Capture(overlap.slot),
-                clear: [0, 0, 0, 255],
-                quads: layer_quads(&overlap.old, self.white, time),
-            });
-        }
-        let progress = overlap.progress.at(time);
-        let (program, alpha) = overlap
-            .mask
-            .map_or((Program::Texture, 1.0 - progress), |mask| {
-                (Program::Mask { mask, progress }, 1.0)
-            });
-        display.quads.push(Quad {
-            source: Source::Capture(overlap.slot),
+        let full_screen = |source, program, blend, alpha| Quad {
+            source,
             uv: [0.0, 0.0, 1.0, 1.0],
             corners: rect(0.0, 0.0, to_f32(WIDTH.into()), to_f32(HEIGHT.into())),
             colour: [1.0, 1.0, 1.0, alpha],
             program,
-            blend: Blend::Alpha,
-        });
+            blend,
+        };
+        let mut passes = Vec::with_capacity(2);
+        if time == overlap.progress.start {
+            let mut quads = layer_quads(&overlap.old, self.white, time);
+            quads.extend(overlap.mask.map(|mask| {
+                full_screen(
+                    Source::Texture(mask),
+                    Program::RedAsAlpha,
+                    Blend::ReplaceAlpha,
+                    1.0,
+                )
+            }));
+            passes.push(Pass {
+                target: Target::Capture(overlap.slot),
+                clear: [0, 0, 0, 255],
+                quads,
+            });
+        }
+        let progress = overlap.progress.at(time);
+        let (program, alpha) = match overlap.mask {
+            Some(_) => (Program::Mask { progress }, 1.0),
+            None => (Program::Texture, 1.0 - progress),
+        };
+        display.quads.push(full_screen(
+            Source::Capture(overlap.slot),
+            program,
+            Blend::Alpha,
+            alpha,
+        ));
         passes.push(display);
         DrawList { passes }
     }

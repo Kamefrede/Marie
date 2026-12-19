@@ -1,6 +1,6 @@
 //! A picture change through the overlap transition, as the replay drives it: black, then a tiled picture over 700 ms.
 
-use gfx::{CaptureSlot, Program, Source, Target, TextureId};
+use gfx::{Blend, CaptureSlot, Program, Source, Target, TextureId};
 use scene::{Content, Layer, Scene, Tween};
 
 const FRAME: u64 = 1_000_000 / 30;
@@ -58,6 +58,15 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
     let first = scene.frame(FRAME);
     assert_eq!(first.passes.len(), 2);
     assert_eq!(first.passes[0].target, Target::Capture(SLOT));
+    let mask = first.passes[0].quads[1];
+    assert_eq!(
+        (mask.source, mask.program, mask.blend),
+        (
+            Source::Texture(MASK),
+            Program::RedAsAlpha,
+            Blend::ReplaceAlpha
+        )
+    );
     assert_eq!(
         first.passes[0].quads[0].source,
         Source::Texture(TextureId(0))
@@ -72,17 +81,11 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
             256.0f32.mul_add(0.6, -88.0)
         ]
     );
-    assert_eq!(
-        display.quads[2].program,
-        Program::Mask {
-            mask: MASK,
-            progress: 0.0
-        }
-    );
+    assert_eq!(display.quads[2].program, Program::Mask { progress: 0.0 });
 
     let middle = scene.frame(FRAME + 21 * FRAME / 2);
     assert_eq!(middle.passes.len(), 1);
-    let Program::Mask { progress, .. } = middle.passes[0].quads[2].program else {
+    let Program::Mask { progress } = middle.passes[0].quads[2].program else {
         panic!("no mask quad mid-transition");
     };
     assert!((progress - 0.5).abs() < 0.01);
