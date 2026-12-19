@@ -27,6 +27,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE,
 };
 
+use detour::TypedDetour;
+
 use crate::{lookups, modules, reveal, trace};
 
 /// `IDirect3D9` has 17 methods; `CreateDevice` is the last.
@@ -39,8 +41,7 @@ const CHECK_DEVICE_TYPE_SLOT: usize = 9;
 const CHECK_DEVICE_FORMAT_SLOT: usize = 10;
 const GET_DEVICE_CAPS_SLOT: usize = 14;
 const CREATE_DEVICE_SLOT: usize = 16;
-/// `IDirect3DDevice9` has 119 methods; `Present` is slot 17.
-const DEVICE_METHODS: usize = 119;
+/// `IDirect3DDevice9::Present`'s vtable slot.
 const PRESENT_SLOT: usize = 17;
 /// `D3DPRESENT_PARAMETERS` is 14 dwords on 32-bit Windows.
 const PRESENT_DWORDS: usize = 14;
@@ -86,8 +87,8 @@ type Present =
     extern "system" fn(*mut c_void, *const c_void, *const c_void, isize, *const c_void) -> i32;
 
 static D3D_CREATE: OnceLock<Direct3DCreate9> = OnceLock::new();
-/// d3d9.dll's own `IDirect3DDevice9::Present`, saved before the device is pointed at the copy.
-static PRESENT: OnceLock<Present> = OnceLock::new();
+/// The detour on d3d9.dll's `IDirect3DDevice9::Present` code, set for the first device only.
+static PRESENT: OnceLock<TypedDetour<Present>> = OnceLock::new();
 /// d3d9.dll's own `IDirect3D9` vtable, saved before the object is pointed at the copy.
 static METHODS: OnceLock<[usize; D3D9_METHODS]> = OnceLock::new();
 static ATTEMPTS: AtomicU32 = AtomicU32::new(0);
@@ -336,11 +337,12 @@ extern "system" fn create_device_hook(
     ));
     if created {
         CREATED.store(true, Ordering::Relaxed);
-        // SAFETY: CreateDevice succeeded, so `*device` is a live IDirect3DDevice9.
-        let present_hooked = unsafe { wrap_device(device.read().cast()) };
-        trace::event(&format!(
-            "\"ev\":\"d3d_present_hook\",\"ok\":{present_hooked}"
-        ));
+        // SAFETY: CreateDevice succeeded on this thread, so `*device` is a live IDirect3DDevice9 that has not presented.
+        let hooked = unsafe { hook_present(device.read().cast()) };
+        let error = hooked
+            .err()
+            .map_or_else(|| "null".to_owned(), |error| trace::string(&error));
+        trace::event(&format!("\"ev\":\"d3d_present_hook\",\"error\":{error}"));
         modules::stop_watching();
     } else if attempt == GAME_ATTEMPTS && !CREATED.load(Ordering::Relaxed) {
         modules::snapshot("after_failures");
@@ -351,26 +353,28 @@ extern "system" fn create_device_hook(
     result
 }
 
-/// Points the device at a copy of its vtable whose `Present` counts frames for `reveal`. Returns false for a second
-/// device: the first's `Present` is the one saved.
+/// Detours the code the device's `Present` slot points at, so each frame reaches `reveal`. The device's vtable is left
+/// alone. Recorder 17 pointed the device at a copy of the public 119 slots, and the engine's first `Clear` (`0x50fa70`,
+/// returning to `0x63b61d`) faulted inside d3d9 calling through a heap value: d3d9's own vtable is longer than the
+/// public interface and its methods call through the entries the copy lacked. Fails for a second device or a prologue
+/// that cannot be relocated.
 ///
 /// # Safety
-/// `device` must be a live `IDirect3DDevice9`.
-unsafe fn wrap_device(device: *mut *const usize) -> bool {
-    // SAFETY: the caller's contract; a COM object starts with its vtable pointer, here of `DEVICE_METHODS` entries.
-    let methods = unsafe { device.read().cast::<[usize; DEVICE_METHODS]>().read() };
+/// `device` must be a live `IDirect3DDevice9`, created on this thread, and no device has presented yet.
+unsafe fn hook_present(device: *const *const usize) -> Result<(), String> {
+    // SAFETY: the caller's contract; a COM object starts with its vtable pointer, whose slot 17 is `Present`.
+    let target = unsafe { device.read().add(PRESENT_SLOT).read() };
     // SAFETY: slot 17's value is d3d9.dll's `Present`, of this signature.
-    let present = unsafe { core::mem::transmute::<usize, Present>(methods[PRESENT_SLOT]) };
-    if PRESENT.set(present).is_err() {
-        return false;
+    let target = unsafe { core::mem::transmute::<usize, Present>(target) };
+    if PRESENT.get().is_some() {
+        return Err("second device".to_owned());
     }
-    let mut copy = Box::new(methods);
-    copy[PRESENT_SLOT] = present_hook as Present as usize;
-    // The device may outlive any owner here, so the copy lives for the process.
-    let table: &'static [usize; DEVICE_METHODS] = Box::leak(copy);
-    // SAFETY: the device is the host's own, freshly created; its first field is the vtable pointer.
-    unsafe { device.write(table.as_ptr()) };
-    true
+    // SAFETY: target and hook share the signature, and every caller passes all arguments.
+    let detour = unsafe { TypedDetour::new(target, present_hook as Present) }
+        .map_err(|error| error.to_string())?;
+    let detour = PRESENT.get_or_init(|| detour);
+    // SAFETY: the device was just created on this thread and has not presented, so no thread runs `Present`'s prologue.
+    unsafe { detour.enable() }.map_err(|error| error.to_string())
 }
 
 extern "system" fn present_hook(
@@ -380,10 +384,10 @@ extern "system" fn present_hook(
     window: isize,
     dirty: *const c_void,
 ) -> i32 {
-    let present = PRESENT
+    let detour = PRESENT
         .get()
-        .expect("the original is saved before the vtable copy is installed");
-    let result = present(this, source, dest, window, dirty);
+        .expect("the detour is stored before it is enabled");
+    let result = detour.original().call(this, source, dest, window, dirty);
     reveal::frame_end();
     result
 }
