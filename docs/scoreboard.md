@@ -23,18 +23,20 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 ## Chapter 1 (Acta est Fabula)
 
 The game's own boundary: label `r_1` (after the prologue `r_0`/`r_0_1_pro`) up to label `r_2`; every common-route chapter is a label
-`r_<n>` with scenes `r_<n>_<n>_<x>`, and `r_1` closes with a fade to black and a layer clear right before `r_2`. Run: desktop `marie`,
-`MARIE_FIRST_CHOICE=1`, 9,900 frames (`tools/chapter-sweep.py run r_1 r_2`).
+`r_<n>` with scenes `r_<n>_<n>_<x>`, and `r_1` closes with a fade to black and a layer clear right before `r_2`. Run: desktop
+`marie --choices first`, 9,900 frames, counted with `tools chapter-sweep <trace> --from r_1 --to r_2`. Frame numbers and late counts
+vary a little between runs (picture loads race the clock).
 
 | Measure | `r_1` |
 |---|---|
-| Frames, messages, choices | 7,056 frames (2,690-9,746), 1,107 messages, 1 choice (2 options, picked 0) |
-| Picture changes | 128, 31 late starts, 85 late layers |
-| Missing pictures | 15: 8 multi-image SVG (`noise` x6 incl. one at the close, `dead0`), 6 `dead1?id=..` query pictures, 1 `close?color=black`; movie layer `mv_11` is in the prologue, not `r_1` |
-| Tags not taken | `se` 31, `msgframe` 16, `message` 10, `wait` 8, `sestop` 7, `shake` 1, `layercamera` 1 (sound branch takes `se` and `sound`) |
-| Messages not taken (code) | 142 x665, 172 x568, 141 x22, 140 x21, 173 x15, 250 x14, 230-232 x10, 191 x8, 190 x4, 240 x2 |
+| Frames, messages, choices | 7,104 frames (2,662-9,766), 1,107 messages, 1 choice (2 options, picked 0) |
+| Picture changes | 128, 29 late starts (the latest 26 frames late); late layers are not in the trace (85-100 per run in `marie` stdout) |
+| Missing pictures | 15: 8 multi-image SVG (`noise`, `dead0`), 7 query-string pictures (`dead1?id=..` x6, `close?color=black`); no movie in `r_1` (`mv_11` is in the prologue) |
+| Tags not taken | `se` 31 (23 distinct), `msgframe` 16, `message` 10, `wait` 8, `sestop` 7, `shake` 1, `layercamera` 1; no `sound` tag (sound branch takes `se` and `sound`) |
+| Messages not taken (code) | 223 x1,369, 142 x665, 172 x568, 141 x22, 140 x21, 173 x15, 250 x14, 230-232 x10, 191 x8, 190 x4, 240 x2 |
 | Peak resident picture bytes (Vita) | 201,170,944 (191.9 MiB of the 192 MiB budget: eviction runs) |
-| Vita pack bytes, movies | not measured: `tools vita-install` needs `data1`-`data3`, absent here |
+| Vita picture packs | `tools vita-install --pictures` over the run's 167 DZIs (boot to frame 9,900, prologue included): 501 packs, 4,943 tiles, 76,778,017 bytes, 13.7 s on 12 host threads, 0 failed |
+| Sound files | not measured: 23 distinct `se` sources in `r_1`; BGM and voice names come from the sound branch |
 
 ## Dies irae ~Amantes amentes~
 
