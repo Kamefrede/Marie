@@ -830,20 +830,22 @@ impl<'a> Engine<'a> {
         let speed = scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED];
         let ms = scene::text::reveal_ms(self.reveal_to - self.reveal_from, speed);
         let natural = self.reveal_start + ms * 1000;
-        // A click during the window's fade cuts the reveal as it starts.
+        // A click during the window's show fade cuts the reveal as it starts: the PC shows the segment whole on the
+        // fade's last frame and the key wait still holds (click-in-fade, 10 of 10 clicks under Wine).
         self.reveal_cut
             .map_or(natural, |cut| cut.clamp(self.reveal_start, natural))
     }
 
     /// The reader's click or tap. During a reveal it shows the segment whole from this frame, as on the PC, and the
-    /// key wait keeps waiting: compare mode resumes a frame later, as after a reveal that ran out, and play mode on
-    /// the next advance. Once the segment shows whole, it resumes play mode's key wait.
+    /// key wait keeps waiting: compare mode resumes a frame after the segment shows whole, as after a reveal that ran
+    /// out, and play mode on the next advance. During the window's show fade the segment shows whole when the fade
+    /// ends. Once the segment shows whole, it resumes play mode's key wait.
     fn advance(&mut self) {
         let time = frame_time(self.frame);
         if time < self.reveal_end() {
             self.reveal_cut = Some(time);
             if self.reader_wait == ReaderWait::Reveal {
-                self.resume_at = Some(self.frame + 1);
+                self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
             }
             return;
         }
@@ -864,8 +866,15 @@ impl<'a> Engine<'a> {
             };
         }
         let time = frame_time(self.frame.saturating_sub(1));
+        if time < self.reveal_start {
+            return scene::text::Reveal {
+                from: self.reveal_from,
+                to: self.reveal_to,
+                progress: 0.0,
+            };
+        }
         let span = self.reveal_end() - self.reveal_start;
-        let elapsed = time.saturating_sub(self.reveal_start).min(span);
+        let elapsed = (time - self.reveal_start).min(span);
         #[allow(
             clippy::cast_precision_loss,
             reason = "a reveal lasts far less than 2^24 us"

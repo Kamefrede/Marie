@@ -153,7 +153,7 @@ impl Engine<'_> {
         let [from, to] = save.reveal.map(|records| records as usize);
         self.reveal_from = from;
         self.reveal_to = to;
-        self.reveal_start = frame_time(self.frame);
+        self.reveal_start = frame_time(self.frame.saturating_sub(1));
         self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;
         self.title_done = true;

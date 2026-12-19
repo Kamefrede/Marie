@@ -188,3 +188,37 @@ fn in_play_mode_a_click_during_a_reveal_completes_it_and_the_next_one_advances()
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     assert_eq!(engine.pages, [(vec![0], Align::Top, NOVEL)]);
 }
+
+/// Measured under Wine (click-in-fade, 10 of 10): a click during the window's 0.3 s show fade neither cuts the fade
+/// nor shows text inside it; the segment shows whole on the frame the fade ends, and the key wait still holds.
+#[test]
+fn a_click_during_the_window_show_fade_shows_the_segment_whole_when_the_fade_ends() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.mode = Mode::Play;
+
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    for _ in 2..9 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        assert!(
+            engine.reveal().progress.abs() < f32::EPSILON,
+            "nothing shows while the window fades in"
+        );
+    }
+
+    // The tenth step draws 300 ms, where the fade ends: the PC's text_range and a whole text_fade on one frame.
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    let whole = Reveal {
+        from: 0,
+        to: 4,
+        progress: 1.0,
+    };
+    assert_eq!(engine.reveal(), whole, "whole on the frame the fade ends");
+
+    for _ in 0..30 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(engine.reveal(), whole, "the key wait holds");
+}
