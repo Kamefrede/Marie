@@ -61,6 +61,30 @@ impl Archives {
         })
     }
 
+    /// Every path in the merged index.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.index.iter().map(|(path, _)| path)
+    }
+
+    /// The first `len` bytes of `path`, or all of it when shorter.
+    pub fn read_head(&self, path: &str, len: usize) -> Result<Vec<u8>, String> {
+        let entry = self
+            .index
+            .lookup(path)
+            .ok_or_else(|| format!("{path} is not in the archives"))?;
+        let (file, key) = &self.files[usize::from(entry.archive)];
+        let head = u64::try_from(len)
+            .map_err(|error| error.to_string())?
+            .next_multiple_of(format::cfi::BLOCK as u64)
+            .min(entry.read_len());
+        let mut bytes = vec![0; usize::try_from(head).map_err(|error| error.to_string())?];
+        file.read_exact_at(&mut bytes, entry.offset)
+            .map_err(|error| format!("{path}: {error}"))?;
+        key.decrypt(entry.offset, &mut bytes);
+        bytes.truncate(len.min(entry.size as usize));
+        Ok(bytes)
+    }
+
     pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         let entry = self
             .index

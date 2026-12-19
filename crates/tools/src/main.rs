@@ -40,6 +40,9 @@
 //! labels: frames, messages, picture changes, choices, gaps not taken yet, missing pictures, late starts and the peak
 //! Vita picture bytes (`chapter_sweep` module).
 //!
+//! `tools sound-rates <game-dir>` counts the sample rates and channel counts of every BGM, SE and voice file in the
+//! archives found in that directory.
+//!
 //! `tools frame-compare <a.ppm> <b.ppm> [edges.pgm]` compares two frames per channel and fails over 1 outside the
 //! edge band.
 
@@ -50,6 +53,7 @@ mod frame_compare;
 mod global_save;
 mod replay;
 mod scene_frame;
+mod sound_rates;
 mod tag_text;
 mod text_diff;
 mod text_timeline;
@@ -129,6 +133,7 @@ fn main() -> ExitCode {
         {
             chapter_sweep::run(&PathBuf::from(trace), from, to)
         }
+        Some((command, [dir])) if command == "sound-rates" => sound_rates::run(&PathBuf::from(dir)),
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
@@ -146,7 +151,7 @@ fn main() -> ExitCode {
                 _ => Err("usage: tools text-timeline [--frames] <a.jsonl> [<b.jsonl>]".to_owned()),
             }
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools sound-rates <game-dir>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

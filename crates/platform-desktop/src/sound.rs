@@ -14,7 +14,7 @@ use format::cfi::RotateKey;
 use format::libp::Entry;
 use res::{Source as _, Storage, Vfs};
 
-/// Every Ogg file in the game seen so far is 44.1 kHz, so the mix runs at that rate and never resamples.
+/// The mix rate. All SE files and all but 17 BGM and voice files are 44.1 kHz; the rest are resampled to it.
 const RATE: u32 = 44_100;
 const FRAMES_PER_FRAME: usize = RATE as usize / 30;
 /// BGM is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
@@ -58,6 +58,7 @@ struct Bgm {
     entry: Entry,
     read: u64,
     stream: codec::VorbisStream,
+    resampler: codec::Resampler,
 }
 
 /// A sound effect or voice decoded whole at its command, entering its channel's ring as room frees up.
@@ -157,14 +158,19 @@ impl Sound {
                         entry,
                         read: 0,
                         stream: codec::VorbisStream::new(),
+                        resampler: codec::Resampler::new(RATE),
                     });
                 }
                 Some(entry) => {
                     let file = whole(&self.vfs, entry)?;
                     let mut pcm = Vec::new();
-                    let format =
+                    let file_format =
                         codec::decode_vorbis(&file, |samples| pcm.extend_from_slice(samples))
                             .map_err(|error| format!("{path}: {error}"))?;
+                    let mut converter = codec::Resampler::new(RATE);
+                    let (format, at_rate) = converter.process(file_format, &pcm);
+                    let mut pcm = at_rate.to_vec();
+                    pcm.extend_from_slice(converter.finish());
                     self.feeder.start(channel);
                     decoded = pcm.len() / usize::from(format.channels);
                     self.pending.retain(|pending| pending.channel != channel);
@@ -200,11 +206,22 @@ impl Sound {
                 .decode_packet()
                 .map_err(|error| error.to_string())?
             {
-                Decoded::Packet(format, samples) => self
-                    .feeder
-                    .push(Channel::Bgm, format, samples)
-                    .map_err(|error| error.to_string())?,
+                Decoded::Packet(format, samples) => {
+                    let (format, samples) = bgm.resampler.process(format, samples);
+                    self.feeder
+                        .push(Channel::Bgm, format, samples)
+                        .map_err(|error| error.to_string())?;
+                }
                 Decoded::Ended => {
+                    if let Some(format) = bgm.stream.format() {
+                        let format = codec::Pcm {
+                            rate: RATE,
+                            ..format
+                        };
+                        self.feeder
+                            .push(Channel::Bgm, format, bgm.resampler.finish())
+                            .map_err(|error| error.to_string())?;
+                    }
                     self.feeder.end(Channel::Bgm);
                     self.bgm = None;
                     return Ok(());

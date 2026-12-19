@@ -19,8 +19,8 @@ pub enum Channel {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The PCM's sample rate differs from the output's. The mixer does not resample: every game file seen so far is
-    /// 44.1 kHz, and the output runs at that rate.
+    /// The PCM's sample rate differs from the output's. The mixer does not resample: the decode side converts with
+    /// `codec::Resampler`.
     Rate { pcm: u32, output: u32 },
     /// Only mono and stereo PCM is mixed.
     Channels(u16),

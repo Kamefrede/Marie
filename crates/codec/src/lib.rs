@@ -13,6 +13,9 @@ use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
+mod resample;
+pub use resample::Resampler;
+
 /// The size of a decoded picture. Its pixels are RGBA8, rows packed, `width * 4` bytes per row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Image {

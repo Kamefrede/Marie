@@ -13,7 +13,7 @@ use format::libp::Entry;
 use platform_vita::{Archives, AudioOut, log, place_current_thread};
 use res::{Source as _, Vfs};
 
-/// Every Ogg file in the game seen so far is 44.1 kHz; the BGM-type port takes that rate, so nothing resamples.
+/// The BGM-type port's rate. All SE files and all but 17 BGM and voice files are 44.1 kHz; the rest are resampled.
 const RATE: u32 = 44_100;
 /// Lessons, Sound: 2 x 128-frame grains ran dry under load; 512-frame grains at a higher priority gave 23 ms slack.
 const GRAIN: usize = 512;
@@ -90,6 +90,7 @@ struct Stream {
     entry: Entry,
     read: u64,
     vorbis: codec::VorbisStream,
+    resampler: codec::Resampler,
     started: bool,
     playing: bool,
 }
@@ -162,6 +163,7 @@ impl Decoder {
                 stream.entry = entry;
                 stream.read = 0;
                 stream.vorbis.restart();
+                stream.resampler.reset();
                 stream.started = false;
                 stream.playing = true;
             }
@@ -170,6 +172,7 @@ impl Decoder {
                 entry,
                 read: 0,
                 vorbis: codec::VorbisStream::new(),
+                resampler: codec::Resampler::new(RATE),
                 started: false,
                 playing: true,
             }),
@@ -191,8 +194,17 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
             .decode_packet()
             .map_err(|error| error.to_string())?
         {
-            Decoded::Packet(format, samples) => (format, samples),
+            Decoded::Packet(format, samples) => stream.resampler.process(format, samples),
             Decoded::Ended => {
+                if let Some(format) = stream.vorbis.format() {
+                    let format = codec::Pcm {
+                        rate: RATE,
+                        ..format
+                    };
+                    feeder
+                        .push(stream.channel, format, stream.resampler.finish())
+                        .map_err(|error| error.to_string())?;
+                }
                 feeder.end(stream.channel);
                 return Ok(false);
             }
