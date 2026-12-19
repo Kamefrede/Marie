@@ -881,6 +881,7 @@ impl TextLog {
     ) -> Result<(), String> {
         let (page, reveal) = (&engine.page, engine.reveal());
         let frame = engine.frame.saturating_sub(1);
+        self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
         let changed = self
             .window
             .draw(exec, page, engine.align, reveal, list, renderer)?;

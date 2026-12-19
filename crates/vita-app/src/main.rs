@@ -1020,6 +1020,8 @@ mod vita {
             renderer: &mut Renderer,
         ) -> Result<(), String> {
             self.window.upload(renderer)?;
+            self.window.colour =
+                engine::message_window::text_colour(engine.window.color.as_deref());
             self.window.extend(list, engine.reveal());
             self.labels
                 .draw(&engine.choice_screen.labels, list, renderer)

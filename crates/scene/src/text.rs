@@ -517,6 +517,8 @@ pub struct Window {
     quads: Vec<Quad>,
     /// The record each of [`Window::quads`] draws.
     quad_records: Vec<usize>,
+    /// The glyphs' fill colour, red, green and blue 0 to 1: `<message color>`'s.
+    pub colour: [f32; 3],
 }
 
 impl Window {
@@ -556,6 +558,7 @@ impl Window {
             records: Vec::new(),
             quads: Vec::new(),
             quad_records: Vec::new(),
+            colour: [1.0; 3],
         })
     }
 
@@ -707,7 +710,8 @@ impl Window {
             let alpha = reveal.alpha(record);
             if alpha > 0.0 {
                 let mut shown = *quad;
-                shown.colour[3] = alpha;
+                let [red, green, blue] = self.colour;
+                shown.colour = [red, green, blue, alpha];
                 display.push(shown);
             }
         }

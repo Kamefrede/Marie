@@ -4,6 +4,7 @@
 //! so headless traces stay comparable).
 
 pub mod choice_screen;
+pub mod message_window;
 pub mod residency;
 mod save;
 pub mod title_screen;
@@ -14,6 +15,7 @@ use choice_screen::ChoiceScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
+use message_window::MessageWindow;
 use natives::{Command, Natives, Wait};
 use scene::{Content, Layer, Micros, Scene, Tween};
 use title_screen::TitleScreen;
@@ -440,6 +442,8 @@ pub struct Engine<'a> {
     pub audio: Vec<Audio>,
     /// The message window's look as `<msgframe>` and `<message>` last set it.
     pub window: Window,
+    /// The window's frame art as drawn.
+    pub message_window: MessageWindow,
     /// The running `<shake>`, if any.
     pub shake: Option<Shake>,
 }
@@ -536,6 +540,7 @@ impl<'a> Engine<'a> {
             ahead: Vec::new(),
             audio: Vec::new(),
             window: Window::default(),
+            message_window: MessageWindow::default(),
             shake: None,
         })
     }
@@ -688,6 +693,14 @@ impl<'a> Engine<'a> {
         }
         self.scene.layers = self.compose(time);
         self.shake_layers(time);
+        let framed = self.message_window.draw(
+            self.frame,
+            &self.window,
+            !self.page.is_empty(),
+            pictures,
+            &mut self.missing,
+        );
+        self.scene.layers.extend_from_slice(framed);
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
