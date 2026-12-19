@@ -54,7 +54,7 @@ the codec-decoded source; times are one desktop core.
 
 ## Converter
 
-`tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir>` mounts `data1`-`data3` and `data4`,
+`tools vita-install [--every <n>] [--picture <dzi>]... [--check] <steam-data-dir> <data4.dat> <out-dir>` mounts `data1`-`data3` and `data4`,
 then writes every level of every DZI on all cores. Each pack is written under a temporary name and renamed, so a rerun
 skips the packs already present. `manifest.sha256` lists every pack in `sha256sum -c` form. `--check` decodes each pack
 (LZ4, unswizzle, BC decode) and compares every slot, byte for byte, with texpresso's own decode of the source tile.

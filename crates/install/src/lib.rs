@@ -67,11 +67,16 @@ impl Job {
     }
 }
 
-/// Every level of every DZI in the archives, or of every `stride`-th DZI when sampling.
+/// Every level of every DZI in the archives, or of every `stride`-th DZI when sampling, or of the DZIs at `pictures`
+/// (archive paths, case-insensitive) when it is not empty.
 ///
 /// # Errors
 /// When a DZI cannot be read or parsed.
-pub fn jobs(vfs: &Vfs<impl Storage>, stride: usize) -> Result<Vec<Job>, String> {
+pub fn jobs(
+    vfs: &Vfs<impl Storage>,
+    stride: usize,
+    pictures: &[String],
+) -> Result<Vec<Job>, String> {
     let mut jobs = Vec::new();
     for (path, entry) in vfs
         .index()
@@ -80,6 +85,12 @@ pub fn jobs(vfs: &Vfs<impl Storage>, stride: usize) -> Result<Vec<Job>, String> 
             Path::new(path)
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("dzi"))
+        })
+        .filter(|(path, _)| {
+            pictures.is_empty()
+                || pictures
+                    .iter()
+                    .any(|picture| picture.eq_ignore_ascii_case(path))
         })
         .step_by(stride.max(1))
     {

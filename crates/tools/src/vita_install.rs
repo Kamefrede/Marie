@@ -7,6 +7,8 @@ pub struct Options {
     /// Convert every `stride`-th DZI only; 1 converts them all.
     pub stride: usize,
     pub check: bool,
+    /// Convert only these DZIs (archive paths); empty converts them all.
+    pub pictures: Vec<String>,
 }
 
 impl Options {
@@ -14,6 +16,7 @@ impl Options {
         let mut options = Self {
             stride: 1,
             check: false,
+            pictures: Vec::new(),
         };
         let mut flags = flags.iter();
         while let Some(flag) = flags.next() {
@@ -26,6 +29,9 @@ impl Options {
                         .filter(|&stride| stride > 0)
                         .ok_or("--every takes a positive count")?;
                 }
+                "--picture" => options
+                    .pictures
+                    .push(flags.next().ok_or("--picture takes a DZI path")?.clone()),
                 _ => return Err(format!("unknown flag {flag}")),
             }
         }
@@ -36,7 +42,7 @@ impl Options {
 pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
     let vfs = install::mount(steam_dir, data4)?;
-    let jobs = install::jobs(&vfs, options.stride)?;
+    let jobs = install::jobs(&vfs, options.stride, &options.pictures)?;
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     println!(
         "mounted, {} pack jobs, {threads} threads, {:.1} s",
