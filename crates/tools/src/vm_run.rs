@@ -23,9 +23,6 @@ const MESSAGE_CHOICE_OPEN: u32 = 115;
 const MESSAGE_CHOICE_OPTION: u32 = 116;
 const MESSAGE_CHOICE_SHOW: u32 = 117;
 const OPTION_ENABLED: u32 = 0x1_0000;
-/// The recorder's save tree starts with a global file holding `g_ex = 1` (the route-clear gate), so the reference runs
-/// with it set; the headless run starts from the same global state.
-const START_GLOBALS: &[(&str, u32)] = &[("g_ex", 1)];
 /// `main@title` sends 157, then reads `System_GetResult` and opens the title while it is 0. `MALIE_END` sends 1000: the
 /// reference never returns from it and resumes `main` at that `System_GetResult`, which then returns 1, so `main`
 /// sends 157 again before the title opens (`research/title-flow.md`).
@@ -190,15 +187,11 @@ fn read_picks(inputs: &Path) -> Result<Vec<u32>, String> {
         .collect()
 }
 
+/// Starts `main` with every global at 0. The recorder's save tree gives the exe's route-clear gate `g_ex = 1` in the
+/// Amantes amentes `global.dat`, but the engine loads the script's globals from the Acta est Fabula `global.dat`,
+/// which a fresh tree lacks: the reference reads `g_ex == 0` at the first story choice (research/pc-data.md).
 fn start(exec: &Exec) -> Result<Vm<'_>, String> {
     let mut vm = Vm::new(exec);
-    for &(name, value) in START_GLOBALS {
-        let variable = exec
-            .variable(name)
-            .ok_or_else(|| format!("exec.dat has no variable {name}"))?;
-        vm.set_variable(variable.address, value)
-            .map_err(|error| error.to_string())?;
-    }
     vm.start_label("main").map_err(|error| error.to_string())?;
     Ok(vm)
 }
