@@ -262,7 +262,7 @@ pub fn install() -> Result<(), detour::Error> {
     // SAFETY: `BASE` is the allow-listed exe's load address.
     let gate = unsafe { startup::gate_detour(*BASE.get().expect("attach sets BASE")) }?;
     // SAFETY: `at` maps into the allow-listed exe.
-    let (char_index, load, transform, to_bitmap) = unsafe { glyph::detours(at) }?;
+    let (char_index, load, transform, to_bitmap, ink_box) = unsafe { glyph::detours(at) }?;
     // SAFETY: as above.
     let (format, wrap, font, text_tex, glyph_draw, quad_draw) = unsafe { text::detours(at) }?;
     let mut transaction = Transaction::new();
@@ -275,6 +275,7 @@ pub fn install() -> Result<(), detour::Error> {
         .enable(load)
         .enable(transform)
         .enable(to_bitmap)
+        .enable(ink_box)
         .enable(format)
         .enable(wrap)
         .enable(font)
