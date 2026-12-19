@@ -1,0 +1,389 @@
+//! [`gfx::Renderer`] on wgpu, headless: the display is a 960x544 texture read back on request.
+//!
+//! The development desktop reaches its GPU through Dozen (Vulkan over D3D12) under WSL, which wgpu hides unless
+//! told to allow a non-conformant adapter. A CPU adapter is refused: llvmpipe misses the float reference.
+
+use std::collections::HashMap;
+use std::task::{Context, Poll, Waker};
+
+use gfx::{
+    Blend, CaptureSlot, DrawList, HEIGHT, MASK_RAMP, Program, Quad, Source, Target, TextureId,
+    WIDTH,
+};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter.
+const VERTEX_FLOATS: usize = 9;
+const VERTEX_BYTES: usize = VERTEX_FLOATS * 4;
+
+const SHADER: &str = "
+struct Varyings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) colour: vec4<f32>,
+    @location(2) parameter: f32,
+}
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var bilinear: sampler;
+@group(0) @binding(2) var mask: texture_2d<f32>;
+@vertex fn vs(
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) colour: vec4<f32>,
+    @location(3) parameter: f32,
+) -> Varyings {
+    return Varyings(vec4(position, 0.0, 1.0), uv, colour, parameter);
+}
+@fragment fn texture(in: Varyings) -> @location(0) vec4<f32> {
+    return textureSample(image, bilinear, in.uv) * in.colour;
+}
+@fragment fn masked(in: Varyings) -> @location(0) vec4<f32> {
+    let m = textureSample(mask, bilinear, in.uv).r;
+    let factor = clamp((m + RAMP - in.parameter * (1.0 + RAMP)) / RAMP, 0.0, 1.0);
+    let colour = textureSample(image, bilinear, in.uv) * in.colour;
+    return vec4(colour.rgb, colour.a * factor);
+}
+";
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    display: wgpu::Texture,
+    captures: HashMap<CaptureSlot, wgpu::Texture>,
+    textures: Vec<wgpu::Texture>,
+    sampler: wgpu::Sampler,
+    texture_pipeline: wgpu::RenderPipeline,
+    mask_pipeline: wgpu::RenderPipeline,
+}
+
+impl Renderer {
+    /// Opens the high-performance adapter and logs it.
+    ///
+    /// # Errors
+    /// When no adapter or device opens, or the adapter is a CPU.
+    pub fn headless() -> Result<Self, String> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .map_err(|error| format!("no adapter: {error}"))?;
+        let info = adapter.get_info();
+        eprintln!(
+            "adapter: {} ({:?}, {:?}, {})",
+            info.name, info.backend, info.device_type, info.driver_info
+        );
+        if info.device_type == wgpu::DeviceType::Cpu {
+            return Err(format!("refusing the CPU adapter {}", info.name));
+        }
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map_err(|error| format!("no device: {error}"))?;
+        let display = target(&device, "display", wgpu::TextureUsages::COPY_SRC);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("bilinear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("quad"),
+            source: wgpu::ShaderSource::Wgsl(
+                SHADER.replace("RAMP", &format!("{MASK_RAMP:?}")).into(),
+            ),
+        });
+        let texture_pipeline = pipeline(&device, &shader, "texture");
+        let mask_pipeline = pipeline(&device, &shader, "masked");
+        Ok(Self {
+            device,
+            queue,
+            display,
+            captures: HashMap::new(),
+            textures: Vec::new(),
+            sampler,
+            texture_pipeline,
+            mask_pipeline,
+        })
+    }
+
+    fn view(&self, source: Source) -> Result<wgpu::TextureView, String> {
+        let texture = match source {
+            Source::Texture(TextureId(index)) => usize::try_from(index)
+                .ok()
+                .and_then(|index| self.textures.get(index))
+                .ok_or_else(|| format!("unknown texture {index}"))?,
+            Source::Capture(slot) => self
+                .captures
+                .get(&slot)
+                .ok_or_else(|| format!("capture slot {} sampled before it was drawn", slot.0))?,
+        };
+        Ok(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+    }
+
+    fn bind_group(&self, quad: &Quad) -> Result<(&wgpu::RenderPipeline, wgpu::BindGroup), String> {
+        let image = self.view(quad.source)?;
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&image),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+        ];
+        let mask_view;
+        let pipeline = match quad.program {
+            Program::Texture => &self.texture_pipeline,
+            Program::Mask { mask, .. } => {
+                mask_view = self.view(Source::Texture(mask))?;
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&mask_view),
+                });
+                &self.mask_pipeline
+            }
+        };
+        let Blend::Alpha = quad.blend;
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        Ok((pipeline, group))
+    }
+}
+
+impl gfx::Renderer for Renderer {
+    type Error = String;
+
+    fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
+        if usize::try_from(u64::from(width) * u64::from(height) * 4).ok() != Some(rgba.len()) {
+            return Err(format!(
+                "{} bytes are not a {width}x{height} RGBA image",
+                rgba.len()
+            ));
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: extent(width, height),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            extent(width, height),
+        );
+        self.textures.push(texture);
+        let index = u32::try_from(self.textures.len() - 1).map_err(|error| error.to_string())?;
+        Ok(TextureId(index))
+    }
+
+    fn submit(&mut self, list: &DrawList) -> Result<(), String> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        for pass in &list.passes {
+            if let Target::Capture(slot) = pass.target {
+                self.captures.entry(slot).or_insert_with(|| {
+                    target(
+                        &self.device,
+                        "capture",
+                        wgpu::TextureUsages::TEXTURE_BINDING,
+                    )
+                });
+            }
+            let vertices: Vec<u8> = pass.quads.iter().flat_map(vertex_bytes).collect();
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("quads"),
+                size: u64::try_from(vertices.len().max(VERTEX_BYTES))
+                    .map_err(|error| error.to_string())?,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buffer, 0, &vertices);
+            let draws = pass
+                .quads
+                .iter()
+                .map(|quad| self.bind_group(quad))
+                .collect::<Result<Vec<_>, _>>()?;
+            let view = match pass.target {
+                Target::Display => &self.display,
+                Target::Capture(slot) => &self.captures[&slot],
+            }
+            .create_view(&wgpu::TextureViewDescriptor::default());
+            let [r, g, b, a] = pass.clear.map(|channel| f64::from(channel) / 255.0);
+            let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            render.set_vertex_buffer(0, buffer.slice(..));
+            for (first, (pipeline, group)) in (0..).step_by(4).zip(&draws) {
+                render.set_pipeline(pipeline);
+                render.set_bind_group(0, group, &[]);
+                render.draw(first..first + 4, 0..1);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    fn read_frame(&mut self) -> Result<Vec<u8>, String> {
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(WIDTH * 4 * HEIGHT),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            self.display.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(WIDTH * 4),
+                    rows_per_image: None,
+                },
+            },
+            extent(WIDTH, HEIGHT),
+        );
+        self.queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| format!("poll: {error}"))?;
+        let pixels = readback
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| format!("map: {error}"))?
+            .to_vec();
+        readback.unmap();
+        Ok(pixels)
+    }
+}
+
+/// A 960x544 render target, also usable as `usage`.
+fn target(device: &wgpu::Device, label: &str, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: extent(WIDTH, HEIGHT),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    fragment: &str,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(fragment),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX_BYTES as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: FORMAT,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The quad's four vertices as the vertex buffer holds them.
+fn vertex_bytes(quad: &Quad) -> Vec<u8> {
+    let [left, top, right, bottom] = quad.uv;
+    let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
+    let parameter = match quad.program {
+        Program::Texture => 0.0,
+        Program::Mask { progress, .. } => progress,
+    };
+    let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
+    quad.corners
+        .iter()
+        .zip(uvs)
+        .flat_map(|([x, y], [u, v])| {
+            let position = [x / half(WIDTH) - 1.0, 1.0 - y / half(HEIGHT)];
+            let mut vertex = [0.0; VERTEX_FLOATS];
+            vertex[..2].copy_from_slice(&position);
+            vertex[2..4].copy_from_slice(&[u, v]);
+            vertex[4..8].copy_from_slice(&quad.colour);
+            vertex[8] = parameter;
+            vertex
+        })
+        .flat_map(f32::to_le_bytes)
+        .collect()
+}
+
+const fn extent(width: u32, height: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}
+
+/// wgpu's native futures complete without an executor, so polling until ready is enough.
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::yield_now();
+    }
+}

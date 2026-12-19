@@ -1,0 +1,12 @@
+[package]
+name = "render-wgpu"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gfx = { path = "../gfx" }
+wgpu = { version = "31", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
+
+[lints]
+workspace = true
