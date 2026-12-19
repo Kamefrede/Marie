@@ -23,6 +23,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
                 src: src.clone(),
                 mask: None,
                 ms: 0,
+                hide: false,
             }
         }
         Command::LayerClear => {

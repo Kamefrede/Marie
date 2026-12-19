@@ -1248,15 +1248,20 @@ impl<'a> Engine<'a> {
     }
 
     /// Starts a `<cg>` change; false while its picture or mask is not resident, so the old screen stays live and
-    /// the transition starts once both are (architecture §3.4).
+    /// the transition starts once both are (architecture §3.4). With `hide`, the window hides first and the transition
+    /// starts when its fade ends: `0x64c390` calls `0x661df0(0)`, which blocks until then, before the transition
+    /// (recorder-wine-11 to 16: 36 hides, `cg_apply` exits 8-80 ms after the hide's return plus the cg's `time`). The
+    /// old screen stays drawn until the transition starts.
     fn cg(
         &mut self,
         src: &str,
         mask: Option<&str>,
         ms: u32,
+        hide: bool,
         time: Micros,
         pictures: &mut impl Pictures,
     ) -> bool {
+        let hide = hide && self.restoring == 0;
         let layer = if src == "black" {
             Ok(Some(Layer {
                 content: Content::fill([0, 0, 0, 255]),
@@ -1273,6 +1278,9 @@ impl<'a> Engine<'a> {
             Ok(None) => return false,
             Err(error) => {
                 self.missing.push((self.frame, error));
+                if hide {
+                    self.message_window.show(false, time);
+                }
                 return true;
             }
         };
@@ -1289,9 +1297,15 @@ impl<'a> Engine<'a> {
             }
             None => None,
         };
+        let start = if hide {
+            self.message_window.show(false, time)
+        } else {
+            time
+        };
         let duration = Micros::from(ms) * 1000;
-        self.scene.begin_overlap(time, duration, OVERLAP_SLOT, mask);
-        layer.start_movie(time);
+        self.scene
+            .begin_overlap(start, duration, OVERLAP_SLOT, mask);
+        layer.start_movie(start);
         self.back = Some(layer);
         self.charas.clear();
         if self.restoring > 0 {
@@ -1299,7 +1313,7 @@ impl<'a> Engine<'a> {
         }
         self.changes.push(Change {
             frame: self.frame,
-            end: time + duration,
+            end: start + duration,
             src: src.to_owned(),
         });
         true
@@ -1477,14 +1491,12 @@ impl<'a> Engine<'a> {
             }
             Command::Layer { .. } => self.layer(&command, time, pictures, sink),
             Command::Char { .. } => self.chara(&command, time, pictures),
-            Command::Cg { src, mask, ms } => {
-                let applied = self.cg(src, mask.as_deref(), *ms, time, pictures);
-                // The PC hides the window for a scene change and shows it again with the next segment.
-                if applied {
-                    self.message_window.show(false, time);
-                }
-                applied
-            }
+            Command::Cg {
+                src,
+                mask,
+                ms,
+                hide,
+            } => self.cg(src, mask.as_deref(), *ms, *hide, time, pictures),
             Command::Se { .. }
             | Command::SeStop { .. }
             | Command::Sound { .. }

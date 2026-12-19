@@ -70,6 +70,8 @@ pub enum Command {
         src: String,
         mask: Option<String>,
         ms: u32,
+        /// `msg-hide` (default 1): the message window hides before the transition, which waits for the hide's fade.
+        hide: bool,
     },
     /// `<layerclear>`: every story layer above the picture goes.
     LayerClear,
@@ -303,6 +305,7 @@ impl<'a> Natives<'a> {
                         .filter(|mask| !mask.is_empty())
                         .map(str::to_owned),
                     ms: attr("time").map_or(0, tag::millis),
+                    hide: attr("msg-hide").is_none_or(|hide| hide.trim() != "0"),
                 });
                 return Some(Wait::Transition);
             }

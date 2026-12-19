@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -160,11 +160,17 @@ impl Writer {
 
     fn command(&mut self, command: &Command) -> Result<(), String> {
         match command {
-            Command::Cg { src, mask, ms } => {
+            Command::Cg {
+                src,
+                mask,
+                ms,
+                hide,
+            } => {
                 self.0.push(0);
                 self.str(src);
                 self.option(mask.as_deref(), Self::str);
                 self.u32(*ms);
+                self.0.push(u8::from(*hide));
             }
             Command::Layer {
                 id,
@@ -322,6 +328,7 @@ impl<'a> Reader<'a> {
                 src: self.str()?,
                 mask: self.option(Self::str)?,
                 ms: self.u32()?,
+                hide: self.flag()?,
             },
             1 => Command::Layer {
                 id: self.str()?,

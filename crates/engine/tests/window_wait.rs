@@ -1,0 +1,154 @@
+//! The message window's 0.3 s show and hide fades block the script, as the PC's `0x661df0` does (`0x662650` pumps
+//! frames until the fade's tween completes): a `<cg>` that hides the window starts its transition when the hide ends.
+
+use engine::{Engine, MaskError, Pictures};
+use format::exec::{Exec, Function, Label};
+use gfx::{Source, TextureId};
+use scene::{Content, Layer, Tile, Tween};
+use trace::{Event, Sink};
+
+const WHITE: TextureId = TextureId(0);
+const TILE: TextureId = TextureId(1);
+
+struct Fixed;
+
+impl Pictures for Fixed {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        assert_eq!(name, "pic");
+        Ok(Some(Layer {
+            content: Content::Picture(vec![Tile {
+                texture: TILE,
+                x: 0,
+                y: 0,
+                width: 256,
+                height: 256,
+            }]),
+            scale: [1.0; 2],
+            offset: [0.0, 0.0],
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+        }))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+}
+
+#[derive(Default)]
+struct Tags(Vec<String>);
+
+impl Sink for Tags {
+    fn event(&mut self, event: &Event<'_>) {
+        if let Event::Tag { name, .. } = event {
+            self.0.push((*name).to_owned());
+        }
+    }
+}
+
+/// `main`: `_ms_out` on an empty page and its key wait, then `tag(first)`, `tag(<se src='x'>)` and the end.
+fn exec(first: &str) -> Exec {
+    let mut data = Vec::new();
+    let mut string = |text: &str| {
+        let offset = u8::try_from(data.len()).unwrap();
+        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        offset
+    };
+    let first = string(first);
+    let se = string("<se src='x'>");
+    let mut code = Vec::new();
+    for message in [223_u32, 221] {
+        for arg in [message, 0] {
+            code.push(0x0D);
+            code.extend(arg.to_le_bytes());
+        }
+        code.extend([0x04, 1, 2, 0x0E]);
+    }
+    code.extend([
+        0x09, first, 0x04, 0, 1, 0x0E, 0x09, se, 0x04, 0, 1, 0x0E, 0x05,
+    ]);
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![
+            Function {
+                name: "tag".into(),
+                id: 0,
+                offset: 0,
+            },
+            Function {
+                name: "FrameLayer_SendMessage".into(),
+                id: 1,
+                offset: 0,
+            },
+        ],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data,
+        code,
+        message_index: Vec::new(),
+        messages: Vec::new(),
+    }
+}
+
+/// Steps until the script runs `<se>`; returns that frame.
+fn frame_of_se(engine: &mut Engine<'_>, tags: &mut Tags) -> u64 {
+    while !tags.0.iter().any(|tag| tag == "se") {
+        assert!(engine.frame < 100, "the script never reaches <se>");
+        engine.step(tags, &mut Fixed).unwrap();
+    }
+    engine.frame - 1
+}
+
+/// Steps to the frame the script runs `first`: the empty segment's reveal starts when the window's show ends at
+/// 300 ms (frame 9), and its key wait resumes a frame later.
+fn run_to_first(engine: &mut Engine<'_>, tags: &mut Tags) {
+    for frame in 0..10 {
+        engine.step(tags, &mut Fixed).unwrap();
+        assert!(tags.0.is_empty(), "frame {frame}");
+    }
+    engine.step(tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 1, "the script runs on frame 10");
+}
+
+#[test]
+fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
+    let exec = exec("<cg src='pic' time='1000ms'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    run_to_first(&mut engine, &mut tags);
+
+    // The hide runs from frame 10 (333 ms) to 633 ms, frame 19: the old screen shows alone until then.
+    for frame in 11..19 {
+        let list = engine.step(&mut tags, &mut Fixed).unwrap();
+        assert_eq!(list.passes.len(), 1, "frame {frame}");
+        let shows_new = list.passes[0]
+            .quads
+            .iter()
+            .any(|quad| quad.source == Source::Texture(TILE));
+        assert!(!shows_new, "frame {frame} draws the old screen");
+    }
+    let captured = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(
+        captured.passes.len(),
+        2,
+        "the transition starts on frame 19"
+    );
+
+    // The transition ends at 1,633 ms, 1,300 ms after the <cg>: the script resumes on frame 49.
+    assert_eq!(frame_of_se(&mut engine, &mut tags), 49);
+    assert_eq!(engine.changes[0].end, 1_633_333);
+}
+
+#[test]
+fn a_cg_with_msg_hide_0_keeps_the_window_and_starts_at_once() {
+    let exec = exec("<cg src='pic' time='1000ms' msg-hide='0'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    run_to_first(&mut engine, &mut tags);
+
+    assert_eq!(frame_of_se(&mut engine, &mut tags), 40);
+    assert_eq!(engine.changes[0].end, 1_333_333);
+}
