@@ -132,6 +132,14 @@ pub enum Unknown {
     Native(String),
 }
 
+/// One option of message 116: its word (the id with [`OPTION_ENABLED`] when it can be picked) and the text its
+/// second argument names, empty when that is not a data string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChoiceOption {
+    word: u32,
+    text: String,
+}
+
 #[derive(Clone)]
 pub struct Natives<'a> {
     exec: &'a Exec,
@@ -139,8 +147,8 @@ pub struct Natives<'a> {
     /// The scene commands since the frame step last drained them.
     pub commands: Vec<Command>,
     pub unknown: BTreeMap<Unknown, u32>,
-    options: Option<Vec<u32>>,
-    shown: Option<Vec<u32>>,
+    options: Option<Vec<ChoiceOption>>,
+    shown: Option<Vec<ChoiceOption>>,
     picks: std::vec::IntoIter<u32>,
     /// The enabled options of the choice the last [`Wait::Unanswered`] stopped at.
     pub unanswered: Option<Vec<u32>>,
@@ -195,6 +203,21 @@ impl<'a> Natives<'a> {
         let count = u32::try_from(shown.len()).unwrap_or(u32::MAX);
         sink.event(&Event::Choice { count, picked });
         Ok(picked)
+    }
+
+    /// The text of each enabled option of the choice the last [`Wait::Unanswered`] stopped at, in
+    /// [`Natives::unanswered`]'s order.
+    #[must_use]
+    pub fn unanswered_texts(&self) -> Vec<&str> {
+        if self.unanswered.is_none() {
+            return Vec::new();
+        }
+        self.shown
+            .iter()
+            .flatten()
+            .filter(|option| option.word & OPTION_ENABLED != 0)
+            .map(|option| option.text.as_str())
+            .collect()
     }
 
     fn data(&self, value: u32) -> Option<String> {
@@ -381,13 +404,13 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                 let enabled = |picked: &u32| {
                     options
                         .get(*picked as usize)
-                        .is_some_and(|word| word & OPTION_ENABLED != 0)
+                        .is_some_and(|option| option.word & OPTION_ENABLED != 0)
                 };
                 let Some(picked) = self.picks.next().filter(enabled) else {
                     self.unanswered = Some(
                         (0..)
                             .zip(&options)
-                            .filter(|&(_, word)| word & OPTION_ENABLED != 0)
+                            .filter(|&(_, option)| option.word & OPTION_ENABLED != 0)
                             .map(|(pick, _)| pick)
                             .collect(),
                     );
@@ -404,8 +427,14 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                 MESSAGE_WAIT => outcome.wait = Some(Wait::Time(rest.first().copied().unwrap_or(0))),
                 MESSAGE_CHOICE_OPEN => self.options = Some(Vec::new()),
                 MESSAGE_CHOICE_OPTION => {
-                    if let (Some(options), Some(&id)) = (&mut self.options, rest.first()) {
-                        options.push(id);
+                    if let Some(&word) = rest.first() {
+                        let text = rest
+                            .get(1)
+                            .and_then(|&text| self.data(text))
+                            .unwrap_or_default();
+                        if let Some(options) = &mut self.options {
+                            options.push(ChoiceOption { word, text });
+                        }
                     }
                 }
                 MESSAGE_CHOICE_SHOW => self.shown = self.options.take(),

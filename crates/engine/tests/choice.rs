@@ -47,6 +47,17 @@ fn send(code: &mut Vec<u8>, message: u8, word: u32) {
     code.extend([0x11, message, 0x0F, 0x04, SEND_MESSAGE, 3, 0x0E]);
 }
 
+/// `FrameLayer_SendMessage(0, 116, word, text)`: an option with its text as a data string.
+fn option(code: &mut Vec<u8>, data: &mut Vec<u8>, word: u32, text: &str) {
+    let offset = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
+    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    code.push(0x0D);
+    code.extend(offset.to_le_bytes());
+    code.push(0x0D);
+    code.extend(word.to_le_bytes());
+    code.extend([0x11, 116, 0x0F, 0x04, SEND_MESSAGE, 4, 0x0E]);
+}
+
 fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
     let offset = u16::try_from(data.len()).unwrap();
     data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
@@ -61,8 +72,12 @@ fn exec() -> Exec {
     let mut code = Vec::new();
     let mut data = Vec::new();
     send(&mut code, 115, 0);
-    for word in [0, OPTION_ENABLED | 1, OPTION_ENABLED | 2] {
-        send(&mut code, 116, word);
+    for (word, text) in [
+        (0, "a"),
+        (OPTION_ENABLED | 1, "b"),
+        (OPTION_ENABLED | 2, "c"),
+    ] {
+        option(&mut code, &mut data, word, text);
     }
     send(&mut code, 117, 0);
     code.extend([0x04, GET_RESULT, 0, 0x11, 1, 0x15, 0x02]);
@@ -119,6 +134,7 @@ fn the_script_waits_at_a_choice_and_takes_the_picked_branch() {
             Some(&[1, 2][..]),
             "only enabled options are offered"
         );
+        assert_eq!(engine.natives.unanswered_texts(), ["b", "c"]);
         assert_eq!(engine.end, None);
         assert!(log.0.is_empty(), "the script holds at the choice");
         engine.answer(picked, &mut log).unwrap();
