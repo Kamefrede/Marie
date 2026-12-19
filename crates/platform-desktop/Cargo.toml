@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 codec = { path = "../codec" }
+install = { path = "../install" }
 engine = { path = "../engine" }
 format = { path = "../format" }
 gfx = { path = "../gfx" }

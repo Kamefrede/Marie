@@ -1,12 +1,14 @@
 //! `marie`: the engine on the desktop. Headless for now: `marie <data4.dat> <out dir> <frames>` runs the 18+ script
 //! from first boot, advancing every key wait on the next frame, draws each frame through wgpu, and writes the trace
-//! (`trace.jsonl`) and the frame each picture change ends on (`change-N.ppm`).
+//! (`trace.jsonl`) and the frame each picture change ends on (`change-N.ppm`). With `--packs <install dir>`, DZI tiles
+//! come from the Vita picture packs `tools vita-install` wrote, BC-decoded as the Vita's GPU samples them, so the
+//! desktop frames can be compared with the Vita's.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use engine::{Engine, Pictures};
@@ -42,6 +44,8 @@ struct Loader {
     rgba: Vec<u8>,
     pictures: HashMap<String, Layer>,
     masks: HashMap<String, TextureId>,
+    /// The Vita install folder whose packs replace the lossless DZI tiles.
+    packs: Option<PathBuf>,
 }
 
 impl Loader {
@@ -142,7 +146,27 @@ impl Loader {
             .get(LEVEL)
             .ok_or_else(|| format!("{path} has no level {LEVEL}"))?;
         let mut failure = None;
+        let mut packed = match &self.packs {
+            Some(dir) => Some(pack_tiles(dir, path)?.into_iter().flatten()),
+            None => None,
+        };
         let tiles = scene::picture(level, PITCH, |tile| {
+            if let Some(packed) = packed.as_mut() {
+                let rgba = packed
+                    .next()
+                    .ok_or_else(|| format!("{path}: pack ends before tile {tile}"));
+                return rgba
+                    .and_then(|rgba| {
+                        let (width, height) = (u32::from(rgba.width), u32::from(rgba.height));
+                        Ok((
+                            self.renderer.upload(width, height, &rgba.texels)?,
+                            width,
+                            height,
+                        ))
+                    })
+                    .map_err(|error| failure = Some(error))
+                    .ok();
+            }
             self.tile(&dzi::tile_stem(path, tile))
                 .map_err(|error| failure = Some(error))
                 .ok()
@@ -150,6 +174,15 @@ impl Loader {
         .map_err(|tile| failure.unwrap_or_else(|| format!("tile {tile}")))?;
         Ok((tiles, dzi.width, dzi.height))
     }
+}
+
+/// The BC-decoded tiles of `dzi`'s pack for level [`LEVEL`] in install folder `dir`, in grid order.
+fn pack_tiles(dir: &Path, dzi: &str) -> Result<Vec<Option<install::level::Rgba>>, String> {
+    let pack = dir
+        .join(dzi.trim_end_matches(".dzi"))
+        .join(format!("{LEVEL}.mpk"));
+    let file = fs::read(&pack).map_err(|error| format!("{}: {error}", pack.display()))?;
+    install::level::decode(&file).map_err(|error| format!("{}: {error}", pack.display()))
 }
 
 /// A page of `width` by `height` fit to the display's width and centred in the picture area.
@@ -202,7 +235,7 @@ const fn to_f32(value: u32) -> f32 {
     value as f32
 }
 
-fn run(data4: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
+fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<PathBuf>) -> Result<(), String> {
     let archive = File::open(data4).map_err(|error| format!("{}: {error}", data4.display()))?;
     let vfs = Vfs::mount(Archive(archive), vec![RotateKey::ACTA_EST_FABULA])?;
     let mut renderer = render_wgpu::Renderer::headless()?;
@@ -213,6 +246,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
         rgba: Vec::new(),
         pictures: HashMap::new(),
         masks: HashMap::new(),
+        packs,
     };
     let exec =
         Exec::parse(&loader.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
@@ -312,15 +346,20 @@ fn summarise(engine: &Engine<'_>, end: &str) {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    let [_, data4, out, frames] = args.as_slice() else {
-        eprintln!("usage: marie <data4.dat> <out dir> <frames>");
+    let (packs, args) = match args.get(1..) {
+        Some([flag, dir, rest @ ..]) if flag == "--packs" => (Some(PathBuf::from(dir)), rest),
+        Some(rest) => (None, rest),
+        None => (None, &[][..]),
+    };
+    let [data4, out, frames] = args else {
+        eprintln!("usage: marie [--packs <install dir>] <data4.dat> <out dir> <frames>");
         return ExitCode::FAILURE;
     };
     let Ok(frames) = frames.parse() else {
         eprintln!("frames must be a number");
         return ExitCode::FAILURE;
     };
-    match run(Path::new(data4), Path::new(out), frames) {
+    match run(Path::new(data4), Path::new(out), frames, packs) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

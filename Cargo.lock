@@ -848,6 +848,7 @@ dependencies = [
  "engine",
  "format",
  "gfx",
+ "install",
  "render-wgpu",
  "res",
  "scene",
