@@ -20,8 +20,6 @@ use res::{Source as _, Storage, Vfs};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
-/// The recorder's save tree starts with `g_ex = 1` (the route-clear gate); the reference runs with it set.
-const START_GLOBALS: &[(&str, u32)] = &[("g_ex", 1)];
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
 /// The picture area: 960x540, 2 px below the top of the 544 px display (architecture §2.5, an assumption).
@@ -235,7 +233,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
             ("start", "label:main"),
         ],
     );
-    let mut engine = Engine::new(&exec, START_GLOBALS, Vec::new(), white)?;
+    let mut engine = Engine::new(&exec, Vec::new(), white)?;
     let mut written = 0;
     let end = loop {
         if engine.frame >= max_frames {

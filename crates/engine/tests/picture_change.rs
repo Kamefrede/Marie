@@ -82,7 +82,7 @@ fn exec() -> Exec {
 #[test]
 fn a_cg_tag_draws_its_transition_then_the_picture() {
     let exec = exec();
-    let mut engine = Engine::new(&exec, &[], Vec::new(), WHITE).unwrap();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
 
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
@@ -135,7 +135,7 @@ impl Pictures for NoMasks {
 #[test]
 fn a_missing_mask_fades_evenly_and_is_counted() {
     let exec = exec();
-    let mut engine = Engine::new(&exec, &[], Vec::new(), WHITE).unwrap();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
 
     let first = engine.step(&mut tags, &mut NoMasks).unwrap();

@@ -161,24 +161,13 @@ pub struct Engine<'a> {
 }
 
 impl<'a> Engine<'a> {
-    /// Starts at label `main` with `globals` set, choices answered from `picks`.
+    /// Starts at label `main` with every script global at 0, as a fresh install does, choices answered from
+    /// `picks`.
     ///
     /// # Errors
-    /// When a global or the label does not exist.
-    pub fn new(
-        exec: &'a Exec,
-        globals: &[(&str, u32)],
-        picks: Vec<u32>,
-        white: TextureId,
-    ) -> Result<Self, String> {
+    /// When the label does not exist.
+    pub fn new(exec: &'a Exec, picks: Vec<u32>, white: TextureId) -> Result<Self, String> {
         let mut vm = Vm::new(exec);
-        for &(name, value) in globals {
-            let variable = exec
-                .variable(name)
-                .ok_or_else(|| format!("exec.dat has no variable {name}"))?;
-            vm.set_variable(variable.address, value)
-                .map_err(|error| error.to_string())?;
-        }
         vm.start_label("main").map_err(|error| error.to_string())?;
         Ok(Self {
             vm,

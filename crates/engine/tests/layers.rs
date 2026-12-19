@@ -109,7 +109,7 @@ fn textures(list: &gfx::DrawList) -> Vec<(TextureId, f32, f32)> {
 #[test]
 fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     let exec = exec();
-    let mut engine = Engine::new(&exec, &[], Vec::new(), WHITE).unwrap();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
 
     let first = engine.step(&mut tags, &mut Fixed).unwrap();

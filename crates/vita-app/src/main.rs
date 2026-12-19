@@ -32,8 +32,6 @@ mod vita {
     const DIR: &str = "ux0:data/marie-bench";
     const OUT: &str = "ux0:data/marie-bench/out";
     const DEFAULT_FRAMES: u64 = 3000;
-    /// As the desktop: the reference runs with the route-clear gate set.
-    const START_GLOBALS: &[(&str, u32)] = &[("g_ex", 1)];
     const PICTURE_DIRS: [&str; 2] = ["data/picture/event", "data/picture/bg"];
     const LEVEL: usize = 0;
     const PITCH: u32 = 256;
@@ -336,7 +334,7 @@ mod vita {
         let mut times = create(&format!("{OUT}/frames.csv"))?;
         writeln!(times, "frame,step_us,load_us,submit_us").map_err(|error| error.to_string())?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
-        let mut engine = Engine::new(&exec, START_GLOBALS, Vec::new(), white)?;
+        let mut engine = Engine::new(&exec, Vec::new(), white)?;
         let max_frames = max_frames();
         let mut written = 0;
         let end = loop {
