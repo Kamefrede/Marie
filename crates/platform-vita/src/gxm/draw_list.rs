@@ -81,6 +81,14 @@ enum Backing {
     Shared(usize),
 }
 
+/// A texture, where its texels lie, and the last submit that sampled it.
+struct Entry {
+    texture: SceGxmTexture,
+    backing: Backing,
+    /// [`DrawListState::submits`] when a draw list last sampled the texture; 0 for never.
+    drawn: u64,
+}
+
 /// What the draw-list renderer adds to [`Renderer`], made on its first use.
 pub(super) struct DrawListState {
     /// The GXP words stay alive while the patcher holds them registered: vertex first, then one per [`Fragment`].
@@ -91,7 +99,9 @@ pub(super) struct DrawListState {
     /// The sampler unit of `tex` in each fragment program.
     units: HashMap<Fragment, u32>,
     /// Each texture with its memory; a freed texture's place stays empty, so ids are never reused.
-    textures: Vec<Option<(SceGxmTexture, Backing)>>,
+    textures: Vec<Option<Entry>>,
+    /// Draw lists submitted so far. `submit` waits for the GPU before it draws, so only the latest may still run.
+    submits: u64,
     /// Texture memory [`Renderer::upload_in`] took, with the number of live textures in it; several textures may
     /// lie in one block, and the block is freed with its last texture.
     shared: Vec<Option<(GpuBlock, usize)>>,
@@ -121,6 +131,7 @@ impl Renderer {
             fragments: HashMap::new(),
             units: HashMap::new(),
             textures: Vec::new(),
+            submits: 0,
             shared: Vec::new(),
             captures: HashMap::new(),
             // SAFETY: SceGxmTexture is plain words; it is initialised below before use.
@@ -186,9 +197,11 @@ impl Renderer {
         )?;
         white.write(0, &[255; (WHITE_SIDE * WHITE_SIDE * 4) as usize])?;
         state.white = linear_texture(white.base(), TexelFormat::A8B8G8R8, WHITE_SIDE, WHITE_SIDE)?;
-        state
-            .textures
-            .push(Some((state.white, Backing::Own { memory: white })));
+        state.textures.push(Some(Entry {
+            texture: state.white,
+            backing: Backing::Own { memory: white },
+            drawn: 0,
+        }));
         Ok(state)
     }
 
@@ -320,12 +333,17 @@ impl Renderer {
 
     fn source_texture(&mut self, source: Source) -> Result<SceGxmTexture, Error> {
         match source {
-            Source::Texture(TextureId(index)) => usize::try_from(index)
-                .ok()
-                .and_then(|index| self.draw_list_state().ok()?.textures.get(index + 1))
-                .and_then(Option::as_ref)
-                .map(|(texture, _)| *texture)
-                .ok_or(Error::Invalid("unknown texture")),
+            Source::Texture(TextureId(index)) => {
+                let state = self.draw_list_state()?;
+                let submits = state.submits;
+                let entry = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| state.textures.get_mut(index + 1))
+                    .and_then(Option::as_mut)
+                    .ok_or(Error::Invalid("unknown texture"))?;
+                entry.drawn = submits;
+                Ok(entry.texture)
+            }
             Source::Capture(slot) => self
                 .draw_list_state()?
                 .captures
@@ -398,28 +416,39 @@ impl gfx::Renderer for Renderer {
         let mut texture = linear_texture(block.base(), TexelFormat::A8B8G8R8, width, height)?;
         set_sampler(&mut texture, Filter::Linear)?;
         let state = self.draw_list_state()?;
-        state
-            .textures
-            .push(Some((texture, Backing::Own { memory: block })));
+        state.textures.push(Some(Entry {
+            texture,
+            backing: Backing::Own { memory: block },
+            drawn: 0,
+        }));
         u32::try_from(state.textures.len() - 2)
             .map(TextureId)
             .map_err(|_| Error::Invalid("too many textures"))
     }
 
     fn update(&mut self, texture: TextureId, rgba: &[u8]) -> Result<(), Error> {
-        // The GPU may still read the texture for the last frame.
-        self.wait_idle();
-        let (texture, block) = usize::try_from(texture.0)
+        let index = usize::try_from(texture.0)
             .ok()
-            .and_then(|index| {
-                self.draw_list_state()
-                    .ok()?
-                    .textures
-                    .get_mut(index + 1)?
-                    .as_mut()
-            })
+            .and_then(|index| index.checked_add(1))
             .ok_or(Error::Invalid("unknown texture"))?;
-        let Backing::Own { memory: block } = block else {
+        let state = self.draw_list_state()?;
+        let in_flight = state
+            .textures
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(|entry| entry.drawn != 0 && entry.drawn == state.submits);
+        if in_flight {
+            self.wait_idle();
+        }
+        let Entry {
+            texture, backing, ..
+        } = self
+            .draw_list_state()?
+            .textures
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .ok_or(Error::Invalid("unknown texture"))?;
+        let Backing::Own { memory: block } = backing else {
             return Err(Error::Invalid(
                 "texture shares its memory and cannot be replaced",
             ));
@@ -445,6 +474,7 @@ impl gfx::Renderer for Renderer {
     fn submit(&mut self, list: &DrawList) -> Result<(), Error> {
         // The GPU may still read the last frame's vertices; this replay waits rather than keeping a ring.
         self.wait_idle();
+        self.draw_list_state()?.submits += 1;
         let mut bytes = Vec::new();
         for pass in &list.passes {
             bytes.extend(vertex_bytes(&full_screen(pass.clear)));
@@ -514,11 +544,13 @@ impl Renderer {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| Error::Invalid("too many textures"))?;
         let shared = state.shared.len();
-        state.textures.extend(
-            textures
-                .into_iter()
-                .map(|texture| Some((texture, Backing::Shared(shared)))),
-        );
+        state.textures.extend(textures.into_iter().map(|texture| {
+            Some(Entry {
+                texture,
+                backing: Backing::Shared(shared),
+                drawn: 0,
+            })
+        }));
         state.shared.push(Some((memory.block, ids.len())));
         Ok(ids)
     }
@@ -534,7 +566,11 @@ impl Renderer {
             .ok()
             .and_then(|index| state.textures.get_mut(index + 1))
             .and_then(Option::take);
-        let Some((_, Backing::Shared(block))) = entry else {
+        let Some(Entry {
+            backing: Backing::Shared(block),
+            ..
+        }) = entry
+        else {
             return Ok(());
         };
         let Some(Some((_, live))) = state.shared.get_mut(block) else {
