@@ -27,19 +27,27 @@ pub const BASELINE: i32 = 22;
 /// Japanese font maps.
 const WARM_CODES: [u32; 4] = [0x3042, 0x30A2, 0x6F22, 0x0041];
 
-/// The ms between two glyphs of a segment starting to fade in.
-///
-/// The engine-ms reveal of a range of `n` records lasts `(n + 1)` times this. Fitted, not read: on 78 segments of the
-/// Wine reference, every first progress step times that duration is a whole ms (message-text-11).
-pub const REVEAL_MS_PER_GLYPH: u32 = 25;
+/// The PC's text speeds, ms per glyph by `MessageSpeed` index (`0x7bd39c`, read by `0x65f8a0`).
+pub const MESSAGE_SPEEDS: [u32; 10] = [0, 110, 95, 80, 65, 50, 37, 24, 5, 0];
+/// The `MessageSpeed` index a fresh install reads (`0x62ad91`, recorder-wine-6).
+pub const DEFAULT_MESSAGE_SPEED: usize = 5;
 /// The fade's softness, `0x6600e0`'s default (read from the PC's code): each glyph fades over `1 / softness` glyph
 /// slots, so a glyph is half faded when the next one starts.
 const REVEAL_SOFTNESS: f32 = 0.5;
 
-/// How long the reveal of `records` records lasts, in engine ms.
+/// How long the reveal of `records` records lasts at `speed` ms per glyph, in engine ms: the PC's
+/// `trunc(speed x (1 + (1 - softness) x (records - 1)))` (`0x650150`).
 #[must_use]
-pub const fn reveal_ms(records: usize) -> u64 {
-    (records as u64 + 1) * REVEAL_MS_PER_GLYPH as u64
+pub fn reveal_ms(records: usize, speed: u32) -> u64 {
+    let slots = (1.0 - f64::from(REVEAL_SOFTNESS)).mul_add(to_f64_count(records) - 1.0, 1.0);
+    let ms = f64::from(speed) * slots;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the PC truncates; a segment's ms is positive and far below 2^53"
+    )]
+    let truncated = ms as u64;
+    truncated
 }
 
 /// The alpha of record `index` of a segment of `records` records at reveal `progress` (0 to 1).
@@ -644,6 +652,14 @@ const fn to_f32_count(value: usize) -> f32 {
     value as f32
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a page holds far fewer than 2^52 records"
+)]
+const fn to_f64_count(value: usize) -> f64 {
+    value as f64
+}
+
 #[allow(clippy::cast_precision_loss, reason = "atlas texels stay below 2^24")]
 const fn to_f32(value: u32) -> f32 {
     value as f32
@@ -781,6 +797,19 @@ mod tests {
         assert!(near(reveal_alpha(3, records, 3.0 * slot), 0.0));
         assert!(near(reveal_alpha(records - 1, records, 1.0), 1.0));
         assert!(reveal_alpha(records - 1, records, 1.0 - slot) < 1.0);
-        assert_eq!(reveal_ms(records), 750);
+    }
+
+    #[test]
+    fn a_segment_lasts_the_pcs_truncated_slots_at_each_speed() {
+        let default = MESSAGE_SPEEDS[DEFAULT_MESSAGE_SPEED];
+        assert_eq!(default, 50);
+        // recorder-wine-6: 32 of 32 segments last 25 x (n + 1) ms at the default speed, n from 8 to 209.
+        for (records, ms) in [(1, 50), (8, 225), (29, 750), (209, 5250)] {
+            assert_eq!(reveal_ms(records, default), ms);
+        }
+        // 37 ms x (1 + 0.5 x 9) = 203.5, truncated.
+        assert_eq!(reveal_ms(10, 37), 203);
+        assert_eq!(reveal_ms(10, 110), 605);
+        assert_eq!(reveal_ms(10, 0), 0);
     }
 }

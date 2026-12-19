@@ -580,7 +580,8 @@ impl<'a> Engine<'a> {
         if self.reveal_to == self.reveal_from {
             return self.reveal_start;
         }
-        let ms = scene::text::reveal_ms(self.reveal_to - self.reveal_from);
+        let speed = scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED];
+        let ms = scene::text::reveal_ms(self.reveal_to - self.reveal_from, speed);
         let natural = self.reveal_start + ms * 1000;
         self.reveal_cut.map_or(natural, |cut| cut.min(natural))
     }
