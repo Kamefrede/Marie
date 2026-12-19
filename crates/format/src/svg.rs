@@ -19,6 +19,15 @@ pub enum Picture<'a> {
     },
 }
 
+/// Whether story picture SVG `text` is a story SVG rather than a [`picture`] shape.
+///
+/// It is when [`picture`] does not read it, or when it animates or is a template: [`picture`] reads a first
+/// `<rect>`'s fill, so an animated page starting with a white rect would otherwise read as a flat fill.
+#[must_use]
+pub fn story(text: &str) -> bool {
+    picture(text.as_bytes()).is_none() || text.contains("<animate") || text.contains("{$")
+}
+
 /// Reads either shape; anything else, such as a page of several images, is `None`.
 #[must_use]
 pub fn picture(bytes: &[u8]) -> Option<Picture<'_>> {

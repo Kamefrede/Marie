@@ -605,21 +605,18 @@ impl Pictures for Loader {
         self.layer(Job::Screen(format!("data/{path}")))
     }
 
-    fn story_svg(&mut self, name: &str) -> Result<Found, String> {
+    fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
         let Some((path, Kind::Svg)) = picture::find(name, |path| self.vfs.lookup(path).is_some())
         else {
-            return Ok(Found::Flat);
+            return Ok(Some(Found::Flat));
         };
         let text = String::from_utf8(read(&self.vfs, &path)?)
             .map_err(|error| format!("{path}: {error}"))?;
-        let flat = svg::picture(text.as_bytes()).is_some()
-            && !text.contains("<animate")
-            && !text.contains("{$");
-        if flat {
-            return Ok(Found::Flat);
+        if !svg::story(&text) {
+            return Ok(Some(Found::Flat));
         }
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        Ok(Found::Svg { dir, text })
+        Ok(Some(Found::Svg { dir, text }))
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {

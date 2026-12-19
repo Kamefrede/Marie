@@ -38,12 +38,12 @@ impl Pictures for Fixed {
         Ok(None)
     }
 
-    fn story_svg(&mut self, name: &str) -> Result<Found, String> {
+    fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
         assert_eq!(name, "anim", "the query is not part of the name");
-        Ok(Found::Svg {
+        Ok(Some(Found::Svg {
             dir: "event".into(),
             text: SVG.into(),
-        })
+        }))
     }
 
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {

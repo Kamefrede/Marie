@@ -2,7 +2,8 @@
 //! and draws each frame with GXM. Key waits wait for the reader (play mode) unless `inputs.txt` scripts the run, which
 //! advances every key wait on the next frame as `marie` does, or `play.txt` is present too.
 //!
-//! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks), and the picture packs
+//! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
+//! copy's `data1.dat`-`data3.dat` under it when all three are there), and the picture packs
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
@@ -28,7 +29,7 @@ mod vita {
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-    use engine::{Engine, Input, Pictures};
+    use engine::{Engine, Found, Input, Pictures};
     use format::cfi::RotateKey;
     use format::dzi::Dzi;
     use format::exec::Exec;
@@ -90,18 +91,20 @@ mod vita {
             layouts: Vec<(usize, u32, u32, TexelFormat)>,
             grid: Vec<u16>,
             cols: u32,
-            scale: f32,
+            scale: [f32; 2],
             offset: [f32; 2],
         },
         Fill([u8; 4]),
         /// A screen's SVG text.
         Text(String),
+        /// A story picture's SVG directory and text when it is a story SVG, else `None`.
+        Story(Option<(String, String)>),
         /// A whole PNG picture, or with no place a mask.
         Rgba {
             rgba: Vec<u8>,
             width: u32,
             height: u32,
-            place: Option<(f32, [f32; 2])>,
+            place: Option<([f32; 2], [f32; 2])>,
         },
     }
 
@@ -114,10 +117,10 @@ mod vita {
     );
 
     /// Where a page of `width` by `height` goes: fit to the display's width and centred in the picture area.
-    fn fit(width: f32, height: f32) -> (f32, [f32; 2]) {
+    fn fit(width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
         let scale = to_f32(WIDTH) / width;
         let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
-        (scale, [0.0, top])
+        ([scale; 2], [0.0, top])
     }
 
     enum Slot {
@@ -125,6 +128,7 @@ mod vita {
         Layer(Layer),
         Mask(TextureId),
         Text(String),
+        Story(Option<(String, String)>),
         Failed(String),
     }
 
@@ -137,6 +141,10 @@ mod vita {
         Svg(String),
         /// A screen's DZI, one unit wide.
         Screen(String),
+        /// A story SVG's image in the unit square.
+        Story(String),
+        /// How story picture `name` is drawn.
+        StorySvg(String),
     }
 
     impl Job {
@@ -144,7 +152,10 @@ mod vita {
             match self {
                 Self::Picture(name) => format!("picture:{name}"),
                 Self::Mask(name) => format!("mask:{name}"),
-                Self::Chara(path) | Self::Svg(path) | Self::Screen(path) => path.clone(),
+                Self::StorySvg(name) => format!("story:{name}"),
+                Self::Chara(path) | Self::Svg(path) | Self::Screen(path) | Self::Story(path) => {
+                    path.clone()
+                }
             }
         }
     }
@@ -248,7 +259,11 @@ mod vita {
                     ..
                 }) => tiles.iter().map(|tile| tile.texture).collect(),
                 Slot::Mask(mask) => vec![*mask],
-                Slot::Layer(_) | Slot::Text(_) | Slot::Loading | Slot::Failed(_) => Vec::new(),
+                Slot::Layer(_)
+                | Slot::Text(_)
+                | Slot::Story(_)
+                | Slot::Loading
+                | Slot::Failed(_) => Vec::new(),
             };
             self.residency.insert(key, bytes, textures, self.frame);
             Ok(slot)
@@ -258,6 +273,7 @@ mod vita {
         fn make(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
             match decoded {
                 Decoded::Text(text) => Ok((0, Slot::Text(text))),
+                Decoded::Story(found) => Ok((0, Slot::Story(found))),
                 Decoded::Fill(fill) => Ok((
                     0,
                     Slot::Layer(Layer {
@@ -293,7 +309,7 @@ mod vita {
                         bytes,
                         Slot::Layer(Layer {
                             content: Content::Picture(vec![tile]),
-                            scale: [scale; 2],
+                            scale,
                             offset,
                             opacity: Tween::constant(1.0),
                             blend: gfx::Blend::Alpha,
@@ -333,7 +349,7 @@ mod vita {
                         bytes,
                         Slot::Layer(Layer {
                             content: Content::Picture(tiles),
-                            scale: [scale; 2],
+                            scale,
                             offset,
                             opacity: Tween::constant(1.0),
                             blend: gfx::Blend::Alpha,
@@ -358,7 +374,7 @@ mod vita {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Layer(layer)) => Ok(Some(layer.clone())),
                 Some(Slot::Mask(_)) => Err(format!("{key} decoded as a mask")),
-                Some(Slot::Text(_)) => Err(format!("{key} decoded as text")),
+                Some(Slot::Text(_) | Slot::Story(_)) => Err(format!("{key} decoded as text")),
                 Some(Slot::Failed(error)) => Err(error.clone()),
             }
         }
@@ -373,7 +389,7 @@ mod vita {
             match self.poll(Job::Mask(name.to_owned())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Mask(mask)) => Ok(Some(*mask)),
-                Some(Slot::Layer(_) | Slot::Text(_)) => {
+                Some(Slot::Layer(_) | Slot::Text(_) | Slot::Story(_)) => {
                     Err(format!("mask {name} decoded as a picture"))
                 }
                 Some(Slot::Failed(error)) => Err(error.clone()),
@@ -396,13 +412,34 @@ mod vita {
             match self.poll(Job::Svg(path.clone())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Text(text)) => Ok(Some(text.clone())),
-                Some(Slot::Layer(_) | Slot::Mask(_)) => Err(format!("{path} decoded as a picture")),
+                Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Story(_)) => {
+                    Err(format!("{path} decoded as a picture"))
+                }
                 Some(Slot::Failed(error)) => Err(error.clone()),
             }
         }
 
         fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
             self.layer(Job::Screen(format!("data/{path}")))
+        }
+
+        fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
+            match self.poll(Job::StorySvg(name.to_owned())) {
+                None | Some(Slot::Loading) => Ok(None),
+                Some(Slot::Story(None)) => Ok(Some(Found::Flat)),
+                Some(Slot::Story(Some((dir, text)))) => Ok(Some(Found::Svg {
+                    dir: dir.clone(),
+                    text: text.clone(),
+                })),
+                Some(Slot::Layer(_) | Slot::Mask(_) | Slot::Text(_)) => {
+                    Err(format!("story picture {name} decoded as another kind"))
+                }
+                Some(Slot::Failed(error)) => Err(error.clone()),
+            }
+        }
+
+        fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+            self.layer(Job::Story(path.to_owned()))
         }
 
         fn look_ahead(&mut self, on: bool) {
@@ -429,15 +466,17 @@ mod vita {
         fn decode(&mut self, job: &Job) -> Result<Decoded, String> {
             match job {
                 Job::Picture(name) => self.picture(name),
-                Job::Chara(path) => self.svg(path),
+                Job::Chara(path) => self.svg(path, false),
                 Job::Mask(name) => self.png(&format!("data/picture/mask/{name}.png"), false),
                 Job::Svg(path) => String::from_utf8(read(&self.vfs, path)?)
                     .map(Decoded::Text)
                     .map_err(|error| format!("{path}: {error}")),
                 Job::Screen(path) => {
                     let (inflated, width, _) = self.dzi(path)?;
-                    Ok(placed(inflated, (1.0 / to_f32(width), [0.0, 0.0])))
+                    Ok(placed(inflated, ([1.0 / to_f32(width); 2], [0.0, 0.0])))
                 }
+                Job::Story(path) => self.unit(path),
+                Job::StorySvg(name) => self.story_svg(name),
             }
         }
 
@@ -457,7 +496,7 @@ mod vita {
             let (path, kind) = picture::find(name, |path| self.vfs.lookup(path).is_some())
                 .ok_or_else(|| format!("picture {name} not found"))?;
             match kind {
-                Kind::Svg => self.svg(&path),
+                Kind::Svg => self.svg(&path, false),
                 Kind::Png => self.png(&path, true),
                 Kind::Dzi => {
                     let (inflated, width, height) = self.dzi(&path)?;
@@ -467,7 +506,24 @@ mod vita {
             }
         }
 
-        fn svg(&self, path: &str) -> Result<Decoded, String> {
+        /// How story picture `name` is drawn: its directory and text when it is a story SVG.
+        fn story_svg(&self, name: &str) -> Result<Decoded, String> {
+            let Some((path, Kind::Svg)) =
+                picture::find(name, |path| self.vfs.lookup(path).is_some())
+            else {
+                return Ok(Decoded::Story(None));
+            };
+            let text = String::from_utf8(read(&self.vfs, &path)?)
+                .map_err(|error| format!("{path}: {error}"))?;
+            if !svg::story(&text) {
+                return Ok(Decoded::Story(None));
+            }
+            let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+            Ok(Decoded::Story(Some((dir, text))))
+        }
+
+        /// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
+        fn svg(&self, path: &str, unit: bool) -> Result<Decoded, String> {
             let bytes = read(&self.vfs, path)?;
             let shape =
                 svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
@@ -483,12 +539,57 @@ mod vita {
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
             let (inflated, _, _) = self.dzi(&image)?;
-            let (page, [left, top]) = fit(canvas[0], canvas[1]);
+            let ([page_x, page_y], origin) = if unit {
+                ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
+            } else {
+                fit(canvas[0], canvas[1])
+            };
             let offset = [
-                page.mul_add(placement.1[0], left),
-                page.mul_add(placement.1[1], top),
+                page_x.mul_add(placement.1[0], origin[0]),
+                page_y.mul_add(placement.1[1], origin[1]),
             ];
-            Ok(placed(inflated, (page * placement.0, offset)))
+            Ok(placed(
+                inflated,
+                ([page_x * placement.0, page_y * placement.0], offset),
+            ))
+        }
+
+        /// A story SVG's image `path` in the unit square: its stem through `.svg`, `.png` then `.dzi`, as the
+        /// desktop's `decode_unit` finds it.
+        fn unit(&mut self, path: &str) -> Result<Decoded, String> {
+            let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+            let found = ["svg", "png", "dzi"]
+                .into_iter()
+                .map(|extension| format!("{stem}.{extension}"))
+                .find(|candidate| self.vfs.lookup(candidate).is_some())
+                .ok_or_else(|| format!("story picture {path} not found"))?;
+            match found.rsplit_once('.').map(|(_, extension)| extension) {
+                Some("svg") => self.svg(&found, true),
+                Some("png") => {
+                    let png = self.png(&found, false)?;
+                    let Decoded::Rgba {
+                        rgba,
+                        width,
+                        height,
+                        ..
+                    } = png
+                    else {
+                        return Ok(png);
+                    };
+                    let place = ([1.0 / to_f32(width), 1.0 / to_f32(height)], [0.0; 2]);
+                    Ok(Decoded::Rgba {
+                        rgba,
+                        width,
+                        height,
+                        place: Some(place),
+                    })
+                }
+                _ => {
+                    let (inflated, width, height) = self.dzi(&found)?;
+                    let scale = [1.0 / to_f32(width), 1.0 / to_f32(height)];
+                    Ok(placed(inflated, (scale, [0.0; 2])))
+                }
+            }
         }
 
         /// The level [`LEVEL`] pack of the DZI at `path`, inflated, and the picture's width and height.
@@ -600,7 +701,7 @@ mod vita {
 
     fn placed(
         (memory, layouts, grid, cols): Inflated,
-        (scale, offset): (f32, [f32; 2]),
+        (scale, offset): ([f32; 2], [f32; 2]),
     ) -> Decoded {
         Decoded::Picture {
             memory,
@@ -615,7 +716,7 @@ mod vita {
     fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
         let entry = vfs
             .lookup(path)
-            .ok_or_else(|| format!("{path} is not in data4"))?;
+            .ok_or_else(|| format!("{path} is not in the archives"))?;
         let len = usize::try_from(entry.read_len()).map_err(|error| error.to_string())?;
         vfs.read(entry, 0, len)
     }
@@ -683,12 +784,27 @@ mod vita {
         }
     }
 
+    /// data4, with the PC copy's `data1`-`data3` under it when all three are present, merged as the PC merges them
+    /// (a later archive's file overrides an earlier one): some story pictures (`blood/N`) sit only in `data1`-`data3`.
+    fn mount_pictures() -> Result<Vfs<Archives>, String> {
+        let pc: Vec<String> = (1..=3).map(|n| format!("{DIR}/data{n}.dat")).collect();
+        let mut paths = Vec::new();
+        let mut keys = Vec::new();
+        if pc.iter().all(|path| fs::metadata(path).is_ok()) {
+            paths.extend(pc);
+            keys.extend([RotateKey::AMANTES_AMENTES; 3]);
+        }
+        paths.push(format!("{DIR}/data4.dat"));
+        keys.push(RotateKey::ACTA_EST_FABULA);
+        log(&format!("marie: pictures mount {} archives", paths.len()));
+        let archives = Archives::open(&paths).map_err(|error| error.to_string())?;
+        Vfs::mount(archives, keys)
+    }
+
     /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
     /// frame thread's loader, the white texture and data4.
     fn new_loader() -> Result<(Loader, TextureId, Arc<Vfs<Archives>>), String> {
-        let archives =
-            Archives::open(&[format!("{DIR}/data4.dat")]).map_err(|error| error.to_string())?;
-        let vfs = Arc::new(Vfs::mount(archives, vec![RotateKey::ACTA_EST_FABULA])?);
+        let vfs = Arc::new(mount_pictures()?);
         let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
         let white = renderer
             .upload(1, 1, &[255; 4])

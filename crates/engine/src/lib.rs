@@ -108,12 +108,13 @@ pub trait Pictures {
 
     /// How story picture `name` (its query dropped) is drawn: [`Found::Svg`] when it is an SVG the flat
     /// [`Pictures::picture`] path does not read (animated, several elements, or a template), with its text and the
-    /// archive directory its hrefs are relative to. The default leaves every picture to [`Pictures::picture`].
+    /// archive directory its hrefs are relative to, once read (`None` until then). The default leaves every picture
+    /// to [`Pictures::picture`].
     ///
     /// # Errors
     /// When the picture's file cannot be read.
-    fn story_svg(&mut self, _name: &str) -> Result<Found, String> {
-        Ok(Found::Flat)
+    fn story_svg(&mut self, _name: &str) -> Result<Option<Found>, String> {
+        Ok(Some(Found::Flat))
     }
 
     /// A story SVG's image `path` (an archive path as its href names it, `.png` standing for the picture search
@@ -1440,8 +1441,9 @@ fn story_source(
 ) -> Result<Option<Shown>, String> {
     let (name, query) = screen::split_query(src);
     let (dir, text) = match pictures.story_svg(name)? {
-        Found::Flat => return Ok(pictures.picture(src)?.map(Shown::Flat)),
-        Found::Svg { dir, text } => (dir, text),
+        None => return Ok(None),
+        Some(Found::Flat) => return Ok(pictures.picture(src)?.map(Shown::Flat)),
+        Some(Found::Svg { dir, text }) => (dir, text),
     };
     let bound = match query {
         Some(query) => screen::bind(&text, query),
