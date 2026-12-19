@@ -7,7 +7,9 @@
 //! (FTL).
 #![deny(unsafe_code)]
 
+mod atlas;
 mod face;
 pub mod raster;
 
+pub use atlas::{Atlas, Slot};
 pub use face::{Error, Face, Glyph};
