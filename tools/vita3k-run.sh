@@ -4,8 +4,8 @@
 #   tools/vita3k-run.sh ROOT VPK TITLE_ID DATA_DIR [TIMEOUT_S]
 #
 # ROOT is created fresh: the firmware (os0, vs0, sa0) comes from the seed, the settings file is written here.
-# DATA_DIR's files are copied into ux0:data/marie-bench/. The run ends when the app writes done.txt there or
-# after TIMEOUT_S seconds (default 120); ux0:data/marie-bench/ is then copied to ROOT/out/.
+# DATA_DIR's files are copied into ux0:data/marie-bench/. The run ends when the app writes out/done.txt there or
+# after TIMEOUT_S seconds (default 120); the app's outputs, ux0:data/marie-bench/out/, are then copied to ROOT/out/.
 # MARIE_VITA3K_SEED: a folder holding pref/{os0,vs0,sa0} (default ~/.cache/marie/vita3k-seed).
 # VITA3K_APPRUN: the Vita3K binary (default the shared build).
 set -euo pipefail
@@ -53,13 +53,13 @@ trap 'kill -9 "$vita3k_pid" 2>/dev/null; kill "$xvfb" 2>/dev/null; true' EXIT
 end=$((SECONDS + timeout_s))
 outcome=timeout
 while ((SECONDS < end)); do
-    [[ -f "$bench/done.txt" ]] && { outcome=done; break; }
+    [[ -f "$bench/out/done.txt" ]] && { outcome=done; break; }
     kill -0 "$vita3k_pid" 2>/dev/null || { outcome=vita3k-exited; break; }
     sleep 0.5
 done
 kill -9 "$vita3k_pid" 2>/dev/null || true
 wait "$vita3k_pid" 2>/dev/null || true
-cp -a "$bench" "$root/out"
+if [[ -d "$bench/out" ]]; then cp -a "$bench/out" "$root/out"; else mkdir -p "$root/out"; fi
 grep -a -E '\*\*\* TTY: |\[export_sceClibPrintf\]: ' "$root/vita3k.log" >"$root/tty.txt" || true
 echo "outcome $outcome after $((SECONDS)) s; results in $root/out"
 [[ "$outcome" == done ]]

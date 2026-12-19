@@ -1,5 +1,6 @@
 //! Art benchmark: times reads, thread creation and texture draws on the Vita, as `ux0:data/marie-bench/plan.txt`
-//! lists them, and writes one JSON object per measurement to `results.jsonl`, then `done.txt`. The file is rewritten
+//! lists them, and writes one JSON object per measurement to `out/results.jsonl`, then `out/done.txt`; frames go to
+//! `out/` too, so a session script can archive and pull the outputs without touching the inputs. The file is rewritten
 //! before and after each step, so when a step kills the process its last line is that step marked `"running":true`.
 //!
 //! Plan lines, fields separated by spaces; blank lines and lines starting with `#` are skipped:
@@ -55,6 +56,8 @@ mod vita {
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
 
     const DIR: &str = "ux0:data/marie-bench";
+    /// Everything the app writes; `tools/hw-session.sh` archives and pulls only this folder, so inputs stay put.
+    const OUT: &str = "ux0:data/marie-bench/out";
     const VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_v.gxp");
     const FRAGMENT_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_f.gxp");
     /// Texture memory for this many tile files per scene step; a 1600x2400 event picture has 70 at level 0.
@@ -68,12 +71,15 @@ mod vita {
     const MAX_JPEG_BYTES: usize = 256 * 1024;
 
     pub fn main() {
+        if let Err(error) = std::fs::create_dir_all(OUT) {
+            log(&format!("art-bench: creating {OUT} failed: {error}"));
+        }
         let lines = match run() {
             Ok(lines) => lines,
             Err(error) => format!("{{\"kind\":\"fatal\",\"error\":{}}}\n", quote(&error)),
         };
-        let written = std::fs::write(format!("{DIR}/results.jsonl"), &lines)
-            .and_then(|()| std::fs::write(format!("{DIR}/done.txt"), "done\n"));
+        let written = std::fs::write(format!("{OUT}/results.jsonl"), &lines)
+            .and_then(|()| std::fs::write(format!("{OUT}/done.txt"), "done\n"));
         match written {
             Ok(()) => log("art-bench: done"),
             Err(error) => log(&format!("art-bench: writing results failed: {error}")),
@@ -140,7 +146,7 @@ mod vita {
 
     /// Writes the results so far, so the steps before a crash survive it.
     fn save(results: &str) {
-        if let Err(error) = std::fs::write(format!("{DIR}/results.jsonl"), results) {
+        if let Err(error) = std::fs::write(format!("{OUT}/results.jsonl"), results) {
             log(&format!("art-bench: writing results failed: {error}"));
         }
     }
@@ -747,7 +753,8 @@ mod vita {
                 .iter()
                 .flat_map(|pixel| &pixel[..3]),
         );
-        std::fs::write(path(frame_ppm), ppm).map_err(|error| format!("write {frame_ppm}: {error}"))
+        std::fs::write(format!("{OUT}/{frame_ppm}"), ppm)
+            .map_err(|error| format!("write {frame_ppm}: {error}"))
     }
 
     fn glyphs(font: &str, trace: &str, dir: &str) -> Result<String, String> {

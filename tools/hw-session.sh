@@ -6,14 +6,17 @@
 #   tools/hw-session.sh push DATA_DIR          copies DATA_DIR's files into ux0:data/marie-bench/, skipping files the
 #                                              Vita already holds with the same size and SHA-256 (job)
 #   tools/hw-session.sh install VPK            uploads VPK to ux0:data/marie-bench-pkg/ and installs it (job)
-#   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID, waits for ux0:data/marie-bench/done.txt or TIMEOUT_S,
-#                                              records performance samples and events, then pulls the bench folder (job)
+#   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID, waits for ux0:data/marie-bench/out/done.txt or
+#                                              TIMEOUT_S, records performance samples and events, then pulls the out/
+#                                              folder (job)
 #   tools/hw-session.sh status [JOB_DIR]       the newest (or given) job's state and log tail
 #   tools/hw-session.sh poweroff               powers the Vita off once no app and no job runs
 #
 # A job runs detached and returns at once; `status` follows it. One job runs at a time. Nothing on the Vita is deleted:
 # a changed input is overwritten (vita-agent keeps the replaced file as a hidden .old copy), and a run first moves the
 # previous run's outputs into ux0:data/marie-bench/prev/STAMP/.
+# Inputs live in ux0:data/marie-bench/ (push), outputs in ux0:data/marie-bench/out/ (the app writes results.jsonl,
+# done.txt and frames there). Run touches only out/: it archives and pulls that folder and never moves an input.
 # vita-agent has no command that hashes a file already on the Vita, so the PC keeps a ledger of every file it
 # uploaded or verified (path, bytes, SHA-256, Vita modification time). A file the ledger does not know but whose size
 # matches is downloaded once and hashed.
@@ -31,6 +34,7 @@ ledger="$state/vita-ledger.jsonl"
 hashes="$state/local-hashes.tsv"
 jobs="$evidence/jobs"
 bench=ux0:data/marie-bench
+outputs=$bench/out
 pkg_dir=ux0:data/marie-bench-pkg
 protected_title=P3VB00001
 # No transfer rate has been measured yet; the first upload over 8 MiB replaces this guess in $state/rate.
@@ -288,28 +292,27 @@ for i in range(count):
     start_job install "$vpk" "$title"
 }
 
-# Moves every top-level file in the bench folder that push did not put there into prev/STAMP/.
+# Moves every file the previous run left in out/ into prev/STAMP/.
 archive_outputs() {
     local stamp="$1" kind name bytes modified moved=0
+    vita_exists "$outputs" || return 0
     while IFS=$'\t' read -r kind name bytes modified; do
         [[ "$kind" == directory ]] && continue
-        ledger_has "$bench/$name" "$bytes" "$modified" && continue
         ((moved++)) || vita_mkdir_p "$bench/prev/$stamp"
-        va fs move "$bench/$name" "$bench/prev/$stamp/$name" >/dev/null
+        va fs move "$outputs/$name" "$bench/prev/$stamp/$name" >/dev/null
         note "moved earlier output $name to prev/$stamp/"
-    done < <(vita_entries "$bench")
+    done < <(vita_entries "$outputs")
 }
 
-# Downloads every file under DIR that push did not put there, skipping prev/; mirrors the layout under OUT.
+# Downloads every file under DIR, mirroring the layout under OUT.
 pull() {
     local dir="$1" out="$2" kind name bytes modified
     mkdir -p "$out"
     while IFS=$'\t' read -r kind name bytes modified; do
         if [[ "$kind" == directory ]]; then
-            [[ "$dir/$name" == "$bench/prev" ]] || pull "$dir/$name" "$out/$name"
+            pull "$dir/$name" "$out/$name"
             continue
         fi
-        ledger_has "$dir/$name" "$bytes" "$modified" && continue
         va fs download "$dir/$name" "$out/$name" >/dev/null || note "download of $dir/$name failed"
         note "pulled $dir/$name ($bytes B)"
     done < <(vita_entries "$dir")
@@ -319,7 +322,7 @@ job_run() {
     local title="$1" timeout_s="$2" stamp run_id cursor deadline reply phase
     stamp="$(date +%Y%m%d-%H%M%S)"
     archive_outputs "$stamp"
-    jq -n --arg t "$title" --argjson s "$timeout_s" --arg p "$bench/done.txt" '{
+    jq -n --arg t "$title" --argjson s "$timeout_s" --arg p "$outputs/done.txt" '{
         title_id: $t, timeout_s: $s, performance_interval_ms: 1000, close_on_completion: true,
         completion: {log: {path: $p, literal: "done"}}}' >"$job_dir/run.json"
     cursor="$(va server events --limit 1 | jq -r '.result.latest')"
@@ -343,8 +346,8 @@ job_run() {
     note "run phase: $phase"
     jq -c 'select(.type == "performance.sample")' "$job_dir/events.jsonl" >"$job_dir/performance.jsonl" || true
     jq -r 'select(.type == "tty.data") | .text // empty' "$job_dir/events.jsonl" >"$job_dir/tty.txt" || true
-    pull "$bench" "$job_dir/marie-bench"
-    [[ -f "$job_dir/marie-bench/done.txt" ]] || note "no done.txt pulled"
+    if vita_exists "$outputs"; then pull "$outputs" "$job_dir/marie-bench/out"; else note "no out/ folder on the Vita"; fi
+    [[ -f "$job_dir/marie-bench/out/done.txt" ]] || note "no done.txt pulled"
     [[ "$phase" == completed ]] || die "run ended as $phase; see run-status.json and events.jsonl"
 }
 
