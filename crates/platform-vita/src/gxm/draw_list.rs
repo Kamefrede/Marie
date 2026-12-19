@@ -529,7 +529,8 @@ impl Renderer {
     /// As [`Renderer::textures_in`], for draw lists: takes `memory` and makes one [`TextureId`] per
     /// `(offset, width, height, format)` in it, sampled bilinearly with clamped edges. A block-compressed texture is
     /// made at its [`TexelFormat::stored_size`], padding included, so a quad must sample only its top-left `width` x
-    /// `height` texels.
+    /// `height` texels. A linear texture's rows lie `width` rounded up to 8 texels apart, as [`gfx::Renderer::upload`]
+    /// lays them out.
     ///
     /// # Errors
     /// [`Error::Invalid`] when a texture overruns the memory or is not 16-byte aligned, or the failing SCE call.
@@ -543,16 +544,26 @@ impl Renderer {
         let mut textures = Vec::with_capacity(layouts.len());
         for &(offset, width, height, format) in layouts {
             let (width, height) = format.stored_size(width, height);
-            let bytes = format.bytes(width, height);
+            let swizzled = format.is_block_compressed();
+            let rows = if swizzled {
+                width
+            } else {
+                width.next_multiple_of(8)
+            };
+            let bytes = format.bytes(rows, height);
             if offset.checked_add(bytes).is_none_or(|end| end > size) {
                 return Err(Error::Invalid("texture overruns its memory"));
             }
-            if !offset.is_multiple_of(16) || !format.is_block_compressed() {
-                return Err(Error::Invalid("texture misaligned or not block-compressed"));
+            if !offset.is_multiple_of(16) {
+                return Err(Error::Invalid("texture misaligned"));
             }
             // SAFETY: `offset` + `bytes` lies within the block, checked above.
             let texels = unsafe { base.add(offset) }.cast();
-            let mut texture = swizzled_texture(texels, format, width, height)?;
+            let mut texture = if swizzled {
+                swizzled_texture(texels, format, width, height)?
+            } else {
+                linear_texture(texels, format, width, height)?
+            };
             set_sampler(&mut texture, Filter::Linear)?;
             textures.push(texture);
         }

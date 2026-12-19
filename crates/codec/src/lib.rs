@@ -77,36 +77,77 @@ impl From<symphonia::core::errors::Error> for Error {
 ///
 /// When the file is not a PNG this decoder supports.
 pub fn decode_png(file: &[u8], rgba: &mut Vec<u8>) -> Result<Image, Error> {
-    let mut decoder = png::Decoder::new(Cursor::new(file));
-    decoder.set_transformations(
-        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-    );
-    let mut reader = decoder.read_info()?;
-    let (color, _) = reader.output_color_type();
-    let channels = match color {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => return Err(Error::Unsupported("png: palette left unexpanded")),
-    };
-    let info = reader.info();
-    let image = Image {
-        width: info.width,
-        height: info.height,
-    };
-    let pixels = pixel_count(image)?;
+    let png = Png::read(file)?;
+    let image = png.image;
     rgba.clear();
-    rgba.resize(pixels * 4, 0);
-    let decoded_len = reader
-        .output_buffer_size()
-        .ok_or(Error::Unsupported("png: image too large"))?;
-    if decoded_len != pixels * channels {
-        return Err(Error::Unsupported("png: rows are not tightly packed"));
-    }
-    reader.next_frame(&mut rgba[..decoded_len])?;
-    expand_to_rgba(rgba, pixels, channels);
+    rgba.resize(pixel_count(image)? * 4, 0);
+    png.decode_into(rgba, image.width as usize * 4)?;
     Ok(image)
+}
+
+/// A PNG file whose header is read: its size is known before its pixels are decoded, so the caller can place them.
+pub struct Png<'a> {
+    reader: png::Reader<Cursor<&'a [u8]>>,
+    channels: usize,
+    pub image: Image,
+}
+
+impl<'a> Png<'a> {
+    /// Reads the header of the PNG `file`.
+    ///
+    /// # Errors
+    ///
+    /// When the file is not a PNG this decoder supports.
+    pub fn read(file: &'a [u8]) -> Result<Self, Error> {
+        let mut decoder = png::Decoder::new(Cursor::new(file));
+        decoder.set_transformations(
+            png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+        );
+        let reader = decoder.read_info()?;
+        let (color, _) = reader.output_color_type();
+        let channels = match color {
+            png::ColorType::Grayscale => 1,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+            png::ColorType::Indexed => {
+                return Err(Error::Unsupported("png: palette left unexpanded"));
+            }
+        };
+        let info = reader.info();
+        let image = Image {
+            width: info.width,
+            height: info.height,
+        };
+        Ok(Self {
+            reader,
+            channels,
+            image,
+        })
+    }
+
+    /// Decodes the pixels as RGBA8 into `rgba`, rows `stride` bytes apart; bytes past a row's pixels keep their value.
+    ///
+    /// # Errors
+    ///
+    /// When `stride` is shorter than a row or `rgba` cannot hold the rows, or the pixel data is corrupt.
+    pub fn decode_into(mut self, rgba: &mut [u8], stride: usize) -> Result<(), Error> {
+        let pixels = pixel_count(self.image)?;
+        let (width, height) = (self.image.width as usize, self.image.height as usize);
+        if stride < width * 4 || rgba.len() < stride * height {
+            return Err(Error::Unsupported("png: rgba buffer too small"));
+        }
+        let decoded_len = self
+            .reader
+            .output_buffer_size()
+            .ok_or(Error::Unsupported("png: image too large"))?;
+        if decoded_len != pixels * self.channels {
+            return Err(Error::Unsupported("png: rows are not tightly packed"));
+        }
+        self.reader.next_frame(&mut rgba[..decoded_len])?;
+        expand_to_rgba(rgba, width, height, self.channels, stride);
+        Ok(())
+    }
 }
 
 /// Decodes a still WebP file into `rgba`, replacing its contents.
@@ -139,7 +180,13 @@ pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<Image, Error> {
     }
     let channels = if decoder.has_alpha() { 4 } else { 3 };
     decoder.read_image(&mut rgba[..pixels * channels])?;
-    expand_to_rgba(rgba, pixels, channels);
+    expand_to_rgba(
+        rgba,
+        width as usize,
+        height as usize,
+        channels,
+        width as usize * 4,
+    );
     Ok(image)
 }
 
@@ -544,19 +591,26 @@ fn pixel_count(image: Image) -> Result<usize, Error> {
         .map_err(|_| Error::Unsupported("image too large"))
 }
 
-/// Spreads `pixels` packed `channels`-byte pixels at the front of `rgba` into RGBA8, back to front so no pixel is
-/// overwritten before it is read.
-fn expand_to_rgba(rgba: &mut [u8], pixels: usize, channels: usize) {
-    if channels == 4 {
+/// Spreads `width` x `height` packed `channels`-byte pixels at the front of `rgba` into RGBA8 rows `stride` bytes
+/// apart, back to front: a pixel's target never starts before its source, so no pixel is overwritten before it is read.
+fn expand_to_rgba(rgba: &mut [u8], width: usize, height: usize, channels: usize, stride: usize) {
+    if channels == 4 && stride == width * 4 {
         return;
     }
-    for pixel in (0..pixels).rev() {
+    for pixel in (0..width * height).rev() {
         let source = pixel * channels;
         let expanded = match channels {
             1 => [rgba[source], rgba[source], rgba[source], 255],
             2 => [rgba[source], rgba[source], rgba[source], rgba[source + 1]],
-            _ => [rgba[source], rgba[source + 1], rgba[source + 2], 255],
+            3 => [rgba[source], rgba[source + 1], rgba[source + 2], 255],
+            _ => [
+                rgba[source],
+                rgba[source + 1],
+                rgba[source + 2],
+                rgba[source + 3],
+            ],
         };
-        rgba[pixel * 4..pixel * 4 + 4].copy_from_slice(&expanded);
+        let target = pixel / width * stride + pixel % width * 4;
+        rgba[target..target + 4].copy_from_slice(&expanded);
     }
 }

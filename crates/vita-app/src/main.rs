@@ -108,9 +108,10 @@ mod vita {
         Story(Option<(String, String)>),
         /// A movie opened, looping, with its first frame not yet decoded, and its visible size.
         Movie(Movie, (u32, u32)),
-        /// A whole PNG picture, or with no place a mask.
+        /// A whole PNG picture decoded into texture memory, rows as [`gfx::Renderer::upload`] lays them out, or
+        /// with no place a mask.
         Rgba {
-            rgba: Vec<u8>,
+            memory: TextureMemory,
             width: u32,
             height: u32,
             place: Option<([f32; 2], [f32; 2])>,
@@ -487,16 +488,17 @@ mod vita {
                 )),
                 Decoded::Movie(..) => Err("a movie is made by open_movies".to_owned()),
                 Decoded::Rgba {
-                    rgba,
+                    mut memory,
                     width,
                     height,
                     place,
                 } => {
+                    let bytes = memory.bytes().len();
+                    let layout = (0, width, height, TexelFormat::A8B8G8R8);
                     let texture = self
                         .renderer
-                        .upload(width, height, &rgba)
-                        .map_err(|error| error.to_string())?;
-                    let bytes = rgba_bytes(width, height);
+                        .upload_in(memory, &[layout])
+                        .map_err(|error| error.to_string())?[0];
                     let Some((scale, offset)) = place else {
                         return Ok((bytes, Slot::Mask(texture)));
                     };
@@ -560,13 +562,6 @@ mod vita {
                 }
             }
         }
-    }
-
-    /// The texture memory [`gfx::Renderer::upload`] takes for a `width` x `height` RGBA image: rows 8 texels
-    /// apart, in 4 KiB pages.
-    fn rgba_bytes(width: u32, height: u32) -> usize {
-        let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
-        usize::try_from(texels * 4).map_or(usize::MAX, |bytes| bytes.next_multiple_of(4096))
     }
 
     impl Loader {
@@ -688,13 +683,19 @@ mod vita {
             }
         }
 
-        /// The PNG at `path`, placed as a page when `page`, else a mask.
+        /// The PNG at `path`, placed as a page when `page`, else a mask, decoded straight into texture memory: no
+        /// heap copy of its pixels.
         fn png(&self, path: &str, page: bool) -> Result<Decoded, String> {
-            let mut rgba = Vec::new();
-            let image = codec::decode_png(&read(&self.vfs, path)?, &mut rgba)
+            let file = read(&self.vfs, path)?;
+            let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
+            let image = png.image;
+            let rows = image.width.next_multiple_of(8);
+            let mut memory = TextureMemory::new(TexelFormat::A8B8G8R8.bytes(rows, image.height))
+                .map_err(|error| format!("{path}: {error}"))?;
+            png.decode_into(memory.bytes(), rows as usize * 4)
                 .map_err(|error| format!("{path}: {error}"))?;
             Ok(Decoded::Rgba {
-                rgba,
+                memory,
                 width: image.width,
                 height: image.height,
                 place: page.then(|| fit(to_f32(image.width), to_f32(image.height))),
@@ -777,7 +778,7 @@ mod vita {
                 Some("png") => {
                     let png = self.png(&found, false)?;
                     let Decoded::Rgba {
-                        rgba,
+                        memory,
                         width,
                         height,
                         ..
@@ -787,7 +788,7 @@ mod vita {
                     };
                     let place = ([1.0 / to_f32(width), 1.0 / to_f32(height)], [0.0; 2]);
                     Ok(Decoded::Rgba {
-                        rgba,
+                        memory,
                         width,
                         height,
                         place: Some(place),
@@ -1567,7 +1568,14 @@ mod vita {
                     )
                     .map_err(|error| error.to_string())?;
             }
-            write_ended_changes(&mut changes, &mut written, frame, &engine, &mut loader, &list)?;
+            write_ended_changes(
+                &mut changes,
+                &mut written,
+                frame,
+                &engine,
+                &mut loader,
+                &list,
+            )?;
         };
         writer
             .finish()
