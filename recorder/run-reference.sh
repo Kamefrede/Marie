@@ -13,6 +13,8 @@
 # the first-boot prologue. An existing tree is kept, so saves made in it carry over to the next run.
 # MARIE_RECORDER_BOOT_SAVE=<file> copies a save slot file into $dest/boot/ and passes it as the exe's argument: the exe
 # loads it before its main loop starts (0x53eb70 -> loadgame 0x638610), as the load screen would.
+# MARIE_RECORDER_TEXT_TIMING=<names> installs only those text-timing hooks: a comma-separated subset of range, fade and
+# frame (unset: all three; empty: none). The trace's text_timing event names the pick.
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl, and the
 # proxy's glyph dumps (game folder glyphs/) as glyphs-<n>/.
 #
@@ -135,8 +137,16 @@ if [[ -n "${MARIE_RECORDER_BOOT_SAVE:-}" ]]; then
   echo "== booting from save $boot_name ($(sha256sum < "$MARIE_RECORDER_BOOT_SAVE" | cut -c1-16))"
 fi
 
-printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nset MARIE_RECORDER_ENGINE_LOG=%s\r\n%smalie_fabula.exe%s\r\n' \
-  "$dest_win" "$scale" "$hooks" "$engine_log" "$save_root_line" "$boot_arg" > "$dest/run-reference.cmd"
+timing_line=
+if [[ -n "${MARIE_RECORDER_TEXT_TIMING+set}" ]]; then
+  [[ "$MARIE_RECORDER_TEXT_TIMING" =~ ^[a-z,]*$ ]] || { echo "FAIL: MARIE_RECORDER_TEXT_TIMING is a comma-separated subset of range, fade and frame"; exit 1; }
+  # cmd's `set NAME=` with nothing after it deletes the variable, so an empty pick is passed as a lone comma.
+  timing_line="set MARIE_RECORDER_TEXT_TIMING=${MARIE_RECORDER_TEXT_TIMING:-,}"$'\r\n'
+  echo "== text-timing hooks: ${MARIE_RECORDER_TEXT_TIMING:-none}"
+fi
+
+printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nset MARIE_RECORDER_ENGINE_LOG=%s\r\n%s%smalie_fabula.exe%s\r\n' \
+  "$dest_win" "$scale" "$hooks" "$engine_log" "$save_root_line" "$timing_line" "$boot_arg" > "$dest/run-reference.cmd"
 rm -f "$dest/trace.jsonl"
 rm -rf "$dest/glyphs"
 

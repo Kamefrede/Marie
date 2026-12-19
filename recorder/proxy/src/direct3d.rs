@@ -337,12 +337,15 @@ extern "system" fn create_device_hook(
     ));
     if created {
         CREATED.store(true, Ordering::Relaxed);
-        // SAFETY: CreateDevice succeeded on this thread, so `*device` is a live IDirect3DDevice9 that has not presented.
-        let hooked = unsafe { hook_present(device.read().cast()) };
-        let error = hooked
-            .err()
-            .map_or_else(|| "null".to_owned(), |error| trace::string(&error));
-        trace::event(&format!("\"ev\":\"d3d_present_hook\",\"error\":{error}"));
+        if reveal::timing().frame {
+            // SAFETY: CreateDevice succeeded on this thread, so `*device` is a live IDirect3DDevice9 that has not
+            // presented.
+            let hooked = unsafe { hook_present(device.read().cast()) };
+            let error = hooked
+                .err()
+                .map_or_else(|| "null".to_owned(), |error| trace::string(&error));
+            trace::event(&format!("\"ev\":\"d3d_present_hook\",\"error\":{error}"));
+        }
         modules::stop_watching();
     } else if attempt == GAME_ATTEMPTS && !CREATED.load(Ordering::Relaxed) {
         modules::snapshot("after_failures");

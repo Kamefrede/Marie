@@ -265,8 +265,6 @@ pub fn install() -> Result<(), detour::Error> {
     let (char_index, load, transform, to_bitmap) = unsafe { glyph::detours(at) }?;
     // SAFETY: as above.
     let (format, wrap, font, text_tex, glyph_draw, quad_draw) = unsafe { text::detours(at) }?;
-    // SAFETY: as above.
-    let (range, fade) = unsafe { reveal::detours(at) }?;
     let mut transaction = Transaction::new();
     transaction
         .enable(SET_SECOND_LOG.get_or_init(|| set))
@@ -282,9 +280,9 @@ pub fn install() -> Result<(), detour::Error> {
         .enable(font)
         .enable(text_tex)
         .enable(glyph_draw)
-        .enable(quad_draw)
-        .enable(range)
-        .enable(fade);
+        .enable(quad_draw);
+    // SAFETY: `at` maps into the allow-listed exe.
+    unsafe { reveal::enable(at, &mut transaction) }?;
     trace::event("\"ev\":\"hooks_commit\"");
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;

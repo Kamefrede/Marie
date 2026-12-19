@@ -311,5 +311,9 @@ Static reading of the text widget's draw `0x62e030` (glyph loop `0x62e250`-`0x62
   next (`[obj+0xf4]` counts segments, `0x69abe0` maps a segment to its record index) and the progress to 0; the
   frame update moves the progress (`0x522c62` and others). `0x523763` shows the page through the current segment at
   once (range 0..end, progress 1).
-- `recorder/proxy/src/reveal.rs` hooks both setters and counts frames by `IDirect3DDevice9::Present` on a copy of the
-  device vtable; `tools text-timeline` prints and diffs the timelines.
+- `recorder/proxy/src/reveal.rs` hooks both setters and counts frames by a detour on d3d9's `IDirect3DDevice9::Present`
+  code; `tools text-timeline` prints and diffs the timelines. `MARIE_RECORDER_TEXT_TIMING` (subset of
+  `range,fade,frame`, default all) picks the hooks; the trace's `text_timing` event names the pick.
+- Recorder 17 copied the device vtable (119 public slots) instead, and the first `Clear` (`0x50fa70`, called at
+  `0x63b618`) faulted inside d3d9, calling through a heap value: d3d9's vtable is longer than the public interface.
+  Never replace a d3d9 object's vtable with a public-size copy.

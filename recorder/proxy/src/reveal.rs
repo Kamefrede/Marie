@@ -16,6 +16,10 @@
 //!   that frame: the frame, the count drawn so far and the highest index reached.
 //!
 //! Every event carries `frame` (Presents so far) and `ms` (the engine's scaled `timeGetTime`).
+//!
+//! `MARIE_RECORDER_TEXT_TIMING` picks the hooks: a comma-separated subset of `range`, `fade` and `frame` (the `Present`
+//! detour); unset means all three, empty means none. `text_timing` logs the pick, so one failed run is bisected in one
+//! or two more.
 #![allow(unsafe_code)]
 
 use std::collections::HashMap;
@@ -23,7 +27,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use detour::TypedDetour;
+use detour::{Transaction, TypedDetour};
 
 use crate::{clock, trace};
 
@@ -37,6 +41,63 @@ type Fade = extern "C" fn(usize, f32);
 static RANGE_DETOUR: OnceLock<TypedDetour<Range>> = OnceLock::new();
 static FADE_DETOUR: OnceLock<TypedDetour<Fade>> = OnceLock::new();
 static FRAME: AtomicU32 = AtomicU32::new(0);
+static TIMING: OnceLock<Timing> = OnceLock::new();
+
+/// Which reveal hooks go in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub range: bool,
+    pub fade: bool,
+    pub frame: bool,
+}
+
+/// Reads `MARIE_RECORDER_TEXT_TIMING` once; the hooks thread and `CreateDevice` both ask.
+pub fn timing() -> Timing {
+    *TIMING.get_or_init(|| {
+        let value = std::env::var("MARIE_RECORDER_TEXT_TIMING").ok();
+        let (timing, unknown) = parse_timing(value.as_deref());
+        let unknown: Vec<String> = unknown.iter().map(|name| trace::string(name)).collect();
+        trace::event(&format!(
+            "\"ev\":\"text_timing\",\"range\":{},\"fade\":{},\"frame\":{},\"unknown\":[{}]",
+            timing.range,
+            timing.fade,
+            timing.frame,
+            unknown.join(",")
+        ));
+        timing
+    })
+}
+
+/// The hooks a `MARIE_RECORDER_TEXT_TIMING` value names, and the names it has that are none of them.
+fn parse_timing(value: Option<&str>) -> (Timing, Vec<&str>) {
+    let Some(value) = value else {
+        let all = Timing {
+            range: true,
+            fade: true,
+            frame: true,
+        };
+        return (all, Vec::new());
+    };
+    let mut timing = Timing {
+        range: false,
+        fade: false,
+        frame: false,
+    };
+    let mut unknown = Vec::new();
+    for name in value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        match name {
+            "range" => timing.range = true,
+            "fade" => timing.fade = true,
+            "frame" => timing.frame = true,
+            _ => unknown.push(name),
+        }
+    }
+    (timing, unknown)
+}
 
 /// A page as `text.rs` logged it, and how much of it the player has seen.
 struct Shown {
@@ -82,29 +143,30 @@ const unsafe fn read<T: Copy>(address: usize) -> T {
     unsafe { core::ptr::with_exposed_provenance::<T>(address).read_unaligned() }
 }
 
-/// The two detours, for `reference::install` to enable in its transaction. `at` maps a VA to its address.
+/// Adds the range and fade detours `timing` picks to `reference::install`'s transaction. `at` maps a VA to its address.
 ///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
-pub unsafe fn detours(
+pub unsafe fn enable(
     at: fn(usize) -> usize,
-) -> Result<(&'static TypedDetour<Range>, &'static TypedDetour<Fade>), detour::Error> {
-    // SAFETY: both are cdecl with `push ebp; mov ebp,esp` prologues; `0x522884` pushes (widget, from, to) and
-    // `0x522894` (widget, f32).
-    let (range_target, fade_target) = unsafe {
-        (
-            core::mem::transmute::<usize, Range>(at(RANGE)),
-            core::mem::transmute::<usize, Fade>(at(FADE)),
-        )
-    };
-    // SAFETY: target and hook share each signature, and every caller passes all arguments.
-    let range = unsafe { TypedDetour::new(range_target, range_hook as Range) }?;
-    // SAFETY: as above.
-    let fade = unsafe { TypedDetour::new(fade_target, fade_hook as Fade) }?;
-    Ok((
-        RANGE_DETOUR.get_or_init(|| range),
-        FADE_DETOUR.get_or_init(|| fade),
-    ))
+    transaction: &mut Transaction<'static>,
+) -> Result<(), detour::Error> {
+    let timing = timing();
+    if timing.range {
+        // SAFETY: cdecl with a `push ebp; mov ebp,esp` prologue; `0x522884` pushes (widget, from, to).
+        let target = unsafe { core::mem::transmute::<usize, Range>(at(RANGE)) };
+        // SAFETY: target and hook share the signature, and every caller passes all arguments.
+        let detour = unsafe { TypedDetour::new(target, range_hook as Range) }?;
+        transaction.enable(RANGE_DETOUR.get_or_init(|| detour));
+    }
+    if timing.fade {
+        // SAFETY: cdecl with a `push ebp; mov ebp,esp` prologue; `0x522894` pushes (widget, f32).
+        let target = unsafe { core::mem::transmute::<usize, Fade>(at(FADE)) };
+        // SAFETY: as above.
+        let detour = unsafe { TypedDetour::new(target, fade_hook as Fade) }?;
+        transaction.enable(FADE_DETOUR.get_or_init(|| detour));
+    }
+    Ok(())
 }
 
 /// `text.rs` logged a new page on `object`: its reveal starts over.
@@ -265,7 +327,28 @@ extern "C" fn fade_hook(widget: usize, progress: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::fade_worth_logging;
+    use super::{Timing, fade_worth_logging, parse_timing};
+
+    #[test]
+    fn text_timing_picks_hooks_by_name() {
+        let all = Timing {
+            range: true,
+            fade: true,
+            frame: true,
+        };
+        let none = Timing {
+            range: false,
+            fade: false,
+            frame: false,
+        };
+        assert_eq!(parse_timing(None), (all, vec![]));
+        assert_eq!(parse_timing(Some("")), (none, vec![]));
+        assert_eq!(parse_timing(Some("range,fade,frame")), (all, vec![]));
+        assert_eq!(
+            parse_timing(Some(" fade , present")),
+            (Timing { fade: true, ..none }, vec!["present"])
+        );
+    }
 
     #[test]
     fn a_fade_logs_its_start_first_step_and_end() {
