@@ -919,9 +919,9 @@ impl<'a> Engine<'a> {
         // `_ms_out` sets the window's flag again (`0x650bb0` calls `0x65fed0(1)`), and the window shows as the
         // segment's reveal starts (recorder-wine-11 run 3: each show on the reveal's first frame).
         self.window.hidden = false;
-        self.message_window.show(true, time);
+        let shown = self.message_window.show(true, time);
         let plate = self.plate().map(str::to_owned);
-        self.message_window.show_name(plate.as_deref(), time);
+        self.message_window.show_name(plate.as_deref(), shown);
     }
 
     /// The name the speaker name plate shows: the page's speaker when the window's frame has a name box.
@@ -936,12 +936,9 @@ impl<'a> Engine<'a> {
         self.message_window.boxes(&self.window)
     }
 
-    /// The speaker name plate the frame last stepped shows: its name and alpha, none while it or the window is hidden.
+    /// The speaker name plate the frame last stepped shows: its name and alpha, none while it is hidden.
     #[must_use]
     pub fn name_plate(&self) -> Option<(&str, f32)> {
-        if self.window.hidden {
-            return None;
-        }
         self.message_window
             .name_plate(frame_time(self.frame.saturating_sub(1)))
     }

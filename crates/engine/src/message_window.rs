@@ -36,8 +36,13 @@ pub struct MessageWindow {
     /// The window's alpha tween, as `0x661df0` builds it: from the alpha it had, to 1 (shown) or 0 (hidden), from
     /// engine time `start`, easeOutSine.
     fade: Fade,
-    /// The speaker name plate's fade and the name it shows, kept through its hide. **Assumed**: the window's 0.3 s
-    /// easeOutSine; recorder-wine-14 saw the plate's show animated, not its curve.
+    /// The speaker name plate's fade and the name it shows, kept through its hide: easeOutExpo over 0.3 s, the tween
+    /// default (`0x63f860`), from the frame the window's own fade ends (recorder-wine-16: `0x662600` calls the window's
+    /// `0x661df0`, which returns once its fade has run, then the plate's `0x662330`).
+    ///
+    /// **Assumed**, the plate's open points in one place: the name glyphs show at the plate's alpha, as if composited
+    /// under frame elements 6 and 7 (recorder-wine-16 logged P on those elements and the glyph colour at full alpha in
+    /// 10 of 14 shows, but took no pixel capture), and so the plate shows alone for 0.3 s after the window hides.
     name_fade: Fade,
     name: Option<String>,
 }
@@ -50,8 +55,9 @@ struct Fade {
 }
 
 impl Fade {
-    fn alpha(&self, time: Micros) -> f32 {
-        use std::f32::consts::FRAC_PI_2;
+    /// The alpha at engine time `time` along `ease`, which maps the fade's progress to its share of the change; `from`
+    /// until the fade starts.
+    fn alpha(&self, time: Micros, ease: fn(f32) -> f32) -> f32 {
         let to = if self.shown { 1.0 } else { 0.0 };
         if time >= self.start + FADE {
             return to;
@@ -61,22 +67,41 @@ impl Fade {
             reason = "the fade lasts 300,000 us, far under 2^24"
         )]
         let progress = time.saturating_sub(self.start) as f32 / FADE as f32;
-        (to - self.from).mul_add((progress * FRAC_PI_2).sin(), self.from)
+        (to - self.from)
+            .mul_add(ease(progress), self.from)
+            .clamp(0.0, 1.0)
     }
 }
 
+/// easeOutSine (`0x640080`), the window's curve.
+fn out_sine(progress: f32) -> f32 {
+    (progress * std::f32::consts::FRAC_PI_2).sin()
+}
+
+/// easeOutExpo (`0x63f860`) in Caurina's form, `1.001 (1 - 2^(-10 t/d))`: the 1.001 overshoots just before the end,
+/// which [`Fade::alpha`]'s clamp cuts as the PC's alpha does.
+fn out_expo(progress: f32) -> f32 {
+    1.001 * (1.0 - (-10.0 * progress).exp2())
+}
+
 impl MessageWindow {
-    /// Starts showing (`shown`) or hiding the window at engine time `time`, from the alpha it has then. Nothing
-    /// starts when it already goes that way, as `0x661df0` returns when `[0x8912fc]` already equals `shown`.
-    pub fn show(&mut self, shown: bool, time: Micros) {
+    /// Starts showing (`shown`) or hiding the window at engine time `time`, from the alpha it has then, and returns
+    /// when `0x661df0` would return: once the fade has run. Nothing starts when it already goes that way, as
+    /// `0x661df0` returns at once when `[0x8912fc]` already equals `shown`. A hide hides the name plate after it.
+    pub fn show(&mut self, shown: bool, time: Micros) -> Micros {
         if self.fade.shown == shown {
-            return;
+            return time;
         }
         self.fade = Fade {
             start: time,
-            from: self.fade.alpha(time),
+            from: self.fade.alpha(time, out_sine),
             shown,
         };
+        let end = time + FADE;
+        if !shown {
+            self.show_name(None, end);
+        }
+        end
     }
 
     /// Shows or hides the window at once, as a load does.
@@ -89,7 +114,8 @@ impl MessageWindow {
     }
 
     /// Shows the name plate with `name`, or hides it on `None`, at engine time `time`, as the PC does at each
-    /// segment's reveal start (recorder-wine-14: `name_show` on `_ms_out`'s show frame, 7 of 8 hides there too).
+    /// segment's reveal start (recorder-wine-14: `name_show` on `_ms_out`'s show frame, 7 of 8 hides there too), once
+    /// the window's own show has returned.
     pub fn show_name(&mut self, name: Option<&str>, time: Micros) {
         if let Some(name) = name {
             self.name = Some(name.to_owned());
@@ -100,7 +126,7 @@ impl MessageWindow {
         }
         self.name_fade = Fade {
             start: time,
-            from: self.name_fade.alpha(time),
+            from: self.name_fade.alpha(time, out_expo),
             shown,
         };
     }
@@ -115,11 +141,11 @@ impl MessageWindow {
         };
     }
 
-    /// The name plate's name and alpha at engine time `time`, the window's alpha included (**assumed**: the plate
-    /// sits on the window); none while it is hidden.
+    /// The name plate's name and alpha at engine time `time`, its own and not the window's (`0x6505c0` sets frame
+    /// elements 6 and 7 to the plate's alpha alone); none while it is hidden.
     #[must_use]
     pub fn name_plate(&self, time: Micros) -> Option<(&str, f32)> {
-        let alpha = self.name_fade.alpha(time) * self.fade.alpha(time);
+        let alpha = self.name_fade.alpha(time, out_expo);
         let name = self.name.as_deref()?;
         (alpha > 0.0).then_some((name, alpha))
     }
@@ -142,7 +168,7 @@ impl MessageWindow {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        let alpha = self.fade.alpha(time);
+        let alpha = self.fade.alpha(time, out_sine);
         if alpha <= 0.0 || !allowed {
             self.complete = None;
             self.layers.clear();
@@ -395,12 +421,14 @@ mod tests {
     fn show_and_hide_fade_over_300_ms_on_an_out_sine() {
         let mut window = MessageWindow::default();
         assert!(
-            (window.fade.alpha(0)).abs() < f32::EPSILON,
+            (window.fade.alpha(0, super::out_sine)).abs() < f32::EPSILON,
             "hidden before any segment"
         );
 
         window.show(true, 1_000_000);
-        let alpha = |window: &MessageWindow, ms: u64| window.fade.alpha(1_000_000 + ms * 1000);
+        let alpha = |window: &MessageWindow, ms: u64| {
+            window.fade.alpha(1_000_000 + ms * 1000, super::out_sine)
+        };
         assert!(alpha(&window, 0).abs() < 1e-6);
         assert!((alpha(&window, 150) - 0.707).abs() < 1e-3, "sin(pi/4)");
         assert!((alpha(&window, 300) - 1.0).abs() < 1e-6);
@@ -456,39 +484,36 @@ mod tests {
     #[test]
     fn the_name_plate_shows_with_a_speaker_and_hides_at_the_next_segment_without_one() {
         let mut window = MessageWindow::default();
-        window.show(true, 0);
-        window.show_name(Some("A"), 0);
+        let shown = window.show(true, 0);
+        window.show_name(Some("A"), shown);
         let plate = |window: &MessageWindow, ms: u64| {
             window
                 .name_plate(ms * 1000)
                 .map(|(name, alpha)| (name.to_owned(), (alpha * 1000.0).round()))
         };
-        assert_eq!(plate(&window, 0), None, "fades in from nothing");
-        assert_eq!(
-            plate(&window, 150),
-            Some(("A".to_owned(), 500.0)),
-            "sin(pi/4) squared: plate and window"
-        );
-        assert_eq!(plate(&window, 300), Some(("A".to_owned(), 1000.0)));
+        assert_eq!(plate(&window, 300), None, "fades in from nothing");
+        assert_eq!(plate(&window, 600), Some(("A".to_owned(), 1000.0)));
 
-        window.show_name(Some("B"), 400_000);
+        let shown = window.show(true, 700_000);
+        assert_eq!(shown, 700_000, "an already shown window returns at once");
+        window.show_name(Some("B"), shown);
         assert_eq!(
-            plate(&window, 400),
+            plate(&window, 700),
             Some(("B".to_owned(), 1000.0)),
             "a new speaker swaps the name"
         );
 
-        window.show_name(None, 500_000);
+        window.show_name(None, 800_000);
         assert_eq!(
-            plate(&window, 650),
-            Some(("B".to_owned(), 293.0)),
+            plate(&window, 850),
+            Some(("B".to_owned(), 314.0)),
             "the hide keeps the name while it fades"
         );
-        assert_eq!(plate(&window, 800), None);
+        assert_eq!(plate(&window, 1100), None);
 
         window.cut_name(Some("C"));
         assert_eq!(
-            plate(&window, 800),
+            plate(&window, 1100),
             Some(("C".to_owned(), 1000.0)),
             "a load shows it at once"
         );
