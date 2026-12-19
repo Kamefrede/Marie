@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write as _};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -53,6 +53,8 @@ struct Pixels {
 /// A layer as a worker decodes it: tiles not yet uploaded.
 struct Decoded {
     fill: Option<[u8; 4]>,
+    /// The bytes this picture's texture memory takes on the Vita.
+    vita_bytes: usize,
     tiles: Vec<Pixels>,
     scale: f32,
     offset: [f32; 2],
@@ -94,6 +96,8 @@ struct Loader {
     done: mpsc::Receiver<(String, Result<Decoded, String>)>,
     workers: Vec<thread::JoinHandle<()>>,
     dzis: Arc<Mutex<BTreeSet<String>>>,
+    /// The bytes the uploaded pictures would take in the Vita's texture memory.
+    vita_bytes: usize,
 }
 
 impl Loader {
@@ -135,6 +139,7 @@ impl Loader {
             done,
             workers,
             dzis,
+            vita_bytes: 0,
         }
     }
 
@@ -160,6 +165,7 @@ impl Loader {
     }
 
     fn upload(&mut self, key: &str, decoded: Decoded) -> Result<Slot, String> {
+        self.vita_bytes += decoded.vita_bytes;
         if key.starts_with("mask:") {
             let tile = decoded.tiles.first().ok_or("a mask with no pixels")?;
             return Ok(Slot::Mask(self.renderer.upload(
@@ -236,6 +242,7 @@ fn decode(
                 .map_err(|error| format!("{path}: {error}"))?;
             Ok(Decoded {
                 fill: None,
+                vita_bytes: vita_rgba_bytes(image.width, image.height),
                 tiles: vec![whole(rgba, image.width, image.height)],
                 scale: 1.0,
                 offset: [0.0, 0.0],
@@ -269,11 +276,17 @@ fn decode_picture(
             let image = codec::decode_png(&read(vfs, &path)?, rgba)
                 .map_err(|error| format!("{path}: {error}"))?;
             let tile = whole(rgba, image.width, image.height);
-            Ok(fit(vec![tile], to_f32(image.width), to_f32(image.height)))
+            let bytes = vita_rgba_bytes(image.width, image.height);
+            Ok(fit(
+                vec![tile],
+                bytes,
+                to_f32(image.width),
+                to_f32(image.height),
+            ))
         }
         Kind::Dzi => {
-            let (tiles, width, height) = decode_dzi(vfs, packs, dzis, &path, rgba)?;
-            Ok(fit(tiles, to_f32(width), to_f32(height)))
+            let (tiles, bytes, width, height) = decode_dzi(vfs, packs, dzis, &path, rgba)?;
+            Ok(fit(tiles, bytes, to_f32(width), to_f32(height)))
         }
         Kind::Movie => Err(format!("movie layer, not yet: {path}")),
     }
@@ -292,6 +305,7 @@ fn decode_svg(
         svg::Picture::Fill(fill) => {
             return Ok(Decoded {
                 fill: Some(fill),
+                vita_bytes: 0,
                 tiles: Vec::new(),
                 scale: 1.0,
                 offset: [0.0, 0.0],
@@ -306,11 +320,12 @@ fn decode_svg(
     };
     let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
-    let (tiles, _, _) = decode_dzi(vfs, packs, dzis, &image, rgba)?;
-    let page = fit(Vec::new(), canvas[0], canvas[1]);
+    let (tiles, vita_bytes, _, _) = decode_dzi(vfs, packs, dzis, &image, rgba)?;
+    let page = fit(Vec::new(), 0, canvas[0], canvas[1]);
     let [left, top] = page.offset;
     Ok(Decoded {
         fill: None,
+        vita_bytes,
         tiles,
         scale: page.scale * placement.0,
         offset: [
@@ -327,7 +342,7 @@ fn decode_dzi(
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     rgba: &mut Vec<u8>,
-) -> Result<(Vec<Pixels>, u32, u32), String> {
+) -> Result<(Vec<Pixels>, usize, u32, u32), String> {
     let bytes = read(vfs, path)?;
     dzis.lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -337,9 +352,12 @@ fn decode_dzi(
         .levels
         .get(LEVEL)
         .ok_or_else(|| format!("{path} has no level {LEVEL}"))?;
-    let mut packed = match packs {
-        Some(dir) => Some(pack_tiles(dir, path)?.into_iter().flatten()),
-        None => None,
+    let (mut packed, mut vita_bytes) = match packs {
+        Some(dir) => {
+            let (tiles, bytes) = pack_tiles(dir, path)?;
+            (Some(tiles.into_iter().flatten()), bytes)
+        }
+        None => (None, 0),
     };
     let mut pixels = Vec::new();
     for (cell, name) in (0..).zip(&level.tiles) {
@@ -366,6 +384,7 @@ fn decode_dzi(
             Err(_) => codec::decode_png(&read(vfs, &format!("{stem}.png"))?, rgba),
         }
         .map_err(|error| format!("{stem}: {error}"))?;
+        vita_bytes += vita_rgba_bytes(image.width, image.height);
         pixels.push(Pixels {
             rgba: rgba.clone(),
             x,
@@ -374,24 +393,44 @@ fn decode_dzi(
             height: image.height,
         });
     }
-    Ok((pixels, dzi.width, dzi.height))
+    Ok((pixels, vita_bytes, dzi.width, dzi.height))
 }
 
-/// The BC-decoded tiles of `dzi`'s pack for level [`LEVEL`] in install folder `dir`, in grid order.
-fn pack_tiles(dir: &Path, dzi: &str) -> Result<Vec<Option<install::level::Rgba>>, String> {
+/// The BC-decoded tiles of `dzi`'s pack for level [`LEVEL`] in install folder `dir`, in grid order, and the bytes
+/// vita-app's texture memory for the pack takes: each tile at 16-byte alignment, in one 4 KiB-aligned block.
+fn pack_tiles(dir: &Path, dzi: &str) -> Result<(Vec<Option<install::level::Rgba>>, usize), String> {
     let pack = dir
         .join(dzi.trim_end_matches(".dzi"))
         .join(format!("{LEVEL}.mpk"));
     let file = fs::read(&pack).map_err(|error| format!("{}: {error}", pack.display()))?;
-    install::level::decode(&file).map_err(|error| format!("{}: {error}", pack.display()))
+    let header = format::pack::Pack::parse(&file, file.len())
+        .map_err(|error| format!("{}: {error}", pack.display()))?;
+    let bytes: usize = header
+        .tiles
+        .iter()
+        .map(|tile| tile.texture_len().next_multiple_of(16))
+        .sum();
+    let tiles =
+        install::level::decode(&file).map_err(|error| format!("{}: {error}", pack.display()))?;
+    Ok((tiles, bytes.max(16).next_multiple_of(VITA_PAGE)))
+}
+
+/// vita-app's uncached texture blocks are allocated in 4 KiB pages.
+const VITA_PAGE: usize = 4096;
+
+/// The bytes an RGBA texture takes on the Vita: rows padded to 8 texels, in its own 4 KiB-aligned block.
+fn vita_rgba_bytes(width: u32, height: u32) -> usize {
+    let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
+    usize::try_from(texels * 4).map_or(usize::MAX, |bytes| bytes.next_multiple_of(VITA_PAGE))
 }
 
 /// A page of `width` by `height` fit to the display's width and centred in the picture area.
-fn fit(tiles: Vec<Pixels>, width: f32, height: f32) -> Decoded {
+fn fit(tiles: Vec<Pixels>, vita_bytes: usize, width: f32, height: f32) -> Decoded {
     let scale = to_f32(WIDTH) / width;
     let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
     Decoded {
         fill: None,
+        vita_bytes,
         tiles,
         scale,
         offset: [0.0, top],
@@ -458,6 +497,12 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         ],
     );
     let mut engine = Engine::new(&exec, Vec::new(), white)?;
+    let frames_path = out.join("frames.csv");
+    let mut frames = BufWriter::new(
+        File::create(&frames_path)
+            .map_err(|error| format!("{}: {error}", frames_path.display()))?,
+    );
+    writeln!(frames, "frame,vita_bytes").map_err(|error| error.to_string())?;
     let mut written = 0;
     let end = loop {
         if engine.frame >= max_frames {
@@ -470,6 +515,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         }
         let list = engine.step(&mut writer, &mut loader)?;
         loader.renderer.submit(&list)?;
+        writeln!(frames, "{frame},{}", loader.vita_bytes).map_err(|error| error.to_string())?;
         let time = engine::frame_time(frame);
         let ended = engine.changes[written..]
             .iter()
@@ -512,6 +558,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         }
     };
     writer.finish().map_err(|error| error.to_string())?;
+    frames.flush().map_err(|error| error.to_string())?;
     summarise(&engine, &end);
     let dzis = loader.stop();
     let mut list = String::new();
