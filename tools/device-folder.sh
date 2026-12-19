@@ -4,14 +4,14 @@
 #   tools/device-folder.sh GAME_DIR RUNS_DIR OUT_DIR
 #
 # GAME_DIR holds the player's data1.dat-data4.dat. RUNS_DIR has one folder per run; each holds that run's control files
-# as vita-app reads them (load.dat, inputs.txt, play.txt, save.txt, frames.txt, shots.txt, global.dat), art-bench's
+# as vita-app reads them (load.dat, inputs.txt, play.txt, save.txt, frames.txt, shots.txt, compare.txt, global.dat), art-bench's
 # plan.txt with its packs/ and replay/ folders, and a
 # pictures.txt: every picture the run requests, from `marie`'s pictures.txt of the same run on the desktop (several
 # runs' lists may be concatenated).
 # OUT_DIR gets:
 #   common/    pushed once: data1-4.dat (links to GAME_DIR) and install/, the picture packs and movies for the union of
 #              every run's pictures.txt (`tools vita-install --pictures`)
-#   runs/NAME/ each run's control files, pushed before that run (files of the previous run that this one lacks must be moved away first)
+#   runs/NAME/ each run's control files, pushed before that run by `tools/hw-session.sh stage`, which first moves the previous run's away
 #   pictures.txt the union, and manifest.sha256: SHA-256 of every file under common/ and runs/
 # The Vita needs all four archives: vita-app merges data1-3 under data4 only when all three are there, and sound
 # (BGM, SE, voice) reads data1 and data2. The packs replace only DZI tiles; SVGs, PNGs and masks stay in the archives.
@@ -20,7 +20,7 @@ set -euo pipefail
 (($# == 3)) || { sed -n 4,19p "$0" >&2; exit 2; }
 game="$(realpath "$1")" runs="$(realpath "$2")" out="$(realpath -m "$3")"
 tools="${TOOLS:-$(dirname "$0")/../target/release/tools}"
-control=(load.dat inputs.txt play.txt save.txt frames.txt shots.txt global.dat plan.txt)
+control=(load.dat inputs.txt play.txt save.txt frames.txt shots.txt compare.txt global.dat plan.txt)
 
 for n in 1 2 3 4; do [[ -f "$game/data$n.dat" ]] || { echo "no data$n.dat in $game" >&2; exit 1; }; done
 shopt -s nullglob
