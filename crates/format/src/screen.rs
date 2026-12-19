@@ -44,6 +44,9 @@ pub enum Kind {
         opacity: f32,
         children: Vec<Node>,
     },
+    /// An `<animateTransform type='scale' additive='sum'>` in a group: the group's scale over time, after its own
+    /// transform. It draws nothing.
+    Scale(Animate),
     /// `ui:button`: the hit box and each state attribute (`off`, `off_focus`, ...) with the `#id` it shows.
     Button {
         rect: [f32; 4],
@@ -51,7 +54,7 @@ pub enum Kind {
     },
 }
 
-/// An `<animate attributeName='opacity'>`: `values` at `key_times` (fractions of `dur`), linear between them.
+/// An `<animate attributeName='opacity'>` or a scale `<animateTransform>`: `values` at `key_times` (fractions of `dur`), linear between them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Animate {
     /// Seconds.
@@ -168,6 +171,9 @@ pub fn parse(text: &str) -> Result<Screen, String> {
             ),
             "g" => open.push((Some((body, defined)), Vec::new())),
             "image" | "ui:button" => push(&mut open, leaf(name, body)?),
+            "animateTransform" if attribute(body, "type") == Some("scale") => {
+                push(&mut open, Kind::Scale(animate(body)?));
+            }
             "use" => {
                 let (kind, after) = use_element(body, rest, empty)?;
                 rest = after;
@@ -235,6 +241,10 @@ fn opacity_animate(body: &str) -> Result<Animate, String> {
     if attribute(body, "attributeName") != Some("opacity") {
         return Err("an <animate> not on opacity".to_owned());
     }
+    animate(body)
+}
+
+fn animate(body: &str) -> Result<Animate, String> {
     let list = |name| -> Result<Vec<f32>, String> {
         attribute(body, name)
             .ok_or_else(|| format!("an <animate> without {name}"))?

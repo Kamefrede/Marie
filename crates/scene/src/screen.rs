@@ -52,7 +52,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                     .states
                     .extend(states.iter().filter_map(|(_, href)| href.strip_prefix('#'))),
                 Kind::Group { children, .. } => self.collect_states(children),
-                Kind::Image { .. } | Kind::Use { .. } => {}
+                Kind::Image { .. } | Kind::Use { .. } | Kind::Scale(_) => {}
             }
         }
     }
@@ -108,7 +108,19 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 transform,
                 opacity: own,
                 children,
-            } => self.nodes(children, then(at, *transform), opacity * own, clock),
+            } => {
+                let grown = children.iter().find_map(|child| match &child.kind {
+                    Kind::Scale(animate) => Some(value(animate, clock)),
+                    _ => None,
+                });
+                let scale = grown.map_or(Transform::IDENTITY, |grown| Transform {
+                    scale: [grown; 2],
+                    offset: [0.0; 2],
+                });
+                let inner = then(then(at, *transform), scale);
+                self.nodes(children, inner, opacity * own, clock);
+            }
+            Kind::Scale(_) => {}
             Kind::Button { states, .. } => {
                 let (wanted, since) = (self.state)(node.id.as_deref().unwrap_or_default());
                 let shown = states
@@ -123,7 +135,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
     }
 }
 
-/// `animate`'s opacity `seconds` after it began.
+/// `animate`'s value `seconds` after it began.
 fn value(animate: &Animate, seconds: f32) -> f32 {
     let last = animate.values.last().copied().unwrap_or(1.0);
     if animate.dur <= 0.0 {
@@ -233,6 +245,26 @@ mod tests {
             vec![frame, a("./a_n.png", false), a("./a_o.png", true)]
         );
         assert_eq!(resolve(&screen, |_| ("off_over", 0.0)).len(), 2);
+    }
+
+    #[test]
+    fn an_over_scale_grows_its_group_about_the_translated_centre() {
+        let screen = format::screen::parse(
+            "<svg width='16px' height='16px'>
+            <ui:button id='a_btn' x='0' y='0' width='8' height='8' off='#a_over'/>
+            <g id='a_over' transform='translate(4,4)'>
+              <animateTransform attributeName='transform' type='scale' begin='0' dur='1' keyTimes='0;1' values='1;2' fill='freeze' additive='sum'/>
+              <g transform='translate(-4,-4)'>
+                <image x='0' y='0' width='8' height='8' xlink:href='./a.png'/>
+              </g>
+            </g>
+            </svg>",
+        )
+        .unwrap();
+        let rect = |seconds| resolve(&screen, |_| ("off", seconds))[0].rect;
+        assert_eq!(rect(0.0), [0.0, 0.0, 8.0, 8.0]);
+        assert_eq!(rect(0.5), [-2.0, -2.0, 10.0, 10.0]);
+        assert_eq!(rect(3.0), [-4.0, -4.0, 12.0, 12.0]);
     }
 
     #[test]
