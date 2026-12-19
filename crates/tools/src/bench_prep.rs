@@ -24,7 +24,7 @@ pub const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_i
 const KBPS_PER_CHANNEL: u32 = 96;
 /// H.264 High 3.1 at the source's size, 30 fps CFR, AAC-LC stereo: the encode `research/vita-port-lessons.md`
 /// "Movies" records. 800x600 needs level 3.1.
-const H264_ARGS: [&str; 22] = [
+pub const H264_ARGS: [&str; 22] = [
     "-c:v",
     "libx264",
     "-preset",
@@ -48,7 +48,7 @@ const H264_ARGS: [&str; 22] = [
     "-maxrate",
     "4M",
 ];
-const AAC_ARGS: [&str; 6] = ["-c:a", "aac", "-b:a", "128k", "-ac", "2"];
+pub const AAC_ARGS: [&str; 6] = ["-c:a", "aac", "-b:a", "128k", "-ac", "2"];
 /// How far a decoded AAC or MP3 stream may lag the original: encoder delay plus decoder priming.
 const MAX_AUDIO_LAG: usize = 4096;
 
@@ -456,7 +456,7 @@ fn movie(out: &Path, webm: &Path) -> Result<Vec<serde_json::Value>, String> {
 }
 
 /// Runs ffprobe with plain, keyless output and returns its standard output.
-fn ffprobe(args: &[&str]) -> Result<String, String> {
+pub fn ffprobe(args: &[&str]) -> Result<String, String> {
     let output = Command::new("ffprobe")
         .args(["-v", "error", "-of", "default=noprint_wrappers=1:nokey=1"])
         .args(args)

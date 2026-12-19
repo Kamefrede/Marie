@@ -3,7 +3,8 @@
 //! (`trace.jsonl`) and the frame each picture change ends on (`change-N.ppm`). With `--packs <install dir>`, DZI tiles
 //! come from the Vita picture packs `tools vita-install` wrote, BC-decoded as the Vita's GPU samples them, so the
 //! desktop frames can be compared with the Vita's. `pictures.txt` lists every DZI the run read, lookahead requests
-//! included: the install set `tools vita-install --pictures` converts for a device folder that covers the same run.
+//! included, and every movie a picture names: the install set `tools vita-install --pictures` converts for a device
+//! folder that covers the same run.
 //! `audio.wav` is the run's sound mix, one frame's 1/30 s per frame, and `audio.csv` where each sound starts in it.
 //! Pictures and sound read `data4` alone, or with `--pc <PC game dir>` that copy's `data1`-`data3` merged under it.
 //! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
@@ -356,7 +357,12 @@ fn decode_picture(
             let (tiles, bytes, width, height) = decode_dzi(vfs, packs, dzis, &path, rgba)?;
             Ok(fit(tiles, bytes, to_f32(width), to_f32(height)))
         }
-        Kind::Movie => Err(format!("movie layer, not yet: {path}")),
+        Kind::Movie => {
+            dzis.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(path.clone());
+            Err(format!("movie layer, not yet: {path}"))
+        }
     }
 }
 
@@ -789,7 +795,7 @@ fn trace_writer(exec: &Exec, out: &Path) -> Result<Writer<BufWriter<File>>, Stri
     ))
 }
 
-/// Lists every DZI the run read in `pictures.txt`: the install set `tools vita-install --pictures` converts.
+/// Lists every DZI and movie the run read in `pictures.txt`: the install set `tools vita-install --pictures` converts.
 fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
     let mut list = String::new();
     for dzi in dzis {
@@ -798,7 +804,10 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
     }
     let path = out.join("pictures.txt");
     fs::write(&path, list).map_err(|error| format!("{}: {error}", path.display()))?;
-    println!("{} DZIs read, listed in pictures.txt", dzis.len());
+    println!(
+        "{} DZIs and movies read, listed in pictures.txt",
+        dzis.len()
+    );
     Ok(())
 }
 

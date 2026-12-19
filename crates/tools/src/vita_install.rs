@@ -1,14 +1,19 @@
 //! `vita-install` and `vita-install-check`: the install crate's picture conversion and its decode check, timed.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+use res::{Source, Storage, Vfs};
+
+use crate::bench_prep::{AAC_ARGS, H264_ARGS, ffmpeg, ffprobe};
 
 pub struct Options {
     /// Convert every `stride`-th DZI only; 1 converts them all.
     pub stride: usize,
     pub check: bool,
-    /// Convert only these DZIs (archive paths, from `--picture` or a `--pictures` file with one per line, as `marie`'s
-    /// `pictures.txt`); empty converts them all.
+    /// Convert only these DZIs and movies (archive paths, from `--picture` or a `--pictures` file with one per line, as
+    /// `marie`'s `pictures.txt`); empty converts every DZI and no movie.
     pub pictures: Vec<String>,
 }
 
@@ -84,12 +89,85 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
         summary.failed.len(),
         started.elapsed().as_secs_f64()
     );
+    let movies = movies(&vfs, &options.pictures, out)?;
     for failure in &summary.failed {
         eprintln!("{failure}");
     }
     if summary.failed.is_empty() {
+        println!("{movies}");
         Ok(())
     } else {
         Err(format!("{} packs failed", summary.failed.len()))
     }
+}
+
+/// Converts each listed `.webm` to H.264 MP4 at `<out>/<archive path>.mp4`, which `SceAvPlayer` plays: the encode
+/// `tools bench-prep` measured on hardware (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent
+/// movie stays video only. Returns the summary line.
+fn movies(vfs: &Vfs<impl Storage>, pictures: &[String], out: &Path) -> Result<String, String> {
+    let started = Instant::now();
+    let (mut converted, mut skipped, mut bytes) = (0, 0, 0);
+    for path in pictures.iter().filter(|path| {
+        Path::new(path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("webm"))
+    }) {
+        let mp4 = out.join(path).with_extension("mp4");
+        if mp4.exists() {
+            skipped += 1;
+            continue;
+        }
+        let entry = vfs
+            .lookup(path)
+            .ok_or_else(|| format!("{path}: not in the archives"))?;
+        let len = usize::try_from(entry.read_len()).map_err(|_| format!("{path}: too large"))?;
+        let webm = mp4.with_extension("webm.part");
+        if let Some(dir) = mp4.parent() {
+            fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        }
+        let mut bytes_read = vfs.read(entry, 0, len)?;
+        bytes_read.truncate(entry.size as usize);
+        fs::write(&webm, bytes_read).map_err(|error| format!("{}: {error}", webm.display()))?;
+        let result = encode(&webm, &mp4);
+        fs::remove_file(&webm).map_err(|error| format!("{}: {error}", webm.display()))?;
+        result?;
+        bytes += fs::metadata(&mp4)
+            .map_err(|error| format!("{}: {error}", mp4.display()))?
+            .len();
+        converted += 1;
+    }
+    Ok(format!(
+        "movies: {converted} converted ({bytes} bytes), {skipped} skipped as present, {:.1} s",
+        started.elapsed().as_secs_f64()
+    ))
+}
+
+fn encode(webm: &Path, mp4: &Path) -> Result<(), String> {
+    let source = utf8(webm)?;
+    let has_audio = !ffprobe(&[
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index",
+        source,
+    ])?
+    .trim()
+    .is_empty();
+    // Written beside the final name, then renamed, so an interrupted run leaves no MP4 a rerun would skip.
+    let partial: PathBuf = mp4.with_extension("mp4.part");
+    let mut args = vec!["-i", source];
+    args.extend(H264_ARGS);
+    if has_audio {
+        args.extend(AAC_ARGS);
+    } else {
+        args.push("-an");
+    }
+    args.extend(["-movflags", "+faststart", "-f", "mp4", utf8(&partial)?]);
+    ffmpeg(&args)?;
+    fs::rename(&partial, mp4).map_err(|error| format!("{}: {error}", mp4.display()))
+}
+
+fn utf8(path: &Path) -> Result<&str, String> {
+    path.to_str()
+        .ok_or_else(|| format!("{}: not UTF-8", path.display()))
 }
