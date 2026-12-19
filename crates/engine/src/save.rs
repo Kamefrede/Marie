@@ -159,6 +159,8 @@ impl Engine<'_> {
         self.held = save.scene.into();
         if self.restoring == 0 {
             self.message_window.cut(true);
+            let plate = self.plate().map(str::to_owned);
+            self.message_window.cut_name(plate.as_deref());
         }
         self.ahead = self.look_ahead(pictures);
         Ok(())

@@ -919,6 +919,24 @@ impl<'a> Engine<'a> {
         // segment's reveal starts (recorder-wine-11 run 3: each show on the reveal's first frame).
         self.window.hidden = false;
         self.message_window.show(true, time);
+        let plate = self.plate().map(str::to_owned);
+        self.message_window.show_name(plate.as_deref(), time);
+    }
+
+    /// The name the speaker name plate shows: the page's speaker when the window shows the frame with a name box.
+    fn plate(&self) -> Option<&str> {
+        let framed = self.window.frame.as_deref() == Some(message_window::NAME_FRAME);
+        self.speaker.as_deref().filter(|_| framed)
+    }
+
+    /// The speaker name plate the frame last stepped shows: its name and alpha, none while it or the window is hidden.
+    #[must_use]
+    pub fn name_plate(&self) -> Option<(&str, f32)> {
+        if self.window.hidden {
+            return None;
+        }
+        self.message_window
+            .name_plate(frame_time(self.frame.saturating_sub(1)))
     }
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
@@ -1391,6 +1409,8 @@ impl<'a> Engine<'a> {
                 // A save is taken at a key wait, after the `_ms_out` that showed the window.
                 self.window.hidden = false;
                 self.message_window.cut(true);
+                let plate = self.plate().map(str::to_owned);
+                self.message_window.cut_name(plate.as_deref());
             }
         }
         while self.apply_one(time, sink, pictures) {}

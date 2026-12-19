@@ -129,6 +129,16 @@ pub const MESSAGE: Frame = Frame {
     line_height: 25,
 };
 
+/// The `normal` frame's name box: container `[203, 444, 491, 469]`, wrap 288, the page's 25 px (recorder-wine-14
+/// `text_place`).
+pub const NAME: Frame = Frame {
+    left: 203,
+    top: 444,
+    height: 25,
+    wrap: 288,
+    line_height: 25,
+};
+
 /// Where the text block sits in its container's height.
 ///
 /// It is the high nibble of message 173's flags, which `0x650fb0` stores and the line placer `0x672430` passes to
@@ -518,6 +528,9 @@ pub struct Window {
     quads: Vec<Quad>,
     /// The record each of [`Window::quads`] draws.
     quad_records: Vec<usize>,
+    /// The speaker name the plate was laid out for, and its quads.
+    shown_name: Option<String>,
+    name_quads: Vec<Quad>,
     /// The glyphs' fill colour, red, green and blue 0 to 1: `<message color>`'s.
     pub colour: [f32; 3],
 }
@@ -559,6 +572,8 @@ impl Window {
             records: Vec::new(),
             quads: Vec::new(),
             quad_records: Vec::new(),
+            shown_name: None,
+            name_quads: Vec::new(),
             colour: [1.0; 3],
         })
     }
@@ -585,31 +600,28 @@ impl Window {
             .map_err(|error| format!("page of messages {messages:?}: {error:?}"))
     }
 
-    /// Adds the page of `messages` to the frame's display pass. True when the page changed since the last frame and
-    /// was laid out again into [`Window::records`].
-    ///
-    /// # Errors
-    /// As [`Window::typeset`] and [`Window::upload`].
-    pub fn draw<R: gfx::Renderer>(
-        &mut self,
-        exec: &format::exec::Exec,
-        messages: &[u32],
-        align: Align,
-        reveal: Reveal,
-        list: &mut gfx::DrawList,
-        renderer: &mut R,
-    ) -> Result<bool, String>
-    where
-        R::Error: core::fmt::Debug,
-    {
-        let changed = self.typeset(exec, messages, align)?;
-        self.upload(renderer)?;
-        self.extend(list, reveal);
-        Ok(changed)
+    /// Lays out the speaker `name` in the [`NAME`] box, the block centred in its width: the PC's block sat at the
+    /// box's middle for the one name width recorder-wine-14 saw, so centring is **assumed**.
+    fn name_records(&mut self, name: &str) -> Result<Vec<Record>, String> {
+        let items: Vec<Item> = name.chars().map(|c| Item::Char(u32::from(c))).collect();
+        let mut records = self
+            .typesetter
+            .page(&items, NAME, Align::Top)
+            .map_err(|error| format!("name plate: {error:?}"))?;
+        let right = records.iter().map(|record| record.pen[2]).max();
+        let width = right.map_or(0, |right| right - NAME.left);
+        let shift = (NAME.wrap - width) / 2;
+        for record in &mut records {
+            for x in [0, 2] {
+                record.pen[x] += shift;
+                record.ink[x] += shift;
+            }
+        }
+        Ok(records)
     }
 
-    /// Lays out the page of `messages` and rasterises its new glyphs into the atlas, when the page changed since the
-    /// last call. True when it changed.
+    /// Lays out the page of `messages` and the plate's `name`, and rasterises their new glyphs into one atlas, when
+    /// either changed since the last call. True when the page changed.
     ///
     /// # Errors
     /// As [`Window::records`], or when the atlas fails to rasterise.
@@ -618,20 +630,31 @@ impl Window {
         exec: &format::exec::Exec,
         messages: &[u32],
         align: Align,
+        name: Option<&str>,
     ) -> Result<bool, String> {
-        if messages == self.shown && align == self.shown_align {
+        let page_changed = messages != self.shown || align != self.shown_align;
+        if !page_changed && name == self.shown_name.as_deref() {
             return Ok(false);
         }
-        self.records = self.records(exec, messages, align)?;
-        self.quads = self
+        if page_changed {
+            self.records = self.records(exec, messages, align)?;
+        }
+        let name_records = match name {
+            Some(name) => self.name_records(name)?,
+            None => Vec::new(),
+        };
+        // The page and the name are packed together, so a full atlas cleared for the page keeps the name's glyphs.
+        let both: Vec<Record> = self.records.iter().chain(&name_records).copied().collect();
+        let mut quads = self
             .typesetter
-            .quads(
-                &self.records,
-                self.atlases[self.front],
-                DISPLAY_SCALE,
-                self.offset,
-            )
+            .quads(&both, self.atlases[self.front], DISPLAY_SCALE, self.offset)
             .map_err(|error| format!("page of messages {messages:?}: {error:?}"))?;
+        let inked =
+            |record: &Record| record.ink[2] > record.ink[0] && record.ink[3] > record.ink[1];
+        let page_quads = self.records.iter().filter(|record| inked(record)).count();
+        self.name_quads = quads.split_off(page_quads);
+        self.quads = quads;
+        self.shown_name = name.map(str::to_owned);
         self.quad_records = self
             .records
             .iter()
@@ -642,7 +665,7 @@ impl Window {
         messages.clone_into(&mut self.shown);
         self.shown_align = align;
         self.unuploaded = true;
-        Ok(true)
+        Ok(page_changed)
     }
 
     /// Rasterises up to `budget` glyphs of `messages` ahead of their page, so its [`Window::typeset`] finds them in
@@ -696,22 +719,29 @@ impl Window {
         renderer
             .update(texture, self.typesetter.atlas.rgba())
             .map_err(|error| format!("glyph atlas: {error:?}"))?;
-        for quad in &mut self.quads {
+        for quad in self.quads.iter_mut().chain(&mut self.name_quads) {
             quad.source = Source::Texture(texture);
         }
         Ok(())
     }
 
-    /// Adds the shown page's quads, as far as `reveal` shows them, to the frame's display pass.
-    pub fn extend(&self, list: &mut gfx::DrawList, reveal: Reveal) {
+    /// Adds the shown page's quads, as far as `reveal` shows them, and the name plate's at `name_alpha` to the frame's
+    /// display pass. The plate is drawn in the page's colour with no edge, both **assumed** (not yet measured).
+    pub fn extend(&self, list: &mut gfx::DrawList, reveal: Reveal, name_alpha: f32) {
         let Some(display) = display(list) else {
             return;
         };
+        let [red, green, blue] = self.colour;
+        if name_alpha > 0.0 {
+            display.extend(self.name_quads.iter().map(|quad| Quad {
+                colour: [red, green, blue, name_alpha],
+                ..*quad
+            }));
+        }
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
             let alpha = reveal.alpha(record);
             if alpha > 0.0 {
                 let mut shown = *quad;
-                let [red, green, blue] = self.colour;
                 shown.colour = [red, green, blue, alpha];
                 display.push(shown);
             }

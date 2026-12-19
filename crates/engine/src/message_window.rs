@@ -19,6 +19,8 @@ const TOP: f32 = 2.0;
 const OPACITY: f32 = 0.8;
 /// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
 const FADE: Micros = 300_000;
+/// The frame whose art has a name box: `normal`'s [203, 444, 491, 469] (recorder-wine-14 `text_place`).
+pub const NAME_FRAME: &str = "normal";
 
 #[derive(Default)]
 pub struct MessageWindow {
@@ -35,6 +37,10 @@ pub struct MessageWindow {
     /// The window's alpha tween, as `0x661df0` builds it: from the alpha it had, to 1 (shown) or 0 (hidden), from
     /// engine time `start`, easeOutSine.
     fade: Fade,
+    /// The speaker name plate's fade and the name it shows, kept through its hide. **Assumed**: the window's 0.3 s
+    /// easeOutSine; recorder-wine-14 saw the plate's show animated, not its curve.
+    name_fade: Fade,
+    name: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -81,6 +87,42 @@ impl MessageWindow {
             from: if shown { 1.0 } else { 0.0 },
             shown,
         };
+    }
+
+    /// Shows the name plate with `name`, or hides it on `None`, at engine time `time`, as the PC does at each
+    /// segment's reveal start (recorder-wine-14: `name_show` on `_ms_out`'s show frame, 7 of 8 hides there too).
+    pub fn show_name(&mut self, name: Option<&str>, time: Micros) {
+        if let Some(name) = name {
+            self.name = Some(name.to_owned());
+        }
+        let shown = name.is_some();
+        if self.name_fade.shown == shown {
+            return;
+        }
+        self.name_fade = Fade {
+            start: time,
+            from: self.name_fade.alpha(time),
+            shown,
+        };
+    }
+
+    /// Shows the name plate with `name`, or hides it, at once, as a load does.
+    pub fn cut_name(&mut self, name: Option<&str>) {
+        self.name = name.map(str::to_owned);
+        self.name_fade = Fade {
+            start: 0,
+            from: if name.is_some() { 1.0 } else { 0.0 },
+            shown: name.is_some(),
+        };
+    }
+
+    /// The name plate's name and alpha at engine time `time`, the window's alpha included (**assumed**: the plate
+    /// sits on the window); none while it is hidden.
+    #[must_use]
+    pub fn name_plate(&self, time: Micros) -> Option<(&str, f32)> {
+        let alpha = self.name_fade.alpha(time) * self.fade.alpha(time);
+        let name = self.name.as_deref()?;
+        (alpha > 0.0).then_some((name, alpha))
     }
 
     /// Whether the window is shown or showing.
@@ -319,6 +361,47 @@ mod tests {
         window.cut(true);
         assert!(
             (alpha(&window, 0) - 1.0).abs() < 1e-6,
+            "a load shows it at once"
+        );
+    }
+
+    #[test]
+    fn the_name_plate_shows_with_a_speaker_and_hides_at_the_next_segment_without_one() {
+        let mut window = MessageWindow::default();
+        window.show(true, 0);
+        window.show_name(Some("A"), 0);
+        let plate = |window: &MessageWindow, ms: u64| {
+            window
+                .name_plate(ms * 1000)
+                .map(|(name, alpha)| (name.to_owned(), (alpha * 1000.0).round()))
+        };
+        assert_eq!(plate(&window, 0), None, "fades in from nothing");
+        assert_eq!(
+            plate(&window, 150),
+            Some(("A".to_owned(), 500.0)),
+            "sin(pi/4) squared: plate and window"
+        );
+        assert_eq!(plate(&window, 300), Some(("A".to_owned(), 1000.0)));
+
+        window.show_name(Some("B"), 400_000);
+        assert_eq!(
+            plate(&window, 400),
+            Some(("B".to_owned(), 1000.0)),
+            "a new speaker swaps the name"
+        );
+
+        window.show_name(None, 500_000);
+        assert_eq!(
+            plate(&window, 650),
+            Some(("B".to_owned(), 293.0)),
+            "the hide keeps the name while it fades"
+        );
+        assert_eq!(plate(&window, 800), None);
+
+        window.cut_name(Some("C"));
+        assert_eq!(
+            plate(&window, 800),
+            Some(("C".to_owned(), 1000.0)),
             "a load shows it at once"
         );
     }

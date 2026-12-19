@@ -952,9 +952,13 @@ impl TextLog {
         let (page, reveal) = (&engine.page, engine.reveal());
         let frame = engine.frame.saturating_sub(1);
         self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
+        let name = engine.name_plate();
         let changed = self
             .window
-            .draw(exec, page, engine.align, reveal, list, renderer)?;
+            .typeset(exec, page, engine.align, name.map(|(name, _)| name))?;
+        self.window.upload(renderer)?;
+        self.window
+            .extend(list, reveal, name.map_or(0.0, |(_, alpha)| alpha));
         self.labels
             .draw(&engine.choice_screen.labels, list, renderer)?;
         let records = if page.is_empty() {
