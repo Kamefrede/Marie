@@ -1116,6 +1116,8 @@ dependencies = [
  "format",
  "serde_json",
  "texpresso",
+ "trace",
+ "vm",
 ]
 
 [[package]]

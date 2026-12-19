@@ -1,0 +1,78 @@
+//! The game archives in a directory, mounted in order into one merged index.
+
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
+use format::cfi::RotateKey;
+use format::libp::{Header, IndexBuilder, MergedIndex};
+
+/// Dies irae's archives with their rotate keys: `data1`-`data3` are Amantes amentes, `data4` Acta est Fabula.
+const ARCHIVES: [(&str, RotateKey); 4] = [
+    ("data1.dat", RotateKey::AMANTES_AMENTES),
+    ("data2.dat", RotateKey::AMANTES_AMENTES),
+    ("data3.dat", RotateKey::AMANTES_AMENTES),
+    ("data4.dat", RotateKey::ACTA_EST_FABULA),
+];
+
+pub struct Archives {
+    files: Vec<(File, RotateKey)>,
+    index: MergedIndex,
+    /// The archive names found and mounted, in mount order.
+    pub mounted: Vec<&'static str>,
+}
+
+impl Archives {
+    /// Mounts every Dies irae archive present in `dir`, skipping absent ones.
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        let mut builder = IndexBuilder::new();
+        let mut files = Vec::new();
+        let mut mounted = Vec::new();
+        for (name, key) in ARCHIVES {
+            let path = dir.join(name);
+            let Ok(file) = File::open(&path) else {
+                continue;
+            };
+            let mut first = [0u8; Header::LEN];
+            file.read_exact_at(&mut first, 0)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            key.decrypt(0, &mut first);
+            let header =
+                Header::parse(&first).map_err(|error| format!("{}: {error}", path.display()))?;
+            let len =
+                usize::try_from(header.index_read_len()).map_err(|error| error.to_string())?;
+            let mut index = vec![0; len];
+            file.read_exact_at(&mut index, 0)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            key.decrypt(0, &mut index);
+            builder
+                .mount(&index)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            files.push((file, key));
+            mounted.push(name);
+        }
+        if files.is_empty() {
+            return Err(format!("no data1.dat..data4.dat in {}", dir.display()));
+        }
+        Ok(Self {
+            files,
+            index: builder.finish(),
+            mounted,
+        })
+    }
+
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        let entry = self
+            .index
+            .lookup(path)
+            .ok_or_else(|| format!("{path} is not in the archives"))?;
+        let (file, key) = &self.files[usize::from(entry.archive)];
+        let mut bytes =
+            vec![0; usize::try_from(entry.read_len()).map_err(|error| error.to_string())?];
+        file.read_exact_at(&mut bytes, entry.offset)
+            .map_err(|error| format!("{path}: {error}"))?;
+        key.decrypt(entry.offset, &mut bytes);
+        bytes.truncate(entry.size as usize);
+        Ok(bytes)
+    }
+}

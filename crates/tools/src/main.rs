@@ -13,11 +13,21 @@
 //!
 //! `tools text-diff <a.jsonl> <b.jsonl>` compares the text layout two recorder traces logged: pages, line breaks and
 //! positions. It fails when a paired page differs or no page pairs up.
+//!
+//! `tools vm-run <data-dir> <out.jsonl> <frames>` runs the 18+ script headless from label `main`, with stub natives
+//! and auto-advanced waits, for at most `frames` frames, and writes Marie's behaviour trace.
+//!
+//! `tools trace-align <marie.jsonl> <reference.jsonl>` lines that trace's script calls, natives and tags up against a
+//! recorder trace and reports the first mismatch.
 
+mod archives;
 mod bench_prep;
 mod global_save;
 mod scene_frame;
+mod tag_text;
 mod text_diff;
+mod trace_align;
+mod vm_run;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -47,10 +57,17 @@ fn main() -> ExitCode {
                 Err(error) => Err(error),
             }
         }
+        Some((command, [dir, out, frames])) if command == "vm-run" => frames
+            .parse()
+            .map_err(|_| format!("bad frame count {frames}"))
+            .and_then(|frames| vm_run::run(&PathBuf::from(dir), &PathBuf::from(out), frames)),
+        Some((command, [marie, reference])) if command == "trace-align" => {
+            trace_align::run(&PathBuf::from(marie), &PathBuf::from(reference))
+        }
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> | tools trace-align <marie.jsonl> <reference.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
