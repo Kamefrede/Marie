@@ -52,6 +52,7 @@ visible and fenced.
 | `platform-desktop` | Desktop `Platform`: files, threads with decrypt and decode workers, cpal audio, winit window or headless, gilrs pads. The `marie` binary | `engine`, `render-wgpu`, `codec`, winit, cpal, gilrs | — |
 | `platform-vita` | **The platform's unsafe crate.** SDK bindings from `vitasdk-sys`, with our own bindgen run only for what it lacks. `gfx::Renderer` on GXM. sceIo storage, audio out, pad and touch, sceAvPlayer. Thread creation with priority and core affinity. The compare-mode frame readback (§4.4). The `eboot` binary | `engine`, `gfx`, `codec` | expose raw pointers past its API |
 | `tools` | Desktop-only bins: the trace reader, aligner and differ (`trace diff`), `frame compare`, archive lister, the tag sweeps of §7, the draw-list builder of build step 3 (§5) | anything desktop, `serde_json` | ship |
+| `install` | The PC-side install step, shipped in the desktop build: the player's archives to the Vita install folder. Today the picture packs ([picture-pack](../research/picture-pack.md)) and their manifest | `format`, `codec`, `res`, texpresso, `lz4_flex`, `sha2` | run on the Vita |
 | `art-bench` | The art benchmark Vita app (§5), and the PC glyph check it runs on the Vita and the desktop | `platform-vita`, `format`, `codec`, `glyph`, `res` | — |
 
 The graph, written as "crate <- the crates that depend on it". The reference recorder (§4.1) is its own Rust crate
@@ -68,9 +69,9 @@ glyph   <- art-bench (the atlas fill in scene's platforms later)
 
 `trace` has no dependencies, so the eboot never links `serde_json`. Only `tools` reads traces.
 
-One piece is deferred: the **installer** that converts the movies to H.264 (§2.2). Which crate owns it, and whether it
-runs on the PC before copying or on the Vita, is defined after the art benchmark. The benchmark decides whether pictures
-and audio are converted too, and that decides the installer's whole job.
+The **installer** is `install`. It runs on the player's PC, inside the desktop build, and writes the Vita install
+folder. Today it converts pictures to BC + LZ4 packs ([picture-pack](../research/picture-pack.md)). The movie conversion
+to H.264 (§2.2) and any audio conversion join it later.
 
 Why this cut:
 
@@ -560,6 +561,8 @@ FreeType upgrade, hash both fonts' outlines: a change there is the one way the p
 | desktop movies | `vp8-decoder` 0.1.3, `matroska-demuxer` 0.8.2 | WebM VP8 video in-process, on the engine's clock |
 | `glyph` | `freetype-sys` 0.23.0 (MIT; FreeType under the FTL) | glyph loading and stem darkening. The desktop compiles its bundled FreeType 2.13.2. The Vita links VitaSDK's stock FreeType 2.14.3 through the SDK's pkg-config files (`.cargo/config.toml`), so no FreeType is built for the Vita. Credit: "Portions of this software are copyright © The FreeType Project (www.freetype.org). All rights reserved." |
 | `tools` | `serde_json` | the trace reader, aligner and differ. `trace` and its writer stay dependency-free |
+| `install`, later `res` | `lz4_flex` 0.11 (MIT) | LZ4 blocks of the picture packs: pure Rust, decodes at memory speed |
+| `install` | `texpresso` 2.0.2, `sha2` 0.10 | BC1/BC3 encode of the picture packs, and the install manifest's SHA-256s |
 | `platform-vita` | `vitasdk-sys` 0.3.3 | Vita SDK bindings. Our own bindgen covers only what it lacks |
 | build | open-shacccg (MIT, **measured (not in repo)**) | compiles the GXM shaders to GXP on the host |
 | recorder | `detour` 0.11.1, `windows-sys`, MinGW i686 | inline hooks, the IAT patcher and the 32-bit Windows target |

@@ -19,6 +19,10 @@
 //!
 //! `tools trace-align <marie.jsonl> <reference.jsonl>` lines that trace's script calls, natives and tags up against a
 //! recorder trace and reports the first mismatch.
+//!
+//! `tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
+//! one per DZI level, and their SHA-256 manifest; a rerun skips packs already written. `--every <n>` takes every n-th
+//! DZI only. `--check` instead decodes each pack and compares it byte for byte with texpresso's decode of the source.
 
 mod archives;
 mod bench_prep;
@@ -27,6 +31,7 @@ mod scene_frame;
 mod tag_text;
 mod text_diff;
 mod trace_align;
+mod vita_install;
 mod vm_run;
 
 use std::path::PathBuf;
@@ -64,10 +69,20 @@ fn main() -> ExitCode {
         Some((command, [marie, reference])) if command == "trace-align" => {
             trace_align::run(&PathBuf::from(marie), &PathBuf::from(reference))
         }
+        Some((command, [flags @ .., steam, data4, out])) if command == "vita-install" => {
+            vita_install::Options::parse(flags).and_then(|options| {
+                vita_install::run(
+                    &PathBuf::from(steam),
+                    &PathBuf::from(data4),
+                    &PathBuf::from(out),
+                    &options,
+                )
+            })
+        }
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> | tools trace-align <marie.jsonl> <reference.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
