@@ -1,8 +1,9 @@
 //! Hardware JPEG decoding through `SceJpeg`'s MJPEG decoder: decode to YCbCr, then colour-convert to RGBA.
 //!
 //! The decoder takes baseline 4:2:0 or 4:2:2 JPEGs from 64x64 up to 2032x1088 (`Vita3K`'s `SceJpegUser.cpp` checks
-//! the same). Its buffers sit in one physically contiguous block: the decoder hardware reads and writes them by
-//! physical address.
+//! the same). Its buffers sit in one video memory (CDRAM) block: on hardware `sceJpegGetOutputInfo` and the decode
+//! return 0x80650053 for input in physically contiguous or ordinary main memory, and accept it only in CDRAM
+//! (art-bench `jpeg-probe`, hardware session 2).
 
 use core::ffi::c_void;
 
@@ -35,8 +36,8 @@ unsafe extern "C" {
 const MJPEG_WITH_DHT: i32 = 0;
 const NO_CSC_OUTPUT: i32 = -1;
 const PIXEL_RGBA8888: i32 = 0;
-/// Physically contiguous blocks come in 1 MiB units.
-const BLOCK_ALIGN: usize = 1024 * 1024;
+/// CDRAM blocks come in 256 KiB units.
+const BLOCK_ALIGN: usize = 256 * 1024;
 const BUFFER_ALIGN: usize = 256;
 
 /// The MJPEG library with its buffers, sized for JPEGs up to the size given to [`Mjpeg::new`]. Finishes the
@@ -71,7 +72,7 @@ impl Mjpeg {
         let uid = check("sceKernelAllocMemBlock", unsafe {
             sceKernelAllocMemBlock(
                 c"jpeg".as_ptr(),
-                SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
+                SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                 size_arg,
                 core::ptr::null_mut(),
             )
@@ -98,7 +99,7 @@ impl Mjpeg {
     }
 
     /// Decodes one JPEG file and returns its width, height and RGBA8 pixels (rows packed). The pixels live in
-    /// uncached memory owned by `self` until the next decode.
+    /// CDRAM owned by `self` until the next decode.
     ///
     /// # Errors
     ///
@@ -174,8 +175,8 @@ impl Drop for Mjpeg {
     }
 }
 
-/// The memory a [`probe`] puts the JPEG input in: physically contiguous uncached (what [`Mjpeg`] uses) or cached,
-/// video memory, or ordinary cached user memory as the control.
+/// The memory a [`probe`] puts the JPEG input in: physically contiguous uncached or cached, video memory (what
+/// [`Mjpeg`] uses), or ordinary cached user memory as the control.
 #[derive(Clone, Copy)]
 pub enum ProbeMemory {
     PhycontNc,
