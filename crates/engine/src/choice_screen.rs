@@ -28,8 +28,10 @@ const BOX: [f32; 4] = [2.0, 10.0, 931.0, 69.0];
 /// `text` and `text_focus`'s `color`: SVG white and red.
 const WHITE: [f32; 4] = [1.0; 4];
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-/// `?opacity=` over 100: the setting it carries is **assumed** the message window's opacity, at its full default.
-const OPACITY: f32 = 1.0;
+/// `?opacity=` over 100: the `SYSTEM` config's `MessageOpacity`, read with default 80 at `0x62ada5` and clamped to
+/// 0-100 by `0x6295a0`. How the include applies it is **assumed**: to the whole option, pictures and text.
+const OPACITY: f32 = 0.8;
+
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
 
@@ -156,7 +158,8 @@ fn place(index: usize, count: usize) -> [f32; 2] {
     [x, OPTION_HEIGHT.mul_add(to_f32_usize(index), top)]
 }
 
-/// [`BOX`] of the option at page point `x`, `y`, in display pixels.
+/// [`BOX`] of the option at page point `x`, `y`, in display pixels. The over state's 1.01x grows the box about its
+/// own centre, (467.5, 44.5), so the centred text keeps its place; its glyphs are not grown (0.2 display pixels).
 fn display_box(x: f32, y: f32) -> [f32; 4] {
     let [left, top, width, height] = BOX.map(|value| value * ART_SCALE);
     [

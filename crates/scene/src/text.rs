@@ -1002,8 +1002,11 @@ mod tests {
                 [10.75, 20.75]
             ]
         );
-        assert!(quads[..8].iter().all(|quad| quad.colour == black));
-        assert_eq!(quads[8].colour, red);
+        let colours: Vec<[f32; 4]> = quads.iter().map(|quad| quad.colour).collect();
+        assert_eq!(
+            colours,
+            [black, black, black, black, black, black, black, black, red]
+        );
     }
 
     #[test]
