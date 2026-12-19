@@ -147,6 +147,7 @@ The engine's thread list, the resource flags and the class-mutex and context loc
 
 The original engine's movie contract is in `research/movie-backend.md`. That note also counts the PC movies and gives their sizes. The PC movie set is VP8 `yuv420p` at 30 fps with Vorbis audio at 44.1 kHz: about 69.5 minutes and 1,276,705,011 B in all. **static**.
 
+- **Load SceAvPlayer before the first call.** It is an optional system module: without `sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER)` its imports stay unresolved and `sceAvPlayerInit` jumps to address 0 (prefetch abort, LR right after the call; SceAvPlayer absent from the dump's module list). Vita3K resolves the imports anyway, so only hardware shows it. **hardware**, `evidence/hw1-decoders/report.md`.
 - **The Vita plays H.264 through SceAvPlayer.** Its decoder takes only 4:2:0, and SceAvPlayer shows no picture for anything taller than 720 lines. **static** (other ports' sources).
 - **Encode used:** H.264 High 3.1, `yuv420p`, native size, 30 fps CFR, AAC-LC stereo. The command was `-c:v libx264 -preset slow -crf 20 -profile:v high -level:v 3.1 -pix_fmt yuv420p -fps_mode cfr -r 30 -g 60 -bf 2 -maxrate 4M -bufsize 8M -c:a aac -b:a 128k -ac 2 -movflags +faststart`. 800×600 needs level 3.1: 1,900 macroblocks per frame, and level 3.0 allows 1,620. **static**.
 - **Converted size: roughly 1.0–1.4 GB.** **estimate**.

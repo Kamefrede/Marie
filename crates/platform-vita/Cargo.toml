@@ -27,4 +27,5 @@ vitasdk-sys = { version = "0.3.3", features = [
     "SceJpeg_stub",
     "SceLibKernel_stub",
     "SceSysmem_stub",
+    "SceSysmodule_stub",
 ] }

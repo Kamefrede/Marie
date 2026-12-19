@@ -11,11 +11,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use vitasdk_sys::{
-    SCE_AUDIO_OUT_MODE_STEREO, SCE_AUDIO_OUT_PORT_TYPE_BGM, SceAvPlayerEventReplacement,
-    SceAvPlayerFileReplacement, SceAvPlayerFrameInfo, SceAvPlayerHandle, SceAvPlayerInitData,
-    SceAvPlayerMemReplacement, sceAudioOutOpenPort, sceAudioOutOutput, sceAudioOutReleasePort,
-    sceAvPlayerAddSource, sceAvPlayerClose, sceAvPlayerGetAudioData, sceAvPlayerGetVideoData,
-    sceAvPlayerInit, sceAvPlayerIsActive, sceAvPlayerStop,
+    SCE_AUDIO_OUT_MODE_STEREO, SCE_AUDIO_OUT_PORT_TYPE_BGM, SCE_SYSMODULE_AVPLAYER,
+    SceAvPlayerEventReplacement, SceAvPlayerFileReplacement, SceAvPlayerFrameInfo,
+    SceAvPlayerHandle, SceAvPlayerInitData, SceAvPlayerMemReplacement, sceAudioOutOpenPort,
+    sceAudioOutOutput, sceAudioOutReleasePort, sceAvPlayerAddSource, sceAvPlayerClose,
+    sceAvPlayerGetAudioData, sceAvPlayerGetVideoData, sceAvPlayerInit, sceAvPlayerIsActive,
+    sceAvPlayerStop, sceSysmoduleLoadModule,
 };
 
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
@@ -112,13 +113,19 @@ impl Movie {
     /// Starts playing `len` bytes from `offset` of `archive` in `storage`, an H.264 MP4.
     ///
     /// # Errors
-    /// `sceAvPlayerInit` or `sceAvPlayerAddSource` failing.
+    /// Loading the `SceAvPlayer` module, `sceAvPlayerInit` or `sceAvPlayerAddSource` failing.
     pub fn open<S: res::Storage + Send + 'static>(
         storage: S,
         archive: u8,
         offset: u64,
         len: u64,
     ) -> Result<Self, Error> {
+        // SceAvPlayer is an optional system module: until it is loaded its imports stay unresolved, and
+        // sceAvPlayerInit jumps to address 0 on hardware. Vita3K resolves them regardless.
+        // SAFETY: no pointers, no preconditions.
+        check("sceSysmoduleLoadModule", unsafe {
+            sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER)
+        })?;
         let files = Box::new(Files {
             storage: Box::new(storage),
             archive,
