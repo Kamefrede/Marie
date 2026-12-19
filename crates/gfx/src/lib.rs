@@ -52,6 +52,10 @@ pub enum Blend {
     Alpha,
     /// The target's colour kept and its alpha replaced by `src_alpha`.
     ReplaceAlpha,
+    /// SVG's `feBlend mode='screen'`, the PC screens' `Add` filter: colour `src + dst * (1 - src)`, alpha kept. The
+    /// program's colour is the premultiplied source, so a quad sets its opacity in the colour's RGB; the texel's own
+    /// alpha is not applied (the `Add` pictures are assumed black-backed and opaque).
+    Screen,
 }
 
 /// One textured quad. Textures are sampled bilinearly with clamped edges.
