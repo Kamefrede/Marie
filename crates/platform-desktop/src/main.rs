@@ -887,29 +887,7 @@ fn g_pro(save: &Path) -> Result<bool, String> {
 
 fn parse_inputs(path: &str) -> Result<Vec<(u64, Input)>, String> {
     let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-    let line = |line: &str| -> Option<(u64, Input)> {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let point = |x: &str, y: &str| Some((x.parse().ok()?, y.parse().ok()?));
-        let input = match words.get(1..)? {
-            ["confirm"] => Input::Confirm,
-            ["back"] => Input::Back,
-            ["forward"] => Input::Forward,
-            ["hover", x, y] => {
-                let (x, y) = point(x, y)?;
-                Input::Hover { x, y }
-            }
-            ["tap", x, y] => {
-                let (x, y) = point(x, y)?;
-                Input::Tap { x, y }
-            }
-            _ => return None,
-        };
-        Some((words.first()?.parse().ok()?, input))
-    };
-    text.lines()
-        .filter(|text| !text.trim().is_empty())
-        .map(|text| line(text).ok_or_else(|| format!("{path}: not an input line: {text}")))
-        .collect()
+    Input::parse_script(&text).map_err(|error| format!("{path}: {error}"))
 }
 
 fn main() -> ExitCode {

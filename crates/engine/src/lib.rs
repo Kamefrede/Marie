@@ -197,6 +197,42 @@ pub enum Input {
     Confirm,
 }
 
+impl Input {
+    /// A scripted input line, `<frame> <input>`: `confirm`, `back`, `forward`, `hover <x> <y>` or `tap <x> <y>` in
+    /// display pixels.
+    #[must_use]
+    pub fn parse_line(line: &str) -> Option<(u64, Self)> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let point = |x: &str, y: &str| Some((x.parse().ok()?, y.parse().ok()?));
+        let input = match words.get(1..)? {
+            ["confirm"] => Self::Confirm,
+            ["back"] => Self::Back,
+            ["forward"] => Self::Forward,
+            ["hover", x, y] => {
+                let (x, y) = point(x, y)?;
+                Self::Hover { x, y }
+            }
+            ["tap", x, y] => {
+                let (x, y) = point(x, y)?;
+                Self::Tap { x, y }
+            }
+            _ => return None,
+        };
+        Some((words.first()?.parse().ok()?, input))
+    }
+
+    /// Every [`Input::parse_line`] line of `text`, blank lines skipped.
+    ///
+    /// # Errors
+    /// When a line is not an input line.
+    pub fn parse_script(text: &str) -> Result<Vec<(u64, Self)>, String> {
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| Self::parse_line(line).ok_or_else(|| format!("not an input line: {line}")))
+            .collect()
+    }
+}
+
 /// Why a run stopped.
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
