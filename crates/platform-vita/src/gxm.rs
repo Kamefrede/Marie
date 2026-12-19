@@ -200,6 +200,16 @@ pub struct Renderer {
     drawables: Vec<GpuBlock>,
     /// The `gfx::Renderer` programs, textures and capture slots, made on the first draw list.
     draw_list: Option<draw_list::DrawListState>,
+    /// What [`gfx::Renderer::update`] cost since the caller last took it.
+    pub updates: Updates,
+}
+
+/// The cost of texture updates: how many waited for the GPU, and the microseconds spent waiting and writing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Updates {
+    pub waited: u32,
+    pub wait_us: u64,
+    pub write_us: u64,
 }
 
 /// GPU-mapped memory the CPU fills with texels before [`Renderer::textures_in`] takes it.
@@ -265,6 +275,7 @@ impl Renderer {
             blocks: Vec::new(),
             drawables: Vec::new(),
             draw_list: None,
+            updates: Updates::default(),
         };
         renderer.create_display_buffers()?;
         renderer.create_depth_stencil()?;

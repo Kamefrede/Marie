@@ -762,7 +762,7 @@ mod vita {
         let mut times = create(&format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,submit_us,resident_bytes"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,resident_bytes"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -804,14 +804,18 @@ mod vita {
             let texted = process_time_us();
             loader.submit(frame, &list)?;
             let submitted = process_time_us();
+            let updates = std::mem::take(&mut loader.renderer.updates);
             writeln!(
                 times,
-                "{frame},{},{},{},{},{},{},{}",
+                "{frame},{},{},{},{},{},{},{},{},{},{}",
                 stepped - started - loader.load_us,
                 loader.load_us,
                 texted - stepped,
                 typeset - stepped,
                 texted - typeset,
+                updates.waited,
+                updates.wait_us,
+                updates.write_us,
                 submitted - texted,
                 loader.residency.resident()
             )

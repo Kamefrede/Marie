@@ -438,8 +438,12 @@ impl gfx::Renderer for Renderer {
             .and_then(Option::as_ref)
             .is_some_and(|entry| entry.drawn != 0 && entry.drawn == state.submits);
         if in_flight {
+            let started = crate::process_time_us();
             self.wait_idle();
+            self.updates.waited += 1;
+            self.updates.wait_us += crate::process_time_us() - started;
         }
+        let started = crate::process_time_us();
         let Entry {
             texture, backing, ..
         } = self
@@ -468,6 +472,7 @@ impl gfx::Renderer for Renderer {
         for (row, texels) in rgba.chunks_exact(row_bytes).enumerate() {
             block.write(row * stride, texels)?;
         }
+        self.updates.write_us += crate::process_time_us() - started;
         Ok(())
     }
 
