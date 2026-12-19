@@ -76,9 +76,16 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
 }
 
-/// `main`: a character at the left, a story layer faded in over 300 ms, `<layerwait>`, message 7 and a key wait,
-/// message 8 and a key wait, a choice of two, then the character's next expression, then the end.
+/// `main`: a character at the left, a story layer faded in over 300 ms, `<layerwait>`, message 0 (4 glyphs, a click
+/// pause, 6 glyphs) revealed by `_ms_out` and a key wait twice, message 1 (2 glyphs) the same once, a choice of two,
+/// then the character's next expression, then the end.
 fn exec() -> Exec {
+    let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
+    text.extend([0x07, 0x06]);
+    text.extend("yyyyyy\0".encode_utf16());
+    let first = u32::try_from(text.len() * 2).unwrap();
+    text.extend("zz\0".encode_utf16());
+    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
     let tags = [
         "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
         "<layer id='1' src='p' position='50,0' opacity='0'>",
@@ -90,8 +97,12 @@ fn exec() -> Exec {
     let mut code = Vec::new();
     for (at, tag) in tags.iter().enumerate() {
         if at + 1 == tags.len() {
-            for message in [7, 8] {
-                call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
+            call(&mut code, SEND_MESSAGE, &[0, 224, 0, 0]);
+            for message in [None, None, Some(1)] {
+                if let Some(message) = message {
+                    call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
+                }
+                call(&mut code, SEND_MESSAGE, &[0, 223]);
                 call(&mut code, SEND_MESSAGE, &[0, 221]);
             }
             call(&mut code, SEND_MESSAGE, &[0, 115]);
@@ -126,12 +137,12 @@ fn exec() -> Exec {
         }],
         data,
         code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
+        message_index: vec![0..first, first..u32::try_from(messages.len()).unwrap()],
+        messages,
     }
 }
 
-const FRAMES: u64 = 24;
+const FRAMES: u64 = 48;
 const PICK: u32 = 1;
 
 /// Steps `engine` to frame `to`, answering the choice with [`PICK`].
@@ -151,14 +162,24 @@ fn round_trip(nth: usize, at_choice: bool) {
     let mut unbroken = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut log = Log::default();
     let mut saves = Vec::new();
+    let mut revealing = 0;
     while unbroken.frame < FRAMES {
+        let reveal = unbroken.reveal();
+        if reveal.progress < 1.0 {
+            revealing += 1;
+        }
         if let Ok(save) = unbroken.save() {
-            saves.push((save, log.0.len(), unbroken.ahead.clone()));
+            assert_eq!(
+                reveal.progress, 1.0,
+                "a save waits for the segment to show whole"
+            );
+            saves.push((save, log.0.len(), unbroken.ahead.clone(), reveal));
         }
         let next = unbroken.frame + 1;
         run(&mut unbroken, &mut log, next);
     }
-    let (save, events, ahead) = saves.swap_remove(nth);
+    assert!(revealing > 0, "the text reveals over several frames");
+    let (save, events, ahead, reveal) = saves.swap_remove(nth);
     assert_eq!(save.natives.unanswered.is_some(), at_choice);
     assert!(at_choice || !ahead.is_empty());
 
@@ -171,11 +192,17 @@ fn round_trip(nth: usize, at_choice: bool) {
         .unwrap();
     assert_eq!(loaded.frame, save.frame);
     assert_eq!(loaded.ahead, ahead, "the lookahead runs again on a load");
+    assert_eq!(loaded.reveal(), reveal, "the page shows as it was saved");
     let mut after = Log::default();
     run(&mut loaded, &mut after, FRAMES);
 
     assert_eq!(after.0, log.0[events..]);
     assert_eq!(loaded.end, unbroken.end);
+    assert_eq!(
+        loaded.reveal(),
+        unbroken.reveal(),
+        "later segments reveal as unbroken"
+    );
     assert_eq!(loaded.changes.len(), 0, "restored pictures are not changes");
     assert_eq!(loaded.late_starts.len() + loaded.late_layers.len(), 0);
     assert_eq!(loaded.scene.layers.len(), unbroken.scene.layers.len());
@@ -191,8 +218,13 @@ fn a_save_at_a_key_wait_runs_on_as_the_unbroken_run() {
 }
 
 #[test]
+fn a_save_at_the_second_segment_runs_on_as_the_unbroken_run() {
+    round_trip(1, false);
+}
+
+#[test]
 fn a_save_at_a_choice_runs_on_as_the_unbroken_run() {
-    round_trip(2, true);
+    round_trip(3, true);
 }
 
 #[test]

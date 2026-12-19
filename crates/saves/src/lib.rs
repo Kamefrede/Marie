@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -18,6 +18,8 @@ pub struct Save {
     pub natives: natives::State,
     /// The message indices on the window's page.
     pub page: Vec<u32>,
+    /// The page's records before the shown segment and at its end: the segment shows whole.
+    pub reveal: [u32; 2],
     pub speaker: Option<String>,
     /// `<cg>`, `<layer>`, `<char>` and `<sound>` commands that rebuild the screen and the music, in order, with their
     /// durations at 0.
@@ -43,6 +45,7 @@ impl Save {
         out.option(self.natives.unanswered.as_ref(), |out, list| out.u32s(list));
         out.u32(self.natives.track);
         out.u32s(&self.page);
+        out.u32s(&self.reveal);
         out.option(self.speaker.as_ref(), |out, name| out.str(name));
         out.len(self.scene.len());
         for command in &self.scene {
@@ -80,6 +83,10 @@ impl Save {
             track: input.u32()?,
         };
         let page = input.u32s()?;
+        let reveal = input
+            .u32s()?
+            .try_into()
+            .map_err(|_| "the reveal is not two record counts".to_string())?;
         let speaker = input.option(Reader::str)?;
         let count = input.u32()?;
         let scene = (0..count)
@@ -94,6 +101,7 @@ impl Save {
             vm,
             natives,
             page,
+            reveal,
             speaker,
             scene,
         })

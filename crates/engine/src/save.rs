@@ -3,7 +3,7 @@
 use natives::{Command, Wait};
 use saves::Save;
 
-use crate::{Engine, Mode, Pictures, ReaderWait};
+use crate::{Engine, Mode, Pictures, ReaderWait, frame_time};
 
 /// Keeps `standing` to the commands that rebuild the screen and the music once `command` is applied: a `<cg>` starts
 /// the screen afresh, the clears drop what they clear, and the music keeps its last `<sound>`.
@@ -53,8 +53,9 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
 }
 
 impl Engine<'_> {
-    /// The engine as a save, at a key wait or an open choice: where the PC's save menu can open, every command the
-    /// script issued is applied and no transition runs.
+    /// The engine as a save, at a key wait or an open choice once the page's segment shows whole: where the PC's save
+    /// menu can open, every command the script issued is applied, no transition runs and no text reveals. Of the
+    /// reveal only the shown segment's records are kept: the page's records and click pauses follow from its messages.
     ///
     /// # Errors
     /// Anywhere else.
@@ -65,20 +66,30 @@ impl Engine<'_> {
                 self.frame
             ));
         }
+        if self.reveal_end() > frame_time(self.frame.saturating_sub(1)) {
+            return Err(format!(
+                "frame {}: the page's text still reveals",
+                self.frame
+            ));
+        }
         Ok(Save {
             frame: self.frame,
             choice_focus: u32::try_from(self.choice_focus).unwrap_or(0),
             vm: self.vm.state(),
             natives: self.natives.state(),
             page: self.page.clone(),
+            reveal: [self.reveal_from, self.reveal_to]
+                .map(|records| u32::try_from(records).unwrap_or(u32::MAX)),
             speaker: self.speaker.clone(),
             scene: self.standing.clone(),
         })
     }
 
     /// Continues from `save` in place of the fresh start, in [`Engine::mode`] as set: the script where it was, the
-    /// screen and music rebuilt by name over the next steps without trace events or lateness, and the lookahead run
-    /// again so the platform prepares the page's next messages.
+    /// screen and music rebuilt by name over the next steps without trace events or lateness, the page's segment whole
+    /// (as after a click at its start) with its records and click pauses counted again, and the lookahead run again
+    /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
+    /// does a frame after the segment shows whole.
     ///
     /// # Errors
     /// When the save was made with another script.
@@ -100,7 +111,15 @@ impl Engine<'_> {
             Wait::Key
         });
         self.choice_focus = save.choice_focus as usize;
+        for &index in &save.page {
+            self.add_records(index);
+        }
         self.page = save.page;
+        let [from, to] = save.reveal.map(|records| records as usize);
+        self.reveal_from = from;
+        self.reveal_to = to;
+        self.reveal_start = frame_time(self.frame);
+        self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;
         self.title_done = true;
         self.title = None;
