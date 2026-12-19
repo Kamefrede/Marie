@@ -2,6 +2,7 @@
 //! streams every file through `res` in chunks and decodes it a packet at a time into the mixer's fixed rings. A mixer
 //! thread pulls 512-frame grains into `sceAudioOut`. The two share no lock (architecture §3.1).
 
+use std::io::{self, Write};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -28,6 +29,8 @@ const CHUNK: u64 = 16 * 1024;
 pub struct Sound {
     commands: mpsc::Sender<Audio>,
     meter: Meter,
+    /// Per channel, the starved frames already written to the underrun log.
+    logged: [u64; 4],
 }
 
 impl Sound {
@@ -68,7 +71,11 @@ impl Sound {
                 }
             }
         });
-        Ok(Self { commands, meter })
+        Ok(Self {
+            commands,
+            meter,
+            logged: [0; 4],
+        })
     }
 
     pub fn play(&self, commands: Vec<Audio>) {
@@ -80,6 +87,37 @@ impl Sound {
     /// Output frames where an open channel had no samples ready.
     pub fn underruns(&self) -> u64 {
         self.meter.underruns()
+    }
+
+    /// Writes one `underruns.csv` row per channel that starved since the last call: the frame, the channel, the
+    /// starved output frames, the ring's fill now, and the frame's step and submit times.
+    pub fn log_underruns(
+        &mut self,
+        out: &mut impl Write,
+        frame: u64,
+        step_us: u64,
+        submit_us: u64,
+    ) -> io::Result<()> {
+        let channels = [
+            Channel::Bgm,
+            Channel::Se,
+            Channel::Voice,
+            Channel::SystemVoice,
+        ];
+        for (channel, logged) in channels.into_iter().zip(&mut self.logged) {
+            let starved = self.meter.starved(channel);
+            if starved == *logged {
+                continue;
+            }
+            let queued = self.meter.queued(channel);
+            writeln!(
+                out,
+                "{frame},{channel:?},{},{queued},{step_us},{submit_us}",
+                starved - *logged
+            )?;
+            *logged = starved;
+        }
+        Ok(())
     }
 }
 

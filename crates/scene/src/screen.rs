@@ -24,10 +24,7 @@ pub struct Placed<'a> {
 /// The state is an attribute name such as `off_focus`, with the seconds since the button entered it. A state's `<animate>`s run from that entry (**assumed**: the SVG's `begin='0'`
 /// read as the moment the state group shows; not traced on the PC).
 #[must_use]
-pub fn resolve(
-    screen: &Screen,
-    state: impl Fn(&str) -> (&'static str, f32),
-) -> Vec<Placed<'_>> {
+pub fn resolve(screen: &Screen, state: impl Fn(&str) -> (&'static str, f32)) -> Vec<Placed<'_>> {
     let mut walk = Walk {
         all: &screen.nodes,
         states: Vec::new(),

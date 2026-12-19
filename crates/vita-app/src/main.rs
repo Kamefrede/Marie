@@ -5,7 +5,8 @@
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
-//! it when both are there; `frames.csv` counts the mixer's underrun frames so far.
+//! it when both are there; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
+//! frame and channel that starved.
 //! `global.dat`, when present, is a PC global save (`tools global-save --g-pro`): with `g_pro` set the title waits for
 //! a press instead of playing the prologue. The pad and the front panel answer the title; `inputs.txt`, when present,
 //! adds scripted input as `marie --inputs` reads it, so title runs stay unattended. `shots.txt`, when present, lists
@@ -961,6 +962,24 @@ mod vita {
         Ok(value.is_some_and(|value| value != 0))
     }
 
+    fn underruns_csv() -> Result<BufWriter<File>, String> {
+        let mut underruns = create(&format!("{OUT}/underruns.csv"))?;
+        writeln!(
+            underruns,
+            "frame,channel,starved_frames,queued,step_us,submit_us"
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(underruns)
+    }
+
+    fn write_shot(loader: &mut Loader, frame: u64) -> Result<(), String> {
+        let rgba = loader
+            .renderer
+            .read_frame()
+            .map_err(|error| error.to_string())?;
+        write_ppm(&format!("{OUT}/shot-{frame}.ppm"), &rgba)
+    }
+
     fn run() -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv()?;
@@ -972,10 +991,11 @@ mod vita {
         let mut text = Window::new(read(&vfs, FONT)?, [0.0, AREA_TOP], &mut loader.renderer)?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
         let mut engine = Engine::new(&exec, Vec::new(), white)?;
+        let mut underruns = underruns_csv()?;
         engine.g_pro = g_pro()?;
         let mut player = Player::start()?;
         let shots = shots()?;
-        let sound = crate::sound::Sound::start(DIR)
+        let mut sound = crate::sound::Sound::start(DIR)
             .inspect_err(|error| log(&format!("marie: no sound: {error}")))
             .ok();
         let max_frames = max_frames();
@@ -1028,11 +1048,17 @@ mod vita {
             )
             .map_err(|error| error.to_string())?;
             if shots.contains(&frame) {
-                let rgba = loader
-                    .renderer
-                    .read_frame()
+                write_shot(&mut loader, frame)?;
+            }
+            if let Some(sound) = &mut sound {
+                sound
+                    .log_underruns(
+                        &mut underruns,
+                        frame,
+                        stepped - started - loader.load_us,
+                        submitted - texted,
+                    )
                     .map_err(|error| error.to_string())?;
-                write_ppm(&format!("{OUT}/shot-{frame}.ppm"), &rgba)?;
             }
             written =
                 write_ended_changes(&mut changes, written, frame, &engine, &mut loader, &list)?;
@@ -1044,6 +1070,7 @@ mod vita {
         write_defects(&mut changes, &engine)?;
         close_memory(memory, engine.frame)?;
         times.flush().map_err(|error| error.to_string())?;
+        underruns.flush().map_err(|error| error.to_string())?;
         changes.flush().map_err(|error| error.to_string())?;
         Ok(format!(
             "stopped at frame {}: {end}; {} picture changes, {} missing, {} late starts, {} late layers",

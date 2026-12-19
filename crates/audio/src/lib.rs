@@ -124,6 +124,8 @@ struct Shared {
     rate: u32,
     lanes: [Lane; 4],
     underruns: AtomicU64,
+    /// Per channel: output frames where it was open and empty.
+    starved: [AtomicU64; 4],
 }
 
 /// Makes a mixer and the feeder that fills it. Each may live on its own thread: they share no lock, and neither
@@ -134,6 +136,7 @@ pub fn mixer(rate: u32) -> (Feeder, Mixer) {
         rate,
         lanes: [Lane::new(), Lane::new(), Lane::new(), Lane::new()],
         underruns: AtomicU64::new(0),
+        starved: [const { AtomicU64::new(0) }; 4],
     });
     let mixer = Mixer {
         shared: Arc::clone(&shared),
@@ -300,6 +303,18 @@ impl Meter {
     pub fn underruns(&self) -> u64 {
         self.shared.underruns.load(Ordering::Relaxed)
     }
+
+    /// Output frames where `channel` was open and had no samples ready, since the mixer was made.
+    #[must_use]
+    pub fn starved(&self, channel: Channel) -> u64 {
+        self.shared.starved[channel as usize].load(Ordering::Relaxed)
+    }
+
+    /// Frames of `channel` pushed and not yet mixed.
+    #[must_use]
+    pub fn queued(&self, channel: Channel) -> usize {
+        self.shared.lanes[channel as usize].queued()
+    }
 }
 
 /// The mixer's own view of a channel.
@@ -395,8 +410,16 @@ impl Mixer {
             let sums = &mut sums[..frames];
             sums.fill([0; 2]);
             let mut starved = [false; 1024];
-            for (track, lane) in self.tracks.iter_mut().zip(&self.shared.lanes) {
-                mix_track(track, lane, sums, &mut starved[..frames]);
+            for ((track, lane), count) in self
+                .tracks
+                .iter_mut()
+                .zip(&self.shared.lanes)
+                .zip(&self.shared.starved)
+            {
+                let dry = mix_track(track, lane, sums, &mut starved[..frames]);
+                if dry > 0 {
+                    count.fetch_add(dry as u64, Ordering::Relaxed);
+                }
             }
             underruns += starved[..frames].iter().filter(|&&starved| starved).count();
             for (frame, sum) in chunk.as_chunks_mut::<2>().0.iter_mut().zip(sums.iter()) {
@@ -412,8 +435,9 @@ impl Mixer {
     }
 }
 
-/// Adds one channel's next `sums.len()` frames to `sums`, marking frames where it was open but empty.
-fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mut [bool]) {
+/// Adds one channel's next `sums.len()` frames to `sums`, marking frames where it was open but empty, and returns
+/// how many there were.
+fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mut [bool]) -> usize {
     let generation = lane.generation.load(Ordering::Acquire);
     let mut head = if generation == track.generation {
         lane.head.load(Ordering::Relaxed)
@@ -425,10 +449,12 @@ fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mu
     track.sync_fade(lane);
     let open = lane.open.load(Ordering::Acquire);
     let tail = lane.tail.load(Ordering::Acquire);
+    let mut dry = 0;
     for (sum, starved) in sums.iter_mut().zip(starved) {
         track.step_gain();
         if head == tail {
             *starved |= open;
+            dry += usize::from(open);
             continue;
         }
         let packed = lane.slots[head & (RING_FRAMES - 1)].load(Ordering::Relaxed);
@@ -441,6 +467,7 @@ fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mu
         track.position += 1;
     }
     lane.head.store(head, Ordering::Release);
+    dry
 }
 
 /// `sample * gain`, rounded. At gain 1 the sample passes through unchanged.
@@ -580,6 +607,8 @@ mod tests {
         feeder.push(Channel::Bgm, MONO, &[1]).unwrap();
         mix(&mut mixer, 3);
         assert_eq!(feeder.underruns(), 2);
+        assert_eq!(feeder.meter().starved(Channel::Bgm), 2);
+        assert_eq!(feeder.meter().starved(Channel::Voice), 0);
         feeder.end(Channel::Bgm);
         mix(&mut mixer, 3);
         assert_eq!(feeder.underruns(), 2);
