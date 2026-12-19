@@ -18,6 +18,9 @@ pub const DRAW_PPEM: u32 = 19;
 pub const DISPLAY_SCALE: f32 = 0.75;
 /// The glyph atlas's side in texels. Its RGBA bytes, 256 KiB, are the text's texture budget.
 pub const ATLAS_SIZE: u32 = 256;
+/// Glyphs [`Window::prepare`] rasterises a frame ahead of their page: a page's new glyphs spread over a few frames of
+/// the message wait instead of landing on the page change.
+pub const GLYPHS_AHEAD: usize = 4;
 /// The baseline below a line's top. The PC's ink boxes hang off it.
 pub const BASELINE: i32 = 22;
 
@@ -308,20 +311,51 @@ impl Typesetter {
     /// Rasterises and packs every record's glyph not yet in the atlas. False when the atlas filled up.
     fn pack(&mut self, records: &[&Record]) -> Result<bool, Error> {
         for record in records {
-            if self.atlas.get(record.code).is_some() {
-                continue;
-            }
-            self.face
-                .set_pixel_size(self.draw_ppem)
-                .map_err(Error::Glyph)?;
-            let loaded = self.face.load(record.code).map_err(Error::Glyph)?;
-            let bitmap =
-                glyph::raster::render(&loaded.outline()).map_err(|_| Error::Raster(record.code))?;
-            if self.atlas.insert(record.code, &bitmap).is_none() {
+            if self.atlas.get(record.code).is_none() && !self.rasterise(record.code)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// Rasterises up to `budget` inked glyphs of `codes` not yet in the atlas, stopping before the atlas would have
+    /// to drop a glyph. Returns how many it rasterised.
+    ///
+    /// # Errors
+    /// When a glyph fails to load or rasterise.
+    pub fn prepare(
+        &mut self,
+        codes: impl IntoIterator<Item = u32>,
+        budget: usize,
+    ) -> Result<usize, Error> {
+        let mut done = 0;
+        for code in codes {
+            if done == budget {
+                break;
+            }
+            if self.atlas.get(code).is_some() {
+                continue;
+            }
+            let [left, top, right, bottom] = self.metrics(code)?.1;
+            if right <= left || bottom <= top {
+                continue;
+            }
+            if !self.rasterise(code)? {
+                break;
+            }
+            done += 1;
+        }
+        Ok(done)
+    }
+
+    /// Rasterises `code` at the draw size into the atlas. False when it does not fit.
+    fn rasterise(&mut self, code: u32) -> Result<bool, Error> {
+        self.face
+            .set_pixel_size(self.draw_ppem)
+            .map_err(Error::Glyph)?;
+        let loaded = self.face.load(code).map_err(Error::Glyph)?;
+        let bitmap = glyph::raster::render(&loaded.outline()).map_err(|_| Error::Raster(code))?;
+        Ok(self.atlas.insert(code, &bitmap).is_some())
     }
 }
 
@@ -329,7 +363,15 @@ impl Typesetter {
 /// modelled yet.
 pub struct Window {
     pub typesetter: Typesetter,
-    atlas: TextureId,
+    /// Two textures for the atlas, uploaded in turn, so an upload writes the one the GPU's last frame did not sample
+    /// and the renderer need not wait for it.
+    atlases: [TextureId; 2],
+    /// The index in [`Window::atlases`] the shown quads sample.
+    front: usize,
+    /// Set when [`Window::typeset`] laid out a new page that [`Window::upload`] has not uploaded for yet.
+    unuploaded: bool,
+    /// The messages whose glyphs [`Window::prepare`] finished rasterising.
+    prepared: Vec<u32>,
     /// Where the PC's 1280x720 origin lies on the display.
     offset: [f32; 2],
     /// The messages the shown page was laid out from, its records and its quads.
@@ -351,12 +393,18 @@ impl Window {
     {
         let typesetter = Typesetter::new(font, DRAW_PPEM, ATLAS_SIZE)
             .map_err(|error| format!("font: {error:?}"))?;
-        let atlas = renderer
-            .upload(ATLAS_SIZE, ATLAS_SIZE, typesetter.atlas.rgba())
-            .map_err(|error| format!("glyph atlas: {error:?}"))?;
+        let mut atlas = || {
+            renderer
+                .upload(ATLAS_SIZE, ATLAS_SIZE, typesetter.atlas.rgba())
+                .map_err(|error| format!("glyph atlas: {error:?}"))
+        };
+        let atlases = [atlas()?, atlas()?];
         Ok(Self {
             typesetter,
-            atlas,
+            atlases,
+            front: 0,
+            unuploaded: false,
+            prepared: Vec::new(),
             offset,
             shown: Vec::new(),
             records: Vec::new(),
@@ -418,13 +466,54 @@ impl Window {
         self.records = self.records(exec, messages)?;
         self.quads = self
             .typesetter
-            .quads(&self.records, self.atlas, DISPLAY_SCALE, self.offset)
+            .quads(
+                &self.records,
+                self.atlases[self.front],
+                DISPLAY_SCALE,
+                self.offset,
+            )
             .map_err(|error| format!("page of messages {messages:?}: {error:?}"))?;
         messages.clone_into(&mut self.shown);
+        self.unuploaded = true;
         Ok(true)
     }
 
-    /// Uploads the atlas when [`Window::typeset`] changed it.
+    /// Rasterises up to `budget` glyphs of `messages` ahead of their page, so its [`Window::typeset`] finds them in
+    /// the atlas. They are uploaded with the next page.
+    ///
+    /// # Errors
+    /// When a message is not in the table, or a glyph fails to rasterise.
+    pub fn prepare(
+        &mut self,
+        exec: &format::exec::Exec,
+        messages: &[u32],
+        budget: usize,
+    ) -> Result<(), String> {
+        if messages == self.prepared {
+            return Ok(());
+        }
+        let mut codes = Vec::new();
+        for &index in messages {
+            let units = exec
+                .message_utf16(index)
+                .ok_or_else(|| format!("message {index} is not in the table"))?;
+            codes.extend(items(&units).0.into_iter().filter_map(|item| match item {
+                Item::Char(code) => Some(code),
+                Item::Newline => None,
+            }));
+        }
+        let done = self
+            .typesetter
+            .prepare(codes, budget)
+            .map_err(|error| format!("glyphs ahead of messages {messages:?}: {error:?}"))?;
+        if done < budget {
+            messages.clone_into(&mut self.prepared);
+        }
+        Ok(())
+    }
+
+    /// Uploads the atlas into the other atlas texture when a new page changed it, and moves the shown quads onto it.
+    /// Glyphs [`Window::prepare`] rasterised wait for the next page.
     ///
     /// # Errors
     /// When `renderer` fails to replace the atlas texture.
@@ -432,10 +521,16 @@ impl Window {
     where
         R::Error: core::fmt::Debug,
     {
-        if self.typesetter.atlas.take_dirty() {
-            renderer
-                .update(self.atlas, self.typesetter.atlas.rgba())
-                .map_err(|error| format!("glyph atlas: {error:?}"))?;
+        if !std::mem::take(&mut self.unuploaded) || !self.typesetter.atlas.take_dirty() {
+            return Ok(());
+        }
+        self.front = 1 - self.front;
+        let texture = self.atlases[self.front];
+        renderer
+            .update(texture, self.typesetter.atlas.rgba())
+            .map_err(|error| format!("glyph atlas: {error:?}"))?;
+        for quad in &mut self.quads {
+            quad.source = Source::Texture(texture);
         }
         Ok(())
     }

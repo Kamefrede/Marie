@@ -24,7 +24,7 @@ use format::svg;
 use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
 use res::picture::{self, Kind};
 use res::{Source as _, Storage, Vfs};
-use scene::text::{FONT, Window};
+use scene::text::{FONT, GLYPHS_AHEAD, Window};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -586,6 +586,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         let step_us = started.elapsed().as_micros();
         text.pages(&exec, &mut engine.pages)?;
         text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
+        text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
         loader.renderer.submit(&list)?;
         if let Some(completed) = frame.checked_sub(1) {
             loader.free(completed);

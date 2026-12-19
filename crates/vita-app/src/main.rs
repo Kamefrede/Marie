@@ -30,7 +30,7 @@ mod vita {
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
-    use scene::text::{FONT, Window};
+    use scene::text::{FONT, GLYPHS_AHEAD, Window};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -797,6 +797,7 @@ mod vita {
             loader.end_frame(frame, engine.textures());
             let stepped = process_time_us();
             text.typeset(&exec, &engine.page)?;
+            text.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
             let typeset = process_time_us();
             text.upload(&mut loader.renderer)?;
             text.extend(&mut list);

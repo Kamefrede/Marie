@@ -202,6 +202,8 @@ pub struct Engine<'a> {
     pub page: Vec<u32>,
     /// Pages cleared since the platform last took them.
     pub pages: Vec<Vec<u32>>,
+    /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
+    pub ahead: Vec<u32>,
 }
 
 impl<'a> Engine<'a> {
@@ -239,6 +241,7 @@ impl<'a> Engine<'a> {
             late_layers: Vec::new(),
             page: Vec::new(),
             pages: Vec::new(),
+            ahead: Vec::new(),
         })
     }
 
@@ -269,7 +272,7 @@ impl<'a> Engine<'a> {
         {
             self.settle(&stop)?;
             if matches!(stop, Stop::Wait(Wait::Key)) {
-                self.look_ahead(pictures);
+                self.ahead = self.look_ahead(pictures);
             }
         }
         self.scene.layers = self.compose(time);
@@ -309,8 +312,9 @@ impl<'a> Engine<'a> {
     }
 
     /// At a message wait, requests the pictures the script names over the next messages, and at a choice over
-    /// every branch's next messages, so they are resident before the change (architecture §3.4).
-    fn look_ahead(&self, pictures: &mut impl Pictures) {
+    /// every branch's next messages, so they are resident before the change (architecture §3.4). Returns the
+    /// messages it ran past.
+    fn look_ahead(&self, pictures: &mut impl Pictures) -> Vec<u32> {
         let mut commands = Vec::new();
         if let Some(options) = self.run_ahead(Vec::new(), &mut commands) {
             for pick in options {
@@ -363,6 +367,13 @@ impl<'a> Engine<'a> {
             };
         }
         pictures.look_ahead(false);
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Message(index) => Some(*index),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Every texture the engine may still draw: the `<cg>` picture, story layers, characters with their leaving
