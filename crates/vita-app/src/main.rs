@@ -29,6 +29,7 @@ mod vita {
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
+    use scene::text::{FONT, Window};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -656,14 +657,9 @@ mod vita {
         memory.flush().map_err(|error| error.to_string())
     }
 
-    fn run() -> Result<String, String> {
-        prepare()?;
-        let mut memory = memory_csv()?;
-        let (mut loader, white, vfs) = new_loader()?;
-        let exec =
-            Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    fn trace_writer(exec: &Exec) -> Result<Writer<BufWriter<File>>, String> {
         let data_len = exec.data.len().to_string();
-        let mut writer = Writer::new(
+        Ok(Writer::new(
             create(&format!("{OUT}/trace.jsonl"))?,
             &[
                 ("producer", "marie-vita"),
@@ -674,9 +670,25 @@ mod vita {
                 ("vm_data_len", &data_len),
                 ("start", "label:main"),
             ],
-        );
+        ))
+    }
+
+    fn frames_csv() -> Result<BufWriter<File>, String> {
         let mut times = create(&format!("{OUT}/frames.csv"))?;
-        writeln!(times, "frame,step_us,load_us,submit_us").map_err(|error| error.to_string())?;
+        writeln!(times, "frame,step_us,load_us,text_us,submit_us")
+            .map_err(|error| error.to_string())?;
+        Ok(times)
+    }
+
+    fn run() -> Result<String, String> {
+        prepare()?;
+        let mut memory = memory_csv()?;
+        let (mut loader, white, vfs) = new_loader()?;
+        let exec =
+            Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
+        let mut writer = trace_writer(&exec)?;
+        let mut times = frames_csv()?;
+        let mut text = Window::new(read(&vfs, FONT)?, [0.0, AREA_TOP], &mut loader.renderer)?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
         let mut engine = Engine::new(&exec, Vec::new(), white)?;
         let max_frames = max_frames();
@@ -693,8 +705,10 @@ mod vita {
             sample_memory(&mut memory, frame)?;
             loader.load_us = 0;
             let started = process_time_us();
-            let list = engine.step(&mut writer, &mut loader)?;
+            let mut list = engine.step(&mut writer, &mut loader)?;
             let stepped = process_time_us();
+            text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
+            let texted = process_time_us();
             loader
                 .renderer
                 .submit(&list)
@@ -702,10 +716,11 @@ mod vita {
             let submitted = process_time_us();
             writeln!(
                 times,
-                "{frame},{},{},{}",
+                "{frame},{},{},{},{}",
                 stepped - started - loader.load_us,
                 loader.load_us,
-                submitted - stepped
+                texted - stepped,
+                submitted - texted
             )
             .map_err(|error| error.to_string())?;
             let time = engine::frame_time(frame);
