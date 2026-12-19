@@ -627,7 +627,13 @@ fn run(
         let step_us = started.elapsed().as_micros();
         sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
-        text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
+        text.draw(
+            &exec,
+            &engine.page,
+            engine.reveal(),
+            &mut list,
+            &mut loader.renderer,
+        )?;
         text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
         loader.renderer.submit(&list)?;
         if let Some(completed) = frame.checked_sub(1) {
@@ -771,10 +777,11 @@ impl TextLog {
         &mut self,
         exec: &Exec,
         page: &[u32],
+        reveal: scene::text::Reveal,
         list: &mut DrawList,
         renderer: &mut render_wgpu::Renderer,
     ) -> Result<(), String> {
-        if !self.window.draw(exec, page, list, renderer)? {
+        if !self.window.draw(exec, page, reveal, list, renderer)? {
             return Ok(());
         }
         for (index, record) in self.window.records.iter().enumerate() {

@@ -27,6 +27,63 @@ pub const BASELINE: i32 = 22;
 /// Japanese font maps.
 const WARM_CODES: [u32; 4] = [0x3042, 0x30A2, 0x6F22, 0x0041];
 
+/// The ms between two glyphs of a segment starting to fade in.
+///
+/// The engine-ms reveal of a range of `n` records lasts `(n + 1)` times this. Fitted, not read: on 78 segments of the
+/// Wine reference, every first progress step times that duration is a whole ms (message-text-11).
+pub const REVEAL_MS_PER_GLYPH: u32 = 25;
+/// The fade's softness, `0x6600e0`'s default (read from the PC's code): each glyph fades over `1 / softness` glyph
+/// slots, so a glyph is half faded when the next one starts.
+const REVEAL_SOFTNESS: f32 = 0.5;
+
+/// How long the reveal of `records` records lasts, in engine ms.
+#[must_use]
+pub const fn reveal_ms(records: usize) -> u64 {
+    (records as u64 + 1) * REVEAL_MS_PER_GLYPH as u64
+}
+
+/// The alpha of record `index` of a segment of `records` records at reveal `progress` (0 to 1).
+///
+/// As the PC's draw computes it (`0x62e2cd`-`0x62e35e`): the glyph's fade spans `[index * w, index * w + 1] / ((records - 1) * w + 1)`
+/// of the progress, `w` being one minus the softness.
+#[must_use]
+pub fn reveal_alpha(index: usize, records: usize, progress: f32) -> f32 {
+    let w = 1.0 - REVEAL_SOFTNESS;
+    let span = to_f32_count(records.saturating_sub(1)).mul_add(w, 1.0);
+    let start = to_f32_count(index) * w / span;
+    let end = start + 1.0 / span;
+    if progress <= start {
+        return 0.0;
+    }
+    if progress >= end {
+        return 1.0;
+    }
+    (progress - start) / (end - start)
+}
+
+/// The window's reveal: records before `from` show whole, records from `to` on are not drawn yet, and the ones between
+/// fade in by `progress`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reveal {
+    pub from: usize,
+    pub to: usize,
+    pub progress: f32,
+}
+
+impl Reveal {
+    /// The alpha of record `index`.
+    #[must_use]
+    pub fn alpha(&self, index: usize) -> f32 {
+        if index < self.from {
+            return 1.0;
+        }
+        if index >= self.to {
+            return 0.0;
+        }
+        reveal_alpha(index - self.from, self.to - self.from, self.progress)
+    }
+}
+
 /// One laid-out character: its code point and pen box `[left, top, right, bottom]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placed {
@@ -364,8 +421,8 @@ impl Typesetter {
     }
 }
 
-/// The message window as the player sees it: the shown page's glyphs, whole, over the frame. The reveal timing is not
-/// modelled yet.
+/// The message window as the player sees it: the shown page's glyphs over the frame, faded in as the engine's
+/// [`Reveal`] says.
 pub struct Window {
     pub typesetter: Typesetter,
     /// Two textures for the atlas, uploaded in turn, so an upload writes the one the GPU's last frame did not sample
@@ -383,6 +440,8 @@ pub struct Window {
     shown: Vec<u32>,
     pub records: Vec<Record>,
     quads: Vec<Quad>,
+    /// The record each of [`Window::quads`] draws.
+    quad_records: Vec<usize>,
 }
 
 impl Window {
@@ -420,6 +479,7 @@ impl Window {
             shown: Vec::new(),
             records: Vec::new(),
             quads: Vec::new(),
+            quad_records: Vec::new(),
         })
     }
 
@@ -453,6 +513,7 @@ impl Window {
         &mut self,
         exec: &format::exec::Exec,
         messages: &[u32],
+        reveal: Reveal,
         list: &mut gfx::DrawList,
         renderer: &mut R,
     ) -> Result<bool, String>
@@ -461,7 +522,7 @@ impl Window {
     {
         let changed = self.typeset(exec, messages)?;
         self.upload(renderer)?;
-        self.extend(list);
+        self.extend(list, reveal);
         Ok(changed)
     }
 
@@ -484,6 +545,13 @@ impl Window {
                 self.offset,
             )
             .map_err(|error| format!("page of messages {messages:?}: {error:?}"))?;
+        self.quad_records = self
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.ink[2] > record.ink[0] && record.ink[3] > record.ink[1])
+            .map(|(index, _)| index)
+            .collect();
         messages.clone_into(&mut self.shown);
         self.unuploaded = true;
         Ok(true)
@@ -546,16 +614,32 @@ impl Window {
         Ok(())
     }
 
-    /// Adds the shown page's quads to the frame's display pass.
-    pub fn extend(&self, list: &mut gfx::DrawList) {
-        if let Some(display) = list
+    /// Adds the shown page's quads, as far as `reveal` shows them, to the frame's display pass.
+    pub fn extend(&self, list: &mut gfx::DrawList, reveal: Reveal) {
+        let Some(display) = list
             .passes
             .iter_mut()
             .rfind(|pass| pass.target == gfx::Target::Display)
-        {
-            display.quads.extend_from_slice(&self.quads);
+        else {
+            return;
+        };
+        for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
+            let alpha = reveal.alpha(record);
+            if alpha > 0.0 {
+                let mut shown = *quad;
+                shown.colour[3] = alpha;
+                display.quads.push(shown);
+            }
         }
     }
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a page holds far fewer than 2^24 records"
+)]
+const fn to_f32_count(value: usize) -> f32 {
+    value as f32
 }
 
 #[allow(clippy::cast_precision_loss, reason = "atlas texels stay below 2^24")]
@@ -681,5 +765,19 @@ mod tests {
     fn hyphens_end_their_word_and_other_symbols_stand_alone() {
         let codes: Vec<u32> = "ab-cd\u{2014}e".chars().map(u32::from).collect();
         assert_eq!(tokens(&codes), [0..3, 3..5, 5..6, 6..7]);
+    }
+
+    #[test]
+    fn a_segments_glyphs_start_a_slot_apart_and_each_fades_over_two_slots() {
+        let records = 29;
+        let slot = 1.0 / to_f32_count(records + 1);
+        let near = |value: f32, expected: f32| (value - expected).abs() < 1e-5;
+        assert!(near(reveal_alpha(0, records, 0.0), 0.0));
+        assert!(near(reveal_alpha(0, records, slot), 0.5));
+        assert!(near(reveal_alpha(0, records, 2.0 * slot), 1.0));
+        assert!(near(reveal_alpha(3, records, 3.0 * slot), 0.0));
+        assert!(near(reveal_alpha(records - 1, records, 1.0), 1.0));
+        assert!(reveal_alpha(records - 1, records, 1.0 - slot) < 1.0);
+        assert_eq!(reveal_ms(records), 750);
     }
 }

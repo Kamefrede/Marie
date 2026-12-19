@@ -1042,7 +1042,7 @@ mod vita {
             text.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
             let typeset = process_time_us();
             text.upload(&mut loader.renderer)?;
-            text.extend(&mut list);
+            text.extend(&mut list, engine.reveal());
             let texted = process_time_us();
             loader.submit(frame, &list)?;
             let submitted = process_time_us();
