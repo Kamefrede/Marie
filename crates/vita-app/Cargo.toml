@@ -5,8 +5,14 @@ edition.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "vita")'.dependencies]
-scene = { path = "../scene" }
+codec = { path = "../codec" }
+engine = { path = "../engine" }
+format = { path = "../format" }
+gfx = { path = "../gfx" }
 platform-vita = { path = "../platform-vita" }
+res = { path = "../res" }
+scene = { path = "../scene" }
+trace = { path = "../trace" }
 
 [lints]
 workspace = true
