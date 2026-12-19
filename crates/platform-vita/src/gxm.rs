@@ -73,6 +73,13 @@ pub enum TexelFormat {
 }
 
 impl TexelFormat {
+    /// Whether texels come in 4x4 blocks. Real GXM refuses block-compressed formats in a linear layout
+    /// (`sceGxmTextureInitLinear` returns `SCE_GXM_ERROR_UNSUPPORTED`, 0x805B0009); the emulator accepts them.
+    #[must_use]
+    pub const fn is_block_compressed(self) -> bool {
+        matches!(self, Self::Bc1 | Self::Bc3)
+    }
+
     /// The bytes a `width` x `height` texture of this format takes, rows packed.
     #[must_use]
     pub const fn bytes(self, width: u32, height: u32) -> usize {
@@ -454,8 +461,9 @@ impl Renderer {
     /// texels, rows packed, from byte `offset`. Sampled like [`Renderer::texture`].
     ///
     /// # Errors
-    /// [`Error::Invalid`] when a texture overruns the memory, is not 16-byte aligned or its width is not a multiple
-    /// of 8 (a linear texture's row stride), or the failing SCE call.
+    /// [`Error::Invalid`] when a texture overruns the memory, is not 16-byte aligned, its width is not a multiple
+    /// of 8 (a linear texture's row stride) or its format is block-compressed (which hardware refuses as linear), or
+    /// the failing SCE call.
     pub fn textures_in(
         &mut self,
         mut memory: TextureMemory,
@@ -660,13 +668,18 @@ impl Drop for Renderer {
     }
 }
 
-/// A linear A8B8G8R8 texture over `base`, sampled with point filtering and clamped edges.
+/// A linear texture over `base`, sampled with point filtering and clamped edges.
 fn linear_texture(
     base: *mut c_void,
     format: TexelFormat,
     width: u32,
     height: u32,
 ) -> Result<SceGxmTexture, Error> {
+    if format.is_block_compressed() {
+        return Err(Error::Invalid(
+            "block-compressed textures need a swizzled layout on hardware",
+        ));
+    }
     // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
     let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
     // SAFETY: the caller's memory holds width x height texels of `format` and stays mapped while the texture is used.
