@@ -7,7 +7,7 @@ use std::path::Path;
 
 use format::exec::{Exec, Function};
 use trace::{Arg, Event, Sink, WaitKind, Writer};
-use vm::{DATA_BASE, Natives, Outcome, Stop, Vm};
+use vm::{DATA_BASE, Natives, Outcome, ResumePoint, Stop, Vm};
 
 /// Instructions per frame before the VM yields to the frame step.
 const STEP_BUDGET: u32 = 200_000;
@@ -26,14 +26,20 @@ const OPTION_ENABLED: u32 = 0x1_0000;
 /// The recorder's save tree starts with a global file holding `g_ex = 1` (the route-clear gate), so the reference runs
 /// with it set; the headless run starts from the same global state.
 const START_GLOBALS: &[(&str, u32)] = &[("g_ex", 1)];
-/// The dialog `main` opens for the title screen.
-const TITLE_DIALOG: u32 = 441;
+/// `main@title` sends 157, then reads `System_GetResult` and opens the title while it is 0. `MALIE_END` sends 1000: the
+/// reference never returns from it and resumes `main` at that `System_GetResult`, which then returns 1, so `main`
+/// sends 157 again before the title opens (`research/title-flow.md`).
+const MESSAGE_TITLE_POINT: u32 = 157;
+const MESSAGE_SCENARIO_END: u32 = 1000;
+const SCENARIO_END_RESULT: u32 = 1;
 
 enum Wait {
     /// A key wait; headless runs advance it on the next frame.
     Key,
     Time(u32),
     Dialog(u32),
+    TitlePoint,
+    ScenarioEnd,
 }
 
 enum Unanswered {
@@ -52,9 +58,23 @@ struct Stubs<'a> {
     picks: std::vec::IntoIter<u32>,
     /// Set when a choice found no usable pick in the input log; the run stops there.
     unanswered: Option<Unanswered>,
+    /// What the next `System_GetResult` outside a choice returns.
+    result: u32,
 }
 
-impl Stubs<'_> {
+impl<'a> Stubs<'a> {
+    fn new(exec: &'a Exec, picks: Vec<u32>) -> Self {
+        Self {
+            exec,
+            arguments: Vec::new(),
+            options: None,
+            shown: None,
+            picks: picks.into_iter(),
+            unanswered: None,
+            result: 0,
+        }
+    }
+
     fn data(&self, value: u32) -> Option<String> {
         let offset = value.checked_sub(DATA_BASE)?;
         let units = self.exec.data_utf16(offset)?;
@@ -100,6 +120,12 @@ impl<S: Sink> Natives<S> for Stubs<'_> {
             ("FrameLayer_SendMessage", [_, MESSAGE_PAGE | MESSAGE_PAUSE, ..]) => {
                 outcome.wait = Some(Wait::Key);
             }
+            ("FrameLayer_SendMessage", [_, MESSAGE_TITLE_POINT, ..]) => {
+                outcome.wait = Some(Wait::TitlePoint);
+            }
+            ("FrameLayer_SendMessage", [_, MESSAGE_SCENARIO_END, ..]) => {
+                outcome.wait = Some(Wait::ScenarioEnd);
+            }
             ("FrameLayer_SendMessage", [_, MESSAGE_WAIT, ms, ..]) => {
                 outcome.wait = Some(Wait::Time(*ms));
             }
@@ -115,6 +141,7 @@ impl<S: Sink> Natives<S> for Stubs<'_> {
                 self.shown = self.options.take();
             }
             ("System_GetResult", _) => {
+                outcome.value = std::mem::take(&mut self.result);
                 if let Some(options) = self.shown.take() {
                     let pick = self.picks.next();
                     let enabled = pick
@@ -176,6 +203,31 @@ fn start(exec: &Exec) -> Result<Vm<'_>, String> {
     Ok(vm)
 }
 
+/// Opens the title and carries out what it does. Headless, the title is pressed at once on its focused button, as
+/// the recorder's Return does. Returns why the run stops, if it does.
+fn open_title(vm: &mut Vm<'_>, exec: &Exec) -> Result<Option<String>, String> {
+    let address = |name: &str| {
+        exec.variable(name)
+            .map(|variable| variable.address)
+            .ok_or_else(|| format!("exec.dat has no variable {name}"))
+    };
+    let seen = vm
+        .variable(address("g_pro")?)
+        .is_some_and(|value| value != 0);
+    match title::open(seen).unwrap_or(title::press(title::FOCUSED)) {
+        title::Action::PlayLabel { label, f } => {
+            vm.set_variable(address("f")?, f)
+                .map_err(|error| error.to_string())?;
+            vm.start_label(label).map_err(|error| error.to_string())?;
+            Ok(None)
+        }
+        title::Action::NotYet(button) => Ok(Some(format!(
+            "title button {} is not yet ported",
+            button.id()
+        ))),
+    }
+}
+
 pub fn run(data_dir: &Path, out: &Path, max_frames: u64, inputs: &Path) -> Result<(), String> {
     let picks = read_picks(inputs)?;
     let archives = crate::archives::Archives::open(data_dir)?;
@@ -197,16 +249,9 @@ pub fn run(data_dir: &Path, out: &Path, max_frames: u64, inputs: &Path) -> Resul
             ("inputs", &inputs.display().to_string()),
         ],
     );
-    let mut stubs = Stubs {
-        exec: &exec,
-        arguments: Vec::new(),
-        options: None,
-        shown: None,
-        picks: picks.into_iter(),
-        unanswered: None,
-    };
+    let mut stubs = Stubs::new(&exec, picks);
     let mut vm = start(&exec)?;
-    let mut title_done = false;
+    let mut title_point: Option<ResumePoint> = None;
     let mut frame = 0;
     let mut wait_frames = 0u64;
     let end = loop {
@@ -257,12 +302,18 @@ pub fn run(data_dir: &Path, out: &Path, max_frames: u64, inputs: &Path) -> Resul
                 });
                 wait_frames = u64::from(ms).div_ceil(FRAME_MS).max(1);
             }
-            // The reference's title (dialog 441) starts the game by running label `maliescenario` afresh: its trace
-            // shows none of `main@adv`'s natives after the dialog, and `maliescenario`'s prologue comes next.
-            Ok(Stop::Wait(Wait::Dialog(TITLE_DIALOG))) if !title_done => {
-                title_done = true;
-                vm.start_label("maliescenario")
-                    .map_err(|error| error.to_string())?;
+            Ok(Stop::Wait(Wait::TitlePoint)) => title_point = Some(vm.resume_point()),
+            Ok(Stop::Wait(Wait::ScenarioEnd)) => {
+                let Some(point) = &title_point else {
+                    break "a scenario end before main@title".to_owned();
+                };
+                vm.resume(point);
+                stubs.result = SCENARIO_END_RESULT;
+            }
+            Ok(Stop::Wait(Wait::Dialog(title::DIALOG))) => {
+                if let Some(end) = open_title(&mut vm, &exec)? {
+                    break end;
+                }
             }
             Ok(Stop::Budget | Stop::Wait(Wait::Dialog(_))) => {}
             Ok(Stop::End) => break "script ended".to_owned(),

@@ -12,6 +12,7 @@ format = { path = "../format" }
 install = { path = "../install" }
 trace = { path = "../trace" }
 vm = { path = "../vm" }
+title = { path = "../title" }
 gfx = { path = "../gfx" }
 render-wgpu = { path = "../render-wgpu" }
 res = { path = "../res" }

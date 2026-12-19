@@ -1260,6 +1260,7 @@ dependencies = [
  "res",
  "serde_json",
  "texpresso",
+ "title",
  "trace",
  "vm",
 ]
