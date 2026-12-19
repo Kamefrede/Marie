@@ -4,5 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dependencies]
+format = { path = "../format" }
+gfx = { path = "../gfx" }
+
 [lints]
 workspace = true

@@ -224,7 +224,7 @@ mod vita {
         let (renderer, programs) = gpu(renderer).map_err(gxm)?;
         let t2 = process_time_us();
         let texture = renderer.texture(width, height, &rgba).map_err(gxm)?;
-        let quad = renderer.quad(&scene::full_frame()).map_err(gxm)?;
+        let quad = renderer.quad(&scene::probe::full_frame()).map_err(gxm)?;
         let t3 = process_time_us();
         for _ in 0..frames {
             renderer.frame(*programs, &[(quad, texture)]).map_err(gxm)?;
@@ -650,7 +650,7 @@ mod vita {
     ) -> Result<Vec<u8>, platform_vita::Error> {
         let black = renderer.texture(8, 8, &[0, 0, 0, 255].repeat(64))?;
         let textures = renderer.textures_in(memory, layouts)?;
-        let mut draws = vec![(renderer.quad(&scene::full_frame())?, black)];
+        let mut draws = vec![(renderer.quad(&scene::probe::full_frame())?, black)];
         for (cell, file) in (0..).zip(cells) {
             let Some(file) = *file else {
                 continue;
@@ -671,8 +671,8 @@ mod vita {
         reason = "pixel coordinates stay far below 2^24"
     )]
     fn strip(x: u32, y: u32, width: u32, height: u32, format: TexelFormat) -> [[f32; 4]; 4] {
-        let ndc_x = |x: u32| x as f32 / (scene::WIDTH / 2) as f32 - 1.0;
-        let ndc_y = |y: u32| 1.0 - y as f32 / (scene::HEIGHT / 2) as f32;
+        let ndc_x = |x: u32| x as f32 / (scene::probe::WIDTH / 2) as f32 - 1.0;
+        let ndc_y = |y: u32| 1.0 - y as f32 / (scene::probe::HEIGHT / 2) as f32;
         let (left, right) = (ndc_x(x), ndc_x(x + width));
         let (top, bottom) = (ndc_y(y), ndc_y(y + height));
         let (stored_width, stored_height) = format.stored_size(width, height);
@@ -887,7 +887,12 @@ mod vita {
     }
 
     fn write_ppm(frame_ppm: &str, frame: &[u8]) -> Result<(), String> {
-        let mut ppm = format!("P6\n{} {}\n255\n", scene::WIDTH, scene::HEIGHT).into_bytes();
+        let mut ppm = format!(
+            "P6\n{} {}\n255\n",
+            scene::probe::WIDTH,
+            scene::probe::HEIGHT
+        )
+        .into_bytes();
         ppm.extend(
             frame
                 .as_chunks::<4>()

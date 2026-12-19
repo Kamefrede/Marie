@@ -1,150 +1,248 @@
-//! The probe frame both backends draw: a clear colour and one alpha-blended textured quad, plus a CPU reference.
-#![no_std]
+//! The scene model, v0: layers of solid fills and tiled pictures, tweens over frame time, and the overlap transition.
+//! [`Scene::frame`] builds the [`DrawList`] for one frame time; the same scene and time give the same list on every
+//! platform.
 
-pub const WIDTH: u32 = 960;
-pub const HEIGHT: u32 = 544;
+pub mod probe;
 
-/// RGBA, 0-255 per channel.
-pub type Rgba = [u8; 4];
+use format::dzi::Level;
+use gfx::{
+    Blend, CaptureSlot, DrawList, HEIGHT, Pass, Program, Quad, Rgba, Source, Target, TextureId,
+    WIDTH,
+};
 
-pub const CLEAR: Rgba = [51, 102, 153, 255];
+/// Frame time in microseconds.
+pub type Micros = u64;
 
-pub const TEXTURE_SIZE: u32 = 64;
-/// Each texel covers a square this many pixels wide, so no pixel centre falls on a texel edge.
-pub const TEXEL_PIXELS: u32 = 4;
-/// The quad's top-left corner in pixels. Its edges lie on pixel edges, so no pixel centre lies on one.
-pub const QUAD_ORIGIN: [u32; 2] = [352, 144];
-pub const QUAD_SIZE: u32 = TEXTURE_SIZE * TEXEL_PIXELS;
-
-/// One vertex: x, y in normalised device coordinates (x right, y up), then u, v.
-pub type Vertex = [f32; 4];
-
-/// The texel at column `u`, row `v`: two colour gradients under an 8-texel checker of two alphas.
-#[must_use]
-pub const fn texel(u: u32, v: u32) -> Rgba {
-    let alpha = if (u / 8 + v / 8) % 2 == 0 { 224 } else { 96 };
-    [
-        channel(32 + u * 3),
-        channel(32 + v * 3),
-        channel(200 - u - v),
-        alpha,
-    ]
+/// A linear tween: `from` until `start`, then a straight line to `to` over `duration`, then `to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tween {
+    pub start: Micros,
+    pub duration: Micros,
+    pub from: f32,
+    pub to: f32,
 }
 
-/// The texture as RGBA bytes, row-major.
-#[must_use]
-pub fn texture() -> [u8; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize] {
-    let mut bytes = [0; (TEXTURE_SIZE * TEXTURE_SIZE * 4) as usize];
-    for (index, pixel) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let index = u32::try_from(index).unwrap_or(u32::MAX);
-        *pixel = texel(index % TEXTURE_SIZE, index / TEXTURE_SIZE);
+impl Tween {
+    #[must_use]
+    pub const fn constant(value: f32) -> Self {
+        Self {
+            start: 0,
+            duration: 0,
+            from: value,
+            to: value,
+        }
     }
-    bytes
-}
 
-/// The quad as a four-vertex triangle strip: top-left, bottom-left, top-right, bottom-right.
-#[must_use]
-pub fn quad() -> [Vertex; 4] {
-    let [left, top] = QUAD_ORIGIN.map(to_f32);
-    let size = to_f32(QUAD_SIZE);
-    strip(left, top, left + size, top + size)
-}
-
-/// A strip covering the whole frame, for a backend that clears by drawing.
-#[must_use]
-pub fn full_frame() -> [Vertex; 4] {
-    strip(0.0, 0.0, to_f32(WIDTH), to_f32(HEIGHT))
-}
-
-fn strip(left: f32, top: f32, right: f32, bottom: f32) -> [Vertex; 4] {
-    let [x0, y0] = ndc(left, top);
-    let [x1, y1] = ndc(right, bottom);
-    [
-        [x0, y0, 0.0, 0.0],
-        [x0, y1, 0.0, 1.0],
-        [x1, y0, 1.0, 0.0],
-        [x1, y1, 1.0, 1.0],
-    ]
-}
-
-fn ndc(x: f32, y: f32) -> [f32; 2] {
-    [x / half(WIDTH) - 1.0, 1.0 - y / half(HEIGHT)]
-}
-
-/// The reference colour of the pixel whose top-left corner is (x, y): the texel blended over the clear colour
-/// with source alpha, rounded to nearest. The frame's alpha stays 255.
-#[must_use]
-pub fn reference(x: u32, y: u32) -> Rgba {
-    let [left, top] = QUAD_ORIGIN;
-    let inside = (left..left + QUAD_SIZE).contains(&x) && (top..top + QUAD_SIZE).contains(&y);
-    if !inside {
-        return CLEAR;
+    #[must_use]
+    pub fn at(&self, time: Micros) -> f32 {
+        if time >= self.start + self.duration {
+            return self.to;
+        }
+        if time <= self.start {
+            return self.from;
+        }
+        let progress = to_f32(time - self.start) / to_f32(self.duration);
+        (self.to - self.from).mul_add(progress, self.from)
     }
-    let source = texel((x - left) / TEXEL_PIXELS, (y - top) / TEXEL_PIXELS);
-    let alpha = u32::from(source[3]);
-    let mix = |src: u8, dst: u8| {
-        channel((u32::from(src) * alpha + u32::from(dst) * (255 - alpha) + 127) / 255)
-    };
-    [
-        mix(source[0], CLEAR[0]),
-        mix(source[1], CLEAR[1]),
-        mix(source[2], CLEAR[2]),
-        255,
-    ]
 }
 
-/// Whether the pixel at (x, y) touches the quad's outline, where backends may legitimately disagree.
-#[must_use]
-pub const fn on_quad_edge(x: u32, y: u32) -> bool {
-    let [left, top] = QUAD_ORIGIN;
-    let [right, bottom] = [left + QUAD_SIZE, top + QUAD_SIZE];
-    let within_x = x + 1 >= left && x <= right;
-    let within_y = y + 1 >= top && y <= bottom;
-    (within_y && (beside(x, left) || beside(x, right)))
-        || (within_x && (beside(y, top) || beside(y, bottom)))
+/// One tile of a picture: its texture and where it lies in the picture's pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub texture: TextureId,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
-/// Whether the pixel at `value` is one of the two whose shared border is the line at `edge`.
-const fn beside(value: u32, edge: u32) -> bool {
-    value + 1 >= edge && value <= edge
+/// What a layer draws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Content {
+    /// The whole display in one colour.
+    Fill(Rgba),
+    /// Tiles of one DZI level, in picture pixels.
+    Picture(Vec<Tile>),
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "callers pass values at most 255"
-)]
-const fn channel(value: u32) -> u8 {
-    value as u8
+/// A layer: its content placed by `scale` then `offset` (display pixels), at `opacity`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub content: Content,
+    pub scale: f32,
+    pub offset: [f32; 2],
+    pub opacity: Tween,
 }
 
-#[allow(clippy::cast_precision_loss, reason = "coordinates stay below 2^24")]
-const fn to_f32(value: u32) -> f32 {
+/// The overlap transition: the layers shown before it, captured once into `slot` on its first frame, drawn over the
+/// new layers and faded out by `progress` through `mask`, or evenly without one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlap {
+    pub slot: CaptureSlot,
+    pub mask: Option<TextureId>,
+    pub progress: Tween,
+    pub old: Vec<Layer>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scene {
+    /// A white texture, tinted to draw [`Content::Fill`].
+    pub white: TextureId,
+    /// Bottom first.
+    pub layers: Vec<Layer>,
+    pub overlap: Option<Overlap>,
+}
+
+impl Scene {
+    /// Schedules an overlap from `start` lasting `duration`: the current layers become the old picture, shown until
+    /// `start`. The caller then sets the new layers.
+    pub fn begin_overlap(
+        &mut self,
+        start: Micros,
+        duration: Micros,
+        slot: CaptureSlot,
+        mask: Option<TextureId>,
+    ) {
+        self.overlap = Some(Overlap {
+            slot,
+            mask,
+            progress: Tween {
+                start,
+                duration,
+                from: 0.0,
+                to: 1.0,
+            },
+            old: core::mem::take(&mut self.layers),
+        });
+    }
+
+    /// The draw list for frame time `time`.
+    #[must_use]
+    pub fn frame(&self, time: Micros) -> DrawList {
+        let shown = |layers| Pass {
+            target: Target::Display,
+            clear: [0, 0, 0, 255],
+            quads: layer_quads(layers, self.white, time),
+        };
+        let Some(overlap) = self
+            .overlap
+            .as_ref()
+            .filter(|overlap| time < overlap.progress.start + overlap.progress.duration)
+        else {
+            return DrawList {
+                passes: vec![shown(&self.layers)],
+            };
+        };
+        if time < overlap.progress.start {
+            return DrawList {
+                passes: vec![shown(&overlap.old)],
+            };
+        }
+        let mut display = shown(&self.layers);
+        let mut passes = Vec::with_capacity(2);
+        if time == overlap.progress.start {
+            passes.push(Pass {
+                target: Target::Capture(overlap.slot),
+                clear: [0, 0, 0, 255],
+                quads: layer_quads(&overlap.old, self.white, time),
+            });
+        }
+        let progress = overlap.progress.at(time);
+        let (program, alpha) = overlap
+            .mask
+            .map_or((Program::Texture, 1.0 - progress), |mask| {
+                (Program::Mask { mask, progress }, 1.0)
+            });
+        display.quads.push(Quad {
+            source: Source::Capture(overlap.slot),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            corners: rect(0.0, 0.0, to_f32(WIDTH.into()), to_f32(HEIGHT.into())),
+            colour: [1.0, 1.0, 1.0, alpha],
+            program,
+            blend: Blend::Alpha,
+        });
+        passes.push(display);
+        DrawList { passes }
+    }
+}
+
+/// The tiles of a DZI level as laid out on its `pitch`-pixel grid. `texture` gives a named tile's texture and its
+/// decoded width and height; an unnamed tile is transparent and has none.
+///
+/// # Errors
+/// The first tile name `texture` does not know.
+pub fn picture<'a>(
+    level: &Level<'a>,
+    pitch: u32,
+    mut texture: impl FnMut(&'a str) -> Option<(TextureId, u32, u32)>,
+) -> Result<Vec<Tile>, &'a str> {
+    let mut tiles = Vec::new();
+    for (cell, name) in (0..).zip(&level.tiles) {
+        let Some(name) = *name else {
+            continue;
+        };
+        let (texture, width, height) = texture(name).ok_or(name)?;
+        tiles.push(Tile {
+            texture,
+            x: cell % level.cols * pitch,
+            y: cell / level.cols * pitch,
+            width,
+            height,
+        });
+    }
+    Ok(tiles)
+}
+
+fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
+    let mut quads = Vec::new();
+    for layer in layers {
+        let opacity = layer.opacity.at(time);
+        if opacity <= 0.0 {
+            continue;
+        }
+        let quad = |source, corners, colour: [f32; 4]| Quad {
+            source,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            corners,
+            colour,
+            program: Program::Texture,
+            blend: Blend::Alpha,
+        };
+        match &layer.content {
+            Content::Fill(colour) => {
+                let [r, g, b, a] = colour.map(|channel| f32::from(channel) / 255.0);
+                quads.push(quad(
+                    Source::Texture(white),
+                    rect(0.0, 0.0, to_f32(WIDTH.into()), to_f32(HEIGHT.into())),
+                    [r, g, b, a * opacity],
+                ));
+            }
+            Content::Picture(tiles) => {
+                let [left, top] = layer.offset;
+                quads.extend(tiles.iter().map(|tile| {
+                    let place = |value: u32| to_f32(value.into()) * layer.scale;
+                    quad(
+                        Source::Texture(tile.texture),
+                        rect(
+                            left + place(tile.x),
+                            top + place(tile.y),
+                            left + place(tile.x + tile.width),
+                            top + place(tile.y + tile.height),
+                        ),
+                        [1.0, 1.0, 1.0, opacity],
+                    )
+                }));
+            }
+        }
+    }
+    quads
+}
+
+const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> [[f32; 2]; 4] {
+    [[left, top], [left, bottom], [right, top], [right, bottom]]
+}
+
+#[allow(clippy::cast_precision_loss, reason = "values stay below 2^24")]
+const fn to_f32(value: u64) -> f32 {
     value as f32
-}
-
-fn half(extent: u32) -> f32 {
-    to_f32(extent) / 2.0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CLEAR, QUAD_ORIGIN, on_quad_edge, reference, texel};
-
-    #[test]
-    fn corner_is_clear_and_quad_blends_the_texel() {
-        assert_eq!(reference(0, 0), CLEAR);
-        let [left, top] = QUAD_ORIGIN;
-        let source = texel(0, 0);
-        assert_eq!(source[3], 224);
-        let blended = reference(left, top);
-        assert!(blended[0] > source[0].min(CLEAR[0]) && blended[0] < source[0].max(CLEAR[0]));
-        assert!(blended[1].abs_diff(source[1]) < 20 && blended[2].abs_diff(source[2]) < 20);
-    }
-
-    #[test]
-    fn edge_band_is_one_pixel_each_side() {
-        let [x, y] = QUAD_ORIGIN;
-        assert!(on_quad_edge(x, y + 10) && on_quad_edge(x - 1, y + 10));
-        assert!(!on_quad_edge(x + 1, y + 10) && !on_quad_edge(x - 2, y + 10));
-    }
 }

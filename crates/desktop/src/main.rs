@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 use std::task::{Context, Poll, Waker};
 
-use scene::{CLEAR, HEIGHT, Rgba, TEXTURE_SIZE, WIDTH};
+use scene::probe::{CLEAR, HEIGHT, Rgba, TEXTURE_SIZE, WIDTH};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Backends may round a blend differently by one level; the brief's pass bar.
@@ -72,12 +72,14 @@ fn run(out: &str) -> Result<(), String> {
     std::fs::write(out, ppm(&rgb)).map_err(|error| format!("write {out}: {error}"))?;
     let reference: Vec<u8> = (0..HEIGHT)
         .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
-        .flat_map(|(x, y)| <[u8; 3]>::try_from(&scene::reference(x, y)[..3]).unwrap_or_default())
+        .flat_map(|(x, y)| {
+            <[u8; 3]>::try_from(&scene::probe::reference(x, y)[..3]).unwrap_or_default()
+        })
         .collect();
     println!("wrote {out}");
     verdict(
         "desktop vs CPU reference",
-        &diff(&rgb, &reference, scene::on_quad_edge),
+        &diff(&rgb, &reference, scene::probe::on_quad_edge),
     )
 }
 
@@ -85,7 +87,7 @@ fn compare(a: &str, b: &str) -> Result<(), String> {
     let (a_rgb, b_rgb) = (read_ppm(a)?, read_ppm(b)?);
     verdict(
         &format!("{a} vs {b}"),
-        &diff(&a_rgb, &b_rgb, scene::on_quad_edge),
+        &diff(&a_rgb, &b_rgb, scene::probe::on_quad_edge),
     )
 }
 
@@ -197,7 +199,7 @@ fn render(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Vec<u8>, String>
         label: Some("nearest"),
         ..Default::default()
     });
-    let vertices = vertex_bytes(&scene::quad());
+    let vertices = vertex_bytes(&scene::probe::quad());
     let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("quad"),
         size: u64::try_from(vertices.len()).map_err(|error| error.to_string())?,
@@ -287,7 +289,7 @@ fn pipeline(device: &wgpu::Device) -> Result<wgpu::RenderPipeline, String> {
                 entry_point: Some("vs"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: u64::try_from(size_of::<scene::Vertex>())
+                    array_stride: u64::try_from(size_of::<scene::probe::Vertex>())
                         .map_err(|error| error.to_string())?,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
@@ -329,7 +331,7 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureVi
     });
     queue.write_texture(
         texture.as_image_copy(),
-        &scene::texture(),
+        &scene::probe::texture(),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(TEXTURE_SIZE * 4),
@@ -340,7 +342,7 @@ fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureVi
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-fn vertex_bytes(vertices: &[scene::Vertex]) -> Vec<u8> {
+fn vertex_bytes(vertices: &[scene::probe::Vertex]) -> Vec<u8> {
     vertices
         .iter()
         .flatten()

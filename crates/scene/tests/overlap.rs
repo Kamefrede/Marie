@@ -1,0 +1,102 @@
+//! A picture change through the overlap transition, as the replay drives it: black, then a tiled picture over 700 ms.
+
+use gfx::{CaptureSlot, Program, Source, Target, TextureId};
+use scene::{Content, Layer, Scene, Tween};
+
+const FRAME: u64 = 1_000_000 / 30;
+const SLOT: CaptureSlot = CaptureSlot(0);
+const MASK: TextureId = TextureId(9);
+
+fn change() -> Scene {
+    let mut scene = Scene {
+        white: TextureId(0),
+        layers: vec![Layer {
+            content: Content::Fill([0, 0, 0, 255]),
+            scale: 1.0,
+            offset: [0.0, 0.0],
+            opacity: Tween::constant(1.0),
+        }],
+        overlap: None,
+    };
+    scene.begin_overlap(FRAME, 21 * FRAME, SLOT, Some(MASK));
+    let tiles = vec![
+        scene::Tile {
+            texture: TextureId(1),
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 256,
+        },
+        scene::Tile {
+            texture: TextureId(2),
+            x: 256,
+            y: 0,
+            width: 64,
+            height: 256,
+        },
+    ];
+    scene.layers.push(Layer {
+        content: Content::Picture(tiles),
+        scale: 0.6,
+        offset: [0.0, -88.0],
+        opacity: Tween::constant(1.0),
+    });
+    scene
+}
+
+#[test]
+fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
+    let scene = change();
+    let before = scene.frame(0);
+    assert_eq!(before.passes.len(), 1);
+    assert_eq!(before.passes[0].quads.len(), 1);
+    assert_eq!(
+        before.passes[0].quads[0].source,
+        Source::Texture(TextureId(0))
+    );
+
+    let first = scene.frame(FRAME);
+    assert_eq!(first.passes.len(), 2);
+    assert_eq!(first.passes[0].target, Target::Capture(SLOT));
+    assert_eq!(
+        first.passes[0].quads[0].source,
+        Source::Texture(TextureId(0))
+    );
+    let display = &first.passes[1];
+    assert_eq!(display.target, Target::Display);
+    assert_eq!(display.quads.len(), 3);
+    assert_eq!(
+        display.quads[1].corners[3],
+        [
+            256.0f32.mul_add(0.6, 64.0 * 0.6),
+            256.0f32.mul_add(0.6, -88.0)
+        ]
+    );
+    assert_eq!(
+        display.quads[2].program,
+        Program::Mask {
+            mask: MASK,
+            progress: 0.0
+        }
+    );
+
+    let middle = scene.frame(FRAME + 21 * FRAME / 2);
+    assert_eq!(middle.passes.len(), 1);
+    let Program::Mask { progress, .. } = middle.passes[0].quads[2].program else {
+        panic!("no mask quad mid-transition");
+    };
+    assert!((progress - 0.5).abs() < 0.01);
+
+    let after = scene.frame(22 * FRAME);
+    assert_eq!(after.passes.len(), 1);
+    assert_eq!(after.passes[0].quads.len(), 2);
+}
+
+#[test]
+fn without_a_mask_the_old_picture_fades_evenly() {
+    let mut scene = change();
+    scene.overlap.as_mut().unwrap().mask = None;
+    let quad = scene.frame(FRAME + 7 * FRAME).passes[0].quads[2];
+    assert_eq!(quad.program, Program::Texture);
+    assert!((quad.colour[3] - 2.0 / 3.0).abs() < 0.01);
+}
