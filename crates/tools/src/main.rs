@@ -19,8 +19,8 @@
 //! answered from the input log, one `{"k":"choice","picked":<index>}` line per choice in order; the run stops at the
 //! first choice the log does not answer.
 //!
-//! `tools trace-align <marie.jsonl> <reference.jsonl>` lines that trace's script calls, natives and tags up against a
-//! recorder trace and reports the first mismatch.
+//! `tools trace-align <marie.jsonl> <reference.jsonl>` lines that trace's script calls, natives, tags and anchors up
+//! against a recorder trace, reports per-kind matched counts, the `MALIE_WAIT` timing and the first mismatch.
 //!
 //! `tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
 //! one per DZI level, and their SHA-256 manifest; a rerun skips packs already written. `--every <n>` takes every n-th
