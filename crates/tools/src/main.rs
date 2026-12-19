@@ -22,8 +22,10 @@
 //! answered from the input log, one `{"k":"choice","picked":<index>}` line per choice in order; the run stops at the
 //! first choice the log does not answer.
 //!
-//! `tools trace-align <marie.jsonl> <reference.jsonl>` lines that trace's script calls, natives, tags and anchors up
-//! against a recorder trace, reports per-kind matched counts, the `MALIE_WAIT` timing and the first mismatch.
+//! `tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>]` lines that trace's script calls, natives, tags and anchors up
+//! against a recorder trace, reports per-kind matched counts, the `MALIE_WAIT` timing and the first mismatch. With a
+//! second recorder trace it lines the two recorder traces up with each other instead (such as a Wine run and a Windows
+//! run); Marie's trace then only supplies the `VM_DATA` offset and length that place each side's data pointers.
 //!
 //! `tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
 //! one per DZI level, and their SHA-256 manifest; a rerun skips packs already written. `--every <n>` takes every n-th
@@ -91,6 +93,9 @@ fn main() -> ExitCode {
         Some((command, [marie, reference])) if command == "trace-align" => {
             trace_align::run(&PathBuf::from(marie), &PathBuf::from(reference))
         }
+        Some((command, [marie, a, b])) if command == "trace-align" => {
+            trace_align::run_references(&PathBuf::from(marie), &PathBuf::from(a), &PathBuf::from(b))
+        }
         Some((command, [flags @ .., steam, data4, out])) if command == "vita-install" => {
             vita_install::Options::parse(flags).and_then(|options| {
                 vita_install::run(
@@ -119,7 +124,7 @@ fn main() -> ExitCode {
         Some((command, [a, b @ ..])) if command == "text-timeline" && b.len() <= 1 => {
             text_timeline::run(&PathBuf::from(a), b.first().map(PathBuf::from).as_deref())
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

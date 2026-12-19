@@ -329,37 +329,55 @@ fn align(ours: &[Item], theirs: &[Item], scale: u64) -> Alignment {
 pub fn run(marie: &Path, reference: &Path) -> Result<(), String> {
     let (ours, first_data, data_len) = marie_items(&read_lines(marie)?);
     let (theirs, scale) = reference_items(&read_lines(reference)?, first_data, data_len);
-    let Alignment {
-        matched,
-        kinds,
-        waits,
-    } = align(&ours, &theirs, scale);
-    println!(
-        "marie items {}, reference items {}, matched in order {matched}",
-        ours.len(),
-        theirs.len()
-    );
-    println!("per kind: marie / reference / matched");
-    for (kind, [mine, reference, both]) in &kinds {
-        println!("  {kind:<7} {mine:>7} {reference:>7} {both:>7}");
-    }
+    let alignment = align(&ours, &theirs, scale);
     println!(
         "MALIE_WAIT timing (reference clock scale {scale}): {} matched waits",
-        waits.len()
+        alignment.waits.len()
     );
-    for wait in &waits {
+    for wait in &alignment.waits {
         let delta = i128::from(wait.measured_ms) - i128::from(wait.declared_ms);
         println!(
             "  #{} declared {} ms, reference {} ms, delta {delta:+} ms",
             wait.position, wait.declared_ms, wait.measured_ms
         );
     }
+    report(["marie", "reference"], &ours, &theirs, &alignment)
+}
+
+/// Lines two recorder traces up with each other. Their `VM_DATA` pointers differ per run, so each side's base comes
+/// from its own first native and Marie's trace, which gives the offset that native received and the data length.
+pub fn run_references(marie: &Path, a: &Path, b: &Path) -> Result<(), String> {
+    let (_, first_data, data_len) = marie_items(&read_lines(marie)?);
+    let (a_items, a_scale) = reference_items(&read_lines(a)?, first_data, data_len);
+    let (b_items, b_scale) = reference_items(&read_lines(b)?, first_data, data_len);
+    println!("clock scale: a {a_scale}, b {b_scale}");
+    let alignment = align(&a_items, &b_items, b_scale);
+    report(["a", "b"], &a_items, &b_items, &alignment)
+}
+
+fn report(
+    sides: [&str; 2],
+    ours: &[Item],
+    theirs: &[Item],
+    alignment: &Alignment,
+) -> Result<(), String> {
+    let [mine_name, their_name] = sides;
+    let matched = alignment.matched;
+    println!(
+        "{mine_name} items {}, {their_name} items {}, matched in order {matched}",
+        ours.len(),
+        theirs.len()
+    );
+    println!("per kind: {mine_name} / {their_name} / matched");
+    for (kind, [mine, reference, both]) in &alignment.kinds {
+        println!("  {kind:<7} {mine:>7} {reference:>7} {both:>7}");
+    }
     if matched == ours.len().min(theirs.len()) {
         println!("no mismatch: the shorter trace ends first");
         return Ok(());
     }
     let from = matched.saturating_sub(CONTEXT);
-    for (side, items) in [("marie", &ours), ("reference", &theirs)] {
+    for (side, items) in [(mine_name, ours), (their_name, theirs)] {
         println!("{side}:");
         for (position, item) in items.iter().enumerate().skip(from).take(2 * CONTEXT + 1) {
             let marker = if position == matched { ">>" } else { "  " };
@@ -441,6 +459,32 @@ mod tests {
                 measured_ms: 1500,
             }]
         );
+    }
+
+    /// Two runs of the reference place `VM_DATA` at different host addresses, and still match.
+    #[test]
+    fn two_references_match_through_their_own_data_bases() {
+        let (marie, reference) = traces(1);
+        let (_, first_data, data_len) = marie_items(&marie);
+        let shifted: Vec<Value> = reference
+            .iter()
+            .map(|line| {
+                let mut line = line.clone();
+                if let Some(args) = line.get_mut("args").and_then(Value::as_array_mut) {
+                    for arg in args {
+                        if let Some(pointer) = arg.as_u64().filter(|&pointer| pointer >= BASE) {
+                            *arg = json!(pointer + 0x40_0000);
+                        }
+                    }
+                }
+                line
+            })
+            .collect();
+        let (a, scale) = reference_items(&reference, first_data, data_len);
+        let (b, _) = reference_items(&shifted, first_data, data_len);
+        let alignment = align(&a, &b, scale);
+        assert_eq!(alignment.matched, a.len());
+        assert_eq!(a.len(), 12);
     }
 
     #[test]
