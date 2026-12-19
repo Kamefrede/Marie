@@ -31,19 +31,12 @@ pub struct Sound {
 
 impl Sound {
     /// Mounts the sound archives under `dir` and starts the decode and mixer threads. Sound reads the PC copy's
-    /// `data1.dat` (BGM, SE) and `data2.dat` (voices) under `data4.dat` when both are there, else `data4.dat` alone.
+    /// `data1.dat` (BGM, SE) and `data2.dat` (voices); `data4.dat` holds no sound file, so without the PC archives
+    /// there is no sound.
     pub fn start(dir: &str) -> Result<Self, String> {
-        let pc = [format!("{dir}/data1.dat"), format!("{dir}/data2.dat")];
-        let mut paths = Vec::new();
-        let mut keys = Vec::new();
-        if pc.iter().all(|path| std::fs::metadata(path).is_ok()) {
-            paths.extend(pc);
-            keys.extend([RotateKey::AMANTES_AMENTES; 2]);
-        }
-        paths.push(format!("{dir}/data4.dat"));
-        keys.push(RotateKey::ACTA_EST_FABULA);
+        let paths = [format!("{dir}/data1.dat"), format!("{dir}/data2.dat")];
         let archives = Archives::open(&paths).map_err(|error| error.to_string())?;
-        let vfs = Vfs::mount(archives, keys)?;
+        let vfs = Vfs::mount(archives, vec![RotateKey::AMANTES_AMENTES; 2])?;
         log(&format!("marie: sound mounts {} archives", paths.len()));
 
         let mixer = Arc::new(Mutex::new(Mixer::new(RATE)));

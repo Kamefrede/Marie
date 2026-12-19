@@ -791,7 +791,9 @@ mod vita {
         let mut text = Window::new(read(&vfs, FONT)?, [0.0, AREA_TOP], &mut loader.renderer)?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
         let mut engine = Engine::new(&exec, Vec::new(), white)?;
-        let sound = crate::sound::Sound::start(DIR)?;
+        let sound = crate::sound::Sound::start(DIR)
+            .inspect_err(|error| log(&format!("marie: no sound: {error}")))
+            .ok();
         let max_frames = max_frames();
         let mut written = 0;
         let end = loop {
@@ -809,7 +811,10 @@ mod vita {
             let mut list = engine.step(&mut writer, &mut loader)?;
             loader.end_frame(frame, engine.textures());
             let stepped = process_time_us();
-            sound.play(std::mem::take(&mut engine.audio));
+            let audio = std::mem::take(&mut engine.audio);
+            if let Some(sound) = &sound {
+                sound.play(audio);
+            }
             text.typeset(&exec, &engine.page)?;
             text.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
             let typeset = process_time_us();
@@ -832,7 +837,7 @@ mod vita {
                 updates.write_us,
                 submitted - texted,
                 loader.residency.resident(),
-                sound.underruns()
+                sound.as_ref().map_or(0, crate::sound::Sound::underruns)
             )
             .map_err(|error| error.to_string())?;
             let time = engine::frame_time(frame);
