@@ -336,5 +336,19 @@ What matches real Windows (recorder-wine, against recorder 16's 1280 run, same i
   Windows' 20.
 - Code page: Wine's ANSI code page is 1252, the same as the owner's Windows, so the save folder has the same name.
 
-What does not match yet: Wine on llvmpipe draws 26.6 frames per second (watch.frames 13 to 3900 over 146.1 s), not 60.
-Reveal timing under Wine is therefore not trusted until a run at clock scale 1 is compared with recorder 17b's.
+- Script trace (recorder-wine-2, `tools trace-align <marie.jsonl> <a.jsonl> <b.jsonl>`): calls, natives, tags, labels
+  and messages match in order against recorder 16 (1280: 447 of 447 Wine items; 960: 442 of 442), recorder 14 (447 of
+  447) and recorder 17b at clock scale 1 (101 of 101, where 17b stalled); every comparison ends with the shorter trace.
+- 960×540 (`maliecfg.ini` `[DIRECT3D] BackBufferWidth=960`, read back as 960): `text-diff` against recorder 16's 960
+  run, 17 pages, 4724 records, 0 mismatches; the 65 glyph captures pair by code point and ppem, all byte-identical.
+
+What does not match: the frame rate. Wine on llvmpipe draws 25 to 29 frames per second, not 60. No GPU path is open:
+the exe is 32-bit and Ubuntu's Wine runs its Unix side as i386, while WSL ships `libd3d12` and Mesa's d3d12 and dzn
+drivers for x86_64 only.
+
+Reveal timing follows the engine clock, so a lower frame rate only coarsens it (recorder-wine-2, clock scale 1, page 2
+against recorder 17b, in the trace's engine `ms` from each segment's first reveal): a slow frame shows two glyphs
+at once (Wine skips counts 7, 9 and 11) instead of slowing the reveal. The second segment matches within 9 ms. The
+first runs 18 to 35 ms late after a 96 ms Wine frame, about one Wine frame. The segment start after the click lands
+57 ms later than on Windows, which is click latency. So Wine timing holds to about one Wine frame (40 ms); frame
+numbers from Wine are not Windows frame numbers.
