@@ -612,7 +612,10 @@ impl Window {
 
     /// Lays out the speaker `name` in the name box `frame`, the block centred in its width: the PC's block sat at the
     /// box's middle for the one name width recorder-wine-14 saw, so centring is **assumed**.
-    fn name_records(&mut self, name: &str, frame: Frame) -> Result<Vec<Record>, String> {
+    ///
+    /// # Errors
+    /// When a character has no glyph.
+    pub fn name_records(&mut self, name: &str, frame: Frame) -> Result<Vec<Record>, String> {
         let items: Vec<Item> = name.chars().map(|c| Item::Char(u32::from(c))).collect();
         let mut records = self
             .typesetter

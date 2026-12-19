@@ -39,7 +39,7 @@ use format::svg;
 use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
-use scene::text::{Align, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Window};
+use scene::text::{Align, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Record, Window};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -871,12 +871,14 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
 }
 
 /// Writes each page as the PC recorder's `text_page` event, so `tools text-diff` compares it with a PC run, and
-/// each shown page's drawn glyphs as its `text_quad` events and its reveal as the recorder's reveal events.
+/// each shown page's drawn glyphs as its `text_quad` events and its reveal as the recorder's reveal events. A newly
+/// shown speaker name is a `text_page` of its own, in the name box, as the PC lays it out.
 struct TextLog {
     window: Window,
     labels: Labels,
     out: BufWriter<File>,
     pages: u32,
+    logged_name: Option<String>,
     reveal: reveal::RevealLog,
 }
 
@@ -896,6 +898,7 @@ impl TextLog {
             labels,
             out: BufWriter::new(file),
             pages: 0,
+            logged_name: None,
             reveal: reveal::RevealLog::default(),
         })
     }
@@ -918,9 +921,32 @@ impl TextLog {
         align: Align,
         frame: Frame,
     ) -> Result<(), String> {
-        let records: Vec<String> = self
-            .window
-            .records(exec, messages, align, frame)?
+        let records = self.window.records(exec, messages, align, frame)?;
+        self.pages += 1;
+        self.write_page(self.pages, &records, frame)?;
+        for line in self.reveal.finish(self.pages, records.len()) {
+            writeln!(self.out, "{line}").map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Logs the plate's layout when `name` is newly shown in the name box: the PC lays a name out once per change.
+    fn plate(&mut self, name: Option<&str>, frame: Option<Frame>) -> Result<(), String> {
+        let Some((name, frame)) = name.zip(frame) else {
+            self.logged_name = None;
+            return Ok(());
+        };
+        if self.logged_name.as_deref() == Some(name) {
+            return Ok(());
+        }
+        let records = self.window.name_records(name, frame)?;
+        self.write_page(self.pages, &records, frame)?;
+        self.logged_name = Some(name.to_owned());
+        Ok(())
+    }
+
+    fn write_page(&mut self, page: u32, records: &[Record], frame: Frame) -> Result<(), String> {
+        let glyphs: Vec<String> = records
             .iter()
             .map(|record| {
                 let [left, top, right, bottom] = record.pen;
@@ -931,7 +957,6 @@ impl TextLog {
                 )
             })
             .collect();
-        self.pages += 1;
         // The PC logs the frame's whole `ui:custom` box, 2 px past the container on the right and bottom.
         let [rect_left, rect_top, rect_right, rect_bottom] = [
             frame.left,
@@ -941,17 +966,11 @@ impl TextLog {
         ];
         writeln!(
             self.out,
-            "{{\"seq\":{},\"t_us\":0,\"ev\":\"text_page\",\"page\":{},\"object\":\"0x0\",\"rect\":[{rect_left},{rect_top},{rect_right},{rect_bottom}],\"count\":{},\"glyphs\":[{}]}}",
-            self.pages,
-            self.pages,
-            records.len(),
-            records.join(",")
+            "{{\"seq\":{page},\"t_us\":0,\"ev\":\"text_page\",\"page\":{page},\"object\":\"0x0\",\"rect\":[{rect_left},{rect_top},{rect_right},{rect_bottom}],\"count\":{},\"glyphs\":[{}]}}",
+            glyphs.len(),
+            glyphs.join(",")
         )
-        .map_err(|error| error.to_string())?;
-        for line in self.reveal.finish(self.pages, records.len()) {
-            writeln!(self.out, "{line}").map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        .map_err(|error| error.to_string())
     }
 
     /// Draws the page `engine` showed on the frame it last stepped and the open choice's option texts, logs the page's
@@ -967,6 +986,7 @@ impl TextLog {
         let frame = engine.frame.saturating_sub(1);
         self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
         let name = engine.name_plate();
+        self.plate(name.map(|(name, _)| name), engine.text_boxes().name)?;
         let changed = self.window.typeset(
             exec,
             page,
