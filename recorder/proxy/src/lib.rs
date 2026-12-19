@@ -13,6 +13,7 @@ mod iat;
 mod input;
 mod lookups;
 mod modules;
+mod place;
 mod reference;
 mod reveal;
 mod saves;
