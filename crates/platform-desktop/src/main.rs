@@ -11,7 +11,8 @@
 //! `--global <save>` reads a PC global save (`tools global-save`); with `g_pro` set the title waits for a press instead
 //! of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
-//! `hover <x> <y>` or `tap <x> <y>` in display pixels.
+//! `hover <x> <y>` or `tap <x> <y>` in display pixels. `--play` runs in play mode: key waits hold until an input
+//! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 
 mod sound;
 
@@ -594,6 +595,9 @@ fn run(
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut writer = trace_writer(&exec, out)?;
     let mut engine = Engine::new(&exec, Vec::new(), white)?;
+    if options.play {
+        engine.mode = engine::Mode::Play;
+    }
     if let Some(save) = &options.global {
         engine.g_pro = g_pro(save)?;
     }
@@ -614,14 +618,8 @@ fn run(
         if let Some(end) = &engine.end {
             break format!("{end:?}");
         }
-        if let Some(enabled) = engine.choice() {
-            let Some(picked) = choices.as_mut().and_then(|choices| choices.pick(enabled)) else {
-                break "unanswered choice".to_owned();
-            };
-            engine.answer(picked, &mut writer)?;
-        }
-        for (_, input) in options.inputs.iter().filter(|(at, _)| *at == frame) {
-            engine.input(*input)?;
+        if !take_input(&mut engine, choices.as_mut(), options, &mut writer)? {
+            break "unanswered choice".to_owned();
         }
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
@@ -868,14 +866,37 @@ impl Choices {
     }
 }
 
+/// Answers an open choice from `choices`, then takes the frame's scripted inputs. False when a choice stays open
+/// that only an input could answer, outside play mode.
+fn take_input(
+    engine: &mut Engine<'_>,
+    choices: Option<&mut Choices>,
+    options: &Options,
+    writer: &mut impl trace::Sink,
+) -> Result<bool, String> {
+    if let Some(enabled) = engine.choice() {
+        match choices.and_then(|choices| choices.pick(enabled)) {
+            Some(picked) => engine.answer(picked, writer)?,
+            None if options.play => {}
+            None => return Ok(false),
+        }
+    }
+    let frame = engine.frame;
+    for (_, input) in options.inputs.iter().filter(|(at, _)| *at == frame) {
+        engine.input(*input, writer)?;
+    }
+    Ok(true)
+}
+
 const USAGE: &str = "usage: marie [--packs <install dir>] [--sound <PC game dir>] [--choices first|<picks file>] \
-                     [--global <save>] [--inputs <file>] [--shots <frame,...>] <data4.dat> <out dir> <frames>";
+                     [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
     global: Option<PathBuf>,
     shots: Vec<u64>,
     inputs: Vec<(u64, Input)>,
+    play: bool,
 }
 
 fn g_pro(save: &Path) -> Result<bool, String> {
@@ -929,6 +950,10 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
+                args = rest;
+            }
+            [flag, rest @ ..] if flag == "--play" => {
+                options.play = true;
                 args = rest;
             }
             [flag, list, rest @ ..] if flag == "--shots" => {

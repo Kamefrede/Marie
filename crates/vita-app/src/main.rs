@@ -1011,7 +1011,7 @@ mod vita {
             }
             sample_memory(&mut memory, frame)?;
             for input in player.inputs(frame) {
-                engine.input(input)?;
+                engine.input(input, &mut writer)?;
             }
             loader.load_us = 0;
             let started = process_time_us();

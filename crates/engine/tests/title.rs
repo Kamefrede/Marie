@@ -162,22 +162,25 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
 
     // Data Load's hit box centre (640, 480.5 of 1280x720) on the display.
     engine
-        .input(Input::Tap {
-            x: 640.0 * 0.75,
-            y: 480.5f32.mul_add(0.75, 2.0),
-        })
+        .input(
+            Input::Tap {
+                x: 640.0 * 0.75,
+                y: 480.5f32.mul_add(0.75, 2.0),
+            },
+            &mut Ignore,
+        )
         .unwrap();
     engine.step(&mut Ignore, &mut Title).unwrap();
     assert!(engine.title.is_some());
     assert_eq!(engine.missing, [(1, "title: load not yet".to_owned())]);
 
-    engine.input(Input::Forward).unwrap();
-    engine.input(Input::Back).unwrap();
+    engine.input(Input::Forward, &mut Ignore).unwrap();
+    engine.input(Input::Back, &mut Ignore).unwrap();
     assert_eq!(
         engine.title.as_ref().map(|title| title.focus),
         Some(title::Button::NewGame)
     );
-    engine.input(Input::Confirm).unwrap();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
     for _ in 0..3 {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }

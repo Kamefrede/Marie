@@ -1,6 +1,7 @@
 //! The frame step: the VM runs until it waits or spends its budget, the natives' commands change the scene, and the
 //! scene gives the frame's draw list. Frames run at 30 per second of logical time. Waits resume by the clock
-//! (scripted durations) or by input (the reader's advance, which headless runs give on the next frame).
+//! (scripted durations) or by input: the reader's advance in play mode, the next frame in compare mode (the default,
+//! so headless traces stay comparable).
 
 pub mod residency;
 pub mod title_screen;
@@ -233,6 +234,15 @@ impl Input {
     }
 }
 
+/// How key waits resume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// On the next frame, so headless traces stay comparable.
+    Compare,
+    /// When the reader advances ([`Input::Confirm`] or [`Input::Tap`]).
+    Play,
+}
+
 /// Why a run stopped.
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
@@ -251,6 +261,12 @@ pub struct Engine<'a> {
     pub g_pro: bool,
     /// The title dialog while it waits for a press.
     pub title: Option<TitleScreen>,
+    /// Chosen by the platform before the first step.
+    pub mode: Mode,
+    /// In play mode, the key wait the script holds at.
+    paused: bool,
+    /// The focused option of the open choice, an index into [`Engine::choice`].
+    pub choice_focus: usize,
     pub changes: Vec<Change>,
     /// The `<cg>` picture under every other layer.
     back: Option<Layer>,
@@ -328,6 +344,9 @@ impl<'a> Engine<'a> {
             title_done: false,
             g_pro: false,
             title: None,
+            mode: Mode::Compare,
+            paused: false,
+            choice_focus: 0,
             changes: Vec::new(),
             back: None,
             stories: BTreeMap::new(),
@@ -361,15 +380,23 @@ impl<'a> Engine<'a> {
     /// When no choice is open or `picked` is not one of its enabled options.
     pub fn answer(&mut self, picked: u32, sink: &mut impl Sink) -> Result<(), String> {
         let value = self.natives.answer(picked, sink)?;
+        self.choice_focus = 0;
         self.vm.set_result(value).map_err(|error| error.to_string())
     }
 
-    /// Takes one input before the next step. Only the title answers so far; elsewhere input is ignored, as headless
-    /// runs advance key waits on their own.
+    /// Takes one input before the next step: the title's buttons, the open choice's focus and pick, or the reader's
+    /// advance at a key wait in play mode. Elsewhere input is ignored.
     ///
     /// # Errors
     /// When a pressed button's label does not exist.
-    pub fn input(&mut self, input: Input) -> Result<(), String> {
+    pub fn input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
+        if let Some(enabled) = self.choice() {
+            return self.choose(input, enabled.len(), sink);
+        }
+        if self.paused && matches!(input, Input::Confirm | Input::Tap { .. }) {
+            self.paused = false;
+            return Ok(());
+        }
         let Some(title) = &mut self.title else {
             return Ok(());
         };
@@ -405,6 +432,29 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// A choice takes Back and Forward as its cursor over the enabled options, wrapping, and Confirm as the pick of
+    /// the focused one. Hidden options are not in the cursor's path, as the PC does not show them
+    /// (research/playthrough.md). A tap needs the drawn options' bounds, which no platform draws yet.
+    fn choose(&mut self, input: Input, count: usize, sink: &mut impl Sink) -> Result<(), String> {
+        if count == 0 {
+            return Ok(());
+        }
+        match input {
+            Input::Back => self.choice_focus = (self.choice_focus + count - 1) % count,
+            Input::Forward => self.choice_focus = (self.choice_focus + 1) % count,
+            Input::Confirm => {
+                let picked = self
+                    .choice()
+                    .and_then(|enabled| enabled.get(self.choice_focus).copied());
+                if let Some(picked) = picked {
+                    self.answer(picked, sink)?;
+                }
+            }
+            Input::Hover { .. } | Input::Tap { .. } => {}
+        }
+        Ok(())
+    }
+
     /// Runs one frame and returns its draw list.
     ///
     /// # Errors
@@ -416,7 +466,7 @@ impl<'a> Engine<'a> {
     ) -> Result<DrawList, String> {
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
-        let waiting = self.choice().is_some() || self.title.is_some();
+        let waiting = self.choice().is_some() || self.title.is_some() || self.paused;
         if self.end.is_none() && self.stopped.is_none() && !waiting && due {
             self.resume_at = None;
             let stop = self
@@ -480,7 +530,8 @@ impl<'a> Engine<'a> {
                 }
             }
             Stop::End => self.end = Some(End::Script),
-            Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::Unanswered) | Stop::Budget => {}
+            Stop::Wait(Wait::Key) => self.paused = self.mode == Mode::Play,
+            Stop::Wait(Wait::Dialog(_) | Wait::Unanswered) | Stop::Budget => {}
         }
         Ok(())
     }
