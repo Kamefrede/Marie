@@ -5,7 +5,7 @@
 //! used first. Their textures are retired, not freed: the platform frees them once the GPU finished the last frame
 //! that could have drawn them.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use gfx::TextureId;
 
@@ -24,6 +24,8 @@ struct Entry {
 pub struct Residency {
     budget: usize,
     entries: BTreeMap<String, Entry>,
+    /// The key each resident texture belongs to, so a frame marks only the keys its textures name.
+    owners: HashMap<TextureId, String>,
     resident: usize,
     /// Keys requested and not inserted yet, with the bytes each is expected to take.
     loading: BTreeMap<String, usize>,
@@ -39,10 +41,11 @@ pub struct Residency {
 
 impl Residency {
     #[must_use]
-    pub const fn new(budget: usize) -> Self {
+    pub fn new(budget: usize) -> Self {
         Self {
             budget,
             entries: BTreeMap::new(),
+            owners: HashMap::new(),
             resident: 0,
             loading: BTreeMap::new(),
             ahead: BTreeSet::new(),
@@ -108,8 +111,15 @@ impl Residency {
     /// Records `key` as resident on `frame` with its textures and their bytes.
     pub fn insert(&mut self, key: &str, bytes: usize, textures: Vec<TextureId>, frame: u64) {
         self.loading.remove(key);
+        if let Some(old) = self.entries.remove(key) {
+            self.resident -= old.bytes;
+            self.retire(frame, old.textures);
+        }
         self.resident += bytes;
-        let old = self.entries.insert(
+        for texture in &textures {
+            self.owners.insert(*texture, key.to_owned());
+        }
+        self.entries.insert(
             key.to_owned(),
             Entry {
                 bytes,
@@ -117,10 +127,6 @@ impl Residency {
                 used: frame,
             },
         );
-        if let Some(old) = old {
-            self.resident -= old.bytes;
-            self.retired.push((frame, old.textures));
-        }
     }
 
     /// Ends `frame`: keys holding a texture in `referenced` are marked used, and unpinned keys are evicted least
@@ -130,13 +136,21 @@ impl Residency {
         frame: u64,
         referenced: impl IntoIterator<Item = TextureId>,
     ) -> Vec<String> {
-        let referenced: HashSet<TextureId> = referenced.into_iter().collect();
-        for (key, entry) in &mut self.entries {
-            let drawn = entry
-                .textures
-                .iter()
-                .any(|texture| referenced.contains(texture));
-            if drawn || self.asked.contains(key) || self.ahead.contains(key) {
+        let mut previous = None;
+        for texture in referenced {
+            let Some(key) = self.owners.get(&texture) else {
+                continue;
+            };
+            if previous == Some(key) {
+                continue;
+            }
+            previous = Some(key);
+            if let Some(entry) = self.entries.get_mut(key) {
+                entry.used = frame;
+            }
+        }
+        for key in self.asked.iter().chain(&self.ahead) {
+            if let Some(entry) = self.entries.get_mut(key) {
                 entry.used = frame;
             }
         }
@@ -155,7 +169,7 @@ impl Residency {
             };
             if let Some(entry) = self.entries.remove(&key) {
                 self.resident -= entry.bytes;
-                self.retired.push((entry.used, entry.textures));
+                self.retire(entry.used, entry.textures);
             }
             evicted.push(key);
         }
@@ -171,6 +185,14 @@ impl Residency {
         free.into_iter()
             .flat_map(|(_, textures): (u64, Vec<TextureId>)| textures)
             .collect()
+    }
+
+    /// Retires `textures`, last drawable on frame `fence`.
+    fn retire(&mut self, fence: u64, textures: Vec<TextureId>) {
+        for texture in &textures {
+            self.owners.remove(texture);
+        }
+        self.retired.push((fence, textures));
     }
 
     fn pinned(&self, key: &str, entry: &Entry) -> bool {

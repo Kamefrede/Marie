@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
+use std::time::Instant;
 
 use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
 use engine::{Engine, Pictures};
@@ -526,6 +527,13 @@ const fn to_f32(value: u32) -> f32 {
     value as f32
 }
 
+/// Writes a display-sized RGBA frame as a binary PPM.
+fn write_ppm(path: &Path, rgba: &[u8]) -> Result<(), String> {
+    let mut bytes = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
+    bytes.extend(rgba.as_chunks::<4>().0.iter().flat_map(|pixel| &pixel[..3]));
+    fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Result<(), String> {
     let archive = File::open(data4).map_err(|error| format!("{}: {error}", data4.display()))?;
     let vfs = Arc::new(Vfs::mount(
@@ -561,7 +569,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         File::create(&frames_path)
             .map_err(|error| format!("{}: {error}", frames_path.display()))?,
     );
-    writeln!(frames, "frame,vita_bytes").map_err(|error| error.to_string())?;
+    writeln!(frames, "frame,step_us,vita_bytes").map_err(|error| error.to_string())?;
     let mut written = 0;
     let end = loop {
         if engine.frame >= max_frames {
@@ -572,15 +580,17 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         if let Some(end) = &engine.end {
             break format!("{end:?}");
         }
+        let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
+        loader.end_frame(frame, engine.textures());
+        let step_us = started.elapsed().as_micros();
         text.pages(&exec, &mut engine.pages)?;
         text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
-        loader.end_frame(frame, engine.textures());
         loader.renderer.submit(&list)?;
         if let Some(completed) = frame.checked_sub(1) {
             loader.free(completed);
         }
-        writeln!(frames, "{frame},{}", loader.residency.resident())
+        writeln!(frames, "{frame},{step_us},{}", loader.residency.resident())
             .map_err(|error| error.to_string())?;
         let time = engine::frame_time(frame);
         let ended = engine.changes[written..]
@@ -609,18 +619,8 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
                 },
                 trace::fnv1a64(&rgba)
             );
+            write_ppm(&out.join(format!("change-{written}.ppm")), &rgba)?;
             written += 1;
-            let rgb: Vec<u8> = rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .flat_map(|pixel| &pixel[..3])
-                .copied()
-                .collect();
-            let mut bytes = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
-            bytes.extend_from_slice(&rgb);
-            let path = out.join(format!("change-{}.ppm", written - 1));
-            fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
         }
     };
     engine.pages.push(std::mem::take(&mut engine.page));
