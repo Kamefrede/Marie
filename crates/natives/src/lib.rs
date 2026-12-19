@@ -17,6 +17,8 @@ const MESSAGE_WAIT: u32 = 106;
 /// `_ms_message` appends a message to the window's page; `_ms_clear` empties the page.
 const MESSAGE_APPEND: u32 = 224;
 const MESSAGE_CLEAR: u32 = 222;
+/// `_ms_out`: the window reveals the page's next segment, up to its next click pause (`0x61f0d0`, `0x522884`).
+const MESSAGE_OUT: u32 = 223;
 /// The voice line for the segment about to be typed: the PC plays it on this message (`0x64d6d0`), not on the
 /// `07 08` name in the text.
 const MESSAGE_VOICE: u32 = 142;
@@ -89,6 +91,8 @@ pub enum Command {
     Message(u32),
     /// `_ms_clear`: the page empties.
     MessageClear,
+    /// `_ms_out`: the page's next segment starts its reveal.
+    MessageOut,
     /// The page's speaker is `name` until the page empties.
     Speaker { name: String },
     /// Voice line `name` (`voice/`) plays now.
@@ -398,6 +402,7 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                     _ => self.count(Unknown::Message(MESSAGE_APPEND), sink),
                 },
                 MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
+                MESSAGE_OUT => self.commands.push(Command::MessageOut),
                 MESSAGE_MUSIC => match rest.first() {
                     Some(&track) if track > 0 => {
                         self.music(track, rest.get(1).copied().unwrap_or(0));

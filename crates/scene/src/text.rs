@@ -116,6 +116,8 @@ pub enum Item {
     Char(u32),
     /// `\n` or `07 04`: the paragraph ends.
     Newline,
+    /// `07 06`: a click pause, where a reveal segment ends.
+    Pause,
 }
 
 fn is_word(code: u32) -> bool {
@@ -161,7 +163,7 @@ pub fn layout(items: &[Item], frame: Frame, width: impl Fn(u32) -> i32) -> Vec<P
             .iter()
             .filter_map(|item| match *item {
                 Item::Char(code) => Some(code),
-                Item::Newline => None,
+                Item::Newline | Item::Pause => None,
             })
             .collect();
         // The PC advances no line for an empty paragraph: `\n\n` leaves no blank line (recorder 16, 20 pages).
@@ -578,7 +580,7 @@ impl Window {
                 .ok_or_else(|| format!("message {index} is not in the table"))?;
             codes.extend(items(&units).0.into_iter().filter_map(|item| match item {
                 Item::Char(code) => Some(code),
-                Item::Newline => None,
+                Item::Newline | Item::Pause => None,
             }));
         }
         let done = self
@@ -667,6 +669,7 @@ pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
             0x0A => out.push(Item::Newline),
             0x07 => match chars.next() {
                 Some(0x04) => out.push(Item::Newline),
+                Some(0x06) => out.push(Item::Pause),
                 // Voice: a name up to the next NUL.
                 Some(0x08) => {
                     skipped += 1;

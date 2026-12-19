@@ -294,8 +294,11 @@ pub struct Engine<'a> {
     pub late_layers: Vec<(u64, String, u64)>,
     /// The message indices on the window's page, in arrival order.
     pub page: Vec<u32>,
-    /// The page's records before the segment being revealed, its end, and the engine time its reveal started: the
-    /// messages one script run adds form one segment, as the PC sets one range per message wait (`0x522884`).
+    /// The page's record count and the record index of each of its click pauses (`07 06`).
+    page_records: usize,
+    page_pauses: Vec<usize>,
+    /// The page's records before the segment being revealed, its end, and the engine time its reveal started. Each
+    /// `_ms_out` reveals from the last segment's end up to the next click pause, as the PC's `0x522884` does.
     reveal_from: usize,
     reveal_to: usize,
     reveal_start: Micros,
@@ -368,6 +371,8 @@ impl<'a> Engine<'a> {
             late_starts: Vec::new(),
             late_layers: Vec::new(),
             page: Vec::new(),
+            page_records: 0,
+            page_pauses: Vec::new(),
             reveal_from: 0,
             reveal_to: 0,
             reveal_start: 0,
@@ -523,10 +528,10 @@ impl<'a> Engine<'a> {
                 let end = self.layers_end();
                 self.resume_at = Some(first_frame_at(end).max(self.frame + 1));
             }
-            // The PC's `_ms_out` blocks until the segment shows whole; the reader's advance comes after it.
+            // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
             Stop::Wait(Wait::Key) if self.mode == Mode::Play => self.paused = true,
             Stop::Wait(Wait::Key) => {
-                self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame + 1));
+                self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
             }
             Stop::Wait(Wait::Time(ms)) => {
                 let frames = u64::from(ms).div_ceil(1000 / 30).max(1);
@@ -551,10 +556,14 @@ impl<'a> Engine<'a> {
     }
 
     /// The engine time the segment being revealed shows whole.
-    const fn reveal_end(&self) -> Micros {
+    fn reveal_end(&self) -> Micros {
+        if self.reveal_to == self.reveal_from {
+            return self.reveal_start;
+        }
         let ms = scene::text::reveal_ms(self.reveal_to - self.reveal_from);
         self.reveal_start + ms * 1000
     }
+
 
     /// How far the window's page shows on the frame [`Engine::step`] last drew.
     #[must_use]
@@ -578,15 +587,32 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The records message `index` adds to the page.
-    fn records(&self, index: u32) -> usize {
-        self.exec.message_utf16(index).map_or(0, |units| {
-            scene::text::items(&units)
-                .0
-                .iter()
-                .filter(|item| matches!(item, scene::text::Item::Char(_)))
-                .count()
-        })
+    /// Counts the records and click pauses message `index` adds to the page.
+    fn add_records(&mut self, index: u32) {
+        let Some(units) = self.exec.message_utf16(index) else {
+            return;
+        };
+        for item in scene::text::items(&units).0 {
+            match item {
+                scene::text::Item::Char(_) => self.page_records += 1,
+                scene::text::Item::Pause => self.page_pauses.push(self.page_records),
+                scene::text::Item::Newline => {}
+            }
+        }
+    }
+
+    /// `_ms_out`: the next segment, up to the next click pause or the page's end, starts its reveal at `time`.
+    fn next_segment(&mut self, time: Micros) {
+        let from = self.reveal_to;
+        let to = self
+            .page_pauses
+            .iter()
+            .copied()
+            .find(|&pause| pause > from)
+            .unwrap_or(self.page_records);
+        self.reveal_from = from;
+        self.reveal_to = to;
+        self.reveal_start = time;
     }
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
@@ -639,6 +665,7 @@ impl<'a> Engine<'a> {
                 | Command::CharClear
                 | Command::Message(_)
                 | Command::MessageClear
+                | Command::MessageOut
                 | Command::Se { .. }
                 | Command::Sound { .. }
                 | Command::MusicStop { .. }
@@ -949,16 +976,16 @@ impl<'a> Engine<'a> {
                     true
                 }
                 Command::Message(index) => {
-                    if self.reveal_start != time || self.reveal_to == self.reveal_from {
-                        self.reveal_from = self.reveal_to;
-                        self.reveal_start = time;
-                    }
-                    self.reveal_to += self.records(*index);
+                    self.add_records(*index);
                     self.page.push(*index);
                     true
                 }
                 Command::MusicStop { fade } => {
                     self.play(Audio::MusicStop { fade: *fade }, sink);
+                    true
+                }
+                Command::MessageOut => {
+                    self.next_segment(time);
                     true
                 }
                 Command::Speaker { name } => {
@@ -986,6 +1013,8 @@ impl<'a> Engine<'a> {
                 }
                 Command::MessageClear => {
                     self.speaker = None;
+                    self.page_records = 0;
+                    self.page_pauses.clear();
                     self.reveal_from = 0;
                     self.reveal_to = 0;
                     if !self.page.is_empty() {
@@ -1031,6 +1060,7 @@ impl<'a> Engine<'a> {
                 | Command::CharClear
                 | Command::Message(_)
                 | Command::MessageClear
+                | Command::MessageOut
                 | Command::Se { .. }
                 | Command::Sound { .. }
                 | Command::MusicStop { .. }
