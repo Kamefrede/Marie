@@ -11,7 +11,7 @@ mod vita {
     use std::collections::HashMap;
     use std::fs::{self, File};
     use std::io::{BufWriter, Write as _};
-    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
     use engine::{Engine, Pictures};
     use format::cfi::RotateKey;
@@ -27,7 +27,7 @@ mod vita {
     };
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
-    use res::{Queue, Source as _, Vfs};
+    use res::{Chunk, Queue, Source as _, Storage, Vfs};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -41,8 +41,10 @@ mod vita {
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;
     const CORE_1: i32 = 0x20000;
+    const CORE_2: i32 = 0x40000;
     const FRAME_PRIORITY: i32 = 96;
     const IO_PRIORITY: i32 = 140;
+    const WORKER_PRIORITY: i32 = 160;
     const CHUNK: u32 = 256 * 1024;
 
     pub fn main() {
@@ -56,67 +58,278 @@ mod vita {
         exit_process();
     }
 
+    /// A decode the worker finished, waiting for the frame thread to make textures of it.
+    enum Decoded {
+        /// A pack inflated into texture memory: its tiles' layouts, the grid, and the picture's place.
+        Picture {
+            memory: TextureMemory,
+            layouts: Vec<(usize, u32, u32, TexelFormat)>,
+            grid: Vec<u16>,
+            cols: u32,
+            scale: f32,
+            offset: [f32; 2],
+        },
+        Fill([u8; 4]),
+        /// A whole PNG picture, or with no place a mask.
+        Rgba {
+            rgba: Vec<u8>,
+            width: u32,
+            height: u32,
+            place: Option<(f32, [f32; 2])>,
+        },
+    }
+
+    /// A pack inflated into texture memory, the tile layouts, the level's grid and columns.
+    type Inflated = (
+        TextureMemory,
+        Vec<(usize, u32, u32, TexelFormat)>,
+        Vec<u16>,
+        u32,
+    );
+
+    /// Where a page of `width` by `height` goes: fit to the display's width and centred in the picture area.
+    fn fit(width: f32, height: f32) -> (f32, [f32; 2]) {
+        let scale = to_f32(WIDTH) / width;
+        let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
+        (scale, [0.0, top])
+    }
+
+    enum Slot {
+        Loading,
+        Layer(Layer),
+        Mask(TextureId),
+        Failed(String),
+    }
+
+    #[derive(Clone)]
+    enum Job {
+        Picture(String),
+        Mask(String),
+        Chara(String),
+    }
+
+    impl Job {
+        fn key(&self) -> String {
+            match self {
+                Self::Picture(name) => format!("picture:{name}"),
+                Self::Mask(name) => format!("mask:{name}"),
+                Self::Chara(path) => path.clone(),
+            }
+        }
+    }
+
+    /// The open pack files the I/O thread reads, indexed by [`Entry::archive`]: the worker opens a pack into a free
+    /// slot, requests it, and closes it after its last chunk.
+    #[derive(Clone)]
+    struct Packs(Arc<Mutex<Vec<Option<Archives>>>>);
+
+    impl Storage for Packs {
+        fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+            let packs = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            packs
+                .get(usize::from(archive))
+                .and_then(Option::as_ref)
+                .ok_or_else(|| format!("pack slot {archive} is not open"))?
+                .read_at(0, offset, buf)
+        }
+    }
+
+    /// The frame thread's side of loading: it queues jobs, and uploads what the worker finished (architecture
+    /// §3.1-3.2). It never reads a file or decodes.
     struct Loader {
-        vfs: Vfs<Archives>,
         renderer: Renderer,
-        rgba: Vec<u8>,
-        pictures: HashMap<String, Layer>,
-        masks: HashMap<String, TextureId>,
-        /// Microseconds spent loading in the current frame.
+        slots: HashMap<String, Slot>,
+        jobs: mpsc::Sender<Job>,
+        done: mpsc::Receiver<(String, Result<Decoded, String>)>,
+        /// Microseconds the frame thread spent making textures in the current frame.
         load_us: u64,
     }
 
     impl Loader {
-        fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-            let entry = self
-                .vfs
-                .lookup(path)
-                .ok_or_else(|| format!("{path} is not in data4"))?;
-            let len = usize::try_from(entry.read_len()).map_err(|error| error.to_string())?;
-            self.vfs.read(entry, 0, len)
+        /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new.
+        fn poll(&mut self, job: Job) -> &Slot {
+            let started = process_time_us();
+            while let Ok((key, decoded)) = self.done.try_recv() {
+                let slot = match decoded.and_then(|decoded| self.upload(decoded)) {
+                    Ok(slot) => slot,
+                    Err(error) => Slot::Failed(error),
+                };
+                self.slots.insert(key, slot);
+            }
+            self.load_us += process_time_us() - started;
+            let key = job.key();
+            if !self.slots.contains_key(&key) {
+                let slot = match self.jobs.send(job) {
+                    Ok(()) => Slot::Loading,
+                    Err(_) => Slot::Failed("the decode worker has stopped".to_owned()),
+                };
+                self.slots.insert(key.clone(), slot);
+            }
+            &self.slots[&key]
         }
 
-        fn load_picture(&mut self, name: &str) -> Result<Layer, String> {
+        fn upload(&mut self, decoded: Decoded) -> Result<Slot, String> {
+            match decoded {
+                Decoded::Fill(fill) => Ok(Slot::Layer(Layer {
+                    content: Content::Fill(fill),
+                    scale: 1.0,
+                    offset: [0.0, 0.0],
+                    opacity: Tween::constant(1.0),
+                })),
+                Decoded::Rgba {
+                    rgba,
+                    width,
+                    height,
+                    place,
+                } => {
+                    let texture = self
+                        .renderer
+                        .upload(width, height, &rgba)
+                        .map_err(|error| error.to_string())?;
+                    let Some((scale, offset)) = place else {
+                        return Ok(Slot::Mask(texture));
+                    };
+                    let tile = Tile {
+                        texture,
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    };
+                    Ok(Slot::Layer(Layer {
+                        content: Content::Picture(vec![tile]),
+                        scale,
+                        offset,
+                        opacity: Tween::constant(1.0),
+                    }))
+                }
+                Decoded::Picture {
+                    memory,
+                    layouts,
+                    grid,
+                    cols,
+                    scale,
+                    offset,
+                } => {
+                    let textures = self
+                        .renderer
+                        .upload_in(memory, &layouts)
+                        .map_err(|error| error.to_string())?;
+                    let mut tiles = Vec::new();
+                    for (cell, &slot) in (0..).zip(&grid) {
+                        if slot == EMPTY {
+                            continue;
+                        }
+                        let slot = usize::from(slot);
+                        let (_, width, height, format) = layouts[slot];
+                        let (width, height) = format.stored_size(width, height);
+                        tiles.push(Tile {
+                            texture: textures[slot],
+                            x: cell % cols * PITCH,
+                            y: cell / cols * PITCH,
+                            width,
+                            height,
+                        });
+                    }
+                    Ok(Slot::Layer(Layer {
+                        content: Content::Picture(tiles),
+                        scale,
+                        offset,
+                        opacity: Tween::constant(1.0),
+                    }))
+                }
+            }
+        }
+    }
+
+    impl Loader {
+        fn layer(&mut self, job: Job) -> Result<Option<Layer>, String> {
+            let key = job.key();
+            match self.poll(job) {
+                Slot::Loading => Ok(None),
+                Slot::Layer(layer) => Ok(Some(layer.clone())),
+                Slot::Mask(_) => Err(format!("{key} decoded as a mask")),
+                Slot::Failed(error) => Err(error.clone()),
+            }
+        }
+    }
+
+    impl Pictures for Loader {
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            self.layer(Job::Picture(name.to_owned()))
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+            match self.poll(Job::Mask(name.to_owned())) {
+                Slot::Loading => Ok(None),
+                Slot::Mask(mask) => Ok(Some(*mask)),
+                Slot::Layer(_) => Err(format!("mask {name} decoded as a picture")),
+                Slot::Failed(error) => Err(error.clone()),
+            }
+        }
+
+        fn chara(
+            &mut self,
+            name: &str,
+            dress: &str,
+            expression: &str,
+        ) -> Result<Option<Layer>, String> {
+            self.layer(Job::Chara(format!(
+                "data/picture/chara/{name}/{dress}/{expression}.svg"
+            )))
+        }
+    }
+
+    /// The decode worker's state: data4 for DZIs and masks, and the queue it requests packs on.
+    struct Worker {
+        vfs: Arc<Vfs<Archives>>,
+        queue: Arc<Queue>,
+        packs: Packs,
+        chunks: mpsc::Receiver<Chunk>,
+        rgba: Vec<u8>,
+    }
+
+    impl Worker {
+        fn decode(&mut self, job: &Job) -> Result<Decoded, String> {
+            match job {
+                Job::Picture(name) => self.picture(name),
+                Job::Chara(path) => self.svg(path),
+                Job::Mask(name) => self.png(&format!("data/picture/mask/{name}.png"), false),
+            }
+        }
+
+        /// The PNG at `path`, placed as a page when `page`, else a mask.
+        fn png(&mut self, path: &str, page: bool) -> Result<Decoded, String> {
+            let image = codec::decode_png(&read(&self.vfs, path)?, &mut self.rgba)
+                .map_err(|error| format!("{path}: {error}"))?;
+            Ok(Decoded::Rgba {
+                rgba: self.rgba.clone(),
+                width: image.width,
+                height: image.height,
+                place: page.then(|| fit(to_f32(image.width), to_f32(image.height))),
+            })
+        }
+
+        fn picture(&mut self, name: &str) -> Result<Decoded, String> {
             let (path, kind) = picture::find(name, |path| self.vfs.lookup(path).is_some())
                 .ok_or_else(|| format!("picture {name} not found"))?;
             match kind {
-                Kind::Svg => self.load_svg(&path),
-                Kind::Png => {
-                    let image = codec::decode_png(&self.read(&path)?, &mut self.rgba)
-                        .map_err(|error| format!("{path}: {error}"))?;
-                    let tile = Tile {
-                        texture: self
-                            .renderer
-                            .upload(image.width, image.height, &self.rgba)
-                            .map_err(|error| error.to_string())?,
-                        x: 0,
-                        y: 0,
-                        width: image.width,
-                        height: image.height,
-                    };
-                    Ok(fit(vec![tile], to_f32(image.width), to_f32(image.height)))
-                }
+                Kind::Svg => self.svg(&path),
+                Kind::Png => self.png(&path, true),
                 Kind::Dzi => {
-                    let (tiles, width, height) = self.load_dzi(&path)?;
-                    Ok(fit(tiles, to_f32(width), to_f32(height)))
+                    let (inflated, width, height) = self.dzi(&path)?;
+                    Ok(placed(inflated, fit(to_f32(width), to_f32(height))))
                 }
                 Kind::Movie => Err(format!("movie layer, not yet: {path}")),
             }
         }
 
-        fn load_svg(&mut self, path: &str) -> Result<Layer, String> {
-            let bytes = self.read(path)?;
+        fn svg(&self, path: &str) -> Result<Decoded, String> {
+            let bytes = read(&self.vfs, path)?;
             let shape =
                 svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
             let (canvas, href, placement) = match shape {
-                svg::Picture::Fill(fill) => {
-                    return Ok(Layer {
-                        content: Content::Fill(fill),
-                        scale: 1.0,
-                        offset: [0.0, 0.0],
-                        opacity: Tween::constant(1.0),
-                    });
-                }
+                svg::Picture::Fill(fill) => return Ok(Decoded::Fill(fill)),
                 svg::Picture::Image {
                     canvas,
                     href,
@@ -126,54 +339,97 @@ mod vita {
             };
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
-            let (tiles, _, _) = self.load_dzi(&image)?;
-            let page = fit(Vec::new(), canvas[0], canvas[1]);
-            let [left, top] = page.offset;
-            Ok(Layer {
-                content: Content::Picture(tiles),
-                scale: page.scale * placement.0,
-                offset: [
-                    page.scale.mul_add(placement.1[0], left),
-                    page.scale.mul_add(placement.1[1], top),
-                ],
-                opacity: Tween::constant(1.0),
-            })
+            let (inflated, _, _) = self.dzi(&image)?;
+            let (page, [left, top]) = fit(canvas[0], canvas[1]);
+            let offset = [
+                page.mul_add(placement.1[0], left),
+                page.mul_add(placement.1[1], top),
+            ];
+            Ok(placed(inflated, (page * placement.0, offset)))
         }
 
-        /// The tiles of `path`'s level [`LEVEL`] from its pack, and the picture's width and height.
-        fn load_dzi(&mut self, path: &str) -> Result<(Vec<Tile>, u32, u32), String> {
-            let bytes = self.read(path)?;
+        /// The level [`LEVEL`] pack of the DZI at `path`, inflated, and the picture's width and height.
+        fn dzi(&self, path: &str) -> Result<(Inflated, u32, u32), String> {
+            let bytes = read(&self.vfs, path)?;
             let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
             if dzi.levels.get(LEVEL).is_none() {
                 return Err(format!("{path} has no level {LEVEL}"));
             }
             let stem = path.trim_end_matches(".dzi");
             let pack_path = format!("{DIR}/install/{stem}/{LEVEL}.mpk");
-            let file = read_pack(&pack_path)?;
-            let tiles = self.upload_pack(&pack_path, &file)?;
-            Ok((tiles, dzi.width, dzi.height))
+            Ok((self.inflate(&pack_path)?, dzi.width, dzi.height))
         }
 
-        /// LZ4-inflates every tile of the pack `file` into texture memory and lays them on the level's grid. Each
-        /// tile is declared at its stored (power-of-two) size, so the quad samples the whole texture: the padding
-        /// lies past the picture's right or bottom edge.
-        fn upload_pack(&mut self, path: &str, file: &[u8]) -> Result<Vec<Tile>, String> {
-            let mut load = PackLoad::new(file.len());
-            let header = format::pack::Pack::parse(file, file.len())
-                .map_err(|error| format!("{path}: {error:?}"))?;
-            let bytes: usize = header
-                .tiles
-                .iter()
-                .map(|tile| tile.texture_len().next_multiple_of(16))
-                .sum();
-            let mut memory =
-                TextureMemory::new(bytes.max(16)).map_err(|error| error.to_string())?;
-            load.push(file, memory.bytes())
-                .map_err(|error| format!("{path}: {error}"))?;
+        /// Requests the pack at `path` from the I/O thread and LZ4-inflates each chunk into texture memory as it
+        /// arrives. Each tile is laid out at its stored (power-of-two) size, padding included.
+        fn inflate(&self, path: &str) -> Result<Inflated, String> {
+            let len = fs::metadata(path)
+                .map_err(|error| format!("{path}: {error}"))?
+                .len();
+            let size = u32::try_from(len).map_err(|_| format!("{path} is over 4 GiB"))?;
+            let file = Archives::open(&[path.to_owned()]).map_err(|error| error.to_string())?;
+            let slot = {
+                let mut packs = self.packs.0.lock().unwrap_or_else(PoisonError::into_inner);
+                let slot = packs
+                    .iter()
+                    .position(Option::is_none)
+                    .unwrap_or(packs.len());
+                let slot = u8::try_from(slot).map_err(|_| "every pack slot is open".to_owned())?;
+                if usize::from(slot) == packs.len() {
+                    packs.push(None);
+                }
+                packs[usize::from(slot)] = Some(file);
+                slot
+            };
+            let entry = Entry {
+                archive: slot,
+                offset: 0,
+                size,
+            };
+            let now = process_time_us();
+            self.queue.request(u32::from(slot), entry, now, 0, now);
+            let inflated = self.receive(path, size);
+            self.packs.0.lock().unwrap_or_else(PoisonError::into_inner)[usize::from(slot)] = None;
+            inflated
+        }
+
+        fn receive(&self, path: &str, size: u32) -> Result<Inflated, String> {
+            let size = usize::try_from(size).map_err(|error| error.to_string())?;
+            let mut load = PackLoad::new(size);
+            let mut file = Vec::with_capacity(size);
+            let mut memory = None;
+            loop {
+                let chunk = self
+                    .chunks
+                    .recv()
+                    .map_err(|_| "the I/O thread stopped".to_owned())?;
+                let bytes = chunk.bytes.map_err(|error| format!("{path}: {error}"))?;
+                file.extend_from_slice(&bytes);
+                if memory.is_none()
+                    && let Ok(header) = format::pack::Pack::parse(&file, size)
+                {
+                    let bytes: usize = header
+                        .tiles
+                        .iter()
+                        .map(|tile| tile.texture_len().next_multiple_of(16))
+                        .sum();
+                    memory =
+                        Some(TextureMemory::new(bytes.max(16)).map_err(|error| error.to_string())?);
+                }
+                if let Some(memory) = memory.as_mut() {
+                    load.push(&file, memory.bytes())
+                        .map_err(|error| format!("{path}: {error}"))?;
+                    file.clear();
+                }
+                if chunk.last {
+                    break;
+                }
+            }
+            let memory = memory.ok_or_else(|| format!("{path}: no pack header"))?;
             if !load.done() {
                 return Err(format!("{path} ended before its last tile"));
             }
-            let layouts: Vec<(usize, u32, u32, TexelFormat)> = load
+            let layouts = load
                 .placed()
                 .iter()
                 .map(|placed| {
@@ -189,130 +445,33 @@ mod vita {
                     )
                 })
                 .collect();
-            let textures = self
-                .renderer
-                .upload_in(memory, &layouts)
-                .map_err(|error| error.to_string())?;
-            let cols = u32::from(header.cols);
-            let mut tiles = Vec::new();
-            for (cell, &slot) in (0..).zip(&header.grid) {
-                if slot == EMPTY {
-                    continue;
-                }
-                let slot = usize::from(slot);
-                let (_, width, height, format) = layouts[slot];
-                let (width, height) = format.stored_size(width, height);
-                tiles.push(Tile {
-                    texture: textures[slot],
-                    x: cell % cols * PITCH,
-                    y: cell / cols * PITCH,
-                    width,
-                    height,
-                });
-            }
-            Ok(tiles)
+            let header = load
+                .pack()
+                .ok_or_else(|| format!("{path}: no pack header"))?;
+            Ok((memory, layouts, header.grid.clone(), u32::from(header.cols)))
         }
     }
 
-    /// Reads a pack file in `CHUNK` reads, served by an I/O thread on its core and priority (architecture §3.1).
-    fn read_pack(path: &str) -> Result<Vec<u8>, String> {
-        let len = fs::metadata(path)
-            .map_err(|error| format!("{path}: {error}"))?
-            .len();
-        let size = u32::try_from(len).map_err(|_| format!("{path} is over 4 GiB"))?;
-        let source = Plain(Archives::open(&[path.to_owned()]).map_err(|error| error.to_string())?);
-        let entry = Entry {
-            archive: 0,
-            offset: 0,
-            size,
-        };
-        let queue = Queue::new(CHUNK);
-        let (sender, receiver) = mpsc::channel();
-        std::thread::scope(|scope| {
-            let queue = &queue;
-            let source = &source;
-            scope.spawn(move || {
-                if let Err(error) = place_current_thread(CORE_1, IO_PRIORITY) {
-                    log(&format!("marie: I/O thread placement: {error}"));
-                }
-                queue.serve(source, process_time_us, |chunk| {
-                    drop(sender.send(chunk));
-                });
-            });
-            let now = process_time_us();
-            queue.request(0, entry, now, 0, now);
-            let mut file = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-            let read = loop {
-                let Ok(chunk) = receiver.recv() else {
-                    break Err("the I/O thread stopped".to_owned());
-                };
-                match chunk.bytes {
-                    Ok(bytes) => file.extend_from_slice(&bytes),
-                    Err(error) => break Err(format!("{path}: {error}")),
-                }
-                if chunk.last {
-                    break Ok(());
-                }
-            };
-            queue.close();
-            read.map(|()| file)
-        })
-    }
-
-    impl Pictures for Loader {
-        fn picture(&mut self, name: &str) -> Result<Layer, String> {
-            if let Some(layer) = self.pictures.get(name) {
-                return Ok(layer.clone());
-            }
-            let started = process_time_us();
-            let layer = self.load_picture(name);
-            self.load_us += process_time_us() - started;
-            let layer = layer?;
-            self.pictures.insert(name.to_owned(), layer.clone());
-            Ok(layer)
-        }
-
-        fn mask(&mut self, name: &str) -> Result<TextureId, String> {
-            if let Some(&mask) = self.masks.get(name) {
-                return Ok(mask);
-            }
-            let started = process_time_us();
-            let path = format!("data/picture/mask/{name}.png");
-            let image = codec::decode_png(&self.read(&path)?, &mut self.rgba)
-                .map_err(|error| format!("{path}: {error}"))?;
-            let mask = self
-                .renderer
-                .upload(image.width, image.height, &self.rgba)
-                .map_err(|error| error.to_string())?;
-            self.load_us += process_time_us() - started;
-            self.masks.insert(name.to_owned(), mask);
-            Ok(mask)
-        }
-
-        fn chara(&mut self, name: &str, dress: &str, expression: &str) -> Result<Layer, String> {
-            let path = format!("data/picture/chara/{name}/{dress}/{expression}.svg");
-            if let Some(layer) = self.pictures.get(&path) {
-                return Ok(layer.clone());
-            }
-            let started = process_time_us();
-            let layer = self.load_svg(&path);
-            self.load_us += process_time_us() - started;
-            let layer = layer?;
-            self.pictures.insert(path, layer.clone());
-            Ok(layer)
-        }
-    }
-
-    /// A page of `width` by `height` fit to the display's width and centred in the picture area.
-    fn fit(tiles: Vec<Tile>, width: f32, height: f32) -> Layer {
-        let scale = to_f32(WIDTH) / width;
-        let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
-        Layer {
-            content: Content::Picture(tiles),
+    fn placed(
+        (memory, layouts, grid, cols): Inflated,
+        (scale, offset): (f32, [f32; 2]),
+    ) -> Decoded {
+        Decoded::Picture {
+            memory,
+            layouts,
+            grid,
+            cols,
             scale,
-            offset: [0.0, top],
-            opacity: Tween::constant(1.0),
+            offset,
         }
+    }
+
+    fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
+        let entry = vfs
+            .lookup(path)
+            .ok_or_else(|| format!("{path} is not in data4"))?;
+        let len = usize::try_from(entry.read_len()).map_err(|error| error.to_string())?;
+        vfs.read(entry, 0, len)
     }
 
     #[allow(clippy::cast_precision_loss, reason = "picture sizes stay below 2^24")]
@@ -356,23 +515,59 @@ mod vita {
         fs::write(&path, ppm).map_err(|error| format!("{path}: {error}"))
     }
 
-    fn new_loader() -> Result<(Loader, TextureId), String> {
+    /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
+    /// frame thread's loader, the white texture and data4.
+    fn new_loader() -> Result<(Loader, TextureId, Arc<Vfs<Archives>>), String> {
         let archives =
             Archives::open(&[format!("{DIR}/data4.dat")]).map_err(|error| error.to_string())?;
-        let vfs = Vfs::mount(archives, vec![RotateKey::ACTA_EST_FABULA])?;
+        let vfs = Arc::new(Vfs::mount(archives, vec![RotateKey::ACTA_EST_FABULA])?);
         let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
         let white = renderer
             .upload(1, 1, &[255; 4])
             .map_err(|error| error.to_string())?;
-        let loader = Loader {
-            vfs,
-            renderer,
+        let queue = Arc::new(Queue::new(CHUNK));
+        let packs = Packs(Arc::new(Mutex::new(Vec::new())));
+        let (chunk_sender, chunks) = mpsc::channel();
+        {
+            let queue = Arc::clone(&queue);
+            let packs = Plain(packs.clone());
+            std::thread::spawn(move || {
+                if let Err(error) = place_current_thread(CORE_1, IO_PRIORITY) {
+                    log(&format!("marie: I/O thread placement: {error}"));
+                }
+                queue.serve(&packs, process_time_us, |chunk| {
+                    drop(chunk_sender.send(chunk));
+                });
+            });
+        }
+        let (jobs, job_receiver) = mpsc::channel::<Job>();
+        let (finished, done) = mpsc::channel();
+        let mut worker = Worker {
+            vfs: Arc::clone(&vfs),
+            queue,
+            packs,
+            chunks,
             rgba: Vec::new(),
-            pictures: HashMap::new(),
-            masks: HashMap::new(),
+        };
+        std::thread::spawn(move || {
+            if let Err(error) = place_current_thread(CORE_2, WORKER_PRIORITY) {
+                log(&format!("marie: decode worker placement: {error}"));
+            }
+            while let Ok(job) = job_receiver.recv() {
+                let decoded = worker.decode(&job);
+                if finished.send((job.key(), decoded)).is_err() {
+                    return;
+                }
+            }
+        });
+        let loader = Loader {
+            renderer,
+            slots: HashMap::new(),
+            jobs,
+            done,
             load_us: 0,
         };
-        Ok((loader, white))
+        Ok((loader, white, vfs))
     }
 
     /// Places the frame thread and makes the output folder.
@@ -392,11 +587,35 @@ mod vita {
         Ok(())
     }
 
+    /// Lists the run's missing pictures, late starts and late layers after its changes.
+    fn write_defects(out: &mut impl std::io::Write, engine: &Engine<'_>) -> Result<(), String> {
+        for (frame, error) in &engine.missing {
+            writeln!(out, "missing at frame {frame}: {error}")
+                .map_err(|error| error.to_string())?;
+        }
+        for late in &engine.late_starts {
+            writeln!(
+                out,
+                "late start: change {} at frame {}, {} frames late",
+                late.change, engine.changes[late.change].frame, late.frames
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        for (frame, what, frames) in &engine.late_layers {
+            writeln!(
+                out,
+                "late layer at frame {frame}: {what}, {frames} frames late"
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
     fn run() -> Result<String, String> {
         prepare()?;
-        let (mut loader, white) = new_loader()?;
-        let exec = Exec::parse(&loader.read("data/system/exec.dat")?)
-            .map_err(|error| error.to_string())?;
+        let (mut loader, white, vfs) = new_loader()?;
+        let exec =
+            Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
         let data_len = exec.data.len().to_string();
         let mut writer = Writer::new(
             create(&format!("{OUT}/trace.jsonl"))?,
@@ -478,17 +697,16 @@ mod vita {
             .finish()
             .and_then(|mut out| out.flush())
             .map_err(|error| error.to_string())?;
-        for (frame, error) in &engine.missing {
-            writeln!(changes, "missing at frame {frame}: {error}")
-                .map_err(|error| error.to_string())?;
-        }
+        write_defects(&mut changes, &engine)?;
         times.flush().map_err(|error| error.to_string())?;
         changes.flush().map_err(|error| error.to_string())?;
         Ok(format!(
-            "stopped at frame {}: {end}; {} picture changes, {} missing",
+            "stopped at frame {}: {end}; {} picture changes, {} missing, {} late starts, {} late layers",
             engine.frame,
             engine.changes.len(),
-            engine.missing.len()
+            engine.missing.len(),
+            engine.late_starts.len(),
+            engine.late_layers.len()
         ))
     }
 }
