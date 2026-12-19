@@ -489,9 +489,7 @@ impl Renderer {
     ) -> Result<Vec<TextureId>, Error> {
         let size = memory.block.size();
         let base = memory.bytes().as_mut_ptr();
-        let state = self.draw_list_state()?;
-        let shared = state.shared.len();
-        let mut ids = Vec::with_capacity(layouts.len());
+        let mut textures = Vec::with_capacity(layouts.len());
         for &(offset, width, height, format) in layouts {
             let (width, height) = format.stored_size(width, height);
             let bytes = format.bytes(width, height);
@@ -505,13 +503,22 @@ impl Renderer {
             let texels = unsafe { base.add(offset) }.cast();
             let mut texture = swizzled_texture(texels, format, width, height)?;
             set_sampler(&mut texture, Filter::Linear)?;
-            state
-                .textures
-                .push(Some((texture, Backing::Shared(shared))));
-            let id = u32::try_from(state.textures.len() - 2)
-                .map_err(|_| Error::Invalid("too many textures"))?;
-            ids.push(TextureId(id));
+            textures.push(texture);
         }
+        // Textures enter the state only once every layout succeeded: a texture in the state while `memory` drops
+        // on an error would point at freed memory.
+        let state = self.draw_list_state()?;
+        let first = state.textures.len() - 1;
+        let ids = (first..first + textures.len())
+            .map(|id| u32::try_from(id).map(TextureId))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Error::Invalid("too many textures"))?;
+        let shared = state.shared.len();
+        state.textures.extend(
+            textures
+                .into_iter()
+                .map(|texture| Some((texture, Backing::Shared(shared)))),
+        );
         state.shared.push(Some((memory.block, ids.len())));
         Ok(ids)
     }
