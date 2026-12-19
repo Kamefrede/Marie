@@ -40,7 +40,7 @@ mod vita {
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
-    use scene::text::{FONT, GLYPHS_AHEAD, Window};
+    use scene::text::{FONT, GLYPHS_AHEAD, Labels, Window};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -988,6 +988,41 @@ mod vita {
         Ok(player.script.is_empty() || play)
     }
 
+    /// The message window and the open choice's option texts.
+    struct Text {
+        window: Window,
+        labels: Labels,
+    }
+
+    impl Text {
+        fn new(vfs: &Vfs<Archives>, renderer: &mut Renderer) -> Result<Self, String> {
+            let font = read(vfs, FONT)?;
+            Ok(Self {
+                window: Window::new(font.clone(), [0.0, AREA_TOP], renderer)?,
+                labels: Labels::new(font, renderer)?,
+            })
+        }
+
+        /// Lays out the shown page and rasterises glyphs of the pages ahead.
+        fn typeset(&mut self, exec: &Exec, engine: &Engine<'_>) -> Result<(), String> {
+            self.window.typeset(exec, &engine.page, engine.align)?;
+            self.window.prepare(exec, &engine.ahead, GLYPHS_AHEAD)
+        }
+
+        /// Adds the page and the option texts to the frame.
+        fn show(
+            &mut self,
+            engine: &Engine<'_>,
+            list: &mut gfx::DrawList,
+            renderer: &mut Renderer,
+        ) -> Result<(), String> {
+            self.window.upload(renderer)?;
+            self.window.extend(list, engine.reveal());
+            self.labels
+                .draw(&engine.choice_screen.labels, list, renderer)
+        }
+    }
+
     /// The sound threads, or none when the data folder has no sound archives: the run goes on silent.
     fn start_sound() -> Option<crate::sound::Sound> {
         crate::sound::Sound::start(DIR)
@@ -1003,7 +1038,7 @@ mod vita {
             Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
         let mut writer = trace_writer(&exec)?;
         let mut times = frames_csv()?;
-        let mut text = Window::new(read(&vfs, FONT)?, [0.0, AREA_TOP], &mut loader.renderer)?;
+        let mut text = Text::new(&vfs, &mut loader.renderer)?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
         let mut engine = Engine::new(&exec, Vec::new(), white)?;
         let mut underruns = underruns_csv()?;
@@ -1038,11 +1073,9 @@ mod vita {
             if let Some(sound) = &sound {
                 sound.play(audio);
             }
-            text.typeset(&exec, &engine.page, engine.align)?;
-            text.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
+            text.typeset(&exec, &engine)?;
             let typeset = process_time_us();
-            text.upload(&mut loader.renderer)?;
-            text.extend(&mut list, engine.reveal());
+            text.show(&engine, &mut list, &mut loader.renderer)?;
             let texted = process_time_us();
             loader.submit(frame, &list)?;
             let submitted = process_time_us();
