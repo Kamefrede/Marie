@@ -358,6 +358,59 @@ impl<'a> Natives<'a> {
             ms: tag::attr(attrs, "time").map_or(0, tag::millis),
         });
     }
+
+    /// `FrameLayer_SendMessage` to the `malie` frame layer (handler `0x64af30`): its message `code` with the arguments after it.
+    fn message(&mut self, code: u32, rest: &[u32], sink: &mut impl Sink) -> Option<Wait> {
+        match code {
+            MESSAGE_PAGE | MESSAGE_PAUSE => return Some(Wait::Key),
+            MESSAGE_WAIT => return Some(Wait::Time(rest.first().copied().unwrap_or(0))),
+            MESSAGE_CHOICE_OPEN => self.options = Some(Vec::new()),
+            MESSAGE_CHOICE_OPTION => {
+                if let Some(&word) = rest.first() {
+                    let text = rest
+                        .get(1)
+                        .and_then(|&text| self.data(text))
+                        .unwrap_or_default();
+                    if let Some(options) = &mut self.options {
+                        options.push(ChoiceOption { word, text });
+                    }
+                }
+            }
+            MESSAGE_CHOICE_SHOW => self.shown = self.options.take(),
+            MESSAGE_APPEND => match rest {
+                [_, index, ..] => self.commands.push(Command::Message(*index)),
+                _ => self.count(Unknown::Message(MESSAGE_APPEND), sink),
+            },
+            MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
+            MESSAGE_OUT => self.commands.push(Command::MessageOut),
+            MESSAGE_ALIGN => match rest.first().and_then(|&position| align_flags(position)) {
+                Some(flags) => self.commands.push(Command::MessageAlign { flags }),
+                None => self.count(Unknown::Message(MESSAGE_ALIGN), sink),
+            },
+            MESSAGE_MUSIC => match rest.first() {
+                Some(&track) if track > 0 => {
+                    self.music(track, rest.get(1).copied().unwrap_or(0));
+                }
+                _ => self.count(Unknown::Message(MESSAGE_MUSIC), sink),
+            },
+            MESSAGE_MUSIC_STOP => {
+                self.track = 0;
+                self.commands.push(Command::MusicStop {
+                    fade: seconds(rest.get(1).copied().unwrap_or(0)),
+                });
+            }
+            MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
+                Some(name) => self.commands.push(Command::Speaker { name }),
+                None => self.count(Unknown::Message(MESSAGE_SPEAKER), sink),
+            },
+            MESSAGE_VOICE => match rest.get(1).and_then(|&name| self.data(name)) {
+                Some(name) => self.commands.push(Command::Voice { name }),
+                None => self.count(Unknown::Message(MESSAGE_VOICE), sink),
+            },
+            other => self.count(Unknown::Message(other), sink),
+        }
+        None
+    }
 }
 
 /// A message's fade in ms as the `fade-time` seconds [`Command::Sound`] carries.
@@ -422,54 +475,9 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                 sink.event(&Event::Choice { count, picked });
                 outcome.value = picked;
             }
-            ("FrameLayer_SendMessage", [_, code, rest @ ..]) => match *code {
-                MESSAGE_PAGE | MESSAGE_PAUSE => outcome.wait = Some(Wait::Key),
-                MESSAGE_WAIT => outcome.wait = Some(Wait::Time(rest.first().copied().unwrap_or(0))),
-                MESSAGE_CHOICE_OPEN => self.options = Some(Vec::new()),
-                MESSAGE_CHOICE_OPTION => {
-                    if let Some(&word) = rest.first() {
-                        let text = rest
-                            .get(1)
-                            .and_then(|&text| self.data(text))
-                            .unwrap_or_default();
-                        if let Some(options) = &mut self.options {
-                            options.push(ChoiceOption { word, text });
-                        }
-                    }
-                }
-                MESSAGE_CHOICE_SHOW => self.shown = self.options.take(),
-                MESSAGE_APPEND => match rest {
-                    [_, index, ..] => self.commands.push(Command::Message(*index)),
-                    _ => self.count(Unknown::Message(MESSAGE_APPEND), sink),
-                },
-                MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
-                MESSAGE_OUT => self.commands.push(Command::MessageOut),
-                MESSAGE_ALIGN => match rest.first().and_then(|&position| align_flags(position)) {
-                    Some(flags) => self.commands.push(Command::MessageAlign { flags }),
-                    None => self.count(Unknown::Message(MESSAGE_ALIGN), sink),
-                },
-                MESSAGE_MUSIC => match rest.first() {
-                    Some(&track) if track > 0 => {
-                        self.music(track, rest.get(1).copied().unwrap_or(0));
-                    }
-                    _ => self.count(Unknown::Message(MESSAGE_MUSIC), sink),
-                },
-                MESSAGE_MUSIC_STOP => {
-                    self.track = 0;
-                    self.commands.push(Command::MusicStop {
-                        fade: seconds(rest.get(1).copied().unwrap_or(0)),
-                    });
-                }
-                MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
-                    Some(name) => self.commands.push(Command::Speaker { name }),
-                    None => self.count(Unknown::Message(MESSAGE_SPEAKER), sink),
-                },
-                MESSAGE_VOICE => match rest.get(1).and_then(|&name| self.data(name)) {
-                    Some(name) => self.commands.push(Command::Voice { name }),
-                    None => self.count(Unknown::Message(MESSAGE_VOICE), sink),
-                },
-                other => self.count(Unknown::Message(other), sink),
-            },
+            ("FrameLayer_SendMessage", [_, code, rest @ ..]) => {
+                outcome.wait = self.message(*code, rest, sink);
+            }
             _ => self.count(Unknown::Native(function.name.clone()), sink),
         }
         outcome
