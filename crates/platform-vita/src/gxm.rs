@@ -517,31 +517,7 @@ impl Renderer {
         texture: Option<TextureId>,
         frame: &VideoFrame,
     ) -> Result<TextureId, Error> {
-        // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
-        let mut initialised: SceGxmTexture = unsafe { core::mem::zeroed() };
-        // SAFETY: the decoder frame is padded NV12 of this size in phycont memory mapped for GPU reads, and stays
-        // valid until the take after next (`VideoFrame`).
-        check("sceGxmTextureInitLinear", unsafe {
-            sceGxmTextureInitLinear(
-                &raw mut initialised,
-                frame.data.cast_const().cast(),
-                SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1,
-                frame.padded_width(),
-                frame.padded_height(),
-                0,
-            )
-        })?;
-        // SAFETY: `initialised` was initialised above.
-        unsafe {
-            check(
-                "sceGxmTextureSetMinFilter",
-                sceGxmTextureSetMinFilter(&raw mut initialised, SCE_GXM_TEXTURE_FILTER_LINEAR),
-            )?;
-            check(
-                "sceGxmTextureSetMagFilter",
-                sceGxmTextureSetMagFilter(&raw mut initialised, SCE_GXM_TEXTURE_FILTER_LINEAR),
-            )?;
-        }
+        let initialised = movie_texture(frame)?;
         let Some(TextureId(index)) = texture else {
             self.textures.push(initialised);
             return Ok(TextureId(self.textures.len() - 1));
@@ -915,6 +891,27 @@ fn swizzled_texture(
 }
 
 /// Sets `filter` both ways and clamped edges on an initialised texture.
+/// A texture over decoder frame `frame`, sampled through the hardware's YUV-to-RGB conversion (`YVU420P2_CSC1`)
+/// with bilinear filtering, at the frame's padded size: the chroma plane follows the padded luma plane.
+fn movie_texture(frame: &VideoFrame) -> Result<SceGxmTexture, Error> {
+    // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
+    let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
+    // SAFETY: the decoder frame is padded NV12 of this size in phycont memory mapped for GPU reads, and stays
+    // valid until the take after next (`VideoFrame`).
+    check("sceGxmTextureInitLinear", unsafe {
+        sceGxmTextureInitLinear(
+            &raw mut texture,
+            frame.data.cast_const().cast(),
+            SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1,
+            frame.padded_width(),
+            frame.padded_height(),
+            0,
+        )
+    })?;
+    set_sampler(&mut texture, Filter::Linear)?;
+    Ok(texture)
+}
+
 fn set_sampler(texture: &mut SceGxmTexture, filter: Filter) -> Result<(), Error> {
     let filter = match filter {
         Filter::Point => SCE_GXM_TEXTURE_FILTER_POINT,

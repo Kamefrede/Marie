@@ -15,7 +15,8 @@ use vitasdk_sys::{
     SceAvPlayerEventReplacement, SceAvPlayerFileReplacement, SceAvPlayerFrameInfo,
     SceAvPlayerHandle, SceAvPlayerMemReplacement, sceAudioOutOpenPort, sceAudioOutOutput,
     sceAudioOutReleasePort, sceAvPlayerAddSource, sceAvPlayerClose, sceAvPlayerGetAudioData,
-    sceAvPlayerGetVideoData, sceAvPlayerIsActive, sceAvPlayerStop, sceSysmoduleLoadModule,
+    sceAvPlayerGetVideoData, sceAvPlayerIsActive, sceAvPlayerPause, sceAvPlayerResume,
+    sceAvPlayerStop, sceSysmoduleLoadModule,
 };
 
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
@@ -44,7 +45,13 @@ const _: () = assert!(core::mem::size_of::<InitData>() == 0x44);
 unsafe extern "C" {
     #[link_name = "sceAvPlayerInit"]
     fn av_player_init(data: *mut InitData) -> SceAvPlayerHandle;
+    // In libSceAvPlayer_stub.a but not in vitasdk-sys's bindings.
+    #[link_name = "sceAvPlayerSetLooping"]
+    fn av_player_set_looping(handle: SceAvPlayerHandle, looping: c_int) -> c_int;
 }
+
+/// Set while a [`Movie`] exists: `SceAvPlayer` keeps its state in module globals.
+static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Decoder output buffers. Each take hands the previous frame back to the decoder while the GPU may still read the
 /// two before it; lessons "Movies" asks for at least 4, and other ports use 5.
@@ -105,6 +112,9 @@ pub struct VideoFrame {
     pub timestamp_ms: u64,
 }
 
+// SAFETY: `data` points into a phycont block the player owns, not into thread-local state; `Movie` bounds its life.
+unsafe impl Send for VideoFrame {}
+
 impl VideoFrame {
     /// The frame's height as the decoder lays it out: 600 lines become 608.
     #[must_use]
@@ -137,8 +147,22 @@ impl Movie {
     /// Starts playing `len` bytes from `offset` of `archive` in `storage`, an H.264 MP4.
     ///
     /// # Errors
-    /// Loading the `SceAvPlayer` module, `sceAvPlayerInit` or `sceAvPlayerAddSource` failing.
+    /// Another movie still open, loading the `SceAvPlayer` module, `sceAvPlayerInit` or `sceAvPlayerAddSource`
+    /// failing.
     pub fn open<S: res::Storage + Send + 'static>(
+        storage: S,
+        archive: u8,
+        offset: u64,
+        len: u64,
+    ) -> Result<Self, Error> {
+        if OPEN.swap(true, Ordering::AcqRel) {
+            return Err(Error::Invalid("another movie is open"));
+        }
+        Self::start(storage, archive, offset, len)
+            .inspect_err(|_| OPEN.store(false, Ordering::Release))
+    }
+
+    fn start<S: res::Storage + Send + 'static>(
         storage: S,
         archive: u8,
         offset: u64,
@@ -235,6 +259,39 @@ impl Movie {
         })
     }
 
+    /// Plays the movie again from the start each time it ends.
+    ///
+    /// # Errors
+    /// `sceAvPlayerSetLooping` failing.
+    pub fn set_looping(&mut self, looping: bool) -> Result<(), Error> {
+        // SAFETY: the handle is live.
+        check("sceAvPlayerSetLooping", unsafe {
+            av_player_set_looping(self.handle, c_int::from(looping))
+        })
+        .map(drop)
+    }
+
+    /// Stops the player's clock: no new frame comes due until [`Movie::resume`].
+    ///
+    /// # Errors
+    /// `sceAvPlayerPause` failing.
+    pub fn pause(&mut self) -> Result<(), Error> {
+        // SAFETY: the handle is live.
+        check("sceAvPlayerPause", unsafe { sceAvPlayerPause(self.handle) }).map(drop)
+    }
+
+    /// Restarts the player's clock where [`Movie::pause`] stopped it.
+    ///
+    /// # Errors
+    /// `sceAvPlayerResume` failing.
+    pub fn resume(&mut self) -> Result<(), Error> {
+        // SAFETY: the handle is live.
+        check("sceAvPlayerResume", unsafe {
+            sceAvPlayerResume(self.handle)
+        })
+        .map(drop)
+    }
+
     /// False once the player has played to the end or failed.
     #[must_use]
     pub fn is_active(&self) -> bool {
@@ -281,6 +338,7 @@ impl Drop for Movie {
             sceAvPlayerStop(self.handle);
             sceAvPlayerClose(self.handle);
         }
+        OPEN.store(false, Ordering::Release);
     }
 }
 

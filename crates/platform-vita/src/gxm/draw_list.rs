@@ -26,10 +26,11 @@ use vitasdk_sys::{
 
 use super::{
     BUFFERS, DisplayData, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, TexelFormat, TextureMemory,
-    UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, resource_index, set_sampler,
-    swizzled_texture, to_words,
+    UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture, resource_index,
+    set_sampler, swizzled_texture, to_words,
 };
 use crate::memory::{GpuBlock, Kind, Mapping};
+use crate::movie::VideoFrame;
 use crate::{Error, check};
 use gfx::{Blend, CaptureSlot, DrawList, Program, Quad, Source, Target, TextureId};
 
@@ -83,6 +84,8 @@ enum Backing {
     },
     /// An index into [`DrawListState::shared`].
     Shared(usize),
+    /// A movie's decoder frame, which the movie's player owns.
+    Movie,
 }
 
 /// A texture, where its texels lie, and the last submit that sampled it.
@@ -571,6 +574,41 @@ impl Renderer {
         }));
         state.shared.push(Some((memory.block, ids.len())));
         Ok(ids)
+    }
+
+    /// Makes a texture over decoder frame `frame` ([`Renderer::movie_texture`]'s sampling, at the frame's padded size),
+    /// or with `texture` re-points that movie texture at it. The frame must stay valid while a submitted draw list
+    /// may sample it.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an unknown texture or one that is not a movie's, or the failing SCE call.
+    pub fn point_movie(
+        &mut self,
+        texture: Option<TextureId>,
+        frame: &VideoFrame,
+    ) -> Result<TextureId, Error> {
+        let pointed = movie_texture(frame)?;
+        let state = self.draw_list_state()?;
+        let Some(id) = texture else {
+            state.textures.push(Some(Entry {
+                texture: pointed,
+                backing: Backing::Movie,
+                drawn: 0,
+            }));
+            return u32::try_from(state.textures.len() - 2)
+                .map(TextureId)
+                .map_err(|_| Error::Invalid("too many textures"));
+        };
+        let entry = usize::try_from(id.0)
+            .ok()
+            .and_then(|index| state.textures.get_mut(index + 1))
+            .and_then(Option::as_mut)
+            .ok_or(Error::Invalid("unknown texture"))?;
+        if !matches!(entry.backing, Backing::Movie) {
+            return Err(Error::Invalid("not a movie texture"));
+        }
+        entry.texture = pointed;
+        Ok(id)
     }
 
     /// Frees texture `id`, and its block with the block's last texture. The caller makes sure the GPU finished

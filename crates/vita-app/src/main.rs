@@ -28,6 +28,7 @@ mod vita {
     use std::fs::{self, File};
     use std::io::{BufWriter, Write as _};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
+    use std::time::Duration;
 
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
     use engine::{Engine, Found, Input, MaskError, Pictures};
@@ -39,14 +40,14 @@ mod vita {
     use format::svg;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
-        Archives, Buttons, Controls, Renderer, Sample, TexelFormat, TextureMemory, exit_process,
-        free_memory, log, place_current_thread, process_time_us, site,
+        Archives, Buttons, Controls, Movie, Renderer, Sample, TexelFormat, TextureMemory,
+        VideoFrame, exit_process, free_memory, log, place_current_thread, process_time_us, site,
     };
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
     use scene::text::{FONT, GLYPHS_AHEAD, Labels, Window};
-    use scene::{Content, Layer, Tile, Tween};
+    use scene::{Content, Layer, MOVIE_FPS, Tile, Tween};
     use trace::Writer;
 
     const DIR: &str = "ux0:data/marie-bench";
@@ -64,6 +65,9 @@ mod vita {
     const IO_PRIORITY: i32 = 140;
     const WORKER_PRIORITY: i32 = 160;
     const CHUNK: u32 = 256 * 1024;
+    /// Hardware showed a movie's first frame 486-613 ms after the open (art-bench session 3).
+    const FIRST_FRAME_US: u64 = 2_000_000;
+    const MOVIE_FRAME_US: u64 = 1_000_000 / MOVIE_FPS;
 
     #[global_allocator]
     static ALLOC: platform_vita::LoggingAlloc = platform_vita::LoggingAlloc;
@@ -100,6 +104,12 @@ mod vita {
         Text(String),
         /// A story picture's SVG directory and text when it is a story SVG, else `None`.
         Story(Option<(String, String)>),
+        /// A movie paused on its first frame, and its place.
+        Movie {
+            movie: Movie,
+            first: VideoFrame,
+            place: ([f32; 2], [f32; 2]),
+        },
         /// A whole PNG picture, or with no place a mask.
         Rgba {
             rgba: Vec<u8>,
@@ -174,6 +184,18 @@ mod vita {
         }
     }
 
+    /// A movie layer's player. Its clock waits paused on the first frame until the layer's clock starts, so the
+    /// player's clock says which frame is decoded by when, and the layer's clock which frame is shown.
+    struct Playing {
+        movie: Movie,
+        started: bool,
+        /// The shown frame's time counted over the loops played so far.
+        shown_us: u64,
+        /// The shown frame's own timestamp, which restarts with each loop.
+        last_ms: u64,
+        loops_us: u64,
+    }
+
     /// The open pack files the I/O thread reads, indexed by [`Entry::archive`]: the worker opens a pack into a free
     /// slot, requests it, and closes it after its last chunk.
     #[derive(Clone)]
@@ -204,6 +226,8 @@ mod vita {
         /// Set while the engine's lookahead asks for pictures.
         ahead: bool,
         frame: u64,
+        /// The resident movie by the texture it draws into; `SceAvPlayer` plays one at a time.
+        movies: HashMap<TextureId, Playing>,
     }
 
     impl Loader {
@@ -282,6 +306,38 @@ mod vita {
                 self.renderer
                     .free(texture)
                     .map_err(|error| error.to_string())?;
+                self.movies.remove(&texture);
+            }
+            Ok(())
+        }
+
+        /// Shows each movie's frame from `frames` (layer-clock slots at [`MOVIE_FPS`]): the next decoded frame is taken
+        /// once the slot's time is nearer it than the frame shown, at most one a frame, as the decoder hands a frame
+        /// back on each take while the GPU may still read the one before.
+        fn play_movies(&mut self, frames: Vec<(TextureId, u64)>) -> Result<(), String> {
+            for (texture, slot) in frames {
+                let Some(playing) = self.movies.get_mut(&texture) else {
+                    continue;
+                };
+                if !playing.started {
+                    playing.movie.resume().map_err(|error| error.to_string())?;
+                    playing.started = true;
+                }
+                let wanted_us = slot * 1_000_000 / MOVIE_FPS;
+                if wanted_us + MOVIE_FRAME_US / 2 < playing.shown_us + MOVIE_FRAME_US {
+                    continue;
+                }
+                let Some(frame) = playing.movie.take_video() else {
+                    continue;
+                };
+                if frame.timestamp_ms < playing.last_ms {
+                    playing.loops_us += playing.last_ms * 1000 + MOVIE_FRAME_US;
+                }
+                playing.last_ms = frame.timestamp_ms;
+                playing.shown_us = playing.loops_us + frame.timestamp_ms * 1000;
+                self.renderer
+                    .point_movie(Some(texture), &frame)
+                    .map_err(|error| error.to_string())?;
             }
             Ok(())
         }
@@ -289,19 +345,54 @@ mod vita {
         fn upload(&mut self, key: &str, decoded: Decoded) -> Result<Slot, String> {
             let (bytes, slot) = self.make(decoded)?;
             let textures = match &slot {
-                Slot::Layer(Layer {
-                    content: Content::Picture(tiles),
-                    ..
-                }) => tiles.iter().map(|tile| tile.texture).collect(),
+                Slot::Layer(layer) => layer.tiles().iter().map(|tile| tile.texture).collect(),
                 Slot::Mask(mask) => vec![*mask],
-                Slot::Layer(_)
-                | Slot::Text(_)
-                | Slot::Story(_)
-                | Slot::Loading
-                | Slot::Failed(_) => Vec::new(),
+                Slot::Text(_) | Slot::Story(_) | Slot::Loading | Slot::Failed(_) => Vec::new(),
             };
             self.residency.insert(key, bytes, textures, self.frame);
             Ok(slot)
+        }
+
+        /// A movie layer over `first`, playing from the layer's clock.
+        fn make_movie(
+            &mut self,
+            movie: Movie,
+            first: &VideoFrame,
+            (scale, offset): ([f32; 2], [f32; 2]),
+        ) -> Result<(usize, Slot), String> {
+            let texture = self
+                .renderer
+                .point_movie(None, first)
+                .map_err(|error| error.to_string())?;
+            self.movies.insert(
+                texture,
+                Playing {
+                    movie,
+                    started: false,
+                    shown_us: first.timestamp_ms * 1000,
+                    last_ms: first.timestamp_ms,
+                    loops_us: 0,
+                },
+            );
+            // The tile spans the padded frame: its padding rows fall below the movie's own height, and the
+            // decoder's frames are in phycont memory `SceAvPlayer` owns, outside the picture budget.
+            let tile = Tile {
+                texture,
+                x: 0,
+                y: 0,
+                width: first.padded_width(),
+                height: first.padded_height(),
+            };
+            Ok((
+                0,
+                Slot::Layer(Layer {
+                    content: Content::Movie { tile, start: 0 },
+                    scale,
+                    offset,
+                    opacity: Tween::constant(1.0),
+                    blend: gfx::Blend::Alpha,
+                }),
+            ))
         }
 
         /// The textures of `decoded` as a slot, with the bytes of texture memory they take.
@@ -319,6 +410,11 @@ mod vita {
                         blend: gfx::Blend::Alpha,
                     }),
                 )),
+                Decoded::Movie {
+                    movie,
+                    first,
+                    place,
+                } => self.make_movie(movie, &first, place),
                 Decoded::Rgba {
                     rgba,
                     width,
@@ -544,7 +640,7 @@ mod vita {
                     let (inflated, width, height) = self.dzi(&path)?;
                     Ok(placed(inflated, fit(to_f32(width), to_f32(height))))
                 }
-                Kind::Movie => Err(format!("movie layer, not yet: {path}")),
+                Kind::Movie => movie(&path).map_err(|error| format!("{path}: {error}")),
             }
         }
 
@@ -741,6 +837,34 @@ mod vita {
         }
     }
 
+    /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, looping, and pauses it on its first frame.
+    fn movie(path: &str) -> Result<Decoded, String> {
+        let mp4 = format!("{DIR}/install/{}.mp4", path.trim_end_matches(".webm"));
+        let len = fs::metadata(&mp4)
+            .map_err(|error| format!("{mp4}: {error}"))?
+            .len();
+        let storage = Archives::open(&[mp4]).map_err(|error| error.to_string())?;
+        let mut movie = Movie::open(storage, 0, 0, len).map_err(|error| error.to_string())?;
+        movie.set_looping(true).map_err(|error| error.to_string())?;
+        let opened = process_time_us();
+        let first = loop {
+            if let Some(frame) = movie.take_video() {
+                break frame;
+            }
+            if !movie.is_active() || process_time_us() - opened > FIRST_FRAME_US {
+                return Err("no first frame".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        movie.pause().map_err(|error| error.to_string())?;
+        let place = fit(to_f32(first.width), to_f32(first.height));
+        Ok(Decoded::Movie {
+            movie,
+            first,
+            place,
+        })
+    }
+
     fn placed(
         (memory, layouts, grid, cols): Inflated,
         (scale, offset): ([f32; 2], [f32; 2]),
@@ -918,6 +1042,7 @@ mod vita {
             residency: Residency::new(PICTURE_BUDGET),
             ahead: false,
             frame: 0,
+            movies: HashMap::new(),
         };
         Ok((loader, white, vfs))
     }
@@ -1324,6 +1449,7 @@ mod vita {
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
             loader.end_frame(frame, engine.textures());
+            loader.play_movies(engine.scene.movie_frames(engine::frame_time(frame)))?;
             let stepped = process_time_us();
             let audio = std::mem::take(&mut engine.audio);
             if let Some(sound) = &sound {
