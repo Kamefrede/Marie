@@ -139,13 +139,21 @@ pub fn mixer(rate: u32) -> (Feeder, Mixer) {
         shared: Arc::clone(&shared),
         tracks: [Track::new(), Track::new(), Track::new(), Track::new()],
     };
-    (Feeder { shared }, mixer)
+    (
+        Feeder {
+            shared,
+            fading_out: [None; 4],
+        },
+        mixer,
+    )
 }
 
 /// The decoding side: starts, fills, ends and fades channels. Its writes take `&mut self`, so one thread feeds.
 #[derive(Debug)]
 pub struct Feeder {
     shared: Arc<Shared>,
+    /// Per channel during a fade-out: the frames the channel still takes before it ends.
+    fading_out: [Option<usize>; 4],
 }
 
 impl Feeder {
@@ -156,10 +164,12 @@ impl Feeder {
 
     /// Starts `channel` from position 0, dropping what it was playing. Its volume carries over.
     pub fn start(&mut self, channel: Channel) {
+        self.fading_out[channel as usize] = None;
         self.lane(channel).restart(true);
     }
 
-    /// Appends decoded PCM to `channel`. Mono is spread to both sides.
+    /// Appends decoded PCM to `channel`. Mono is spread to both sides. During a fade-out, frames past its end are
+    /// dropped, and the channel ends with the fade's last frame.
     ///
     /// # Errors
     ///
@@ -183,6 +193,12 @@ impl Feeder {
         if frames > self.free(channel) {
             return Err(Error::Full(frames));
         }
+        let mut taken = frames;
+        if let Some(left) = &mut self.fading_out[channel as usize] {
+            taken = frames.min(*left);
+            *left -= taken;
+        }
+        let samples = &samples[..taken * usize::from(format.channels)];
         let lane = self.lane(channel);
         let mut tail = lane.tail.load(Ordering::Relaxed);
         for frame in samples.chunks_exact(usize::from(format.channels)) {
@@ -196,6 +212,9 @@ impl Feeder {
             tail = tail.wrapping_add(1);
         }
         lane.tail.store(tail, Ordering::Release);
+        if self.fading_out[channel as usize] == Some(0) {
+            self.end(channel);
+        }
         Ok(())
     }
 
@@ -206,7 +225,26 @@ impl Feeder {
 
     /// Stops `channel` now.
     pub fn stop(&mut self, channel: Channel) {
+        self.fading_out[channel as usize] = None;
         self.lane(channel).restart(false);
+    }
+
+    /// Fades `channel` to silence over `frames` output frames, then ends it: it takes only the frames the fade
+    /// still needs beyond its queue. Frames already queued past the fade play at volume 0.
+    pub fn fade_out(&mut self, channel: Channel, frames: u32) {
+        self.fade(channel, 0.0, frames);
+        let fade = usize::try_from(frames).unwrap_or(usize::MAX);
+        let left = fade.saturating_sub(self.queued(channel));
+        self.fading_out[channel as usize] = Some(left);
+        if left == 0 {
+            self.end(channel);
+        }
+    }
+
+    /// Whether `channel` takes no more PCM: it ended, was stopped, or finished its fade-out. Its decoder can go.
+    #[must_use]
+    pub fn closed(&self, channel: Channel) -> bool {
+        !self.lane(channel).open.load(Ordering::Relaxed)
     }
 
     /// Moves `channel`'s volume to `volume` (linear, 1 = full) over `frames` output frames, in a straight line.
@@ -488,6 +526,36 @@ mod tests {
             .push(Channel::Bgm, STEREO, &[1_000, -1_000, 3, -3])
             .unwrap();
         assert_eq!(mix(&mut mixer, 2), [500, -500, 2, -2]);
+    }
+
+    #[test]
+    fn a_fade_out_takes_only_the_frames_it_needs_then_ends_the_channel() {
+        let (mut feeder, mut mixer) = mixer(RATE);
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[1000; 2]).unwrap();
+        feeder.fade_out(Channel::Bgm, 4);
+        assert!(!feeder.closed(Channel::Bgm));
+        feeder.push(Channel::Bgm, MONO, &[1000; 10]).unwrap();
+        assert!(feeder.closed(Channel::Bgm));
+        assert_eq!(feeder.queued(Channel::Bgm), 4);
+        let left: Vec<i16> = mix(&mut mixer, 6).chunks(2).map(|frame| frame[0]).collect();
+        assert_eq!(left, [750, 500, 250, 0, 0, 0]);
+        assert_eq!(feeder.underruns(), 0);
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[1000; 3]).unwrap();
+        assert_eq!(feeder.queued(Channel::Bgm), 3);
+        assert!(!feeder.closed(Channel::Bgm));
+    }
+
+    #[test]
+    fn a_fade_out_shorter_than_the_queue_ends_the_channel_at_once() {
+        let (mut feeder, _mixer) = mixer(RATE);
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[1000; 8]).unwrap();
+        feeder.fade_out(Channel::Bgm, 4);
+        assert!(feeder.closed(Channel::Bgm));
+        feeder.push(Channel::Bgm, MONO, &[1000; 8]).unwrap();
+        assert_eq!(feeder.queued(Channel::Bgm), 8);
     }
 
     #[test]

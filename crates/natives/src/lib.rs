@@ -97,13 +97,15 @@ pub enum Command {
     Se { src: String },
     /// `<sound>`: the music track starts playing `src` (`bgm/<src>.ogg`) if given, and its volume moves to `volume`
     /// (linear, 1 is full) over `fade`. The unit of `fade` (`fade-time`) is not settled: the reference's tag parser has
-    /// not been read, so the script's number is carried as written. Messages 140 and 141 come as `<sound>` with their
+    /// not been read, so the script's number is carried as written. Message 140 comes as `<sound>` with its
     /// ms in seconds.
     Sound {
         src: Option<String>,
         volume: Option<f32>,
         fade: f32,
     },
+    /// Message 141: the music fades to silence over `fade` seconds, then stops.
+    MusicStop { fade: f32 },
 }
 
 /// Something the natives saw and the scene does not take yet.
@@ -404,9 +406,7 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                 },
                 MESSAGE_MUSIC_STOP => {
                     self.track = 0;
-                    self.commands.push(Command::Sound {
-                        src: None,
-                        volume: Some(0.0),
+                    self.commands.push(Command::MusicStop {
                         fade: seconds(rest.get(1).copied().unwrap_or(0)),
                     });
                 }

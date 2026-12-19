@@ -142,6 +142,10 @@ impl Decoder {
                 volume,
                 audio::fade_frames(fade, RATE),
             ),
+            Audio::MusicStop { fade } => {
+                self.music_stop(audio::fade_frames(fade, RATE));
+                return Ok(());
+            }
         };
         if let Some(volume) = volume {
             self.feeder.fade(channel, volume, fade);
@@ -178,6 +182,26 @@ impl Decoder {
             }),
         }
         Ok(())
+    }
+
+    /// Fades the music out over `frames`, decoding only what the fade still plays. A track with nothing queued yet
+    /// stops at once.
+    fn music_stop(&mut self, frames: u32) {
+        let Some(stream) = self
+            .streams
+            .iter_mut()
+            .find(|stream| stream.channel == Channel::Bgm && stream.playing)
+        else {
+            self.feeder.fade(Channel::Bgm, 0.0, frames);
+            return;
+        };
+        if stream.started {
+            self.feeder.fade_out(Channel::Bgm, frames);
+            stream.playing = !self.feeder.closed(Channel::Bgm);
+        } else {
+            self.feeder.stop(Channel::Bgm);
+            stream.playing = false;
+        }
     }
 }
 
@@ -221,6 +245,9 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
         feeder
             .push(stream.channel, format, samples)
             .map_err(|error| error.to_string())?;
+        if feeder.closed(stream.channel) {
+            return Ok(false);
+        }
     }
     Ok(true)
 }

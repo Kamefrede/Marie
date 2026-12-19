@@ -300,6 +300,8 @@ pub enum Audio {
         volume: Option<f32>,
         fade: f32,
     },
+    /// The music track fades to silence over `fade` seconds, then stops.
+    MusicStop { fade: f32 },
     /// Voice line `name` (`voice/`) plays.
     Voice { name: String },
 }
@@ -535,6 +537,7 @@ impl<'a> Engine<'a> {
                 | Command::MessageClear
                 | Command::Se { .. }
                 | Command::Sound { .. }
+                | Command::MusicStop { .. }
                 | Command::Voice { .. }
                 | Command::Speaker { .. } => {
                     requested -= 1;
@@ -797,6 +800,7 @@ impl<'a> Engine<'a> {
         let (channel, src, volume, fade) = match &audio {
             Audio::Se { src } => ("se", Some(src.as_str()), None, None),
             Audio::Music { src, volume, fade } => ("music", src.as_deref(), *volume, Some(*fade)),
+            Audio::MusicStop { fade } => ("music", None, Some(0.0), Some(*fade)),
             Audio::Voice { name } => ("voice", Some(name.as_str()), None, None),
         };
         sink.event(&Event::Audio {
@@ -842,6 +846,10 @@ impl<'a> Engine<'a> {
                 }
                 Command::Message(index) => {
                     self.page.push(*index);
+                    true
+                }
+                Command::MusicStop { fade } => {
+                    self.play(Audio::MusicStop { fade: *fade }, sink);
                     true
                 }
                 Command::Speaker { name } => {
@@ -914,6 +922,7 @@ impl<'a> Engine<'a> {
                 | Command::MessageClear
                 | Command::Se { .. }
                 | Command::Sound { .. }
+                | Command::MusicStop { .. }
                 | Command::Voice { .. }
                 | Command::Speaker { .. } => {}
             }

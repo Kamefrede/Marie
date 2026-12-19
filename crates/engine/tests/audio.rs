@@ -165,17 +165,17 @@ fn messages_140_and_141_start_and_fade_out_music_tracks() {
         .step(&mut Sounds::default(), &mut NoPictures)
         .unwrap();
 
-    let music = |src: Option<&str>, volume, fade| Audio::Music {
-        src: src.map(str::to_owned),
+    let music = |src: &str, volume, fade| Audio::Music {
+        src: Some(src.to_owned()),
         volume: Some(volume),
         fade,
     };
     assert_eq!(
         engine.audio,
         [
-            music(Some("07"), 1.0, 0.0),
-            music(None, 0.0, 3.0),
-            music(Some("123"), 1.0, 0.0),
+            music("07", 1.0, 0.0),
+            Audio::MusicStop { fade: 3.0 },
+            music("123", 1.0, 0.0),
         ]
     );
     assert!(engine.natives.unknown.is_empty());

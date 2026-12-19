@@ -135,6 +135,7 @@ impl Sound {
     }
 
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
+        let stop = matches!(command, Audio::MusicStop { .. });
         let (channel, path, volume, fade) = match command {
             Audio::Se { src } => (Channel::Se, Some(format!("data/se/{src}.ogg")), None, 0),
             Audio::Voice { name } => (Channel::Voice, voice_path(&name), None, 0),
@@ -144,8 +145,19 @@ impl Sound {
                 volume,
                 audio::fade_frames(fade, RATE),
             ),
+            Audio::MusicStop { fade } => (
+                Channel::Bgm,
+                None,
+                Some(0.0),
+                audio::fade_frames(fade, RATE),
+            ),
         };
-        if let Some(volume) = volume {
+        if stop {
+            self.feeder.fade_out(channel, fade);
+            if self.feeder.closed(channel) {
+                self.bgm = None;
+            }
+        } else if let Some(volume) = volume {
             self.feeder.fade(channel, volume, fade);
         }
         let mut decoded = 0;
@@ -214,6 +226,10 @@ impl Sound {
                     self.feeder
                         .push(Channel::Bgm, format, samples)
                         .map_err(|error| error.to_string())?;
+                    if self.feeder.closed(Channel::Bgm) {
+                        self.bgm = None;
+                        return Ok(());
+                    }
                 }
                 Decoded::Ended => {
                     if let Some(format) = bgm.stream.format() {
