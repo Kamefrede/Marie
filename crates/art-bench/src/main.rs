@@ -692,11 +692,15 @@ mod vita {
             std::fs::read(path(file)).map_err(|error| format!("read: {error}"))?
         };
         let t1 = process_time_us();
-        let mut pcm = Vec::new();
+        let mut samples = 0_u64;
         let (rate, channels) = match decoder {
-            "symphonia" => codec::decode_vorbis(&bytes, &mut pcm)
-                .map(|format| (format.rate, u32::from(format.channels)))
-                .map_err(|error| error.to_string())?,
+            "symphonia" => {
+                let mut pcm = Vec::new();
+                let format =
+                    codec::decode_vorbis(&bytes, &mut pcm).map_err(|error| error.to_string())?;
+                samples = pcm.len() as u64;
+                (format.rate, u32::from(format.channels))
+            }
             "sceaudiodec-aac" | "sceaudiodec-mp3" => {
                 let codec = if decoder.ends_with("aac") {
                     AudioCodec::AacAdts
@@ -704,13 +708,15 @@ mod vita {
                     AudioCodec::Mp3
                 };
                 AudioDecoder::new(codec)
-                    .and_then(|mut decoder| decoder.decode(&bytes, &mut pcm))
+                    .and_then(|mut decoder| {
+                        decoder.decode(&bytes, |frame| samples += frame.len() as u64)
+                    })
                     .map_err(platform_error)?
             }
             _ => return Err(format!("unknown audio decoder {decoder}")),
         };
         let t2 = process_time_us();
-        let frames = pcm.len() as u64 / u64::from(channels.max(1));
+        let frames = samples / u64::from(channels.max(1));
         let decode_us = t2 - t1;
         // Audio seconds per decode second, in thousandths.
         let realtime_milli = frames * 1_000_000_000 / u64::from(rate.max(1)) / decode_us.max(1);

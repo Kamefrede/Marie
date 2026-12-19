@@ -169,6 +169,7 @@ The original engine's movie contract is in `research/movie-backend.md`. That not
 - **The engine has one audio output.** One OpenSL ES buffer queue of 4 buffers of 2 KiB (512 frames). The refill callback mixes on the playback thread. Six sound threads decode into 1.1 s rings, sleeping 1 ms while a ring is under half full and about 140 ms otherwise. **static**.
 - **Small grains starve under load.** Feeding `sceAudioOut` 2 × 128-frame grains (5.8 ms) at priority 160 ran dry during a backlog open. Priority 150 with 512-frame grains gave 23 ms of slack. **hardware**.
 - **Vita3K's `sceAudioOutOutput` sleeps half a grain**, and feed gaps up to 190 ms there are Vita3K's own. **Vita3K**.
+- **Decode songs in frames, never whole.** BGM tracks run to 11 minutes: 128 MB of 48 kHz stereo PCM. Growing one `Vec` to that aborted the app on hardware (`memory allocation of 134217728 bytes failed`). Hardware decoded frames at unaligned `pEs` offsets without complaint; each frame is still copied to a 256-byte-aligned buffer, as `SCE_AUDIODEC_ALIGNMENT_SIZE` asks. **hardware + static**, `evidence/hw1-decoders/report.md`.
 - **Volume is linear.** The engine applies a track volume `v` (0–100) as gain `v / 100`, which equals its DirectSound curve. **static**.
 - **The PC clock for voices and music is the audio clock.** Voice waits and `getbgmtime` follow the audio position, not `timeGetTime`. **static, unverified at runtime**.
 

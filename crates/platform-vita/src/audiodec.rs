@@ -59,13 +59,17 @@ impl AudioDecoder {
         Ok(Self { codec })
     }
 
-    /// Decodes a whole stream into `pcm`, replacing its contents. Returns the sample rate and channel count read
-    /// from the first frame header.
+    /// Decodes a whole stream frame by frame, handing each frame's interleaved samples to `on_frame`, which must
+    /// copy what it keeps. Returns the sample rate and channel count read from the first frame header.
     ///
     /// # Errors
     ///
     /// When the first header is not a frame of this codec, or the decoder rejects a frame.
-    pub fn decode(&mut self, stream: &[u8], pcm: &mut Vec<i16>) -> Result<(u32, u32), Error> {
+    pub fn decode(
+        &mut self,
+        stream: &[u8],
+        on_frame: impl FnMut(&[i16]),
+    ) -> Result<(u32, u32), Error> {
         let header = Header::parse(self.codec, stream)?;
         let mut info = header.info();
         // SAFETY: SceAudiodecCtrl is a plain C struct; all-zero is its documented initial state.
@@ -77,7 +81,7 @@ impl AudioDecoder {
         check("sceAudiodecCreateDecoder", unsafe {
             sceAudiodecCreateDecoder(&raw mut ctrl, self.codec.sce_type())
         })?;
-        let decoded = decode_frames(&mut ctrl, stream, pcm);
+        let decoded = decode_frames(&mut ctrl, stream, on_frame);
         // SAFETY: the decoder was created above and is deleted once.
         unsafe { sceAudiodecDeleteDecoder(&raw mut ctrl) };
         decoded.map(|()| (header.rate, header.channels))
@@ -91,36 +95,47 @@ impl Drop for AudioDecoder {
     }
 }
 
+// A whole song does not fit in memory as PCM (an 11-minute stereo track is 128 MB), so frames are handed out one
+// at a time. Each frame is copied to the start of an aligned buffer: SceAudiodec wants pEs on a 256-byte boundary, and
+// frames sit at arbitrary offsets in the stream.
 fn decode_frames(
     ctrl: &mut SceAudiodecCtrl,
     stream: &[u8],
-    pcm: &mut Vec<i16>,
+    mut on_frame: impl FnMut(&[i16]),
 ) -> Result<(), Error> {
-    // The decoder reads up to maxEsSize bytes from each frame's start, so the copy is padded by that much.
     let max_es = ctrl.maxEsSize as usize;
-    let mut es = Aligned::new(stream.len() + max_es);
-    es.bytes()[..stream.len()].copy_from_slice(stream);
-    let mut frame_pcm = Aligned::new(ctrl.maxPcmSize as usize);
-    pcm.clear();
+    let max_pcm = ctrl.maxPcmSize as usize;
+    let mut es = Aligned::new(max_es);
+    let mut frame_pcm = Aligned::new(max_pcm);
+    let mut samples = Vec::with_capacity(max_pcm / 2);
     let mut offset = 0;
     while offset < stream.len() {
-        ctrl.pEs = es.bytes()[offset..].as_mut_ptr();
+        let rest = &stream[offset..];
+        let copied = rest.len().min(max_es);
+        let es_bytes = es.bytes();
+        es_bytes[..copied].copy_from_slice(&rest[..copied]);
+        es_bytes[copied..].fill(0);
+        ctrl.pEs = es_bytes.as_mut_ptr();
         ctrl.pPcm = frame_pcm.bytes().as_mut_ptr().cast();
         // SAFETY: pEs has maxEsSize readable bytes, pPcm has maxPcmSize writable bytes, both 256-byte aligned.
         check("sceAudiodecDecode", unsafe { sceAudiodecDecode(ctrl) })?;
-        if ctrl.inputEsSize == 0 {
-            return Err(Error::Invalid("audiodec consumed no input"));
+        let consumed = ctrl.inputEsSize as usize;
+        if consumed == 0 || consumed > copied {
+            return Err(Error::Invalid(
+                "audiodec consumed no input or more than one frame",
+            ));
         }
-        offset += ctrl.inputEsSize as usize;
-        let produced =
-            &frame_pcm.bytes()[..(ctrl.outputPcmSize as usize).min(ctrl.maxPcmSize as usize)];
-        pcm.extend(
+        offset += consumed;
+        let produced = &frame_pcm.bytes()[..(ctrl.outputPcmSize as usize).min(max_pcm)];
+        samples.clear();
+        samples.extend(
             produced
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|&pair| i16::from_le_bytes(pair)),
         );
+        on_frame(&samples);
     }
     Ok(())
 }
