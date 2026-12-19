@@ -13,6 +13,8 @@
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
 //! `hover <x> <y>` or `tap <x> <y>` in display pixels. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
+//! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame;
+//! `--load <file>` starts from one instead of first boot.
 
 mod reveal;
 mod sound;
@@ -595,13 +597,8 @@ fn run(
     let mut text = TextLog::new(&read(&vfs, FONT)?, out, &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut writer = trace_writer(&exec, out)?;
-    let mut engine = Engine::new(&exec, Vec::new(), white)?;
-    if options.play {
-        engine.mode = engine::Mode::Play;
-    }
-    if let Some(save) = &options.global {
-        engine.g_pro = g_pro(save)?;
-    }
+    let mut engine = start(&exec, white, options, &mut loader)?;
+    let mut save_at = options.save_at.clone();
     let frames_path = out.join("frames.csv");
     let mut frames = BufWriter::new(
         File::create(&frames_path)
@@ -619,6 +616,7 @@ fn run(
         if let Some(end) = &engine.end {
             break format!("{end:?}");
         }
+        try_save(&engine, &mut save_at)?;
         if !take_input(&mut engine, choices.as_mut(), options, &mut writer)? {
             break "unanswered choice".to_owned();
         }
@@ -681,6 +679,29 @@ fn run(
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
+}
+
+/// The engine at first boot, or from the save `--load` names, in the run's mode.
+fn start<'a>(
+    exec: &'a Exec,
+    white: TextureId,
+    options: &Options,
+    loader: &mut Loader,
+) -> Result<Engine<'a>, String> {
+    let mut engine = Engine::new(exec, Vec::new(), white)?;
+    if options.play {
+        engine.mode = engine::Mode::Play;
+    }
+    if let Some(save) = &options.global {
+        engine.g_pro = g_pro(save)?;
+    }
+    if let Some(path) = &options.load {
+        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let save = saves::Save::from_bytes(&bytes)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        engine.load(save, loader)?;
+    }
+    Ok(engine)
 }
 
 fn trace_writer(exec: &Exec, out: &Path) -> Result<Writer<BufWriter<File>>, String> {
@@ -893,6 +914,32 @@ impl Choices {
     }
 }
 
+/// Writes a save to the file in `save_at` once its frame is reached and the engine takes one, then clears it.
+fn try_save(engine: &Engine<'_>, save_at: &mut Option<(u64, PathBuf)>) -> Result<(), String> {
+    let Some((at, path)) = save_at else {
+        return Ok(());
+    };
+    if engine.frame < *at {
+        return Ok(());
+    }
+    let Ok(save) = engine.save() else {
+        return Ok(());
+    };
+    fs::write(&*path, save.to_bytes()?).map_err(|error| format!("{}: {error}", path.display()))?;
+    let at_choice = if engine.choice().is_some() {
+        "a choice"
+    } else {
+        "a key wait"
+    };
+    println!(
+        "saved at frame {} ({at_choice}) to {}",
+        engine.frame,
+        path.display()
+    );
+    *save_at = None;
+    Ok(())
+}
+
 /// Answers an open choice from `choices`, then takes the frame's scripted inputs. False when a choice stays open
 /// that only an input could answer, outside play mode.
 fn take_input(
@@ -916,7 +963,8 @@ fn take_input(
 }
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--sound <PC game dir>] [--choices first|<picks file>] \
-                     [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] <data4.dat> <out dir> <frames>";
+                     [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
+                     [--save-at <frame> <file>] [--load <file>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -924,6 +972,8 @@ struct Options {
     shots: Vec<u64>,
     inputs: Vec<(u64, Input)>,
     play: bool,
+    save_at: Option<(u64, PathBuf)>,
+    load: Option<PathBuf>,
 }
 
 fn g_pro(save: &Path) -> Result<bool, String> {
@@ -977,6 +1027,18 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
+                args = rest;
+            }
+            [flag, frame, path, rest @ ..] if flag == "--save-at" => {
+                let Ok(frame) = frame.parse() else {
+                    eprintln!("--save-at takes a frame number and a file");
+                    return ExitCode::FAILURE;
+                };
+                options.save_at = Some((frame, PathBuf::from(path)));
+                args = rest;
+            }
+            [flag, path, rest @ ..] if flag == "--load" => {
+                options.load = Some(PathBuf::from(path));
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--play" => {

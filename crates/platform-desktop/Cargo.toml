@@ -18,6 +18,7 @@ glyph = { path = "../glyph" }
 gfx = { path = "../gfx" }
 render-wgpu = { path = "../render-wgpu" }
 res = { path = "../res" }
+saves = { path = "../saves" }
 scene = { path = "../scene" }
 trace = { path = "../trace" }
 

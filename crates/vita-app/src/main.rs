@@ -12,6 +12,9 @@
 //! a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
 //! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended. `shots.txt`,
 //! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does.
+//! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
+//! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
+//! after it.
 
 #[cfg(target_os = "vita")]
 mod sound;
@@ -1030,6 +1033,60 @@ mod vita {
             .ok()
     }
 
+    /// The engine at first boot, or from `load.dat`, in the mode [`plays`] picks.
+    fn start_engine<'a>(
+        exec: &'a Exec,
+        white: TextureId,
+        player: &Player,
+        loader: &mut Loader,
+    ) -> Result<Engine<'a>, String> {
+        let mut engine = Engine::new(exec, Vec::new(), white)?;
+        engine.g_pro = g_pro()?;
+        if plays(player)? {
+            engine.mode = engine::Mode::Play;
+        }
+        let path = format!("{DIR}/load.dat");
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let save =
+                    saves::Save::from_bytes(&bytes).map_err(|error| format!("{path}: {error}"))?;
+                engine.load(save, loader)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{path}: {error}")),
+        }
+        Ok(engine)
+    }
+
+    /// The frame `save.txt` holds, from which the run saves at the first key wait or choice.
+    fn save_at() -> Result<Option<u64>, String> {
+        let path = format!("{DIR}/save.txt");
+        match fs::read_to_string(&path) {
+            Ok(text) => text
+                .trim()
+                .parse()
+                .map(Some)
+                .map_err(|_| format!("{path}: not a frame")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{path}: {error}")),
+        }
+    }
+
+    /// Writes `out/save.dat` once the frame in `save_at` is reached and the engine takes a save, then clears it.
+    fn try_save(engine: &Engine<'_>, save_at: &mut Option<u64>) -> Result<(), String> {
+        if save_at.is_none_or(|at| engine.frame < at) {
+            return Ok(());
+        }
+        let Ok(save) = engine.save() else {
+            return Ok(());
+        };
+        fs::write(format!("{OUT}/save.dat"), save.to_bytes()?)
+            .map_err(|error| format!("{OUT}/save.dat: {error}"))?;
+        log(&format!("marie: saved at frame {}", engine.frame));
+        *save_at = None;
+        Ok(())
+    }
+
     fn run() -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv()?;
@@ -1040,13 +1097,10 @@ mod vita {
         let mut times = frames_csv()?;
         let mut text = Text::new(&vfs, &mut loader.renderer)?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
-        let mut engine = Engine::new(&exec, Vec::new(), white)?;
         let mut underruns = underruns_csv()?;
-        engine.g_pro = g_pro()?;
         let mut player = Player::start()?;
-        if plays(&player)? {
-            engine.mode = engine::Mode::Play;
-        }
+        let mut engine = start_engine(&exec, white, &player, &mut loader)?;
+        let mut save_at = save_at()?;
         let shots = shots()?;
         let mut sound = start_sound();
         let max_frames = max_frames();
@@ -1061,6 +1115,7 @@ mod vita {
                 break format!("{end:?}");
             }
             sample_memory(&mut memory, frame)?;
+            try_save(&engine, &mut save_at)?;
             for input in player.inputs(frame) {
                 engine.input(input, &mut writer)?;
             }

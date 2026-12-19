@@ -862,6 +862,7 @@ dependencies = [
  "install",
  "render-wgpu",
  "res",
+ "saves",
  "scene",
  "trace",
 ]
@@ -1337,6 +1338,7 @@ dependencies = [
  "gfx",
  "platform-vita",
  "res",
+ "saves",
  "scene",
  "trace",
 ]

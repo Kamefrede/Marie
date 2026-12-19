@@ -12,6 +12,7 @@ format = { path = "../format" }
 gfx = { path = "../gfx" }
 platform-vita = { path = "../platform-vita" }
 res = { path = "../res" }
+saves = { path = "../saves" }
 scene = { path = "../scene" }
 trace = { path = "../trace" }
 
