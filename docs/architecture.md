@@ -46,7 +46,7 @@ visible and fenced.
 | `scene` | Layer tree, SVG screen model and widgets, tweens and easing, text layout and the glyph cache policy, effects and transitions, DZI level choice. Builds the draw list | `format`, `gfx` | touch the VM, read files |
 | `res` | The VFS over a `Storage` trait. The resource manager: requests, need-by order, chunked streams (§2.1), caches, byte budgets, fenced frees | `format`, `gfx`, `profile` | do I/O itself, spawn threads, read a clock |
 | `natives` | `tag`, `FrameLayer_SendMessage`, `System_*`, `qj_flag`: native calls become scene commands and resource requests. Emits the `tag` and `native` trace events (§4.1) | `vm`, `scene`, `res`, `trace` | — |
-| `saves` | Save format and slots: VM memory and scene state to bytes and back | `vm`, `scene` | do I/O (bytes go to the platform) |
+| `saves` | Save format and slots: VM memory and scene state to bytes and back | `vm`, `natives`, `scene` | do I/O (bytes go to the platform) |
 | `title` | The Dies irae title screen, native Rust copied from `title.nut` (§2.4) | `vm`, `scene` | — |
 | `engine` | **Thin.** The frame step and the wiring of the crates above. The `Platform` traits. The input log and compare mode (§3.5) | all of the above | own logic another crate could own |
 | `render-wgpu` | `gfx::Renderer` on wgpu (§2.6) | `gfx`, wgpu | — |
@@ -63,6 +63,7 @@ outside the workspace. It is one more place `unsafe` is allowed.
 format  <- codec, vm, scene, res          gfx   <- scene, res, render-wgpu, platform-vita
 profile <- res                            trace <- vm, natives, engine
 vm, scene <- natives, saves, title        res   <- natives
+natives <- saves
 natives, saves, title <- engine           engine <- platform-desktop (marie), platform-vita (eboot)
 codec   <- audio, platform-desktop, platform-vita
 audio   <- platform-desktop, platform-vita

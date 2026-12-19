@@ -13,10 +13,6 @@ pub const VERSION: u32 = 1;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
     pub frame: u64,
-    /// The frame a timed wait resumes on.
-    pub resume_at: Option<u64>,
-    /// In play mode, held at a key wait.
-    pub paused: bool,
     pub choice_focus: u32,
     pub vm: vm::State,
     pub natives: natives::State,
@@ -35,8 +31,6 @@ impl Save {
         let mut out = Writer(MAGIC.to_vec());
         out.u32(VERSION);
         out.u64(self.frame);
-        out.option(self.resume_at.as_ref(), |out, at| out.u64(*at));
-        out.0.push(u8::from(self.paused));
         out.u32(self.choice_focus);
         out.bytes(&self.vm.memory);
         out.u32s(&self.vm.stack);
@@ -71,8 +65,6 @@ impl Save {
             ));
         }
         let frame = input.u64()?;
-        let resume_at = input.option(Reader::u64)?;
-        let paused = input.flag()?;
         let choice_focus = input.u32()?;
         let vm = vm::State {
             memory: input.bytes()?,
@@ -98,8 +90,6 @@ impl Save {
         }
         Ok(Self {
             frame,
-            resume_at,
-            paused,
             choice_focus,
             vm,
             natives,

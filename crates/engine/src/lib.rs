@@ -305,6 +305,8 @@ pub struct Engine<'a> {
     restoring: usize,
     /// How the VM last stopped, acted on once every command it issued is applied.
     stopped: Option<Stop<Wait>>,
+    /// The wait the script rests at once every command it issued is applied; none from the VM's next run.
+    rest: Option<Wait>,
     /// [`Engine::changes`]' length when the VM last ran.
     run_changes: usize,
     /// Changes whose transition started late, each a defect (architecture §3.4, target zero).
@@ -394,6 +396,7 @@ impl<'a> Engine<'a> {
             standing: Vec::new(),
             restoring: 0,
             stopped: None,
+            rest: None,
             run_changes: 0,
             late_starts: Vec::new(),
             late_layers: Vec::new(),
@@ -539,6 +542,7 @@ impl<'a> Engine<'a> {
                 .map_err(|error| format!("frame {}: VM error {error}", self.frame))?;
             self.held.extend(std::mem::take(&mut self.natives.commands));
             self.stopped = Some(stop);
+            self.rest = None;
             self.run_changes = self.changes.len();
         }
         self.apply(time, sink, pictures);
@@ -546,6 +550,9 @@ impl<'a> Engine<'a> {
             && let Some(stop) = self.stopped.take()
         {
             self.settle(&stop)?;
+            if let Stop::Wait(wait) = stop {
+                self.rest = Some(wait);
+            }
             // The title dialog restarts the script at the scenario, whose first page no message wait precedes.
             let waits_for_title = self.title.is_some();
             if matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
@@ -728,6 +735,16 @@ impl<'a> Engine<'a> {
             .iter()
             .map(|chara| (chara.name.as_str(), chara.dress.as_str()))
             .collect();
+        for command in &self.held {
+            if let Command::Char {
+                name,
+                dress: Some(dress),
+                ..
+            } = command
+            {
+                dresses.insert(name, dress);
+            }
+        }
         let mut requested = 0;
         pictures.look_ahead(true);
         for command in &commands {
@@ -1018,6 +1035,9 @@ impl<'a> Engine<'a> {
         self.scene.begin_overlap(time, duration, OVERLAP_SLOT, mask);
         self.back = Some(layer);
         self.charas.clear();
+        if self.restoring > 0 {
+            return true;
+        }
         self.changes.push(Change {
             frame: self.frame,
             end: time + duration,
@@ -1149,7 +1169,7 @@ impl<'a> Engine<'a> {
         let Some(since) = self.held_since.take() else {
             return true;
         };
-        if self.missing.len() > missing {
+        if self.restoring > 0 || self.missing.len() > missing {
             return true;
         }
         self.record_late(&command, self.frame - since, sink);
