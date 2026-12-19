@@ -1,7 +1,7 @@
 //! A page reveals one segment per `_ms_out`, up to its next click pause, at 25 ms per glyph slot. A key wait resumes
 //! one frame after the segment shows whole, and a click during the reveal shows it whole at once, as on the PC.
 
-use engine::{Engine, Input, Pictures};
+use engine::{Engine, Input, Mode, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -119,4 +119,57 @@ fn a_page_reveals_up_to_each_click_pause_and_a_click_completes_the_segment() {
     assert_eq!(frame_cleared(&mut engine), 10);
     assert_eq!(engine.pages, [vec![0]]);
     assert!(engine.natives.unknown.is_empty());
+}
+
+#[test]
+fn in_play_mode_a_click_during_a_reveal_completes_it_and_the_next_one_advances() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.mode = Mode::Play;
+
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    for _ in 0..10 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(
+        engine.reveal(),
+        Reveal {
+            from: 0,
+            to: 4,
+            progress: 1.0
+        },
+        "the click shows the segment whole and the key wait holds"
+    );
+
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    assert_eq!(
+        engine.reveal(),
+        Reveal {
+            from: 4,
+            to: 10,
+            progress: 0.0
+        },
+        "the next click advances"
+    );
+
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    engine
+        .input(Input::Tap { x: 0.0, y: 0.0 }, &mut Ignore)
+        .unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    assert_eq!(
+        (engine.reveal().to, engine.reveal().progress),
+        (10, 1.0),
+        "a tap completes the reveal too"
+    );
+    assert!(engine.pages.is_empty(), "and the key wait holds");
+
+    engine
+        .input(Input::Tap { x: 0.0, y: 0.0 }, &mut Ignore)
+        .unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    assert_eq!(engine.pages, [vec![0]]);
 }

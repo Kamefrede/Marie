@@ -421,16 +421,12 @@ impl<'a> Engine<'a> {
         if let Some(enabled) = self.choice() {
             return self.choose(input, enabled.len(), sink);
         }
-        if self.reader_wait == ReaderWait::Advance
-            && matches!(input, Input::Confirm | Input::Tap { .. })
-        {
-            self.reader_wait = ReaderWait::None;
+        let advances = matches!(input, Input::Confirm | Input::Tap { .. });
+        if advances && self.title.is_none() {
+            self.advance();
             return Ok(());
         }
         let Some(title) = &mut self.title else {
-            if matches!(input, Input::Tap { .. } | Input::Confirm) {
-                self.complete_reveal();
-            }
             return Ok(());
         };
         let pressed = match input {
@@ -589,16 +585,20 @@ impl<'a> Engine<'a> {
         self.reveal_cut.map_or(natural, |cut| cut.min(natural))
     }
 
-    /// A click during a reveal shows the segment whole from this frame, as on the PC. A headless run's advance then
-    /// follows a frame later, as after a reveal that ran out.
-    fn complete_reveal(&mut self) {
+    /// The reader's click or tap. During a reveal it shows the segment whole from this frame, as on the PC, and the
+    /// key wait keeps waiting: compare mode resumes a frame later, as after a reveal that ran out, and play mode on
+    /// the next advance. Once the segment shows whole, it resumes play mode's key wait.
+    fn advance(&mut self) {
         let time = frame_time(self.frame);
-        if time >= self.reveal_end() {
+        if time < self.reveal_end() {
+            self.reveal_cut = Some(time);
+            if self.reader_wait == ReaderWait::Reveal {
+                self.resume_at = Some(self.frame + 1);
+            }
             return;
         }
-        self.reveal_cut = Some(time);
-        if self.reader_wait == ReaderWait::Reveal {
-            self.resume_at = Some(self.frame + 1);
+        if self.reader_wait == ReaderWait::Advance {
+            self.reader_wait = ReaderWait::None;
         }
     }
 

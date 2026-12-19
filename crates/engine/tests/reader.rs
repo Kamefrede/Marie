@@ -1,4 +1,4 @@
-//! Play mode: the reader's advance resumes a key wait, and the pad's cursor and confirm answer a choice.
+//! Play mode: the reader's advance (Confirm or a tap) resumes a key wait whose page shows whole, and the pad's cursor and confirm answer a choice.
 
 use engine::{Engine, Input, Mode, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -105,7 +105,9 @@ fn play_mode_holds_a_key_wait_until_the_reader_advances_and_the_cursor_picks() {
     steps(&mut engine, &mut picks, 3);
     assert_eq!(engine.choice(), None, "only an advance resumes it");
 
-    engine.input(Input::Confirm, &mut picks).unwrap();
+    engine
+        .input(Input::Tap { x: 0.0, y: 0.0 }, &mut picks)
+        .unwrap();
     steps(&mut engine, &mut picks, 3);
     assert_eq!(
         engine.choice(),
