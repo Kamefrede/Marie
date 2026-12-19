@@ -501,11 +501,10 @@ mod vita {
         /// The tag of the last pack request; each request takes a new one, so a failed request's late chunks are told
         /// apart from the next request's even when both use the same pack slot.
         tag: Cell<u32>,
-        rgba: Vec<u8>,
     }
 
     impl Worker {
-        fn decode(&mut self, job: &Job) -> Result<Decoded, String> {
+        fn decode(&self, job: &Job) -> Result<Decoded, String> {
             match job {
                 Job::Picture(name) => self.picture(name),
                 Job::Chara(path) => self.svg(path, false),
@@ -523,18 +522,19 @@ mod vita {
         }
 
         /// The PNG at `path`, placed as a page when `page`, else a mask.
-        fn png(&mut self, path: &str, page: bool) -> Result<Decoded, String> {
-            let image = codec::decode_png(&read(&self.vfs, path)?, &mut self.rgba)
+        fn png(&self, path: &str, page: bool) -> Result<Decoded, String> {
+            let mut rgba = Vec::new();
+            let image = codec::decode_png(&read(&self.vfs, path)?, &mut rgba)
                 .map_err(|error| format!("{path}: {error}"))?;
             Ok(Decoded::Rgba {
-                rgba: self.rgba.clone(),
+                rgba,
                 width: image.width,
                 height: image.height,
                 place: page.then(|| fit(to_f32(image.width), to_f32(image.height))),
             })
         }
 
-        fn picture(&mut self, name: &str) -> Result<Decoded, String> {
+        fn picture(&self, name: &str) -> Result<Decoded, String> {
             let (path, kind) = picture::find(name, |path| self.vfs.lookup(path).is_some())
                 .ok_or_else(|| format!("picture {name} not found"))?;
             match kind {
@@ -598,7 +598,7 @@ mod vita {
 
         /// A story SVG's image `path` in the unit square: its stem through `.svg`, `.png` then `.dzi`, as the
         /// desktop's `decode_unit` finds it.
-        fn unit(&mut self, path: &str) -> Result<Decoded, String> {
+        fn unit(&self, path: &str) -> Result<Decoded, String> {
             let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
             let found = ["svg", "png", "dzi"]
                 .into_iter()
@@ -889,13 +889,12 @@ mod vita {
         }
         let (jobs, job_receiver) = mpsc::channel::<Job>();
         let (finished, done) = mpsc::channel();
-        let mut worker = Worker {
+        let worker = Worker {
             vfs: Arc::clone(&vfs),
             queue,
             packs,
             chunks,
             tag: Cell::new(0),
-            rgba: Vec::new(),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_2, WORKER_PRIORITY) {
