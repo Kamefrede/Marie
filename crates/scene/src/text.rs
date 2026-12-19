@@ -219,6 +219,50 @@ fn tokens(codes: &[u32]) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// Characters no line may start with: the PC's kinsoku table (`0x7be5e8`, 486 hash slots of UCS-2 code and flags)
+/// entries with flag 1, read by `0x69a520`.
+const NO_HEAD: [u32; 85] = [
+    0x21, 0x25, 0x29, 0x2c, 0x2e, 0x3a, 0x3b, 0x3f, 0x5d, 0x7d, 0xb0, 0x2019, 0x201d, 0x2026,
+    0x2032, 0x2033, 0x2103, 0x266a, 0x3001, 0x3002, 0x3005, 0x3009, 0x300b, 0x300d, 0x300f, 0x3011,
+    0x3015, 0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x308e, 0x309b,
+    0x309c, 0x309d, 0x309e, 0x30a1, 0x30a3, 0x30a5, 0x30a7, 0x30a9, 0x30c3, 0x30e3, 0x30e5, 0x30e7,
+    0x30ee, 0x30f5, 0x30f6, 0x30fb, 0x30fc, 0x30fd, 0x30fe, 0xff01, 0xff05, 0xff09, 0xff0c, 0xff0e,
+    0xff1a, 0xff1b, 0xff1f, 0xff3d, 0xff5d, 0xff5e, 0xff61, 0xff63, 0xff64, 0xff65, 0xff67, 0xff68,
+    0xff69, 0xff6a, 0xff6b, 0xff6c, 0xff6d, 0xff6e, 0xff6f, 0xff70, 0xff9e, 0xff9f, 0xffe0,
+];
+/// Characters no line may end with: the same table's entries with flag 2, read by `0x69a4f0`.
+const NO_END: [u32; 19] = [
+    0x24, 0x5c, 0xff04, 0xffe5, 0x28, 0x5b, 0x7b, 0x2018, 0x201c, 0x3008, 0x300a, 0x300c, 0x300e,
+    0x3010, 0x3014, 0xff08, 0xff3b, 0xff5b, 0xff62,
+];
+/// One-character tokens a line may end on even when the next token may not start one (`0x67176c`).
+const BREAK_AFTER: [u32; 8] = [0x3001, 0x3002, 0x300b, 0x300d, 0x300f, 0x3011, 0x22, 0x20];
+
+/// Where the PC's breaker `0x671290` ends a line that overflows at token `overflow`: it walks back one token at a time
+/// until the next line's first token may start a line and the line's last token may end one, each judged by the
+/// token's first character. A one-character token from [`BREAK_AFTER`] ends a line whatever follows.
+fn break_at(
+    codes: &[u32],
+    tokens: &[std::ops::Range<usize>],
+    first: usize,
+    overflow: usize,
+) -> usize {
+    let first_code = |token: usize| codes[tokens[token].start];
+    let allowed = |at: usize| {
+        let last = &tokens[at - 1];
+        if last.len() == 1 && BREAK_AFTER.contains(&codes[last.start]) {
+            return true;
+        }
+        !NO_HEAD.contains(&first_code(at))
+            && (at - 1 == first || !NO_END.contains(&first_code(at - 1)))
+    };
+    let mut at = overflow;
+    while at > first + 1 && !allowed(at) {
+        at -= 1;
+    }
+    at
+}
+
 /// Lays `items` into `frame`, the block of lines placed by `align`.
 ///
 /// `width` is a character's pen width in layout pixels: the PC rounds each advance up.
@@ -254,9 +298,10 @@ pub fn layout(
         for (index, token) in tokens.iter().enumerate() {
             let token_px = token_width(token);
             if !is_space(token) && index > first && run_width + token_px > frame.wrap {
-                lines.push(first..index);
-                first = index;
-                run_width = 0;
+                let at = break_at(&codes, &tokens, first, index);
+                lines.push(first..at);
+                first = at;
+                run_width = tokens[at..index].iter().map(token_width).sum();
             }
             run_width += token_px;
         }
@@ -1134,6 +1179,29 @@ mod tests {
             .map(|p| p.pen[1])
             .collect();
         assert_eq!(tops, [0, 3]);
+    }
+
+    #[test]
+    fn a_closing_bracket_takes_the_word_before_it_to_the_next_line() {
+        let frame = Frame {
+            left: 0,
+            top: 0,
+            height: 100,
+            wrap: 40,
+            line_height: 2,
+        };
+        let starts = |text: &str| -> Vec<usize> {
+            let placed = layout(&chars(text), frame, Align::Top, |_| 4);
+            (0..placed.len())
+                .filter(|&i| i == 0 || placed[i].pen[1] != placed[i - 1].pen[1])
+                .collect()
+        };
+        // Ten 4 px characters fill the 40 px line: `)` overflows and may not start a line, so `cd` goes with it.
+        assert_eq!(starts("abc efg cd) x"), [0, 8]);
+        // An opening bracket may not end a line, so it goes down with the word after it.
+        assert_eq!(starts("ab efgh (cd"), [0, 8]);
+        // A word after a space starts the next line as before.
+        assert_eq!(starts("ab efghi cd"), [0, 9]);
     }
 
     #[test]
