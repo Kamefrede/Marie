@@ -17,6 +17,7 @@ mod place;
 mod reference;
 mod reveal;
 mod saves;
+mod sestop;
 mod speed;
 mod startup;
 mod text;

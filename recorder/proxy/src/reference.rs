@@ -13,7 +13,9 @@ use std::sync::OnceLock;
 use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
-use crate::{engine_log, glyph, iat, input, place, reveal, speed, startup, text, trace, wait};
+use crate::{
+    engine_log, glyph, iat, input, place, reveal, sestop, speed, startup, text, trace, wait,
+};
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
 /// The exe's `.text` section (`objdump -h`): RVA and virtual size.
@@ -291,6 +293,8 @@ pub fn install() -> Result<(), detour::Error> {
     unsafe { place::enable(at, &mut transaction) }?;
     // SAFETY: as above.
     unsafe { wait::enable(at, &mut transaction) }?;
+    // SAFETY: as above.
+    unsafe { sestop::enable(at, &mut transaction) }?;
     trace::event("\"ev\":\"hooks_commit\"");
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;
