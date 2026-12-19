@@ -31,8 +31,8 @@ use vitasdk_sys::{
     sceGxmShaderPatcherDestroy, sceGxmShaderPatcherRegisterProgram,
     sceGxmShaderPatcherReleaseFragmentProgram, sceGxmShaderPatcherReleaseVertexProgram,
     sceGxmShaderPatcherUnregisterProgram, sceGxmSyncObjectCreate, sceGxmSyncObjectDestroy,
-    sceGxmTerminate, sceGxmTextureInitLinear, sceGxmTextureSetMagFilter, sceGxmTextureSetMinFilter,
-    sceGxmTextureSetUAddrMode, sceGxmTextureSetVAddrMode,
+    sceGxmTerminate, sceGxmTextureInitLinear, sceGxmTextureInitSwizzled, sceGxmTextureSetMagFilter,
+    sceGxmTextureSetMinFilter, sceGxmTextureSetUAddrMode, sceGxmTextureSetVAddrMode,
 };
 
 use crate::memory::{GpuBlock, Kind, Mapping, patcher_alloc, patcher_free};
@@ -92,6 +92,19 @@ impl TexelFormat {
     #[must_use]
     pub const fn is_block_compressed(self) -> bool {
         matches!(self, Self::Bc1 | Self::Bc3)
+    }
+
+    /// The size of the texture holding a `width` x `height` image. Block-compressed images are swizzled, which
+    /// needs power-of-two sides, so their block counts round up to one; other images keep their size.
+    #[must_use]
+    pub const fn stored_size(self, width: u32, height: u32) -> (u32, u32) {
+        if !self.is_block_compressed() {
+            return (width, height);
+        }
+        (
+            width.div_ceil(4).next_power_of_two() * 4,
+            height.div_ceil(4).next_power_of_two() * 4,
+        )
     }
 
     /// The bytes a `width` x `height` texture of this format takes, rows packed.
@@ -524,13 +537,13 @@ impl Renderer {
         Ok(TextureId(index))
     }
 
-    /// Takes `memory` and makes one texture per `(offset, width, height, format)` in it, each `width` x `height`
-    /// texels, rows packed, from byte `offset`. Sampled like [`Renderer::texture`].
+    /// Takes `memory` and makes one texture per `(offset, width, height, format)` in it, from byte `offset`:
+    /// `width` x `height` texels with rows packed, or for a block-compressed format the swizzled blocks of the
+    /// [`TexelFormat::stored_size`] texture. Sampled like [`Renderer::texture`].
     ///
     /// # Errors
-    /// [`Error::Invalid`] when a texture overruns the memory, is not 16-byte aligned, its width is not a multiple
-    /// of 8 (a linear texture's row stride) or its format is block-compressed (which hardware refuses as linear), or
-    /// the failing SCE call.
+    /// [`Error::Invalid`] when a texture overruns the memory, is not 16-byte aligned or, laid out linearly, its
+    /// width is not a multiple of 8 (a linear texture's row stride), or the failing SCE call.
     pub fn textures_in(
         &mut self,
         mut memory: TextureMemory,
@@ -540,17 +553,23 @@ impl Renderer {
         let base = memory.bytes().as_mut_ptr();
         let mut ids = Vec::with_capacity(layouts.len());
         for &(offset, width, height, format) in layouts {
+            let (width, height) = format.stored_size(width, height);
             let bytes = format.bytes(width, height);
             if offset.checked_add(bytes).is_none_or(|end| end > size) {
                 return Err(Error::Invalid("texture overruns its memory"));
             }
-            if !offset.is_multiple_of(16) || !width.is_multiple_of(8) {
-                return Err(Error::Invalid("texture misaligned for a linear layout"));
+            let swizzled = format.is_block_compressed();
+            if !offset.is_multiple_of(16) || (!swizzled && !width.is_multiple_of(8)) {
+                return Err(Error::Invalid("texture misaligned"));
             }
             // SAFETY: `offset` + `bytes` lies within the block, checked above.
-            let texels = unsafe { base.add(offset) };
-            self.textures
-                .push(linear_texture(texels.cast(), format, width, height)?);
+            let texels = unsafe { base.add(offset) }.cast();
+            let texture = if swizzled {
+                swizzled_texture(texels, format, width, height)?
+            } else {
+                linear_texture(texels, format, width, height)?
+            };
+            self.textures.push(texture);
             ids.push(TextureId(self.textures.len() - 1));
         }
         self.drawables.push(memory.block);
@@ -846,6 +865,25 @@ fn linear_texture(
     // SAFETY: the caller's memory holds width x height texels of `format` and stays mapped while the texture is used.
     check("sceGxmTextureInitLinear", unsafe {
         sceGxmTextureInitLinear(&raw mut texture, base, format.gxm(), width, height, 0)
+    })?;
+    set_sampler(&mut texture, Filter::Point)?;
+    Ok(texture)
+}
+
+/// A swizzled texture over `base`, sampled with point filtering and clamped edges. `width` and `height` are powers
+/// of two.
+fn swizzled_texture(
+    base: *mut c_void,
+    format: TexelFormat,
+    width: u32,
+    height: u32,
+) -> Result<SceGxmTexture, Error> {
+    // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitSwizzled fills it before use.
+    let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
+    // SAFETY: the caller's memory holds width x height swizzled texels of `format` and stays mapped while the
+    // texture is used.
+    check("sceGxmTextureInitSwizzled", unsafe {
+        sceGxmTextureInitSwizzled(&raw mut texture, base, format.gxm(), width, height, 0)
     })?;
     set_sampler(&mut texture, Filter::Point)?;
     Ok(texture)

@@ -576,8 +576,9 @@ mod vita {
         Ok((TILE, height, Texels::Rgba8))
     }
 
-    /// A bench-prep `.bc` tile: width and height as little-endian u16s, then BC1 or BC3 blocks, told apart by their
-    /// size. The blocks are copied into the texture as they are.
+    /// A bench-prep `.bc` tile: width and height as little-endian u16s, then the swizzled BC1 or BC3 blocks of its
+    /// [`TexelFormat::stored_size`] texture, told apart by their size. The blocks are copied into the texture as
+    /// they are.
     fn gpu_bc(file: &[u8], texels: &mut [u8]) -> Result<(u32, u32, Texels), String> {
         let (size, blocks) = file.split_at_checked(4).ok_or("bc tile without its size")?;
         let width = u32::from(u16::from_le_bytes([size[0], size[1]]));
@@ -587,7 +588,10 @@ mod vita {
             (TexelFormat::Bc3, Texels::Bc3),
         ]
         .into_iter()
-        .find(|(format, _)| format.bytes(width, height) == blocks.len())
+        .find(|(format, _)| {
+            let (stored_width, stored_height) = format.stored_size(width, height);
+            format.bytes(stored_width, stored_height) == blocks.len()
+        })
         .ok_or_else(|| format!("bc tile {width}x{height} of {} bytes", blocks.len()))?;
         texels
             .get_mut(..blocks.len())
@@ -651,30 +655,34 @@ mod vita {
             let Some(file) = *file else {
                 continue;
             };
-            let (_, width, height, _) = layouts[file];
+            let (_, width, height, format) = layouts[file];
             let (x, y) = ((cell % cols) * TILE, (cell / cols) * TILE);
-            let quad = renderer.quad(&strip(x, y, width, height))?;
+            let quad = renderer.quad(&strip(x, y, width, height, format))?;
             draws.push((quad, textures[file]));
         }
         renderer.frame(programs, &draws)?;
         Ok(renderer.finish())
     }
 
-    /// A pixel rectangle as the triangle strip `Renderer::quad` takes, in normalised device coordinates.
+    /// A pixel rectangle as the triangle strip `Renderer::quad` takes, in normalised device coordinates, sampling
+    /// the `width` x `height` image at the top-left of its `format` texture.
     #[expect(
         clippy::cast_precision_loss,
         reason = "pixel coordinates stay far below 2^24"
     )]
-    fn strip(x: u32, y: u32, width: u32, height: u32) -> [[f32; 4]; 4] {
+    fn strip(x: u32, y: u32, width: u32, height: u32, format: TexelFormat) -> [[f32; 4]; 4] {
         let ndc_x = |x: u32| x as f32 / (scene::WIDTH / 2) as f32 - 1.0;
         let ndc_y = |y: u32| 1.0 - y as f32 / (scene::HEIGHT / 2) as f32;
         let (left, right) = (ndc_x(x), ndc_x(x + width));
         let (top, bottom) = (ndc_y(y), ndc_y(y + height));
+        let (stored_width, stored_height) = format.stored_size(width, height);
+        let u = width as f32 / stored_width as f32;
+        let v = height as f32 / stored_height as f32;
         [
             [left, top, 0.0, 0.0],
-            [left, bottom, 0.0, 1.0],
-            [right, top, 1.0, 0.0],
-            [right, bottom, 1.0, 1.0],
+            [left, bottom, 0.0, v],
+            [right, top, u, 0.0],
+            [right, bottom, u, v],
         ]
     }
 

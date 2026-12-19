@@ -6,7 +6,7 @@ use std::path::Path;
 
 use format::dzi::Dzi;
 
-use crate::bench_prep::{SWS_FLAGS, ffmpeg};
+use crate::bench_prep::{SWS_FLAGS, ffmpeg, unswizzle_blocks};
 
 const WIDTH: usize = 960;
 const HEIGHT: usize = 544;
@@ -90,15 +90,22 @@ fn decode(file: &Path, ext: &str) -> Result<(usize, Vec<u8>), String> {
     }
 }
 
-/// A bench-prep `.bc` tile: width and height as little-endian u16s, then BC1 or BC3 blocks, told apart by their size.
+/// A bench-prep `.bc` tile: width and height as little-endian u16s, then swizzled BC1 or BC3 blocks, told apart by
+/// their size.
 fn decode_bc(file: &[u8]) -> Option<(usize, Vec<u8>)> {
-    let (size, blocks) = file.split_at_checked(4)?;
+    let (size, swizzled) = file.split_at_checked(4)?;
     let width = usize::from(u16::from_le_bytes([size[0], size[1]]));
     let height = usize::from(u16::from_le_bytes([size[2], size[3]]));
+    let (columns, rows) = (width.div_ceil(4), height.div_ceil(4));
+    let (stored_width, stored_height) = (
+        columns.next_power_of_two() * 4,
+        rows.next_power_of_two() * 4,
+    );
     let format = [texpresso::Format::Bc1, texpresso::Format::Bc3]
         .into_iter()
-        .find(|format| format.compressed_size(width, height) == blocks.len())?;
+        .find(|format| format.compressed_size(stored_width, stored_height) == swizzled.len())?;
+    let blocks = unswizzle_blocks(swizzled, format.compressed_size(4, 4), columns, rows);
     let mut rgba = vec![0; width * height * 4];
-    format.decompress(blocks, width, height, &mut rgba);
+    format.decompress(&blocks, width, height, &mut rgba);
     Some((width, rgba))
 }
