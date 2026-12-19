@@ -740,27 +740,41 @@ impl Window {
     }
 
     /// Adds the shown page's quads, as far as `reveal` shows them, and the name plate's at `name_alpha` to the frame's
-    /// display pass. The plate is drawn in the page's colour with no edge, both **assumed** (not yet measured).
+    /// display pass, each glyph [`edged`] in [`colours`] of [`Window::colour`] (recorder-wine-15: the PC draws both
+    /// with a white fill and a black edge, mode 0).
     pub fn extend(&self, list: &mut gfx::DrawList, reveal: Reveal, name_alpha: f32) {
         let Some(display) = display(list) else {
             return;
         };
-        let [red, green, blue] = self.colour;
         if name_alpha > 0.0 {
-            display.extend(self.name_quads.iter().map(|quad| Quad {
-                colour: [red, green, blue, name_alpha],
-                ..*quad
-            }));
+            let (fill, edge) = colours(self.colour, name_alpha);
+            for quad in &self.name_quads {
+                push_edged(display, quad, fill, edge, DISPLAY_SCALE);
+            }
         }
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
             let alpha = reveal.alpha(record);
             if alpha > 0.0 {
-                let mut shown = *quad;
-                shown.colour = [red, green, blue, alpha];
-                display.push(shown);
+                let (fill, edge) = colours(self.colour, alpha);
+                push_edged(display, quad, fill, edge, DISPLAY_SCALE);
             }
         }
     }
+}
+
+/// The edge colour of message text, the name plate and choice labels: `[0x7e59bc]`, black on every page
+/// recorder-wine-15 logged.
+const EDGE_COLOUR: [f32; 3] = [0.0, 0.0, 0.0];
+
+/// The fill and edge colours of text filled in `fill` at `alpha`: the PC's vertex colour carries one alpha for both
+/// (recorder-wine-15: the fill and edge alpha move together).
+const fn colours(fill: [f32; 3], alpha: f32) -> ([f32; 4], [f32; 4]) {
+    let [red, green, blue] = fill;
+    let [edge_red, edge_green, edge_blue] = EDGE_COLOUR;
+    (
+        [red, green, blue, alpha],
+        [edge_red, edge_green, edge_blue, alpha],
+    )
 }
 
 #[allow(
@@ -810,23 +824,28 @@ const FILL: [f32; 2] = [1.0, 1.0];
 /// moved to [`FILL`], one glyph after the other. `unit` is display pixels per glyph rect unit.
 #[must_use]
 pub fn edged(glyphs: &[Quad], fill: [f32; 4], edge: [f32; 4], unit: f32) -> Vec<Quad> {
+    let mut out = Vec::with_capacity(glyphs.len() * (EDGE.len() + 1));
+    for glyph in glyphs {
+        push_edged(&mut out, glyph, fill, edge, unit);
+    }
+    out
+}
+
+/// Pushes `glyph` [`edged`] onto `out`.
+fn push_edged(out: &mut Vec<Quad>, glyph: &Quad, fill: [f32; 4], edge: [f32; 4], unit: f32) {
     let copies = EDGE
         .iter()
         .map(|&offset| (offset, edge))
         .chain([(FILL, fill)]);
-    let mut out = Vec::with_capacity(glyphs.len() * (EDGE.len() + 1));
-    for glyph in glyphs {
-        for (offset, colour) in copies.clone() {
-            let mut quad = *glyph;
-            for corner in &mut quad.corners {
-                corner[0] = offset[0].mul_add(unit, corner[0]);
-                corner[1] = offset[1].mul_add(unit, corner[1]);
-            }
-            quad.colour = colour;
-            out.push(quad);
+    for (offset, colour) in copies {
+        let mut quad = *glyph;
+        for corner in &mut quad.corners {
+            corner[0] = offset[0].mul_add(unit, corner[0]);
+            corner[1] = offset[1].mul_add(unit, corner[1]);
         }
+        quad.colour = colour;
+        out.push(quad);
     }
-    out
 }
 
 /// A line of text centred in a box with a black edge: a choice option's richtext.
@@ -896,9 +915,9 @@ impl Labels {
             return Ok(());
         };
         for (label, glyphs) in labels.iter().zip(&self.glyphs) {
-            let mut fill = label.colour;
-            fill[3] *= label.opacity;
-            let edge = [0.0, 0.0, 0.0, label.opacity];
+            let [red, green, blue, alpha] = label.colour;
+            let (mut fill, edge) = colours([red, green, blue], label.opacity);
+            fill[3] *= alpha;
             display.extend(edged(glyphs, fill, edge, DISPLAY_SCALE));
         }
         if self.typesetter.atlas.take_dirty() {
@@ -1055,6 +1074,15 @@ mod tests {
         assert_eq!(
             colours,
             [black, black, black, black, black, black, black, black, red]
+        );
+    }
+
+    #[test]
+    fn message_text_fades_its_fill_and_black_edge_together() {
+        let red = [1.0, 0.0, 0.0];
+        assert_eq!(
+            colours(red, 0.4),
+            ([1.0, 0.0, 0.0, 0.4], [0.0, 0.0, 0.0, 0.4])
         );
     }
 
