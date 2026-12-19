@@ -105,14 +105,20 @@ fn vorbis_voice_and_bgm_decode_to_pinned_pcm() {
 #[test]
 #[ignore = "needs extracted data4 files in CODEC_SAMPLES"]
 fn vorbis_streamed_in_chunks_matches_the_whole_file_decode() {
-    for path in ["data/voice/ka/v_ka1001.ogg", "data/bgm/31.ogg"] {
+    // One stream for every file, restarted between them, so a reused decoder and a replaced one are both checked.
+    let mut stream = codec::VorbisStream::new();
+    for path in [
+        "data/voice/ka/v_ka1001.ogg",
+        "data/voice/ka/v_ka1001.ogg",
+        "data/bgm/31.ogg",
+    ] {
         let file = sample(path);
         let mut whole = Vec::new();
         let whole_format =
             codec::decode_vorbis(&file, |samples| whole.extend_from_slice(samples)).unwrap();
 
         // A prime chunk size, so chunks end mid-page and mid-header.
-        let mut stream = codec::VorbisStream::new();
+        stream.restart();
         let mut streamed = Vec::new();
         for chunk in file.chunks(4_099) {
             stream.push(chunk);

@@ -86,13 +86,15 @@ fn lock(mixer: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
     mixer.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A file being read and decoded into its channel in chunks, so memory holds about a second of it.
+/// A file being read and decoded into its channel in chunks, so memory holds about a second of it. A channel's
+/// stream outlives its file: the next file on the channel restarts it and reuses its decoder's tables.
 struct Stream {
     channel: Channel,
     entry: Entry,
     read: u64,
     vorbis: codec::VorbisStream,
     started: bool,
+    playing: bool,
 }
 
 struct Decoder {
@@ -116,15 +118,13 @@ impl Decoder {
             }
             let vfs = &self.vfs;
             let mixer = &self.mixer;
-            self.streams
-                .retain_mut(|stream| match feed(vfs, mixer, stream) {
-                    Ok(more) => more,
-                    Err(error) => {
-                        log(&format!("marie: sound {:?}: {error}", stream.channel));
-                        lock(mixer).stop(stream.channel);
-                        false
-                    }
+            for stream in self.streams.iter_mut().filter(|stream| stream.playing) {
+                stream.playing = feed(vfs, mixer, stream).unwrap_or_else(|error| {
+                    log(&format!("marie: sound {:?}: {error}", stream.channel));
+                    lock(mixer).stop(stream.channel);
+                    false
                 });
+            }
         }
     }
 
@@ -155,15 +155,28 @@ impl Decoder {
             .vfs
             .lookup(&path)
             .ok_or_else(|| format!("{path} is not mounted"))?;
-        self.streams.retain(|stream| stream.channel != channel);
         lock(&self.mixer).stop(channel);
-        self.streams.push(Stream {
-            channel,
-            entry,
-            read: 0,
-            vorbis: codec::VorbisStream::new(),
-            started: false,
-        });
+        match self
+            .streams
+            .iter_mut()
+            .find(|stream| stream.channel == channel)
+        {
+            Some(stream) => {
+                stream.entry = entry;
+                stream.read = 0;
+                stream.vorbis.restart();
+                stream.started = false;
+                stream.playing = true;
+            }
+            None => self.streams.push(Stream {
+                channel,
+                entry,
+                read: 0,
+                vorbis: codec::VorbisStream::new(),
+                started: false,
+                playing: true,
+            }),
+        }
         Ok(())
     }
 }

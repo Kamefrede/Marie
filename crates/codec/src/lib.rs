@@ -7,7 +7,7 @@ use std::io::{self, Cursor};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use symphonia::core::codecs::audio::AudioDecoder;
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
@@ -181,16 +181,28 @@ pub fn decode_vorbis(file: &[u8], mut on_packet: impl FnMut(&[i16])) -> Result<P
 ///
 /// The output equals [`decode_vorbis`] on the whole file. Only whole Ogg pages reach the demuxer, so a chunk that
 /// ends mid-page waits for the next one instead of failing.
+///
+/// A Vorbis decoder holds about 1.6 MB of Huffman and VQ tables built from the file's setup header (symphonia 0.6.1
+/// `CodebookBuilder` tables, 4-8 bits per lookup). [`Self::restart`] keeps them for the next file, which reuses them
+/// when its setup header is byte-equal, as it is for files from one encoder setting.
 pub struct VorbisStream {
     feed: Arc<Mutex<Feed>>,
     decoder: Option<Decoder>,
+    /// The last file's Vorbis decoder and the setup header it was built from, kept by [`Self::restart`].
+    spare: Option<Spare>,
     samples: Vec<i16>,
     format: Option<Pcm>,
+}
+
+struct Spare {
+    setup: Box<[u8]>,
+    vorbis: Box<dyn AudioDecoder>,
 }
 
 struct Decoder {
     format: Box<dyn FormatReader>,
     vorbis: Box<dyn AudioDecoder>,
+    setup: Box<[u8]>,
     track_id: u32,
 }
 
@@ -273,8 +285,21 @@ impl VorbisStream {
         Self {
             feed: Arc::default(),
             decoder: None,
+            spare: None,
             samples: Vec::new(),
             format: None,
+        }
+    }
+
+    /// Readies the stream for a new file, keeping the decoder's tables for it.
+    pub fn restart(&mut self) {
+        *self.lock() = Feed::default();
+        self.format = None;
+        if let Some(decoder) = self.decoder.take() {
+            self.spare = Some(Spare {
+                setup: decoder.setup,
+                vorbis: decoder.vorbis,
+            });
         }
     }
 
@@ -345,7 +370,7 @@ impl VorbisStream {
         }
     }
 
-    fn open(&self) -> Result<Decoder, Error> {
+    fn open(&mut self) -> Result<Decoder, Error> {
         let source = MediaSourceStream::new(
             Box::new(FeedSource(Arc::clone(&self.feed))),
             MediaSourceStreamOptions::default(),
@@ -356,10 +381,21 @@ impl VorbisStream {
             FormatOptions::default(),
             MetadataOptions::default(),
         )?;
-        let (vorbis, track_id) = make_vorbis_decoder(format.as_ref())?;
+        let (params, track_id) = vorbis_params(format.as_ref())?;
+        let setup: Box<[u8]> = params.extra_data.clone().unwrap_or_default();
+        let vorbis = match self.spare.take() {
+            Some(mut spare) if spare.setup == setup => {
+                spare.vorbis.reset();
+                spare.vorbis
+            }
+            // A spare with another setup is dropped before the new tables are built, so two never coexist.
+            _ => symphonia::default::get_codecs()
+                .make_audio_decoder(params, &AudioDecoderOptions::default())?,
+        };
         Ok(Decoder {
             format,
             vorbis,
+            setup,
             track_id,
         })
     }
@@ -375,6 +411,13 @@ fn is_starved(error: &Error) -> bool {
 }
 
 fn make_vorbis_decoder(format: &dyn FormatReader) -> Result<(Box<dyn AudioDecoder>, u32), Error> {
+    let (params, track_id) = vorbis_params(format)?;
+    let decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+    Ok((decoder, track_id))
+}
+
+fn vorbis_params(format: &dyn FormatReader) -> Result<(&AudioCodecParameters, u32), Error> {
     let track = format
         .default_track(TrackType::Audio)
         .ok_or(Error::Unsupported("ogg: no audio track"))?;
@@ -383,9 +426,7 @@ fn make_vorbis_decoder(format: &dyn FormatReader) -> Result<(Box<dyn AudioDecode
         .as_ref()
         .and_then(|params| params.audio())
         .ok_or(Error::Unsupported("ogg: no audio codec parameters"))?;
-    let decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())?;
-    Ok((decoder, track.id))
+    Ok((params, track.id))
 }
 
 fn pixel_count(image: Image) -> Result<usize, Error> {
