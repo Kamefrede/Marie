@@ -89,8 +89,10 @@ fn vorbis_voice_and_bgm_decode_to_pinned_pcm() {
     let mut pcm = Vec::new();
     let found = expected.map(|(path, ..)| {
         pcm.clear();
-        let format =
-            codec::decode_vorbis(&sample(path), |samples| pcm.extend_from_slice(samples)).unwrap();
+        let format = codec::decode_vorbis(&sample(path), 44_100, |samples| {
+            pcm.extend_from_slice(samples);
+        })
+        .unwrap();
         (
             path,
             format.rate,
@@ -106,16 +108,20 @@ fn vorbis_voice_and_bgm_decode_to_pinned_pcm() {
 #[ignore = "needs extracted data4 files in CODEC_SAMPLES"]
 fn vorbis_streamed_in_chunks_matches_the_whole_file_decode() {
     // One stream for every file, restarted between them, so a reused decoder and a replaced one are both checked.
-    let mut stream = codec::VorbisStream::new();
+    let mut stream = codec::VorbisStream::new(44_100);
     for path in [
         "data/voice/ka/v_ka1001.ogg",
         "data/voice/ka/v_ka1001.ogg",
         "data/bgm/31.ogg",
+        // 48 kHz, resampled, so the stream's last frames come from the resampler after the file's last packet.
+        "data/voice/si/v_si0015.ogg",
+        "data/voice/ka/v_ka1001.ogg",
     ] {
         let file = sample(path);
         let mut whole = Vec::new();
         let whole_format =
-            codec::decode_vorbis(&file, |samples| whole.extend_from_slice(samples)).unwrap();
+            codec::decode_vorbis(&file, 44_100, |samples| whole.extend_from_slice(samples))
+                .unwrap();
 
         // A prime chunk size, so chunks end mid-page and mid-header.
         stream.restart();

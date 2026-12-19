@@ -1042,8 +1042,9 @@ mod vita {
         let mut samples = 0_u64;
         let (rate, channels) = match decoder {
             "symphonia" => {
-                let format = codec::decode_vorbis(&bytes, |packet| samples += packet.len() as u64)
-                    .map_err(|error| error.to_string())?;
+                let format =
+                    codec::decode_vorbis(&bytes, 44_100, |packet| samples += packet.len() as u64)
+                        .map_err(|error| error.to_string())?;
                 (format.rate, u32::from(format.channels))
             }
             "sceaudiodec-aac" | "sceaudiodec-mp3" => {

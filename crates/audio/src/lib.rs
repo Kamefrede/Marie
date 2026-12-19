@@ -19,8 +19,8 @@ pub enum Channel {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The PCM's sample rate differs from the output's. The mixer does not resample: the decode side converts with
-    /// `codec::Resampler`.
+    /// The PCM's sample rate differs from the output's. The mixer does not resample: `codec` decodes at the output
+    /// rate.
     Rate { pcm: u32, output: u32 },
     /// Only mono and stereo PCM is mixed.
     Channels(u16),

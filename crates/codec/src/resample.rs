@@ -1,8 +1,11 @@
 //! Sample-rate conversion for decoded PCM, so a file at any rate plays at the mixer's.
 //!
-//! A polyphase windowed-sinc filter at the exact rational ratio, shaped after `FFmpeg`'s `swresample` defaults: 32
+//! The filter runs on the decoder's float samples and converts to 16 bits once, after it, as `FFmpeg` does: a decode
+//! that overshoots full scale is clipped after filtering, not before. A polyphase windowed-sinc filter at the exact rational ratio, shaped after `FFmpeg`'s `swresample` defaults: 32
 //! taps widened by the cutoff when downsampling, a cutoff at 0.97 of the lower Nyquist, a Kaiser window with beta 9.
 //! Each phase is normalised to unit DC gain. PCM already at the output rate passes through untouched.
+
+use symphonia::core::audio::conv::FromSample;
 
 use crate::Pcm;
 
@@ -15,7 +18,7 @@ pub struct Resampler {
     output: u32,
     plan: Option<Plan>,
     /// Interleaved input not yet fully used, starting at input frame `dropped`, after `center` primed zero frames.
-    input: Vec<i16>,
+    input: Vec<f32>,
     dropped: u64,
     /// Input frames received since the file started.
     received: u64,
@@ -35,7 +38,6 @@ struct Plan {
 }
 
 impl Resampler {
-    #[must_use]
     pub const fn new(output: u32) -> Self {
         Self {
             output,
@@ -56,30 +58,23 @@ impl Resampler {
         self.produced = 0;
     }
 
-    /// Converts one packet of interleaved `samples` in `format` to the output rate. At the output rate the samples
-    /// come back as they are; otherwise the frames the filter can finish so far.
-    pub fn process<'a>(&'a mut self, format: Pcm, samples: &'a [i16]) -> (Pcm, &'a [i16]) {
-        let output = Pcm {
-            rate: self.output,
-            channels: format.channels,
-        };
-        if format.rate == self.output {
-            return (format, samples);
-        }
-        if self.plan.as_ref().is_none_or(|plan| plan.from != format) {
-            self.plan = Some(Plan::new(format, self.output));
+    /// Converts one packet of interleaved float `samples` at `from`'s rate, returning the 16-bit frames the filter
+    /// can finish so far.
+    pub fn process(&mut self, from: Pcm, samples: &[f32]) -> &[i16] {
+        if self.plan.as_ref().is_none_or(|plan| plan.from != from) {
+            self.plan = Some(Plan::new(from, self.output));
         }
         let Some(plan) = &self.plan else {
-            return (output, &[]);
+            return &[];
         };
         if self.received == 0 {
             self.input
-                .resize(plan.center() * usize::from(format.channels), 0);
+                .resize(plan.center() * usize::from(from.channels), 0.0);
         }
         self.input.extend_from_slice(samples);
-        self.received += (samples.len() / usize::from(format.channels)) as u64;
+        self.received += (samples.len() / usize::from(from.channels)) as u64;
         self.run(u64::MAX);
-        (output, &self.out)
+        &self.out
     }
 
     /// The frames the filter still holds at the end of the file, so the output lasts as long as the input.
@@ -93,7 +88,7 @@ impl Resampler {
         }
         let channels = usize::from(plan.from.channels);
         self.input
-            .resize(self.input.len() + plan.taps * channels, 0);
+            .resize(self.input.len() + plan.taps * channels, 0.0);
         let total = (self.received * plan.up).div_ceil(plan.down);
         self.run(total);
         self.input.clear();
@@ -122,14 +117,9 @@ impl Resampler {
                 let sum: f32 = filter
                     .iter()
                     .zip(window.iter().skip(channel).step_by(channels))
-                    .map(|(&coefficient, &sample)| coefficient * f32::from(sample))
+                    .map(|(&coefficient, &sample)| coefficient * sample)
                     .sum();
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "rounded and clamped to i16"
-                )]
-                let sample = sum.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-                self.out.push(sample);
+                self.out.push(i16::from_sample(sum));
             }
             self.produced += 1;
         }
@@ -224,26 +214,29 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 44_100;
+    const FROM: Pcm = Pcm {
+        rate: 48_000,
+        channels: 1,
+    };
 
-    fn resample(resampler: &mut Resampler, format: Pcm, input: &[i16], packet: usize) -> Vec<i16> {
+    fn resample(resampler: &mut Resampler, format: Pcm, input: &[f32], packet: usize) -> Vec<i16> {
         let mut out = Vec::new();
         for chunk in input.chunks(packet * usize::from(format.channels)) {
-            out.extend_from_slice(resampler.process(format, chunk).1);
+            out.extend_from_slice(resampler.process(format, chunk));
         }
         out.extend_from_slice(resampler.finish());
         out
     }
 
-    #[test]
-    fn pcm_at_the_output_rate_passes_through() {
-        let mut resampler = Resampler::new(RATE);
-        let format = Pcm {
-            rate: RATE,
-            channels: 2,
-        };
-        let (pcm, samples) = resampler.process(format, &[1, -2, 3, -4]);
-        assert_eq!((pcm, samples), (format, &[1, -2, 3, -4][..]));
-        assert_eq!(resampler.finish(), &[] as &[i16]);
+    fn tone(amplitude: f64) -> Vec<f32> {
+        (0..48_000)
+            .map(|n| {
+                let phase = 2.0 * std::f64::consts::PI * 1_000.0 * f64::from(n) / 48_000.0;
+                #[expect(clippy::cast_possible_truncation, reason = "f32 samples")]
+                let sample = (phase.sin() * amplitude) as f32;
+                sample
+            })
+            .collect()
     }
 
     #[test]
@@ -252,7 +245,7 @@ mod tests {
             rate: 48_000,
             channels: 2,
         };
-        let input = vec![1_000_i16; 48_000 * 2];
+        let input = vec![1_000.0 / 32_768.0; 48_000 * 2];
         let whole = resample(&mut Resampler::new(RATE), format, &input, 48_000);
         assert_eq!(whole.len(), 44_100 * 2);
         let mut resampler = Resampler::new(RATE);
@@ -260,34 +253,54 @@ mod tests {
         assert_eq!(first, whole);
         resampler.reset();
         assert_eq!(resample(&mut resampler, format, &input, 4_096), whole);
-        // Away from the edges, where the primed zeros and the tail's zeros reach in, DC passes unchanged.
+        // Away from the edges, where the primed zeros and the tail's zeros reach in, DC passes within the 16-bit
+        // conversion's truncation.
         assert!(
             whole[100..whole.len() - 100]
                 .iter()
-                .all(|&sample| sample == 1_000)
+                .all(|&sample| (999..=1_000).contains(&sample))
         );
     }
 
     #[test]
     fn a_tone_below_the_cutoff_keeps_its_level() {
-        let format = Pcm {
-            rate: 48_000,
-            channels: 1,
-        };
-        let tone: Vec<i16> = (0..48_000)
-            .map(|n| {
-                let phase = 2.0 * std::f64::consts::PI * 1_000.0 * f64::from(n) / 48_000.0;
-                #[expect(clippy::cast_possible_truncation, reason = "within i16")]
-                let sample = (phase.sin() * 16_000.0).round() as i16;
-                sample
-            })
-            .collect();
-        let out = resample(&mut Resampler::new(RATE), format, &tone, 1_000);
+        let out = resample(&mut Resampler::new(RATE), FROM, &tone(0.5), 1_000);
         for (n, &sample) in out.iter().enumerate().skip(100).take(40_000) {
             #[expect(clippy::cast_precision_loss, reason = "small index")]
             let phase = 2.0 * std::f64::consts::PI * 1_000.0 * n as f64 / 44_100.0;
-            let expected = phase.sin() * 16_000.0;
+            let expected = phase.sin() * 16_384.0;
             assert!((f64::from(sample) - expected).abs() <= 3.0, "frame {n}");
         }
+    }
+
+    /// A decode past full scale is filtered as it is and clipped once, after: below the clip level the output follows
+    /// the unclipped tone, where filtering a clipped copy would have smeared the clipped peaks into it.
+    #[test]
+    fn a_tone_past_full_scale_is_resampled_then_clipped() {
+        let amplitude = 1.09;
+        let out = resample(&mut Resampler::new(RATE), FROM, &tone(amplitude), 1_000);
+        let clipped: Vec<f32> = tone(amplitude)
+            .iter()
+            .map(|sample| sample.clamp(-1.0, 1.0))
+            .collect();
+        let clip_first = resample(&mut Resampler::new(RATE), FROM, &clipped, 1_000);
+        let mut differ = 0;
+        for (n, (&sample, &early)) in out
+            .iter()
+            .zip(&clip_first)
+            .enumerate()
+            .skip(100)
+            .take(40_000)
+        {
+            #[expect(clippy::cast_precision_loss, reason = "small index")]
+            let phase = 2.0 * std::f64::consts::PI * 1_000.0 * n as f64 / 44_100.0;
+            let expected = (phase.sin() * amplitude * 32_768.0).clamp(-32_768.0, 32_767.0);
+            assert!((f64::from(sample) - expected).abs() <= 3.0, "frame {n}");
+            if sample.abs_diff(early) > 4 {
+                differ += 1;
+            }
+        }
+        assert!(out.contains(&i16::MAX) && out.contains(&i16::MIN));
+        assert!(differ > 1_000, "clip order changed {differ} frames");
     }
 }

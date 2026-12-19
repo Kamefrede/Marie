@@ -58,7 +58,6 @@ struct Bgm {
     entry: Entry,
     read: u64,
     stream: codec::VorbisStream,
-    resampler: codec::Resampler,
 }
 
 /// A sound effect or voice decoded whole at its command, entering its channel's ring as room frees up.
@@ -169,20 +168,15 @@ impl Sound {
                     self.bgm = Some(Bgm {
                         entry,
                         read: 0,
-                        stream: codec::VorbisStream::new(),
-                        resampler: codec::Resampler::new(RATE),
+                        stream: codec::VorbisStream::new(RATE),
                     });
                 }
                 Some(entry) => {
                     let file = whole(&self.vfs, entry)?;
                     let mut pcm = Vec::new();
-                    let file_format =
-                        codec::decode_vorbis(&file, |samples| pcm.extend_from_slice(samples))
+                    let format =
+                        codec::decode_vorbis(&file, RATE, |samples| pcm.extend_from_slice(samples))
                             .map_err(|error| format!("{path}: {error}"))?;
-                    let mut converter = codec::Resampler::new(RATE);
-                    let (format, at_rate) = converter.process(file_format, &pcm);
-                    let mut pcm = at_rate.to_vec();
-                    pcm.extend_from_slice(converter.finish());
                     self.feeder.start(channel);
                     decoded = pcm.len() / usize::from(format.channels);
                     self.pending.retain(|pending| pending.channel != channel);
@@ -222,7 +216,6 @@ impl Sound {
                 .map_err(|error| error.to_string())?
             {
                 Decoded::Packet(format, samples) => {
-                    let (format, samples) = bgm.resampler.process(format, samples);
                     self.feeder
                         .push(Channel::Bgm, format, samples)
                         .map_err(|error| error.to_string())?;
@@ -232,15 +225,6 @@ impl Sound {
                     }
                 }
                 Decoded::Ended => {
-                    if let Some(format) = bgm.stream.format() {
-                        let format = codec::Pcm {
-                            rate: RATE,
-                            ..format
-                        };
-                        self.feeder
-                            .push(Channel::Bgm, format, bgm.resampler.finish())
-                            .map_err(|error| error.to_string())?;
-                    }
                     self.feeder.end(Channel::Bgm);
                     self.bgm = None;
                     return Ok(());
