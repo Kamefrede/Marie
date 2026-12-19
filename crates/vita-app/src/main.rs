@@ -227,6 +227,26 @@ mod vita {
             self.slots.get(&key)
         }
 
+        /// The slots held, those holding text, the text's bytes, and the slots still loading.
+        fn slot_stats(&self) -> (usize, usize, usize, usize) {
+            let mut stats = (self.slots.len(), 0, 0, 0);
+            for slot in self.slots.values() {
+                match slot {
+                    Slot::Text(text) => {
+                        stats.1 += 1;
+                        stats.2 += text.len();
+                    }
+                    Slot::Story(Some((dir, text))) => {
+                        stats.1 += 1;
+                        stats.2 += dir.len() + text.len();
+                    }
+                    Slot::Loading => stats.3 += 1,
+                    Slot::Story(None) | Slot::Layer(_) | Slot::Mask(_) | Slot::Failed(_) => {}
+                }
+            }
+            stats
+        }
+
         /// Ends `frame`: pictures past the budget that the engine no longer draws are evicted.
         fn end_frame(&mut self, frame: u64, referenced: impl IntoIterator<Item = TextureId>) {
             for key in self.residency.end_frame(frame, referenced) {
@@ -913,12 +933,20 @@ mod vita {
     }
 
     /// Frames between two rows of `memory.csv`.
-    const MEMORY_EVERY: u64 = 500;
+    const MEMORY_EVERY: u64 = 100;
+    const MEMORY_HEADER: &str = "frame,user,cdram,phycont,heap_arena,heap_used,rust_small,rust_large,large_count,slots,text_slots,text_bytes,loading";
 
-    fn write_memory(out: &mut impl std::io::Write, frame: &str) -> Result<(), String> {
+    fn write_memory(
+        out: &mut impl std::io::Write,
+        frame: &str,
+        loader: Option<&Loader>,
+    ) -> Result<(), String> {
         let free = free_memory().map_err(|error| error.to_string())?;
+        let (small, large, large_count) = platform_vita::heap_split();
+        let (slots, text_slots, text_bytes, loading) =
+            loader.map_or((0, 0, 0, 0), Loader::slot_stats);
         let row = format!(
-            "{frame},{},{},{},{},{}",
+            "{frame},{},{},{},{},{},{small},{large},{large_count},{slots},{text_slots},{text_bytes},{loading}",
             free.user, free.cdram, free.phycont, free.heap_arena, free.heap_used
         );
         log(&format!("marie: memory {row}"));
@@ -931,21 +959,24 @@ mod vita {
     /// `memory.csv` with its header and the boot row.
     fn memory_csv() -> Result<BufWriter<File>, String> {
         let mut memory = create(&format!("{OUT}/memory.csv"))?;
-        writeln!(memory, "frame,user,cdram,phycont,heap_arena,heap_used")
-            .map_err(|error| error.to_string())?;
-        write_memory(&mut memory, "boot")?;
+        writeln!(memory, "{MEMORY_HEADER}").map_err(|error| error.to_string())?;
+        write_memory(&mut memory, "boot", None)?;
         Ok(memory)
     }
 
-    fn sample_memory(memory: &mut BufWriter<File>, frame: u64) -> Result<(), String> {
+    fn sample_memory(
+        memory: &mut BufWriter<File>,
+        frame: u64,
+        loader: &Loader,
+    ) -> Result<(), String> {
         if !frame.is_multiple_of(MEMORY_EVERY) {
             return Ok(());
         }
-        write_memory(memory, &frame.to_string())
+        write_memory(memory, &frame.to_string(), Some(loader))
     }
 
     fn close_memory(mut memory: BufWriter<File>, frame: u64) -> Result<(), String> {
-        write_memory(&mut memory, &frame.to_string())?;
+        write_memory(&mut memory, &frame.to_string(), None)?;
         memory.flush().map_err(|error| error.to_string())
     }
 
@@ -1245,7 +1276,7 @@ mod vita {
             if let Some(end) = &engine.end {
                 break format!("{end:?}");
             }
-            sample_memory(&mut memory, frame)?;
+            sample_memory(&mut memory, frame, &loader)?;
             try_save(&engine, &mut save_at)?;
             for input in player.inputs(frame) {
                 engine.input(input, &mut writer)?;
