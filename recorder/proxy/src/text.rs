@@ -19,6 +19,10 @@
 //!   texture, flags)`), whose only caller it is. `dest` is the ink box as floats, `src` is `0, 0, texture w, texture
 //!   h`. Text is drawn every frame, so `text_quad` is logged once per record address until its quad, texture size or
 //!   world matrix changes. The view, projection and viewport go in a `text_camera` event when they change.
+//! - `0x515720` hands `0x513c20` the colours `[0x7e59b4]` and `[0x7e59b8]` (both set by `0x5157e0`: the fill) and
+//!   `[0x7e59bc]` (set by `0x515800`: the edge), with the flags whose low nibble picks the edge copies
+//!   (research/system-screens.md, "Text edge"). `text_color` logs them per page whenever they change, with the frame
+//!   and the engine clock, so a fade carried in the colour's alpha shows frame by frame.
 #![allow(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
@@ -36,6 +40,9 @@ const LAYOUT_FONT: usize = 0x0067_1030;
 const TEXT_TEX: usize = 0x0053_3c00;
 const GLYPH_DRAW: usize = 0x0062_eb80;
 const QUAD_DRAW: usize = 0x0051_5720;
+const FILL_COLOR: usize = 0x007e_59b4;
+const FILL_COLOR_2: usize = 0x007e_59b8;
+const EDGE_COLOR: usize = 0x007e_59bc;
 /// The layout scale `0x6710b0` writes before a format; the layout font is `trunc(size × scale)`.
 const LAYOUT_SCALE: usize = 0x007b_d678;
 /// The `IDirect3DDevice9` the display setup stores.
@@ -76,6 +83,8 @@ struct State {
     record_page: HashMap<usize, (u32, usize, u16)>,
     /// Per record address, the signature of the quad last logged.
     quad_of_record: HashMap<usize, u64>,
+    /// Per page, the fill colours, edge colour and flags last logged.
+    color_of_page: HashMap<u32, [u32; 4]>,
     font: Option<(i32, u32)>,
     /// `(code point, size)` pairs made outside a format, logged once each: those callers' rate is unknown.
     loose_textures: HashSet<(u16, i32)>,
@@ -404,8 +413,29 @@ extern "C" fn quad_draw_hook(dest: *const f32, src: *const f32, texture: usize, 
     let record = DRAWING.with(Cell::get);
     if record != 0 && !dest.is_null() && !src.is_null() {
         log_quad(record, dest, src);
+        log_color(record, flags);
     }
     detour.original().call(dest, src, texture, flags);
+}
+
+fn log_color(record: usize, flags: u32) {
+    // SAFETY: three colour words in the exe's `.data`, read on the drawing thread as `0x515720` reads them.
+    let colors: [u32; 3] = unsafe { [FILL_COLOR, FILL_COLOR_2, EDGE_COLOR].map(|va| read(at(va))) };
+    let [fill, fill_2, edge] = colors;
+    let current = [fill, fill_2, edge, flags];
+    let changed_page = with_state(|state| {
+        let page = state.record_page.get(&record).map_or(0, |place| place.0);
+        (state.color_of_page.insert(page, current) != Some(current)).then_some(page)
+    });
+    let Some(page) = changed_page else {
+        return;
+    };
+    trace::event(&format!(
+        "\"ev\":\"text_color\",\"page\":{page},\"frame\":{},\"ms\":{},\"fill\":\"{fill:#010x}\",\"fill_2\":\"{fill_2:#010x}\",\"edge\":\"{edge:#010x}\",\"flags\":\"{flags:#x}\",\"mode\":{}",
+        reveal::frames(),
+        crate::clock::engine_ms(),
+        flags & 0xf
+    ));
 }
 
 fn log_quad(record: usize, dest: *const f32, src: *const f32) {
