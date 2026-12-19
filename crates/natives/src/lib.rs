@@ -31,7 +31,8 @@ pub enum Wait {
     Time(u32),
     /// A system dialog, by id.
     Dialog(u32),
-    /// A choice the input log does not answer, or answers with an option that cannot be picked.
+    /// A choice the picks do not answer, or answer with an option that cannot be picked: the script holds until
+    /// [`Natives::answer`].
     Unanswered,
     /// The picture change just commanded, until its transition ends. The PC blocks the script inside `<cg>` for
     /// at least the transition's `time` (research/cg-blocking.md).
@@ -138,6 +139,27 @@ impl<'a> Natives<'a> {
             unanswered: None,
             ..self.clone()
         }
+    }
+
+    /// Answers the choice the last [`Wait::Unanswered`] stopped at with option `picked`, as the player's pick does.
+    /// Returns the value `System_GetResult` hands the script.
+    ///
+    /// # Errors
+    /// When no choice is open or `picked` is not one of its enabled options.
+    pub fn answer(&mut self, picked: u32, sink: &mut impl Sink) -> Result<u32, String> {
+        if self
+            .unanswered
+            .take_if(|enabled| enabled.contains(&picked))
+            .is_none()
+        {
+            return Err(format!(
+                "option {picked} is not an enabled option of an open choice"
+            ));
+        }
+        let shown = self.shown.take().unwrap_or_default();
+        let count = u32::try_from(shown.len()).unwrap_or(u32::MAX);
+        sink.event(&Event::Choice { count, picked });
+        Ok(picked)
     }
 
     fn data(&self, value: u32) -> Option<String> {
@@ -309,6 +331,7 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                             .map(|(pick, _)| pick)
                             .collect(),
                     );
+                    self.shown = Some(options);
                     outcome.wait = Some(Wait::Unanswered);
                     return outcome;
                 };

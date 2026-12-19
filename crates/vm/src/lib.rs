@@ -174,6 +174,14 @@ impl<'a> Vm<'a> {
         self.fp = point.fp;
     }
 
+    /// Replaces the value the native the VM waits after returned: the pick of a choice the player answers later.
+    ///
+    /// # Errors
+    /// When the stack pointer lies outside the stack.
+    pub fn set_result(&mut self, value: u32) -> Result<(), Error> {
+        self.set_top(value)
+    }
+
     /// Reads a variable's 32-bit value at a byte address.
     #[must_use]
     pub fn variable(&self, address: u32) -> Option<u32> {

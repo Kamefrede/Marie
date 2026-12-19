@@ -6,6 +6,8 @@
 //! included: the install set `tools vita-install --pictures` converts for a device folder that covers the same run.
 //! `audio.wav` is the run's sound mix, one frame's 1/30 s per frame, and `audio.csv` where each sound starts in it.
 //! Sound reads `data4` alone, or with `--sound <PC game dir>` also that copy's `data1` and `data2`.
+//! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
+//! takes the first enabled option, a picks file its option indices in order.
 
 mod sound;
 
@@ -544,6 +546,7 @@ fn run(
     max_frames: u64,
     packs: Option<&Path>,
     steam: Option<&Path>,
+    mut choices: Option<Choices>,
 ) -> Result<(), String> {
     let archive = File::open(data4).map_err(|error| format!("{}: {error}", data4.display()))?;
     let vfs = Arc::new(Vfs::mount(
@@ -557,22 +560,7 @@ fn run(
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let mut text = TextLog::new(&read(&vfs, FONT)?, out, &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
-    let trace_path = out.join("trace.jsonl");
-    let file =
-        File::create(&trace_path).map_err(|error| format!("{}: {error}", trace_path.display()))?;
-    let data_len = exec.data.len().to_string();
-    let mut writer = Writer::new(
-        BufWriter::new(file),
-        &[
-            ("producer", "marie"),
-            ("mode", "compare"),
-            ("title", "dies-irae"),
-            ("edition", "data4"),
-            ("archives", "data4.dat"),
-            ("vm_data_len", &data_len),
-            ("start", "label:main"),
-        ],
-    );
+    let mut writer = trace_writer(&exec, out)?;
     let mut engine = Engine::new(&exec, Vec::new(), white)?;
     let frames_path = out.join("frames.csv");
     let mut frames = BufWriter::new(
@@ -590,6 +578,12 @@ fn run(
         writer.set_time(engine::frame_time(frame) / 1000, frame);
         if let Some(end) = &engine.end {
             break format!("{end:?}");
+        }
+        if let Some(enabled) = engine.choice() {
+            let Some(picked) = choices.as_mut().and_then(|choices| choices.pick(enabled)) else {
+                break "unanswered choice".to_owned();
+            };
+            engine.answer(picked, &mut writer)?;
         }
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
@@ -644,6 +638,24 @@ fn run(
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
+}
+
+fn trace_writer(exec: &Exec, out: &Path) -> Result<Writer<BufWriter<File>>, String> {
+    let path = out.join("trace.jsonl");
+    let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let data_len = exec.data.len().to_string();
+    Ok(Writer::new(
+        BufWriter::new(file),
+        &[
+            ("producer", "marie"),
+            ("mode", "compare"),
+            ("title", "dies-irae"),
+            ("edition", "data4"),
+            ("archives", "data4.dat"),
+            ("vm_data_len", &data_len),
+            ("start", "label:main"),
+        ],
+    ))
 }
 
 /// Lists every DZI the run read in `pictures.txt`: the install set `tools vita-install --pictures` converts.
@@ -781,23 +793,72 @@ fn summarise(engine: &Engine<'_>, end: &str) {
     }
 }
 
+/// How a run answers the script's choices, in the player's place.
+enum Choices {
+    /// The first enabled option.
+    First,
+    /// Option indices in order, from a picks file; past the last, a choice stops the run.
+    Listed(std::vec::IntoIter<u32>),
+}
+
+impl Choices {
+    /// `first`, or a file of option indices separated by whitespace.
+    fn parse(arg: &str) -> Result<Self, String> {
+        if arg == "first" {
+            return Ok(Self::First);
+        }
+        let text = fs::read_to_string(arg).map_err(|error| format!("{arg}: {error}"))?;
+        let picks = text
+            .split_whitespace()
+            .map(|pick| {
+                pick.parse()
+                    .map_err(|_| format!("{arg}: {pick} is not an option index"))
+            })
+            .collect::<Result<Vec<u32>, _>>()?;
+        Ok(Self::Listed(picks.into_iter()))
+    }
+
+    fn pick(&mut self, enabled: &[u32]) -> Option<u32> {
+        match self {
+            Self::First => enabled.first().copied(),
+            Self::Listed(picks) => picks.next(),
+        }
+    }
+}
+
+const USAGE: &str = "usage: marie [--packs <install dir>] [--sound <PC game dir>] [--choices first|<picks file>] <data4.dat> <out dir> <frames>";
+
 fn main() -> ExitCode {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = args.as_slice();
     let mut packs = None;
     let mut steam = None;
-    while let [flag, dir, ..] = args.as_slice() {
-        let slot = match flag.as_str() {
-            "--packs" => &mut packs,
-            "--sound" => &mut steam,
+    let mut choices = None;
+    loop {
+        match args {
+            [flag, dir, rest @ ..] if flag == "--packs" => {
+                packs = Some(PathBuf::from(dir));
+                args = rest;
+            }
+            [flag, dir, rest @ ..] if flag == "--sound" => {
+                steam = Some(PathBuf::from(dir));
+                args = rest;
+            }
+            [flag, policy, rest @ ..] if flag == "--choices" => {
+                match Choices::parse(policy) {
+                    Ok(policy) => choices = Some(policy),
+                    Err(error) => {
+                        eprintln!("{error}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                args = rest;
+            }
             _ => break,
-        };
-        *slot = Some(PathBuf::from(dir));
-        args.drain(..2);
+        }
     }
-    let [data4, out, frames] = args.as_slice() else {
-        eprintln!(
-            "usage: marie [--packs <install dir>] [--sound <PC game dir>] <data4.dat> <out dir> <frames>"
-        );
+    let [data4, out, frames] = args else {
+        eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
     let Ok(frames) = frames.parse() else {
@@ -810,6 +871,7 @@ fn main() -> ExitCode {
         frames,
         packs.as_deref(),
         steam.as_deref(),
+        choices,
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

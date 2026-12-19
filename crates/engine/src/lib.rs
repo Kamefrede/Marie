@@ -164,7 +164,6 @@ pub struct LateStart {
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
     Script,
-    Unanswered,
 }
 
 pub struct Engine<'a> {
@@ -282,6 +281,21 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// The enabled options of the choice the script waits on, until [`Engine::answer`] picks one.
+    #[must_use]
+    pub fn choice(&self) -> Option<&[u32]> {
+        self.natives.unanswered.as_deref()
+    }
+
+    /// Answers the open choice with option `picked`, as the player's pick does; the script resumes on the next frame.
+    ///
+    /// # Errors
+    /// When no choice is open or `picked` is not one of its enabled options.
+    pub fn answer(&mut self, picked: u32, sink: &mut impl Sink) -> Result<(), String> {
+        let value = self.natives.answer(picked, sink)?;
+        self.vm.set_result(value).map_err(|error| error.to_string())
+    }
+
     /// Runs one frame and returns its draw list.
     ///
     /// # Errors
@@ -293,7 +307,7 @@ impl<'a> Engine<'a> {
     ) -> Result<DrawList, String> {
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
-        if self.end.is_none() && self.stopped.is_none() && due {
+        if self.end.is_none() && self.stopped.is_none() && self.choice().is_none() && due {
             self.resume_at = None;
             let stop = self
                 .vm
@@ -342,9 +356,8 @@ impl<'a> Engine<'a> {
                     .start_label("maliescenario")
                     .map_err(|error| error.to_string())?;
             }
-            Stop::Wait(Wait::Unanswered) => self.end = Some(End::Unanswered),
             Stop::End => self.end = Some(End::Script),
-            Stop::Wait(Wait::Key | Wait::Dialog(_)) | Stop::Budget => {}
+            Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::Unanswered) | Stop::Budget => {}
         }
         Ok(())
     }
