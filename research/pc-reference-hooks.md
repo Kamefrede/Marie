@@ -317,3 +317,24 @@ Static reading of the text widget's draw `0x62e030` (glyph loop `0x62e250`-`0x62
 - Recorder 17 copied the device vtable (119 public slots) instead, and the first `Clear` (`0x50fa70`, called at
   `0x63b618`) faulted inside d3d9, calling through a heap value: d3d9's vtable is longer than the public interface.
   Never replace a d3d9 object's vtable with a public-size copy.
+
+## Running under Wine
+
+`MARIE_RECORDER_WINE=1 run-reference.sh` runs the exe under Wine 10.0 (Ubuntu, wow64) on an Xvfb screen, so nothing
+shows on the owner's screen. Three things it needs, each found by a failed run:
+
+- `TMPDIR` unset. Ubuntu's wineserver calls `free()` on the pointer `secure_getenv("TMPDIR")` returns (wineserver
+  `+0x5142b`), so with `TMPDIR` set every start aborts with `free(): invalid pointer`.
+- A fresh wineserver at launch. The code-page query starts one without a display, and the game's `CreateWindowExW`
+  then fails with 1400/1406, followed by a fault at `0x50fa77`.
+- A sound device. With none, a worker thread faults at `0x575e8a` (esi = 44100) at 4.6 s. The run gives Wine only ALSA,
+  with a null default device, so nothing plays.
+
+What matches real Windows (recorder-wine, against recorder 16's 1280 run, same input plan, 150 s):
+
+- Text layout: `text-diff` compares 17 pages, 96 lines, 4724 records, 0 mismatches. Wine reached 17 pages to
+  Windows' 20.
+- Code page: Wine's ANSI code page is 1252, the same as the owner's Windows, so the save folder has the same name.
+
+What does not match yet: Wine on llvmpipe draws 26.6 frames per second (watch.frames 13 to 3900 over 146.1 s), not 60.
+Reveal timing under Wine is therefore not trusted until a run at clock scale 1 is compared with recorder 17b's.

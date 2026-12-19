@@ -18,6 +18,11 @@
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl, and the
 # proxy's glyph dumps (game folder glyphs/) as glyphs-<n>/.
 #
+# MARIE_RECORDER_WINE=1 runs under Wine instead, on an Xvfb screen that never shows: the prefix is
+# ~/.cache/marie/wine/prefix (made on first use), the game folder ~/.cache/marie/wine/fabula (symlinks into the Steam
+# install and r18, real files for what the run writes), and WINEDLLOVERRIDES loads the proxy. Wine draws and times
+# frames its own way: research/pc-reference-hooks.md says which Wine traces match the Windows ones.
+#
 # Run it from a WSL shell that can launch Windows exes. The exe starts through WMI (Win32_Process Create), outside the
 # WSL process tree: a WSL-launched exe never loads DLLs from its own folder, so the proxy would not load.
 # Inputs: version.dll and tools (the host `tools` binary) next to this script, else the repo's build outputs.
@@ -31,8 +36,20 @@ evidence=${MARIE_EVIDENCE:-$here}
 export PATH="$PATH:/mnt/c/Windows/System32:/mnt/c/Windows/System32/WindowsPowerShell/v1.0"
 steam="/mnt/d/Steam/steamapps/common/Dies irae ~Amantes amentes~"
 r18="$HOME/.cache/marie/game/r18"
-dest=/mnt/d/MarieRef/fabula
-dest_win='D:\MarieRef\fabula'
+wine=${MARIE_RECORDER_WINE:-0}
+if [[ "$wine" == 1 ]]; then
+  # Ubuntu's wineserver frees the string secure_getenv("TMPDIR") returns, so with TMPDIR set it aborts at start
+  # ("free(): invalid pointer"); unset, it falls back to /tmp.
+  unset TMPDIR
+  export WINEPREFIX="$HOME/.cache/marie/wine/prefix" WINEDEBUG=${WINEDEBUG:--all}
+  # Ubuntu installs no wineserver on PATH.
+  wineserver=/usr/lib/x86_64-linux-gnu/wine/wineserver
+  dest="$HOME/.cache/marie/wine/fabula"
+  dest_win="Z:${dest//\//\\}"
+else
+  dest=/mnt/d/MarieRef/fabula
+  dest_win='D:\MarieRef\fabula'
+fi
 scale=${MARIE_RECORDER_CLOCK_SCALE:-4}
 hooks=${MARIE_RECORDER_HOOKS:-1}
 engine_log=${MARIE_RECORDER_ENGINE_LOG:-1}
@@ -42,14 +59,21 @@ pick() { # pick <file> <fallback>: the copy next to this script, else the build 
 }
 dll=${MARIE_RECORDER_DLL:-$(pick version.dll "$here/target/i686-pc-windows-gnu/release/version.dll")}
 tools=$(pick tools "$here/../target/debug/tools")
+[[ "$wine" != 1 || -x "$wineserver" ]] || { echo "FAIL: missing $wineserver"; exit 1; }
 for input in "$dll" "$tools" "$steam/malie.ini" "$r18/malie_fabula.exe" "$r18/data4.dat"; do
   [[ -e "$input" ]] || { echo "FAIL: missing $input"; exit 1; }
 done
 
 echo "== copying the install to $dest"
 mkdir -p "$dest"
-cp -ru "$steam/." "$dest/"
-cp -u "$r18/malie_fabula.exe" "$r18/data4.dat" "$dest/"
+if [[ "$wine" == 1 ]]; then
+  # Symlinks: the run only reads the 4.5 GB of game files, and writes its own files next to them.
+  cp -rsfu "$steam/." "$dest/"
+  ln -sf "$r18/malie_fabula.exe" "$r18/data4.dat" "$dest/"
+else
+  cp -ru "$steam/." "$dest/"
+  cp -u "$r18/malie_fabula.exe" "$r18/data4.dat" "$dest/"
+fi
 cp "$dll" "$dest/version.dll"
 if [[ -n "${MARIE_RECORDER_INPUT_PLAN:-}" ]]; then
   cp "$MARIE_RECORDER_INPUT_PLAN" "$dest/input-plan.txt"
@@ -61,6 +85,30 @@ fi
 # The route-clear gate (research/pc-data.md) builds %APPDATA%\<BRAND>\<TITLE>\save\global.dat. It reads BRAND and
 # TITLE from malie.ini [SYSTEM] with GetPrivateProfileStringW, which decodes the CP932 file through the system ANSI
 # code page; so the save folder's name depends on that code page. Windows itself resolves the path here.
+if [[ "$wine" == 1 ]]; then
+  [[ -f "$WINEPREFIX/system.reg" ]] || { echo "== creating the Wine prefix $WINEPREFIX"; xvfb-run -a wineboot -i > /dev/null 2>&1; }
+  # The exe faults when it finds no sound device, and a run must never play on the owner's speakers: Wine gets only
+  # ALSA, whose default device discards what it is sent.
+  wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /d alsa /f > /dev/null
+  printf '</usr/share/alsa/alsa.conf>\npcm.!default { type null }\nctl.!default { type hw card 0 }\n' > "$dest/asound.conf"
+  export ALSA_CONFIG_PATH="$dest/asound.conf"
+  unset PULSE_SERVER
+  acp=$(wine reg query 'HKLM\System\CurrentControlSet\Control\Nls\CodePage' /v ACP | tr -d '\r' | awk '$1 == "ACP" { print $3 }')
+  mapfile -t fields < <(python3 -I - "$dest/malie.ini" "cp$acp" <<'PY'
+import codecs, configparser, sys
+# Windows' MultiByteToWideChar maps the code page's five unassigned bytes (0x81, 0x8d, 0x8f, 0x90, 0x9d in 1252) to the
+# code points of the same value.
+codecs.register_error('same', lambda e: (''.join(map(chr, e.object[e.start:e.end])), e.end))
+ini = configparser.ConfigParser(interpolation=None, strict=False)
+ini.read_string(open(sys.argv[1], 'rb').read().decode(sys.argv[2], 'same'))
+section = next((name for name in ini.sections() if name.upper() == 'SYSTEM'), None)
+print('wine')
+print(ini.get(section, 'BRAND', fallback='') if section else '')
+print(ini.get(section, 'TITLE', fallback='') if section else '')
+PY
+)
+  appdata_win=${fields[0]:-} brand=${fields[1]:-} title=${fields[2]:-}
+else
 cat > "$dest/save-path.ps1" <<'PS'
 $ini = [System.IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'malie.ini'))
 $text = [System.Text.Encoding]::Default.GetString($ini)
@@ -78,6 +126,7 @@ PS
 resolved=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$dest_win\save-path.ps1" | tr -d '\r')
 mapfile -t fields < <(printf '%s' "$resolved" | base64 -d | iconv -f UTF-16LE -t UTF-8)
 appdata_win=${fields[0]:-} acp=${fields[1]:-} brand=${fields[2]:-} title=${fields[3]:-}
+fi
 [[ -n "$appdata_win" ]] || { echo "FAIL: the %APPDATA% lookup came back empty"; exit 1; }
 [[ -n "$brand" && -n "$title" ]] || { echo "FAIL: malie.ini [SYSTEM] lacks BRAND or TITLE"; exit 1; }
 echo "== ANSI code page $acp; BRAND and TITLE decoded through it"
@@ -150,6 +199,25 @@ printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER
 rm -f "$dest/trace.jsonl"
 rm -rf "$dest/glyphs"
 
+if [[ "$wine" == 1 ]]; then
+  # The exe's single-instance lock (named semaphore LIGHT_TAP) lives in this prefix's wineserver, so ending the
+  # server also ends any earlier run's copy.
+  # A wineserver left by the code-page query above has a desktop without a display, so the game's windows would fail.
+  "$wineserver" -k 2> /dev/null || true
+  "$wineserver" -w
+  echo "== launching under Wine on an Xvfb screen for $seconds s"
+  run_env=(MARIE_RECORDER_GATE=1 MARIE_RECORDER_CLOCK_SCALE="$scale" MARIE_RECORDER_HOOKS="$hooks" MARIE_RECORDER_ENGINE_LOG="$engine_log")
+  [[ -n "$saves" ]] && run_env+=(MARIE_RECORDER_SAVE_ROOT="$dest_win\\saves-$saves")
+  [[ -n "${MARIE_RECORDER_TEXT_TIMING+set}" ]] && run_env+=(MARIE_RECORDER_TEXT_TIMING="${MARIE_RECORDER_TEXT_TIMING:-,}")
+  boot=()
+  [[ -n "${boot_name:-}" ]] && boot=("$dest_win\\boot\\$boot_name")
+  (cd "$dest" && env "${run_env[@]}" WINEDLLOVERRIDES=version=n,b timeout "$seconds" \
+    xvfb-run -a -s '-screen 0 1920x1080x24' wine malie_fabula.exe "${boot[@]}" > "$dest/wine.log" 2>&1) || true
+  "$wineserver" -k 2> /dev/null || true
+  "$wineserver" -w
+  echo "== wine.log: last 5 lines"
+  tail -n 5 "$dest/wine.log"
+else
 # The exe's single-instance lock (named semaphore LIGHT_TAP) makes a second copy exit silently at start.
 running=$(tasklist.exe /FO CSV /NH | tr -d '\r' | grep -iE '^"malie[^"]*\.exe"' || true)
 if [[ -n "$running" ]]; then
@@ -164,6 +232,7 @@ pid=$(powershell.exe -NoProfile -Command "(Invoke-CimMethod -ClassName Win32_Pro
 echo "cmd.exe PID $pid"
 sleep "$seconds"
 taskkill.exe /PID "$pid" /T /F || echo "(the process tree had already exited)"
+fi
 
 trace="$dest/trace.jsonl"
 [[ -f "$trace" ]] || { echo "FAIL: no $trace: the proxy did not load"; exit 1; }
