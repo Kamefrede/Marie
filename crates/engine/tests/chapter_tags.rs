@@ -218,3 +218,27 @@ fn a_moved_camera_is_counted() {
 
     assert_eq!(engine.natives.unknown.len(), 1);
 }
+
+#[test]
+fn the_next_segment_shows_a_window_hidden_by_msgframe_with_a_fade() {
+    let mut exec = exec(&["<msgframe visibility='false'>"]);
+    let message_call = [0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E];
+    let out_call = [0x0F, 0x0F, 0x11, 223, 0x0F, 0x04, 1, 4, 0x0E];
+    let at = exec
+        .code
+        .windows(message_call.len())
+        .position(|window| window == message_call)
+        .unwrap()
+        + message_call.len();
+    exec.code.splice(at..at, out_call);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    engine.step(&mut Quiet, &mut NoPictures).unwrap();
+
+    assert!(
+        !engine.window.hidden,
+        "_ms_out sets the window's flag again"
+    );
+    assert!(engine.message_window.shown());
+    assert!(engine.natives.unknown.is_empty());
+}

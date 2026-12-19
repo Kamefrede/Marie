@@ -157,6 +157,9 @@ impl Engine<'_> {
         self.title = None;
         self.restoring = save.scene.len();
         self.held = save.scene.into();
+        if self.restoring == 0 {
+            self.message_window.cut(true);
+        }
         self.ahead = self.look_ahead(pictures);
         Ok(())
     }

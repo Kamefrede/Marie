@@ -730,8 +730,9 @@ impl<'a> Engine<'a> {
         self.shake_layers(time);
         let framed = self.message_window.draw(
             self.frame,
+            time,
             &self.window,
-            !self.page.is_empty() && self.title.is_none(),
+            self.title.is_none(),
             pictures,
             &mut self.missing,
         );
@@ -900,6 +901,10 @@ impl<'a> Engine<'a> {
         self.reveal_to = to;
         self.reveal_start = time;
         self.reveal_cut = None;
+        // `_ms_out` sets the window's flag again (`0x650bb0` calls `0x65fed0(1)`), and the window shows as the
+        // segment's reveal starts (recorder-wine-11 run 3: each show on the reveal's first frame).
+        self.window.hidden = false;
+        self.message_window.show(true, time);
     }
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
@@ -1294,6 +1299,9 @@ impl<'a> Engine<'a> {
                 }
                 if let Some(visible) = visible {
                     self.window.hidden = !visible;
+                    if !visible {
+                        self.message_window.show(false, time);
+                    }
                 }
             }
             Command::MessageColor { color } => self.window.color = Some(color),
@@ -1358,6 +1366,11 @@ impl<'a> Engine<'a> {
                 return;
             }
             self.restoring -= 1;
+            if self.restoring == 0 {
+                // A save is taken at a key wait, after the `_ms_out` that showed the window.
+                self.window.hidden = false;
+                self.message_window.cut(true);
+            }
         }
         while self.apply_one(time, sink, pictures) {}
     }
@@ -1408,7 +1421,14 @@ impl<'a> Engine<'a> {
             }
             Command::Layer { .. } => self.layer(&command, time, pictures, sink),
             Command::Char { .. } => self.chara(&command, time, pictures),
-            Command::Cg { src, mask, ms } => self.cg(src, mask.as_deref(), *ms, time, pictures),
+            Command::Cg { src, mask, ms } => {
+                let applied = self.cg(src, mask.as_deref(), *ms, time, pictures);
+                // The PC hides the window for a scene change and shows it again with the next segment.
+                if applied {
+                    self.message_window.show(false, time);
+                }
+                applied
+            }
             Command::Se { .. }
             | Command::SeStop { .. }
             | Command::Sound { .. }

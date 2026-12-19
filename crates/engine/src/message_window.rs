@@ -3,7 +3,7 @@
 
 use format::screen;
 use gfx::Blend;
-use scene::{Layer, Tween};
+use scene::{Layer, Micros, Tween};
 
 use crate::{Pictures, Window};
 
@@ -17,6 +17,8 @@ const TOP: f32 = 2.0;
 /// The `SYSTEM` config's `MessageOpacity` over 100, default 80 (`0x62ada5`). **Assumed** to apply to the frame art as
 /// it applies to the choice's options; the page text stays opaque.
 const OPACITY: f32 = 0.8;
+/// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
+const FADE: Micros = 300_000;
 
 #[derive(Default)]
 pub struct MessageWindow {
@@ -28,27 +30,105 @@ pub struct MessageWindow {
     pub layers: Vec<Layer>,
     /// The frame whose every picture `layers` holds: drawn again as is while the window stays shown.
     complete: Option<String>,
+    /// The frame art faded part way, while a show or hide runs.
+    faded: Vec<Layer>,
+    /// The window's alpha tween, as `0x661df0` builds it: from the alpha it had, to 1 (shown) or 0 (hidden), from
+    /// engine time `start`, easeOutSine.
+    fade: Fade,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Fade {
+    start: Micros,
+    from: f32,
+    shown: bool,
+}
+
+impl Fade {
+    fn alpha(&self, time: Micros) -> f32 {
+        use std::f32::consts::FRAC_PI_2;
+        let to = if self.shown { 1.0 } else { 0.0 };
+        if time >= self.start + FADE {
+            return to;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the fade lasts 300,000 us, far under 2^24"
+        )]
+        let progress = time.saturating_sub(self.start) as f32 / FADE as f32;
+        (to - self.from).mul_add((progress * FRAC_PI_2).sin(), self.from)
+    }
 }
 
 impl MessageWindow {
-    /// The frame art `window` shows on frame `frame`, bottom first: none while the window is hidden or `shown` is
-    /// false. Pictures still loading are left out; failures join `missing` once.
+    /// Starts showing (`shown`) or hiding the window at engine time `time`, from the alpha it has then. Nothing
+    /// starts when it already goes that way, as `0x661df0` returns when `[0x8912fc]` already equals `shown`.
+    pub fn show(&mut self, shown: bool, time: Micros) {
+        if self.fade.shown == shown {
+            return;
+        }
+        self.fade = Fade {
+            start: time,
+            from: self.fade.alpha(time),
+            shown,
+        };
+    }
+
+    /// Shows or hides the window at once, as a load does.
+    pub const fn cut(&mut self, shown: bool) {
+        self.fade = Fade {
+            start: 0,
+            from: if shown { 1.0 } else { 0.0 },
+            shown,
+        };
+    }
+
+    /// Whether the window is shown or showing.
+    #[must_use]
+    pub const fn shown(&self) -> bool {
+        self.fade.shown
+    }
+
+    /// The frame art `window` shows on frame `frame` at engine time `time`, bottom first, at the window's alpha:
+    /// none once it is hidden or while `allowed` is false. Pictures still loading are left out; failures join
+    /// `missing` once.
     pub fn draw(
         &mut self,
         frame: u64,
+        time: Micros,
         window: &Window,
-        shown: bool,
+        allowed: bool,
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
-        if window.hidden || !shown {
+        let alpha = self.fade.alpha(time);
+        if alpha <= 0.0 || !allowed {
             self.complete = None;
             self.layers.clear();
             return &self.layers;
         }
-        if self.complete.as_deref() == Some(name) {
+        self.resolve(frame, window, pictures, missing);
+        if alpha >= 1.0 {
             return &self.layers;
+        }
+        self.faded.clone_from(&self.layers);
+        for layer in &mut self.faded {
+            layer.opacity = Tween::constant(layer.opacity.to * alpha);
+        }
+        &self.faded
+    }
+
+    /// Fills `layers` with `window`'s frame art, unless they already hold all of it.
+    fn resolve(
+        &mut self,
+        frame: u64,
+        window: &Window,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) {
+        let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
+        if self.complete.as_deref() == Some(name) {
+            return;
         }
         self.layers.clear();
         let mut report = |reported: &mut Vec<String>, error: String| {
@@ -66,7 +146,7 @@ impl MessageWindow {
                         .ok();
                     self.screens.push((name.to_owned(), parsed));
                 }
-                Ok(None) => return &self.layers,
+                Ok(None) => return,
                 Err(error) => {
                     report(&mut self.reported, error);
                     self.screens.push((name.to_owned(), None));
@@ -79,7 +159,7 @@ impl MessageWindow {
             .find_map(|(loaded, parsed)| (loaded == name).then_some(parsed.as_ref()))
             .flatten()
         else {
-            return &self.layers;
+            return;
         };
         let mut complete = true;
         for placed in scene::screen::resolve(parsed, |_| ("off", 0.0)) {
@@ -113,7 +193,6 @@ impl MessageWindow {
             });
         }
         self.complete = complete.then(|| name.to_owned());
-        &self.layers
     }
 }
 
@@ -192,8 +271,11 @@ mod tests {
             hidden: true,
             ..Window::default()
         };
+        window.show(true, 0);
         let mut draw = |frame, look: &Window, pictures: &mut Loading| {
-            window.draw(frame, look, true, pictures, &mut missing).len()
+            window
+                .draw(frame, 300_000, look, !look.hidden, pictures, &mut missing)
+                .len()
         };
 
         assert_eq!(draw(0, &shown, &mut pictures), 0, "still loading");
@@ -205,5 +287,55 @@ mod tests {
         assert_eq!(draw(4, &shown, &mut pictures), 1);
         assert_eq!(pictures.asks, 3, "shown again, asked again");
         assert_eq!(missing, Vec::<(u64, String)>::new());
+    }
+
+    #[test]
+    fn show_and_hide_fade_over_300_ms_on_an_out_sine() {
+        let mut window = MessageWindow::default();
+        assert!(
+            (window.fade.alpha(0)).abs() < f32::EPSILON,
+            "hidden before any segment"
+        );
+
+        window.show(true, 1_000_000);
+        let alpha = |window: &MessageWindow, ms: u64| window.fade.alpha(1_000_000 + ms * 1000);
+        assert!(alpha(&window, 0).abs() < 1e-6);
+        assert!((alpha(&window, 150) - 0.707).abs() < 1e-3, "sin(pi/4)");
+        assert!((alpha(&window, 300) - 1.0).abs() < 1e-6);
+
+        window.show(true, 1_100_000);
+        assert!(
+            (alpha(&window, 150) - 0.707).abs() < 1e-3,
+            "showing again starts nothing"
+        );
+
+        window.show(false, 1_150_000);
+        assert!(
+            (alpha(&window, 150) - 0.707).abs() < 1e-3,
+            "the hide starts from the alpha it had"
+        );
+        assert!(alpha(&window, 450).abs() < 1e-6);
+
+        window.cut(true);
+        assert!(
+            (alpha(&window, 0) - 1.0).abs() < 1e-6,
+            "a load shows it at once"
+        );
+    }
+
+    #[test]
+    fn a_fading_window_draws_its_frame_at_its_alpha() {
+        let mut window = MessageWindow::default();
+        let mut pictures = Loading { asks: 1 };
+        let mut missing = Vec::new();
+        let look = Window::default();
+        window.show(true, 0);
+
+        let half = window.draw(0, 150_000, &look, true, &mut pictures, &mut missing);
+        assert!((half[0].opacity.to - 0.566).abs() < 1e-3, "0.8 x sin(pi/4)");
+        let whole = window.draw(1, 300_000, &look, true, &mut pictures, &mut missing);
+        assert!((whole[0].opacity.to - 0.8).abs() < 1e-6);
+        let refused = window.draw(2, 300_000, &look, false, &mut pictures, &mut missing);
+        assert!(refused.is_empty(), "not at the title");
     }
 }
