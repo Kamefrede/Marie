@@ -9,7 +9,9 @@
 //! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
 //! takes the first enabled option, a picks file its option indices in order.
 //! `--global <save>` reads a PC global save (`tools global-save`); with `g_pro` set the title waits for a press instead
-//! of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`.
+//! of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
+//! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
+//! `hover <x> <y>` or `tap <x> <y>` in display pixels.
 
 mod sound;
 
@@ -24,7 +26,7 @@ use std::thread;
 use std::time::Instant;
 
 use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-use engine::{Engine, Pictures};
+use engine::{Engine, Input, Pictures};
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
@@ -593,10 +595,7 @@ fn run(
     let mut writer = trace_writer(&exec, out)?;
     let mut engine = Engine::new(&exec, Vec::new(), white)?;
     if let Some(save) = &options.global {
-        let bytes = fs::read(save).map_err(|error| format!("{}: {error}", save.display()))?;
-        engine.g_pro = format::global::value(&bytes, "g_pro")
-            .map_err(|error| format!("{}: {error}", save.display()))?
-            .is_some_and(|value| value != 0);
+        engine.g_pro = g_pro(save)?;
     }
     let frames_path = out.join("frames.csv");
     let mut frames = BufWriter::new(
@@ -620,6 +619,9 @@ fn run(
                 break "unanswered choice".to_owned();
             };
             engine.answer(picked, &mut writer)?;
+        }
+        for (_, input) in options.inputs.iter().filter(|(at, _)| *at == frame) {
+            engine.input(*input)?;
         }
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
@@ -867,12 +869,47 @@ impl Choices {
 }
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--sound <PC game dir>] [--choices first|<picks file>] \
-                     [--global <save>] [--shots <frame,...>] <data4.dat> <out dir> <frames>";
+                     [--global <save>] [--inputs <file>] [--shots <frame,...>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
     global: Option<PathBuf>,
     shots: Vec<u64>,
+    inputs: Vec<(u64, Input)>,
+}
+
+fn g_pro(save: &Path) -> Result<bool, String> {
+    let bytes = fs::read(save).map_err(|error| format!("{}: {error}", save.display()))?;
+    let value = format::global::value(&bytes, "g_pro")
+        .map_err(|error| format!("{}: {error}", save.display()))?;
+    Ok(value.is_some_and(|value| value != 0))
+}
+
+fn parse_inputs(path: &str) -> Result<Vec<(u64, Input)>, String> {
+    let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let line = |line: &str| -> Option<(u64, Input)> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let point = |x: &str, y: &str| Some((x.parse().ok()?, y.parse().ok()?));
+        let input = match words.get(1..)? {
+            ["confirm"] => Input::Confirm,
+            ["back"] => Input::Back,
+            ["forward"] => Input::Forward,
+            ["hover", x, y] => {
+                let (x, y) = point(x, y)?;
+                Input::Hover { x, y }
+            }
+            ["tap", x, y] => {
+                let (x, y) = point(x, y)?;
+                Input::Tap { x, y }
+            }
+            _ => return None,
+        };
+        Some((words.first()?.parse().ok()?, input))
+    };
+    text.lines()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| line(text).ok_or_else(|| format!("{path}: not an input line: {text}")))
+        .collect()
 }
 
 fn main() -> ExitCode {
@@ -904,6 +941,16 @@ fn main() -> ExitCode {
             }
             [flag, save, rest @ ..] if flag == "--global" => {
                 options.global = Some(PathBuf::from(save));
+                args = rest;
+            }
+            [flag, path, rest @ ..] if flag == "--inputs" => {
+                match parse_inputs(path) {
+                    Ok(inputs) => options.inputs = inputs,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        return ExitCode::FAILURE;
+                    }
+                }
                 args = rest;
             }
             [flag, list, rest @ ..] if flag == "--shots" => {

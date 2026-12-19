@@ -14,6 +14,10 @@ const DIR: &str = "screen/title";
 /// 2 px bar (architecture §2.5, an assumption until the reference's title frame is captured).
 const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;
+/// The root group's `scale(0.8)` over the 1280x720 art.
+const ART_SCALE: f32 = 0.8;
+/// Extra opens once a route is cleared; Marie reads no route-clear flag yet, so it stays disabled.
+const G_EX: bool = false;
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
 
@@ -120,6 +124,33 @@ impl TitleScreen {
             });
         }
         &self.layers
+    }
+
+    /// The enabled button at display point `x`, `y`, mapped back to the 1280x720 space `title.nut` lays out in.
+    #[must_use]
+    pub fn at(x: f32, y: f32) -> Option<Button> {
+        let to_title = |value: f32| value / SCALE / ART_SCALE;
+        title::hit(to_title(x), to_title(y - TOP), G_EX)
+    }
+
+    /// The enabled button one place from the focus in `title.nut`'s order, held at either end (**assumed**:
+    /// whether the PC's dialog focus wraps is not traced).
+    #[must_use]
+    pub fn step_focus(&self, forward: bool) -> Button {
+        let enabled: Vec<Button> = BUTTONS
+            .into_iter()
+            .filter(|button| button.enabled(G_EX))
+            .collect();
+        let at = enabled
+            .iter()
+            .position(|button| *button == self.focus)
+            .unwrap_or(0);
+        let next = if forward {
+            (at + 1).min(enabled.len() - 1)
+        } else {
+            at.saturating_sub(1)
+        };
+        enabled[next]
     }
 
     /// Moves the focus or the pointer's button; a button whose state changes restarts its animates at `frame`.

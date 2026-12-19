@@ -1,6 +1,6 @@
 //! With the prologue seen (`g_pro`), the title dialog waits and draws `title.svg` instead of starting the scenario.
 
-use engine::{Engine, Pictures};
+use engine::{Engine, Input, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -151,4 +151,36 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     assert_eq!(glows[0], Some(1.0));
     assert_eq!(glows[15], Some(0.0));
     assert_eq!(glows[30], Some(1.0));
+}
+
+#[test]
+fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.g_pro = true;
+    engine.step(&mut Ignore, &mut Title).unwrap();
+
+    // Data Load's hit box centre (640, 480.5 of 1280x720) on the display.
+    engine
+        .input(Input::Tap {
+            x: 640.0 * 0.75,
+            y: 480.5f32.mul_add(0.75, 2.0),
+        })
+        .unwrap();
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    assert!(engine.title.is_some());
+    assert_eq!(engine.missing, [(1, "title: load not yet".to_owned())]);
+
+    engine.input(Input::Forward).unwrap();
+    engine.input(Input::Back).unwrap();
+    assert_eq!(
+        engine.title.as_ref().map(|title| title.focus),
+        Some(title::Button::NewGame)
+    );
+    engine.input(Input::Confirm).unwrap();
+    for _ in 0..3 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(engine.title.is_none());
+    assert_eq!(engine.page, [7], "the scenario's first message");
 }

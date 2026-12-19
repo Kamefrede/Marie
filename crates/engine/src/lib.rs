@@ -182,6 +182,21 @@ pub struct LateStart {
     pub frames: u64,
 }
 
+/// What the player does, from a pad, keys, a touch screen or a mouse. Points are display pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    /// The pointer moves over the display.
+    Hover { x: f32, y: f32 },
+    /// A touch or a left click.
+    Tap { x: f32, y: f32 },
+    /// Left, Up: focus back.
+    Back,
+    /// Right, Down, Tab: focus forward.
+    Forward,
+    /// Return, Space, Z; Cross on a Western Vita.
+    Confirm,
+}
+
 /// Why a run stopped.
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
@@ -309,6 +324,47 @@ impl<'a> Engine<'a> {
     pub fn answer(&mut self, picked: u32, sink: &mut impl Sink) -> Result<(), String> {
         let value = self.natives.answer(picked, sink)?;
         self.vm.set_result(value).map_err(|error| error.to_string())
+    }
+
+    /// Takes one input before the next step. Only the title answers so far; elsewhere input is ignored, as headless
+    /// runs advance key waits on their own.
+    ///
+    /// # Errors
+    /// When a pressed button's label does not exist.
+    pub fn input(&mut self, input: Input) -> Result<(), String> {
+        let Some(title) = &mut self.title else {
+            return Ok(());
+        };
+        let pressed = match input {
+            Input::Hover { x, y } => {
+                let focus = title.focus;
+                title.set(self.frame, focus, TitleScreen::at(x, y));
+                None
+            }
+            Input::Tap { x, y } => TitleScreen::at(x, y),
+            Input::Back | Input::Forward => {
+                let focus = title.step_focus(input == Input::Forward);
+                let over = title.over;
+                title.set(self.frame, focus, over);
+                None
+            }
+            Input::Confirm => Some(title.focus),
+        };
+        let Some(button) = pressed else {
+            return Ok(());
+        };
+        match title::press(button) {
+            title::Action::PlayLabel { label, .. } => {
+                self.title = None;
+                self.vm
+                    .start_label(label)
+                    .map_err(|error| error.to_string())?;
+            }
+            title::Action::NotYet(button) => self
+                .missing
+                .push((self.frame, format!("title: {} not yet", button.id()))),
+        }
+        Ok(())
     }
 
     /// Runs one frame and returns its draw list.
