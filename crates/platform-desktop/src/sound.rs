@@ -194,13 +194,16 @@ impl Sound {
     }
 
     /// Decodes BGM a packet at a time, reading a chunk whenever the decoder runs out of whole pages, until a second
-    /// is queued or the file ends.
+    /// is queued, the ring has no room for a packet, or the file ends. Frames of a restarted track stay in the ring
+    /// until the next mix, so `queued` alone can let a packet overflow it.
     fn feed_bgm(&mut self) -> Result<(), String> {
         let Some(bgm) = &mut self.bgm else {
             return Ok(());
         };
         let size = u64::from(bgm.entry.size);
-        while self.feeder.queued(Channel::Bgm) < RATE as usize {
+        while self.feeder.queued(Channel::Bgm) < RATE as usize
+            && self.feeder.free(Channel::Bgm) >= codec::MAX_PACKET_FRAMES
+        {
             match bgm
                 .stream
                 .decode_packet()
