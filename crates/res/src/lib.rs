@@ -2,6 +2,8 @@
 //! first. The platform owns the I/O thread and the clock: it runs [`Queue::serve`] on its thread and passes times in.
 //! Times are microseconds on the caller's clock.
 
+pub mod pack;
+
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};

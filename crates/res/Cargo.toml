@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 format = { path = "../format" }
+lz4_flex = "0.11"
 
 [lints]
 workspace = true

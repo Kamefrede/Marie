@@ -943,6 +943,7 @@ name = "res"
 version = "0.1.0"
 dependencies = [
  "format",
+ "lz4_flex",
 ]
 
 [[package]]

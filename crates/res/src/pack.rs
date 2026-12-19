@@ -1,0 +1,191 @@
+//! Reading a picture pack (`format::pack`) in one pass: the bytes arrive in order, chunk by chunk, and each tile is
+//! LZ4-inflated straight into texture memory as soon as its whole block has arrived.
+
+use format::pack::{Pack, Tile};
+
+use crate::Storage;
+use format::libp::Entry;
+
+/// Where each tile's texture starts in texture memory: GXM wants 16-byte aligned texels.
+const TEXTURE_ALIGN: usize = 16;
+
+/// One tile inflated into texture memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    pub offset: usize,
+    pub tile: Tile,
+}
+
+/// A pack being read: feed it the file's bytes in order with [`PackLoad::push`].
+pub struct PackLoad {
+    file: Vec<u8>,
+    len: usize,
+    pack: Option<Pack>,
+    placed: Vec<Placed>,
+    memory_used: usize,
+}
+
+impl PackLoad {
+    /// A load of a pack file `len` bytes long.
+    #[must_use]
+    pub fn new(len: usize) -> Self {
+        Self {
+            file: Vec::with_capacity(len),
+            len,
+            pack: None,
+            placed: Vec::new(),
+            memory_used: 0,
+        }
+    }
+
+    /// Appends the file's next bytes, then inflates every tile whose LZ4 block is now whole into `memory`, after the
+    /// tiles already placed. Returns how many tiles this chunk completed.
+    ///
+    /// # Errors
+    /// When the bytes run past the file's length, the header is malformed, a tile does not fit `memory` or its
+    /// block does not inflate to its texture's length.
+    pub fn push(&mut self, chunk: &[u8], memory: &mut [u8]) -> Result<usize, String> {
+        if self.file.len() + chunk.len() > self.len {
+            return Err("pack bytes past the file's length".to_owned());
+        }
+        self.file.extend_from_slice(chunk);
+        if self.pack.is_none() {
+            match Pack::parse(&self.file, self.len) {
+                Ok(pack) => self.pack = Some(pack),
+                Err(format::pack::Error::Truncated) if self.file.len() < self.len => return Ok(0),
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        let Some(pack) = &self.pack else {
+            return Ok(0);
+        };
+        let before = self.placed.len();
+        for &tile in &pack.tiles[before..] {
+            let start = tile.offset as usize;
+            let Some(block) = self.file.get(start..start + tile.compressed_len as usize) else {
+                break;
+            };
+            let offset = self.memory_used.next_multiple_of(TEXTURE_ALIGN);
+            let texture = memory
+                .get_mut(offset..offset + tile.texture_len())
+                .ok_or("texture memory full")?;
+            let inflated = lz4_flex::block::decompress_into(block, texture)
+                .map_err(|error| format!("tile {}: {error}", self.placed.len()))?;
+            if inflated != texture.len() {
+                return Err(format!(
+                    "tile {} inflated to {inflated} of {} bytes",
+                    self.placed.len(),
+                    texture.len()
+                ));
+            }
+            self.memory_used = offset + inflated;
+            self.placed.push(Placed { offset, tile });
+        }
+        Ok(self.placed.len() - before)
+    }
+
+    /// Every tile is in texture memory.
+    #[must_use]
+    pub fn done(&self) -> bool {
+        self.pack
+            .as_ref()
+            .is_some_and(|pack| pack.tiles.len() == self.placed.len())
+    }
+
+    #[must_use]
+    pub const fn pack(&self) -> Option<&Pack> {
+        self.pack.as_ref()
+    }
+
+    /// The tiles inflated so far, in the pack's tile order.
+    #[must_use]
+    pub fn placed(&self) -> &[Placed] {
+        &self.placed
+    }
+}
+
+/// Install-folder files read as they are, with no cipher: `Entry::archive` names the file, as [`Storage`] numbers
+/// them, and `Entry::offset` is 0.
+pub struct Plain<S>(pub S);
+
+impl<S: Storage> crate::Source for Plain<S> {
+    fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String> {
+        let left = u64::from(entry.size).saturating_sub(start);
+        let len = len.min(usize::try_from(left).unwrap_or(usize::MAX));
+        let mut bytes = vec![0; len];
+        self.0
+            .read_at(entry.archive, entry.offset + start, &mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use format::pack::{BlockFormat, EMPTY};
+
+    use super::*;
+
+    /// A two-tile pack: a 4x4 BC1 tile (one block, 8 bytes) and an 8x4 BC3 tile (two blocks, 32 bytes).
+    fn sample() -> (Vec<u8>, Vec<Vec<u8>>) {
+        let textures = vec![(1..=8).collect::<Vec<u8>>(), vec![7; 32]];
+        let blocks: Vec<Vec<u8>> = textures
+            .iter()
+            .map(|texture| lz4_flex::block::compress(texture))
+            .collect();
+        let mut offset = Pack::header_len(2, 2, 2);
+        let mut tiles = Vec::new();
+        for ((width, format), block) in [(4, BlockFormat::Bc1), (8, BlockFormat::Bc3)]
+            .into_iter()
+            .zip(&blocks)
+        {
+            tiles.push(Tile {
+                width,
+                height: 4,
+                format,
+                offset: u32::try_from(offset).unwrap(),
+                compressed_len: u32::try_from(block.len()).unwrap(),
+            });
+            offset += block.len();
+        }
+        let pack = Pack {
+            cols: 2,
+            rows: 2,
+            grid: vec![0, 1, EMPTY, 0],
+            tiles,
+        };
+        let mut file = pack.header();
+        file.extend(blocks.concat());
+        (file, textures)
+    }
+
+    #[test]
+    fn tiles_inflate_as_their_blocks_arrive_whatever_the_chunk_size() {
+        let (file, textures) = sample();
+        for chunk in [1, 7, 64, file.len()] {
+            let mut memory = vec![0; 256];
+            let mut load = PackLoad::new(file.len());
+            let mut completed = 0;
+            for bytes in file.chunks(chunk) {
+                completed += load.push(bytes, &mut memory).unwrap();
+            }
+            assert!(load.done());
+            assert_eq!(completed, 2);
+            let placed = load.placed();
+            assert_eq!((placed[0].offset, placed[1].offset), (0, 16));
+            assert_eq!(&memory[..8], textures[0].as_slice());
+            assert_eq!(&memory[16..48], textures[1].as_slice());
+            assert_eq!(load.pack().unwrap().grid, [0, 1, EMPTY, 0]);
+        }
+    }
+
+    #[test]
+    fn a_tile_past_texture_memory_is_an_error() {
+        let (file, _) = sample();
+        let mut memory = vec![0; 20];
+        let mut load = PackLoad::new(file.len());
+        assert_eq!(
+            load.push(&file, &mut memory),
+            Err("texture memory full".to_owned())
+        );
+    }
+}
