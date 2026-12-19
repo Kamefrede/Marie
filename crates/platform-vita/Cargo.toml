@@ -28,6 +28,7 @@ vitasdk-sys = { version = "0.3.3", features = [
     "SceAudio_stub",
     "SceAudiodec_stub",
     "SceAvPlayer_stub",
+    "SceCtrl_stub",
     "SceDisplay_stub",
     "SceGxm_stub",
     "SceIofilemgr_stub",
@@ -36,4 +37,5 @@ vitasdk-sys = { version = "0.3.3", features = [
     "SceLibKernel_stub",
     "SceSysmem_stub",
     "SceSysmodule_stub",
+    "SceTouch_stub",
 ] }

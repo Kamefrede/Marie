@@ -6,6 +6,7 @@ mod audio_out;
 mod audiodec;
 mod clib;
 mod gxm;
+mod input;
 mod jpeg;
 mod memory;
 mod movie;
@@ -24,6 +25,7 @@ pub use clib::{decode_png, decode_webp, decode_webp_into};
 pub use gxm::{
     DrawProbe, Filter, ProgramsId, QuadId, Renderer, TexelFormat, TextureId, TextureMemory,
 };
+pub use input::{Buttons, Controls, Sample};
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
 pub use memory::{Free, free_memory};
 pub use movie::{AudioFormat, AudioReport, Movie, VideoFrame};
