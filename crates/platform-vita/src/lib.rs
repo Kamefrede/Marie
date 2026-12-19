@@ -21,6 +21,7 @@ pub use gxm::{
     DrawProbe, Filter, ProgramsId, QuadId, Renderer, TexelFormat, TextureId, TextureMemory,
 };
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
+pub use memory::{Free, free_memory};
 pub use movie::{AudioFormat, AudioReport, Movie, VideoFrame};
 #[cfg(feature = "shacccg")]
 pub use shacccg::{ShaderCompiler, Stage};

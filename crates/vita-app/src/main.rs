@@ -8,6 +8,7 @@
 
 #[cfg(target_os = "vita")]
 mod vita {
+    use std::cell::Cell;
     use std::collections::HashMap;
     use std::fs::{self, File};
     use std::io::{BufWriter, Write as _};
@@ -22,12 +23,12 @@ mod vita {
     use format::svg;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
-        Archives, Renderer, TexelFormat, TextureMemory, exit_process, log, place_current_thread,
-        process_time_us,
+        Archives, Renderer, TexelFormat, TextureMemory, exit_process, free_memory, log,
+        place_current_thread, process_time_us,
     };
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
-    use res::{Chunk, Queue, Source as _, Storage, Vfs};
+    use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -286,6 +287,9 @@ mod vita {
         queue: Arc<Queue>,
         packs: Packs,
         chunks: mpsc::Receiver<Chunk>,
+        /// The tag of the last pack request; each request takes a new one, so a failed request's late chunks are told
+        /// apart from the next request's even when both use the same pack slot.
+        tag: Cell<u32>,
         rgba: Vec<u8>,
     }
 
@@ -386,22 +390,25 @@ mod vita {
                 offset: 0,
                 size,
             };
+            let tag = self.tag.get().wrapping_add(1);
+            self.tag.set(tag);
             let now = process_time_us();
-            self.queue.request(u32::from(slot), entry, now, 0, now);
-            let inflated = self.receive(path, size);
+            self.queue.request(tag, entry, now, 0, now);
+            let inflated = self.receive(path, size, tag);
+            if inflated.is_err() {
+                self.queue.cancel(tag);
+            }
             self.packs.0.lock().unwrap_or_else(PoisonError::into_inner)[usize::from(slot)] = None;
             inflated
         }
 
-        fn receive(&self, path: &str, size: u32) -> Result<Inflated, String> {
+        fn receive(&self, path: &str, size: u32, tag: u32) -> Result<Inflated, String> {
             let size = usize::try_from(size).map_err(|error| error.to_string())?;
             let mut load = PackLoad::new(size);
             let mut file = Vec::with_capacity(size);
             let mut memory = None;
             loop {
-                let chunk = self
-                    .chunks
-                    .recv()
+                let chunk = next_chunk(&self.chunks, tag)
                     .map_err(|_| "the I/O thread stopped".to_owned())?;
                 let bytes = chunk.bytes.map_err(|error| format!("{path}: {error}"))?;
                 file.extend_from_slice(&bytes);
@@ -547,6 +554,7 @@ mod vita {
             queue,
             packs,
             chunks,
+            tag: Cell::new(0),
             rgba: Vec::new(),
         };
         std::thread::spawn(move || {
@@ -611,8 +619,46 @@ mod vita {
         Ok(())
     }
 
+    /// Frames between two rows of `memory.csv`.
+    const MEMORY_EVERY: u64 = 500;
+
+    fn write_memory(out: &mut impl std::io::Write, frame: &str) -> Result<(), String> {
+        let free = free_memory().map_err(|error| error.to_string())?;
+        let row = format!(
+            "{frame},{},{},{},{},{}",
+            free.user, free.cdram, free.phycont, free.heap_arena, free.heap_used
+        );
+        log(&format!("marie: memory {row}"));
+        // Flushed per row: a run stopped from outside still leaves every row written so far.
+        writeln!(out, "{row}")
+            .and_then(|()| out.flush())
+            .map_err(|error| error.to_string())
+    }
+
+    /// `memory.csv` with its header and the boot row.
+    fn memory_csv() -> Result<BufWriter<File>, String> {
+        let mut memory = create(&format!("{OUT}/memory.csv"))?;
+        writeln!(memory, "frame,user,cdram,phycont,heap_arena,heap_used")
+            .map_err(|error| error.to_string())?;
+        write_memory(&mut memory, "boot")?;
+        Ok(memory)
+    }
+
+    fn sample_memory(memory: &mut BufWriter<File>, frame: u64) -> Result<(), String> {
+        if !frame.is_multiple_of(MEMORY_EVERY) {
+            return Ok(());
+        }
+        write_memory(memory, &frame.to_string())
+    }
+
+    fn close_memory(mut memory: BufWriter<File>, frame: u64) -> Result<(), String> {
+        write_memory(&mut memory, &frame.to_string())?;
+        memory.flush().map_err(|error| error.to_string())
+    }
+
     fn run() -> Result<String, String> {
         prepare()?;
+        let mut memory = memory_csv()?;
         let (mut loader, white, vfs) = new_loader()?;
         let exec =
             Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
@@ -644,6 +690,7 @@ mod vita {
             if let Some(end) = &engine.end {
                 break format!("{end:?}");
             }
+            sample_memory(&mut memory, frame)?;
             loader.load_us = 0;
             let started = process_time_us();
             let list = engine.step(&mut writer, &mut loader)?;
@@ -698,6 +745,7 @@ mod vita {
             .and_then(|mut out| out.flush())
             .map_err(|error| error.to_string())?;
         write_defects(&mut changes, &engine)?;
+        close_memory(memory, engine.frame)?;
         times.flush().map_err(|error| error.to_string())?;
         changes.flush().map_err(|error| error.to_string())?;
         Ok(format!(

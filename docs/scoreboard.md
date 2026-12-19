@@ -30,4 +30,4 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 |---|---|---|
 | Frame | 33.3 ms, locked 30 fps (60 where it fits) | CLAUDE.md |
 | Scene change | loading hidden inside the transition; fades play in full; a late start is a logged defect, target zero | plan, step 1 |
-| Memory | not measured yet | hardware session 1 |
+| Memory | main memory (`ScePhyMemPartGame`) 256 MiB, 365 MiB with `ATTRIBUTE2=12` (now set); newlib takes a 128 MiB heap block from it at boot (19 MiB in use at frame 600), so free at boot is 125 → 234 MiB; CDRAM 112 MiB free at boot (textures use none yet); phycont 26 MiB; picture textures are not freed yet (148.6 MiB by frame 6,170 on the desktop count), eviction pending | Vita3K `memory.csv` (eviction-2); hardware session 1 ran out at 114 MiB of textures without `ATTRIBUTE2` |

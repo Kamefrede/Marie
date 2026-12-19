@@ -7,7 +7,7 @@ pub mod picture;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 
 use format::cfi::{BLOCK, RotateKey};
 use format::libp::{Entry, Header, IndexBuilder, MergedIndex};
@@ -90,6 +90,21 @@ impl<S: Storage> Source for Vfs<S> {
         let end = u64::from(entry.size).saturating_sub(start);
         bytes.truncate(usize::try_from(end).unwrap_or(usize::MAX));
         Ok(bytes)
+    }
+}
+
+/// The next chunk of request `tag` from the channel [`Queue::serve`]'s sink feeds.
+///
+/// Chunks of other tags are dropped: they belong to requests that failed and were cancelled after the I/O thread had already served them.
+///
+/// # Errors
+/// When the I/O thread stopped.
+pub fn next_chunk(chunks: &mpsc::Receiver<Chunk>, tag: u32) -> Result<Chunk, mpsc::RecvError> {
+    loop {
+        let chunk = chunks.recv()?;
+        if chunk.tag == tag {
+            return Ok(chunk);
+        }
     }
 }
 
@@ -339,6 +354,41 @@ mod tests {
         queue.request(1, entry(10), 5, 0, 0);
         queue.cancel(9);
         assert_eq!(drain(&queue), [(1, 0, 5)]);
+    }
+
+    struct Zeros;
+
+    impl Source for Zeros {
+        fn read(&self, _: Entry, _: u64, len: usize) -> Result<Vec<u8>, String> {
+            Ok(vec![0; len])
+        }
+    }
+
+    #[test]
+    fn a_failed_request_leaves_no_chunks_for_the_next() {
+        let queue = std::sync::Arc::new(Queue::new(64));
+        let (sink, chunks) = mpsc::channel();
+        let io = {
+            let queue = std::sync::Arc::clone(&queue);
+            std::thread::spawn(move || queue.serve(&Zeros, || 0, |chunk| drop(sink.send(chunk))))
+        };
+        queue.request(1, entry(256), 0, 0, 0);
+        assert_eq!(next_chunk(&chunks, 1).map(|chunk| chunk.index), Ok(0));
+        // The consumer fails here (its texture allocation, on the Vita) and cancels the rest of request 1.
+        queue.cancel(1);
+        queue.request(2, entry(100), 0, 0, 0);
+        // 100 bytes read as whole cipher blocks: 64 and 48.
+        let mut served = Vec::new();
+        loop {
+            let chunk = next_chunk(&chunks, 2).expect("the I/O thread runs");
+            served.push((chunk.tag, chunk.index, chunk.bytes.map(|bytes| bytes.len())));
+            if chunk.last {
+                break;
+            }
+        }
+        assert_eq!(served, [(2, 0, Ok(64)), (2, 1, Ok(48))]);
+        queue.close();
+        io.join().expect("the I/O thread ends");
     }
 
     #[test]

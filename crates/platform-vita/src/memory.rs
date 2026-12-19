@@ -5,9 +5,10 @@ use core::ffi::{c_int, c_uint, c_void};
 use vitasdk_sys::{
     SCE_GXM_MEMORY_ATTRIB_READ, SCE_GXM_MEMORY_ATTRIB_RW, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
     SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-    sceGxmMapFragmentUsseMemory, sceGxmMapMemory, sceGxmMapVertexUsseMemory,
-    sceGxmUnmapFragmentUsseMemory, sceGxmUnmapMemory, sceGxmUnmapVertexUsseMemory,
-    sceKernelAllocMemBlock, sceKernelFreeMemBlock, sceKernelGetMemBlockBase,
+    SceKernelFreeMemorySizeInfo, sceGxmMapFragmentUsseMemory, sceGxmMapMemory,
+    sceGxmMapVertexUsseMemory, sceGxmUnmapFragmentUsseMemory, sceGxmUnmapMemory,
+    sceGxmUnmapVertexUsseMemory, sceKernelAllocMemBlock, sceKernelFreeMemBlock,
+    sceKernelGetFreeMemorySize, sceKernelGetMemBlockBase,
 };
 
 use crate::{Error, check};
@@ -17,6 +18,62 @@ unsafe extern "C" {
     pub fn malloc(size: usize) -> *mut c_void;
     pub fn memalign(alignment: usize, size: usize) -> *mut c_void;
     pub fn free(pointer: *mut c_void);
+    fn mallinfo() -> Mallinfo;
+}
+
+/// newlib's `struct mallinfo` (`malloc.h`).
+#[repr(C)]
+struct Mallinfo {
+    arena: usize,
+    _ordblks: usize,
+    _smblks: usize,
+    _hblks: usize,
+    _hblkhd: usize,
+    _usmblks: usize,
+    _fsmblks: usize,
+    uordblks: usize,
+    _fordblks: usize,
+    _keepcost: usize,
+}
+
+/// Free bytes in each of the app's memory pools, and how much of newlib's heap block malloc has taken.
+pub struct Free {
+    /// Main memory (`ScePhyMemPartGame`), which also holds newlib's heap block.
+    pub user: u32,
+    pub cdram: u32,
+    pub phycont: u32,
+    /// Bytes malloc took from newlib's heap block so far (`mallinfo().arena`).
+    pub heap_arena: usize,
+    /// Bytes allocated through malloc now (`mallinfo().uordblks`).
+    pub heap_used: usize,
+}
+
+/// The free memory of every pool, from `sceKernelGetFreeMemorySize` and newlib's `mallinfo`.
+///
+/// # Errors
+/// The failing SCE call.
+pub fn free_memory() -> Result<Free, Error> {
+    let mut info = SceKernelFreeMemorySizeInfo {
+        size: c_int::try_from(core::mem::size_of::<SceKernelFreeMemorySizeInfo>())
+            .map_err(|_| Error::Invalid("free memory info size"))?,
+        size_user: 0,
+        size_cdram: 0,
+        size_phycont: 0,
+    };
+    // SAFETY: `info` is a valid, writable struct whose size word is set, as the call requires.
+    check("sceKernelGetFreeMemorySize", unsafe {
+        sceKernelGetFreeMemorySize(&raw mut info)
+    })?;
+    // SAFETY: mallinfo reads newlib's allocator state under its own lock and returns it by value.
+    let heap = unsafe { mallinfo() };
+    let bytes = |size: c_int| u32::try_from(size).unwrap_or(0);
+    Ok(Free {
+        user: bytes(info.size_user),
+        cdram: bytes(info.size_cdram),
+        phycont: bytes(info.size_phycont),
+        heap_arena: heap.arena,
+        heap_used: heap.uordblks,
+    })
 }
 
 /// Where a block lives: video memory (256 KiB units), uncached main memory (4 KiB units) or physically contiguous
