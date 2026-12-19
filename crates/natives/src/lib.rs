@@ -14,6 +14,9 @@ use vm::{DATA_BASE, Outcome};
 const MESSAGE_PAGE: u32 = 220;
 const MESSAGE_PAUSE: u32 = 221;
 const MESSAGE_WAIT: u32 = 106;
+/// `_ms_message` appends a message to the window's page; `_ms_clear` empties the page.
+const MESSAGE_APPEND: u32 = 224;
+const MESSAGE_CLEAR: u32 = 222;
 /// The choice messages: open, one option each, show. An option word carries `OPTION_ENABLED` when it can be picked.
 const MESSAGE_CHOICE_OPEN: u32 = 115;
 const MESSAGE_CHOICE_OPTION: u32 = 116;
@@ -72,6 +75,10 @@ pub enum Command {
     },
     /// `<charclear>`: every character goes.
     CharClear,
+    /// `_ms_message`: message `index` joins the page.
+    Message(u32),
+    /// `_ms_clear`: the page empties.
+    MessageClear,
 }
 
 /// Something the natives saw and the scene does not take yet.
@@ -285,6 +292,11 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                     }
                 }
                 MESSAGE_CHOICE_SHOW => self.shown = self.options.take(),
+                MESSAGE_APPEND => match rest {
+                    [_, index, ..] => self.commands.push(Command::Message(*index)),
+                    _ => self.count(Unknown::Message(MESSAGE_APPEND)),
+                },
+                MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
                 other => self.count(Unknown::Message(other)),
             },
             _ => self.count(Unknown::Native(function.name.clone())),

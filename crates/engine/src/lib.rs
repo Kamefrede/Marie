@@ -192,6 +192,10 @@ pub struct Engine<'a> {
     pub late_starts: Vec<LateStart>,
     /// Layer and character commands applied late: frame applied, what, frames late.
     pub late_layers: Vec<(u64, String, u64)>,
+    /// The message indices on the window's page, in arrival order.
+    pub page: Vec<u32>,
+    /// Pages cleared since the platform last took them.
+    pub pages: Vec<Vec<u32>>,
 }
 
 impl<'a> Engine<'a> {
@@ -227,6 +231,8 @@ impl<'a> Engine<'a> {
             run_changes: 0,
             late_starts: Vec::new(),
             late_layers: Vec::new(),
+            page: Vec::new(),
+            pages: Vec::new(),
         })
     }
 
@@ -339,7 +345,11 @@ impl<'a> Engine<'a> {
                         None => continue,
                     }
                 }
-                Command::Layer { src: None, .. } | Command::LayerClear | Command::CharClear => {
+                Command::Layer { src: None, .. }
+                | Command::LayerClear
+                | Command::CharClear
+                | Command::Message(_)
+                | Command::MessageClear => {
                     requested -= 1;
                     continue;
                 }
@@ -573,6 +583,16 @@ impl<'a> Engine<'a> {
                     self.charas.clear();
                     true
                 }
+                Command::Message(index) => {
+                    self.page.push(*index);
+                    true
+                }
+                Command::MessageClear => {
+                    if !self.page.is_empty() {
+                        self.pages.push(std::mem::take(&mut self.page));
+                    }
+                    true
+                }
                 Command::Layer { .. } => self.layer(&command, time, pictures),
                 Command::Char { .. } => self.chara(&command, time, pictures),
                 Command::Cg { src, mask, ms } => self.cg(src, mask.as_deref(), *ms, time, pictures),
@@ -606,7 +626,10 @@ impl<'a> Engine<'a> {
                     self.late_layers
                         .push((self.frame, format!("character {name}"), frames));
                 }
-                Command::LayerClear | Command::CharClear => {}
+                Command::LayerClear
+                | Command::CharClear
+                | Command::Message(_)
+                | Command::MessageClear => {}
             }
         }
     }
