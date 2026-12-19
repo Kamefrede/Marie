@@ -7,8 +7,12 @@
 //!   object (`[widget+0x1c]`) holds the rect at `+0x64`, `count` 0x38-byte records at `+0x84`, count at `+0x88`. A
 //!   `text_page` event lists every record: code point, pen box, ink box, unscaled size. It is logged once per widget
 //!   until the records change, so a page re-formatted with the same layout logs once.
+//!   In skip mode the engine re-formats the page every frame. So the `text_font`, `text_wrap` and `text_tex` events of a
+//!   format are held until it returns and dropped when the page is unchanged; the next `text_page` of that object counts the
+//!   dropped formats in `reformats`.
 //! - `0x671290` (wrap, `(text, ?, width)`) runs inside a format: `text_wrap` gives the width it breaks at.
-//! - `0x671030` (layout font, `(?, size)`) creates the font at `trunc(size × [0x7bd678])`: `text_font` on each change.
+//! - `0x671030` (layout font, `(?, size)`) creates the font at `trunc(size × [0x7bd678])`: `text_font` on every call inside a
+//!   format, outside one on each change.
 //! - `0x533c00` (`TextTex` factory, `(code point*, size, font, flags)`): `text_tex` with the bitmap size, tagged with the
 //!   page when a format is running; outside a format, once per code point and size.
 //! - `0x62eb80` (one glyph draw, `(record*, texture, …)`) sets the record for `0x515720` (quad draw, `(dest*, src*,
@@ -17,7 +21,7 @@
 //!   world matrix changes. The view, projection and viewport go in a `text_camera` event when they change.
 #![allow(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -66,8 +70,8 @@ static AT: OnceLock<fn(usize) -> usize> = OnceLock::new();
 #[derive(Default)]
 struct State {
     pages: u32,
-    /// Per text object, the signature of the records last logged.
-    page_of_object: HashMap<usize, u64>,
+    /// Per text object, the signature of the records last logged and the formats dropped since.
+    page_of_object: HashMap<usize, (u64, u32)>,
     /// Per record address, its page and index, so a draw names the glyph it draws.
     record_page: HashMap<usize, (u32, usize, u16)>,
     /// Per record address, the signature of the quad last logged.
@@ -84,6 +88,25 @@ thread_local! {
     /// The page a running format will get, or 0 outside a format.
     static FORMATTING: Cell<u32> = const { Cell::new(0) };
     static DRAWING: Cell<usize> = const { Cell::new(0) };
+    /// The running format's `text_font`, `text_wrap` and `text_tex` events, logged only when its page is new.
+    static HELD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Logs an event, or holds it while a format runs.
+fn event_in_format(page: u32, fields: String) {
+    if page == 0 {
+        trace::event(&fields);
+    } else {
+        HELD.with_borrow_mut(|held| held.push(fields));
+    }
+}
+
+fn release_held(log: bool) {
+    for fields in HELD.take() {
+        if log {
+            trace::event(&fields);
+        }
+    }
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -171,17 +194,20 @@ extern "C" fn format_hook(widget: usize) {
     FORMATTING.with(|formatting| formatting.set(page));
     detour.original().call(widget);
     FORMATTING.with(|formatting| formatting.set(0));
-    log_page(widget, page);
+    let logged = log_page(widget, page);
+    release_held(logged);
 }
 
-fn log_page(widget: usize, page: u32) {
+/// Logs the page a format produced unless its object already shows the same records; returns whether the format's
+/// held events are logged too.
+fn log_page(widget: usize, page: u32) -> bool {
     if widget == 0 {
-        return;
+        return true;
     }
     // SAFETY: the widget the engine just formatted; `+0x1c` is its text object.
     let object: usize = unsafe { read(widget + 0x1c) };
     if object == 0 {
-        return;
+        return true;
     }
     // SAFETY: the text object's rect at `+0x64` (RECT), records at `+0x84`, count at `+0x88`, as `0x62dd30` writes them.
     let (rect, records, count) = unsafe {
@@ -193,7 +219,7 @@ fn log_page(widget: usize, page: u32) {
     };
     let count = usize::try_from(count).unwrap_or(0).min(MAX_RECORDS);
     if records == 0 {
-        return;
+        return true;
     }
     let glyphs: Vec<[i32; 10]> = (0..count)
         .map(|index| {
@@ -221,18 +247,18 @@ fn log_page(widget: usize, page: u32) {
         .chain(glyphs.iter().flatten())
         .map(|&value| value.cast_unsigned());
     let sig = signature(words);
-    let new = with_state(|state| {
+    let reformats = with_state(|state| {
         for (index, glyph) in glyphs.iter().enumerate() {
             let code = u16::try_from(glyph[0]).unwrap_or(0);
             state
                 .record_page
                 .insert(records + index * RECORD_SIZE, (page, index, code));
         }
-        state.page_of_object.insert(object, sig) != Some(sig)
+        changed_page(&mut state.page_of_object, object, sig)
     });
-    if !new {
-        return;
-    }
+    let Some(reformats) = reformats else {
+        return false;
+    };
     let mut list = String::new();
     for glyph in &glyphs {
         if !list.is_empty() {
@@ -241,9 +267,26 @@ fn log_page(widget: usize, page: u32) {
         let _ = write!(list, "[{}]", glyph.map(|value| value.to_string()).join(","));
     }
     trace::event(&format!(
-        "\"ev\":\"text_page\",\"page\":{page},\"object\":\"{object:#x}\",\"rect\":[{},{},{},{}],\"count\":{count},\"glyphs\":[{list}]",
+        "\"ev\":\"text_page\",\"page\":{page},\"object\":\"{object:#x}\",\"rect\":[{},{},{},{}],\"count\":{count},\"reformats\":{reformats},\"glyphs\":[{list}]",
         rect[0], rect[1], rect[2], rect[3]
     ));
+    true
+}
+
+/// `None` when `sig` repeats the object's last logged page, counting the repeat; else records `sig` as logged and
+/// returns the repeats dropped since the last one.
+fn changed_page(pages: &mut HashMap<usize, (u64, u32)>, object: usize, sig: u64) -> Option<u32> {
+    match pages.get_mut(&object) {
+        Some((logged, reformats)) if *logged == sig => {
+            *reformats += 1;
+            None
+        }
+        last => {
+            let reformats = last.map_or(0, |(_, reformats)| *reformats);
+            pages.insert(object, (sig, 0));
+            Some(reformats)
+        }
+    }
 }
 
 extern "C" fn wrap_hook(text: usize, second: usize, width: i32) {
@@ -251,9 +294,10 @@ extern "C" fn wrap_hook(text: usize, second: usize, width: i32) {
         .get()
         .expect("the detour is stored before it is enabled");
     let page = FORMATTING.with(Cell::get);
-    trace::event(&format!(
-        "\"ev\":\"text_wrap\",\"page\":{page},\"width\":{width}"
-    ));
+    event_in_format(
+        page,
+        format!("\"ev\":\"text_wrap\",\"page\":{page},\"width\":{width}"),
+    );
     detour.original().call(text, second, width);
 }
 
@@ -264,13 +308,16 @@ extern "C" fn font_hook(first: usize, size: i32) {
     // SAFETY: the layout scale, an f32 in `.data`.
     let scale: f32 = unsafe { read(at(LAYOUT_SCALE)) };
     let key = (size, scale.to_bits());
-    if with_state(|state| state.font.replace(key) != Some(key)) {
+    let page = FORMATTING.with(Cell::get);
+    if page != 0 || with_state(|state| state.font.replace(key) != Some(key)) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
         let pixels = (size as f32 * scale) as i32;
-        trace::event(&format!(
-            "\"ev\":\"text_font\",\"page\":{},\"size\":{size},\"scale\":{scale},\"pixels\":{pixels}",
-            FORMATTING.with(Cell::get)
-        ));
+        event_in_format(
+            page,
+            format!(
+                "\"ev\":\"text_font\",\"page\":{page},\"size\":{size},\"scale\":{scale},\"pixels\":{pixels}"
+            ),
+        );
     }
     detour.original().call(first, size);
 }
@@ -290,9 +337,12 @@ extern "C" fn text_tex_hook(text: *const u16, size: i32, font: usize, flags: usi
     if page == 0 && !with_state(|state| state.loose_textures.insert((code, size))) {
         return texture;
     }
-    trace::event(&format!(
-        "\"ev\":\"text_tex\",\"page\":{page},\"code_point\":{code},\"size\":{size},\"texture\":\"{texture:#x}\"",
-    ));
+    event_in_format(
+        page,
+        format!(
+            "\"ev\":\"text_tex\",\"page\":{page},\"code_point\":{code},\"size\":{size},\"texture\":\"{texture:#x}\"",
+        ),
+    );
     texture
 }
 
@@ -415,4 +465,32 @@ fn log_quad(record: usize, dest: *const f32, src: *const f32) {
         src[3],
         floats(&world)
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::changed_page;
+
+    #[test]
+    fn skip_mode_reformats_log_once_and_are_counted_on_the_next_page() {
+        let mut pages = HashMap::new();
+        let logged: Vec<(usize, u64, u32)> = [
+            (1, 7),
+            (1, 7),
+            (2, 7),
+            (1, 7),
+            (1, 7),
+            (1, 9),
+            (1, 9),
+            (1, 7),
+        ]
+        .into_iter()
+        .filter_map(|(object, sig)| {
+            changed_page(&mut pages, object, sig).map(|reformats| (object, sig, reformats))
+        })
+        .collect();
+        assert_eq!(logged, [(1, 7, 0), (2, 7, 0), (1, 9, 3), (1, 7, 1)]);
+    }
 }
