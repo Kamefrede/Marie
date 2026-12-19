@@ -947,7 +947,9 @@ impl<'a> Engine<'a> {
                     }
                     pictures.picture(src)
                 }
-                Command::Layer { src: Some(src), .. } => pictures.picture(src),
+                Command::Layer { src: Some(src), .. } => {
+                    story_source(src, 0, pictures).map(|_| None)
+                }
                 Command::Char {
                     name,
                     dress,

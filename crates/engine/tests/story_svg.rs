@@ -87,8 +87,9 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
 }
 
-/// `main`: the story layer `anim?id=7`, then message 0 revealed by `_ms_out` and a key wait, then the end.
-fn exec() -> Exec {
+/// `main`: the story layer `anim?id=7`, then message 0 revealed by `_ms_out` and a key wait, then the end; with
+/// `layer_last`, the layer comes after the key wait.
+fn exec(layer_last: bool) -> Exec {
     let messages: Vec<u8> = "xx\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let tag = "<layer id='1' src='anim?id=7'>";
     let data: Vec<u8> = tag
@@ -96,10 +97,17 @@ fn exec() -> Exec {
         .chain([0])
         .flat_map(u16::to_le_bytes)
         .collect();
-    let mut code = vec![0x0A, 0, 0, 0x04, TAG, 1, 0x0E];
+    let layer = [0x0A, 0, 0, 0x04, TAG, 1, 0x0E];
+    let mut code = Vec::new();
+    if !layer_last {
+        code.extend(layer);
+    }
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 0]);
     call(&mut code, SEND_MESSAGE, &[0, 223]);
     call(&mut code, SEND_MESSAGE, &[0, 221]);
+    if layer_last {
+        code.extend(layer);
+    }
     code.push(0x05);
     let function = |name: &str, id: u8| Function {
         name: name.into(),
@@ -135,7 +143,7 @@ fn story_opacity(list: &gfx::DrawList) -> f32 {
 
 #[test]
 fn a_story_svg_layer_animates_from_when_it_shows_and_restarts_on_a_load() {
-    let exec = exec();
+    let exec = exec(false);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut log = Log::default();
     let first = engine.step(&mut log, &mut Fixed).unwrap();
@@ -192,5 +200,63 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_restarts_on_a_load() {
     assert!(
         halfway > 0.0 && halfway < 1.0,
         "the restored layer fades in again: {halfway}"
+    );
+}
+
+/// Records the story pictures requested while a lookahead runs.
+#[derive(Default)]
+struct Ahead {
+    on: bool,
+    requested: Vec<String>,
+}
+
+impl Pictures for Ahead {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+        Fixed.mask(name)
+    }
+
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
+        Fixed.chara(name, dress, expression)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
+    fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
+        Fixed.story_svg(name)
+    }
+
+    fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        if self.on {
+            self.requested.push(path.to_owned());
+        }
+        Ok(None)
+    }
+
+    fn look_ahead(&mut self, on: bool) {
+        self.on = on;
+    }
+}
+
+#[test]
+fn the_lookahead_requests_a_story_svg_layers_pictures_before_the_layer_shows() {
+    let exec = exec(true);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut pictures = Ahead::default();
+    engine.step(&mut Log::default(), &mut pictures).unwrap();
+    assert_eq!(
+        pictures.requested,
+        ["event/7.png"],
+        "the picture the filled template names is requested ahead of the layer"
     );
 }
