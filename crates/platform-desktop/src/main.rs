@@ -36,7 +36,7 @@ use format::svg;
 use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
 use res::picture::{self, Kind};
 use res::{Source as _, Storage, Vfs};
-use scene::text::{Align, FONT, GLYPHS_AHEAD, Window};
+use scene::text::{Align, FONT, GLYPHS_AHEAD, Labels, Window};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -718,6 +718,7 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
 /// each shown page's drawn glyphs as its `text_quad` events and its reveal as the recorder's reveal events.
 struct TextLog {
     window: Window,
+    labels: Labels,
     out: BufWriter<File>,
     pages: u32,
     reveal: reveal::RevealLog,
@@ -727,10 +728,13 @@ impl TextLog {
     fn new(font: &[u8], dir: &Path, renderer: &mut render_wgpu::Renderer) -> Result<Self, String> {
         let window = Window::new(font.to_vec(), [0.0, AREA_TOP], renderer)
             .map_err(|error| format!("{FONT}: {error}"))?;
+        let labels =
+            Labels::new(font.to_vec(), renderer).map_err(|error| format!("{FONT}: {error}"))?;
         let path = dir.join("text.jsonl");
         let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             window,
+            labels,
             out: BufWriter::new(file),
             pages: 0,
             reveal: reveal::RevealLog::default(),
@@ -775,8 +779,8 @@ impl TextLog {
         Ok(())
     }
 
-    /// Draws the page `engine` showed on the frame it last stepped, logs its reveal, and logs its quads when it
-    /// changed.
+    /// Draws the page `engine` showed on the frame it last stepped and the open choice's option texts, logs the page's
+    /// reveal, and logs its quads when it changed.
     fn draw(
         &mut self,
         exec: &Exec,
@@ -789,6 +793,8 @@ impl TextLog {
         let changed = self
             .window
             .draw(exec, page, engine.align, reveal, list, renderer)?;
+        self.labels
+            .draw(&engine.choice_screen.labels, list, renderer)?;
         let records = if page.is_empty() {
             0
         } else {

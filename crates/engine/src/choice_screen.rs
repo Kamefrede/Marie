@@ -5,6 +5,7 @@
 
 use format::screen;
 use gfx::Blend;
+use scene::text::Label;
 use scene::{Layer, Tween};
 
 use crate::Pictures;
@@ -24,25 +25,13 @@ const STACK_END: f32 = 400.0;
 const ART_SCALE: f32 = 0.8;
 /// The button and the richtext boxes in the art's units: x, y, width, height.
 const BOX: [f32; 4] = [2.0, 10.0, 931.0, 69.0];
-/// The richtext's font size in the art's units.
-pub const TEXT_SIZE: f32 = 24.0;
+/// `text` and `text_focus`'s `color`: SVG white and red.
+const WHITE: [f32; 4] = [1.0; 4];
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// `?opacity=` over 100: the setting it carries is **assumed** the message window's opacity, at its full default.
 const OPACITY: f32 = 1.0;
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
-
-/// An option's text and where the platform draws it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Label {
-    pub text: String,
-    /// Left, top, right, bottom of the richtext box in display pixels.
-    pub rect: [f32; 4],
-    /// Display pixels per em.
-    pub size: f32,
-    /// `text_focus` (red) instead of `text` (white).
-    pub focused: bool,
-    pub opacity: f32,
-}
 
 #[derive(Default)]
 pub struct ChoiceScreen {
@@ -140,8 +129,7 @@ impl ChoiceScreen {
             self.labels.push(Label {
                 text: text.to_owned(),
                 rect: display_box(x, y),
-                size: TEXT_SIZE * ART_SCALE * SCALE,
-                focused,
+                colour: if focused { RED } else { WHITE },
                 opacity: OPACITY,
             });
         }

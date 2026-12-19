@@ -302,6 +302,7 @@ pub enum Error {
 /// Lays pages out on the layout font and draws them from a glyph atlas whose bitmaps are rasterised at the draw size.
 pub struct Typesetter {
     face: glyph::Face,
+    layout_ppem: u32,
     draw_ppem: u32,
     /// Pen width and ink box `[left, top, right, bottom]` from the pen origin on the baseline, per code point.
     metrics: HashMap<u32, (i32, [i32; 4])>,
@@ -311,9 +312,15 @@ pub struct Typesetter {
 impl Typesetter {
     /// # Errors
     /// When FreeType rejects the font.
-    pub fn new(font: Vec<u8>, draw_ppem: u32, atlas_size: u32) -> Result<Self, Error> {
+    pub fn new(
+        font: Vec<u8>,
+        layout_ppem: u32,
+        draw_ppem: u32,
+        atlas_size: u32,
+    ) -> Result<Self, Error> {
         Ok(Self {
             face: glyph::Face::new(font).map_err(Error::Glyph)?,
+            layout_ppem,
             draw_ppem,
             metrics: HashMap::new(),
             atlas: glyph::Atlas::new(atlas_size),
@@ -328,7 +335,7 @@ impl Typesetter {
             return Ok(metrics);
         }
         self.face
-            .set_pixel_size(LAYOUT_PPEM)
+            .set_pixel_size(self.layout_ppem)
             .map_err(Error::Glyph)?;
         let loaded = self.face.load(code).map_err(Error::Glyph)?;
         let bearing_x = i32::from(loaded.side_bearing);
@@ -523,7 +530,7 @@ impl Window {
     where
         R::Error: core::fmt::Debug,
     {
-        let mut typesetter = Typesetter::new(font, DRAW_PPEM, ATLAS_SIZE)
+        let mut typesetter = Typesetter::new(font, LAYOUT_PPEM, DRAW_PPEM, ATLAS_SIZE)
             .map_err(|error| format!("font: {error:?}"))?;
         // The first glyph through FreeType and the rasteriser cost 38 ms on Vita3K's frame 0, against under 1 ms for
         // the next (message-text-8), so a few glyphs go through at boot and the atlas starts empty again.
@@ -693,11 +700,7 @@ impl Window {
 
     /// Adds the shown page's quads, as far as `reveal` shows them, to the frame's display pass.
     pub fn extend(&self, list: &mut gfx::DrawList, reveal: Reveal) {
-        let Some(display) = list
-            .passes
-            .iter_mut()
-            .rfind(|pass| pass.target == gfx::Target::Display)
-        else {
+        let Some(display) = display(list) else {
             return;
         };
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
@@ -705,7 +708,7 @@ impl Window {
             if alpha > 0.0 {
                 let mut shown = *quad;
                 shown.colour[3] = alpha;
-                display.quads.push(shown);
+                display.push(shown);
             }
         }
     }
@@ -725,6 +728,177 @@ const fn to_f32_count(value: usize) -> f32 {
 )]
 const fn to_f64_count(value: usize) -> f64 {
     value as f64
+}
+
+fn display(list: &mut gfx::DrawList) -> Option<&mut Vec<Quad>> {
+    list.passes
+        .iter_mut()
+        .rfind(|pass| pass.target == gfx::Target::Display)
+        .map(|pass| &mut pass.quads)
+}
+
+/// A choice option's font size in PC widget units: `select.svg`'s richtext `fontsize` 24 in its `scale(0.8)` art on
+/// the 1024-wide page, 24 x 0.8 x 1280 / 1024.
+pub const LABEL_PPEM: u32 = 24;
+/// Its bitmaps at the display's scale, 24 x 0.75.
+pub const LABEL_DRAW_PPEM: u32 = 18;
+
+/// The copies of a glyph `FUN_00513c20` draws in the edge colour, in its order, then the fill's place, in the glyph
+/// rect's units from its top-left (flags mode 0, every copy; research/system-screens.md, "Text edge").
+const EDGE: [[f32; 2]; 8] = [
+    [0.0, 1.0],
+    [0.25, 0.25],
+    [0.25, 1.75],
+    [2.0, 1.0],
+    [1.75, 0.25],
+    [1.75, 1.75],
+    [1.0, 0.0],
+    [1.0, 2.0],
+];
+const FILL: [f32; 2] = [1.0, 1.0];
+
+/// Each glyph of `glyphs` as the PC draws an edged glyph: its eight [`EDGE`] copies in `edge`, then itself in `fill`
+/// moved to [`FILL`], one glyph after the other. `unit` is display pixels per glyph rect unit.
+#[must_use]
+pub fn edged(glyphs: &[Quad], fill: [f32; 4], edge: [f32; 4], unit: f32) -> Vec<Quad> {
+    let copies = EDGE
+        .iter()
+        .map(|&offset| (offset, edge))
+        .chain([(FILL, fill)]);
+    let mut out = Vec::with_capacity(glyphs.len() * (EDGE.len() + 1));
+    for glyph in glyphs {
+        for (offset, colour) in copies.clone() {
+            let mut quad = *glyph;
+            for corner in &mut quad.corners {
+                corner[0] = offset[0].mul_add(unit, corner[0]);
+                corner[1] = offset[1].mul_add(unit, corner[1]);
+            }
+            quad.colour = colour;
+            out.push(quad);
+        }
+    }
+    out
+}
+
+/// A line of text centred in a box with a black edge: a choice option's richtext.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    pub text: String,
+    /// Left, top, right, bottom of the box in display pixels.
+    pub rect: [f32; 4],
+    /// The fill colour, each channel 0 to 1.
+    pub colour: [f32; 4],
+    pub opacity: f32,
+}
+
+/// The open choice's option texts, typeset at [`LABEL_PPEM`] into their own atlas.
+pub struct Labels {
+    typesetter: Typesetter,
+    texture: TextureId,
+    /// The labels the glyphs were placed for: their text and box.
+    placed: Vec<(String, [f32; 4])>,
+    /// Each placed label's glyph quads, before colour and edge.
+    glyphs: Vec<Vec<Quad>>,
+}
+
+impl Labels {
+    /// # Errors
+    /// When FreeType rejects the font, or `renderer` cannot hold the atlas texture.
+    pub fn new<R: gfx::Renderer>(font: Vec<u8>, renderer: &mut R) -> Result<Self, String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        let typesetter = Typesetter::new(font, LABEL_PPEM, LABEL_DRAW_PPEM, ATLAS_SIZE)
+            .map_err(|error| format!("font: {error:?}"))?;
+        let texture = renderer
+            .upload(ATLAS_SIZE, ATLAS_SIZE, typesetter.atlas.rgba())
+            .map_err(|error| format!("label atlas: {error:?}"))?;
+        Ok(Self {
+            typesetter,
+            texture,
+            placed: Vec::new(),
+            glyphs: Vec::new(),
+        })
+    }
+
+    /// Adds `labels` to the frame's display pass, typesetting them when their texts or boxes changed. The atlas
+    /// changes once per choice, so its one texture is updated in place.
+    ///
+    /// # Errors
+    /// When a glyph fails to rasterise, the labels overflow the atlas, or `renderer` fails to update it.
+    pub fn draw<R: gfx::Renderer>(
+        &mut self,
+        labels: &[Label],
+        list: &mut gfx::DrawList,
+        renderer: &mut R,
+    ) -> Result<(), String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        let placed: Vec<(String, [f32; 4])> = labels
+            .iter()
+            .map(|label| (label.text.clone(), label.rect))
+            .collect();
+        if placed != self.placed {
+            self.typeset(&placed)?;
+            self.placed = placed;
+        }
+        let Some(display) = display(list) else {
+            return Ok(());
+        };
+        for (label, glyphs) in labels.iter().zip(&self.glyphs) {
+            let mut fill = label.colour;
+            fill[3] *= label.opacity;
+            let edge = [0.0, 0.0, 0.0, label.opacity];
+            display.extend(edged(glyphs, fill, edge, DISPLAY_SCALE));
+        }
+        if self.typesetter.atlas.take_dirty() {
+            renderer
+                .update(self.texture, self.typesetter.atlas.rgba())
+                .map_err(|error| format!("label atlas: {error:?}"))?;
+        }
+        Ok(())
+    }
+
+    /// Lays each label out on one line and centres its pen boxes in its box, as the PC's richtext with no `align`
+    /// or `valign` (**assumed** centred both ways: not traced).
+    fn typeset(&mut self, placed: &[(String, [f32; 4])]) -> Result<(), String> {
+        let line = to_f32(LABEL_PPEM);
+        let frame = Frame {
+            left: 0,
+            top: 0,
+            wrap: i32::MAX / 2,
+            line_height: i32::try_from(LABEL_PPEM).unwrap_or(i32::MAX),
+            height: 0,
+        };
+        // A choice's options share the atlas, so a later option must not evict an earlier one's glyphs.
+        self.typesetter.atlas.clear();
+        self.glyphs.clear();
+        for (text, [left, top, right, bottom]) in placed {
+            let items: Vec<Item> = text.chars().map(|c| Item::Char(u32::from(c))).collect();
+            let records = self
+                .typesetter
+                .page(&items, frame, Align::Top)
+                .map_err(|error| format!("label {text:?}: {error:?}"))?;
+            let width = to_f32_signed(
+                records
+                    .iter()
+                    .map(|record| record.pen[2])
+                    .max()
+                    .unwrap_or(0),
+            );
+            let offset = [
+                width.mul_add(-DISPLAY_SCALE, left + right) / 2.0,
+                line.mul_add(-DISPLAY_SCALE, top + bottom) / 2.0,
+            ];
+            let glyphs = self
+                .typesetter
+                .quads(&records, self.texture, DISPLAY_SCALE, offset)
+                .map_err(|error| format!("label {text:?}: {error:?}"))?;
+            self.glyphs.push(glyphs);
+        }
+        Ok(())
+    }
 }
 
 #[allow(clippy::cast_precision_loss, reason = "atlas texels stay below 2^24")]
@@ -798,6 +972,38 @@ mod tests {
 
     fn chars(text: &str) -> Vec<Item> {
         text.chars().map(|c| Item::Char(u32::from(c))).collect()
+    }
+
+    #[test]
+    fn an_edged_glyph_is_eight_edge_copies_around_its_fill_one_unit_in() {
+        let glyph = Quad {
+            source: Source::Texture(TextureId(0)),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            corners: crate::rect(10.0, 20.0, 14.0, 26.0),
+            colour: [1.0; 4],
+            program: Program::Texture,
+            blend: Blend::Alpha,
+        };
+        let red = [1.0, 0.0, 0.0, 0.5];
+        let black = [0.0, 0.0, 0.0, 0.5];
+        let quads = edged(&[glyph], red, black, 0.75);
+        let tops: Vec<[f32; 2]> = quads.iter().map(|quad| quad.corners[0]).collect();
+        assert_eq!(
+            tops,
+            [
+                [10.0, 20.75],
+                [10.1875, 20.1875],
+                [10.1875, 21.3125],
+                [11.5, 20.75],
+                [11.3125, 20.1875],
+                [11.3125, 21.3125],
+                [10.75, 20.0],
+                [10.75, 21.5],
+                [10.75, 20.75]
+            ]
+        );
+        assert!(quads[..8].iter().all(|quad| quad.colour == black));
+        assert_eq!(quads[8].colour, red);
     }
 
     #[test]
