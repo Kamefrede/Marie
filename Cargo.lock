@@ -1116,7 +1116,13 @@ dependencies = [
  "format",
  "serde_json",
  "texpresso",
+ "trace",
+ "vm",
 ]
+
+[[package]]
+name = "trace"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-ident"
@@ -1155,6 +1161,14 @@ name = "vitasdk-sys"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "665d8a491ad572e0ebc103846c4a51e66b641c942391b7241f91c413a3a301a9"
+
+[[package]]
+name = "vm"
+version = "0.1.0"
+dependencies = [
+ "format",
+ "trace",
+]
 
 [[package]]
 name = "wasm-bindgen"
