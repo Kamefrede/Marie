@@ -1,0 +1,67 @@
+//! The visible size of an MP4's video track. `SceAvPlayer` reports the decoder's padded size (600 lines as 608), so a
+//! movie is placed by its track header instead.
+
+/// The size in the first track header (`moov/trak/tkhd`) that has one, from the file's leading bytes.
+///
+/// `tools vita-install` writes `moov` before `mdat` (faststart). None when `head` holds no such header.
+#[must_use]
+pub fn video_size(head: &[u8]) -> Option<(u32, u32)> {
+    let moov = boxes(head).find(|(kind, _)| kind == b"moov")?.1;
+    boxes(moov)
+        .filter(|(kind, _)| kind == b"trak")
+        .filter_map(|(_, trak)| boxes(trak).find(|(kind, _)| kind == b"tkhd"))
+        .find_map(|(_, tkhd)| track_size(tkhd))
+}
+
+/// A `tkhd` body's width and height, 16.16 fixed point after the version-sized times and the matrix.
+fn track_size(tkhd: &[u8]) -> Option<(u32, u32)> {
+    let size_at = match tkhd.first()? {
+        0 => 76,
+        1 => 88,
+        _ => return None,
+    };
+    let word = |at: usize| Some(u32::from_be_bytes(tkhd.get(at..at + 4)?.try_into().ok()?) >> 16);
+    let size = (word(size_at)?, word(size_at + 4)?);
+    (size.0 > 0 && size.1 > 0).then_some(size)
+}
+
+/// The boxes laid end to end in `bytes` as (type, body), stopping at the first one cut short.
+fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    std::iter::from_fn(move || {
+        let len = usize::try_from(u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?)).ok()?;
+        let kind: [u8; 4] = bytes.get(4..8)?.try_into().ok()?;
+        let body = bytes.get(8..len)?;
+        bytes = &bytes[len..];
+        Some((kind, body))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::video_size;
+
+    fn mp4_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(body.len() + 8).unwrap_or(u32::MAX);
+        [&len.to_be_bytes()[..], &kind, body].concat()
+    }
+
+    fn tkhd(width: u32, height: u32) -> Vec<u8> {
+        let mut body = vec![0; 76];
+        body.extend((width << 16).to_be_bytes());
+        body.extend((height << 16).to_be_bytes());
+        mp4_box(*b"tkhd", &body)
+    }
+
+    #[test]
+    fn the_video_track_header_gives_the_unpadded_size() {
+        let audio = mp4_box(*b"trak", &tkhd(0, 0));
+        let video = mp4_box(*b"trak", &tkhd(800, 600));
+        let moov = mp4_box(
+            *b"moov",
+            &[mp4_box(*b"mvhd", &[0; 100]), audio, video].concat(),
+        );
+        let head = [mp4_box(*b"ftyp", b"isom"), moov].concat();
+        assert_eq!(video_size(&head), Some((800, 600)));
+        assert_eq!(video_size(&head[..head.len() - 1]), None);
+    }
+}

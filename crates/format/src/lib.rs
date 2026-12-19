@@ -1,11 +1,12 @@
 //! Pure parsers over bytes the caller read: the LIBP archive index, the CFI block cipher, `exec.dat`, DZI picture descriptors,
-//! `.tf` framing sidecars, picture SVGs and the Vita picture pack. No I/O, no unsafe, no threads.
+//! an MP4's video size, `.tf` framing sidecars, picture SVGs and the Vita picture pack. No I/O, no unsafe, no threads.
 
 pub mod cfi;
 pub mod dzi;
 pub mod exec;
 pub mod global;
 pub mod libp;
+pub mod mp4;
 pub mod pack;
 pub mod screen;
 pub mod svg;
