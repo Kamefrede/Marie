@@ -21,6 +21,7 @@ mod speed;
 mod startup;
 mod text;
 mod trace;
+mod wait;
 mod watch;
 
 use std::fmt::Write as _;
