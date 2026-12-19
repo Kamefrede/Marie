@@ -4,6 +4,10 @@
 //! come from the Vita picture packs `tools vita-install` wrote, BC-decoded as the Vita's GPU samples them, so the
 //! desktop frames can be compared with the Vita's. `pictures.txt` lists every DZI the run read, lookahead requests
 //! included: the install set `tools vita-install --pictures` converts for a device folder that covers the same run.
+//! `audio.wav` is the run's sound mix, one frame's 1/30 s per frame, and `audio.csv` where each sound starts in it.
+//! Sound reads `data4` alone, or with `--sound <PC game dir>` also that copy's `data1` and `data2`.
+
+mod sound;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
@@ -534,7 +538,13 @@ fn write_ppm(path: &Path, rgba: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Result<(), String> {
+fn run(
+    data4: &Path,
+    out: &Path,
+    max_frames: u64,
+    packs: Option<&Path>,
+    steam: Option<&Path>,
+) -> Result<(), String> {
     let archive = File::open(data4).map_err(|error| format!("{}: {error}", data4.display()))?;
     let vfs = Arc::new(Vfs::mount(
         Archive(archive),
@@ -570,6 +580,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
             .map_err(|error| format!("{}: {error}", frames_path.display()))?,
     );
     writeln!(frames, "frame,step_us,vita_bytes").map_err(|error| error.to_string())?;
+    let mut sound = sound::Sound::new(out, sound::mount(data4, steam)?)?;
     let mut written = 0;
     let end = loop {
         if engine.frame >= max_frames {
@@ -584,6 +595,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         let mut list = engine.step(&mut writer, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
+        sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
         text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
         text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
@@ -629,6 +641,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
     writer.finish().map_err(|error| error.to_string())?;
     frames.flush().map_err(|error| error.to_string())?;
     println!("{} text pages in text.jsonl", text.pages);
+    sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
 }
@@ -769,21 +782,35 @@ fn summarise(engine: &Engine<'_>, end: &str) {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    let (packs, args) = match args.get(1..) {
-        Some([flag, dir, rest @ ..]) if flag == "--packs" => (Some(PathBuf::from(dir)), rest),
-        Some(rest) => (None, rest),
-        None => (None, &[][..]),
-    };
-    let [data4, out, frames] = args else {
-        eprintln!("usage: marie [--packs <install dir>] <data4.dat> <out dir> <frames>");
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut packs = None;
+    let mut steam = None;
+    while let [flag, dir, ..] = args.as_slice() {
+        let slot = match flag.as_str() {
+            "--packs" => &mut packs,
+            "--sound" => &mut steam,
+            _ => break,
+        };
+        *slot = Some(PathBuf::from(dir));
+        args.drain(..2);
+    }
+    let [data4, out, frames] = args.as_slice() else {
+        eprintln!(
+            "usage: marie [--packs <install dir>] [--sound <PC game dir>] <data4.dat> <out dir> <frames>"
+        );
         return ExitCode::FAILURE;
     };
     let Ok(frames) = frames.parse() else {
         eprintln!("frames must be a number");
         return ExitCode::FAILURE;
     };
-    match run(Path::new(data4), Path::new(out), frames, packs.as_deref()) {
+    match run(
+        Path::new(data4),
+        Path::new(out),
+        frames,
+        packs.as_deref(),
+        steam.as_deref(),
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

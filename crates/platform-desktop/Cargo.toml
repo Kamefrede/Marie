@@ -9,6 +9,7 @@ name = "marie"
 path = "src/main.rs"
 
 [dependencies]
+audio = { path = "../audio" }
 codec = { path = "../codec" }
 install = { path = "../install" }
 engine = { path = "../engine" }
