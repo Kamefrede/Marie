@@ -1,0 +1,12 @@
+[package]
+name = "saves"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+natives = { path = "../natives" }
+vm = { path = "../vm" }
+
+[lints]
+workspace = true

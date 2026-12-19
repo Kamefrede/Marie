@@ -135,9 +135,18 @@ pub enum Unknown {
 /// One option of message 116: its word (the id with [`OPTION_ENABLED`] when it can be picked) and the text its
 /// second argument names, empty when that is not a data string.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ChoiceOption {
-    word: u32,
-    text: String,
+pub struct ChoiceOption {
+    pub word: u32,
+    pub text: String,
+}
+
+/// The natives' part of a save: the choice being built or waited on, and the music track.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub options: Option<Vec<ChoiceOption>>,
+    pub shown: Option<Vec<ChoiceOption>>,
+    pub unanswered: Option<Vec<u32>>,
+    pub track: u32,
 }
 
 #[derive(Clone)]
@@ -171,6 +180,23 @@ impl<'a> Natives<'a> {
             unanswered: None,
             track: 0,
         }
+    }
+
+    #[must_use]
+    pub fn state(&self) -> State {
+        State {
+            options: self.options.clone(),
+            shown: self.shown.clone(),
+            unanswered: self.unanswered.clone(),
+            track: self.track,
+        }
+    }
+
+    pub fn restore(&mut self, state: State) {
+        self.options = state.options;
+        self.shown = state.shown;
+        self.unanswered = state.unanswered;
+        self.track = state.track;
     }
 
     /// A copy that issues no earlier commands and answers choices from `picks`, for running the script ahead.

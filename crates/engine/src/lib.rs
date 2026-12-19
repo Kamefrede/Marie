@@ -5,6 +5,7 @@
 
 pub mod choice_screen;
 pub mod residency;
+mod save;
 pub mod title_screen;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -298,6 +299,10 @@ pub struct Engine<'a> {
     held: VecDeque<Command>,
     /// The frame the first held command was first refused on.
     held_since: Option<u64>,
+    /// The commands that rebuild the screen and the music, for a save.
+    standing: Vec<Command>,
+    /// How many of the first held commands come from a loaded save: applied without trace events or lateness.
+    restoring: usize,
     /// How the VM last stopped, acted on once every command it issued is applied.
     stopped: Option<Stop<Wait>>,
     /// [`Engine::changes`]' length when the VM last ran.
@@ -386,6 +391,8 @@ impl<'a> Engine<'a> {
             end: None,
             held: VecDeque::new(),
             held_since: None,
+            standing: Vec::new(),
+            restoring: 0,
             stopped: None,
             run_changes: 0,
             late_starts: Vec::new(),
@@ -1051,84 +1058,102 @@ impl<'a> Engine<'a> {
             });
         }
     }
-
     fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
-        while let Some(command) = self.held.front() {
-            let command = command.clone();
-            let missing = self.missing.len();
-            let masks = self.missing_masks.len();
-            let applied = match &command {
-                Command::LayerClear => {
-                    self.stories.clear();
-                    self.charas.clear();
-                    true
-                }
-                Command::CharClear => {
-                    self.charas.clear();
-                    true
-                }
-                Command::Message(index) => {
-                    self.add_records(*index);
-                    self.page.push(*index);
-                    true
-                }
-                Command::MusicStop { fade } => {
-                    self.play(Audio::MusicStop { fade: *fade }, sink);
-                    true
-                }
-                Command::MessageOut => {
-                    self.next_segment(time);
-                    true
-                }
-                Command::MessageAlign { flags } => {
-                    self.align = scene::text::Align::from_flags(*flags);
-                    true
-                }
-                Command::Speaker { name } => {
-                    self.speaker = Some(name.clone());
-                    true
-                }
-                Command::Voice { name } => {
-                    self.play(Audio::Voice { name: name.clone() }, sink);
-                    true
-                }
-                Command::Se { src } => {
-                    self.play(Audio::Se { src: src.clone() }, sink);
-                    true
-                }
-                Command::Sound { src, volume, fade } => {
-                    self.play(
-                        Audio::Music {
-                            src: src.clone(),
-                            volume: *volume,
-                            fade: *fade,
-                        },
-                        sink,
-                    );
-                    true
-                }
-                Command::MessageClear => {
-                    self.clear_page();
-                    true
-                }
-                Command::Layer { .. } => self.layer(&command, time, pictures),
-                Command::Char { .. } => self.chara(&command, time, pictures),
-                Command::Cg { src, mask, ms } => self.cg(src, mask.as_deref(), *ms, time, pictures),
-            };
-            if !applied {
-                self.held_since.get_or_insert(self.frame);
+        while self.restoring > 0 {
+            if !self.apply_one(time, &mut Silent, pictures) {
                 return;
             }
-            self.trace_missing(missing, masks, sink);
-            self.held.pop_front();
-            let Some(since) = self.held_since.take() else {
-                continue;
-            };
-            if self.missing.len() > missing {
-                continue;
-            }
-            self.record_late(&command, self.frame - since, sink);
+            self.restoring -= 1;
         }
+        while self.apply_one(time, sink, pictures) {}
+    }
+
+    /// Applies the first held command; false while it waits for its pictures or none is held.
+    fn apply_one(
+        &mut self,
+        time: Micros,
+        sink: &mut impl Sink,
+        pictures: &mut impl Pictures,
+    ) -> bool {
+        let Some(command) = self.held.front() else {
+            return false;
+        };
+        let command = command.clone();
+        let missing = self.missing.len();
+        let masks = self.missing_masks.len();
+        let applied = match &command {
+            Command::LayerClear => {
+                self.stories.clear();
+                self.charas.clear();
+                true
+            }
+            Command::CharClear => {
+                self.charas.clear();
+                true
+            }
+            Command::Message(index) => {
+                self.add_records(*index);
+                self.page.push(*index);
+                true
+            }
+            Command::MusicStop { fade } => {
+                self.play(Audio::MusicStop { fade: *fade }, sink);
+                true
+            }
+            Command::MessageOut => {
+                self.next_segment(time);
+                true
+            }
+            Command::MessageAlign { flags } => {
+                self.align = scene::text::Align::from_flags(*flags);
+                true
+            }
+            Command::Speaker { name } => {
+                self.speaker = Some(name.clone());
+                true
+            }
+            Command::Voice { name } => {
+                self.play(Audio::Voice { name: name.clone() }, sink);
+                true
+            }
+            Command::Se { src } => {
+                self.play(Audio::Se { src: src.clone() }, sink);
+                true
+            }
+            Command::Sound { src, volume, fade } => {
+                self.play(
+                    Audio::Music {
+                        src: src.clone(),
+                        volume: *volume,
+                        fade: *fade,
+                    },
+                    sink,
+                );
+                true
+            }
+            Command::MessageClear => {
+                self.clear_page();
+                true
+            }
+            Command::Layer { .. } => self.layer(&command, time, pictures),
+            Command::Char { .. } => self.chara(&command, time, pictures),
+            Command::Cg { src, mask, ms } => self.cg(src, mask.as_deref(), *ms, time, pictures),
+        };
+        if !applied {
+            self.held_since.get_or_insert(self.frame);
+            return false;
+        }
+        save::stand(&mut self.standing, &command);
+        self.trace_missing(missing, masks, sink);
+        self.held.pop_front();
+        let Some(since) = self.held_since.take() else {
+            return true;
+        };
+        if self.missing.len() > missing {
+            return true;
+        }
+        self.record_late(&command, self.frame - since, sink);
+        true
     }
 
     /// Records `command`, applied `frames` frames after it was first refused, as a late start.

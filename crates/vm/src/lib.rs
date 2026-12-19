@@ -47,6 +47,8 @@ pub enum Error {
         ip: u32,
     },
     UnknownLabel,
+    /// A saved state's memory or stack size is not this script's.
+    BadState,
 }
 
 impl fmt::Display for Error {
@@ -87,6 +89,16 @@ pub struct ResumePoint {
     ip: u32,
     sp: u32,
     fp: u32,
+}
+
+/// Everything a save needs to continue the script: variable memory and the call stack with its registers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    pub memory: Vec<u8>,
+    pub stack: Vec<u32>,
+    pub ip: u32,
+    pub sp: u32,
+    pub fp: u32,
 }
 
 #[derive(Clone)]
@@ -164,6 +176,33 @@ impl<'a> Vm<'a> {
             sp: self.sp,
             fp: self.fp,
         }
+    }
+
+    #[must_use]
+    pub fn state(&self) -> State {
+        State {
+            memory: self.memory.clone(),
+            stack: self.stack.clone(),
+            ip: self.ip,
+            sp: self.sp,
+            fp: self.fp,
+        }
+    }
+
+    /// Continues from a saved state.
+    ///
+    /// # Errors
+    /// When the state's memory or stack size is not this script's.
+    pub fn restore(&mut self, state: &State) -> Result<(), Error> {
+        if state.memory.len() != self.memory.len() || state.stack.len() != self.stack.len() {
+            return Err(Error::BadState);
+        }
+        self.memory.clone_from(&state.memory);
+        self.stack.clone_from(&state.stack);
+        self.ip = state.ip;
+        self.sp = state.sp;
+        self.fp = state.fp;
+        Ok(())
     }
 
     /// Continues from a resume point; variable memory keeps its current values.

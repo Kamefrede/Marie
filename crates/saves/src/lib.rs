@@ -1,0 +1,337 @@
+//! A save: where the script is and what the screen shows, to bytes and back. The bytes go to the platform; this crate
+//! does no I/O.
+//!
+//! The format is ours, little-endian and versioned: `MRSV`, a `u32` version, then the fields in [`Save`]'s order.
+//! Strings and lists carry a `u32` length, options a `0`/`1` byte. The screen is kept as the scene commands that build
+//! it, so a load asks the platform for its pictures by name like the script does.
+
+use natives::{ChoiceOption, Command};
+
+const MAGIC: &[u8; 4] = b"MRSV";
+pub const VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Save {
+    pub frame: u64,
+    /// The frame a timed wait resumes on.
+    pub resume_at: Option<u64>,
+    /// In play mode, held at a key wait.
+    pub paused: bool,
+    pub choice_focus: u32,
+    pub vm: vm::State,
+    pub natives: natives::State,
+    /// The message indices on the window's page.
+    pub page: Vec<u32>,
+    pub speaker: Option<String>,
+    /// `<cg>`, `<layer>`, `<char>` and `<sound>` commands that rebuild the screen and the music, in order, with their
+    /// durations at 0.
+    pub scene: Vec<Command>,
+}
+
+impl Save {
+    /// # Errors
+    /// When `scene` holds a command that does not build the screen.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
+        let mut out = Writer(MAGIC.to_vec());
+        out.u32(VERSION);
+        out.u64(self.frame);
+        out.option(self.resume_at.as_ref(), |out, at| out.u64(*at));
+        out.0.push(u8::from(self.paused));
+        out.u32(self.choice_focus);
+        out.bytes(&self.vm.memory);
+        out.u32s(&self.vm.stack);
+        out.u32(self.vm.ip);
+        out.u32(self.vm.sp);
+        out.u32(self.vm.fp);
+        for list in [&self.natives.options, &self.natives.shown] {
+            out.option(list.as_ref(), |out, list| out.choice_options(list));
+        }
+        out.option(self.natives.unanswered.as_ref(), |out, list| out.u32s(list));
+        out.u32(self.natives.track);
+        out.u32s(&self.page);
+        out.option(self.speaker.as_ref(), |out, name| out.str(name));
+        out.len(self.scene.len());
+        for command in &self.scene {
+            out.command(command)?;
+        }
+        Ok(out.0)
+    }
+
+    /// # Errors
+    /// When `bytes` is not a save of this version.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let mut input = Reader(bytes);
+        if input.take(4)? != MAGIC {
+            return Err("not a save".into());
+        }
+        let version = input.u32()?;
+        if version != VERSION {
+            return Err(format!(
+                "save version {version}, this build reads {VERSION}"
+            ));
+        }
+        let frame = input.u64()?;
+        let resume_at = input.option(Reader::u64)?;
+        let paused = input.flag()?;
+        let choice_focus = input.u32()?;
+        let vm = vm::State {
+            memory: input.bytes()?,
+            stack: input.u32s()?,
+            ip: input.u32()?,
+            sp: input.u32()?,
+            fp: input.u32()?,
+        };
+        let natives = natives::State {
+            options: input.option(Reader::choice_options)?,
+            shown: input.option(Reader::choice_options)?,
+            unanswered: input.option(Reader::u32s)?,
+            track: input.u32()?,
+        };
+        let page = input.u32s()?;
+        let speaker = input.option(Reader::str)?;
+        let count = input.u32()?;
+        let scene = (0..count)
+            .map(|_| input.command())
+            .collect::<Result<_, _>>()?;
+        if !input.0.is_empty() {
+            return Err(format!("{} bytes after the save", input.0.len()));
+        }
+        Ok(Self {
+            frame,
+            resume_at,
+            paused,
+            choice_focus,
+            vm,
+            natives,
+            page,
+            speaker,
+            scene,
+        })
+    }
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u32(&mut self, value: u32) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn f32(&mut self, value: f32) {
+        self.u32(value.to_bits());
+    }
+
+    fn len(&mut self, len: usize) {
+        self.u32(u32::try_from(len).unwrap_or(u32::MAX));
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.len(bytes.len());
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn str(&mut self, text: &str) {
+        self.bytes(text.as_bytes());
+    }
+
+    fn u32s(&mut self, values: &[u32]) {
+        self.len(values.len());
+        for value in values {
+            self.u32(*value);
+        }
+    }
+
+    fn choice_options(&mut self, options: &[ChoiceOption]) {
+        self.len(options.len());
+        for option in options {
+            self.u32(option.word);
+            self.str(&option.text);
+        }
+    }
+
+    fn option<T: ?Sized>(&mut self, value: Option<&T>, write: impl FnOnce(&mut Self, &T)) {
+        self.0.push(u8::from(value.is_some()));
+        if let Some(value) = value {
+            write(self, value);
+        }
+    }
+
+    fn command(&mut self, command: &Command) -> Result<(), String> {
+        match command {
+            Command::Cg { src, mask, ms } => {
+                self.0.push(0);
+                self.str(src);
+                self.option(mask.as_deref(), Self::str);
+                self.u32(*ms);
+            }
+            Command::Layer {
+                id,
+                src,
+                position,
+                center,
+                scale,
+                opacity,
+                ms,
+            } => {
+                self.0.push(1);
+                self.str(id);
+                self.option(src.as_deref(), Self::str);
+                for point in [position, center] {
+                    self.option(point.as_ref(), |out, [x, y]| {
+                        out.f32(*x);
+                        out.f32(*y);
+                    });
+                }
+                for value in [scale, opacity] {
+                    self.option(value.as_ref(), |out, value| out.f32(*value));
+                }
+                self.u32(*ms);
+            }
+            Command::Char {
+                name,
+                dress,
+                expression,
+                place,
+                ms,
+            } => {
+                self.0.push(2);
+                self.str(name);
+                self.option(dress.as_deref(), Self::str);
+                self.str(expression);
+                self.option(place.as_ref(), |out, x| out.f32(*x));
+                self.u32(*ms);
+            }
+            Command::Sound { src, volume, fade } => {
+                self.0.push(3);
+                self.option(src.as_deref(), Self::str);
+                self.option(volume.as_ref(), |out, volume| out.f32(*volume));
+                self.f32(*fade);
+            }
+            other => return Err(format!("not a screen command: {other:?}")),
+        }
+        Ok(())
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
+        if self.0.len() < count {
+            return Err("the save ends early".into());
+        }
+        let (head, rest) = self.0.split_at(count);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
+        let mut out = [0; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
+    }
+
+    fn flag(&mut self) -> Result<bool, String> {
+        match self.take(1)?[0] {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(format!("flag byte {other}")),
+        }
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    fn u64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    fn f32(&mut self) -> Result<f32, String> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+
+    fn point(&mut self) -> Result<[f32; 2], String> {
+        Ok([self.f32()?, self.f32()?])
+    }
+
+    fn bytes(&mut self) -> Result<Vec<u8>, String> {
+        let len = self.u32()? as usize;
+        Ok(self.take(len)?.to_vec())
+    }
+
+    fn str(&mut self) -> Result<String, String> {
+        String::from_utf8(self.bytes()?).map_err(|error| error.to_string())
+    }
+
+    fn u32s(&mut self) -> Result<Vec<u32>, String> {
+        let len = self.u32()? as usize;
+        if self.0.len() / 4 < len {
+            return Err("the save ends early".into());
+        }
+        (0..len).map(|_| self.u32()).collect()
+    }
+
+    fn choice_options(&mut self) -> Result<Vec<ChoiceOption>, String> {
+        let len = self.u32()? as usize;
+        if self.0.len() / 8 < len {
+            return Err("the save ends early".into());
+        }
+        (0..len)
+            .map(|_| {
+                Ok(ChoiceOption {
+                    word: self.u32()?,
+                    text: self.str()?,
+                })
+            })
+            .collect()
+    }
+
+    fn option<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        if self.flag()? {
+            read(self).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn command(&mut self) -> Result<Command, String> {
+        let tag = self.take(1)?[0];
+        Ok(match tag {
+            0 => Command::Cg {
+                src: self.str()?,
+                mask: self.option(Self::str)?,
+                ms: self.u32()?,
+            },
+            1 => Command::Layer {
+                id: self.str()?,
+                src: self.option(Self::str)?,
+                position: self.option(Self::point)?,
+                center: self.option(Self::point)?,
+                scale: self.option(Self::f32)?,
+                opacity: self.option(Self::f32)?,
+                ms: self.u32()?,
+            },
+            2 => Command::Char {
+                name: self.str()?,
+                dress: self.option(Self::str)?,
+                expression: self.str()?,
+                place: self.option(Self::f32)?,
+                ms: self.u32()?,
+            },
+            3 => Command::Sound {
+                src: self.option(Self::str)?,
+                volume: self.option(Self::f32)?,
+                fade: self.f32()?,
+            },
+            other => return Err(format!("command tag {other}")),
+        })
+    }
+}
