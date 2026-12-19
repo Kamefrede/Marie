@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -21,8 +21,8 @@ pub struct Save {
     /// The page's records before the shown segment and at its end: the segment shows whole.
     pub reveal: [u32; 2],
     pub speaker: Option<String>,
-    /// `<cg>`, `<layer>`, `<char>`, `<sound>` and message 173 commands that rebuild the screen, the music and the text
-    /// block's place, in order, with their durations at 0.
+    /// `<cg>`, `<layer>`, `<char>`, `<sound>`, message 173, `<msgframe>` and `<message color>` commands that rebuild the
+    /// screen, the music, the text block's place and the window's look, in order, with their durations at 0.
     pub scene: Vec<Command>,
 }
 
@@ -213,6 +213,17 @@ impl Writer {
                 self.0.push(4);
                 self.0.push(*flags);
             }
+            Command::MessageFrame { src, visible } => {
+                self.0.push(5);
+                self.option(src.as_deref(), Self::str);
+                self.option(visible.as_ref(), |out, visible| {
+                    out.0.push(u8::from(*visible));
+                });
+            }
+            Command::MessageColor { color } => {
+                self.0.push(6);
+                self.str(color);
+            }
             other => return Err(format!("not a screen command: {other:?}")),
         }
         Ok(())
@@ -336,6 +347,11 @@ impl<'a> Reader<'a> {
             4 => Command::MessageAlign {
                 flags: self.take(1)?[0],
             },
+            5 => Command::MessageFrame {
+                src: self.option(Self::str)?,
+                visible: self.option(Self::flag)?,
+            },
+            6 => Command::MessageColor { color: self.str()? },
             other => return Err(format!("command tag {other}")),
         })
     }

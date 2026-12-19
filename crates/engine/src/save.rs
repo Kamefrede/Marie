@@ -6,12 +6,19 @@ use saves::Save;
 use crate::{Engine, Mode, Pictures, ReaderWait, frame_time};
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
-/// applied: a `<cg>` starts the screen afresh, the clears drop what they clear, the music keeps its last `<sound>`
-/// and the place its last message 173.
+/// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps its last `<sound>`
+/// and the place its last message 173. The window keeps one `<msgframe>` folding every frame name and visibility so far,
+/// and its last `<message color>`. A `<shake>` or a `<sestop>` fade still running at the save is not kept: a load starts
+/// from a still screen, and no sound effect is restored to fade.
 pub fn stand(standing: &mut Vec<Command>, command: &Command) {
     let snapped = match command {
         Command::Cg { src, .. } => {
-            standing.retain(|kept| matches!(kept, Command::Sound { .. }));
+            standing.retain(|kept| {
+                !matches!(
+                    kept,
+                    Command::Cg { .. } | Command::Layer { .. } | Command::Char { .. }
+                )
+            });
             Command::Cg {
                 src: src.clone(),
                 mask: None,
@@ -46,6 +53,25 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             standing.retain(|kept| !matches!(kept, Command::MessageAlign { .. }));
             command.clone()
         }
+        Command::MessageFrame { src, visible } => {
+            let mut folded = (src.clone(), *visible);
+            standing.retain(|kept| {
+                let Command::MessageFrame { src, visible } = kept else {
+                    return true;
+                };
+                folded = (
+                    folded.0.take().or_else(|| src.clone()),
+                    folded.1.or(*visible),
+                );
+                false
+            });
+            let (src, visible) = folded;
+            Command::MessageFrame { src, visible }
+        }
+        Command::MessageColor { .. } => {
+            standing.retain(|kept| !matches!(kept, Command::MessageColor { .. }));
+            command.clone()
+        }
         Command::Message(_)
         | Command::MessageClear
         | Command::MessageOut
@@ -53,8 +79,6 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::Voice { .. }
         | Command::Se { .. }
         | Command::SeStop { .. }
-        | Command::MessageFrame { .. }
-        | Command::MessageColor { .. }
         | Command::Shake { .. } => return,
     };
     standing.push(snapped);

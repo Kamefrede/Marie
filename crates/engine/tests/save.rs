@@ -77,7 +77,7 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
 }
 
-/// `main`: a character at the left, a story layer faded in over 300 ms, `<layerwait>`, message 173 centring the text
+/// `main`: the window's frame, hidden then shown again in separate `<msgframe>`s, its colour, a `<cg>`, a character at the left, a story layer faded in over 300 ms, `<layerwait>`, message 173 centring the text
 /// block, message 0 (4 glyphs, a click
 /// pause, 6 glyphs) revealed by `_ms_out` and a key wait twice, message 1 (2 glyphs) the same once, a choice of two,
 /// with texts, then the character's next expression, then the end.
@@ -89,6 +89,11 @@ fn exec() -> Exec {
     text.extend("zz\0".encode_utf16());
     let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
     let tags = [
+        "<msgframe src='novel'>",
+        "<msgframe visibility='false'>",
+        "<message color='red'>",
+        "<cg src='p'>",
+        "<msgframe visibility='true'>",
         "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
         "<layer id='1' src='p' position='50,0' opacity='0'>",
         "<layer id='1' opacity='1' time='300ms'>",
@@ -213,6 +218,15 @@ fn round_trip(nth: usize, at_choice: bool) {
         "the text block keeps its place"
     );
     assert_eq!(
+        loaded.window,
+        engine::Window {
+            frame: Some("novel".into()),
+            hidden: false,
+            color: Some("red".into()),
+        },
+        "the window keeps the look every msgframe and message set"
+    );
+    assert_eq!(
         loaded.reveal(),
         unbroken.reveal(),
         "later segments reveal as unbroken"
@@ -271,13 +285,13 @@ fn a_save_is_refused_mid_fade() {
 
 #[test]
 fn a_save_refuses_other_bytes() {
-    assert!(saves::Save::from_bytes(b"MRSV\x03\0\0\0").is_err());
-    let mut old = b"MRSV\x02\0\0\0".to_vec();
+    assert!(saves::Save::from_bytes(b"MRSV\x04\0\0\0").is_err());
+    let mut old = b"MRSV\x03\0\0\0".to_vec();
     old.extend([0; 64]);
     assert!(
         saves::Save::from_bytes(&old)
             .unwrap_err()
-            .contains("version 2")
+            .contains("version 3")
     );
     assert!(saves::Save::from_bytes(b"nope").is_err());
 }
