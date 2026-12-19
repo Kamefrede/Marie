@@ -117,14 +117,21 @@ impl GpuBlock {
         self.size
     }
 
-    /// Copies `bytes` to the start of the block.
-    pub const fn write(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() > self.size {
+    /// Copies `bytes` into the block from byte `offset` on.
+    pub fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Error> {
+        if offset
+            .checked_add(bytes.len())
+            .is_none_or(|end| end > self.size)
+        {
             return Err(Error::Invalid("data larger than its memory block"));
         }
-        // SAFETY: the block is `size` bytes of mapped memory this value owns, and `bytes` fits in it.
+        // SAFETY: the block is `size` bytes of mapped memory this value owns, and `bytes` fits from `offset` on.
         unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.base.cast::<u8>(), bytes.len());
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.base.cast::<u8>().add(offset),
+                bytes.len(),
+            );
         };
         Ok(())
     }

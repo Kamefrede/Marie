@@ -7,29 +7,32 @@ use vitasdk_sys::{
     SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
     SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_COLOR_FORMAT_A8B8G8R8,
     SCE_GXM_COLOR_MASK_ALL, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
-    SCE_GXM_CULL_NONE, SCE_GXM_INDEX_FORMAT_U16, SCE_GXM_INDEX_SOURCE_INDEX_16BIT,
-    SCE_GXM_MULTISAMPLE_NONE, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
-    SCE_GXM_TEXTURE_ADDR_CLAMP, SCE_GXM_TEXTURE_FILTER_LINEAR, SCE_GXM_TEXTURE_FILTER_POINT,
-    SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,
-    SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, SceDisplayFrameBuf,
-    SceGxmBlendInfo, SceGxmColorSurface, SceGxmContext, SceGxmContextParams, SceGxmFragmentProgram,
+    SCE_GXM_CULL_NONE, SCE_GXM_DEPTH_FUNC_ALWAYS, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+    SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, SCE_GXM_INDEX_FORMAT_U16,
+    SCE_GXM_INDEX_SOURCE_INDEX_16BIT, SCE_GXM_MULTISAMPLE_NONE,
+    SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+    SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_TEXTURE_ADDR_CLAMP, SCE_GXM_TEXTURE_FILTER_LINEAR,
+    SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
+    SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
+    SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, SceDisplayFrameBuf, SceGxmBlendInfo, SceGxmColorSurface,
+    SceGxmContext, SceGxmContextParams, SceGxmDepthStencilSurface, SceGxmFragmentProgram,
     SceGxmInitializeParams, SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams,
     SceGxmShaderPatcher, SceGxmShaderPatcherId, SceGxmShaderPatcherParams, SceGxmSyncObject,
     SceGxmTexture, SceGxmVertexAttribute, SceGxmVertexProgram, SceGxmVertexStream, SceUID,
     sceDisplaySetFrameBuf, sceDisplayWaitVblankStart, sceGxmBeginScene, sceGxmColorSurfaceInit,
-    sceGxmCreateContext, sceGxmCreateRenderTarget, sceGxmDestroyContext, sceGxmDestroyRenderTarget,
-    sceGxmDisplayQueueAddEntry, sceGxmDisplayQueueFinish, sceGxmDraw, sceGxmEndScene, sceGxmFinish,
-    sceGxmInitialize, sceGxmProgramCheck, sceGxmProgramFindParameterByName, sceGxmProgramGetSize,
+    sceGxmCreateContext, sceGxmCreateRenderTarget, sceGxmDepthStencilSurfaceInit,
+    sceGxmDestroyContext, sceGxmDestroyRenderTarget, sceGxmDisplayQueueAddEntry,
+    sceGxmDisplayQueueFinish, sceGxmDraw, sceGxmEndScene, sceGxmFinish, sceGxmInitialize,
+    sceGxmProgramCheck, sceGxmProgramFindParameterByName, sceGxmProgramGetSize,
     sceGxmProgramParameterGetResourceIndex, sceGxmSetCullMode, sceGxmSetFragmentProgram,
-    sceGxmSetFragmentTexture, sceGxmSetVertexProgram, sceGxmSetVertexStream, sceGxmSetViewport,
-    sceGxmShaderPatcherCreate, sceGxmShaderPatcherCreateFragmentProgram,
-    sceGxmShaderPatcherCreateVertexProgram, sceGxmShaderPatcherDestroy,
-    sceGxmShaderPatcherRegisterProgram, sceGxmShaderPatcherReleaseFragmentProgram,
-    sceGxmShaderPatcherReleaseVertexProgram, sceGxmShaderPatcherUnregisterProgram,
-    sceGxmSyncObjectCreate, sceGxmSyncObjectDestroy, sceGxmTerminate, sceGxmTextureInitLinear,
-    sceGxmTextureSetMagFilter, sceGxmTextureSetMinFilter, sceGxmTextureSetUAddrMode,
-    sceGxmTextureSetVAddrMode,
+    sceGxmSetFragmentTexture, sceGxmSetFrontDepthFunc, sceGxmSetVertexProgram,
+    sceGxmSetVertexStream, sceGxmSetViewport, sceGxmShaderPatcherCreate,
+    sceGxmShaderPatcherCreateFragmentProgram, sceGxmShaderPatcherCreateVertexProgram,
+    sceGxmShaderPatcherDestroy, sceGxmShaderPatcherRegisterProgram,
+    sceGxmShaderPatcherReleaseFragmentProgram, sceGxmShaderPatcherReleaseVertexProgram,
+    sceGxmShaderPatcherUnregisterProgram, sceGxmSyncObjectCreate, sceGxmSyncObjectDestroy,
+    sceGxmTerminate, sceGxmTextureInitLinear, sceGxmTextureSetMagFilter, sceGxmTextureSetMinFilter,
+    sceGxmTextureSetUAddrMode, sceGxmTextureSetVAddrMode,
 };
 
 use crate::memory::{GpuBlock, Kind, Mapping, patcher_alloc, patcher_free};
@@ -45,6 +48,17 @@ const BUFFERS: usize = 2;
 /// One vertex: x, y, u, v as f32.
 const VERTEX_BYTES: u16 = 16;
 const QUAD_INDICES: [u16; 4] = [0, 1, 2, 3];
+const QUAD_BYTES: usize = 4 * VERTEX_BYTES as usize;
+/// Room for this many quads between two [`Renderer::release`] calls, all in one memory block as libvita2d keeps its
+/// vertex pool: the scene step draws up to 81 quads a frame.
+const MAX_QUADS: usize = 1024;
+/// The quads [`Renderer::draw_probe`] draws, as many as a full scene step's tiles.
+const PROBE_QUADS: usize = 72;
+/// Depth/stencil surfaces come in 32x32-sample tiles (`SCE_GXM_TILE_SIZEX`, `SCE_GXM_TILE_SIZEY`).
+const DEPTH_WIDTH: u32 = WIDTH.next_multiple_of(32);
+const DEPTH_HEIGHT: u32 = HEIGHT.next_multiple_of(32);
+/// S8D24: four bytes a sample, stencil interleaved with depth.
+const DEPTH_BYTES: usize = (DEPTH_WIDTH * DEPTH_HEIGHT * 4) as usize;
 
 const PARAMETER_BUFFER_SIZE: u32 = 16 * 1024 * 1024;
 const CONTEXT_HOST_MEM_SIZE: usize = 2 * 1024;
@@ -101,6 +115,29 @@ impl TexelFormat {
     }
 }
 
+/// How a texture is sampled between texels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    Point,
+    Linear,
+}
+
+/// One variant of [`Renderer::draw_probe`]'s draw state.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawProbe {
+    /// The texture's `mipCount` argument to `sceGxmTextureInitLinear`.
+    pub mip_count: u32,
+    /// Whether `sceGxmBeginScene` gets the depth/stencil surface or null.
+    pub depth_stencil: bool,
+    /// Whether every quad's vertices sit in the renderer's one vertex block, or each quad in a block of its own.
+    pub shared_vertices: bool,
+    pub filter: Filter,
+    /// libvita2d's texture setup: video memory mapped read-write, and the sampler state `sceGxmTextureInitLinear`
+    /// leaves (no filter or address mode set). Otherwise the renderer's own: uncached main memory mapped read-only,
+    /// clamped edges.
+    pub vita2d_texture: bool,
+}
+
 /// A texture uploaded with [`Renderer::texture`].
 #[derive(Clone, Copy)]
 pub struct TextureId(usize);
@@ -133,7 +170,11 @@ pub struct Renderer {
     syncs: [*mut SceGxmSyncObject; BUFFERS],
     textures: Vec<SceGxmTexture>,
     quads: Vec<*const c_void>,
+    /// Every quad's vertices, `vertices_used` bytes of them; [`Renderer::release`] empties it.
+    vertices: GpuBlock,
+    vertices_used: usize,
     indices: *const c_void,
+    depth_stencil: SceGxmDepthStencilSurface,
     /// The buffer last queued for display; the next frame draws into the other one.
     front: usize,
     /// Context host memory, freed after the context.
@@ -186,6 +227,7 @@ impl Renderer {
         check("sceGxmInitialize", unsafe {
             sceGxmInitialize(&raw const params)
         })?;
+        let vertices = GpuBlock::new(Kind::Uncached, MAX_QUADS * QUAD_BYTES, Mapping::Read)?;
         let mut renderer = Self {
             context: core::ptr::null_mut(),
             target: core::ptr::null_mut(),
@@ -196,18 +238,23 @@ impl Renderer {
             syncs: [core::ptr::null_mut(); BUFFERS],
             textures: Vec::new(),
             quads: Vec::new(),
+            vertices,
+            vertices_used: 0,
             indices: core::ptr::null(),
+            // SAFETY: SceGxmDepthStencilSurface is plain words; sceGxmDepthStencilSurfaceInit fills it before use.
+            depth_stencil: unsafe { core::mem::zeroed() },
             front: BUFFERS - 1,
             host_memory: vec![0; CONTEXT_HOST_MEM_SIZE / 8],
             blocks: Vec::new(),
             drawables: Vec::new(),
         };
         renderer.create_display_buffers()?;
+        renderer.create_depth_stencil()?;
         renderer.create_context()?;
         renderer.create_target()?;
         renderer.create_patcher()?;
         let mut indices = GpuBlock::new(Kind::Uncached, size_of_val(&QUAD_INDICES), Mapping::Read)?;
-        indices.write(&QUAD_INDICES.map(u16::to_le_bytes).concat())?;
+        indices.write(0, &QUAD_INDICES.map(u16::to_le_bytes).concat())?;
         renderer.indices = indices.base();
         renderer.blocks.push(indices);
         Ok(renderer)
@@ -236,6 +283,26 @@ impl Renderer {
                 sceGxmSyncObjectCreate(&raw mut self.syncs[index])
             })?;
         }
+        Ok(())
+    }
+
+    /// A depth/stencil surface for the scene, as libvita2d, gxmfun and SDL2's renderer all pass to
+    /// `sceGxmBeginScene`. The depth test is set to always pass, so draws still land in order.
+    fn create_depth_stencil(&mut self) -> Result<(), Error> {
+        let block = GpuBlock::new(Kind::Uncached, DEPTH_BYTES, Mapping::ReadWrite)?;
+        // SAFETY: the surface is writable and the block holds DEPTH_WIDTH x DEPTH_HEIGHT S8D24 samples; S8D24 keeps
+        // stencil with depth, so the stencil pointer is null as in gxmfun.
+        check("sceGxmDepthStencilSurfaceInit", unsafe {
+            sceGxmDepthStencilSurfaceInit(
+                &raw mut self.depth_stencil,
+                SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+                SCE_GXM_DEPTH_STENCIL_SURFACE_TILED,
+                DEPTH_WIDTH,
+                block.base(),
+                core::ptr::null_mut(),
+            )
+        })?;
+        self.blocks.push(block);
         Ok(())
     }
 
@@ -404,7 +471,7 @@ impl Renderer {
             return Err(Error::Invalid("texture bytes do not match its size"));
         }
         let mut block = GpuBlock::new(Kind::Uncached, rgba.len(), Mapping::Read)?;
-        block.write(rgba)?;
+        block.write(0, rgba)?;
         let texture = linear_texture(block.base(), TexelFormat::A8B8G8R8, width, height)?;
         self.drawables.push(block);
         self.textures.push(texture);
@@ -495,24 +562,103 @@ impl Renderer {
         self.wait_idle();
         self.textures.clear();
         self.quads.clear();
+        self.vertices_used = 0;
         self.drawables.clear();
     }
 
     /// Uploads a quad as a four-vertex triangle strip of (x, y, u, v), x and y in normalised device coordinates.
     ///
     /// # Errors
-    /// The failing SCE call.
+    /// [`Error::Invalid`] when the renderer holds `MAX_QUADS` quads already.
     pub fn quad(&mut self, vertices: &[[f32; 4]; 4]) -> Result<QuadId, Error> {
-        let bytes: Vec<u8> = vertices
-            .iter()
-            .flatten()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        let mut block = GpuBlock::new(Kind::Uncached, bytes.len(), Mapping::Read)?;
-        block.write(&bytes)?;
+        let offset = self.vertices_used;
+        self.vertices
+            .write(offset, &quad_bytes(vertices))
+            .map_err(|_| Error::Invalid("more quads than the vertex block holds"))?;
+        self.vertices_used += QUAD_BYTES;
+        // SAFETY: `offset` lies within the block, checked by the write above.
+        let base = unsafe { self.vertices.base().cast::<u8>().add(offset) };
+        self.quads.push(base.cast_const().cast());
+        Ok(QuadId(self.quads.len() - 1))
+    }
+
+    /// Uploads a quad like [`Renderer::quad`], into a memory block of its own: the layout every quad had before
+    /// the shared vertex block, kept for [`Renderer::draw_probe`].
+    fn quad_in_own_block(&mut self, vertices: &[[f32; 4]; 4]) -> Result<QuadId, Error> {
+        let mut block = GpuBlock::new(Kind::Uncached, QUAD_BYTES, Mapping::Read)?;
+        block.write(0, &quad_bytes(vertices))?;
         self.quads.push(block.base().cast_const());
         self.drawables.push(block);
         Ok(QuadId(self.quads.len() - 1))
+    }
+
+    /// Draws `PROBE_QUADS` copies of an 8x8 white quad in the top-left corner under `probe`'s draw state, as one
+    /// frame, then releases them like [`Renderer::release`]. The first failing call's error comes back, so a plan
+    /// can run every variant and see which state the hardware refuses.
+    ///
+    /// # Errors
+    /// The failing SCE call.
+    pub fn draw_probe(&mut self, programs: ProgramsId, probe: &DrawProbe) -> Result<(), Error> {
+        let drawn = self.probe_frame(programs, probe);
+        self.release();
+        drawn
+    }
+
+    fn probe_frame(&mut self, programs: ProgramsId, probe: &DrawProbe) -> Result<(), Error> {
+        const SIDE: u32 = 8;
+        let rgba = [255_u8; (SIDE * SIDE * 4) as usize];
+        let (kind, mapping) = if probe.vita2d_texture {
+            (Kind::Cdram, Mapping::ReadWrite)
+        } else {
+            (Kind::Uncached, Mapping::Read)
+        };
+        let mut block = GpuBlock::new(kind, rgba.len(), mapping)?;
+        block.write(0, &rgba)?;
+        // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
+        let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };
+        // SAFETY: the block holds SIDE x SIDE A8B8G8R8 texels and stays mapped until `release`.
+        check("sceGxmTextureInitLinear", unsafe {
+            sceGxmTextureInitLinear(
+                &raw mut texture,
+                block.base(),
+                SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
+                SIDE,
+                SIDE,
+                probe.mip_count,
+            )
+        })?;
+        self.drawables.push(block);
+        if !probe.vita2d_texture {
+            set_sampler(&mut texture, probe.filter)?;
+        }
+        self.textures.push(texture);
+        let texture = TextureId(self.textures.len() - 1);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the screen size is far below 2^24"
+        )]
+        let (right, bottom) = (
+            (SIDE * 2) as f32 / WIDTH as f32 - 1.0,
+            1.0 - (SIDE * 2) as f32 / HEIGHT as f32,
+        );
+        let vertices = [
+            [-1.0, 1.0, 0.0, 0.0],
+            [-1.0, bottom, 0.0, 1.0],
+            [right, 1.0, 1.0, 0.0],
+            [right, bottom, 1.0, 1.0],
+        ];
+        let mut draws = Vec::with_capacity(PROBE_QUADS);
+        for _ in 0..PROBE_QUADS {
+            let quad = if probe.shared_vertices {
+                self.quad(&vertices)?
+            } else {
+                self.quad_in_own_block(&vertices)?
+            };
+            draws.push((quad, texture));
+        }
+        self.scene(programs, &draws, probe.depth_stencil)?;
+        self.wait_idle();
+        Ok(())
     }
 
     /// Draws `draws` in order with `programs` into the back buffer, alpha-blended, and queues it for display.
@@ -524,6 +670,20 @@ impl Renderer {
         programs: ProgramsId,
         draws: &[(QuadId, TextureId)],
     ) -> Result<(), Error> {
+        self.scene(programs, draws, true)
+    }
+
+    fn scene(
+        &mut self,
+        programs: ProgramsId,
+        draws: &[(QuadId, TextureId)],
+        depth_stencil: bool,
+    ) -> Result<(), Error> {
+        let depth_stencil: *const SceGxmDepthStencilSurface = if depth_stencil {
+            &raw const self.depth_stencil
+        } else {
+            core::ptr::null()
+        };
         let programs = self
             .programs
             .get(programs.0)
@@ -539,7 +699,7 @@ impl Renderer {
                 core::ptr::null_mut(),
                 self.syncs[back],
                 &raw const self.surfaces[back],
-                core::ptr::null(),
+                depth_stencil,
             )
         })?;
         let scene_drawn = self.draw(programs, draws);
@@ -579,6 +739,7 @@ impl Renderer {
                 0.5,
             );
             sceGxmSetCullMode(self.context, SCE_GXM_CULL_NONE);
+            sceGxmSetFrontDepthFunc(self.context, SCE_GXM_DEPTH_FUNC_ALWAYS);
             sceGxmSetVertexProgram(self.context, programs.vertex);
             sceGxmSetFragmentProgram(self.context, programs.fragment);
         }
@@ -686,26 +847,45 @@ fn linear_texture(
     check("sceGxmTextureInitLinear", unsafe {
         sceGxmTextureInitLinear(&raw mut texture, base, format.gxm(), width, height, 0)
     })?;
-    // SAFETY: `texture` was initialised above.
+    set_sampler(&mut texture, Filter::Point)?;
+    Ok(texture)
+}
+
+/// Sets `filter` both ways and clamped edges on an initialised texture.
+fn set_sampler(texture: &mut SceGxmTexture, filter: Filter) -> Result<(), Error> {
+    let filter = match filter {
+        Filter::Point => SCE_GXM_TEXTURE_FILTER_POINT,
+        Filter::Linear => SCE_GXM_TEXTURE_FILTER_LINEAR,
+    };
+    let texture: *mut SceGxmTexture = texture;
+    // SAFETY: `texture` is an initialised texture borrowed mutably for the call.
     unsafe {
         check(
             "sceGxmTextureSetMinFilter",
-            sceGxmTextureSetMinFilter(&raw mut texture, SCE_GXM_TEXTURE_FILTER_POINT),
+            sceGxmTextureSetMinFilter(texture, filter),
         )?;
         check(
             "sceGxmTextureSetMagFilter",
-            sceGxmTextureSetMagFilter(&raw mut texture, SCE_GXM_TEXTURE_FILTER_POINT),
+            sceGxmTextureSetMagFilter(texture, filter),
         )?;
         check(
             "sceGxmTextureSetUAddrMode",
-            sceGxmTextureSetUAddrMode(&raw mut texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
+            sceGxmTextureSetUAddrMode(texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
         )?;
         check(
             "sceGxmTextureSetVAddrMode",
-            sceGxmTextureSetVAddrMode(&raw mut texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
+            sceGxmTextureSetVAddrMode(texture, SCE_GXM_TEXTURE_ADDR_CLAMP),
         )?;
     }
-    Ok(texture)
+    Ok(())
+}
+
+fn quad_bytes(vertices: &[[f32; 4]; 4]) -> Vec<u8> {
+    vertices
+        .iter()
+        .flatten()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
 }
 
 /// Flips the display to the buffer in `data`, a `DisplayData`, on the display queue's thread.

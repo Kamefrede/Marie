@@ -17,7 +17,7 @@ The reference edition: `data4` mounted over `data1`-`data3`, run by `malie_fabul
 | Sound | Vorbis decode (`codec`) within 1 LSB of ffmpeg on 1 voice and 2 BGM | none yet | no gaps |
 | Saves | none yet | none yet | none set |
 | Movies | `tools bench-prep` converts `data4` WebM to H.264 MP4 at source size, 30 fps (2 movies: AAC, video-only, silent AAC); art-bench `movie` step plays one through `sceAvPlayer` file callbacks into a `YVU420P2_CSC1` texture | none yet; Vita3K's own player ran the AAC movie for its 10 s, then crashed its host on the video-only MP4 | 33.3 ms frame |
-| Renderer (GXM) | probe frame (clear plus alpha-blended textured quad, open-shacccg GXP) matches the desktop frame in Vita3K: max channel diff 1 | none yet | 33.3 ms frame |
+| Renderer (GXM) | probe frame (clear plus alpha-blended textured quad, open-shacccg GXP) matches the desktop frame in Vita3K: max channel diff 1 | retail Vita: every `sceGxmDraw` returned 0x805B001F (hw1, cause unknown); the renderer now passes a depth/stencil surface and keeps all quads in one vertex block as libvita2d does, and art-bench `draw-probe` (7 variants, all draw in Vita3K) awaits the next hardware session | 33.3 ms frame |
 
 ## Dies irae ~Amantes amentes~
 
