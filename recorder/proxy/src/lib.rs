@@ -16,6 +16,7 @@ mod modules;
 mod reference;
 mod reveal;
 mod saves;
+mod speed;
 mod startup;
 mod text;
 mod trace;

@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
-use crate::{engine_log, glyph, iat, input, reveal, startup, text, trace};
+use crate::{engine_log, glyph, iat, input, reveal, speed, startup, text, trace};
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
 /// The exe's `.text` section (`objdump -h`): RVA and virtual size.
@@ -233,6 +233,7 @@ extern "C" fn step_hook() -> u32 {
                 trace::string(&name)
             ));
             input::on_call(&name);
+            speed::on_call(&name);
         }
     }
     let detour = STEP
@@ -284,6 +285,8 @@ pub fn install() -> Result<(), detour::Error> {
         .enable(quad_draw);
     // SAFETY: `at` maps into the allow-listed exe.
     unsafe { reveal::enable(at, &mut transaction) }?;
+    // SAFETY: as above.
+    unsafe { speed::enable(at, &mut transaction) }?;
     trace::event("\"ev\":\"hooks_commit\"");
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;
