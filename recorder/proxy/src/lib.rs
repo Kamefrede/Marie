@@ -12,6 +12,7 @@ mod hooks;
 mod iat;
 mod input;
 mod lookups;
+mod message_color;
 mod modules;
 mod place;
 mod reference;
