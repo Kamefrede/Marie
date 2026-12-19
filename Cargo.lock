@@ -35,6 +35,7 @@ version = "0.1.0"
 dependencies = [
  "codec",
  "format",
+ "gfx",
  "glyph",
  "platform-vita",
  "res",
@@ -1208,9 +1209,13 @@ dependencies = [
 name = "tools"
 version = "0.1.0"
 dependencies = [
+ "art-bench",
  "codec",
  "format",
+ "gfx",
  "install",
+ "render-wgpu",
+ "res",
  "serde_json",
  "texpresso",
  "trace",

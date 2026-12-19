@@ -2,4 +2,5 @@
 
 pub mod glyphs;
 pub mod movie;
+pub mod replay;
 pub mod scene;

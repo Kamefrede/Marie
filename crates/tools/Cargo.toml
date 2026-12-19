@@ -6,11 +6,15 @@ publish.workspace = true
 
 # Host-only commands that prepare and check inputs for the Vita apps.
 [dependencies]
+art-bench = { path = "../art-bench" }
 codec = { path = "../codec" }
 format = { path = "../format" }
 install = { path = "../install" }
 trace = { path = "../trace" }
 vm = { path = "../vm" }
+gfx = { path = "../gfx" }
+render-wgpu = { path = "../render-wgpu" }
+res = { path = "../res" }
 serde_json = "1"
 texpresso = "2.0.2"
 

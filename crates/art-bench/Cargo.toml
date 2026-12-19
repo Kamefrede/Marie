@@ -8,10 +8,11 @@ publish.workspace = true
 codec = { path = "../codec" }
 glyph = { path = "../glyph" }
 format = { path = "../format" }
+gfx = { path = "../gfx" }
 res = { path = "../res" }
+scene = { path = "../scene" }
 
 [target.'cfg(target_os = "vita")'.dependencies]
-scene = { path = "../scene" }
 platform-vita = { path = "../platform-vita" }
 
 [lints]

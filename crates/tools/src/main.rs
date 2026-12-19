@@ -23,10 +23,19 @@
 //! `tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
 //! one per DZI level, and their SHA-256 manifest; a rerun skips packs already written. `--every <n>` takes every n-th
 //! DZI only. `--check` instead decodes each pack and compares it byte for byte with texpresso's decode of the source.
+//!
+//! `tools replay <data4.dat> <out-dir> <frame>...` builds the draw list of build step 3's scene change from `data4`,
+//! draws it through wgpu and writes the asked frames, their edge bands and the art benchmark's data folder for the
+//! same replay on the Vita (`replay` module).
+//!
+//! `tools frame-compare <a.ppm> <b.ppm> [edges.pgm]` compares two frames per channel and fails over 1 outside the
+//! edge band.
 
 mod archives;
 mod bench_prep;
+mod frame_compare;
 mod global_save;
+mod replay;
 mod scene_frame;
 mod tag_text;
 mod text_diff;
@@ -79,10 +88,22 @@ fn main() -> ExitCode {
                 )
             })
         }
+        Some((command, [data4, out, frames @ ..])) if command == "replay" => frames
+            .iter()
+            .map(|frame| frame.parse().map_err(|_| format!("bad frame {frame}")))
+            .collect::<Result<Vec<u32>, String>>()
+            .and_then(|frames| replay::run(&PathBuf::from(data4), &PathBuf::from(out), &frames)),
+        Some((command, [a, b, edges @ ..])) if command == "frame-compare" && edges.len() <= 1 => {
+            frame_compare::run(
+                &PathBuf::from(a),
+                &PathBuf::from(b),
+                edges.first().map(PathBuf::from).as_deref(),
+            )
+        }
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
