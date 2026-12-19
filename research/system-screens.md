@@ -59,6 +59,19 @@ The PC draws a script choice (frame-layer messages 115-117) from `data4`'s `scre
 - **Text edge.** `edge_color` is drawn as offset copies of the glyph's own bitmap, not a stroked outline or a shader. Per glyph, the RichString draw loop `0x62e030` calls `0x62eb80`, which hands the glyph rect, the fill colour and the edge colour to `0x513c20` with a mode (flags `& 0xF`, 0-3). `0x513c20` emits one textured quad per copy, each the rect moved by a constant (floats at `0x7a31a8` 1.0, `0x7a31f8` 2.0; doubles at `0x71d420` 0.25, `0x71d428` 1.75), in this order: (0, 1), (0.25, 0.25), (0.25, 1.75) for modes 0 and 1; (2, 1), (1.75, 0.25), (1.75, 1.75) for modes 0 and 3; (1, 0) and (1, 2) always; all in the edge colour; then the fill at (1, 1). So the fill sits one unit right and down of its rect inside a one-unit ring of eight edge copies, and the next glyph's edge overdraws this glyph's fill. Texture coordinates are the slot's texel edges plus 0.5 (`0x7a31d0`) over the texture size. The unit is the rect's, before the world matrix: **assumed** one 1280×720 back-buffer pixel, 0.75 display pixels on the Vita; which mode the option text gets was not traced (**assumed** 0, every copy). `scene::text::edged` draws it this way.
 - **Hidden options.** Whether `n` counts options the script hides was not traced; hidden options are not shown (`research/playthrough.md`).
 
+## The message window
+
+`<msgframe src=name>` names a frame file, `data4`'s `screen/messageframe/<name>.svg`; the chapter scripts name `novel` and `normal`. Read from the data unless marked **assumed** or **unread**.
+
+- **Files.** Both SVGs are the screen dialect: a `640px×360px` root, `scale(0.8)` over 1280×720 art, one group `hideframe`.
+- **`novel`.** Base picture `novel_base` at x 156, y 16, 968×708. `ui:custom` `message` at 203, 58, 868×609: message 173's text container [203, 58, 1069, 665] sits inside it. No `name` box.
+- **`normal`.** Base picture `normal_base` at x 156, y 428, 968×296. `ui:custom` `message` at 203, 485, 868×160 and `name` at 203, 444, 290×27: the name plate box for message 172's speaker. `normal_base0` (1920×279) is in the folder but no SVG names it.
+- **Close button.** Both define `close_o` (`Add` filter) and a `close_btn` button whose states use `#close_n`, which neither file defines: the normal state draws nothing. `hide_o.dzi` is named by no SVG.
+- **Default frame.** **Assumed** `novel` before any `<msgframe src>`, from the 173 container above.
+- **Opacity.** **Assumed**: `MessageOpacity` (default 80, `0x88bfd0`) fades the frame art to 0.8 as it fades a choice option; the text stays opaque.
+- **Text colour.** `<message color>` (`0x64c9d0`): `user` sets the player's own colour flag `[0x8912c4]`, any other value is parsed by `0x65f050` into `[0x7bd634]`. The chapters use `white` and `red`, **assumed** SVG keyword values; the player's default colour **assumed** white.
+- **Unread.** When the window shows and hides around pages, cg changes and the title; its show tween (the Android port's load took ~270 ms on it, `research/vita-port-lessons.md`); whether a shake moves it; how the name plate's text is aligned and sized. A recorder must log, per frame: the `hideframe` group's opacity and the frame name in use, the name box text and its glyph rects, and `[0x7bd634]`/`[0x8912c4]` with the RGB of the first glyph quad after a `<message color>`.
+
 ## The DZI format
 
 A `.dzi` is a CRLF text file:
