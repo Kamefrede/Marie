@@ -21,7 +21,7 @@ const SHOWN: usize = 10;
 
 /// Which time field the timelines read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unit {
+enum Unit {
     Ms,
     Frames,
 }
@@ -84,6 +84,35 @@ impl Timeline {
 
     fn relative_complete(&self) -> Option<i64> {
         self.complete.map(|frame| frame - self.origin())
+    }
+
+    /// The timeline with each time counted from the start of the segment it falls in: every segment starts at 0, and
+    /// a reveal or the complete time counts from the last segment that started at or before it.
+    fn per_segment(&self) -> Self {
+        let since_segment = |time: i64| {
+            let start = self
+                .segments
+                .iter()
+                .rev()
+                .find(|&&(start, _, _)| start <= time)
+                .map_or(time, |&(start, _, _)| start);
+            time - start
+        };
+        Self {
+            page: self.page,
+            codes: self.codes.clone(),
+            reveals: self
+                .reveals
+                .iter()
+                .map(|&(time, count, index)| (since_segment(time), count, index))
+                .collect(),
+            segments: self
+                .segments
+                .iter()
+                .map(|&(_, from, to)| (0, from, to))
+                .collect(),
+            complete: self.complete.map(since_segment),
+        }
     }
 
     /// Gaps longer than one `frame` between two reveals: `(glyphs drawn before it, time with no new glyph)`.
@@ -279,11 +308,35 @@ fn compare(a: &[Timeline], b: &[Timeline], tolerance: i64) -> (usize, usize, usi
     (pairs, unmatched_a, unmatched_b, mismatches)
 }
 
-pub fn run(unit: Unit, a: &Path, b: Option<&Path>) -> Result<(), String> {
+/// Runs `tools text-timeline` with the arguments after its name.
+pub fn main(args: &[String]) -> Result<(), String> {
+    let (unit, rest) = match args {
+        [flag, rest @ ..] if flag == "--frames" => (Unit::Frames, rest),
+        rest => (Unit::Ms, rest),
+    };
+    let (per_segment, traces) = match rest {
+        [flag, traces @ ..] if flag == "--segments" => (true, traces),
+        traces => (false, traces),
+    };
+    match traces {
+        [a, b @ ..] if b.len() <= 1 => {
+            run(unit, per_segment, Path::new(a), b.first().map(Path::new))
+        }
+        _ => Err(
+            "usage: tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>]".to_owned(),
+        ),
+    }
+}
+
+fn run(unit: Unit, per_segment: bool, a: &Path, b: Option<&Path>) -> Result<(), String> {
     let read = |path: &Path| {
-        std::fs::read_to_string(path)
+        let mut trace = std::fs::read_to_string(path)
             .map_err(|error| format!("{}: {error}", path.display()))
-            .and_then(|text| parse(&text, unit))
+            .and_then(|text| parse(&text, unit))?;
+        if per_segment {
+            trace.pages = trace.pages.iter().map(Timeline::per_segment).collect();
+        }
+        Ok::<_, String>(trace)
     };
     let name = match unit {
         Unit::Ms => "ms",
@@ -401,6 +454,24 @@ mod tests {
             mismatches[0].contains("more than 0 apart, first count 4 at 6 vs 8, worst 2"),
             "{mismatches:?}"
         );
+    }
+
+    #[test]
+    fn per_segment_times_count_from_each_segments_start() {
+        let events = [
+            "\"ev\":\"text_range\",\"frame\":10,\"ms\":0,\"from\":0,\"to\":2",
+            "\"ev\":\"text_reveal\",\"frame\":11,\"ms\":0,\"count\":2,\"index\":1,\"new\":2,\"records\":4",
+            "\"ev\":\"text_range\",\"frame\":50,\"ms\":0,\"from\":2,\"to\":4",
+            "\"ev\":\"text_reveal\",\"frame\":52,\"ms\":0,\"count\":4,\"index\":3,\"new\":2,\"records\":4",
+            "\"ev\":\"text_complete\",\"frame\":53,\"ms\":0,\"records\":4",
+        ];
+        let page = &parse(&trace(1, &events), Unit::Frames)
+            .expect("parses")
+            .pages[0];
+        let segments = page.per_segment();
+        assert_eq!(segments.count_frames(), [1, 1, 2, 2]);
+        assert_eq!(segments.relative_segments(), [(0, 0, 2), (0, 2, 4)]);
+        assert_eq!(segments.relative_complete(), Some(3));
     }
 
     #[test]

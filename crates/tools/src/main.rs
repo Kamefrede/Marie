@@ -14,9 +14,10 @@
 //! `tools text-diff <a.jsonl> <b.jsonl>` compares the text layout two recorder traces logged: pages, line breaks and
 //! positions. It fails when a paired page differs or no page pairs up.
 //!
-//! `tools text-timeline [--frames] <a.jsonl> [<b.jsonl>]` prints each page's reveal timeline from a recorder trace (the
-//! engine ms each glyph count is reached, pauses, segments, the complete time), or diffs two traces' timelines page by
-//! page within one frame of the slower trace. `--frames` counts Presents instead, with no tolerance.
+//! `tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>]` prints each page's reveal timeline from a
+//! recorder trace (the engine ms each glyph count is reached, pauses, segments, the complete time), or diffs two traces'
+//! timelines page by page within one frame of the slower trace. `--frames` counts Presents instead, with no tolerance.
+//! `--segments` counts each time from its own segment's start, so the reader's click delays drop out.
 //!
 //! `tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl>` runs the 18+ script headless from label `main`, with
 //! stub natives and auto-advanced waits, for at most `frames` frames, and writes Marie's behaviour trace. Choices are
@@ -137,21 +138,8 @@ fn main() -> ExitCode {
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
-        Some((command, rest)) if command == "text-timeline" => {
-            let (unit, traces) = match rest {
-                [flag, traces @ ..] if flag == "--frames" => (text_timeline::Unit::Frames, traces),
-                traces => (text_timeline::Unit::Ms, traces),
-            };
-            match traces {
-                [a, b @ ..] if b.len() <= 1 => text_timeline::run(
-                    unit,
-                    &PathBuf::from(a),
-                    b.first().map(PathBuf::from).as_deref(),
-                ),
-                _ => Err("usage: tools text-timeline [--frames] <a.jsonl> [<b.jsonl>]".to_owned()),
-            }
-        }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools sound-rates <game-dir>".to_owned()),
+        Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools sound-rates <game-dir>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
