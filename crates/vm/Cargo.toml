@@ -1,0 +1,13 @@
+[package]
+name = "vm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The Malie VM: runs exec.dat's bytecode, calls natives through a trait, yields on waits.
+[dependencies]
+format = { path = "../format" }
+trace = { path = "../trace" }
+
+[lints]
+workspace = true

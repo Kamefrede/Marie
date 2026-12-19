@@ -35,6 +35,20 @@ These facts extend the `exec.dat` section of `research/pc-data.md`.
 
 `0x08` takes no operand either. It occurs once in each script, in a helper function at `0xe7a`. Read with a 4-byte operand, it swallows a `push 0x14` and part of the next call. The sweep then decodes `00 00 00 0e 0f` as a `jmp` to `0x0f0e0000` and falls back in step 5 bytes later, so a check of label offsets alone misses it. A sweep should check every jump target too.
 
+**Execution.** Read from `malie_fabula.exe`'s step function (`0x6843a0`, handler table `0x684ae0`) and implemented in
+`crates/vm`. The VM stack is byte addressed, grows down and holds 32-bit values. A binary operator pops its right
+operand and replaces the left one. Division, comparisons and `0x28` are signed. `0x07` pops the address and leaves the
+value on the stack. `0x06`/`0x07` address variable memory, and `0x2E`/`0x2F` address the stack relative to the frame
+pointer. `0x12` duplicates the top and `0x29`/`0x2A` add or subtract 1 from it. `0x09`/`0x0A`/`0x0C` push a host
+pointer into `VM_DATA`, and `0x2B`/`0x30` turn an offset into a host pointer. A native call passes a pointer to the
+stack top, so its first argument is the one pushed last. The native's result replaces its arguments. `0x2D` pushes the
+return IP and jumps. `0x31 n` pushes the frame pointer and reserves `n` bytes. `0x33 n` returns, drops `n` argument
+bytes and leaves the result in their place. `0x32` does the same but reads `n` from the byte after the caller's `0x2D`.
+That byte is the extra argc byte of calling convention 1. `0x08` runs the `0x0D` handler and reads 4 operand bytes. That
+disagrees with the sweep's no-operand reading. Whether any run reaches the one `0x08` per script is untested. `0x05`
+stops the VM. The PC skips `0x0B`, `0x10` and opcodes over `0x33` as no-ops, and `0x2C` dumps state for debugging.
+Marie stops with an error on all four, since valid code holds none of them.
+
 **Code offsets.** Jumps are absolute `VM_CODE` offsets. Nothing else in the code carries a code offset. Calls go through function ids, and no push immediate is used as a code pointer in the regions checked. `data4` has only 425 jump instructions.
 
 **Variables.** The variable table is a symbol table. Its 4 trailing `u32`s are class, reserved, address and a fourth field. That field is usually 1 but not always (`music_mode` holds 2), so a map must not skip rows on it. Class 0 is a scenario variable, class 3 a global flag, and class 4 a native function. Scenario and global variables have byte addresses in one variable memory block. The "unexplained `u32`" after the table in `research/pc-data.md` is that block's size: `0x5e8` in `data3` and `0x5c8` in `data4`.
