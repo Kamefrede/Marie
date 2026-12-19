@@ -5,8 +5,9 @@ use saves::Save;
 
 use crate::{Engine, Mode, Pictures, ReaderWait, frame_time};
 
-/// Keeps `standing` to the commands that rebuild the screen and the music once `command` is applied: a `<cg>` starts
-/// the screen afresh, the clears drop what they clear, and the music keeps its last `<sound>`.
+/// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
+/// applied: a `<cg>` starts the screen afresh, the clears drop what they clear, the music keeps its last `<sound>`
+/// and the place its last message 173.
 pub fn stand(standing: &mut Vec<Command>, command: &Command) {
     let snapped = match command {
         Command::Cg { src, .. } => {
@@ -41,10 +42,13 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
             return;
         }
+        Command::MessageAlign { .. } => {
+            standing.retain(|kept| !matches!(kept, Command::MessageAlign { .. }));
+            command.clone()
+        }
         Command::Message(_)
         | Command::MessageClear
         | Command::MessageOut
-        | Command::MessageAlign { .. }
         | Command::Speaker { .. }
         | Command::Voice { .. }
         | Command::Se { .. } => return,

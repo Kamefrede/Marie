@@ -4,6 +4,7 @@
 use engine::{Engine, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
+use scene::text::Align;
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
@@ -76,9 +77,10 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
 }
 
-/// `main`: a character at the left, a story layer faded in over 300 ms, `<layerwait>`, message 0 (4 glyphs, a click
+/// `main`: a character at the left, a story layer faded in over 300 ms, `<layerwait>`, message 173 centring the text
+/// block, message 0 (4 glyphs, a click
 /// pause, 6 glyphs) revealed by `_ms_out` and a key wait twice, message 1 (2 glyphs) the same once, a choice of two,
-/// then the character's next expression, then the end.
+/// with texts, then the character's next expression, then the end.
 fn exec() -> Exec {
     let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
     text.extend([0x07, 0x06]);
@@ -94,9 +96,15 @@ fn exec() -> Exec {
         "<char na='a' dr='' ex='frown' pl='' tm='100'>",
     ];
     let mut data = Vec::new();
+    let mut labels = Vec::new();
+    for label in ["left", "right"] {
+        labels.push(u32::try_from(data.len()).unwrap() + vm::DATA_BASE);
+        data.extend(label.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    }
     let mut code = Vec::new();
     for (at, tag) in tags.iter().enumerate() {
         if at + 1 == tags.len() {
+            call(&mut code, SEND_MESSAGE, &[0, 173, 1, 0]);
             call(&mut code, SEND_MESSAGE, &[0, 224, 0, 0]);
             for message in [None, None, Some(1)] {
                 if let Some(message) = message {
@@ -106,8 +114,8 @@ fn exec() -> Exec {
                 call(&mut code, SEND_MESSAGE, &[0, 221]);
             }
             call(&mut code, SEND_MESSAGE, &[0, 115]);
-            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED]);
-            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED | 1]);
+            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED, labels[0]]);
+            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED | 1, labels[1]]);
             call(&mut code, SEND_MESSAGE, &[0, 117]);
             call(&mut code, GET_RESULT, &[]);
         }
@@ -179,6 +187,7 @@ fn round_trip(nth: usize, at_choice: bool) {
         run(&mut unbroken, &mut log, next);
     }
     assert!(revealing > 0, "the text reveals over several frames");
+    assert_eq!(unbroken.align, Align::Middle);
     let (save, events, ahead, reveal) = saves.swap_remove(nth);
     assert_eq!(save.natives.unanswered.is_some(), at_choice);
     assert!(at_choice || !ahead.is_empty());
@@ -198,6 +207,11 @@ fn round_trip(nth: usize, at_choice: bool) {
 
     assert_eq!(after.0, log.0[events..]);
     assert_eq!(loaded.end, unbroken.end);
+    assert_eq!(
+        loaded.align,
+        Align::Middle,
+        "the text block keeps its place"
+    );
     assert_eq!(
         loaded.reveal(),
         unbroken.reveal(),
@@ -228,6 +242,26 @@ fn a_save_at_a_choice_runs_on_as_the_unbroken_run() {
 }
 
 #[test]
+fn a_choice_loaded_keeps_its_option_texts() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    while engine.choice().is_none() {
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    let save = engine.save().unwrap();
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded
+        .load(
+            saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),
+            &mut Fixed,
+        )
+        .unwrap();
+    assert_eq!(loaded.natives.unanswered_texts(), ["left", "right"]);
+}
+
+#[test]
 fn a_save_is_refused_mid_fade() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
@@ -237,6 +271,13 @@ fn a_save_is_refused_mid_fade() {
 
 #[test]
 fn a_save_refuses_other_bytes() {
-    assert!(saves::Save::from_bytes(b"MRSV\x02\0\0\0").is_err());
+    assert!(saves::Save::from_bytes(b"MRSV\x03\0\0\0").is_err());
+    let mut old = b"MRSV\x02\0\0\0".to_vec();
+    old.extend([0; 64]);
+    assert!(
+        saves::Save::from_bytes(&old)
+            .unwrap_err()
+            .contains("version 2")
+    );
     assert!(saves::Save::from_bytes(b"nope").is_err());
 }

@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -21,8 +21,8 @@ pub struct Save {
     /// The page's records before the shown segment and at its end: the segment shows whole.
     pub reveal: [u32; 2],
     pub speaker: Option<String>,
-    /// `<cg>`, `<layer>`, `<char>` and `<sound>` commands that rebuild the screen and the music, in order, with their
-    /// durations at 0.
+    /// `<cg>`, `<layer>`, `<char>`, `<sound>` and message 173 commands that rebuild the screen, the music and the text
+    /// block's place, in order, with their durations at 0.
     pub scene: Vec<Command>,
 }
 
@@ -209,6 +209,10 @@ impl Writer {
                 self.option(volume.as_ref(), |out, volume| out.f32(*volume));
                 self.f32(*fade);
             }
+            Command::MessageAlign { flags } => {
+                self.0.push(4);
+                self.0.push(*flags);
+            }
             other => return Err(format!("not a screen command: {other:?}")),
         }
         Ok(())
@@ -328,6 +332,9 @@ impl<'a> Reader<'a> {
                 src: self.option(Self::str)?,
                 volume: self.option(Self::f32)?,
                 fade: self.f32()?,
+            },
+            4 => Command::MessageAlign {
+                flags: self.take(1)?[0],
             },
             other => return Err(format!("command tag {other}")),
         })
