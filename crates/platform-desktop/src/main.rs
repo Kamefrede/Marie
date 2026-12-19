@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 
+use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
 use engine::{Engine, Pictures};
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
@@ -101,8 +102,12 @@ struct Loader {
     done: mpsc::Receiver<(String, Result<Decoded, String>)>,
     workers: Vec<thread::JoinHandle<()>>,
     dzis: Arc<Mutex<BTreeSet<String>>>,
-    /// The bytes the uploaded pictures would take in the Vita's texture memory.
-    vita_bytes: usize,
+    /// The loaded pictures, counted in the bytes they would take in the Vita's texture memory and held to the Vita's
+    /// picture budget, so eviction is tested off hardware.
+    residency: Residency,
+    /// Set while the engine's lookahead asks for pictures.
+    ahead: bool,
+    frame: u64,
 }
 
 impl Loader {
@@ -144,21 +149,35 @@ impl Loader {
             done,
             workers,
             dzis,
-            vita_bytes: 0,
+            residency: Residency::new(picture_budget()),
+            ahead: false,
+            frame: 0,
         }
     }
 
-    /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new.
-    fn poll(&mut self, job: Job) -> &Slot {
+    /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new. None when a
+    /// lookahead asks for a new picture past the budget.
+    fn poll(&mut self, job: Job) -> Option<&Slot> {
         while let Ok((key, decoded)) = self.done.try_recv() {
             let slot = match decoded.and_then(|decoded| self.upload(&key, decoded)) {
                 Ok(slot) => slot,
-                Err(error) => Slot::Failed(error),
+                Err(error) => {
+                    self.residency.failed(&key);
+                    Slot::Failed(error)
+                }
             };
             self.slots.insert(key, slot);
         }
         let key = job.key();
+        if self.ahead {
+            if !self.residency.admit_ahead(&key, PICTURE_ESTIMATE) {
+                return None;
+            }
+        } else {
+            self.residency.ask(&key);
+        }
         if !self.slots.contains_key(&key) {
+            self.residency.request(&key, PICTURE_ESTIMATE);
             let queued = self.jobs.as_ref().map(|jobs| jobs.send(job));
             let slot = match queued {
                 Some(Ok(())) => Slot::Loading,
@@ -166,18 +185,31 @@ impl Loader {
             };
             self.slots.insert(key.clone(), slot);
         }
-        &self.slots[&key]
+        self.slots.get(&key)
+    }
+
+    /// Ends `frame`: pictures past the budget that `engine` no longer draws are evicted.
+    fn end_frame(&mut self, frame: u64, referenced: impl IntoIterator<Item = TextureId>) {
+        for key in self.residency.end_frame(frame, referenced) {
+            self.slots.remove(&key);
+        }
+        self.frame = frame + 1;
+    }
+
+    /// Frees the evicted textures the GPU finished drawing by frame `completed`.
+    fn free(&mut self, completed: u64) {
+        for texture in self.residency.fenced(completed) {
+            self.renderer.free(texture);
+        }
     }
 
     fn upload(&mut self, key: &str, decoded: Decoded) -> Result<Slot, String> {
-        self.vita_bytes += decoded.vita_bytes;
         if key.starts_with("mask:") {
             let tile = decoded.tiles.first().ok_or("a mask with no pixels")?;
-            return Ok(Slot::Mask(self.renderer.upload(
-                tile.width,
-                tile.height,
-                &tile.rgba,
-            )?));
+            let mask = self.renderer.upload(tile.width, tile.height, &tile.rgba)?;
+            self.residency
+                .insert(key, decoded.vita_bytes, vec![mask], self.frame);
+            return Ok(Slot::Mask(mask));
         }
         let content = if let Some(fill) = decoded.fill {
             Content::Fill(fill)
@@ -194,6 +226,12 @@ impl Loader {
             }
             Content::Picture(tiles)
         };
+        let textures = match &content {
+            Content::Picture(tiles) => tiles.iter().map(|tile| tile.texture).collect(),
+            Content::Fill(_) => Vec::new(),
+        };
+        self.residency
+            .insert(key, decoded.vita_bytes, textures, self.frame);
         Ok(Slot::Layer(Layer {
             content,
             scale: decoded.scale,
@@ -204,10 +242,10 @@ impl Loader {
 
     fn layer(&mut self, job: Job) -> Result<Option<Layer>, String> {
         match self.poll(job) {
-            Slot::Loading => Ok(None),
-            Slot::Layer(layer) => Ok(Some(layer.clone())),
-            Slot::Mask(_) => Err("a mask asked for as a picture".to_owned()),
-            Slot::Failed(error) => Err(error.clone()),
+            None | Some(Slot::Loading) => Ok(None),
+            Some(Slot::Layer(layer)) => Ok(Some(layer.clone())),
+            Some(Slot::Mask(_)) => Err("a mask asked for as a picture".to_owned()),
+            Some(Slot::Failed(error)) => Err(error.clone()),
         }
     }
 
@@ -423,6 +461,14 @@ fn pack_tiles(dir: &Path, dzi: &str) -> Result<(Vec<Option<install::level::Rgba>
 /// vita-app's uncached texture blocks are allocated in 4 KiB pages.
 const VITA_PAGE: usize = 4096;
 
+/// [`PICTURE_BUDGET`], or `MARIE_PICTURE_BUDGET_MIB` MiB when set, so a run can make eviction happen early.
+fn picture_budget() -> usize {
+    std::env::var("MARIE_PICTURE_BUDGET_MIB")
+        .ok()
+        .and_then(|mib| mib.parse::<usize>().ok())
+        .map_or(PICTURE_BUDGET, |mib| mib << 20)
+}
+
 /// The bytes an RGBA texture takes on the Vita: rows padded to 8 texels, in its own 4 KiB-aligned block.
 fn vita_rgba_bytes(width: u32, height: u32) -> usize {
     let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
@@ -449,10 +495,10 @@ impl Pictures for Loader {
 
     fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
         match self.poll(Job::Mask(name.to_owned())) {
-            Slot::Loading => Ok(None),
-            Slot::Mask(mask) => Ok(Some(*mask)),
-            Slot::Layer(_) => Err(format!("mask {name} decoded as a picture")),
-            Slot::Failed(error) => Err(error.clone()),
+            None | Some(Slot::Loading) => Ok(None),
+            Some(Slot::Mask(mask)) => Ok(Some(*mask)),
+            Some(Slot::Layer(_)) => Err(format!("mask {name} decoded as a picture")),
+            Some(Slot::Failed(error)) => Err(error.clone()),
         }
     }
 
@@ -465,6 +511,13 @@ impl Pictures for Loader {
         self.layer(Job::Chara(format!(
             "data/picture/chara/{name}/{dress}/{expression}.svg"
         )))
+    }
+
+    fn look_ahead(&mut self, on: bool) {
+        if on {
+            self.residency.begin_look_ahead();
+        }
+        self.ahead = on;
     }
 }
 
@@ -522,8 +575,13 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         let mut list = engine.step(&mut writer, &mut loader)?;
         text.pages(&exec, &mut engine.pages)?;
         text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
+        loader.end_frame(frame, engine.textures());
         loader.renderer.submit(&list)?;
-        writeln!(frames, "{frame},{}", loader.vita_bytes).map_err(|error| error.to_string())?;
+        if let Some(completed) = frame.checked_sub(1) {
+            loader.free(completed);
+        }
+        writeln!(frames, "{frame},{}", loader.residency.resident())
+            .map_err(|error| error.to_string())?;
         let time = engine::frame_time(frame);
         let ended = engine.changes[written..]
             .iter()

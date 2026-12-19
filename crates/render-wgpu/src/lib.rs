@@ -51,13 +51,25 @@ pub struct Renderer {
     queue: wgpu::Queue,
     display: wgpu::Texture,
     captures: HashMap<CaptureSlot, wgpu::Texture>,
-    textures: Vec<wgpu::Texture>,
+    /// Indexed by [`TextureId`]; a freed texture's place stays empty, so ids are never reused.
+    textures: Vec<Option<wgpu::Texture>>,
     sampler: wgpu::Sampler,
     /// One pipeline per fragment entry point and blend.
     pipelines: HashMap<(&'static str, Blend), wgpu::RenderPipeline>,
 }
 
 impl Renderer {
+    /// Frees texture `id`; a later draw list naming it fails.
+    pub fn free(&mut self, id: TextureId) {
+        let texture = usize::try_from(id.0)
+            .ok()
+            .and_then(|index| self.textures.get_mut(index))
+            .and_then(Option::take);
+        if let Some(texture) = texture {
+            texture.destroy();
+        }
+    }
+
     /// Opens the high-performance adapter and logs it.
     ///
     /// # Errors
@@ -117,6 +129,7 @@ impl Renderer {
             Source::Texture(TextureId(index)) => usize::try_from(index)
                 .ok()
                 .and_then(|index| self.textures.get(index))
+                .and_then(Option::as_ref)
                 .ok_or_else(|| format!("unknown texture {index}"))?,
             Source::Capture(slot) => self
                 .captures
@@ -184,7 +197,7 @@ impl gfx::Renderer for Renderer {
             },
             extent(width, height),
         );
-        self.textures.push(texture);
+        self.textures.push(Some(texture));
         let index = u32::try_from(self.textures.len() - 1).map_err(|error| error.to_string())?;
         Ok(TextureId(index))
     }
@@ -192,7 +205,7 @@ impl gfx::Renderer for Renderer {
     fn update(&mut self, texture: TextureId, rgba: &[u8]) -> Result<(), String> {
         let texture = usize::try_from(texture.0)
             .ok()
-            .and_then(|index| self.textures.get(index))
+            .and_then(|index| self.textures.get(index)?.as_ref())
             .ok_or_else(|| format!("texture {} is unknown", texture.0))?;
         let size = texture.size();
         if usize::try_from(u64::from(size.width) * u64::from(size.height) * 4).ok()

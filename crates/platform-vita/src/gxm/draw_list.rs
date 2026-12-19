@@ -72,6 +72,15 @@ struct Capture {
     _memory: GpuBlock,
 }
 
+/// Where a texture's texels lie.
+enum Backing {
+    Own {
+        memory: GpuBlock,
+    },
+    /// An index into [`DrawListState::shared`].
+    Shared(usize),
+}
+
 /// What the draw-list renderer adds to [`Renderer`], made on its first use.
 pub(super) struct DrawListState {
     /// The GXP words stay alive while the patcher holds them registered: vertex first, then one per [`Fragment`].
@@ -81,10 +90,11 @@ pub(super) struct DrawListState {
     fragments: HashMap<(Fragment, Write), *mut SceGxmFragmentProgram>,
     /// The sampler unit of `tex` in each fragment program.
     units: HashMap<Fragment, u32>,
-    /// Each texture with the block it owns, or `None` for one in a block of `shared`.
-    textures: Vec<(SceGxmTexture, Option<GpuBlock>)>,
-    /// Texture memory [`Renderer::upload_in`] took; several textures may lie in one block.
-    shared: Vec<GpuBlock>,
+    /// Each texture with its memory; a freed texture's place stays empty, so ids are never reused.
+    textures: Vec<Option<(SceGxmTexture, Backing)>>,
+    /// Texture memory [`Renderer::upload_in`] took, with the number of live textures in it; several textures may
+    /// lie in one block, and the block is freed with its last texture.
+    shared: Vec<Option<(GpuBlock, usize)>>,
     captures: HashMap<CaptureSlot, Capture>,
     white: SceGxmTexture,
     vertices: GpuBlock,
@@ -176,7 +186,9 @@ impl Renderer {
         )?;
         white.write(0, &[255; (WHITE_SIDE * WHITE_SIDE * 4) as usize])?;
         state.white = linear_texture(white.base(), TexelFormat::A8B8G8R8, WHITE_SIDE, WHITE_SIDE)?;
-        state.textures.push((state.white, Some(white)));
+        state
+            .textures
+            .push(Some((state.white, Backing::Own { memory: white })));
         Ok(state)
     }
 
@@ -311,6 +323,7 @@ impl Renderer {
             Source::Texture(TextureId(index)) => usize::try_from(index)
                 .ok()
                 .and_then(|index| self.draw_list_state().ok()?.textures.get(index + 1))
+                .and_then(Option::as_ref)
                 .map(|(texture, _)| *texture)
                 .ok_or(Error::Invalid("unknown texture")),
             Source::Capture(slot) => self
@@ -385,7 +398,9 @@ impl gfx::Renderer for Renderer {
         let mut texture = linear_texture(block.base(), TexelFormat::A8B8G8R8, width, height)?;
         set_sampler(&mut texture, Filter::Linear)?;
         let state = self.draw_list_state()?;
-        state.textures.push((texture, Some(block)));
+        state
+            .textures
+            .push(Some((texture, Backing::Own { memory: block })));
         u32::try_from(state.textures.len() - 2)
             .map(TextureId)
             .map_err(|_| Error::Invalid("too many textures"))
@@ -396,9 +411,15 @@ impl gfx::Renderer for Renderer {
         self.wait_idle();
         let (texture, block) = usize::try_from(texture.0)
             .ok()
-            .and_then(|index| self.draw_list_state().ok()?.textures.get_mut(index + 1))
+            .and_then(|index| {
+                self.draw_list_state()
+                    .ok()?
+                    .textures
+                    .get_mut(index + 1)?
+                    .as_mut()
+            })
             .ok_or(Error::Invalid("unknown texture"))?;
-        let Some(block) = block else {
+        let Backing::Own { memory: block } = block else {
             return Err(Error::Invalid(
                 "texture shares its memory and cannot be replaced",
             ));
@@ -469,6 +490,7 @@ impl Renderer {
         let size = memory.block.size();
         let base = memory.bytes().as_mut_ptr();
         let state = self.draw_list_state()?;
+        let shared = state.shared.len();
         let mut ids = Vec::with_capacity(layouts.len());
         for &(offset, width, height, format) in layouts {
             let (width, height) = format.stored_size(width, height);
@@ -483,13 +505,39 @@ impl Renderer {
             let texels = unsafe { base.add(offset) }.cast();
             let mut texture = swizzled_texture(texels, format, width, height)?;
             set_sampler(&mut texture, Filter::Linear)?;
-            state.textures.push((texture, None));
+            state
+                .textures
+                .push(Some((texture, Backing::Shared(shared))));
             let id = u32::try_from(state.textures.len() - 2)
                 .map_err(|_| Error::Invalid("too many textures"))?;
             ids.push(TextureId(id));
         }
-        state.shared.push(memory.block);
+        state.shared.push(Some((memory.block, ids.len())));
         Ok(ids)
+    }
+
+    /// Frees texture `id`, and its block with the block's last texture. The caller makes sure the GPU finished
+    /// every frame that drew it; a later draw list naming it fails.
+    ///
+    /// # Errors
+    /// When the draw-list state cannot be made.
+    pub fn free(&mut self, id: TextureId) -> Result<(), Error> {
+        let state = self.draw_list_state()?;
+        let entry = usize::try_from(id.0)
+            .ok()
+            .and_then(|index| state.textures.get_mut(index + 1))
+            .and_then(Option::take);
+        let Some((_, Backing::Shared(block))) = entry else {
+            return Ok(());
+        };
+        let Some(Some((_, live))) = state.shared.get_mut(block) else {
+            return Ok(());
+        };
+        *live -= 1;
+        if *live == 0 {
+            state.shared[block] = None;
+        }
+        Ok(())
     }
 
     /// Releases what [`DrawListState`] made with the patcher; called from `Drop` before the patcher goes.

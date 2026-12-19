@@ -2,6 +2,8 @@
 //! scene gives the frame's draw list. Frames run at 30 per second of logical time. Waits resume by the clock
 //! (scripted durations) or by input (the reader's advance, which headless runs give on the next frame).
 
+pub mod residency;
+
 use std::collections::{BTreeMap, VecDeque};
 
 use format::exec::Exec;
@@ -75,6 +77,10 @@ pub trait Pictures {
             "character {name} {dress} {expression}: not drawn on this platform yet"
         ))
     }
+
+    /// Marks the calls that follow, until the next call with `false`, as lookahead requests: the platform may
+    /// refuse a new one that would exceed its byte budget, and pins the ones it takes until the next lookahead.
+    fn look_ahead(&mut self, _on: bool) {}
 }
 
 /// A story layer: its picture as placed on the page, moved so page point `center` lies at `position`, scaled by
@@ -317,6 +323,7 @@ impl<'a> Engine<'a> {
             .map(|chara| (chara.name.as_str(), chara.dress.as_str()))
             .collect();
         let mut requested = 0;
+        pictures.look_ahead(true);
         for command in &commands {
             if requested == LOOKAHEAD_PICTURES {
                 break;
@@ -355,6 +362,34 @@ impl<'a> Engine<'a> {
                 }
             };
         }
+        pictures.look_ahead(false);
+    }
+
+    /// Every texture the engine may still draw: the `<cg>` picture, story layers, characters with their leaving
+    /// pictures, and the running transition's old layers and mask.
+    pub fn textures(&self) -> impl Iterator<Item = TextureId> + '_ {
+        let stories = self
+            .stories
+            .values()
+            .filter_map(|story| story.base.as_ref());
+        let charas = self
+            .charas
+            .iter()
+            .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]));
+        let old = self.scene.overlap.iter().flat_map(|overlap| &overlap.old);
+        let mask = self.scene.overlap.iter().filter_map(|overlap| overlap.mask);
+        let tiles = self
+            .back
+            .iter()
+            .chain(stories)
+            .chain(charas)
+            .chain(old)
+            .flat_map(|layer| match &layer.content {
+                Content::Picture(tiles) => tiles.as_slice(),
+                Content::Fill(_) => &[],
+            })
+            .map(|tile| tile.texture);
+        tiles.chain(mask)
     }
 
     /// Runs a copy of the script [`LOOKAHEAD_MESSAGES`] message waits ahead with choices answered from `picks`, adding the scene

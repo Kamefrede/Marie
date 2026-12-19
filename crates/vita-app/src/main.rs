@@ -14,6 +14,7 @@ mod vita {
     use std::io::{BufWriter, Write as _};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
+    use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
     use engine::{Engine, Pictures};
     use format::cfi::RotateKey;
     use format::dzi::Dzi;
@@ -145,39 +146,98 @@ mod vita {
         done: mpsc::Receiver<(String, Result<Decoded, String>)>,
         /// Microseconds the frame thread spent making textures in the current frame.
         load_us: u64,
+        residency: Residency,
+        /// Set while the engine's lookahead asks for pictures.
+        ahead: bool,
+        frame: u64,
     }
 
     impl Loader {
-        /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new.
-        fn poll(&mut self, job: Job) -> &Slot {
+        /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new. None when a
+        /// lookahead asks for a new picture past the budget.
+        fn poll(&mut self, job: Job) -> Option<&Slot> {
             let started = process_time_us();
             while let Ok((key, decoded)) = self.done.try_recv() {
-                let slot = match decoded.and_then(|decoded| self.upload(decoded)) {
+                let slot = match decoded.and_then(|decoded| self.upload(&key, decoded)) {
                     Ok(slot) => slot,
-                    Err(error) => Slot::Failed(error),
+                    Err(error) => {
+                        self.residency.failed(&key);
+                        Slot::Failed(error)
+                    }
                 };
                 self.slots.insert(key, slot);
             }
             self.load_us += process_time_us() - started;
             let key = job.key();
+            if self.ahead {
+                if !self.residency.admit_ahead(&key, PICTURE_ESTIMATE) {
+                    return None;
+                }
+            } else {
+                self.residency.ask(&key);
+            }
             if !self.slots.contains_key(&key) {
+                self.residency.request(&key, PICTURE_ESTIMATE);
                 let slot = match self.jobs.send(job) {
                     Ok(()) => Slot::Loading,
                     Err(_) => Slot::Failed("the decode worker has stopped".to_owned()),
                 };
                 self.slots.insert(key.clone(), slot);
             }
-            &self.slots[&key]
+            self.slots.get(&key)
         }
 
-        fn upload(&mut self, decoded: Decoded) -> Result<Slot, String> {
+        /// Ends `frame`: pictures past the budget that the engine no longer draws are evicted.
+        fn end_frame(&mut self, frame: u64, referenced: impl IntoIterator<Item = TextureId>) {
+            for key in self.residency.end_frame(frame, referenced) {
+                self.slots.remove(&key);
+            }
+            self.frame = frame + 1;
+        }
+
+        /// Draws `frame`, then frees the evicted textures the GPU no longer reads: the renderer's `submit` waits for
+        /// the GPU before it draws, so every frame before `frame` is done.
+        fn submit(&mut self, frame: u64, list: &gfx::DrawList) -> Result<(), String> {
+            self.renderer
+                .submit(list)
+                .map_err(|error| error.to_string())?;
+            let Some(completed) = frame.checked_sub(1) else {
+                return Ok(());
+            };
+            for texture in self.residency.fenced(completed) {
+                self.renderer
+                    .free(texture)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
+
+        fn upload(&mut self, key: &str, decoded: Decoded) -> Result<Slot, String> {
+            let (bytes, slot) = self.make(decoded)?;
+            let textures = match &slot {
+                Slot::Layer(Layer {
+                    content: Content::Picture(tiles),
+                    ..
+                }) => tiles.iter().map(|tile| tile.texture).collect(),
+                Slot::Mask(mask) => vec![*mask],
+                Slot::Layer(_) | Slot::Loading | Slot::Failed(_) => Vec::new(),
+            };
+            self.residency.insert(key, bytes, textures, self.frame);
+            Ok(slot)
+        }
+
+        /// The textures of `decoded` as a slot, with the bytes of texture memory they take.
+        fn make(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
             match decoded {
-                Decoded::Fill(fill) => Ok(Slot::Layer(Layer {
-                    content: Content::Fill(fill),
-                    scale: 1.0,
-                    offset: [0.0, 0.0],
-                    opacity: Tween::constant(1.0),
-                })),
+                Decoded::Fill(fill) => Ok((
+                    0,
+                    Slot::Layer(Layer {
+                        content: Content::Fill(fill),
+                        scale: 1.0,
+                        offset: [0.0, 0.0],
+                        opacity: Tween::constant(1.0),
+                    }),
+                )),
                 Decoded::Rgba {
                     rgba,
                     width,
@@ -188,8 +248,9 @@ mod vita {
                         .renderer
                         .upload(width, height, &rgba)
                         .map_err(|error| error.to_string())?;
+                    let bytes = rgba_bytes(width, height);
                     let Some((scale, offset)) = place else {
-                        return Ok(Slot::Mask(texture));
+                        return Ok((bytes, Slot::Mask(texture)));
                     };
                     let tile = Tile {
                         texture,
@@ -198,21 +259,25 @@ mod vita {
                         width,
                         height,
                     };
-                    Ok(Slot::Layer(Layer {
-                        content: Content::Picture(vec![tile]),
-                        scale,
-                        offset,
-                        opacity: Tween::constant(1.0),
-                    }))
+                    Ok((
+                        bytes,
+                        Slot::Layer(Layer {
+                            content: Content::Picture(vec![tile]),
+                            scale,
+                            offset,
+                            opacity: Tween::constant(1.0),
+                        }),
+                    ))
                 }
                 Decoded::Picture {
-                    memory,
+                    mut memory,
                     layouts,
                     grid,
                     cols,
                     scale,
                     offset,
                 } => {
+                    let bytes = memory.bytes().len();
                     let textures = self
                         .renderer
                         .upload_in(memory, &layouts)
@@ -233,25 +298,35 @@ mod vita {
                             height,
                         });
                     }
-                    Ok(Slot::Layer(Layer {
-                        content: Content::Picture(tiles),
-                        scale,
-                        offset,
-                        opacity: Tween::constant(1.0),
-                    }))
+                    Ok((
+                        bytes,
+                        Slot::Layer(Layer {
+                            content: Content::Picture(tiles),
+                            scale,
+                            offset,
+                            opacity: Tween::constant(1.0),
+                        }),
+                    ))
                 }
             }
         }
+    }
+
+    /// The texture memory [`gfx::Renderer::upload`] takes for a `width` x `height` RGBA image: rows 8 texels
+    /// apart, in 4 KiB pages.
+    fn rgba_bytes(width: u32, height: u32) -> usize {
+        let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
+        usize::try_from(texels * 4).map_or(usize::MAX, |bytes| bytes.next_multiple_of(4096))
     }
 
     impl Loader {
         fn layer(&mut self, job: Job) -> Result<Option<Layer>, String> {
             let key = job.key();
             match self.poll(job) {
-                Slot::Loading => Ok(None),
-                Slot::Layer(layer) => Ok(Some(layer.clone())),
-                Slot::Mask(_) => Err(format!("{key} decoded as a mask")),
-                Slot::Failed(error) => Err(error.clone()),
+                None | Some(Slot::Loading) => Ok(None),
+                Some(Slot::Layer(layer)) => Ok(Some(layer.clone())),
+                Some(Slot::Mask(_)) => Err(format!("{key} decoded as a mask")),
+                Some(Slot::Failed(error)) => Err(error.clone()),
             }
         }
     }
@@ -263,10 +338,10 @@ mod vita {
 
         fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
             match self.poll(Job::Mask(name.to_owned())) {
-                Slot::Loading => Ok(None),
-                Slot::Mask(mask) => Ok(Some(*mask)),
-                Slot::Layer(_) => Err(format!("mask {name} decoded as a picture")),
-                Slot::Failed(error) => Err(error.clone()),
+                None | Some(Slot::Loading) => Ok(None),
+                Some(Slot::Mask(mask)) => Ok(Some(*mask)),
+                Some(Slot::Layer(_)) => Err(format!("mask {name} decoded as a picture")),
+                Some(Slot::Failed(error)) => Err(error.clone()),
             }
         }
 
@@ -279,6 +354,13 @@ mod vita {
             self.layer(Job::Chara(format!(
                 "data/picture/chara/{name}/{dress}/{expression}.svg"
             )))
+        }
+
+        fn look_ahead(&mut self, on: bool) {
+            if on {
+                self.residency.begin_look_ahead();
+            }
+            self.ahead = on;
         }
     }
 
@@ -575,6 +657,9 @@ mod vita {
             jobs,
             done,
             load_us: 0,
+            residency: Residency::new(PICTURE_BUDGET),
+            ahead: false,
+            frame: 0,
         };
         Ok((loader, white, vfs))
     }
@@ -675,8 +760,11 @@ mod vita {
 
     fn frames_csv() -> Result<BufWriter<File>, String> {
         let mut times = create(&format!("{OUT}/frames.csv"))?;
-        writeln!(times, "frame,step_us,load_us,text_us,submit_us")
-            .map_err(|error| error.to_string())?;
+        writeln!(
+            times,
+            "frame,step_us,load_us,text_us,submit_us,resident_bytes"
+        )
+        .map_err(|error| error.to_string())?;
         Ok(times)
     }
 
@@ -706,21 +794,20 @@ mod vita {
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
+            loader.end_frame(frame, engine.textures());
             let stepped = process_time_us();
             text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
             let texted = process_time_us();
-            loader
-                .renderer
-                .submit(&list)
-                .map_err(|error| error.to_string())?;
+            loader.submit(frame, &list)?;
             let submitted = process_time_us();
             writeln!(
                 times,
-                "{frame},{},{},{},{}",
+                "{frame},{},{},{},{},{}",
                 stepped - started - loader.load_us,
                 loader.load_us,
                 texted - stepped,
-                submitted - texted
+                submitted - texted,
+                loader.residency.resident()
             )
             .map_err(|error| error.to_string())?;
             let time = engine::frame_time(frame);

@@ -1,0 +1,86 @@
+//! Eviction end to end: a run of picture changes under a budget of two and a half pictures. Each frame the scene
+//! draws one picture, a lookahead names the next, and the GPU finishes a frame one frame behind. Every frame checks
+//! that resident bytes stay in budget, that no drawn texture is ever freed, and that a texture is freed only after
+//! the GPU finished the last frame that drew it.
+
+use std::collections::{BTreeMap, HashMap};
+
+use engine::residency::Residency;
+use gfx::TextureId;
+
+const PICTURE: usize = 100;
+const BUDGET: usize = 250;
+
+/// The picture each frame draws, in order; a picture comes back after it was evicted.
+const SHOWN: [&str; 8] = ["a", "a", "b", "c", "c", "d", "a", "e"];
+
+fn texture(name: &str, load: u32) -> TextureId {
+    TextureId(u32::from(name.as_bytes()[0]) * 100 + load)
+}
+
+#[test]
+fn a_run_of_picture_changes_stays_in_budget_and_frees_only_finished_textures() {
+    let mut residency = Residency::new(BUDGET);
+    let mut loads: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut last_drawn: HashMap<TextureId, u64> = HashMap::new();
+    let mut freed = Vec::new();
+    for (frame, &shown) in (0..).zip(&SHOWN) {
+        if !residency.is_resident(shown) {
+            let load = loads.entry(shown).or_default();
+            *load += 1;
+            residency.request(shown, PICTURE);
+            residency.insert(shown, PICTURE, vec![texture(shown, *load)], frame);
+        }
+        residency.ask(shown);
+        residency.begin_look_ahead();
+        if let Some(next) = SHOWN.get(usize::try_from(frame).unwrap_or(usize::MAX) + 1)
+            && residency.admit_ahead(next, PICTURE)
+            && !residency.is_resident(next)
+        {
+            let load = loads.entry(next).or_default();
+            *load += 1;
+            residency.insert(next, PICTURE, vec![texture(next, *load)], frame);
+        }
+        let drawn = texture(shown, loads[shown]);
+        last_drawn.insert(drawn, frame);
+        residency.end_frame(frame, [drawn]);
+        assert!(
+            residency.resident() <= BUDGET,
+            "frame {frame}: {} bytes resident",
+            residency.resident()
+        );
+
+        let completed = frame.saturating_sub(1);
+        for texture in residency.fenced(completed) {
+            assert_ne!(texture, drawn, "frame {frame}: freed the drawn texture");
+            let last = last_drawn.get(&texture).copied().unwrap_or(0);
+            assert!(
+                last <= completed,
+                "frame {frame}: freed {texture:?} last drawn on {last}, GPU done to {completed}"
+            );
+            freed.push(texture);
+        }
+    }
+    assert_eq!(loads.get("a"), Some(&2), "a was evicted and loaded again");
+    assert!(freed.contains(&texture("a", 1)), "a's first load was freed");
+    assert!(
+        !freed.contains(&texture("e", 1)),
+        "the last picture drawn stays resident"
+    );
+}
+
+#[test]
+fn a_lookahead_stops_before_the_budget() {
+    let mut residency = Residency::new(BUDGET);
+    residency.insert("shown", PICTURE, vec![TextureId(1)], 0);
+    residency.ask("shown");
+    residency.begin_look_ahead();
+    assert!(residency.admit_ahead("next", PICTURE));
+    residency.request("next", PICTURE);
+    assert!(
+        !residency.admit_ahead("after", PICTURE),
+        "shown and next pinned, a third picture would pass the budget"
+    );
+    residency.end_frame(0, [TextureId(1)]);
+    assert!(residency.is_resident("shown"));
+}
