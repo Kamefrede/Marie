@@ -13,14 +13,38 @@ use std::time::Duration;
 use vitasdk_sys::{
     SCE_AUDIO_OUT_MODE_STEREO, SCE_AUDIO_OUT_PORT_TYPE_BGM, SCE_SYSMODULE_AVPLAYER,
     SceAvPlayerEventReplacement, SceAvPlayerFileReplacement, SceAvPlayerFrameInfo,
-    SceAvPlayerHandle, SceAvPlayerInitData, SceAvPlayerMemReplacement, sceAudioOutOpenPort,
-    sceAudioOutOutput, sceAudioOutReleasePort, sceAvPlayerAddSource, sceAvPlayerClose,
-    sceAvPlayerGetAudioData, sceAvPlayerGetVideoData, sceAvPlayerInit, sceAvPlayerIsActive,
-    sceAvPlayerStop, sceSysmoduleLoadModule,
+    SceAvPlayerHandle, SceAvPlayerMemReplacement, sceAudioOutOpenPort, sceAudioOutOutput,
+    sceAudioOutReleasePort, sceAvPlayerAddSource, sceAvPlayerClose, sceAvPlayerGetAudioData,
+    sceAvPlayerGetVideoData, sceAvPlayerIsActive, sceAvPlayerStop, sceSysmoduleLoadModule,
 };
 
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
 use crate::{Error, check};
+
+// vita-headers declares `autoStart` as a 4-byte SceBool, which puts `defaultLanguage` at 0x44. The firmware module
+// reads `autoStart` as one byte at 0x3C and `defaultLanguage` at 0x40, inside a 0x44-byte struct: sceAvPlayerInit
+// copies 0x44 bytes and passes the word at 0x40 on as the language (libsceavplayer.suprx text 0xd4e-0xd70). With
+// the header's layout the firmware read the padding as the language pointer and crashed copying from it
+// (hardware session 2, psp2core-1797640903). Vita3K implements SceAvPlayer itself, so it never ran this code.
+#[repr(C)]
+struct InitData {
+    memory_replacement: SceAvPlayerMemReplacement,
+    file_replacement: SceAvPlayerFileReplacement,
+    event_replacement: SceAvPlayerEventReplacement,
+    debug_level: i32,
+    base_priority: u32,
+    num_output_video_frame_buffers: i32,
+    auto_start: u8,
+    reserved: [u8; 3],
+    default_language: *const c_char,
+}
+
+const _: () = assert!(core::mem::size_of::<InitData>() == 0x44);
+
+unsafe extern "C" {
+    #[link_name = "sceAvPlayerInit"]
+    fn av_player_init(data: *mut InitData) -> SceAvPlayerHandle;
+}
 
 /// Decoder output buffers. Each take hands the previous frame back to the decoder while the GPU may still read the
 /// two before it; lessons "Movies" asks for at least 4, and other ports use 5.
@@ -137,35 +161,35 @@ impl Movie {
             blocks: Mutex::new(Vec::new()),
             alloc_failures: AtomicU32::new(0),
         });
-        let mut init = SceAvPlayerInitData {
-            memoryReplacement: SceAvPlayerMemReplacement {
+        let mut init = InitData {
+            memory_replacement: SceAvPlayerMemReplacement {
                 objectPointer: (&raw const *frames).cast_mut().cast(),
                 allocate: Some(memory_alloc),
                 deallocate: Some(memory_free),
                 allocateTexture: Some(frame_alloc),
                 deallocateTexture: Some(frame_free),
             },
-            fileReplacement: SceAvPlayerFileReplacement {
+            file_replacement: SceAvPlayerFileReplacement {
                 objectPointer: (&raw const *files).cast_mut().cast(),
                 open: Some(file_open),
                 close: Some(file_close),
                 readOffset: Some(file_read),
                 size: Some(file_size),
             },
-            eventReplacement: SceAvPlayerEventReplacement {
+            event_replacement: SceAvPlayerEventReplacement {
                 objectPointer: core::ptr::null_mut(),
                 eventCallback: None,
             },
-            debugLevel: 0,
-            basePriority: BASE_PRIORITY,
-            numOutputVideoFrameBuffers: VIDEO_BUFFERS,
-            autoStart: 1,
+            debug_level: 0,
+            base_priority: BASE_PRIORITY,
+            num_output_video_frame_buffers: VIDEO_BUFFERS,
+            auto_start: 1,
             reserved: [0; 3],
-            defaultLanguage: c"en".as_ptr(),
+            default_language: c"en".as_ptr(),
         };
         // SAFETY: every callback matches its contract, and both object pointers are boxes the returned Movie keeps
         // alive until it closes the player.
-        let handle = unsafe { sceAvPlayerInit(&raw mut init) };
+        let handle = unsafe { av_player_init(&raw mut init) };
         // The firmware module returns a pointer to its player, which is negative as an i32, and null on failure.
         if handle == 0 {
             return Err(Error::Invalid("sceAvPlayerInit returned no player"));
