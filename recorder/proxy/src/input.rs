@@ -12,6 +12,7 @@
 //! on-tag <tag kind> [options] <click or key line without its time>
 //! on-call <script function> [options] <click or key line without its time>
 //! on-message <code> [options] <click or key line without its time>
+//! on-hook <hook event> [options] <click or key line without its time>
 //! ```
 //!
 //! `every` repeats one input from the first time to the last at the period.
@@ -19,7 +20,9 @@
 //! The `on-` lines fire each time their event happens, so they follow the engine whatever its startup time (run 10
 //! logged "enable cancel" at 2.7 s real, run 12 at 7.3 s). `on-log` matches a whole debug-log line exactly, `on-tag`
 //! a logged tag's kind (`layerwait` for `<layerwait ...>`), `on-call` a script function the VM calls, `on-message` a `FrameLayer_SendMessage` the script sends, by its code
-//! (the second argument: `117` shows a choice). Options:
+//! (the second argument: `117` shows a choice), `on-hook` an event the proxy's own hooks log, by its `ev` name
+//! (`wait_start`, `wait_cancel`, `wait_end`, `sestop_slot`, `sestop_kind`, `shake_build`, `message_color`): in-story
+//! `wait`, `shake` and `sestop` tags never reach the debug log (recorder-wine-8), so `on-tag` cannot see them. Options:
 //! - `after <real ms>`: the delay from the event to the input (default 0).
 //! - `max <n>`: fire only the first n times.
 //! - `until "<engine log line>"`: a key input stays held until that line is logged, its hold time being the cap.
@@ -253,6 +256,8 @@ enum On {
     Call(String),
     /// A `FrameLayer_SendMessage` the script sends, by its code.
     Message(u32),
+    /// An event a proxy hook logs, by its `ev` name: `wait_start`.
+    Hook(String),
 }
 
 /// A plan line that fires on an engine event instead of at a time.
@@ -301,7 +306,7 @@ fn words(line: &str) -> Result<Vec<String>, String> {
 }
 
 fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
-    const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>`, `on-call <function>` or `on-message <code>`, then \
+    const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>`, `on-call <function>`, `on-message <code>` or `on-hook <event>`, then \
                          [after <real ms>] [max <n>] [until \"<log text>\"] [repeat <real ms> | stall <real ms>] [revealed] and a click or key input";
     let words = words(text)?;
     let [kind, subject, rest @ ..] = words.as_slice() else {
@@ -311,6 +316,7 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         "on-log" => On::Log(subject.clone()),
         "on-tag" => On::Tag(subject.clone()),
         "on-call" => On::Call(subject.clone()),
+        "on-hook" => On::Hook(subject.clone()),
         "on-message" => On::Message(
             subject
                 .parse()
@@ -477,7 +483,7 @@ pub fn on_log(text: &str, tag_kind: Option<&str>) {
         let hit = match &trigger.on {
             On::Log(line) => line == text,
             On::Tag(kind) => tag_kind == Some(kind.as_str()),
-            On::Call(_) | On::Message(_) => false,
+            On::Call(_) | On::Message(_) | On::Hook(_) => false,
         };
         if hit {
             fire(trigger, text);
@@ -514,6 +520,18 @@ pub fn on_message(code: u32) {
     for trigger in triggers {
         if trigger.on == On::Message(code) {
             fire(trigger, &code.to_string());
+        }
+    }
+}
+
+/// An event one of the proxy's hooks just logged, by its `ev` name: fires `on-hook` triggers.
+pub fn on_hook(event: &str) {
+    let Some(triggers) = TRIGGERS.get() else {
+        return;
+    };
+    for trigger in triggers {
+        if matches!(&trigger.on, On::Hook(name) if name == event) {
+            fire(trigger, event);
         }
     }
 }
@@ -1071,6 +1089,28 @@ mod tests {
             error.as_deref(),
             Some("line 1: `stall` needs a period above 0")
         );
+    }
+
+    #[test]
+    fn an_on_hook_line_names_a_hook_event() {
+        let plan = parse("on-hook wait_start after 300 max 2 click ImageWnd 512 300\non-hook shake_build key APP return\n")
+            .expect("valid plan");
+        let [wait, shake] = plan.triggers.as_slice() else {
+            panic!("two triggers")
+        };
+        assert_eq!(
+            (&wait.on, wait.after, wait.max),
+            (
+                &On::Hook("wait_start".to_owned()),
+                Duration::from_millis(300),
+                Some(2)
+            )
+        );
+        assert!(matches!(wait.action, Action::Click { x: 512, y: 300 }));
+        assert_eq!(shake.on, On::Hook("shake_build".to_owned()));
+
+        let error = parse("on-hook\n").err();
+        assert!(error.is_some_and(|error| error.starts_with("line 1: expected")));
     }
 
     #[test]

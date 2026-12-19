@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 use detour::{Transaction, TypedDetour};
 
-use crate::{clock, reveal, trace};
+use crate::{clock, input, reveal, trace};
 
 const HANDLER: usize = 0x0064_c9d0;
 const COLOR: usize = 0x007b_d634;
@@ -60,4 +60,5 @@ extern "C" fn handler_hook(tag: usize) {
         global(COLOR),
         global(USE_PLAYER_COLOR)
     ));
+    input::on_hook("message_color");
 }

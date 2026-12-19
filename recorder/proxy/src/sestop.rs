@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 
 use detour::{Transaction, TypedDetour};
 
-use crate::{clock, reveal, trace};
+use crate::{clock, input, reveal, trace};
 
 const SLOT_STOP: usize = 0x0062_6d80;
 const KIND_STOP: usize = 0x0064_ac50;
@@ -74,6 +74,7 @@ extern "C" fn slot_hook(ms: i32) {
         reveal::frames(),
         clock::engine_ms()
     ));
+    input::on_hook("sestop_slot");
     SLOT_DETOUR
         .get()
         .expect("the detour is stored before it is enabled")
@@ -114,6 +115,7 @@ extern "C" fn kind_hook(kind: i32, ms: i32) {
         reveal::frames(),
         clock::engine_ms()
     ));
+    input::on_hook("sestop_kind");
     KIND_DETOUR
         .get()
         .expect("the detour is stored before it is enabled")

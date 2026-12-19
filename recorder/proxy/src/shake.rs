@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use detour::{Transaction, TypedDetour};
 
-use crate::{clock, reveal, trace};
+use crate::{clock, input, reveal, trace};
 
 const BUILD: usize = 0x0056_05c0;
 
@@ -45,5 +45,6 @@ extern "C" fn build_hook(first: f32, second: f32, third: i32, fourth: i32) -> us
         reveal::frames(),
         clock::engine_ms()
     ));
+    input::on_hook("shake_build");
     effect
 }

@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 
 use detour::{Transaction, TypedDetour};
 
-use crate::{clock, reveal, trace};
+use crate::{clock, input, reveal, trace};
 
 const START: usize = 0x0050_ed50;
 const CANCEL: usize = 0x0050_ed80;
@@ -62,6 +62,7 @@ fn log(kind: &str, extra: &str) {
         clock::engine_ms(),
         state()
     ));
+    input::on_hook(kind);
 }
 
 /// Adds the three wait detours to `reference::install`'s transaction. `at` maps a VA to its address.
