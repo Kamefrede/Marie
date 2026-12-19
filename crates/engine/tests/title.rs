@@ -38,6 +38,9 @@ impl Pictures for Title {
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path.starts_with("screen/messageframe/") {
+            return Ok(None);
+        }
         assert_eq!(path, "screen/title/title.svg");
         Ok(Some(SVG.to_owned()))
     }

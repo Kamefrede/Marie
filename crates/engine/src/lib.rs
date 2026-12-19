@@ -696,7 +696,7 @@ impl<'a> Engine<'a> {
         let framed = self.message_window.draw(
             self.frame,
             &self.window,
-            !self.page.is_empty(),
+            !self.page.is_empty() && self.title.is_none(),
             pictures,
             &mut self.missing,
         );

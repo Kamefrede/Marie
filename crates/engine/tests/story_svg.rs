@@ -33,6 +33,11 @@ impl Pictures for Fixed {
         Err(format!("no character {name}"))
     }
 
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        assert!(path.starts_with("screen/messageframe/"), "no screen {path}");
+        Ok(None)
+    }
+
     fn story_svg(&mut self, name: &str) -> Result<Found, String> {
         assert_eq!(name, "anim", "the query is not part of the name");
         Ok(Found::Svg {
