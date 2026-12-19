@@ -127,8 +127,9 @@ type GetActiveWindow = extern "system" fn() -> HWND;
 static GET_ASYNC_KEY_STATE: OnceLock<GetAsyncKeyState> = OnceLock::new();
 static GET_CURSOR_POS: OnceLock<GetCursorPos> = OnceLock::new();
 static GET_ACTIVE_WINDOW: OnceLock<GetActiveWindow> = OnceLock::new();
-/// One bit per virtual key the plan holds down.
-static HELD: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+/// Per virtual key, how many of the plan's inputs hold it down now. A count, not a bit: holds overlap (a short movie-skip
+/// chord inside a long skip hold), and the first release must not end the other hold (recorder-wine-12's skip stopped so).
+static HELD: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 static CURSOR_SET: AtomicBool = AtomicBool::new(false);
 static CURSOR_X: AtomicI32 = AtomicI32::new(0);
 static CURSOR_Y: AtomicI32 = AtomicI32::new(0);
@@ -641,24 +642,24 @@ fn patch_imports() {
     }
 }
 
-fn held_bit(vk: u16) -> (usize, u32) {
-    (usize::from(vk / 32 % 8), 1 << (vk % 32))
-}
-
 fn is_held(vk: u16) -> bool {
-    let (word, bit) = held_bit(vk);
-    HELD[word].load(Ordering::Relaxed) & bit != 0
+    HELD.get(usize::from(vk))
+        .is_some_and(|holds| holds.load(Ordering::Relaxed) > 0)
 }
 
 fn set_held(vk: u16, down: bool) {
-    let (word, bit) = held_bit(vk);
-    if down {
-        HELD[word].fetch_or(bit, Ordering::Relaxed);
+    let Some(holds) = HELD.get(usize::from(vk)) else {
+        return;
+    };
+    let holds = if down {
+        holds.fetch_add(1, Ordering::Relaxed) + 1
     } else {
-        HELD[word].fetch_and(!bit, Ordering::Relaxed);
-    }
+        holds
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .map_or(0, |n| n - 1)
+    };
     trace::event(&format!(
-        "\"ev\":\"input_state\",\"vk\":{vk},\"down\":{down}"
+        "\"ev\":\"input_state\",\"vk\":{vk},\"down\":{down},\"holds\":{holds}"
     ));
 }
 
@@ -1155,5 +1156,17 @@ mod tests {
         set_held(0x0d, false);
         assert!(!is_held(0x0d) && is_held(0xa2));
         set_held(0xa2, false);
+    }
+
+    #[test]
+    fn an_overlapping_hold_keeps_the_key_down_until_its_own_release() {
+        set_held(0x11, true);
+        set_held(0x11, true);
+        set_held(0x11, false);
+        assert!(is_held(0x11));
+        set_held(0x11, false);
+        assert!(!is_held(0x11));
+        set_held(0x11, false);
+        assert!(!is_held(0x11));
     }
 }
