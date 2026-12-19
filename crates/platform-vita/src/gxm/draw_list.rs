@@ -23,8 +23,9 @@ use vitasdk_sys::{
 };
 
 use super::{
-    BUFFERS, DisplayData, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, TexelFormat, UID_INVALID,
-    WIDTH, alpha_over, checked_program, linear_texture, resource_index, set_sampler, to_words,
+    BUFFERS, DisplayData, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, TexelFormat, TextureMemory,
+    UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, resource_index, set_sampler,
+    swizzled_texture, to_words,
 };
 use crate::memory::{GpuBlock, Kind, Mapping};
 use crate::{Error, check};
@@ -75,7 +76,10 @@ pub(super) struct DrawListState {
     fragments: HashMap<(Fragment, Write), *mut SceGxmFragmentProgram>,
     /// The sampler unit of `tex` in each fragment program.
     units: HashMap<Fragment, u32>,
-    textures: Vec<(SceGxmTexture, GpuBlock)>,
+    /// Each texture with the block it owns, or `None` for one in a block of `shared`.
+    textures: Vec<(SceGxmTexture, Option<GpuBlock>)>,
+    /// Texture memory [`Renderer::upload_in`] took; several textures may lie in one block.
+    shared: Vec<GpuBlock>,
     captures: HashMap<CaptureSlot, Capture>,
     white: SceGxmTexture,
     vertices: GpuBlock,
@@ -102,6 +106,7 @@ impl Renderer {
             fragments: HashMap::new(),
             units: HashMap::new(),
             textures: Vec::new(),
+            shared: Vec::new(),
             captures: HashMap::new(),
             // SAFETY: SceGxmTexture is plain words; it is initialised below before use.
             white: unsafe { core::mem::zeroed() },
@@ -166,7 +171,7 @@ impl Renderer {
         )?;
         white.write(0, &[255; (WHITE_SIDE * WHITE_SIDE * 4) as usize])?;
         state.white = linear_texture(white.base(), TexelFormat::A8B8G8R8, WHITE_SIDE, WHITE_SIDE)?;
-        state.textures.push((state.white, white));
+        state.textures.push((state.white, Some(white)));
         Ok(state)
     }
 
@@ -375,7 +380,7 @@ impl gfx::Renderer for Renderer {
         let mut texture = linear_texture(block.base(), TexelFormat::A8B8G8R8, width, height)?;
         set_sampler(&mut texture, Filter::Linear)?;
         let state = self.draw_list_state()?;
-        state.textures.push((texture, block));
+        state.textures.push((texture, Some(block)));
         u32::try_from(state.textures.len() - 2)
             .map(TextureId)
             .map_err(|_| Error::Invalid("too many textures"))
@@ -414,6 +419,44 @@ impl gfx::Renderer for Renderer {
 }
 
 impl Renderer {
+    /// As [`Renderer::textures_in`], for draw lists: takes `memory` and makes one [`TextureId`] per
+    /// `(offset, width, height, format)` in it, sampled bilinearly with clamped edges. A block-compressed texture is
+    /// made at its [`TexelFormat::stored_size`], padding included, so a quad must sample only its top-left `width` x
+    /// `height` texels.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] when a texture overruns the memory or is not 16-byte aligned, or the failing SCE call.
+    pub fn upload_in(
+        &mut self,
+        mut memory: TextureMemory,
+        layouts: &[(usize, u32, u32, TexelFormat)],
+    ) -> Result<Vec<TextureId>, Error> {
+        let size = memory.block.size();
+        let base = memory.bytes().as_mut_ptr();
+        let state = self.draw_list_state()?;
+        let mut ids = Vec::with_capacity(layouts.len());
+        for &(offset, width, height, format) in layouts {
+            let (width, height) = format.stored_size(width, height);
+            let bytes = format.bytes(width, height);
+            if offset.checked_add(bytes).is_none_or(|end| end > size) {
+                return Err(Error::Invalid("texture overruns its memory"));
+            }
+            if !offset.is_multiple_of(16) || !format.is_block_compressed() {
+                return Err(Error::Invalid("texture misaligned or not block-compressed"));
+            }
+            // SAFETY: `offset` + `bytes` lies within the block, checked above.
+            let texels = unsafe { base.add(offset) }.cast();
+            let mut texture = swizzled_texture(texels, format, width, height)?;
+            set_sampler(&mut texture, Filter::Linear)?;
+            state.textures.push((texture, None));
+            let id = u32::try_from(state.textures.len() - 2)
+                .map_err(|_| Error::Invalid("too many textures"))?;
+            ids.push(TextureId(id));
+        }
+        state.shared.push(memory.block);
+        Ok(ids)
+    }
+
     /// Releases what [`DrawListState`] made with the patcher; called from `Drop` before the patcher goes.
     pub(super) fn release_draw_list(&mut self) {
         let Some(state) = self.draw_list.take() else {
