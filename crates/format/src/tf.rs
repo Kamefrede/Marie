@@ -11,7 +11,7 @@ pub struct Transform {
 }
 
 impl Transform {
-    pub(crate) const IDENTITY: Self = Self {
+    pub const IDENTITY: Self = Self {
         scale: [1.0, 1.0],
         offset: [0.0, 0.0],
     };
@@ -48,7 +48,11 @@ pub enum Frame {
 }
 
 impl Frame {
-    pub(crate) fn parse(line: usize, text: &str) -> Result<Self, TextError> {
+    /// Reads an SVG `transform` list (`scale`, `translate`) or a lone `position(x y z)`; `line` labels the error.
+    ///
+    /// # Errors
+    /// An operation not read or a malformed argument list.
+    pub fn parse(line: usize, text: &str) -> Result<Self, TextError> {
         let bad = TextError {
             line,
             what: "bad transform",

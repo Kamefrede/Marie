@@ -3,6 +3,7 @@
 //! platform.
 
 pub mod probe;
+pub mod screen;
 pub mod text;
 
 use format::dzi::Level;

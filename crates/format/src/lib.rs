@@ -6,6 +6,7 @@ pub mod dzi;
 pub mod exec;
 pub mod libp;
 pub mod pack;
+pub mod screen;
 pub mod svg;
 pub mod tf;
 
