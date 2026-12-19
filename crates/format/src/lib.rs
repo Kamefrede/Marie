@@ -1,10 +1,11 @@
-//! Pure parsers over bytes the caller read: the LIBP archive index, the CFI block cipher, `exec.dat`, DZI picture descriptors and
-//! `.tf` framing sidecars. No I/O, no unsafe, no threads.
+//! Pure parsers over bytes the caller read: the LIBP archive index, the CFI block cipher, `exec.dat`, DZI picture descriptors,
+//! `.tf` framing sidecars and the Vita picture pack. No I/O, no unsafe, no threads.
 
 pub mod cfi;
 pub mod dzi;
 pub mod exec;
 pub mod libp;
+pub mod pack;
 pub mod tf;
 
 use std::fmt;
