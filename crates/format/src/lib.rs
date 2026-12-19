@@ -4,6 +4,7 @@
 pub mod cfi;
 pub mod dzi;
 pub mod exec;
+pub mod global;
 pub mod libp;
 pub mod pack;
 pub mod screen;
