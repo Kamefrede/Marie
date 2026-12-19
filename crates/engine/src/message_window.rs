@@ -26,6 +26,8 @@ pub struct MessageWindow {
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
+    /// The frame whose every picture `layers` holds: drawn again as is while the window stays shown.
+    complete: Option<String>,
 }
 
 impl MessageWindow {
@@ -39,11 +41,16 @@ impl MessageWindow {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        self.layers.clear();
+        let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
         if window.hidden || !shown {
+            self.complete = None;
+            self.layers.clear();
             return &self.layers;
         }
-        let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
+        if self.complete.as_deref() == Some(name) {
+            return &self.layers;
+        }
+        self.layers.clear();
         let mut report = |reported: &mut Vec<String>, error: String| {
             if !reported.contains(&error) {
                 missing.push((frame, format!("message window: {error}")));
@@ -74,6 +81,7 @@ impl MessageWindow {
         else {
             return &self.layers;
         };
+        let mut complete = true;
         for placed in scene::screen::resolve(parsed, |_| ("off", 0.0)) {
             let scene::screen::Paint::Picture(href) = placed.paint else {
                 continue;
@@ -82,7 +90,10 @@ impl MessageWindow {
             let path = format!("{DIR}/{picture}.dzi");
             let picture = match pictures.screen_picture(&path) {
                 Ok(Some(picture)) => picture,
-                Ok(None) => continue,
+                Ok(None) => {
+                    complete = false;
+                    continue;
+                }
                 Err(error) => {
                     report(&mut self.reported, error);
                     continue;
@@ -101,6 +112,7 @@ impl MessageWindow {
                 content: picture.content,
             });
         }
+        self.complete = complete.then(|| name.to_owned());
         &self.layers
     }
 }
@@ -113,5 +125,85 @@ pub fn text_colour(name: Option<&str>) -> [f32; 3] {
     match name {
         Some("red") => [1.0, 0.0, 0.0],
         _ => [1.0, 1.0, 1.0],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gfx::{Blend, TextureId};
+    use scene::{Content, Layer, Tile, Tween};
+
+    use super::MessageWindow;
+    use crate::{Pictures, Window};
+
+    const FRAME: &str = "<svg width='1280px' height='720px'>
+        <image id='base' x='0' y='0' width='1280' height='720' xlink:href='./base.png'/>
+        </svg>";
+
+    /// The frame art, its picture loading on the first ask; counts each ask.
+    #[derive(Default)]
+    struct Loading {
+        asks: usize,
+    }
+
+    impl Pictures for Loading {
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            Err(format!("no picture {name}"))
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+            Err(format!("no mask {name}"))
+        }
+
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            assert_eq!(path, "screen/messageframe/novel.svg");
+            Ok(Some(FRAME.to_owned()))
+        }
+
+        fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+            assert_eq!(path, "screen/messageframe/base.dzi");
+            self.asks += 1;
+            if self.asks == 1 {
+                return Ok(None);
+            }
+            Ok(Some(Layer {
+                content: Content::Picture(vec![Tile {
+                    texture: TextureId(1),
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                }]),
+                scale: [1.0, 1.0],
+                offset: [0.0, 0.0],
+                opacity: Tween::constant(1.0),
+                blend: Blend::Alpha,
+            }))
+        }
+    }
+
+    #[test]
+    fn a_shown_frame_is_resolved_once_until_hidden() {
+        let mut window = MessageWindow::default();
+        let mut pictures = Loading::default();
+        let mut missing = Vec::new();
+        let shown = Window::default();
+        let hidden = Window {
+            hidden: true,
+            ..Window::default()
+        };
+        let mut draw = |frame, look: &Window, pictures: &mut Loading| {
+            window.draw(frame, look, true, pictures, &mut missing).len()
+        };
+
+        assert_eq!(draw(0, &shown, &mut pictures), 0, "still loading");
+        assert_eq!(draw(1, &shown, &mut pictures), 1);
+        assert_eq!(draw(2, &shown, &mut pictures), 1);
+        assert_eq!(pictures.asks, 2, "the loaded frame is drawn again as is");
+
+        assert_eq!(draw(3, &hidden, &mut pictures), 0);
+        assert_eq!(draw(4, &shown, &mut pictures), 1);
+        assert_eq!(pictures.asks, 3, "shown again, asked again");
+        assert_eq!(missing, Vec::<(u64, String)>::new());
     }
 }
