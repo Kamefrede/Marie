@@ -43,6 +43,11 @@ pub enum Event<'a> {
         kind: WaitKind,
         ms: Option<u32>,
     },
+    /// A choice the reader answered: how many options it showed and the index picked.
+    Choice {
+        count: u32,
+        picked: u32,
+    },
 }
 
 pub trait Sink {
@@ -177,6 +182,9 @@ impl<W: io::Write> Sink for Writer<W> {
                     let _ = write!(line, ",\"ms\":{ms}");
                 }
             }
+            Event::Choice { count, picked } => {
+                let _ = write!(line, "\"choice\",\"count\":{count},\"picked\":{picked}");
+            }
         }
         line.push_str("}\n");
         self.seq += 1;
@@ -221,6 +229,20 @@ mod tests {
             "{\"v\":1,\"producer\":\"marie\"}\n\
              {\"seq\":0,\"t\":33,\"f\":1,\"k\":\"native\",\"name\":\"tag\",\"args\":[{\"data\":4},7]}\n\
              {\"seq\":1,\"t\":33,\"f\":1,\"k\":\"tag\",\"name\":\"cg\",\"attrs\":{\"src\":\"a\\\"b\"}}\n"
+        );
+    }
+
+    #[test]
+    fn writes_a_choice_anchor() {
+        let mut writer = Writer::new(Vec::new(), &[]);
+        writer.event(&Event::Choice {
+            count: 4,
+            picked: 3,
+        });
+        let text = String::from_utf8(writer.finish().unwrap()).unwrap();
+        assert!(
+            text.ends_with("\"k\":\"choice\",\"count\":4,\"picked\":3}\n"),
+            "{text}"
         );
     }
 

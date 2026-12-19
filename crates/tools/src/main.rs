@@ -14,8 +14,10 @@
 //! `tools text-diff <a.jsonl> <b.jsonl>` compares the text layout two recorder traces logged: pages, line breaks and
 //! positions. It fails when a paired page differs or no page pairs up.
 //!
-//! `tools vm-run <data-dir> <out.jsonl> <frames>` runs the 18+ script headless from label `main`, with stub natives
-//! and auto-advanced waits, for at most `frames` frames, and writes Marie's behaviour trace.
+//! `tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl>` runs the 18+ script headless from label `main`, with
+//! stub natives and auto-advanced waits, for at most `frames` frames, and writes Marie's behaviour trace. Choices are
+//! answered from the input log, one `{"k":"choice","picked":<index>}` line per choice in order; the run stops at the
+//! first choice the log does not answer.
 //!
 //! `tools trace-align <marie.jsonl> <reference.jsonl>` lines that trace's script calls, natives and tags up against a
 //! recorder trace and reports the first mismatch.
@@ -71,10 +73,17 @@ fn main() -> ExitCode {
                 Err(error) => Err(error),
             }
         }
-        Some((command, [dir, out, frames])) if command == "vm-run" => frames
+        Some((command, [dir, out, frames, inputs])) if command == "vm-run" => frames
             .parse()
             .map_err(|_| format!("bad frame count {frames}"))
-            .and_then(|frames| vm_run::run(&PathBuf::from(dir), &PathBuf::from(out), frames)),
+            .and_then(|frames| {
+                vm_run::run(
+                    &PathBuf::from(dir),
+                    &PathBuf::from(out),
+                    frames,
+                    &PathBuf::from(inputs),
+                )
+            }),
         Some((command, [marie, reference])) if command == "trace-align" => {
             trace_align::run(&PathBuf::from(marie), &PathBuf::from(reference))
         }
@@ -103,7 +112,7 @@ fn main() -> ExitCode {
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

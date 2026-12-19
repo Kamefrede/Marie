@@ -153,6 +153,14 @@ impl<'a> Vm<'a> {
         Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
+    /// Writes a variable's 32-bit value at a byte address, as a loaded save or global file would.
+    ///
+    /// # Errors
+    /// When the address lies outside variable memory.
+    pub fn set_variable(&mut self, address: u32, value: u32) -> Result<(), Error> {
+        self.store(address, value)
+    }
+
     /// Runs until a native waits, the run ends, or `budget` instructions have run.
     ///
     /// # Errors

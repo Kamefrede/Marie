@@ -16,6 +16,16 @@ const FRAME_MS: u64 = 1000 / 30;
 const MESSAGE_PAGE: u32 = 220;
 const MESSAGE_PAUSE: u32 = 221;
 const MESSAGE_WAIT: u32 = 106;
+/// The choice messages: open a choice, add one option, show it. An option's third argument is its index, with
+/// `OPTION_ENABLED` set when the reader may pick it (the `g_ex`/`g_ma` option locks). `System_GetResult` then returns
+/// the picked index: the script compares `result` against plain indices.
+const MESSAGE_CHOICE_OPEN: u32 = 115;
+const MESSAGE_CHOICE_OPTION: u32 = 116;
+const MESSAGE_CHOICE_SHOW: u32 = 117;
+const OPTION_ENABLED: u32 = 0x1_0000;
+/// The recorder's save tree starts with a global file holding `g_ex = 1` (the route-clear gate), so the reference runs
+/// with it set; the headless run starts from the same global state.
+const START_GLOBALS: &[(&str, u32)] = &[("g_ex", 1)];
 /// The dialog `main` opens for the title screen.
 const TITLE_DIALOG: u32 = 441;
 
@@ -26,9 +36,22 @@ enum Wait {
     Dialog(u32),
 }
 
+enum Unanswered {
+    LogEnded,
+    NotEnabled(u32),
+}
+
 struct Stubs<'a> {
     exec: &'a Exec,
     arguments: Vec<Arg>,
+    /// The choice being built, its option words in the order the script added them.
+    options: Option<Vec<u32>>,
+    /// The choice on screen, waiting for `System_GetResult`.
+    shown: Option<Vec<u32>>,
+    /// The input log's picks, in order.
+    picks: std::vec::IntoIter<u32>,
+    /// Set when a choice found no usable pick in the input log; the run stops there.
+    unanswered: Option<Unanswered>,
 }
 
 impl Stubs<'_> {
@@ -80,13 +103,81 @@ impl<S: Sink> Natives<S> for Stubs<'_> {
             ("FrameLayer_SendMessage", [_, MESSAGE_WAIT, ms, ..]) => {
                 outcome.wait = Some(Wait::Time(*ms));
             }
+            ("FrameLayer_SendMessage", [_, MESSAGE_CHOICE_OPEN, ..]) => {
+                self.options = Some(Vec::new());
+            }
+            ("FrameLayer_SendMessage", [_, MESSAGE_CHOICE_OPTION, id, ..]) => {
+                if let Some(options) = &mut self.options {
+                    options.push(*id);
+                }
+            }
+            ("FrameLayer_SendMessage", [_, MESSAGE_CHOICE_SHOW, ..]) => {
+                self.shown = self.options.take();
+            }
+            ("System_GetResult", _) => {
+                if let Some(options) = self.shown.take() {
+                    let pick = self.picks.next();
+                    let enabled = pick
+                        .and_then(|picked| options.get(picked as usize))
+                        .is_some_and(|word| word & OPTION_ENABLED != 0);
+                    let (Some(picked), true) = (pick, enabled) else {
+                        self.unanswered =
+                            Some(pick.map_or(Unanswered::LogEnded, Unanswered::NotEnabled));
+                        outcome.wait = Some(Wait::Key);
+                        return outcome;
+                    };
+                    let count = u32::try_from(options.len()).unwrap_or(u32::MAX);
+                    sink.event(&Event::Choice { count, picked });
+                    outcome.value = picked;
+                }
+            }
             _ => {}
         }
         outcome
     }
 }
 
-pub fn run(data_dir: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
+fn read_picks(inputs: &Path) -> Result<Vec<u32>, String> {
+    let text = std::fs::read_to_string(inputs)
+        .map_err(|error| format!("{}: {error}", inputs.display()))?;
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .enumerate()
+        .map(|(number, line)| {
+            let value: serde_json::Value = serde_json::from_str(line)
+                .map_err(|error| format!("{} line {}: {error}", inputs.display(), number + 1))?;
+            match (
+                value.get("k").and_then(serde_json::Value::as_str),
+                value.get("picked").and_then(serde_json::Value::as_u64),
+            ) {
+                (Some("choice"), Some(picked)) => u32::try_from(picked).map_err(|_| {
+                    format!("{} line {}: pick too large", inputs.display(), number + 1)
+                }),
+                _ => Err(format!(
+                    "{} line {}: expected {{\"k\":\"choice\",\"picked\":<index>}}",
+                    inputs.display(),
+                    number + 1
+                )),
+            }
+        })
+        .collect()
+}
+
+fn start(exec: &Exec) -> Result<Vm<'_>, String> {
+    let mut vm = Vm::new(exec);
+    for &(name, value) in START_GLOBALS {
+        let variable = exec
+            .variable(name)
+            .ok_or_else(|| format!("exec.dat has no variable {name}"))?;
+        vm.set_variable(variable.address, value)
+            .map_err(|error| error.to_string())?;
+    }
+    vm.start_label("main").map_err(|error| error.to_string())?;
+    Ok(vm)
+}
+
+pub fn run(data_dir: &Path, out: &Path, max_frames: u64, inputs: &Path) -> Result<(), String> {
+    let picks = read_picks(inputs)?;
     let archives = crate::archives::Archives::open(data_dir)?;
     let exec =
         Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
@@ -103,20 +194,24 @@ pub fn run(data_dir: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
             ("archives", &mounted),
             ("vm_data_len", &data_len),
             ("start", "label:main"),
+            ("inputs", &inputs.display().to_string()),
         ],
     );
     let mut stubs = Stubs {
         exec: &exec,
         arguments: Vec::new(),
+        options: None,
+        shown: None,
+        picks: picks.into_iter(),
+        unanswered: None,
     };
-    let mut vm = Vm::new(&exec);
-    vm.start_label("main").map_err(|error| error.to_string())?;
+    let mut vm = start(&exec)?;
     let mut title_done = false;
     let mut frame = 0;
     let mut wait_frames = 0u64;
     let end = loop {
         if frame >= max_frames {
-            break "frame limit";
+            break "frame limit".to_owned();
         }
         writer.set_time(frame * FRAME_MS, frame);
         if wait_frames > 0 {
@@ -131,7 +226,17 @@ pub fn run(data_dir: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
             frame += 1;
             continue;
         }
-        match vm.run(&mut stubs, &mut writer, STEP_BUDGET) {
+        let stop = vm.run(&mut stubs, &mut writer, STEP_BUDGET);
+        match stubs.unanswered {
+            Some(Unanswered::LogEnded) => {
+                break "a choice the input log does not answer".to_owned();
+            }
+            Some(Unanswered::NotEnabled(picked)) => {
+                break format!("the input log picks option {picked}, not an enabled option");
+            }
+            None => {}
+        }
+        match stop {
             Ok(Stop::Wait(Wait::Key)) => {
                 writer.event(&Event::Wait {
                     begin: true,
@@ -160,7 +265,7 @@ pub fn run(data_dir: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
                     .map_err(|error| error.to_string())?;
             }
             Ok(Stop::Budget | Stop::Wait(Wait::Dialog(_))) => {}
-            Ok(Stop::End) => break "script ended",
+            Ok(Stop::End) => break "script ended".to_owned(),
             Err(error) => {
                 writer.finish().map_err(|error| error.to_string())?;
                 return Err(format!("frame {frame}: VM error {error}"));
