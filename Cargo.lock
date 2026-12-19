@@ -256,6 +256,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "format",
+ "gfx",
+ "natives",
+ "scene",
+ "trace",
+ "vm",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -675,6 +687,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "natives"
+version = "0.1.0"
+dependencies = [
+ "format",
+ "trace",
+ "vm",
+]
+
+[[package]]
 name = "ndk-sys"
 version = "0.6.0+11769913"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -818,6 +839,20 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "platform-desktop"
+version = "0.1.0"
+dependencies = [
+ "codec",
+ "engine",
+ "format",
+ "gfx",
+ "render-wgpu",
+ "res",
+ "scene",
+ "trace",
+]
 
 [[package]]
 name = "platform-vita"

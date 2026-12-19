@@ -1,0 +1,22 @@
+[package]
+name = "platform-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "marie"
+path = "src/main.rs"
+
+[dependencies]
+codec = { path = "../codec" }
+engine = { path = "../engine" }
+format = { path = "../format" }
+gfx = { path = "../gfx" }
+render-wgpu = { path = "../render-wgpu" }
+res = { path = "../res" }
+scene = { path = "../scene" }
+trace = { path = "../trace" }
+
+[lints]
+workspace = true
