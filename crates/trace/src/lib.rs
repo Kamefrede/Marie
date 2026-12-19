@@ -48,6 +48,12 @@ pub enum Event<'a> {
         count: u32,
         picked: u32,
     },
+    /// Picture change `change` started `frames` frames after the script asked for it, because its pictures were not
+    /// resident yet (architecture §3.4): a counted defect.
+    LateStart {
+        change: u32,
+        frames: u32,
+    },
 }
 
 pub trait Sink {
@@ -184,6 +190,12 @@ impl<W: io::Write> Sink for Writer<W> {
             }
             Event::Choice { count, picked } => {
                 let _ = write!(line, "\"choice\",\"count\":{count},\"picked\":{picked}");
+            }
+            Event::LateStart { change, frames } => {
+                let _ = write!(
+                    line,
+                    "\"late_start\",\"change\":{change},\"frames\":{frames}"
+                );
             }
         }
         line.push_str("}\n");

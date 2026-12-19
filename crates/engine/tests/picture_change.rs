@@ -15,9 +15,9 @@ const MASK: TextureId = TextureId(2);
 struct Fixed;
 
 impl Pictures for Fixed {
-    fn picture(&mut self, name: &str) -> Result<Layer, String> {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         assert_eq!(name, "pic");
-        Ok(Layer {
+        Ok(Some(Layer {
             content: Content::Picture(vec![Tile {
                 texture: TILE,
                 x: 0,
@@ -28,12 +28,12 @@ impl Pictures for Fixed {
             scale: 1.0,
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
-        })
+        }))
     }
 
-    fn mask(&mut self, name: &str) -> Result<TextureId, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
         assert_eq!(name, "m");
-        Ok(MASK)
+        Ok(Some(MASK))
     }
 }
 
@@ -42,8 +42,12 @@ struct Tags(Vec<String>);
 
 impl Sink for Tags {
     fn event(&mut self, event: &Event<'_>) {
-        if let Event::Tag { name, .. } = event {
-            self.0.push((*name).to_owned());
+        match event {
+            Event::Tag { name, .. } => self.0.push((*name).to_owned()),
+            Event::LateStart { change, frames } => {
+                self.0.push(format!("late_start {change} {frames}"));
+            }
+            _ => {}
         }
     }
 }
@@ -123,11 +127,11 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
 struct NoMasks;
 
 impl Pictures for NoMasks {
-    fn picture(&mut self, name: &str) -> Result<Layer, String> {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<TextureId, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
         Err(format!("mask {name} not found"))
     }
 }
@@ -146,4 +150,112 @@ fn a_missing_mask_fades_evenly_and_is_counted() {
     let fade = first.passes[1].quads.last().unwrap();
     assert_eq!(fade.program, Program::Texture);
     assert!((fade.colour[3] - 1.0).abs() < f32::EPSILON);
+}
+
+/// A slow source: the picture becomes resident only on the `ready`th call, as a load still in flight would.
+struct Slow {
+    polls: u32,
+    ready: u32,
+}
+
+impl Pictures for Slow {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        self.polls += 1;
+        if self.polls < self.ready {
+            return Ok(None);
+        }
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+        Fixed.mask(name)
+    }
+}
+
+#[test]
+fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let mut slow = Slow { polls: 0, ready: 3 };
+
+    // Frames 0 and 1: the picture is loading, so no change has started and the empty old screen stays live.
+    for frame in 0..2 {
+        let list = engine.step(&mut tags, &mut slow).unwrap();
+        assert_eq!(engine.changes, [], "frame {frame}");
+        assert_eq!(list.passes.len(), 1, "frame {frame}: no capture yet");
+    }
+    assert_eq!(tags.0, ["cg"], "the script stays inside <cg>");
+
+    // Frame 2: resident, so the transition starts here, two frames late, and runs its full 100 ms.
+    let first = engine.step(&mut tags, &mut slow).unwrap();
+    assert_eq!(
+        first.passes.len(),
+        2,
+        "the old screen is captured on the start frame"
+    );
+    assert_eq!(engine.changes[0].frame, 2);
+    assert_eq!(tags.0, ["cg", "late_start 0 2"]);
+    assert_eq!(
+        engine.late_starts,
+        [engine::LateStart {
+            change: 0,
+            frames: 2
+        }]
+    );
+
+    // The script resumes on the frame the full transition ends: 2 + 3.
+    for frame in 3..=5 {
+        engine.step(&mut tags, &mut slow).unwrap();
+        assert_eq!(tags.0.len() == 3, frame == 5, "frame {frame}");
+    }
+    assert_eq!(tags.0[2], "se");
+}
+
+#[test]
+fn a_resident_picture_starts_on_time() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(engine.changes[0].frame, 0);
+    assert_eq!(engine.late_starts, []);
+}
+
+/// A picture that loads for a frame and then fails, as a name with no file does once the lookup runs.
+struct SlowMissing {
+    polls: u32,
+}
+
+impl Pictures for SlowMissing {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        self.polls += 1;
+        if self.polls < 2 {
+            return Ok(None);
+        }
+        Err(format!("picture {name} not found"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+        Fixed.mask(name)
+    }
+}
+
+#[test]
+fn a_change_that_fails_after_loading_is_missing_not_late() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let mut pictures = SlowMissing { polls: 0 };
+    for _ in 0..3 {
+        engine.step(&mut tags, &mut pictures).unwrap();
+    }
+    assert_eq!(engine.changes, []);
+    assert_eq!(engine.missing, [(1, "picture pic not found".to_owned())]);
+    assert_eq!(engine.late_starts, []);
+    assert_eq!(
+        tags.0,
+        ["cg", "se"],
+        "the script carries on past the missing picture"
+    );
 }

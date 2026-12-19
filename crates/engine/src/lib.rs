@@ -2,13 +2,13 @@
 //! scene gives the frame's draw list. Frames run at 30 per second of logical time. Waits resume by the clock
 //! (scripted durations) or by input (the reader's advance, which headless runs give on the next frame).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use format::exec::Exec;
 use gfx::{CaptureSlot, DrawList, TextureId};
 use natives::{Command, Natives, Wait};
 use scene::{Content, Layer, Micros, Scene, Tween};
-use trace::Sink;
+use trace::{Event, Sink};
 use vm::{Stop, Vm};
 
 /// Instructions per frame before the VM yields to the frame step.
@@ -37,26 +37,34 @@ pub const fn first_frame_at(time: Micros) -> u64 {
 }
 
 /// Where the platform's resources come in: pictures by script name, made drawable.
+///
+/// Each call is request-then-poll: the first call queues the load, and every call returns `Ok(None)` until the
+/// result is resident, so the frame step never waits on a load (architecture §3.2).
 pub trait Pictures {
-    /// The full-screen layer for picture `name`, every tile resident.
+    /// The full-screen layer for picture `name` once every tile is resident.
     ///
     /// # Errors
     /// When the picture cannot be found, read or decoded.
-    fn picture(&mut self, name: &str) -> Result<Layer, String>;
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String>;
 
-    /// The transition mask `name`.
+    /// The transition mask `name` once resident.
     ///
     /// # Errors
     /// When the mask cannot be found, read or decoded.
-    fn mask(&mut self, name: &str) -> Result<TextureId, String>;
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String>;
 
-    /// Character `name` in `dress` showing `expression`, every tile resident, placed as its picture SVG places it
-    /// on the page.
+    /// Character `name` in `dress` showing `expression` once every tile is resident, placed as its picture SVG
+    /// places it on the page.
     ///
     /// # Errors
     /// When the picture cannot be found, read or decoded, or the platform does not draw characters yet (the
     /// default; `vita-app` has no character packs yet).
-    fn chara(&mut self, name: &str, dress: &str, expression: &str) -> Result<Layer, String> {
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
         Err(format!(
             "character {name} {dress} {expression}: not drawn on this platform yet"
         ))
@@ -132,6 +140,14 @@ pub struct Change {
     pub src: String,
 }
 
+/// A picture change whose pictures were not resident when the script asked for it, so its transition started late.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LateStart {
+    /// Index into [`Engine::changes`].
+    pub change: usize,
+    pub frames: u64,
+}
+
 /// Why a run stopped.
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
@@ -158,6 +174,18 @@ pub struct Engine<'a> {
     pub missing_masks: Vec<(u64, String)>,
     /// Set when the script stops; later frames draw the scene as it was left.
     pub end: Option<End>,
+    /// The scene commands not applied yet: the first waits for its pictures, and the rest wait behind it in order.
+    held: VecDeque<Command>,
+    /// The frame the first held command was first refused on.
+    held_since: Option<u64>,
+    /// How the VM last stopped, acted on once every command it issued is applied.
+    stopped: Option<Stop<Wait>>,
+    /// [`Engine::changes`]' length when the VM last ran.
+    run_changes: usize,
+    /// Changes whose transition started late, each a defect (architecture §3.4, target zero).
+    pub late_starts: Vec<LateStart>,
+    /// Layer and character commands applied late: frame applied, what, frames late.
+    pub late_layers: Vec<(u64, String, u64)>,
 }
 
 impl<'a> Engine<'a> {
@@ -187,6 +215,12 @@ impl<'a> Engine<'a> {
             missing: Vec::new(),
             missing_masks: Vec::new(),
             end: None,
+            held: VecDeque::new(),
+            held_since: None,
+            stopped: None,
+            run_changes: 0,
+            late_starts: Vec::new(),
+            late_layers: Vec::new(),
         })
     }
 
@@ -201,44 +235,56 @@ impl<'a> Engine<'a> {
     ) -> Result<DrawList, String> {
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
-        if self.end.is_none() && due {
+        if self.end.is_none() && self.stopped.is_none() && due {
             self.resume_at = None;
             let stop = self
                 .vm
                 .run(&mut self.natives, sink, STEP_BUDGET)
                 .map_err(|error| format!("frame {}: VM error {error}", self.frame))?;
-            let changes_before = self.changes.len();
-            self.apply(time, pictures);
-            match stop {
-                Stop::Wait(Wait::Transition) => {
-                    let end = self.changes[changes_before..]
-                        .last()
-                        .map(|change| change.end);
-                    self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
-                }
-                Stop::Wait(Wait::Layers) => {
-                    let end = self.layers_end();
-                    self.resume_at = Some(first_frame_at(end).max(self.frame + 1));
-                }
-                Stop::Wait(Wait::Time(ms)) => {
-                    let frames = u64::from(ms).div_ceil(1000 / 30).max(1);
-                    self.resume_at = Some(self.frame + frames);
-                }
-                Stop::Wait(Wait::Dialog(TITLE_DIALOG)) if !self.title_done => {
-                    self.title_done = true;
-                    self.vm
-                        .start_label("maliescenario")
-                        .map_err(|error| error.to_string())?;
-                }
-                Stop::Wait(Wait::Unanswered) => self.end = Some(End::Unanswered),
-                Stop::End => self.end = Some(End::Script),
-                Stop::Wait(Wait::Key | Wait::Dialog(_)) | Stop::Budget => {}
-            }
+            self.held.extend(std::mem::take(&mut self.natives.commands));
+            self.stopped = Some(stop);
+            self.run_changes = self.changes.len();
+        }
+        self.apply(time, sink, pictures);
+        if self.held.is_empty()
+            && let Some(stop) = self.stopped.take()
+        {
+            self.settle(&stop)?;
         }
         self.scene.layers = self.compose(time);
         let list = self.scene.frame(time);
         self.frame += 1;
         Ok(list)
+    }
+
+    /// Sets when the script resumes after `stop`, once every command it issued is applied.
+    fn settle(&mut self, stop: &Stop<Wait>) -> Result<(), String> {
+        match *stop {
+            Stop::Wait(Wait::Transition) => {
+                let end = self.changes[self.run_changes..]
+                    .last()
+                    .map(|change| change.end);
+                self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
+            }
+            Stop::Wait(Wait::Layers) => {
+                let end = self.layers_end();
+                self.resume_at = Some(first_frame_at(end).max(self.frame + 1));
+            }
+            Stop::Wait(Wait::Time(ms)) => {
+                let frames = u64::from(ms).div_ceil(1000 / 30).max(1);
+                self.resume_at = Some(self.frame + frames);
+            }
+            Stop::Wait(Wait::Dialog(TITLE_DIALOG)) if !self.title_done => {
+                self.title_done = true;
+                self.vm
+                    .start_label("maliescenario")
+                    .map_err(|error| error.to_string())?;
+            }
+            Stop::Wait(Wait::Unanswered) => self.end = Some(End::Unanswered),
+            Stop::End => self.end = Some(End::Script),
+            Stop::Wait(Wait::Key | Wait::Dialog(_)) | Stop::Budget => {}
+        }
+        Ok(())
     }
 
     /// When the last running layer or character tween ends.
@@ -272,7 +318,8 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
-    fn layer(&mut self, command: Command, time: Micros, pictures: &mut impl Pictures) {
+    /// Applies a `<layer>`; false while its picture is not resident.
+    fn layer(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
         let Command::Layer {
             id,
             src,
@@ -283,18 +330,19 @@ impl<'a> Engine<'a> {
             ms,
         } = command
         else {
-            return;
+            return true;
         };
-        let base = match src.map(|src| pictures.picture(&src)) {
-            Some(Ok(layer)) => Some(layer),
+        let base = match src.as_deref().map(|src| pictures.picture(src)) {
+            Some(Ok(Some(layer))) => Some(layer),
+            Some(Ok(None)) => return false,
             Some(Err(error)) => {
                 self.missing
                     .push((self.frame, format!("layer {id}: {error}")));
-                return;
+                return true;
             }
             None => None,
         };
-        let story = self.stories.entry(id).or_insert_with(|| {
+        let story = self.stories.entry(id.clone()).or_insert_with(|| {
             let centre = center.unwrap_or([0.0, 0.0]);
             Story {
                 base: None,
@@ -307,24 +355,26 @@ impl<'a> Engine<'a> {
         if base.is_some() {
             story.base = base;
         }
-        if let Some(center) = center {
+        if let Some(center) = *center {
             story.center = center;
         }
-        if let Some([x, y]) = position {
+        if let Some([x, y]) = *position {
             story.position = [
-                retarget(&story.position[0], x, time, ms),
-                retarget(&story.position[1], y, time, ms),
+                retarget(&story.position[0], x, time, *ms),
+                retarget(&story.position[1], y, time, *ms),
             ];
         }
-        if let Some(scale) = scale {
-            story.scale = retarget(&story.scale, scale, time, ms);
+        if let Some(scale) = *scale {
+            story.scale = retarget(&story.scale, scale, time, *ms);
         }
-        if let Some(opacity) = opacity {
-            story.opacity = retarget(&story.opacity, opacity, time, ms);
+        if let Some(opacity) = *opacity {
+            story.opacity = retarget(&story.opacity, opacity, time, *ms);
         }
+        true
     }
 
-    fn chara(&mut self, command: Command, time: Micros, pictures: &mut impl Pictures) {
+    /// Applies a `<char>`; false while its picture is not resident.
+    fn chara(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
         let Command::Char {
             name,
             dress,
@@ -333,25 +383,26 @@ impl<'a> Engine<'a> {
             ms,
         } = command
         else {
-            return;
+            return true;
         };
-        let at = self.charas.iter().position(|chara| chara.name == name);
+        let at = self.charas.iter().position(|chara| chara.name == *name);
         let worn = at.map(|at| self.charas[at].dress.clone());
-        let Some(dress) = dress.or(worn) else {
+        let Some(dress) = dress.clone().or(worn) else {
             self.missing
                 .push((self.frame, format!("character {name}: no dress yet")));
-            return;
+            return true;
         };
-        let mut shown = match pictures.chara(&name, &dress, &expression) {
-            Ok(layer) => layer,
+        let mut shown = match pictures.chara(name, &dress, expression) {
+            Ok(Some(layer)) => layer,
+            Ok(None) => return false,
             Err(error) => {
                 self.missing.push((self.frame, error));
-                return;
+                return true;
             }
         };
         shown.opacity = Tween {
             start: time,
-            duration: Micros::from(ms) * 1000,
+            duration: Micros::from(*ms) * 1000,
             from: 0.0,
             to: 1.0,
         };
@@ -371,58 +422,113 @@ impl<'a> Engine<'a> {
             }
         }
         self.charas.push(Chara {
-            name,
+            name: name.clone(),
             dress,
             x,
             shown,
             leaving,
         });
+        true
     }
 
-    fn apply(&mut self, time: Micros, pictures: &mut impl Pictures) {
-        for command in std::mem::take(&mut self.natives.commands) {
-            match command {
+    /// Starts a `<cg>` change; false while its picture or mask is not resident, so the old screen stays live and
+    /// the transition starts once both are (architecture §3.4).
+    fn cg(
+        &mut self,
+        src: &str,
+        mask: Option<&str>,
+        ms: u32,
+        time: Micros,
+        pictures: &mut impl Pictures,
+    ) -> bool {
+        let layer = if src == "black" {
+            Ok(Some(Layer {
+                content: Content::Fill([0, 0, 0, 255]),
+                scale: 1.0,
+                offset: [0.0, 0.0],
+                opacity: Tween::constant(1.0),
+            }))
+        } else {
+            pictures.picture(src)
+        };
+        let layer = match layer {
+            Ok(Some(layer)) => layer,
+            Ok(None) => return false,
+            Err(error) => {
+                self.missing.push((self.frame, error));
+                return true;
+            }
+        };
+        let mask = match mask.map(|name| pictures.mask(name)) {
+            Some(Ok(None)) => return false,
+            Some(Ok(Some(mask))) => Some(mask),
+            Some(Err(error)) => {
+                self.missing_masks.push((self.frame, error));
+                None
+            }
+            None => None,
+        };
+        let duration = Micros::from(ms) * 1000;
+        self.scene.begin_overlap(time, duration, OVERLAP_SLOT, mask);
+        self.back = Some(layer);
+        self.charas.clear();
+        self.changes.push(Change {
+            frame: self.frame,
+            end: time + duration,
+            src: src.to_owned(),
+        });
+        true
+    }
+
+    /// Applies held commands in order until one waits for its pictures, counting each late one.
+    fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
+        while let Some(command) = self.held.front() {
+            let command = command.clone();
+            let missing = self.missing.len();
+            let applied = match &command {
                 Command::LayerClear => {
                     self.stories.clear();
                     self.charas.clear();
+                    true
                 }
-                Command::CharClear => self.charas.clear(),
-                command @ Command::Layer { .. } => self.layer(command, time, pictures),
-                command @ Command::Char { .. } => self.chara(command, time, pictures),
-                Command::Cg { src, mask, ms } => {
-                    let layer = if src == "black" {
-                        Ok(Layer {
-                            content: Content::Fill([0, 0, 0, 255]),
-                            scale: 1.0,
-                            offset: [0.0, 0.0],
-                            opacity: Tween::constant(1.0),
-                        })
-                    } else {
-                        pictures.picture(&src)
-                    };
-                    let layer = match layer {
-                        Ok(layer) => layer,
-                        Err(error) => {
-                            self.missing.push((self.frame, error));
-                            continue;
-                        }
-                    };
-                    let mask = mask.and_then(|name| {
-                        pictures
-                            .mask(&name)
-                            .map_err(|error| self.missing_masks.push((self.frame, error)))
-                            .ok()
-                    });
-                    let duration = Micros::from(ms) * 1000;
-                    self.scene.begin_overlap(time, duration, OVERLAP_SLOT, mask);
-                    self.back = Some(layer);
+                Command::CharClear => {
                     self.charas.clear();
-                    self.changes.push(Change {
-                        frame: self.frame,
-                        end: time + duration,
-                        src,
-                    });
+                    true
                 }
+                Command::Layer { .. } => self.layer(&command, time, pictures),
+                Command::Char { .. } => self.chara(&command, time, pictures),
+                Command::Cg { src, mask, ms } => self.cg(src, mask.as_deref(), *ms, time, pictures),
+            };
+            if !applied {
+                self.held_since.get_or_insert(self.frame);
+                return;
+            }
+            self.held.pop_front();
+            let Some(since) = self.held_since.take() else {
+                continue;
+            };
+            if self.missing.len() > missing {
+                continue;
+            }
+            let frames = self.frame - since;
+            match command {
+                Command::Cg { .. } => {
+                    let change = self.changes.len() - 1;
+                    sink.event(&Event::LateStart {
+                        change: u32::try_from(change).unwrap_or(u32::MAX),
+                        frames: u32::try_from(frames).unwrap_or(u32::MAX),
+                    });
+                    self.late_starts.push(LateStart { change, frames });
+                }
+                Command::Layer { id, .. } => {
+                    self.late_layers
+                        .push((self.frame, format!("layer {id}"), frames));
+                }
+                Command::Char { name, .. } => {
+                    self.late_layers
+                        .push((self.frame, format!("character {name}"), frames));
+                }
+                Command::LayerClear | Command::CharClear => {}
             }
         }
     }

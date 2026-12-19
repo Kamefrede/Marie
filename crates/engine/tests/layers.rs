@@ -30,18 +30,27 @@ fn picture(texture: TextureId) -> Layer {
 struct Fixed;
 
 impl Pictures for Fixed {
-    fn picture(&mut self, name: &str) -> Result<Layer, String> {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         assert_eq!(name, "p");
-        Ok(picture(STORY))
+        Ok(Some(picture(STORY)))
     }
 
-    fn mask(&mut self, name: &str) -> Result<TextureId, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
         Err(format!("no mask {name}"))
     }
 
-    fn chara(&mut self, name: &str, dress: &str, expression: &str) -> Result<Layer, String> {
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
         assert_eq!((name, dress), ("a", "d"), "an empty dr keeps the dress");
-        Ok(picture(if expression == "smile" { SMILE } else { FROWN }))
+        Ok(Some(picture(if expression == "smile" {
+            SMILE
+        } else {
+            FROWN
+        })))
     }
 }
 

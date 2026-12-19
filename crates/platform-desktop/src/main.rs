@@ -10,6 +10,8 @@ use std::io::BufWriter;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::thread;
 
 use engine::{Engine, Pictures};
 use format::cfi::RotateKey;
@@ -38,142 +40,327 @@ impl Storage for Archive {
     }
 }
 
-struct Loader {
-    vfs: Vfs<Archive>,
-    renderer: render_wgpu::Renderer,
+/// A decoded tile in CPU memory, waiting for the frame thread to upload it.
+struct Pixels {
     rgba: Vec<u8>,
-    pictures: HashMap<String, Layer>,
-    masks: HashMap<String, TextureId>,
-    /// The Vita install folder whose packs replace the lossless DZI tiles.
-    packs: Option<PathBuf>,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+/// A layer as a worker decodes it: tiles not yet uploaded.
+struct Decoded {
+    fill: Option<[u8; 4]>,
+    tiles: Vec<Pixels>,
+    scale: f32,
+    offset: [f32; 2],
+}
+
+/// What a worker loads, keyed by the name the engine asks for.
+#[derive(Clone)]
+enum Job {
+    Picture(String),
+    Mask(String),
+    Chara(String),
+}
+
+impl Job {
+    fn key(&self) -> String {
+        match self {
+            Self::Picture(name) => format!("picture:{name}"),
+            Self::Mask(name) => format!("mask:{name}"),
+            Self::Chara(path) => path.clone(),
+        }
+    }
+}
+
+enum Slot {
+    Loading,
+    Layer(Layer),
+    Mask(TextureId),
+    Failed(String),
+}
+
+/// Decode workers: read from the archive and decode off the frame thread. The frame thread only queues jobs and
+/// uploads what is done (architecture §3.2).
+const WORKERS: usize = 4;
+
+struct Loader {
+    renderer: render_wgpu::Renderer,
+    slots: HashMap<String, Slot>,
+    jobs: Option<mpsc::Sender<Job>>,
+    done: mpsc::Receiver<(String, Result<Decoded, String>)>,
+    workers: Vec<thread::JoinHandle<()>>,
 }
 
 impl Loader {
-    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        let entry = self
-            .vfs
-            .lookup(path)
-            .ok_or_else(|| format!("{path} is not in data4"))?;
-        let len = usize::try_from(entry.read_len()).map_err(|error| error.to_string())?;
-        self.vfs.read(entry, 0, len)
+    fn start(
+        vfs: &Arc<Vfs<Archive>>,
+        packs: Option<&Path>,
+        renderer: render_wgpu::Renderer,
+    ) -> Self {
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let queue = Arc::new(Mutex::new(queue));
+        let (finished, done) = mpsc::channel();
+        let workers = (0..WORKERS)
+            .map(|_| {
+                let vfs = Arc::clone(vfs);
+                let packs = packs.map(Path::to_owned);
+                let queue = Arc::clone(&queue);
+                let finished = finished.clone();
+                thread::spawn(move || {
+                    let mut rgba = Vec::new();
+                    loop {
+                        let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                        let Ok(job) = job else {
+                            return;
+                        };
+                        let decoded = decode(&vfs, packs.as_deref(), &job, &mut rgba);
+                        if finished.send((job.key(), decoded)).is_err() {
+                            return;
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self {
+            renderer,
+            slots: HashMap::new(),
+            jobs: Some(jobs),
+            done,
+            workers,
+        }
     }
 
-    fn upload(&mut self, width: u32, height: u32) -> Result<TextureId, String> {
-        self.renderer.upload(width, height, &self.rgba)
+    /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new.
+    fn poll(&mut self, job: Job) -> &Slot {
+        while let Ok((key, decoded)) = self.done.try_recv() {
+            let slot = match decoded.and_then(|decoded| self.upload(&key, decoded)) {
+                Ok(slot) => slot,
+                Err(error) => Slot::Failed(error),
+            };
+            self.slots.insert(key, slot);
+        }
+        let key = job.key();
+        if !self.slots.contains_key(&key) {
+            let queued = self.jobs.as_ref().map(|jobs| jobs.send(job));
+            let slot = match queued {
+                Some(Ok(())) => Slot::Loading,
+                _ => Slot::Failed("the decode workers have stopped".to_owned()),
+            };
+            self.slots.insert(key.clone(), slot);
+        }
+        &self.slots[&key]
     }
 
-    fn tile(&mut self, stem: &str) -> Result<(TextureId, u32, u32), String> {
-        let image = if let Ok(file) = self.read(&format!("{stem}.webp")) {
-            codec::decode_webp(&file, &mut self.rgba)
+    fn upload(&mut self, key: &str, decoded: Decoded) -> Result<Slot, String> {
+        if key.starts_with("mask:") {
+            let tile = decoded.tiles.first().ok_or("a mask with no pixels")?;
+            return Ok(Slot::Mask(self.renderer.upload(
+                tile.width,
+                tile.height,
+                &tile.rgba,
+            )?));
+        }
+        let content = if let Some(fill) = decoded.fill {
+            Content::Fill(fill)
         } else {
-            codec::decode_png(&self.read(&format!("{stem}.png"))?, &mut self.rgba)
-        }
-        .map_err(|error| format!("{stem}: {error}"))?;
-        Ok((
-            self.upload(image.width, image.height)?,
-            image.width,
-            image.height,
-        ))
-    }
-
-    fn load_picture(&mut self, name: &str) -> Result<Layer, String> {
-        let (path, kind) = picture::find(name, |path| self.vfs.lookup(path).is_some())
-            .ok_or_else(|| format!("picture {name} not found"))?;
-        match kind {
-            Kind::Svg => self.load_svg(&path),
-            Kind::Png => {
-                let image = codec::decode_png(&self.read(&path)?, &mut self.rgba)
-                    .map_err(|error| format!("{path}: {error}"))?;
-                let tile = Tile {
-                    texture: self.upload(image.width, image.height)?,
-                    x: 0,
-                    y: 0,
-                    width: image.width,
-                    height: image.height,
-                };
-                Ok(fit(vec![tile], to_f32(image.width), to_f32(image.height)))
-            }
-            Kind::Dzi => {
-                let (tiles, width, height) = self.load_dzi(&path)?;
-                Ok(fit(tiles, to_f32(width), to_f32(height)))
-            }
-            Kind::Movie => Err(format!("movie layer, not yet: {path}")),
-        }
-    }
-
-    fn load_svg(&mut self, path: &str) -> Result<Layer, String> {
-        let bytes = self.read(path)?;
-        let shape =
-            svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
-        let (canvas, href, placement) = match shape {
-            svg::Picture::Fill(fill) => {
-                return Ok(Layer {
-                    content: Content::Fill(fill),
-                    scale: 1.0,
-                    offset: [0.0, 0.0],
-                    opacity: Tween::constant(1.0),
+            let mut tiles = Vec::with_capacity(decoded.tiles.len());
+            for tile in decoded.tiles {
+                tiles.push(Tile {
+                    texture: self.renderer.upload(tile.width, tile.height, &tile.rgba)?,
+                    x: tile.x,
+                    y: tile.y,
+                    width: tile.width,
+                    height: tile.height,
                 });
             }
-            svg::Picture::Image {
-                canvas,
-                href,
-                scale,
-                offset,
-            } => (canvas, href, (scale, offset)),
+            Content::Picture(tiles)
         };
-        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        let image = format!("{dir}/{}", href.trim_start_matches("./"));
-        let (tiles, _, _) = self.load_dzi(&image)?;
-        let page = fit(Vec::new(), canvas[0], canvas[1]);
-        let [left, top] = page.offset;
-        Ok(Layer {
-            content: Content::Picture(tiles),
-            scale: page.scale * placement.0,
-            offset: [
-                page.scale.mul_add(placement.1[0], left),
-                page.scale.mul_add(placement.1[1], top),
-            ],
+        Ok(Slot::Layer(Layer {
+            content,
+            scale: decoded.scale,
+            offset: decoded.offset,
             opacity: Tween::constant(1.0),
-        })
+        }))
     }
 
-    /// The tiles of `path`'s level [`LEVEL`], and the picture's width and height.
-    fn load_dzi(&mut self, path: &str) -> Result<(Vec<Tile>, u32, u32), String> {
-        let bytes = self.read(path)?;
-        let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
-        let level = dzi
-            .levels
-            .get(LEVEL)
-            .ok_or_else(|| format!("{path} has no level {LEVEL}"))?;
-        let mut failure = None;
-        let mut packed = match &self.packs {
-            Some(dir) => Some(pack_tiles(dir, path)?.into_iter().flatten()),
-            None => None,
-        };
-        let tiles = scene::picture(level, PITCH, |tile| {
-            if let Some(packed) = packed.as_mut() {
-                let rgba = packed
-                    .next()
-                    .ok_or_else(|| format!("{path}: pack ends before tile {tile}"));
-                return rgba
-                    .and_then(|rgba| {
-                        let (width, height) = (u32::from(rgba.width), u32::from(rgba.height));
-                        Ok((
-                            self.renderer.upload(width, height, &rgba.texels)?,
-                            width,
-                            height,
-                        ))
-                    })
-                    .map_err(|error| failure = Some(error))
-                    .ok();
-            }
-            self.tile(&dzi::tile_stem(path, tile))
-                .map_err(|error| failure = Some(error))
-                .ok()
-        })
-        .map_err(|tile| failure.unwrap_or_else(|| format!("tile {tile}")))?;
-        Ok((tiles, dzi.width, dzi.height))
+    fn layer(&mut self, job: Job) -> Result<Option<Layer>, String> {
+        match self.poll(job) {
+            Slot::Loading => Ok(None),
+            Slot::Layer(layer) => Ok(Some(layer.clone())),
+            Slot::Mask(_) => Err("a mask asked for as a picture".to_owned()),
+            Slot::Failed(error) => Err(error.clone()),
+        }
     }
+
+    /// Stops the workers once their current job is done.
+    fn stop(mut self) {
+        self.jobs = None;
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn read(vfs: &Vfs<Archive>, path: &str) -> Result<Vec<u8>, String> {
+    let entry = vfs
+        .lookup(path)
+        .ok_or_else(|| format!("{path} is not in data4"))?;
+    let len = usize::try_from(entry.read_len()).map_err(|error| error.to_string())?;
+    vfs.read(entry, 0, len)
+}
+
+/// With `packs`, DZI tiles come from that Vita install folder's packs instead of the lossless tiles.
+fn decode(
+    vfs: &Vfs<Archive>,
+    packs: Option<&Path>,
+    job: &Job,
+    rgba: &mut Vec<u8>,
+) -> Result<Decoded, String> {
+    match job {
+        Job::Picture(name) => decode_picture(vfs, packs, name, rgba),
+        Job::Chara(path) => decode_svg(vfs, packs, path, rgba),
+        Job::Mask(name) => {
+            let path = format!("data/picture/mask/{name}.png");
+            let image = codec::decode_png(&read(vfs, &path)?, rgba)
+                .map_err(|error| format!("{path}: {error}"))?;
+            Ok(Decoded {
+                fill: None,
+                tiles: vec![whole(rgba, image.width, image.height)],
+                scale: 1.0,
+                offset: [0.0, 0.0],
+            })
+        }
+    }
+}
+
+fn whole(rgba: &[u8], width: u32, height: u32) -> Pixels {
+    Pixels {
+        rgba: rgba.to_vec(),
+        x: 0,
+        y: 0,
+        width,
+        height,
+    }
+}
+
+fn decode_picture(
+    vfs: &Vfs<Archive>,
+    packs: Option<&Path>,
+    name: &str,
+    rgba: &mut Vec<u8>,
+) -> Result<Decoded, String> {
+    let (path, kind) = picture::find(name, |path| vfs.lookup(path).is_some())
+        .ok_or_else(|| format!("picture {name} not found"))?;
+    match kind {
+        Kind::Svg => decode_svg(vfs, packs, &path, rgba),
+        Kind::Png => {
+            let image = codec::decode_png(&read(vfs, &path)?, rgba)
+                .map_err(|error| format!("{path}: {error}"))?;
+            let tile = whole(rgba, image.width, image.height);
+            Ok(fit(vec![tile], to_f32(image.width), to_f32(image.height)))
+        }
+        Kind::Dzi => {
+            let (tiles, width, height) = decode_dzi(vfs, packs, &path, rgba)?;
+            Ok(fit(tiles, to_f32(width), to_f32(height)))
+        }
+        Kind::Movie => Err(format!("movie layer, not yet: {path}")),
+    }
+}
+
+fn decode_svg(
+    vfs: &Vfs<Archive>,
+    packs: Option<&Path>,
+    path: &str,
+    rgba: &mut Vec<u8>,
+) -> Result<Decoded, String> {
+    let bytes = read(vfs, path)?;
+    let shape = svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
+    let (canvas, href, placement) = match shape {
+        svg::Picture::Fill(fill) => {
+            return Ok(Decoded {
+                fill: Some(fill),
+                tiles: Vec::new(),
+                scale: 1.0,
+                offset: [0.0, 0.0],
+            });
+        }
+        svg::Picture::Image {
+            canvas,
+            href,
+            scale,
+            offset,
+        } => (canvas, href, (scale, offset)),
+    };
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let image = format!("{dir}/{}", href.trim_start_matches("./"));
+    let (tiles, _, _) = decode_dzi(vfs, packs, &image, rgba)?;
+    let page = fit(Vec::new(), canvas[0], canvas[1]);
+    let [left, top] = page.offset;
+    Ok(Decoded {
+        fill: None,
+        tiles,
+        scale: page.scale * placement.0,
+        offset: [
+            page.scale.mul_add(placement.1[0], left),
+            page.scale.mul_add(placement.1[1], top),
+        ],
+    })
+}
+
+/// The tiles of `path`'s level [`LEVEL`], and the picture's width and height.
+fn decode_dzi(
+    vfs: &Vfs<Archive>,
+    packs: Option<&Path>,
+    path: &str,
+    rgba: &mut Vec<u8>,
+) -> Result<(Vec<Pixels>, u32, u32), String> {
+    let bytes = read(vfs, path)?;
+    let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
+    let level = dzi
+        .levels
+        .get(LEVEL)
+        .ok_or_else(|| format!("{path} has no level {LEVEL}"))?;
+    let mut packed = match packs {
+        Some(dir) => Some(pack_tiles(dir, path)?.into_iter().flatten()),
+        None => None,
+    };
+    let mut pixels = Vec::new();
+    for (cell, name) in (0..).zip(&level.tiles) {
+        let Some(name) = *name else {
+            continue;
+        };
+        let (x, y) = (cell % level.cols * PITCH, cell / level.cols * PITCH);
+        if let Some(packed) = packed.as_mut() {
+            let tile = packed
+                .next()
+                .ok_or_else(|| format!("{path}: pack ends before tile {name}"))?;
+            pixels.push(Pixels {
+                rgba: tile.texels,
+                x,
+                y,
+                width: u32::from(tile.width),
+                height: u32::from(tile.height),
+            });
+            continue;
+        }
+        let stem = dzi::tile_stem(path, name);
+        let image = match read(vfs, &format!("{stem}.webp")) {
+            Ok(file) => codec::decode_webp(&file, rgba),
+            Err(_) => codec::decode_png(&read(vfs, &format!("{stem}.png"))?, rgba),
+        }
+        .map_err(|error| format!("{stem}: {error}"))?;
+        pixels.push(Pixels {
+            rgba: rgba.clone(),
+            x,
+            y,
+            width: image.width,
+            height: image.height,
+        });
+    }
+    Ok((pixels, dzi.width, dzi.height))
 }
 
 /// The BC-decoded tiles of `dzi`'s pack for level [`LEVEL`] in install folder `dir`, in grid order.
@@ -186,47 +373,40 @@ fn pack_tiles(dir: &Path, dzi: &str) -> Result<Vec<Option<install::level::Rgba>>
 }
 
 /// A page of `width` by `height` fit to the display's width and centred in the picture area.
-fn fit(tiles: Vec<Tile>, width: f32, height: f32) -> Layer {
+fn fit(tiles: Vec<Pixels>, width: f32, height: f32) -> Decoded {
     let scale = to_f32(WIDTH) / width;
     let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
-    Layer {
-        content: Content::Picture(tiles),
+    Decoded {
+        fill: None,
+        tiles,
         scale,
         offset: [0.0, top],
-        opacity: Tween::constant(1.0),
     }
 }
 
 impl Pictures for Loader {
-    fn picture(&mut self, name: &str) -> Result<Layer, String> {
-        if let Some(layer) = self.pictures.get(name) {
-            return Ok(layer.clone());
-        }
-        let layer = self.load_picture(name)?;
-        self.pictures.insert(name.to_owned(), layer.clone());
-        Ok(layer)
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        self.layer(Job::Picture(name.to_owned()))
     }
 
-    fn mask(&mut self, name: &str) -> Result<TextureId, String> {
-        if let Some(&mask) = self.masks.get(name) {
-            return Ok(mask);
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+        match self.poll(Job::Mask(name.to_owned())) {
+            Slot::Loading => Ok(None),
+            Slot::Mask(mask) => Ok(Some(*mask)),
+            Slot::Layer(_) => Err(format!("mask {name} decoded as a picture")),
+            Slot::Failed(error) => Err(error.clone()),
         }
-        let path = format!("data/picture/mask/{name}.png");
-        let image = codec::decode_png(&self.read(&path)?, &mut self.rgba)
-            .map_err(|error| format!("{path}: {error}"))?;
-        let mask = self.upload(image.width, image.height)?;
-        self.masks.insert(name.to_owned(), mask);
-        Ok(mask)
     }
 
-    fn chara(&mut self, name: &str, dress: &str, expression: &str) -> Result<Layer, String> {
-        let path = format!("data/picture/chara/{name}/{dress}/{expression}.svg");
-        if let Some(layer) = self.pictures.get(&path) {
-            return Ok(layer.clone());
-        }
-        let layer = self.load_svg(&path)?;
-        self.pictures.insert(path, layer.clone());
-        Ok(layer)
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
+        self.layer(Job::Chara(format!(
+            "data/picture/chara/{name}/{dress}/{expression}.svg"
+        )))
     }
 }
 
@@ -235,21 +415,17 @@ const fn to_f32(value: u32) -> f32 {
     value as f32
 }
 
-fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<PathBuf>) -> Result<(), String> {
+fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Result<(), String> {
     let archive = File::open(data4).map_err(|error| format!("{}: {error}", data4.display()))?;
-    let vfs = Vfs::mount(Archive(archive), vec![RotateKey::ACTA_EST_FABULA])?;
+    let vfs = Arc::new(Vfs::mount(
+        Archive(archive),
+        vec![RotateKey::ACTA_EST_FABULA],
+    )?);
     let mut renderer = render_wgpu::Renderer::headless()?;
     let white = renderer.upload(1, 1, &[255; 4])?;
-    let mut loader = Loader {
-        vfs,
-        renderer,
-        rgba: Vec::new(),
-        pictures: HashMap::new(),
-        masks: HashMap::new(),
-        packs,
-    };
     let exec =
-        Exec::parse(&loader.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+        Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let mut loader = Loader::start(&vfs, packs, renderer);
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let trace_path = out.join("trace.jsonl");
     let file =
@@ -323,6 +499,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<PathBuf>) -> Res
     };
     writer.finish().map_err(|error| error.to_string())?;
     summarise(&engine, &end);
+    loader.stop();
     Ok(())
 }
 
@@ -336,6 +513,22 @@ fn summarise(engine: &Engine<'_>, end: &str) {
     for (frame, error) in &engine.missing {
         println!("missing at frame {frame}: {error}");
     }
+    for late in &engine.late_starts {
+        let change = &engine.changes[late.change];
+        println!(
+            "late start: change {} at frame {}, {} frames late",
+            late.change, change.frame, late.frames
+        );
+    }
+    for (frame, what, frames) in &engine.late_layers {
+        println!("late layer at frame {frame}: {what}, {frames} frames late");
+    }
+    println!(
+        "late starts: {} of {} changes, {} late layers",
+        engine.late_starts.len(),
+        engine.changes.len(),
+        engine.late_layers.len()
+    );
     for (frame, error) in &engine.missing_masks {
         println!("mask missing at frame {frame}, fading evenly: {error}");
     }
@@ -359,7 +552,7 @@ fn main() -> ExitCode {
         eprintln!("frames must be a number");
         return ExitCode::FAILURE;
     };
-    match run(Path::new(data4), Path::new(out), frames, packs) {
+    match run(Path::new(data4), Path::new(out), frames, packs.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
