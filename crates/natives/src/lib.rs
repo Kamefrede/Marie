@@ -132,8 +132,13 @@ pub enum Command {
     },
     /// `<message color=…>`: the window's text colour by name, until the next one.
     MessageColor { color: String },
-    /// `<shake>`: the screen shakes by `amplitude` pixels for `ms` (`0x64d070` hands the `src` query to `0x61ffa0`).
-    Shake { amplitude: f32, ms: u32 },
+    /// `<shake>`: the screen shakes by `amplitude` pixels for `ms`, on y for `shake?` and on x for `hshake?`
+    /// (`0x64d070` hands the `src` query to `0x61ffa0`; the effect parser `0x55cfd0` builds `0x5605c0`).
+    Shake {
+        amplitude: f32,
+        ms: u32,
+        vertical: bool,
+    },
 }
 
 /// Something the natives saw and the scene does not take yet.
@@ -327,7 +332,7 @@ impl<'a> Natives<'a> {
                 }),
                 None => self.count(Unknown::Tag("message without color".to_owned()), sink),
             },
-            "shake" => self.shake(attr("src").unwrap_or_default(), sink),
+            "shake" => return self.shake(attr("src").unwrap_or_default(), sink),
             "layercamera" => self.layer_camera(&attrs, sink),
             _ => self.count(Unknown::Tag(name.to_owned()), sink),
         }
@@ -369,16 +374,35 @@ impl<'a> Natives<'a> {
         }
     }
 
-    fn shake(&mut self, src: &str, sink: &mut impl Sink) {
-        let query = tag::query(src);
-        let Some(amplitude) = tag::attr(&query, "amp").and_then(|value| value.parse().ok()) else {
-            self.count(Unknown::Tag("shake without amp".to_owned()), sink);
-            return;
+    /// The shake effect as `0x55cfd0` parses it: no effect when `amp` is 0 or `time` is not positive, otherwise the
+    /// shake and a `<wait time>` of its length (`0x55d249`), so the script blocks while it runs. The looping kinds
+    /// (`shakeloop`, `hshakeloop`) are counted, not taken.
+    fn shake(&mut self, src: &str, sink: &mut impl Sink) -> Option<Wait> {
+        let kind = src.split_once('?').map_or(src, |(kind, _)| kind);
+        let vertical = match kind {
+            "shake" => true,
+            "hshake" => false,
+            _ => {
+                self.count(Unknown::Tag(format!("shake {kind}")), sink);
+                return None;
+            }
         };
+        let query = tag::query(src);
+        let Some(amplitude) = tag::attr(&query, "amp").and_then(|value| value.parse::<f32>().ok())
+        else {
+            self.count(Unknown::Tag("shake without amp".to_owned()), sink);
+            return None;
+        };
+        let ms = tag::attr(&query, "time").map_or(0, tag::seconds);
+        if amplitude == 0.0 || ms == 0 {
+            return None;
+        }
         self.commands.push(Command::Shake {
             amplitude,
-            ms: tag::attr(&query, "time").map_or(0, tag::seconds),
+            ms,
+            vertical,
         });
+        Some(Wait::Time(ms))
     }
 
     fn sound(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {

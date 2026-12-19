@@ -457,12 +457,43 @@ pub struct Window {
     pub color: Option<String>,
 }
 
-/// A screen shake of `amplitude` pixels from engine time `start` for `duration`.
+/// A screen shake of `amplitude` PC pixels from engine time `start` for `duration`, on y when `vertical`, else on x.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shake {
     pub start: Micros,
     pub duration: Micros,
     pub amplitude: f32,
+    pub vertical: bool,
+}
+
+impl Shake {
+    /// The displacement `elapsed` into the shake, in PC pixels: the three tweens `0x5605c0` builds over `T` =
+    /// `duration`. 0 to `-amplitude` over `T/4` (easeOutSine), then to `+amplitude` over `T/2` (easeInOutSine), then
+    /// to 0 over the last `T/4` (easeInSine), each in Penner's form (`0x640080`, `0x63f190`, `0x63f280`).
+    /// **Assumed**, not read: each tween starts from where the last one left the value (Tweener's semantics).
+    #[must_use]
+    pub fn displacement(&self, elapsed: Micros) -> f32 {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a shake lasts far under 2^24 us"
+        )]
+        let (t, total) = (elapsed.min(self.duration) as f32, self.duration as f32);
+        let quarter = total / 4.0;
+        let amplitude = self.amplitude;
+        if t < quarter {
+            return -amplitude * (t / quarter * FRAC_PI_2).sin();
+        }
+        let half = total / 2.0;
+        if t < quarter + half {
+            let (from, change) = (-amplitude, 2.0 * amplitude);
+            let cosine = (PI * (t - quarter) / half).cos();
+            return (-change / 2.0).mul_add(cosine - 1.0, from);
+        }
+        let (from, change) = (amplitude, -amplitude);
+        let cosine = ((t - quarter - half) / quarter * FRAC_PI_2).cos();
+        (-change).mul_add(cosine, from + change)
+    }
 }
 
 /// What the platform's mixer is asked to do. File names are the script's, without directory or extension.
@@ -1221,9 +1252,9 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// Moves every composed layer by the running `<shake>`'s displacement. **Assumed curve**: the PC's shake
-    /// object (`0x5605c0`, built from the `shake?amp=&time=` query at `0x55d1fe`) has not been read; this jolts
-    /// vertically by `amplitude` page pixels, alternating sign each frame and easing linearly to rest by `time`.
+    /// Moves every composed layer by the running `<shake>`'s displacement. **Assumed**: the tween's target in
+    /// `0x5605c0` (the object `0x4fbce0` returns) is not read, so the whole story stage moves and the message window
+    /// does not; `amp` is taken in the PC's 1280-wide back-buffer pixels and scaled to the display.
     fn shake_layers(&mut self, time: Micros) {
         let Some(shake) = self.shake else {
             return;
@@ -1233,15 +1264,10 @@ impl<'a> Engine<'a> {
             self.shake = None;
             return;
         }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a shake lasts far under 2^24 us"
-        )]
-        let rest = 1.0 - elapsed as f32 / shake.duration as f32;
-        let sign = if self.frame % 2 == 0 { 1.0 } else { -1.0 };
-        let jolt = sign * shake.amplitude * PAGE_SCALE * rest;
+        let moved = shake.displacement(elapsed) * scene::text::DISPLAY_SCALE;
+        let axis = usize::from(shake.vertical);
         for layer in &mut self.scene.layers {
-            layer.offset[1] += jolt;
+            layer.offset[axis] += moved;
         }
     }
 
@@ -1271,11 +1297,16 @@ impl<'a> Engine<'a> {
                 }
             }
             Command::MessageColor { color } => self.window.color = Some(color),
-            Command::Shake { amplitude, ms } => {
+            Command::Shake {
+                amplitude,
+                ms,
+                vertical,
+            } => {
                 self.shake = Some(Shake {
                     start: time,
                     duration: Micros::from(ms) * 1000,
                     amplitude,
+                    vertical,
                 });
             }
             _ => {}

@@ -1,6 +1,6 @@
 //! Chapter 1's window, screen and sound tags end to end: `<wait>` holds the script for its time in seconds,
 //! `<sestop>` fades the sound effect out, `<msgframe visibility>` hides the page, `<message color>` and `<shake>` set
-//! the window's colour and the screen's shake, and a centred `<layercamera>` is taken. None is counted as unknown.
+//! the window's colour and the screen's shake (blocking the script for its time), and a centred `<layercamera>` is taken. None is counted as unknown.
 
 use engine::{Audio, Engine, Pictures, Shake, frame_time};
 use format::exec::{Exec, Function, Label};
@@ -128,8 +128,8 @@ fn a_hidden_window_shows_none_of_its_page_until_shown_again() {
 fn message_colour_shake_and_a_centred_camera_are_taken() {
     let exec = exec(&[
         "<message color='red'>",
-        "<shake src='shake?amp=20&time=0.2'>",
         "<layercamera position='400,300' zoom='1' time='0'>",
+        "<shake src='shake?amp=20&time=0.2'>",
     ]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
@@ -142,9 +142,71 @@ fn message_colour_shake_and_a_centred_camera_are_taken() {
             start: frame_time(0),
             duration: 200_000,
             amplitude: 20.0,
+            vertical: true,
         })
     );
     assert!(engine.natives.unknown.is_empty());
+}
+
+#[test]
+fn shake_holds_the_script_for_its_time_as_a_wait_does() {
+    let exec = exec(&["<shake src='hshake?amp=8&time=0.2'>", "<se src='after'>"]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    engine.step(&mut Quiet, &mut NoPictures).unwrap();
+    assert_eq!(engine.shake.map(|shake| shake.vertical), Some(false));
+    let mut frames = 1;
+    while engine.audio.is_empty() {
+        engine.step(&mut Quiet, &mut NoPictures).unwrap();
+        frames += 1;
+        assert!(frames < 30, "the shake never ended");
+    }
+
+    assert_eq!(frames, 8, "the same 200 ms as <wait time='0.2'>");
+    assert!(engine.natives.unknown.is_empty());
+}
+
+#[test]
+fn a_shake_without_amplitude_or_time_neither_shakes_nor_waits() {
+    let exec = exec(&[
+        "<shake src='shake?amp=0&time=0.2'>",
+        "<shake src='shake?amp=20&time=0'>",
+        "<se src='after'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    engine.step(&mut Quiet, &mut NoPictures).unwrap();
+
+    assert_eq!(engine.shake, None);
+    assert_eq!(engine.audio.len(), 1);
+    assert!(engine.natives.unknown.is_empty());
+}
+
+/// `y` every 5 ms of `shake?amp=20&time=0.2` from `recorder-wine-10`'s `curve-amp20-time0.2.tsv`, the three tweens
+/// as read from `0x5605c0`.
+const CURVE_AMP20_TIME02: [f32; 41] = [
+    -0.000, -3.129, -6.180, -9.080, -11.756, -14.142, -16.180, -17.820, -19.021, -19.754, -20.000,
+    -19.754, -19.021, -17.820, -16.180, -14.142, -11.756, -9.080, -6.180, -3.129, -0.000, 3.129,
+    6.180, 9.080, 11.756, 14.142, 16.180, 17.820, 19.021, 19.754, 20.000, 19.754, 19.021, 17.820,
+    16.180, 14.142, 11.756, 9.080, 6.180, 3.129, 0.000,
+];
+
+#[test]
+fn the_shake_follows_the_pcs_three_sine_tweens() {
+    let shake = Shake {
+        start: 0,
+        duration: 200_000,
+        amplitude: 20.0,
+        vertical: true,
+    };
+    for (step, expected) in (0u64..).zip(CURVE_AMP20_TIME02) {
+        let got = shake.displacement(step * 5_000);
+        assert!(
+            (got - expected).abs() < 0.001,
+            "{} ms: {got} against {expected}",
+            step * 5
+        );
+    }
 }
 
 #[test]
