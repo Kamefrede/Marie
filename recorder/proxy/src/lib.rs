@@ -18,6 +18,7 @@ mod reference;
 mod reveal;
 mod saves;
 mod sestop;
+mod shake;
 mod speed;
 mod startup;
 mod text;
