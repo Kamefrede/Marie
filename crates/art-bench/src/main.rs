@@ -52,11 +52,11 @@
 //!
 //! - `pack SET CHUNK_BYTES BGM FILE...`: a picture change from Vita picture packs (`tools vita-install`): reads every
 //!   pack `FILE` through `res` as one urgent batch, each in one pass of `CHUNK_BYTES` reads, LZ4-inflating each tile
-//!   into texture memory as its block arrives (`art_bench::pack`). `BGM` is `-`, or an archive path in the set `SET`,
+//!   through a cached tile buffer into texture memory as its block arrives (`art_bench::pack`). `BGM` is `-`, or an archive path in the set `SET`,
 //!   mounted as for `scene`, streamed from before the packs are queued. Reports when each pack is read and ready to
 //!   draw; the first pack's tiles are drawn at 1:1 over black and saved as `frame-STEP.ppm`.
 //! - `inflate VARIANT SET CHUNK_BYTES BGM FILE...`: the `pack` step with the tiles inflated as `VARIANT` says
-//!   (`art_bench::pack::Inflate`): `direct` (as `pack`), `staged`, `cached`, `direct-N` or `staged-N` (N workers).
+//!   (`art_bench::pack::Inflate`): `tile` (as `pack`), `direct` (in place, the old product path), `staged`, `cached`, `direct-N` or `staged-N` (N workers).
 //!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
@@ -162,7 +162,7 @@ mod vita {
                     &mut mounted,
                     &format!("frame-{index}.ppm"),
                     (set, number(chunk)?, bgm),
-                    Inflate::Direct,
+                    Inflate::Tile,
                     files,
                 ),
                 ["inflate", variant, set, chunk, bgm, files @ ..] if !files.is_empty() => {

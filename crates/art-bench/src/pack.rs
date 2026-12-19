@@ -23,7 +23,10 @@ const BGM_STEP_US: u64 = 1_000_000;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Inflate {
     #[default]
-    /// As the product: each tile straight into texture memory as its block arrives, on the measuring thread.
+    /// As the product: each tile into one tile-sized cached buffer as its block arrives, then copied into texture
+    /// memory, on the measuring thread.
+    Tile,
+    /// The old product path: each tile straight into texture memory as its block arrives, on the measuring thread.
     Direct,
     /// Each tile into a cached buffer as its block arrives, then copied into texture memory, both timed.
     Staged,
@@ -36,7 +39,7 @@ pub enum Inflate {
 }
 
 impl Inflate {
-    /// The plan's name for a variant: `direct`, `staged`, `cached`, `direct-N` or `staged-N`.
+    /// The plan's name for a variant: `tile`, `direct`, `staged`, `cached`, `direct-N` or `staged-N`.
     ///
     /// # Errors
     /// When `name` is none of them.
@@ -49,6 +52,7 @@ impl Inflate {
                 .ok_or_else(|| format!("inflate workers {count}: 1 or 2"))
         };
         match name.split_once('-') {
+            None if name == "tile" => Ok(Self::Tile),
             None if name == "direct" => Ok(Self::Direct),
             None if name == "staged" => Ok(Self::Staged),
             None if name == "cached" => Ok(Self::Cached),
@@ -161,6 +165,7 @@ enum Load {
     /// Inflating as blocks arrive, into texture memory or, when `staging` is given, into it first.
     Streaming {
         load: PackLoad,
+        in_place: bool,
         staging: Option<Vec<u8>>,
         copied: usize,
     },
@@ -234,17 +239,23 @@ where
             Load::Streaming {
                 load,
                 staging: None,
+                in_place,
                 ..
             } => {
-                load.push(&bytes, texture)?;
+                if *in_place {
+                    load.push_in_place(&bytes, texture)?;
+                } else {
+                    load.push(&bytes, texture)?;
+                }
                 now()
             }
             Load::Streaming {
                 load,
                 staging: Some(staging),
                 copied,
+                ..
             } => {
-                load.push(&bytes, staging)?;
+                load.push_in_place(&bytes, staging)?;
                 let decoded = now();
                 let used = placed_end(load.placed());
                 texture
@@ -268,7 +279,9 @@ where
                 let (workers, staged) = match inflate {
                     Inflate::StagedWorkers(workers) => (workers, true),
                     Inflate::DirectWorkers(workers) => (workers, false),
-                    Inflate::Direct | Inflate::Staged | Inflate::Cached => (1, false),
+                    Inflate::Tile | Inflate::Direct | Inflate::Staged | Inflate::Cached => {
+                        (1, false)
+                    }
                 };
                 let placed = inflate_on_workers(
                     file,
@@ -332,17 +345,19 @@ fn finish(
 
 /// A pack's load under `inflate`, sized from its `first` chunk when a staging buffer needs the header.
 fn new_load(inflate: Inflate, size: usize, first: &[u8]) -> Load {
-    let streaming = |staging| Load::Streaming {
+    let streaming = |staging, in_place| Load::Streaming {
         load: PackLoad::new(size),
+        in_place,
         staging,
         copied: 0,
     };
     match inflate {
-        Inflate::Direct => streaming(None),
+        Inflate::Tile => streaming(None, false),
+        Inflate::Direct => streaming(None, true),
         Inflate::Staged | Inflate::Cached => {
             // A header past the first chunk leaves the staging buffer empty, and the push reports it as full.
             let bytes = Pack::parse(first, size).map_or(0, |header| textures_len(&header));
-            streaming(Some(vec![0; bytes]))
+            streaming(Some(vec![0; bytes]), true)
         }
         Inflate::DirectWorkers(_) | Inflate::StagedWorkers(_) => {
             Load::Whole(Vec::with_capacity(size))
@@ -506,6 +521,7 @@ mod tests {
         };
         let packs = [entry(0), entry(1)];
         let variants = [
+            Inflate::Tile,
             Inflate::Direct,
             Inflate::Staged,
             Inflate::Cached,
