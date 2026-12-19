@@ -79,6 +79,27 @@ pub fn find<'s>(nodes: &'s [Node], id: &str) -> Option<&'s Node> {
     })
 }
 
+/// Splits a picture name such as `dead1?id=02&color=black` into the file name and its query.
+#[must_use]
+pub fn split_query(name: &str) -> (&str, Option<&str>) {
+    name.split_once('?')
+        .map_or((name, None), |(file, query)| (file, Some(query)))
+}
+
+/// `text` with each `{$name}` replaced by the value `query` (`name=value` pairs joined by `&`) gives `name`.
+///
+/// The binding is **assumed** from the template pictures' shapes (`{$id}`, `{$color}`, ...); the PC's picture lookup was
+/// not read. A placeholder the query does not name stays as written.
+#[must_use]
+pub fn bind(text: &str, query: &str) -> String {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .fold(text.to_owned(), |text, (name, value)| {
+            text.replace(&format!("{{${name}}}"), value)
+        })
+}
+
 /// Each open group's attributes and inside-`<defs>` flag, with its children so far. The bottom entry is the document.
 type Group<'a> = Vec<(Option<(&'a str, bool)>, Vec<Node>)>;
 
@@ -327,7 +348,7 @@ fn rect(body: &str) -> Result<[f32; 4], String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Animate, Kind, find, parse};
+    use super::{Animate, Kind, bind, find, parse, split_query};
 
     const SCREEN: &str = "<svg width='640px' height='360px' xmlns:ui=''>
         <defs><filter id='Add'><feBlend mode='screen'/></filter></defs>
@@ -396,5 +417,17 @@ mod tests {
                 repeat: false,
             })
         );
+    }
+
+    #[test]
+    fn a_query_fills_the_template_placeholders_it_names() {
+        let (file, query) = split_query("close?color=black&x=12");
+        assert_eq!(file, "close");
+        let text = "<rect fill='{$color}' x='{$x}' y='{$y}'/>";
+        assert_eq!(
+            bind(text, query.unwrap()),
+            "<rect fill='black' x='12' y='{$y}'/>"
+        );
+        assert_eq!(split_query("noise"), ("noise", None));
     }
 }
