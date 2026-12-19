@@ -14,6 +14,11 @@ pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 undocumented_unsafe_blocks = "deny"
 
+[features]
+# Sony's runtime Cg compiler (`ShaderCompiler`) and its weak SceShaccCg import. Only the shader build tool needs it;
+# the product must not carry the import.
+shacccg = []
+
 [target.'cfg(target_os = "vita")'.dependencies]
 gfx = { path = "../gfx" }
 res = { path = "../res" }

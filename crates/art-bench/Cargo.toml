@@ -13,7 +13,7 @@ res = { path = "../res" }
 scene = { path = "../scene" }
 
 [target.'cfg(target_os = "vita")'.dependencies]
-platform-vita = { path = "../platform-vita" }
+platform-vita = { path = "../platform-vita", features = ["shacccg"] }
 
 [lints]
 workspace = true

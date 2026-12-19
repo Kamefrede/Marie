@@ -7,6 +7,7 @@ mod gxm;
 mod jpeg;
 mod memory;
 mod movie;
+#[cfg(feature = "shacccg")]
 mod shacccg;
 mod storage;
 mod thread;
@@ -21,6 +22,7 @@ pub use gxm::{
 };
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
 pub use movie::{AudioFormat, AudioReport, Movie, VideoFrame};
+#[cfg(feature = "shacccg")]
 pub use shacccg::{ShaderCompiler, Stage};
 pub use storage::Archives;
 pub use thread::{place_current_thread, probe_thread};
@@ -37,6 +39,7 @@ pub enum Error {
     /// The input or a returned object was unusable.
     Invalid(&'static str),
     /// libshacccg rejected a shader, with its diagnostics.
+    #[cfg(feature = "shacccg")]
     Compile(String),
 }
 
@@ -45,6 +48,7 @@ impl fmt::Display for Error {
         match self {
             Self::Sce { call, code } => write!(f, "{call} returned {:#010x}", code.cast_unsigned()),
             Self::Invalid(what) => f.write_str(what),
+            #[cfg(feature = "shacccg")]
             Self::Compile(diagnostics) => write!(f, "shader compile failed: {diagnostics}"),
         }
     }
