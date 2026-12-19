@@ -13,6 +13,8 @@ pictures=(data/picture/bg/bg_01a.dzi data/picture/event/01_a.dzi)
 decoders=(rust-webp rust-webp-scratch c-webp raw hw-jpeg-q90 hw-jpeg-q95 gpu-bc)
 
 echo "# Hardware session 1: art benchmark plan, written by tools/art-bench-plan.sh."
+echo "# GXM draw state first: each variant's sceGxmDraw outcome, in seconds, before any step that needs drawing."
+echo "draw-probe"
 echo "# Card reads: positioned reads of each chunk size from data4.dat."
 for chunk in 65536 262144 1048576; do
 	echo "read data4.dat $chunk 33554432"

@@ -7,6 +7,9 @@
 //!
 //! - `read FILE CHUNK_BYTES TOTAL_BYTES`: positioned reads of `CHUNK_BYTES` from offset 0 on, until `TOTAL_BYTES` or
 //!   the end of `FILE`.
+//! - `draw-probe`: draws 72 copies of a small white quad as one frame under each of a fixed list of draw-state
+//!   variants (`probe_variants`), each changing one thing from the renderer's own setup, and reports each
+//!   variant's outcome, `ok` or the failing call and its code. A failing variant does not stop the next one.
 //! - `thread AFFINITY_MASK PRIORITY`: creates, runs and deletes one thread; both numbers take a `0x` prefix.
 //! - `draw FILE WIDTH HEIGHT FRAMES`: uploads FILE, raw RGBA, as a texture and draws it on a full-screen quad
 //!   `FRAMES` times, then saves the last frame as `frame-STEP.ppm`, STEP being the plan step's index;
@@ -55,9 +58,9 @@ mod vita {
     };
     use format::libp::Entry;
     use platform_vita::{
-        Archives, AudioCodec, AudioDecoder, Mjpeg, Movie, ProbeMemory, ProgramsId, Renderer,
-        TexelFormat, TextureMemory, decode_webp_into, exit_process, log, place_current_thread,
-        probe_jpeg, probe_thread, process_time_us, wait_vblank,
+        Archives, AudioCodec, AudioDecoder, DrawProbe, Filter, Mjpeg, Movie, ProbeMemory,
+        ProgramsId, Renderer, TexelFormat, TextureMemory, decode_webp_into, exit_process, log,
+        place_current_thread, probe_jpeg, probe_thread, process_time_us, wait_vblank,
     };
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
 
@@ -113,6 +116,7 @@ mod vita {
             let fields: Vec<&str> = line.split_whitespace().collect();
             let measured = match fields.as_slice() {
                 ["read", file, chunk, total] => read(file, number(chunk)?, number(total)?),
+                ["draw-probe"] => draw_probe(&mut renderer),
                 ["thread", mask, priority] => Ok(thread(number(mask)?, number(priority)?)),
                 ["draw", file, width, height, frames] => draw(
                     &mut renderer,
@@ -235,6 +239,82 @@ mod vita {
             ms(t2 - t1),
             ms(t3 - t2),
             ms(t4 - t3),
+        ))
+    }
+
+    /// The renderer's own draw state, then one change to it per variant, then libvita2d's whole setup as a control.
+    const fn probe_variants() -> [(&'static str, DrawProbe); 7] {
+        let own = DrawProbe {
+            mip_count: 0,
+            depth_stencil: true,
+            shared_vertices: true,
+            filter: Filter::Point,
+            vita2d_texture: false,
+        };
+        [
+            ("own", own),
+            (
+                "mip-count-1",
+                DrawProbe {
+                    mip_count: 1,
+                    ..own
+                },
+            ),
+            (
+                "no-depth-stencil",
+                DrawProbe {
+                    depth_stencil: false,
+                    ..own
+                },
+            ),
+            (
+                "block-per-quad",
+                DrawProbe {
+                    shared_vertices: false,
+                    ..own
+                },
+            ),
+            (
+                "linear-filter",
+                DrawProbe {
+                    filter: Filter::Linear,
+                    ..own
+                },
+            ),
+            (
+                "before-audit",
+                DrawProbe {
+                    depth_stencil: false,
+                    shared_vertices: false,
+                    ..own
+                },
+            ),
+            (
+                "vita2d",
+                DrawProbe {
+                    vita2d_texture: true,
+                    ..own
+                },
+            ),
+        ]
+    }
+
+    fn draw_probe(renderer: &mut Option<(Renderer, ProgramsId)>) -> Result<String, String> {
+        let (renderer, programs) = gpu(renderer).map_err(|error| error.to_string())?;
+        let outcomes: Vec<String> = probe_variants()
+            .iter()
+            .map(|(name, probe)| {
+                let outcome = match renderer.draw_probe(*programs, probe) {
+                    Ok(()) => "ok".to_owned(),
+                    Err(error) => error.to_string(),
+                };
+                log(&format!("art-bench: draw-probe {name}: {outcome}"));
+                format!("{}:{}", quote(name), quote(&outcome))
+            })
+            .collect();
+        Ok(format!(
+            "\"kind\":\"draw-probe\",\"variants\":{{{}}}",
+            outcomes.join(",")
         ))
     }
 
