@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use choice_screen::ChoiceScreen;
 use format::exec::Exec;
+use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
 use natives::{Command, Natives, Wait};
 use scene::{Content, Layer, Micros, Scene, Tween};
@@ -103,15 +104,53 @@ pub trait Pictures {
         ))
     }
 
+    /// How story picture `name` (its query dropped) is drawn: [`Found::Svg`] when it is an SVG the flat
+    /// [`Pictures::picture`] path does not read (animated, several elements, or a template), with its text and the
+    /// archive directory its hrefs are relative to. The default leaves every picture to [`Pictures::picture`].
+    ///
+    /// # Errors
+    /// When the picture's file cannot be read.
+    fn story_svg(&mut self, _name: &str) -> Result<Found, String> {
+        Ok(Found::Flat)
+    }
+
+    /// A story SVG's image `path` (an archive path as its href names it, `.png` standing for the picture search
+    /// order's `.svg`, `.png` then `.dzi`) scaled to the unit square at the origin, once every tile is resident.
+    ///
+    /// # Errors
+    /// When the picture cannot be found, read or decoded, or the platform does not draw story SVGs yet (the default).
+    fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        Err(format!(
+            "story picture {path}: not drawn on this platform yet"
+        ))
+    }
+
     /// Marks the calls that follow, until the next call with `false`, as lookahead requests: the platform may
     /// refuse a new one that would exceed its byte budget, and pins the ones it takes until the next lookahead.
     fn look_ahead(&mut self, _on: bool) {}
+}
+
+/// How a story picture is drawn.
+pub enum Found {
+    /// Through [`Pictures::picture`].
+    Flat,
+    /// Resolved per frame from the SVG `text`, its hrefs relative to archive directory `dir`.
+    Svg { dir: String, text: String },
+}
+
+/// A story picture read as an SVG: what it shows is resolved each frame from the time it showed.
+struct StorySvg {
+    screen: Screen,
+    start: Micros,
+    /// Each image href with its picture in the unit square.
+    pictures: BTreeMap<String, Layer>,
 }
 
 /// A story layer: its picture as placed on the page, moved so page point `center` lies at `position`, scaled by
 /// `scale` about it.
 struct Story {
     base: Option<Layer>,
+    svg: Option<StorySvg>,
     center: [f32; 2],
     position: [Tween; 2],
     scale: Tween,
@@ -130,6 +169,68 @@ impl Story {
         .map(|tween| tween.start + tween.duration)
         .max()
         .unwrap_or(0)
+    }
+
+    /// The page point `point` on the display at `scale`, the layer moved and scaled about its centre.
+    fn place(&self, point: [f32; 2], scale: f32, position: [f32; 2]) -> [f32; 2] {
+        [0, 1].map(|axis| {
+            let moved = scale.mul_add(point[axis] - self.center[axis], position[axis]);
+            PAGE_SCALE.mul_add(moved, PAGE_OFFSET[axis])
+        })
+    }
+
+    fn layers(&self, time: Micros) -> Vec<Layer> {
+        let Some(svg) = &self.svg else {
+            return self.layer(time).into_iter().collect();
+        };
+        let scale = self.scale.at(time);
+        let position = [self.position[0].at(time), self.position[1].at(time)];
+        let seconds = to_f32(time.saturating_sub(svg.start) / 1000) / 1000.0;
+        let opacity = |own: f32| Tween {
+            from: self.opacity.from * own,
+            to: self.opacity.to * own,
+            ..self.opacity
+        };
+        let page = PAGE_SCALE * scale;
+        let mut layers = Vec::new();
+        for placed in scene::screen::play(&svg.screen, seconds) {
+            let [left, top, right, bottom] = placed.rect;
+            let blend = if placed.add {
+                gfx::Blend::Screen
+            } else {
+                gfx::Blend::Alpha
+            };
+            match placed.paint {
+                scene::screen::Paint::Fill(colour) => layers.push(Layer {
+                    content: Content::Fill {
+                        colour,
+                        rect: placed.rect,
+                    },
+                    scale: [page; 2],
+                    offset: self.place([0.0, 0.0], scale, position),
+                    opacity: opacity(placed.opacity),
+                    blend,
+                }),
+                scene::screen::Paint::Picture(href) => {
+                    let Some(unit) = svg.pictures.get(href) else {
+                        continue;
+                    };
+                    let size = [right - left, bottom - top].map(|length| length * page);
+                    let [x, y] = self.place([left, top], scale, position);
+                    layers.push(Layer {
+                        content: unit.content.clone(),
+                        scale: [unit.scale[0] * size[0], unit.scale[1] * size[1]],
+                        offset: [
+                            unit.offset[0].mul_add(size[0], x),
+                            unit.offset[1].mul_add(size[1], y),
+                        ],
+                        opacity: opacity(placed.opacity),
+                        blend,
+                    });
+                }
+            }
+        }
+        layers
     }
 
     fn layer(&self, time: Micros) -> Option<Layer> {
@@ -842,10 +943,10 @@ impl<'a> Engine<'a> {
     /// Every texture the engine may still draw: the `<cg>` picture, story layers, characters with their leaving
     /// pictures, and the running transition's old layers and mask.
     pub fn textures(&self) -> impl Iterator<Item = TextureId> + '_ {
-        let stories = self
-            .stories
-            .values()
-            .filter_map(|story| story.base.as_ref());
+        let stories = self.stories.values().flat_map(|story| {
+            let pictures = story.svg.iter().flat_map(|svg| svg.pictures.values());
+            story.base.iter().chain(pictures)
+        });
         let charas = self
             .charas
             .iter()
@@ -904,7 +1005,7 @@ impl<'a> Engine<'a> {
                 chara.leaving.clear();
             }
         }
-        let stories = self.stories.values().filter_map(|story| story.layer(time));
+        let stories = self.stories.values().flat_map(|story| story.layers(time));
         let charas = self
             .charas
             .iter()
@@ -931,8 +1032,8 @@ impl<'a> Engine<'a> {
         else {
             return true;
         };
-        let base = match src.as_deref().map(|src| pictures.picture(src)) {
-            Some(Ok(Some(layer))) => Some(layer),
+        let shown = match src.as_deref().map(|src| story_source(src, time, pictures)) {
+            Some(Ok(Some(shown))) => Some(shown),
             Some(Ok(None)) => return false,
             Some(Err(error)) => {
                 self.missing
@@ -945,14 +1046,23 @@ impl<'a> Engine<'a> {
             let centre = center.unwrap_or([0.0, 0.0]);
             Story {
                 base: None,
+                svg: None,
                 center: centre,
                 position: centre.map(Tween::constant),
                 scale: Tween::constant(1.0),
                 opacity: Tween::constant(1.0),
             }
         });
-        if base.is_some() {
-            story.base = base;
+        match shown {
+            Some(Shown::Flat(layer)) => {
+                story.base = Some(layer);
+                story.svg = None;
+            }
+            Some(Shown::Svg(svg)) => {
+                story.base = None;
+                story.svg = Some(svg);
+            }
+            None => {}
         }
         if let Some(center) = *center {
             story.center = center;
@@ -1303,9 +1413,73 @@ impl<'a> Engine<'a> {
     }
 }
 
+/// A story layer's picture once resident.
+enum Shown {
+    Flat(Layer),
+    Svg(StorySvg),
+}
+
+/// Story picture `src` once it and every picture it names are resident; an SVG one starts its clock at `time`.
+fn story_source(
+    src: &str,
+    time: Micros,
+    pictures: &mut impl Pictures,
+) -> Result<Option<Shown>, String> {
+    let (name, query) = screen::split_query(src);
+    let (dir, text) = match pictures.story_svg(name)? {
+        Found::Flat => return Ok(pictures.picture(src)?.map(Shown::Flat)),
+        Found::Svg { dir, text } => (dir, text),
+    };
+    let bound = match query {
+        Some(query) => screen::bind(&text, query),
+        None => text,
+    };
+    let parsed = screen::parse(&bound).map_err(|error| format!("{name}: {error}"))?;
+    let mut hrefs = Vec::new();
+    images(&parsed.nodes, &mut hrefs);
+    let mut resident = BTreeMap::new();
+    let mut loading = false;
+    for href in hrefs {
+        let path = format!("{dir}/{}", href.trim_start_matches("./"));
+        match pictures.story_picture(&path)? {
+            Some(layer) => {
+                resident.insert(href, layer);
+            }
+            None => loading = true,
+        }
+    }
+    if loading {
+        return Ok(None);
+    }
+    Ok(Some(Shown::Svg(StorySvg {
+        screen: parsed,
+        start: time,
+        pictures: resident,
+    })))
+}
+
+/// Every image href in `nodes`, `<defs>` included, each once.
+fn images(nodes: &[screen::Node], hrefs: &mut Vec<String>) {
+    for node in nodes {
+        match &node.kind {
+            screen::Kind::Image { href, .. } if !hrefs.contains(href) => hrefs.push(href.clone()),
+            screen::Kind::Group { children, .. } => images(children, hrefs),
+            _ => {}
+        }
+    }
+}
+
 /// Drops the trace events of a lookahead run: the script has not reached them yet.
 struct Silent;
 
 impl Sink for Silent {
     fn event(&mut self, _: &Event<'_>) {}
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "story clocks in ms stay below 2^24, 4.6 hours"
+)]
+const fn to_f32(value: u64) -> f32 {
+    value as f32
 }

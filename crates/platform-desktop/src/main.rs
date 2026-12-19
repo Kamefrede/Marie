@@ -30,7 +30,7 @@ use std::thread;
 use std::time::Instant;
 
 use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-use engine::{Engine, Input, Pictures};
+use engine::{Engine, Found, Input, Pictures};
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
@@ -77,7 +77,7 @@ struct Decoded {
     /// The bytes this picture's texture memory takes on the Vita.
     vita_bytes: usize,
     tiles: Vec<Pixels>,
-    scale: f32,
+    scale: [f32; 2],
     offset: [f32; 2],
 }
 
@@ -89,6 +89,8 @@ enum Job {
     Chara(String),
     /// A screen's DZI, one unit wide.
     Screen(String),
+    /// A story SVG's image, in the unit square.
+    Story(String),
 }
 
 impl Job {
@@ -97,6 +99,7 @@ impl Job {
             Self::Picture(name) => format!("picture:{name}"),
             Self::Mask(name) => format!("mask:{name}"),
             Self::Chara(path) | Self::Screen(path) => path.clone(),
+            Self::Story(path) => format!("story:{path}"),
         }
     }
 }
@@ -253,7 +256,7 @@ impl Loader {
             .insert(key, decoded.vita_bytes, textures, self.frame);
         Ok(Slot::Layer(Layer {
             content,
-            scale: [decoded.scale; 2],
+            scale: decoded.scale,
             offset: decoded.offset,
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
@@ -299,13 +302,14 @@ fn decode(
     match job {
         Job::Picture(name) => decode_picture(vfs, packs, dzis, name, rgba),
         Job::Chara(path) => decode_svg(vfs, packs, dzis, path, rgba),
+        Job::Story(path) => decode_unit(vfs, packs, dzis, path, rgba),
         Job::Screen(path) => {
             let (tiles, vita_bytes, width, _) = decode_dzi(vfs, packs, dzis, path, rgba)?;
             Ok(Decoded {
                 fill: None,
                 vita_bytes,
                 tiles,
-                scale: 1.0 / to_f32(width),
+                scale: [1.0 / to_f32(width); 2],
                 offset: [0.0, 0.0],
             })
         }
@@ -317,7 +321,7 @@ fn decode(
                 fill: None,
                 vita_bytes: vita_rgba_bytes(image.width, image.height),
                 tiles: vec![whole(rgba, image.width, image.height)],
-                scale: 1.0,
+                scale: [1.0; 2],
                 offset: [0.0, 0.0],
             })
         }
@@ -372,6 +376,18 @@ fn decode_svg(
     path: &str,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
+    decode_svg_in(vfs, packs, dzis, path, rgba, false)
+}
+
+/// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
+fn decode_svg_in(
+    vfs: &Vfs<Archive>,
+    packs: Option<&Path>,
+    dzis: &Mutex<BTreeSet<String>>,
+    path: &str,
+    rgba: &mut Vec<u8>,
+    unit: bool,
+) -> Result<Decoded, String> {
     let bytes = read(vfs, path)?;
     let shape = svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
     let (canvas, href, placement) = match shape {
@@ -380,7 +396,7 @@ fn decode_svg(
                 fill: Some(fill),
                 vita_bytes: 0,
                 tiles: Vec::new(),
-                scale: 1.0,
+                scale: [1.0; 2],
                 offset: [0.0, 0.0],
             });
         }
@@ -396,16 +412,59 @@ fn decode_svg(
     let (tiles, vita_bytes, _, _) = decode_dzi(vfs, packs, dzis, &image, rgba)?;
     let page = fit(Vec::new(), 0, canvas[0], canvas[1]);
     let [left, top] = page.offset;
+    let ([page_x, page_y], origin) = if unit {
+        ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
+    } else {
+        (page.scale, [left, top])
+    };
     Ok(Decoded {
         fill: None,
         vita_bytes,
         tiles,
-        scale: page.scale * placement.0,
+        scale: [page_x * placement.0, page_y * placement.0],
         offset: [
-            page.scale.mul_add(placement.1[0], left),
-            page.scale.mul_add(placement.1[1], top),
+            page_x.mul_add(placement.1[0], origin[0]),
+            page_y.mul_add(placement.1[1], origin[1]),
         ],
     })
+}
+
+/// A story SVG's image `path` in the unit square: its stem through the picture search order's `.svg`, `.png` then
+/// `.dzi` (**assumed** from the archive: `dead/NN_1.png` hrefs exist only as `.svg` and `.dzi`).
+fn decode_unit(
+    vfs: &Vfs<Archive>,
+    packs: Option<&Path>,
+    dzis: &Mutex<BTreeSet<String>>,
+    path: &str,
+    rgba: &mut Vec<u8>,
+) -> Result<Decoded, String> {
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let found = ["svg", "png", "dzi"]
+        .into_iter()
+        .map(|extension| format!("{stem}.{extension}"))
+        .find(|candidate| vfs.lookup(candidate).is_some())
+        .ok_or_else(|| format!("story picture {path} not found"))?;
+    let unit = |tiles, vita_bytes, width: u32, height: u32| Decoded {
+        fill: None,
+        vita_bytes,
+        tiles,
+        scale: [1.0 / to_f32(width), 1.0 / to_f32(height)],
+        offset: [0.0; 2],
+    };
+    match found.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("svg") => decode_svg_in(vfs, packs, dzis, &found, rgba, true),
+        Some("png") => {
+            let image = codec::decode_png(&read(vfs, &found)?, rgba)
+                .map_err(|error| format!("{found}: {error}"))?;
+            let tile = whole(rgba, image.width, image.height);
+            let bytes = vita_rgba_bytes(image.width, image.height);
+            Ok(unit(vec![tile], bytes, image.width, image.height))
+        }
+        _ => {
+            let (tiles, bytes, width, height) = decode_dzi(vfs, packs, dzis, &found, rgba)?;
+            Ok(unit(tiles, bytes, width, height))
+        }
+    }
 }
 
 /// The tiles of `path`'s level [`LEVEL`], and the picture's width and height.
@@ -513,7 +572,7 @@ fn fit(tiles: Vec<Pixels>, vita_bytes: usize, width: f32, height: f32) -> Decode
         fill: None,
         vita_bytes,
         tiles,
-        scale,
+        scale: [scale; 2],
         offset: [0.0, top],
     }
 }
@@ -553,6 +612,27 @@ impl Pictures for Loader {
 
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
         self.layer(Job::Screen(format!("data/{path}")))
+    }
+
+    fn story_svg(&mut self, name: &str) -> Result<Found, String> {
+        let Some((path, Kind::Svg)) = picture::find(name, |path| self.vfs.lookup(path).is_some())
+        else {
+            return Ok(Found::Flat);
+        };
+        let text = String::from_utf8(read(&self.vfs, &path)?)
+            .map_err(|error| format!("{path}: {error}"))?;
+        let flat = svg::picture(text.as_bytes()).is_some()
+            && !text.contains("<animate")
+            && !text.contains("{$");
+        if flat {
+            return Ok(Found::Flat);
+        }
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+        Ok(Found::Svg { dir, text })
+    }
+
+    fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        self.layer(Job::Story(path.to_owned()))
     }
 
     fn look_ahead(&mut self, on: bool) {
