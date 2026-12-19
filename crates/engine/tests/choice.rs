@@ -1,7 +1,7 @@
 //! A choice end to end: the script holds at an open choice until the player's pick reaches [`Engine::answer`], then
 //! takes the picked branch. A disabled option or a pick with no choice open is refused.
 
-use engine::{Engine, Pictures};
+use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -18,8 +18,8 @@ impl Pictures for None_ {
         Err(format!("no picture {name}"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 
     fn chara(&mut self, name: &str, _: &str, _: &str) -> Result<Option<Layer>, String> {

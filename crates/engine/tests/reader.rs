@@ -1,6 +1,6 @@
 //! Play mode: the reader's advance (Confirm or a tap) resumes a key wait whose page shows whole, and the pad's cursor and confirm answer a choice.
 
-use engine::{Engine, Input, Mode, Pictures};
+use engine::{Engine, Input, MaskError, Mode, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -17,8 +17,8 @@ impl Pictures for NoPictures {
         Err(format!("no picture {name}"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 }
 

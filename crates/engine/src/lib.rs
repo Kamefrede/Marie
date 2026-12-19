@@ -57,6 +57,16 @@ pub const fn first_frame_at(time: Micros) -> u64 {
 ///
 /// Each call is request-then-poll: the first call queues the load, and every call returns `Ok(None)` until the
 /// result is resident, so the frame step never waits on a load (architecture §3.2).
+/// Why a mask cannot be had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MaskError {
+    /// No archive holds it: the script names a mask that does not exist (a typo such as `masuk7`), and the PC draws a
+    /// plain crossfade.
+    Absent,
+    /// It exists but could not be read or decoded, and why.
+    Failed(String),
+}
+
 pub trait Pictures {
     /// The full-screen layer for picture `name` once every tile is resident.
     ///
@@ -67,8 +77,9 @@ pub trait Pictures {
     /// The transition mask `name` once resident.
     ///
     /// # Errors
-    /// When the mask cannot be found, read or decoded.
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String>;
+    /// [`MaskError::Absent`] when no archive holds the mask, else [`MaskError::Failed`] when it cannot be read or
+    /// decoded.
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError>;
 
     /// Character `name` in `dress` showing `expression` once every tile is resident, placed as its picture SVG
     /// places it on the page.
@@ -397,6 +408,8 @@ pub struct Engine<'a> {
     pub missing: Vec<(u64, String)>,
     /// Masks the platform could not supply; the change fades evenly instead, as the PC carries on without them.
     pub missing_masks: Vec<(u64, String)>,
+    /// Masks no archive holds, by name; the change fades evenly, as the PC does.
+    pub absent_masks: Vec<(u64, String)>,
     /// Set when the script stops; later frames draw the scene as it was left.
     pub end: Option<End>,
     /// The scene commands not applied yet: the first waits for its pictures, and the rest wait behind it in order.
@@ -552,6 +565,7 @@ impl<'a> Engine<'a> {
             charas: Vec::new(),
             missing: Vec::new(),
             missing_masks: Vec::new(),
+            absent_masks: Vec::new(),
             end: None,
             held: VecDeque::new(),
             held_since: None,
@@ -1232,10 +1246,14 @@ impl<'a> Engine<'a> {
                 return true;
             }
         };
-        let mask = match mask.map(|name| pictures.mask(name)) {
-            Some(Ok(None)) => return false,
-            Some(Ok(Some(mask))) => Some(mask),
-            Some(Err(error)) => {
+        let mask = match mask.map(|name| (name, pictures.mask(name))) {
+            Some((_, Ok(None))) => return false,
+            Some((_, Ok(Some(mask)))) => Some(mask),
+            Some((name, Err(MaskError::Absent))) => {
+                self.absent_masks.push((self.frame, name.to_owned()));
+                None
+            }
+            Some((_, Err(MaskError::Failed(error)))) => {
                 self.missing_masks.push((self.frame, error));
                 None
             }
@@ -1346,7 +1364,7 @@ impl<'a> Engine<'a> {
 
     /// Applies held commands in order until one waits for its pictures, counting each late one.
     /// Traces the pictures and masks found missing since the counts `missing` and `masks`.
-    fn trace_missing(&self, missing: usize, masks: usize, sink: &mut impl Sink) {
+    fn trace_missing(&self, (missing, masks, absent): (usize, usize, usize), sink: &mut impl Sink) {
         for (_, error) in &self.missing[missing..] {
             sink.event(&Event::Missing {
                 kind: "picture",
@@ -1358,6 +1376,9 @@ impl<'a> Engine<'a> {
                 kind: "mask",
                 error,
             });
+        }
+        for (_, name) in &self.absent_masks[absent..] {
+            sink.event(&Event::Fallback { kind: "mask", name });
         }
     }
     fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
@@ -1386,8 +1407,11 @@ impl<'a> Engine<'a> {
             return false;
         };
         let command = command.clone();
-        let missing = self.missing.len();
-        let masks = self.missing_masks.len();
+        let counts = (
+            self.missing.len(),
+            self.missing_masks.len(),
+            self.absent_masks.len(),
+        );
         let applied = match &command {
             Command::LayerClear => {
                 self.stories.clear();
@@ -1443,12 +1467,12 @@ impl<'a> Engine<'a> {
             return false;
         }
         save::stand(&mut self.standing, &command);
-        self.trace_missing(missing, masks, sink);
+        self.trace_missing(counts, sink);
         self.held.pop_front();
         let Some(since) = self.held_since.take() else {
             return true;
         };
-        if self.restoring > 0 || self.missing.len() > missing {
+        if self.restoring > 0 || self.missing.len() > counts.0 {
             return true;
         }
         self.record_late(&command, self.frame - since, sink);

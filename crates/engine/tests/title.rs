@@ -1,6 +1,6 @@
 //! With the prologue seen (`g_pro`), the title dialog waits and draws `title.svg` instead of starting the scenario.
 
-use engine::{Engine, Input, Pictures};
+use engine::{Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -33,8 +33,8 @@ impl Pictures for Title {
         Err(format!("no picture {name}"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {

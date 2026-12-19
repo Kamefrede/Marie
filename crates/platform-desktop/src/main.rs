@@ -32,7 +32,7 @@ use std::thread;
 use std::time::Instant;
 
 use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-use engine::{Engine, Found, Input, Pictures};
+use engine::{Engine, Found, Input, MaskError, Pictures};
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
 use format::svg;
@@ -311,6 +311,10 @@ impl Loader {
     }
 }
 
+fn mask_path(name: &str) -> String {
+    format!("data/picture/mask/{name}.png")
+}
+
 fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
     let entry = vfs
         .lookup(path)
@@ -344,7 +348,7 @@ fn decode(
             })
         }
         Job::Mask(name) => {
-            let path = format!("data/picture/mask/{name}.png");
+            let path = mask_path(name);
             let image = codec::decode_png(&read(vfs, &path)?, rgba)
                 .map_err(|error| format!("{path}: {error}"))?;
             Ok(Decoded {
@@ -629,12 +633,21 @@ impl Pictures for Loader {
         self.layer(Job::Picture(name.to_owned()))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
         match self.poll(Job::Mask(name.to_owned())) {
             None | Some(Slot::Loading) => Ok(None),
             Some(Slot::Mask(mask)) => Ok(Some(*mask)),
-            Some(Slot::Layer(_)) => Err(format!("mask {name} decoded as a picture")),
-            Some(Slot::Failed(error)) => Err(error.clone()),
+            Some(Slot::Layer(_)) => Err(MaskError::Failed(format!(
+                "mask {name} decoded as a picture"
+            ))),
+            Some(Slot::Failed(error)) => {
+                let error = error.clone();
+                if self.vfs.lookup(&mask_path(name)).is_none() {
+                    Err(MaskError::Absent)
+                } else {
+                    Err(MaskError::Failed(error))
+                }
+            }
         }
     }
 
@@ -1003,6 +1016,9 @@ fn summarise(engine: &Engine<'_>, end: &str) {
     );
     for (frame, error) in &engine.missing_masks {
         println!("mask missing at frame {frame}, fading evenly: {error}");
+    }
+    for (frame, name) in &engine.absent_masks {
+        println!("mask {name} at frame {frame} is in no archive, fading evenly as the PC");
     }
     for (unknown, count) in &engine.natives.unknown {
         println!("not taken: {unknown:?} x{count}");

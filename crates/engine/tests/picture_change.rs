@@ -2,7 +2,7 @@
 //! draw lists show the transition and then the new picture alone. The script waits inside `<cg>` until the
 //! transition ends, as the PC does (research/cg-blocking.md).
 
-use engine::{Engine, Pictures};
+use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::{Program, Source, Target, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -32,7 +32,7 @@ impl Pictures for Fixed {
         }))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
         assert_eq!(name, "m");
         Ok(Some(MASK))
     }
@@ -48,6 +48,8 @@ impl Sink for Tags {
             Event::LateStart { change, frames } => {
                 self.0.push(format!("late_start {change} {frames}"));
             }
+            Event::Missing { kind, error } => self.0.push(format!("missing {kind} {error}")),
+            Event::Fallback { kind, name } => self.0.push(format!("fallback {kind} {name}")),
             _ => {}
         }
     }
@@ -123,7 +125,7 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
     assert_eq!(sources, [Source::Texture(TILE)]);
 }
 
-/// Pictures with no masks at all, like the PC's missing `masuk7`.
+/// Pictures whose masks fail to read.
 struct NoMasks;
 
 impl Pictures for NoMasks {
@@ -131,8 +133,8 @@ impl Pictures for NoMasks {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("mask {name} not found"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("mask {name} not found")))
     }
 }
 
@@ -152,6 +154,34 @@ fn a_missing_mask_fades_evenly_and_is_counted() {
     assert!((fade.colour[3] - 1.0).abs() < f32::EPSILON);
 }
 
+/// Pictures whose archives hold no masks, like the PC's `masuk7`, a script typo.
+struct AbsentMasks;
+
+impl Pictures for AbsentMasks {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, _: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Absent)
+    }
+}
+
+#[test]
+fn a_mask_in_no_archive_fades_evenly_and_is_traced_as_a_fallback() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+
+    let first = engine.step(&mut tags, &mut AbsentMasks).unwrap();
+    assert_eq!(engine.changes.len(), 1, "the change still happens");
+    assert_eq!(engine.missing_masks, []);
+    assert_eq!(engine.absent_masks, [(0, "m".to_owned())]);
+    assert!(tags.0.contains(&"fallback mask m".to_owned()));
+    assert!(!tags.0.iter().any(|event| event.starts_with("missing")));
+    assert_eq!(first.passes[0].quads.len(), 0, "no mask in the capture");
+}
+
 /// A slow source: the picture becomes resident only on the `ready`th call, as a load still in flight would.
 struct Slow {
     polls: u32,
@@ -167,7 +197,7 @@ impl Pictures for Slow {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
         Fixed.mask(name)
     }
 }
@@ -236,7 +266,7 @@ impl Pictures for SlowMissing {
         Err(format!("picture {name} not found"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
         Fixed.mask(name)
     }
 }
@@ -255,7 +285,7 @@ fn a_change_that_fails_after_loading_is_missing_not_late() {
     assert_eq!(engine.late_starts, []);
     assert_eq!(
         tags.0,
-        ["cg", "msgframe"],
+        ["cg", "missing picture picture pic not found", "msgframe"],
         "the script carries on past the missing picture"
     );
 }
@@ -286,7 +316,7 @@ impl Pictures for NextFrame {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
         if !self.ready(format!("mask:{name}")) {
             return Ok(None);
         }

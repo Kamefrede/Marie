@@ -29,7 +29,7 @@ mod vita {
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
-    use engine::{Engine, Found, Input, Pictures};
+    use engine::{Engine, Found, Input, MaskError, Pictures};
     use format::cfi::RotateKey;
     use format::dzi::Dzi;
     use format::exec::Exec;
@@ -180,6 +180,7 @@ mod vita {
     /// §3.1-3.2). It never reads a file or decodes.
     struct Loader {
         renderer: Renderer,
+        vfs: Arc<Vfs<Archives>>,
         slots: HashMap<String, Slot>,
         jobs: mpsc::Sender<Job>,
         done: mpsc::Receiver<(String, Result<Decoded, String>)>,
@@ -385,14 +386,21 @@ mod vita {
             self.layer(Job::Picture(name.to_owned()))
         }
 
-        fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+        fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
             match self.poll(Job::Mask(name.to_owned())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Mask(mask)) => Ok(Some(*mask)),
-                Some(Slot::Layer(_) | Slot::Text(_) | Slot::Story(_)) => {
-                    Err(format!("mask {name} decoded as a picture"))
+                Some(Slot::Layer(_) | Slot::Text(_) | Slot::Story(_)) => Err(MaskError::Failed(
+                    format!("mask {name} decoded as a picture"),
+                )),
+                Some(Slot::Failed(error)) => {
+                    let error = error.clone();
+                    if self.vfs.lookup(&mask_path(name)).is_none() {
+                        Err(MaskError::Absent)
+                    } else {
+                        Err(MaskError::Failed(error))
+                    }
                 }
-                Some(Slot::Failed(error)) => Err(error.clone()),
             }
         }
 
@@ -467,7 +475,7 @@ mod vita {
             match job {
                 Job::Picture(name) => self.picture(name),
                 Job::Chara(path) => self.svg(path, false),
-                Job::Mask(name) => self.png(&format!("data/picture/mask/{name}.png"), false),
+                Job::Mask(name) => self.png(&mask_path(name), false),
                 Job::Svg(path) => String::from_utf8(read(&self.vfs, path)?)
                     .map(Decoded::Text)
                     .map_err(|error| format!("{path}: {error}")),
@@ -713,6 +721,10 @@ mod vita {
         }
     }
 
+    fn mask_path(name: &str) -> String {
+        format!("data/picture/mask/{name}.png")
+    }
+
     fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
         let entry = vfs
             .lookup(path)
@@ -847,6 +859,7 @@ mod vita {
         });
         let loader = Loader {
             renderer,
+            vfs: Arc::clone(&vfs),
             slots: HashMap::new(),
             jobs,
             done,

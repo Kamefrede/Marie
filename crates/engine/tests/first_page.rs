@@ -1,7 +1,7 @@
 //! The scenario's first page: no message wait precedes it, so the lookahead runs when the title dialog starts the
 //! scenario, and the platform can rasterise the page's glyphs before it shows.
 
-use engine::{Engine, Pictures};
+use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -18,8 +18,8 @@ impl Pictures for NoPictures {
         Err(format!("no picture {name}"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 
     fn chara(&mut self, name: &str, _: &str, _: &str) -> Result<Option<Layer>, String> {

@@ -2,7 +2,7 @@
 //! traced as an `audio` event, without blocking the script. The voice name inside a message's text plays nothing: the
 //! PC starts voices only from message 142 (`0x64d6d0`).
 
-use engine::{Audio, Engine, Pictures};
+use engine::{Audio, Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -15,8 +15,8 @@ impl Pictures for NoPictures {
         Err(format!("no picture {name}"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 }
 

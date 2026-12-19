@@ -2,7 +2,7 @@
 //! `<sestop>` fades the sound effect out, `<msgframe visibility>` hides the page, `<message color>` and `<shake>` set
 //! the window's colour and the screen's shake (blocking the script for its time), and a centred `<layercamera>` is taken. None is counted as unknown.
 
-use engine::{Audio, Engine, Pictures, Shake, frame_time};
+use engine::{Audio, Engine, MaskError, Pictures, Shake, frame_time};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -15,8 +15,8 @@ impl Pictures for NoPictures {
         Err(format!("no picture {name}"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 }
 

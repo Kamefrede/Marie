@@ -1,7 +1,7 @@
 //! A page reveals one segment per `_ms_out`, up to its next click pause, at 25 ms per glyph slot. A key wait resumes
 //! one frame after the segment shows whole, and a click during the reveal shows it whole at once, as on the PC.
 
-use engine::{Engine, Input, Mode, Pictures};
+use engine::{Engine, Input, MaskError, Mode, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -15,8 +15,8 @@ impl Pictures for NoPictures {
         Err(format!("no picture {name}"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 }
 

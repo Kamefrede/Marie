@@ -1,7 +1,7 @@
 //! Story layers and characters end to end: `<layer>` and `<char>` tags reach the scene without blocking the script,
 //! `<layerwait>` holds the script until their tweens end, and a character's new expression cross-fades over the old.
 
-use engine::{Engine, Pictures};
+use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::{Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -36,8 +36,8 @@ impl Pictures for Fixed {
         Ok(Some(picture(STORY)))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 
     fn chara(

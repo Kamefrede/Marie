@@ -72,6 +72,11 @@ pub enum Event<'a> {
         kind: &'a str,
         error: &'a str,
     },
+    /// A picture or mask (`kind`) no archive holds, `name`, drawn the way the PC draws its absence: not a defect.
+    Fallback {
+        kind: &'a str,
+        name: &'a str,
+    },
 }
 
 pub trait Sink {
@@ -226,6 +231,12 @@ impl<W: io::Write> Sink for Writer<W> {
                 string(line, kind);
                 line.push_str(",\"error\":");
                 string(line, error);
+            }
+            Event::Fallback { kind, name } => {
+                line.push_str("\"fallback\",\"kind\":");
+                string(line, kind);
+                line.push_str(",\"name\":");
+                string(line, name);
             }
         }
         line.push_str("}\n");

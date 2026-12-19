@@ -230,8 +230,8 @@ mod tests {
             Err(format!("no picture {name}"))
         }
 
-        fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-            Err(format!("no mask {name}"))
+        fn mask(&mut self, name: &str) -> Result<Option<TextureId>, crate::MaskError> {
+            Err(crate::MaskError::Failed(format!("no mask {name}")))
         }
 
         fn screen(&mut self, path: &str) -> Result<Option<String>, String> {

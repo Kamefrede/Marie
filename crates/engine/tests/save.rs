@@ -1,7 +1,7 @@
 //! A save round trip: run some frames, save, load the bytes into a fresh engine and run on; the trace equals an
 //! unbroken run's, and the screen is rebuilt from the save.
 
-use engine::{Engine, Pictures};
+use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::text::Align;
@@ -35,8 +35,8 @@ impl Pictures for Fixed {
         Ok(Some(picture(STORY)))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 
     fn chara(

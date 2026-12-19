@@ -1,6 +1,6 @@
 //! `tools chapter-sweep <trace.jsonl> --from <label> --to <label>`: what a `marie` run met between two script labels,
 //! from its trace and the `frames.csv` beside it: frames, messages, page clears, picture changes, choices, the tags,
-//! message codes and natives not taken yet, missing pictures by reason, late starts and the peak resident Vita picture
+//! message codes and natives not taken yet, missing pictures by reason, fallbacks by name, late starts and the peak resident Vita picture
 //! bytes. Labels, names, codes and counts only, never message text. It fails when either label is not reached.
 
 use std::collections::BTreeMap;
@@ -27,6 +27,8 @@ struct Sweep {
     unknown: BTreeMap<(String, String), usize>,
     /// `(kind, reason)` to count.
     missing: BTreeMap<(String, &'static str), usize>,
+    /// `(kind, name)` no archive holds, drawn as the PC draws the absence, to count.
+    fallbacks: BTreeMap<(String, String), usize>,
     /// Late starts: count and the most frames one waited.
     late_starts: usize,
     latest_start: u64,
@@ -108,6 +110,13 @@ fn sweep(trace: &str, frames: Option<&str>, from: &str, to: &str) -> Result<Swee
                 );
                 *sweep.missing.entry(key).or_default() += 1;
             }
+            "fallback" => {
+                let key = (
+                    text(&event, "kind").to_owned(),
+                    text(&event, "name").to_owned(),
+                );
+                *sweep.fallbacks.entry(key).or_default() += 1;
+            }
             "late_start" => {
                 sweep.late_starts += 1;
                 sweep.latest_start = sweep.latest_start.max(number(&event, "frames"));
@@ -176,6 +185,9 @@ fn report(sweep: &Sweep, from: &str, to: &str) -> String {
     for ((kind, reason), count) in &sweep.missing {
         let _ = writeln!(out, "missing {kind}, {reason}: {count}");
     }
+    for ((kind, name), count) in &sweep.fallbacks {
+        let _ = writeln!(out, "fallback {kind} {name}: {count}");
+    }
     let mut unknown: Vec<_> = sweep.unknown.iter().collect();
     unknown.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
     for ((kind, name), count) in unknown {
@@ -214,6 +226,7 @@ mod tests {
 {"seq":10,"f":5,"k":"unknown","kind":"tag","name":"se"}
 {"seq":11,"f":5,"k":"missing","kind":"picture","error":"layer 1: data/x.svg: an SVG shape not read yet"}
 {"seq":12,"f":5,"k":"missing","kind":"picture","error":"layer 2: picture d?id=1 not found"}
+{"seq":13,"f":6,"k":"fallback","kind":"mask","name":"m7"}
 {"seq":13,"f":6,"k":"choice","count":2,"picked":1}
 {"seq":14,"f":6,"k":"msg","i":11,"h":"0"}
 {"seq":15,"f":7,"k":"label","name":"r_1_1"}
@@ -245,6 +258,7 @@ mod tests {
                 choices: vec![(6, 2, 1)],
                 unknown: unknown.into_iter().collect(),
                 missing: missing.into_iter().collect(),
+                fallbacks: BTreeMap::from([(("mask".to_owned(), "m7".to_owned()), 1)]),
                 late_starts: 1,
                 latest_start: 4,
                 peak_picture_bytes: Some(300),
@@ -253,6 +267,7 @@ mod tests {
         let report = report(&sweep, "r_1", "r_2");
         assert!(report.starts_with("r_1 frame 2 to r_2 frame 9: 7 frames, 2 messages"));
         assert!(report.contains("not taken: tag se x2\nnot taken: message 142 x1\n"));
+        assert!(report.contains("fallback mask m7: 1\n"));
     }
 
     #[test]

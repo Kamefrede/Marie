@@ -3,7 +3,7 @@
 //! wait that follows restores the layer by name with its clock restarting at the load. Its `<a:audio>` plays when it
 //! shows.
 
-use engine::{Audio, Engine, Found, Pictures};
+use engine::{Audio, Engine, Found, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::{Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -27,8 +27,8 @@ impl Pictures for Fixed {
         Err(format!("{name} is drawn through its SVG"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
-        Err(format!("no mask {name}"))
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
     }
 
     fn chara(&mut self, name: &str, _: &str, _: &str) -> Result<Option<Layer>, String> {
@@ -215,7 +215,7 @@ impl Pictures for Ahead {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, String> {
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
         Fixed.mask(name)
     }
 
