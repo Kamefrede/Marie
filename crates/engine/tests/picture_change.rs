@@ -53,7 +53,7 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: `tag(<cg src='pic' mask='m' time='100ms'>)`, then `<msgframe>` (not taken yet), then the end.
+/// `main`: `tag(<cg src='pic' mask='m' time='100ms'>)`, then `<msgframe>`, then the end.
 fn exec() -> Exec {
     let mut data = Vec::new();
     let mut string = |text: &str| {
@@ -113,8 +113,7 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
     }
     assert_eq!(tags.0, ["cg", "msgframe"]);
     assert_eq!(engine.end, Some(engine::End::Script));
-    let unknown: Vec<_> = engine.natives.unknown.keys().collect();
-    assert_eq!(unknown, [&natives::Unknown::Tag("msgframe".into())]);
+    assert!(engine.natives.unknown.is_empty());
     assert_eq!(last.passes.len(), 1);
     let sources: Vec<_> = last.passes[0]
         .quads

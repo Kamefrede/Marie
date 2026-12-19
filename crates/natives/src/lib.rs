@@ -122,6 +122,18 @@ pub enum Command {
     },
     /// Message 141: the music fades to silence over `fade` seconds, then stops.
     MusicStop { fade: f32 },
+    /// `<sestop>`: the sound effect fades to silence over `ms`, then stops (`0x64d000` hands `0x626d80` the ms).
+    SeStop { ms: u32 },
+    /// `<msgframe>`: the message window takes frame `src` if given and shows or hides by `visible` if given
+    /// (`0x64cb00`).
+    MessageFrame {
+        src: Option<String>,
+        visible: Option<bool>,
+    },
+    /// `<message color=…>`: the window's text colour by name, until the next one.
+    MessageColor { color: String },
+    /// `<shake>`: the screen shakes by `amplitude` pixels for `ms` (`0x64d070` hands the `src` query to `0x61ffa0`).
+    Shake { amplitude: f32, ms: u32 },
 }
 
 /// Something the natives saw and the scene does not take yet.
@@ -301,6 +313,22 @@ impl<'a> Natives<'a> {
                 None => self.count(Unknown::Tag("se without src".to_owned()), sink),
             },
             "sound" => self.sound(&attrs, sink),
+            "wait" => return Some(Wait::Time(attr("time").map_or(0, tag::seconds))),
+            "sestop" => self.commands.push(Command::SeStop {
+                ms: attr("time").map_or(0, tag::seconds),
+            }),
+            "msgframe" => self.commands.push(Command::MessageFrame {
+                src: attr("src").map(str::to_owned),
+                visible: attr("visibility").map(|value| value != "false"),
+            }),
+            "message" => match attr("color") {
+                Some(color) => self.commands.push(Command::MessageColor {
+                    color: color.to_owned(),
+                }),
+                None => self.count(Unknown::Tag("message without color".to_owned()), sink),
+            },
+            "shake" => self.shake(attr("src").unwrap_or_default(), sink),
+            "layercamera" => self.layer_camera(&attrs, sink),
             _ => self.count(Unknown::Tag(name.to_owned()), sink),
         }
         None
@@ -325,6 +353,31 @@ impl<'a> Natives<'a> {
             expression: expression.to_owned(),
             place,
             ms: attr("tm").map_or(0, tag::millis),
+        });
+    }
+
+    /// `<layercamera>` at the page centre and zoom 1 is the view the layers already have; any other camera is
+    /// counted, as no chapter-1 script moves it (`0x64bb11` hands the tag to the layer group at `0x64c366`).
+    fn layer_camera(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
+        const TAKEN: [&str; 3] = ["position", "zoom", "time"];
+        let position = tag::attr(attrs, "position").and_then(tag::point);
+        let zoom = tag::attr(attrs, "zoom").and_then(|value| value.trim().parse::<f32>().ok());
+        let centred =
+            matches!(position, None | Some([400.0, 300.0])) && matches!(zoom, None | Some(1.0));
+        if !centred || attrs.iter().any(|&(key, _)| !TAKEN.contains(&key)) {
+            self.count(Unknown::Tag("layercamera off centre".to_owned()), sink);
+        }
+    }
+
+    fn shake(&mut self, src: &str, sink: &mut impl Sink) {
+        let query = tag::query(src);
+        let Some(amplitude) = tag::attr(&query, "amp").and_then(|value| value.parse().ok()) else {
+            self.count(Unknown::Tag("shake without amp".to_owned()), sink);
+            return;
+        };
+        self.commands.push(Command::Shake {
+            amplitude,
+            ms: tag::attr(&query, "time").map_or(0, tag::seconds),
         });
     }
 

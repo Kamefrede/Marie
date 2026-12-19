@@ -134,9 +134,16 @@ impl Sound {
     }
 
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
-        let stop = matches!(command, Audio::MusicStop { .. });
+        let stop = matches!(command, Audio::MusicStop { .. } | Audio::SeStop { .. });
         let (channel, path, volume, fade) = match command {
-            Audio::Se { src } => (Channel::Se, Some(format!("data/se/{src}.ogg")), None, 0),
+            Audio::SeStop { ms } => (Channel::Se, None, Some(0.0), audio::millis_frames(ms, RATE)),
+            // A new effect plays at full volume after a <sestop> faded the channel to 0.
+            Audio::Se { src } => (
+                Channel::Se,
+                Some(format!("data/se/{src}.ogg")),
+                Some(1.0),
+                0,
+            ),
             Audio::Voice { name } => (Channel::Voice, voice_path(&name), None, 0),
             Audio::Music { src, volume, fade } => (
                 Channel::Bgm,
@@ -153,7 +160,7 @@ impl Sound {
         };
         if stop {
             self.feeder.fade_out(channel, fade);
-            if self.feeder.closed(channel) {
+            if channel == Channel::Bgm && self.feeder.closed(channel) {
                 self.bgm = None;
             }
         } else if let Some(volume) = volume {

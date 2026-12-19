@@ -32,6 +32,27 @@ pub fn millis(value: &str) -> u32 {
     value.parse().unwrap_or(0)
 }
 
+/// A time the PC reads as seconds and multiplies by 1000 (`<wait>` at `0x64bbaf`, `<sestop>` at `0x64d000`, both
+/// through `0x655dd0`): `0.2` is 200 ms. A `ms` or `s` suffix reads as [`millis`] does.
+pub fn seconds(value: &str) -> u32 {
+    let value = value.trim();
+    if value.ends_with('s') {
+        return millis(value);
+    }
+    value
+        .parse::<f64>()
+        .map_or(0, |seconds| to_millis(seconds * 1000.0))
+}
+
+/// The `key=value` pairs after `?` in a picture-like `src` such as `shake?amp=20&time=0.2`.
+pub fn query(src: &str) -> Vec<(&str, &str)> {
+    src.split_once('?')
+        .map_or("", |(_, query)| query)
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .collect()
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -96,5 +117,17 @@ mod tests {
         assert_eq!(super::millis("1s"), 1000);
         assert_eq!(super::millis("0.350000s"), 350);
         assert_eq!(super::millis("0.8"), 0);
+        assert_eq!(super::seconds("0.2"), 200);
+        assert_eq!(super::seconds("1"), 1000);
+        assert_eq!(super::seconds("0ms"), 0);
+    }
+
+    #[test]
+    fn reads_queries() {
+        assert_eq!(
+            super::query("shake?amp=20&time=0.2"),
+            vec![("amp", "20"), ("time", "0.2")]
+        );
+        assert_eq!(super::query("shake"), vec![]);
     }
 }

@@ -165,7 +165,13 @@ impl Decoder {
 
     fn apply(&mut self, command: Audio) -> Result<(), String> {
         let (channel, path, volume, fade) = match command {
-            Audio::Se { src } => (Channel::Se, Some(format!("data/se/{src}.ogg")), None, 0),
+            // A new effect plays at full volume after a <sestop> faded the channel to 0.
+            Audio::Se { src } => (
+                Channel::Se,
+                Some(format!("data/se/{src}.ogg")),
+                Some(1.0),
+                0,
+            ),
             Audio::Voice { name } => (
                 Channel::Voice,
                 name.get(2..4)
@@ -180,7 +186,11 @@ impl Decoder {
                 audio::fade_frames(fade, RATE),
             ),
             Audio::MusicStop { fade } => {
-                self.music_stop(audio::fade_frames(fade, RATE));
+                self.fade_stop(Channel::Bgm, audio::fade_frames(fade, RATE));
+                return Ok(());
+            }
+            Audio::SeStop { ms } => {
+                self.fade_stop(Channel::Se, audio::millis_frames(ms, RATE));
                 return Ok(());
             }
         };
@@ -221,20 +231,20 @@ impl Decoder {
 
     /// Fades the music out over `frames`, decoding only what the fade still plays. A track with nothing queued yet
     /// stops at once.
-    fn music_stop(&mut self, frames: u32) {
+    fn fade_stop(&mut self, channel: Channel, frames: u32) {
         let Some(stream) = self
             .streams
             .iter_mut()
-            .find(|stream| stream.channel == Channel::Bgm && stream.playing)
+            .find(|stream| stream.channel == channel && stream.playing)
         else {
-            self.feeder.fade(Channel::Bgm, 0.0, frames);
+            self.feeder.fade(channel, 0.0, frames);
             return;
         };
         if stream.started {
-            self.feeder.fade_out(Channel::Bgm, frames);
-            stream.playing = !self.feeder.closed(Channel::Bgm);
+            self.feeder.fade_out(channel, frames);
+            stream.playing = !self.feeder.closed(channel);
         } else {
-            self.feeder.stop(Channel::Bgm);
+            self.feeder.stop(channel);
             stream.playing = false;
         }
     }

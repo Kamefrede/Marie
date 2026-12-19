@@ -40,6 +40,13 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Converts a duration in milliseconds to output frames.
+#[must_use]
+pub fn millis_frames(ms: u32, rate: u32) -> u32 {
+    let frames = u64::from(ms) * u64::from(rate) / 1000;
+    u32::try_from(frames).unwrap_or(u32::MAX)
+}
+
 /// Converts a script `fade-time` to output frames.
 ///
 /// **Assumption**: the unit is seconds and the ramp is linear in gain. Neither is read from the PC engine yet: the

@@ -32,7 +32,7 @@ vary a little between runs (picture loads race the clock).
 | Frames, messages, choices | 7,104 frames (2,662-9,766), 1,107 messages, 1 choice (2 options, picked 0) |
 | Picture changes | 128, 29 late starts (the latest 26 frames late); late layers are not in the trace (85-100 per run in `marie` stdout) |
 | Missing pictures | 15: 8 multi-image SVG (`noise`, `dead0`), 7 query-string pictures (`dead1?id=..` x6, `close?color=black`); no movie in `r_1` (`mv_11` is in the prologue) |
-| Tags not taken | `se` 31 (23 distinct), `msgframe` 16, `message` 10, `wait` 8, `sestop` 7, `shake` 1, `layercamera` 1; no `sound` tag (sound branch takes `se` and `sound`) |
+| Tags not taken | none of chapter 1's (`marie --play`, confirm every 4 frames, `tools chapter-sweep`): `se` 31 and `sestop` 7 (fade over `time`, read as seconds by `0x64d000`) reach the SE channel; `wait` 8 holds the script for `time` seconds (`0x64bbaf`: x1000 ms into `0x50ed50`); `msgframe` 16 hides the page's text on `visibility=false` and keeps its frame name (window frame art not drawn yet); `message color` 10 kept, not drawn; `shake` 1 jolts the layers for its `time` on an assumed curve (`0x5605c0` not read); `layercamera` 1 is the centred camera (any other is counted); no `sound` tag |
 | Messages not taken (code) | 223 x1,369, 142 x665, 172 x568, 141 x22, 140 x21, 173 x15, 250 x14, 230-232 x10, 191 x8, 190 x4, 240 x2 |
 | Peak resident picture bytes (Vita) | 201,170,944 (191.9 MiB of the 192 MiB budget: eviction runs) |
 | Vita picture packs | `tools vita-install --pictures` over the run's 167 DZIs (boot to frame 9,900, prologue included): 501 packs, 4,943 tiles, 76,778,017 bytes, 13.7 s on 12 host threads, 0 failed |

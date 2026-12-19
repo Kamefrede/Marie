@@ -337,6 +337,26 @@ pub struct Engine<'a> {
     pub ahead: Vec<u32>,
     /// Audio commands since the platform last took them, in script order.
     pub audio: Vec<Audio>,
+    /// The message window's look as `<msgframe>` and `<message>` last set it.
+    pub window: Window,
+    /// The running `<shake>`, if any.
+    pub shake: Option<Shake>,
+}
+
+/// The message window's frame, whether it shows, and its text colour by the script's name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Window {
+    pub frame: Option<String>,
+    pub hidden: bool,
+    pub color: Option<String>,
+}
+
+/// A screen shake of `amplitude` pixels from engine time `start` for `duration`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shake {
+    pub start: Micros,
+    pub duration: Micros,
+    pub amplitude: f32,
 }
 
 /// What the platform's mixer is asked to do. File names are the script's, without directory or extension.
@@ -353,6 +373,8 @@ pub enum Audio {
     },
     /// The music track fades to silence over `fade` seconds, then stops.
     MusicStop { fade: f32 },
+    /// The sound effect fades to silence over `ms`, then stops.
+    SeStop { ms: u32 },
     /// Voice line `name` (`voice/`) plays.
     Voice { name: String },
 }
@@ -412,6 +434,8 @@ impl<'a> Engine<'a> {
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
+            window: Window::default(),
+            shake: None,
         })
     }
 
@@ -562,6 +586,7 @@ impl<'a> Engine<'a> {
             }
         }
         self.scene.layers = self.compose(time);
+        self.shake_layers(time);
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
@@ -656,8 +681,16 @@ impl<'a> Engine<'a> {
     }
 
     /// How far the window's page shows on the frame [`Engine::step`] last drew.
+    /// Nothing shows while `<msgframe visibility=false>` hides the window.
     #[must_use]
     pub fn reveal(&self) -> scene::text::Reveal {
+        if self.window.hidden {
+            return scene::text::Reveal {
+                from: 0,
+                to: 0,
+                progress: 1.0,
+            };
+        }
         let time = frame_time(self.frame.saturating_sub(1));
         let span = self.reveal_end() - self.reveal_start;
         let elapsed = time.saturating_sub(self.reveal_start).min(span);
@@ -782,6 +815,10 @@ impl<'a> Engine<'a> {
                 | Command::MessageClear
                 | Command::MessageOut
                 | Command::MessageAlign { .. }
+                | Command::SeStop { .. }
+                | Command::MessageFrame { .. }
+                | Command::MessageColor { .. }
+                | Command::Shake { .. }
                 | Command::Se { .. }
                 | Command::Sound { .. }
                 | Command::MusicStop { .. }
@@ -1046,11 +1083,78 @@ impl<'a> Engine<'a> {
         true
     }
 
+    /// Moves every composed layer by the running `<shake>`'s displacement. **Assumed curve**: the PC's shake
+    /// object (`0x5605c0`, built from the `shake?amp=&time=` query at `0x55d1fe`) has not been read; this jolts
+    /// vertically by `amplitude` page pixels, alternating sign each frame and easing linearly to rest by `time`.
+    fn shake_layers(&mut self, time: Micros) {
+        let Some(shake) = self.shake else {
+            return;
+        };
+        let elapsed = time.saturating_sub(shake.start);
+        if elapsed >= shake.duration {
+            self.shake = None;
+            return;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a shake lasts far under 2^24 us"
+        )]
+        let rest = 1.0 - elapsed as f32 / shake.duration as f32;
+        let sign = if self.frame % 2 == 0 { 1.0 } else { -1.0 };
+        let jolt = sign * shake.amplitude * PAGE_SCALE * rest;
+        for layer in &mut self.scene.layers {
+            layer.offset[1] += jolt;
+        }
+    }
+
+    /// Hands a sound command to the mixer. Always applied: sound waits for no picture.
+    fn sound(&mut self, command: &Command, sink: &mut impl Sink) -> bool {
+        let audio = match command.clone() {
+            Command::Se { src } => Audio::Se { src },
+            Command::SeStop { ms } => Audio::SeStop { ms },
+            Command::Sound { src, volume, fade } => Audio::Music { src, volume, fade },
+            Command::MusicStop { fade } => Audio::MusicStop { fade },
+            Command::Voice { name } => Audio::Voice { name },
+            _ => return true,
+        };
+        self.play(audio, sink);
+        true
+    }
+
+    /// Applies a window or screen command: the message window's look or a screen shake.
+    fn stage(&mut self, command: &Command, time: Micros) -> bool {
+        match command.clone() {
+            Command::MessageFrame { src, visible } => {
+                if src.is_some() {
+                    self.window.frame = src;
+                }
+                if let Some(visible) = visible {
+                    self.window.hidden = !visible;
+                }
+            }
+            Command::MessageColor { color } => self.window.color = Some(color),
+            Command::Shake { amplitude, ms } => {
+                self.shake = Some(Shake {
+                    start: time,
+                    duration: Micros::from(ms) * 1000,
+                    amplitude,
+                });
+            }
+            _ => {}
+        }
+        true
+    }
+
     fn play(&mut self, audio: Audio, sink: &mut impl Sink) {
         let (channel, src, volume, fade) = match &audio {
             Audio::Se { src } => ("se", Some(src.as_str()), None, None),
             Audio::Music { src, volume, fade } => ("music", src.as_deref(), *volume, Some(*fade)),
             Audio::MusicStop { fade } => ("music", None, Some(0.0), Some(*fade)),
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a script fade is far below 2^24 ms"
+            )]
+            Audio::SeStop { ms } => ("se", None, Some(0.0), Some(*ms as f32 / 1000.0)),
             Audio::Voice { name } => ("voice", Some(name.as_str()), None, None),
         };
         sink.event(&Event::Audio {
@@ -1116,10 +1220,6 @@ impl<'a> Engine<'a> {
                 self.page.push(*index);
                 true
             }
-            Command::MusicStop { fade } => {
-                self.play(Audio::MusicStop { fade: *fade }, sink);
-                true
-            }
             Command::MessageOut => {
                 self.next_segment(time);
                 true
@@ -1132,25 +1232,6 @@ impl<'a> Engine<'a> {
                 self.speaker = Some(name.clone());
                 true
             }
-            Command::Voice { name } => {
-                self.play(Audio::Voice { name: name.clone() }, sink);
-                true
-            }
-            Command::Se { src } => {
-                self.play(Audio::Se { src: src.clone() }, sink);
-                true
-            }
-            Command::Sound { src, volume, fade } => {
-                self.play(
-                    Audio::Music {
-                        src: src.clone(),
-                        volume: *volume,
-                        fade: *fade,
-                    },
-                    sink,
-                );
-                true
-            }
             Command::MessageClear => {
                 self.clear_page();
                 true
@@ -1158,6 +1239,14 @@ impl<'a> Engine<'a> {
             Command::Layer { .. } => self.layer(&command, time, pictures),
             Command::Char { .. } => self.chara(&command, time, pictures),
             Command::Cg { src, mask, ms } => self.cg(src, mask.as_deref(), *ms, time, pictures),
+            Command::Se { .. }
+            | Command::SeStop { .. }
+            | Command::Sound { .. }
+            | Command::MusicStop { .. }
+            | Command::Voice { .. } => self.sound(&command, sink),
+            Command::MessageFrame { .. } | Command::MessageColor { .. } | Command::Shake { .. } => {
+                self.stage(&command, time)
+            }
         };
         if !applied {
             self.held_since.get_or_insert(self.frame);
@@ -1201,6 +1290,10 @@ impl<'a> Engine<'a> {
             | Command::MessageClear
             | Command::MessageOut
             | Command::MessageAlign { .. }
+            | Command::SeStop { .. }
+            | Command::MessageFrame { .. }
+            | Command::MessageColor { .. }
+            | Command::Shake { .. }
             | Command::Se { .. }
             | Command::Sound { .. }
             | Command::MusicStop { .. }

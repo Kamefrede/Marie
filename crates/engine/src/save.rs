@@ -51,7 +51,11 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::MessageOut
         | Command::Speaker { .. }
         | Command::Voice { .. }
-        | Command::Se { .. } => return,
+        | Command::Se { .. }
+        | Command::SeStop { .. }
+        | Command::MessageFrame { .. }
+        | Command::MessageColor { .. }
+        | Command::Shake { .. } => return,
     };
     standing.push(snapped);
 }
