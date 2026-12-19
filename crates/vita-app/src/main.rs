@@ -54,7 +54,15 @@ mod vita {
     const WORKER_PRIORITY: i32 = 160;
     const CHUNK: u32 = 256 * 1024;
 
+    #[global_allocator]
+    static ALLOC: platform_vita::LoggingAlloc = platform_vita::LoggingAlloc;
+
     pub fn main() {
+        std::panic::set_hook(Box::new(|info| {
+            let line = format!("marie: panic {info}");
+            log(&line);
+            drop(fs::write(format!("{OUT}/panic.txt"), line));
+        }));
         match run() {
             Ok(summary) => log(&format!("marie: end ok, {summary}")),
             Err(error) => log(&format!("marie: end fatal {error}")),

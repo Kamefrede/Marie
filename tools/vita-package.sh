@@ -7,8 +7,8 @@ export VITASDK="${VITASDK:-/usr/local/vitasdk}"
 export PATH="$VITASDK/bin:$PATH"
 title_id=LCHK00001
 profile="${PROFILE:-dev}"
-dir=debug
-[[ "$profile" == release ]] && dir=release
+dir="$profile"
+[[ "$profile" == dev ]] && dir=debug
 target=armv7-sony-vita-newlibeabihf
 mkdir -p out
 ms() { local now=${EPOCHREALTIME/./}; echo $((10#$now / 1000)); }

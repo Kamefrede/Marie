@@ -1,5 +1,5 @@
 //! The run's sound on the Vita: the frame thread sends the engine's audio commands to an audio decode thread, which
-//! decodes voices and SE whole and streams BGM through `res` in chunks into an `audio::Mixer`. A mixer thread pulls
+//! streams every file through `res` in chunks into an `audio::Mixer`. A mixer thread pulls
 //! 512-frame grains from it into `sceAudioOut`.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -21,8 +21,8 @@ const CORE_1: i32 = 0x20000;
 const CORE_2: i32 = 0x40000;
 const MIXER_PRIORITY: i32 = 64;
 const DECODE_PRIORITY: i32 = 120;
-/// BGM is read in chunks of this size, a new one whenever less than a second is queued.
-const BGM_CHUNK: u64 = 64 * 1024;
+/// Every file is read in chunks of this size, a new one whenever less than a second of its channel is queued.
+const CHUNK: u64 = 64 * 1024;
 
 pub struct Sound {
     commands: mpsc::Sender<Audio>,
@@ -51,7 +51,7 @@ impl Sound {
         let mut decoder = Decoder {
             vfs,
             mixer: Arc::clone(&mixer),
-            bgm: None,
+            streams: Vec::new(),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
@@ -93,17 +93,20 @@ fn lock(mixer: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
     mixer.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-struct Bgm {
+/// A file being read and decoded into its channel in chunks, so memory holds about a second of it.
+struct Stream {
+    channel: Channel,
     entry: Entry,
     read: u64,
-    stream: codec::VorbisStream,
+    vorbis: codec::VorbisStream,
     started: bool,
 }
 
 struct Decoder {
     vfs: Vfs<Archives>,
     mixer: Arc<Mutex<Mixer>>,
-    bgm: Option<Bgm>,
+    /// At most one per channel: a new file on a channel replaces the one playing there.
+    streams: Vec<Stream>,
 }
 
 impl Decoder {
@@ -118,10 +121,17 @@ impl Decoder {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            if let Err(error) = self.feed_bgm() {
-                log(&format!("marie: bgm: {error}"));
-                self.bgm = None;
-            }
+            let vfs = &self.vfs;
+            let mixer = &self.mixer;
+            self.streams
+                .retain_mut(|stream| match feed(vfs, mixer, stream) {
+                    Ok(more) => more,
+                    Err(error) => {
+                        log(&format!("marie: sound {:?}: {error}", stream.channel));
+                        lock(mixer).stop(stream.channel);
+                        false
+                    }
+                });
         }
     }
 
@@ -152,69 +162,56 @@ impl Decoder {
             .vfs
             .lookup(&path)
             .ok_or_else(|| format!("{path} is not mounted"))?;
-        if channel == Channel::Bgm {
-            self.bgm = Some(Bgm {
-                entry,
-                read: 0,
-                stream: codec::VorbisStream::new(),
-                started: false,
-            });
-            return Ok(());
-        }
-        let len = usize::try_from(entry.read_len()).map_err(|error| error.to_string())?;
-        let mut file = self.vfs.read(entry, 0, len)?;
-        file.truncate(entry.size as usize);
-        let mut pcm = Vec::new();
-        let format = codec::decode_vorbis(&file, |samples| pcm.extend_from_slice(samples))
-            .map_err(|error| format!("{path}: {error}"))?;
-        let mut mixer = lock(&self.mixer);
-        mixer.start(channel);
-        let pushed = mixer.push(channel, format, &pcm);
-        mixer.end(channel);
-        drop(mixer);
-        pushed.map_err(|error| format!("{path}: {error}"))
-    }
-
-    /// Reads and decodes BGM chunks until a second is queued or the file ends. The channel starts with its first
-    /// samples, so a track's start is no underrun.
-    fn feed_bgm(&mut self) -> Result<(), String> {
-        let Some(bgm) = &mut self.bgm else {
-            return Ok(());
-        };
-        let size = u64::from(bgm.entry.size);
-        while bgm.read < size && lock(&self.mixer).queued(Channel::Bgm) < RATE as usize {
-            let len = BGM_CHUNK.min(bgm.entry.read_len() - bgm.read);
-            let chunk = self.vfs.read(
-                bgm.entry,
-                bgm.read,
-                usize::try_from(len).map_err(|error| error.to_string())?,
-            )?;
-            let real =
-                usize::try_from(len.min(size - bgm.read)).map_err(|error| error.to_string())?;
-            bgm.read += len;
-            bgm.stream.push(&chunk[..real]);
-            if bgm.read >= size {
-                bgm.stream.finish();
-            }
-            let mut pcm = Vec::new();
-            let ended = bgm
-                .stream
-                .decode(|samples| pcm.extend_from_slice(samples))
-                .map_err(|error| error.to_string())?;
-            let mut mixer = lock(&self.mixer);
-            if let Some(format) = bgm.stream.format() {
-                if !bgm.started {
-                    mixer.start(Channel::Bgm);
-                    bgm.started = true;
-                }
-                mixer
-                    .push(Channel::Bgm, format, &pcm)
-                    .map_err(|error| error.to_string())?;
-            }
-            if ended {
-                mixer.end(Channel::Bgm);
-            }
-        }
+        self.streams.retain(|stream| stream.channel != channel);
+        lock(&self.mixer).stop(channel);
+        self.streams.push(Stream {
+            channel,
+            entry,
+            read: 0,
+            vorbis: codec::VorbisStream::new(),
+            started: false,
+        });
         Ok(())
     }
+}
+
+/// Reads and decodes `stream`'s chunks until a second is queued or the file ends; false once it ended. The channel
+/// starts with its first samples, so a file's start is no underrun.
+fn feed(vfs: &Vfs<Archives>, mixer: &Mutex<Mixer>, stream: &mut Stream) -> Result<bool, String> {
+    let size = u64::from(stream.entry.size);
+    while stream.read < size && lock(mixer).queued(stream.channel) < RATE as usize {
+        let len = CHUNK.min(stream.entry.read_len() - stream.read);
+        let chunk = vfs.read(
+            stream.entry,
+            stream.read,
+            usize::try_from(len).map_err(|error| error.to_string())?,
+        )?;
+        let real =
+            usize::try_from(len.min(size - stream.read)).map_err(|error| error.to_string())?;
+        stream.read += len;
+        stream.vorbis.push(&chunk[..real]);
+        if stream.read >= size {
+            stream.vorbis.finish();
+        }
+        let mut pcm = Vec::new();
+        let ended = stream
+            .vorbis
+            .decode(|samples| pcm.extend_from_slice(samples))
+            .map_err(|error| error.to_string())?;
+        let mut mixer = lock(mixer);
+        if let Some(format) = stream.vorbis.format() {
+            if !stream.started {
+                mixer.start(stream.channel);
+                stream.started = true;
+            }
+            mixer
+                .push(stream.channel, format, &pcm)
+                .map_err(|error| error.to_string())?;
+        }
+        if ended {
+            mixer.end(stream.channel);
+            return Ok(false);
+        }
+    }
+    Ok(stream.read < size)
 }

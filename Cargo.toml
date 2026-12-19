@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/format", "crates/codec", "crates/audio", "crates/res", "crates/tools", "crates/scene", "crates/platform-vita", "crates/vita-app", "crates/art-bench", "crates/desktop", "crates/glyph", "crates/trace", "crates/vm", "crates/install", "crates/gfx", "crates/render-wgpu", "crates/natives", "crates/engine", "crates/platform-desktop", "crates/title"]
-default-members = ["crates/format", "crates/codec", "crates/audio", "crates/audio", "crates/res", "crates/tools", "crates/scene", "crates/desktop", "crates/glyph", "crates/trace", "crates/vm", "crates/install", "crates/gfx", "crates/render-wgpu", "crates/natives", "crates/engine", "crates/platform-desktop", "crates/title"]
+default-members = ["crates/format", "crates/codec", "crates/audio", "crates/res", "crates/tools", "crates/scene", "crates/desktop", "crates/glyph", "crates/trace", "crates/vm", "crates/install", "crates/gfx", "crates/render-wgpu", "crates/natives", "crates/engine", "crates/platform-desktop", "crates/title"]
 
 [workspace.package]
 version = "0.1.0"
@@ -28,3 +28,12 @@ debug = false
 
 [profile.release]
 panic = "abort"
+
+# For Vita3K runs only (`PROFILE=vita3k tools/vita-package.sh`); the product builds `release`. At opt-level 2 and up,
+# LLVM turns two saturating u64 adds in the Ogg demuxer into NEON `vqadd.u64`, which the Vita's Cortex-A9 runs but
+# Vita3K's CPU recompiler does not implement. The demuxer only walks page headers, so opt-level 1 costs nothing there.
+[profile.vita3k]
+inherits = "release"
+
+[profile.vita3k.package.symphonia-format-ogg]
+opt-level = 1
