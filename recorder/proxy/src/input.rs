@@ -17,7 +17,10 @@
 //! ```
 //!
 //! `every` repeats one input from the first time to the last at the period. `command` posts the `WM_COMMAND` a menu
-//! item sends, such as quick save (40040, `research/pc-reference-hooks.md`, "Booting from a save").
+//! item sends, such as quick save (40040, `research/pc-reference-hooks.md`, "Booting from a save"). Quick load (40039)
+//! opens the confirm box `screen/messagebox/mb_yesno.svg` and waits there: click Yes at `384 273` (its art box
+//! 324,292 312x72 is in 1280x720 screen pixels, centre 480,328) about 2 s later (recorder-wine-11). The quick save
+//! slots live in the save tree's `documents/My Games/light/<title>/save/`, not under `appdata`.
 //!
 //! The `on-` lines fire each time their event happens, so they follow the engine whatever its startup time (run 10
 //! logged "enable cancel" at 2.7 s real, run 12 at 7.3 s). `on-log` matches a whole debug-log line exactly, `on-tag`
