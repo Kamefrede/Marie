@@ -171,3 +171,31 @@ Globals: `qj_target` at `0x7b2f90`, the current position at `0x7b2f94`, `qj_inde
 QuickJump lets the PC reader jump back to an earlier point and replay forward. The replay must take the same branches as the first pass, so every branch value goes through the log. The PC exe also holds a `page_quick_opt` config id. `libmalie.so` has no QuickJump strings or functions. Its only "quick" features are quick save and quick load.
 
 **Consequence.** Outside a replay, `qj_flag(v)` returns `v`. Android never replays, so identity reproduces the PC behaviour exactly. With the stock Android dispatch it returns 0 instead. Then every one of the 51 compare sites takes its `jz` branch, whatever the condition, and the 20 wrapped choices always store 0 in `result`, whatever the reader picked.
+
+## Q5: what the PC does with each `FrameLayer_SendMessage` id
+
+`FrameLayer_SendMessage` is registered at `0x63b27a` with function `0x6217a0`, which tail calls the layer's `+0x4c` proc.
+For the `malie` layer that proc is `0x64af30`: a switch on the id (`[ebp+0xc]`), with the 3rd and 4th arguments as `a3`
+and `a4`. Ids 10 to 250 go through a byte table at `0x64b834` into a jump table at `0x64b720`; 300, 400 to 403 and 1000
+are compared directly. Every case returns 0 except where noted. Chapter 1 counts are sends from `r_1` to the first
+choice (`marie` at 7,300 frames).
+
+| Id | Ch. 1 | Case | Effect (read from code unless marked) |
+|---|---|---|---|
+| 140 | 13 | `0x64d8b0` | When `a3` differs from the playing track (`0x88bbb4`): stores it, starts BGM channel 0 at volume 1.0 from `data\bgm\` plus `a3` as `%02d` below 100, `%d` above (`0x627320`); `a4` is passed to the start as a time |
+| 141 | 13 | `0x64d8e0` | Track number cleared; channel 0 stops through `0x627850` with `a4` as the fade (0 while `0x5096f0` is set, assumed skip). Unit ms: assumed from the 300 another caller passes and the script's 3000 |
+| 142 | 376 | `0x64d6d0` | Copies the string `a4` into the backlog's voice slot (`0x890a68`) and plays it (`0x64e4d0`): skipped when the name parses as `v_` + character whose voice is off (`0x627170`, `0x6293c0`) or `0x5096f0` is set. The other callers of `0x64e4d0` are the `<voice>` tag (`0x64d250`) and the backlog replay (`0x653010`): the `07 08` names in message text start nothing |
+| 172 | 336 | `0x652fa0` | Copies the string `a4` (or, when `a4` is 0, `0x509b60(a3)`) into the backlog's speaker slot (`0x88fa10`) |
+| 173 | 12 | `0x64d800` | `0x660030(a3)`: stores `a3` in `0x8912ac` (with a log line); the backlog entry saves the matching getter at 224 |
+| 190, 191 | 4, 6 | `0x61fd10` / `0x61fdd0` then `0x51b1c0` / `0x51b1d0` | Compares `a4` with the string at `0x875850`; the rest not read |
+| 220 | 682 | `0x61f0f0` | `_ms_page`, already handled (`0x61f100(0xcc)`) |
+| 221 | 157 | `0x61f130` | `_ms_pause`, already handled |
+| 222 | 682 | `0x61f1a0` | `_ms_clear`: files the backlog entry (`0x652530`: speaker, page text, voice slot) and empties all three |
+| 223 | 839 | `0x61f0d0` | `_ms_out`: `0x620130` (in mode 2 posts `WM_COMMAND 0x9c69` once), increments the entry's segment count (`0x88fa04`), `0x61f1e0(0)`; not a no-op |
+| 224 | 682 | `0x61f140` | `_ms_message`: appends to the backlog text (`0x652e50`, marks the entry named when the speaker slot is set), then `0x61f240`: in window mode 2 (`0x875820`) looks the speaker up in the character table and switches the window style |
+| 230, 231, 232 | 6 each | `0x623590`, `0x623420`, `0x64bab0` | Create an object from `a3` into `0x88f73c`, set key `a3` to `a4` on it, apply and free it |
+| 240 | 2 | `0x64e060` | Runs `a4` as a tag |
+| 250 | 9 | `0x6202e0` | Stores the label string `a4` (`0x875ba0`) and looks it up (`0x6811a0`) |
+
+Not read: what sets window mode `0x875820` (one writer, `0x61f07e`), the arguments of the BGM start `0x6277d0`, and what
+`0x51b1c0`/`0x51b1d0` change.

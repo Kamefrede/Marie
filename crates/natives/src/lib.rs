@@ -412,7 +412,7 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                 }
                 MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
                     Some(name) => self.commands.push(Command::Speaker { name }),
-                    None => self.count(Unknown::Message(MESSAGE_SPEAKER)),
+                    None => self.count(Unknown::Message(MESSAGE_SPEAKER), sink),
                 },
                 MESSAGE_VOICE => match rest.get(1).and_then(|&name| self.data(name)) {
                     Some(name) => self.commands.push(Command::Voice { name }),
