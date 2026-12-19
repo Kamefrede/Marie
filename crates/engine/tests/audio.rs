@@ -1,5 +1,6 @@
-//! Sound end to end: `<se>` and `<sound>` tags and a message's voice name reach `Engine::audio` in script order, each
-//! traced as an `audio` event, without blocking the script.
+//! Sound end to end: `<se>` and `<sound>` tags and message 142's voice name reach `Engine::audio` in script order, each
+//! traced as an `audio` event, without blocking the script. The voice name inside a message's text plays nothing: the
+//! PC starts voices only from message 142 (`0x64d6d0`).
 
 use engine::{Audio, Engine, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -37,8 +38,8 @@ impl Sink for Sounds {
     }
 }
 
-/// `main`: `<se src='s1'>`, `<sound src='b1' volume='0.5' fade-time='2'>`, message 0 (voice `v1`) joins the page, a
-/// key wait, then the end.
+/// `main`: `<se src='s1'>`, `<sound src='b1' volume='0.5' fade-time='2'>`, message 142 with voice `v1`, message 0
+/// (which names voice `v1` in its text) joins the page, a key wait, then the end.
 fn exec() -> Exec {
     let mut data = Vec::new();
     let mut string = |text: &str| {
@@ -48,6 +49,7 @@ fn exec() -> Exec {
     };
     let se = string("<se src='s1'>");
     let sound = string("<sound src='b1' volume='0.5' fade-time='2'>");
+    let voice = string("v1");
     let message: Vec<u8> = [0x07, 0x08]
         .into_iter()
         .chain("v1".encode_utf16())
@@ -80,6 +82,7 @@ fn exec() -> Exec {
         code: vec![
             0x09, se, 0x04, 0, 1, 0x0E, //
             0x09, sound, 0x04, 0, 1, 0x0E, //
+            0x09, voice, 0x0F, 0x11, 142, 0x0F, 0x04, 1, 4, 0x0E, //
             0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E, //
             0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, //
             0x05,
@@ -90,7 +93,7 @@ fn exec() -> Exec {
 }
 
 #[test]
-fn sound_tags_and_a_voice_name_become_audio_commands_in_script_order() {
+fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let mut sounds = Sounds::default();

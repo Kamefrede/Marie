@@ -205,7 +205,6 @@ pub struct Engine<'a> {
     pub ahead: Vec<u32>,
     /// Audio commands since the platform last took them, in script order.
     pub audio: Vec<Audio>,
-    exec: &'a Exec,
 }
 
 /// What the platform's mixer is asked to do. File names are the script's, without directory or extension.
@@ -220,24 +219,8 @@ pub enum Audio {
         volume: Option<f32>,
         fade: f32,
     },
-    /// A message's voice line `name` (`voice/`) plays.
+    /// Voice line `name` (`voice/`) plays.
     Voice { name: String },
-}
-
-/// The voice names a message's text carries: `07 08`, then the name up to NUL.
-fn voices(units: &[u16]) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut rest = units;
-    while let Some(at) = rest.windows(2).position(|pair| pair == [0x07, 0x08]) {
-        let name = &rest[at + 2..];
-        let end = name
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(name.len());
-        names.push(String::from_utf16_lossy(&name[..end]));
-        rest = &name[end..];
-    }
-    names
 }
 
 impl<'a> Engine<'a> {
@@ -277,7 +260,6 @@ impl<'a> Engine<'a> {
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
-            exec,
         })
     }
 
@@ -413,7 +395,8 @@ impl<'a> Engine<'a> {
                 | Command::Message(_)
                 | Command::MessageClear
                 | Command::Se { .. }
-                | Command::Sound { .. } => {
+                | Command::Sound { .. }
+                | Command::Voice { .. } => {
                     requested -= 1;
                     continue;
                 }
@@ -700,10 +683,10 @@ impl<'a> Engine<'a> {
                 }
                 Command::Message(index) => {
                     self.page.push(*index);
-                    let units = self.exec.message_utf16(*index).unwrap_or_default();
-                    for name in voices(&units) {
-                        self.play(Audio::Voice { name }, sink);
-                    }
+                    true
+                }
+                Command::Voice { name } => {
+                    self.play(Audio::Voice { name: name.clone() }, sink);
                     true
                 }
                 Command::Se { src } => {
@@ -777,7 +760,8 @@ impl<'a> Engine<'a> {
                 | Command::Message(_)
                 | Command::MessageClear
                 | Command::Se { .. }
-                | Command::Sound { .. } => {}
+                | Command::Sound { .. }
+                | Command::Voice { .. } => {}
             }
         }
     }

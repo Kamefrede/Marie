@@ -17,6 +17,9 @@ const MESSAGE_WAIT: u32 = 106;
 /// `_ms_message` appends a message to the window's page; `_ms_clear` empties the page.
 const MESSAGE_APPEND: u32 = 224;
 const MESSAGE_CLEAR: u32 = 222;
+/// The voice line for the segment about to be typed: the PC plays it on this message (`0x64d6d0`), not on the
+/// `07 08` name in the text.
+const MESSAGE_VOICE: u32 = 142;
 /// The choice messages: open, one option each, show. An option word carries `OPTION_ENABLED` when it can be picked.
 const MESSAGE_CHOICE_OPEN: u32 = 115;
 const MESSAGE_CHOICE_OPTION: u32 = 116;
@@ -80,6 +83,8 @@ pub enum Command {
     Message(u32),
     /// `_ms_clear`: the page empties.
     MessageClear,
+    /// Voice line `name` (`voice/`) plays now.
+    Voice { name: String },
     /// `<se>`: sound effect `src` (`se/<src>.ogg`) plays once.
     Se { src: String },
     /// `<sound>`: the music track starts playing `src` (`bgm/<src>.ogg`) if given, and its volume moves to `volume`
@@ -360,6 +365,10 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                     _ => self.count(Unknown::Message(MESSAGE_APPEND), sink),
                 },
                 MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
+                MESSAGE_VOICE => match rest.get(1).and_then(|&name| self.data(name)) {
+                    Some(name) => self.commands.push(Command::Voice { name }),
+                    None => self.count(Unknown::Message(MESSAGE_VOICE), sink),
+                },
                 other => self.count(Unknown::Message(other), sink),
             },
             _ => self.count(Unknown::Native(function.name.clone()), sink),
