@@ -481,6 +481,62 @@ mod tests {
         );
     }
 
+    /// recorder-wine-16's alpha per ms for the plate's show (its hide is one minus it), from the tween's start.
+    const PLATE_SHOW: [(u64, f32); 13] = [
+        (0, 0.000),
+        (17, 0.325),
+        (33, 0.534),
+        (50, 0.686),
+        (67, 0.788),
+        (83, 0.854),
+        (100, 0.902),
+        (133, 0.955),
+        (167, 0.980),
+        (200, 0.991),
+        (233, 0.996),
+        (267, 0.999),
+        (300, 1.000),
+    ];
+
+    fn plate_alpha(window: &MessageWindow, time: u64) -> f32 {
+        window.name_plate(time).map_or(0.0, |(_, alpha)| alpha)
+    }
+
+    #[test]
+    fn the_plate_fades_on_an_out_expo_after_the_window_fades_in_and_out() {
+        let mut window = MessageWindow::default();
+        let shown = window.show(true, 1_000_000);
+        assert_eq!(
+            shown, 1_300_000,
+            "the window's show returns once its fade has run"
+        );
+        window.show_name(Some("A"), shown);
+        assert_eq!(
+            window.name_plate(1_150_000),
+            None,
+            "nothing while the window fades in"
+        );
+        for (ms, alpha) in PLATE_SHOW {
+            let got = plate_alpha(&window, shown + ms * 1000);
+            assert!(
+                (got - alpha).abs() < 1e-3,
+                "show at {ms} ms: {got}, not {alpha}"
+            );
+        }
+
+        let hidden = window.show(false, 2_000_000);
+        assert_eq!(hidden, 2_300_000);
+        assert!(
+            (plate_alpha(&window, 2_150_000) - 1.0).abs() < 1e-6,
+            "the plate keeps its alpha, not the window's, while the window fades out"
+        );
+        for (ms, alpha) in PLATE_SHOW {
+            let got = plate_alpha(&window, hidden + ms * 1000);
+            assert!((got - (1.0 - alpha)).abs() < 1e-3, "hide at {ms} ms: {got}");
+        }
+        assert_eq!(window.name_plate(hidden + 300_000), None);
+    }
+
     #[test]
     fn the_name_plate_shows_with_a_speaker_and_hides_at_the_next_segment_without_one() {
         let mut window = MessageWindow::default();
