@@ -1,11 +1,13 @@
 //! The global allocator: the system's, plus a TTY line when an allocation fails, since std's own report goes to a
-//! stderr nothing on the Vita shows, a TTY line per allocation of 1 MiB or more, and live bytes split by size.
+//! stderr nothing on the Vita shows, a TTY line per allocation of 1 MiB or more with
+//! the site [`site`] named, and live bytes split by size.
 
 use core::alloc::{GlobalAlloc, Layout};
+use core::ffi::{CStr, c_char};
 use std::alloc::System;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 
-use vitasdk_sys::sceClibPrintf;
+use vitasdk_sys::{sceClibPrintf, sceKernelGetThreadId};
 
 pub struct LoggingAlloc;
 
@@ -27,6 +29,41 @@ pub fn heap_split() -> (usize, usize, usize) {
         LARGE_BYTES.load(Ordering::Relaxed),
         LARGE_COUNT.load(Ordering::Relaxed),
     )
+}
+
+/// Per thread, the site its allocations come from, named in the 1 MiB log. A fixed table, since the allocator may not
+/// allocate; a thread past the table's end logs no site.
+static SITE_THREADS: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
+static SITES: [AtomicPtr<c_char>; 8] = [const { AtomicPtr::new(core::ptr::null_mut()) }; 8];
+
+/// Names the site of the current thread's next allocations in the 1 MiB log.
+pub fn site(tag: &'static CStr) {
+    // SAFETY: takes no arguments and only reads the calling thread's id.
+    let thread = unsafe { sceKernelGetThreadId() };
+    let Some(index) = SITE_THREADS
+        .iter()
+        .position(|slot| slot.load(Ordering::Relaxed) == thread)
+        .or_else(|| {
+            SITE_THREADS.iter().position(|slot| {
+                slot.compare_exchange(0, thread, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+            })
+        })
+    else {
+        return;
+    };
+    SITES[index].store(tag.as_ptr().cast_mut(), Ordering::Relaxed);
+}
+
+fn current_site() -> *const c_char {
+    // SAFETY: takes no arguments and only reads the calling thread's id.
+    let thread = unsafe { sceKernelGetThreadId() };
+    SITE_THREADS
+        .iter()
+        .position(|slot| slot.load(Ordering::Relaxed) == thread)
+        .map(|index| SITES[index].load(Ordering::Relaxed).cast_const())
+        .filter(|site| !site.is_null())
+        .unwrap_or(c"-".as_ptr())
 }
 
 fn count(size: usize, added: bool) {
@@ -62,11 +99,14 @@ fn report(ptr: *mut u8, layout: Layout) -> *mut u8 {
         count(layout.size(), true);
         if layout.size() >= LOGGED {
             let (_, large, large_count) = heap_split();
-            // SAFETY: "%u" reads unsigned ints, three of which follow; nothing here allocates.
+            let site = current_site();
+            // SAFETY: "%u" reads unsigned ints and "%s" a C string, as follow; nothing here allocates.
             unsafe {
                 sceClibPrintf(
-                    c"marie: large allocation %u bytes; live large %u in %u blocks\n".as_ptr(),
+                    c"marie: large allocation %u bytes at %s; live large %u in %u blocks\n"
+                        .as_ptr(),
                     layout.size(),
+                    site,
                     large,
                     large_count,
                 );

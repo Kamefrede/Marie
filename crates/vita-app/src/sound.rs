@@ -52,6 +52,7 @@ impl Sound {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
                 log(&format!("marie: audio decode placement: {error}"));
             }
+            platform_vita::site(c"audio decode");
             decoder.run(&received);
         });
         let output = AudioOut::open(GRAIN, RATE).map_err(|error| error.to_string())?;
@@ -59,6 +60,7 @@ impl Sound {
             if let Err(error) = place_current_thread(CORE_2, MIXER_PRIORITY) {
                 log(&format!("marie: mixer placement: {error}"));
             }
+            platform_vita::site(c"audio mixer");
             let mut grain = vec![0; GRAIN * 2];
             loop {
                 mixer.mix(&mut grain);

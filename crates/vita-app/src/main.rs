@@ -24,6 +24,7 @@ mod sound;
 mod vita {
     use std::cell::Cell;
     use std::collections::HashMap;
+    use std::ffi::CStr;
     use std::fs::{self, File};
     use std::io::{BufWriter, Write as _};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -39,7 +40,7 @@ mod vita {
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
         Archives, Buttons, Controls, Renderer, Sample, TexelFormat, TextureMemory, exit_process,
-        free_memory, log, place_current_thread, process_time_us,
+        free_memory, log, place_current_thread, process_time_us, site,
     };
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
@@ -148,6 +149,19 @@ mod vita {
     }
 
     impl Job {
+        /// The allocation site of this job's decode.
+        const fn site(&self) -> &'static CStr {
+            match self {
+                Self::Picture(_) => c"decode picture",
+                Self::Mask(_) => c"decode mask",
+                Self::Chara(_) => c"decode chara",
+                Self::Svg(_) => c"decode screen SVG",
+                Self::Screen(_) => c"decode screen",
+                Self::Story(_) => c"decode story picture",
+                Self::StorySvg(_) => c"decode story SVG",
+            }
+        }
+
         fn key(&self) -> String {
             match self {
                 Self::Picture(name) => format!("picture:{name}"),
@@ -836,7 +850,9 @@ mod vita {
     /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
     /// frame thread's loader, the white texture and data4.
     fn new_loader() -> Result<(Loader, TextureId, Arc<Vfs<Archives>>), String> {
+        site(c"archive index");
         let vfs = Arc::new(mount_archives()?);
+        site(c"renderer");
         let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
         let white = renderer
             .upload(1, 1, &[255; 4])
@@ -851,6 +867,7 @@ mod vita {
                 if let Err(error) = place_current_thread(CORE_1, IO_PRIORITY) {
                     log(&format!("marie: I/O thread placement: {error}"));
                 }
+                site(c"I/O thread");
                 queue.serve(&packs, process_time_us, |chunk| {
                     drop(chunk_sender.send(chunk));
                 });
@@ -871,6 +888,7 @@ mod vita {
                 log(&format!("marie: decode worker placement: {error}"));
             }
             while let Ok(job) = job_receiver.recv() {
+                site(job.site());
                 let decoded = worker.decode(&job);
                 if finished.send((job.key(), decoded)).is_err() {
                     return;
@@ -1253,19 +1271,24 @@ mod vita {
         prepare()?;
         let mut memory = memory_csv()?;
         let (mut loader, white, vfs) = new_loader()?;
+        site(c"exec");
         let exec =
             Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
+        site(c"trace and text");
         let mut writer = trace_writer(&exec)?;
         let mut times = frames_csv()?;
         let mut text = Text::new(&vfs, &mut loader.renderer)?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
         let mut underruns = underruns_csv()?;
+        site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, &mut loader)?;
         let mut save_at = save_at()?;
         let shots = shots()?;
+        site(c"sound");
         let mut sound = start_sound(&vfs);
         let max_frames = max_frames();
+        site(c"frame loop");
         let mut written = 0;
         let end = loop {
             if engine.frame >= max_frames {
