@@ -2,8 +2,8 @@
 //!
 //! The dialect is in `research/system-screens.md`. Groups with a transform and opacity, `<image>` pictures (a `.png` href standing for the `.dzi` of the same
 //! name), `<use>` of an id, and `ui:button` hit boxes naming a group per state. `<defs>` content is kept for lookup
-//! and never drawn in place. Filters, scripts and `<animate>` are skipped; an open group at the end of the file closes
-//! there, as the 18+ title's scale wrapper needs.
+//! and never drawn in place. A `<use>`'s opacity `<animate>` is kept; filters and scripts are skipped; an open group at
+//! the end of the file closes there, as the 18+ title's scale wrapper needs.
 
 use crate::svg::attribute;
 use crate::tf::{Frame, Transform};
@@ -34,7 +34,11 @@ pub enum Kind<'a> {
         add: bool,
     },
     /// Draws the node `href` (`#id`) names, placed by its own `transform` alone.
-    Use { href: &'a str, transform: Transform },
+    Use {
+        href: &'a str,
+        transform: Transform,
+        animate: Option<Animate>,
+    },
     Group {
         transform: Transform,
         opacity: f32,
@@ -45,6 +49,17 @@ pub enum Kind<'a> {
         rect: [f32; 4],
         states: Vec<(&'a str, &'a str)>,
     },
+}
+
+/// An `<animate attributeName='opacity'>`: `values` at `key_times` (fractions of `dur`), linear between them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Animate {
+    /// Seconds.
+    pub dur: f32,
+    pub key_times: Vec<f32>,
+    pub values: Vec<f32>,
+    /// `repeatDur='indefinite'`; otherwise the last value holds (`fill='freeze'`).
+    pub repeat: bool,
 }
 
 /// The first element of `nodes`, at any depth, with id `id`.
@@ -150,16 +165,26 @@ pub fn parse<'a>(text: &'a str) -> Result<Screen<'a>, String> {
             "g" => open.push((Some((body, defined)), Vec::new())),
             "image" | "ui:button" => push(&mut open, leaf(name, body)?),
             "use" => {
+                let mut animate = None;
+                if !empty {
+                    let (content, after) = rest.split_once("</use>").ok_or("a use never closed")?;
+                    animate = content
+                        .find("<animate ")
+                        .map(|at| {
+                            let tag = &content[at + 1..];
+                            opacity_animate(tag.split('>').next().unwrap_or(tag))
+                        })
+                        .transpose()?;
+                    rest = after;
+                }
                 push(
                     &mut open,
                     Kind::Use {
                         href: attribute(body, "xlink:href").ok_or("a use without xlink:href")?,
                         transform: transform(body)?,
+                        animate,
                     },
                 );
-                if !empty {
-                    skipping = Some(("use", 1));
-                }
             }
             _ if !empty => skipping = Some((name, 1)),
             _ => {}
@@ -189,6 +214,34 @@ fn leaf<'a>(name: &str, body: &'a str) -> Result<Kind<'a>, String> {
             .into_iter()
             .filter_map(|state| Some((state, attribute(body, state)?)))
             .collect(),
+    })
+}
+
+fn opacity_animate(body: &str) -> Result<Animate, String> {
+    if attribute(body, "attributeName") != Some("opacity") {
+        return Err("an <animate> not on opacity".to_owned());
+    }
+    let list = |name| -> Result<Vec<f32>, String> {
+        attribute(body, name)
+            .ok_or_else(|| format!("an <animate> without {name}"))?
+            .split(';')
+            .map(|value| {
+                value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("{name} {value:?} is not a number"))
+            })
+            .collect()
+    };
+    let (key_times, values) = (list("keyTimes")?, list("values")?);
+    if key_times.len() != values.len() || values.is_empty() {
+        return Err("an <animate> whose keyTimes and values differ in length".to_owned());
+    }
+    Ok(Animate {
+        dur: number_or(body, "dur", 0.0)?,
+        key_times,
+        values,
+        repeat: attribute(body, "repeatDur") == Some("indefinite"),
     })
 }
 
@@ -250,7 +303,7 @@ fn rect(body: &str) -> Result<[f32; 4], String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, find, parse};
+    use super::{Animate, Kind, find, parse};
 
     const SCREEN: &str = "<svg width='640px' height='360px' xmlns:ui=''>
         <defs><filter id='Add'><feBlend mode='screen'/></filter></defs>
@@ -264,7 +317,7 @@ mod tests {
         <!-- a comment with <tags> -->
         <g id='a'>
           <g id='a_normal'><use xlink:href='#a_n'/></g>
-          <g id='a_over'><use xlink:href='#a_n'/><use xlink:href='#a_o'><animate attributeName='opacity'/></use></g>
+          <g id='a_over'><use xlink:href='#a_n'/><use xlink:href='#a_o'><animate attributeName='opacity' begin='0' dur='0.2' keyTimes='0;1' values='0;1' fill='freeze'/></use></g>
           <ui:button id='a_btn' x='12' y='21' width='26' height='38' off='#a_normal' off_over='#a_over'/>
         </g>";
 
@@ -304,5 +357,17 @@ mod tests {
             panic!("a group");
         };
         assert_eq!(children.len(), 2);
+        let Kind::Use { animate, .. } = &children[1].kind else {
+            panic!("a use");
+        };
+        assert_eq!(
+            animate.as_ref(),
+            Some(&Animate {
+                dur: 0.2,
+                key_times: vec![0.0, 1.0],
+                values: vec![0.0, 1.0],
+                repeat: false,
+            })
+        );
     }
 }

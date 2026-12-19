@@ -5,7 +5,7 @@
 //! no group of its own). The groups a button's states name sit in the page, not in `<defs>`, in `title.svg`; they draw
 //! only through their button, as a slider's knobs leave the page (`research/system-screens.md`, "Knobs"). Drawing the pictures is the platform's: they are DZIs it loads like any other.
 
-use format::screen::{Kind, Node, Screen, find};
+use format::screen::{Animate, Kind, Node, Screen, find};
 use format::tf::Transform;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -19,9 +19,15 @@ pub struct Placed<'a> {
     pub add: bool,
 }
 
-/// What `screen` shows with each button in `state(button id)`, a state attribute name such as `off_focus`.
+/// What `screen` shows with each button in `state(button id)`.
+///
+/// The state is an attribute name such as `off_focus`, with the seconds since the button entered it. A state's `<animate>`s run from that entry (**assumed**: the SVG's `begin='0'`
+/// read as the moment the state group shows; not traced on the PC).
 #[must_use]
-pub fn resolve<'a>(screen: &Screen<'a>, state: impl Fn(&str) -> &'static str) -> Vec<Placed<'a>> {
+pub fn resolve<'a>(
+    screen: &Screen<'a>,
+    state: impl Fn(&str) -> (&'static str, f32),
+) -> Vec<Placed<'a>> {
     let mut walk = Walk {
         all: &screen.nodes,
         states: Vec::new(),
@@ -29,7 +35,7 @@ pub fn resolve<'a>(screen: &Screen<'a>, state: impl Fn(&str) -> &'static str) ->
         placed: Vec::new(),
     };
     walk.collect_states(&screen.nodes);
-    walk.nodes(&screen.nodes, Transform::IDENTITY, 1.0);
+    walk.nodes(&screen.nodes, Transform::IDENTITY, 1.0, 0.0);
     walk.placed
 }
 
@@ -41,7 +47,7 @@ struct Walk<'s, 'a, F> {
     placed: Vec<Placed<'a>>,
 }
 
-impl<'a, F: Fn(&str) -> &'static str> Walk<'_, 'a, F> {
+impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
     fn collect_states(&mut self, nodes: &[Node<'a>]) {
         for node in nodes {
             match &node.kind {
@@ -54,17 +60,17 @@ impl<'a, F: Fn(&str) -> &'static str> Walk<'_, 'a, F> {
         }
     }
 
-    fn nodes(&mut self, nodes: &[Node<'a>], at: Transform, opacity: f32) {
+    fn nodes(&mut self, nodes: &[Node<'a>], at: Transform, opacity: f32, clock: f32) {
         let shown: Vec<&Node<'a>> = nodes
             .iter()
             .filter(|node| !node.defined && !node.id.is_some_and(|id| self.states.contains(&id)))
             .collect();
         for node in shown {
-            self.node(node, at, opacity);
+            self.node(node, at, opacity, clock);
         }
     }
 
-    fn node(&mut self, node: &Node<'a>, at: Transform, opacity: f32) {
+    fn node(&mut self, node: &Node<'a>, at: Transform, opacity: f32, clock: f32) {
         let all = self.all;
         let target = |href: &str| href.strip_prefix('#').and_then(|id| find(all, id));
         match &node.kind {
@@ -83,28 +89,65 @@ impl<'a, F: Fn(&str) -> &'static str> Walk<'_, 'a, F> {
                     add: *add,
                 });
             }
-            Kind::Use { href, transform } => {
+            Kind::Use {
+                href,
+                transform,
+                animate,
+            } => {
+                let own = animate
+                    .as_ref()
+                    .map_or(1.0, |animate| value(animate, clock));
                 if let Some(used) = target(href) {
-                    self.node(used, then(at, *transform), opacity);
+                    self.node(used, then(at, *transform), opacity * own, clock);
                 }
             }
             Kind::Group {
                 transform,
                 opacity: own,
                 children,
-            } => self.nodes(children, then(at, *transform), opacity * own),
+            } => self.nodes(children, then(at, *transform), opacity * own, clock),
             Kind::Button { states, .. } => {
-                let wanted = (self.state)(node.id.unwrap_or_default());
+                let (wanted, since) = (self.state)(node.id.unwrap_or_default());
                 let shown = states
                     .iter()
                     .find(|(name, _)| *name == wanted)
                     .or_else(|| states.iter().find(|(name, _)| *name == "off"));
                 if let Some(used) = shown.and_then(|(_, href)| target(href)) {
-                    self.node(used, at, opacity);
+                    self.node(used, at, opacity, since);
                 }
             }
         }
     }
+}
+
+/// `animate`'s opacity `seconds` after it began.
+fn value(animate: &Animate, seconds: f32) -> f32 {
+    let last = animate.values.last().copied().unwrap_or(1.0);
+    if animate.dur <= 0.0 {
+        return last;
+    }
+    let mut progress = seconds / animate.dur;
+    if animate.repeat {
+        progress = progress.fract();
+    } else if progress >= 1.0 {
+        return last;
+    }
+    let keys = animate.key_times.iter().zip(&animate.values);
+    let mut before = (0.0, animate.values.first().copied().unwrap_or(1.0));
+    for (&key, &to) in keys {
+        if progress <= key {
+            let (from_key, from) = before;
+            let span = key - from_key;
+            let along = if span > 0.0 {
+                (progress - from_key) / span
+            } else {
+                1.0
+            };
+            return (to - from).mul_add(along, from);
+        }
+        before = (key, to);
+    }
+    last
 }
 
 /// `outer` applied after `inner`.
@@ -142,6 +185,23 @@ mod tests {
           <ui:button id='a_btn' x='12' y='21' width='26' height='38' off='#a_normal' off_focus='#a_focus'/>
         </g>";
 
+    const ANIMATED: &str = "<svg width='640px' height='360px'>
+        <defs>
+          <image id='a_n' x='0' y='0' width='8' height='8' xlink:href='./a_n.png'/>
+          <image id='a_o' x='0' y='0' width='8' height='8' xlink:href='./a_o.png' filter='url(#Add)'/>
+        </defs>
+        <g id='a'>
+          <defs><g id='a_f'><use xlink:href='#a_o'>
+            <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;0.5;1' values='1;0;1' repeatDur='indefinite'/>
+          </use></g></defs>
+          <g id='a_over'><use xlink:href='#a_n'/><use xlink:href='#a_o'>
+            <animate attributeName='opacity' begin='0' dur='0.2' keyTimes='0;1' values='0;1' fill='freeze'/>
+          </use></g>
+          <g id='a_focus'><use xlink:href='#a_n'/><use xlink:href='#a_f'/></g>
+          <ui:button id='a_btn' x='0' y='0' width='8' height='8' off_focus='#a_focus' off_over='#a_over'/>
+        </g>
+        </svg>";
+
     #[test]
     fn a_button_shows_its_state_group_through_the_scale_wrapper() {
         let screen = format::screen::parse(SCREEN).unwrap();
@@ -158,17 +218,35 @@ mod tests {
             add,
         };
         assert_eq!(
-            resolve(&screen, |_| "off"),
+            resolve(&screen, |_| ("off", 0.0)),
             vec![frame.clone(), a("./a_n.png", false)]
         );
         assert_eq!(
             resolve(&screen, |id| if id == "a_btn" {
-                "off_focus"
+                ("off_focus", 0.0)
             } else {
-                "off"
+                ("off", 0.0)
             }),
             vec![frame, a("./a_n.png", false), a("./a_o.png", true)]
         );
-        assert_eq!(resolve(&screen, |_| "off_over").len(), 2);
+        assert_eq!(resolve(&screen, |_| ("off_over", 0.0)).len(), 2);
+    }
+
+    #[test]
+    fn a_focus_blink_and_an_over_fade_follow_their_animates() {
+        let screen = format::screen::parse(ANIMATED).unwrap();
+        let glow = |state, seconds| {
+            resolve(&screen, |_| (state, seconds))
+                .iter()
+                .find(|placed| placed.add)
+                .map(|placed| placed.opacity)
+        };
+        assert_eq!(glow("off_focus", 0.0), Some(1.0));
+        assert_eq!(glow("off_focus", 0.25), Some(0.5));
+        assert_eq!(glow("off_focus", 0.5), Some(0.0));
+        assert_eq!(glow("off_focus", 1.75), Some(0.5));
+        assert_eq!(glow("off_over", 0.0), Some(0.0));
+        assert_eq!(glow("off_over", 0.1), Some(0.5));
+        assert_eq!(glow("off_over", 3.0), Some(1.0));
     }
 }
