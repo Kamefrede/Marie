@@ -88,7 +88,9 @@ fn vorbis_voice_and_bgm_decode_to_pinned_pcm() {
     ];
     let mut pcm = Vec::new();
     let found = expected.map(|(path, ..)| {
-        let format = codec::decode_vorbis(&sample(path), &mut pcm).unwrap();
+        pcm.clear();
+        let format =
+            codec::decode_vorbis(&sample(path), |samples| pcm.extend_from_slice(samples)).unwrap();
         (
             path,
             format.rate,

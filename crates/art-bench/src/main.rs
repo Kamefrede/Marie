@@ -22,7 +22,8 @@
 //!   worker: the library is one unit) or `gpu-bc` (`.bc`: BC1 or BC3 blocks copied as they are, the GPU samples them).
 //!   Sets are named in `art_bench::scene::archive_set`.
 //! - `audio FILE DECODER`: decodes a whole file, `symphonia` for an archive path in the mounted set, or
-//!   `sceaudiodec-aac` / `sceaudiodec-mp3` for a `tools bench-prep` file, and reports the speed as x realtime.
+//!   `sceaudiodec-aac` / `sceaudiodec-mp3` for a `tools bench-prep` file, and reports the speed as x realtime. Both
+//!   decode frame by frame and count the samples without keeping them, as streamed music would.
 //! - `movie FILE SECONDS`: plays the H.264 MP4 `FILE` through `SceAvPlayer` for up to `SECONDS`, reading it through
 //!   file-replacement callbacks, and draws each decoded frame letterboxed through a `YVU420P2_CSC1` texture pointed
 //!   at the decoder frame. Reports frames shown, late and skipped, the p50/p99 of taking a frame, of submitting its
@@ -709,10 +710,8 @@ mod vita {
         let mut samples = 0_u64;
         let (rate, channels) = match decoder {
             "symphonia" => {
-                let mut pcm = Vec::new();
-                let format =
-                    codec::decode_vorbis(&bytes, &mut pcm).map_err(|error| error.to_string())?;
-                samples = pcm.len() as u64;
+                let format = codec::decode_vorbis(&bytes, |packet| samples += packet.len() as u64)
+                    .map_err(|error| error.to_string())?;
                 (format.rate, u32::from(format.channels))
             }
             "sceaudiodec-aac" | "sceaudiodec-mp3" => {

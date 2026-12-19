@@ -317,7 +317,7 @@ fn audio(out: &Path, ogg: &Path) -> Result<Vec<serde_json::Value>, String> {
 
     let mut pcm = Vec::new();
     let started = Instant::now();
-    let format = codec::decode_vorbis(&file, &mut pcm)
+    let format = codec::decode_vorbis(&file, |samples| pcm.extend_from_slice(samples))
         .map_err(|error| format!("{}: {error}", ogg.display()))?;
     let decode_us = started.elapsed().as_micros();
     let mut lines = vec![json!({

@@ -38,7 +38,7 @@ echo "movie movies/title1.mp4 10"
 echo "movie movies/mv_07.silent-aac.mp4 11"
 echo "movie movies/mv_07.mp4 11"
 
-echo "# Audio last: a crash here keeps every step above. symphonia last of all: it decodes bgm/54 whole into memory."
+echo "# Audio last: a crash here keeps every step above. symphonia last of all."
 echo "audio audio/54.aac sceaudiodec-aac"
 echo "audio audio/54.mp3 sceaudiodec-mp3"
 echo "audio $bgm symphonia"

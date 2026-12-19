@@ -1,5 +1,6 @@
 //! Pure-Rust decoders for the game's media: PNG and WebP pictures to RGBA8, Ogg Vorbis to interleaved 16-bit PCM.
-//! Each decodes into a buffer the caller owns and reuses, so a steady stream of tiles allocates nothing.
+//! Pictures decode into a buffer the caller owns and reuses, so a steady stream of tiles allocates nothing; Vorbis
+//! streams to a callback one packet at a time.
 
 use std::fmt;
 use std::io::Cursor;
@@ -135,12 +136,13 @@ pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<Image, Error> {
     Ok(image)
 }
 
-/// Decodes a whole Ogg Vorbis file into `pcm`, replacing its contents.
+/// Decodes an Ogg Vorbis file packet by packet, handing each packet's interleaved samples to `on_packet`. Memory
+/// stays at one packet's samples, however long the track.
 ///
 /// # Errors
 ///
 /// When the file holds no Vorbis track or a packet fails to decode.
-pub fn decode_vorbis(file: &[u8], pcm: &mut Vec<i16>) -> Result<Pcm, Error> {
+pub fn decode_vorbis(file: &[u8], mut on_packet: impl FnMut(&[i16])) -> Result<Pcm, Error> {
     let source = MediaSourceStream::new(
         Box::new(Cursor::new(file)),
         MediaSourceStreamOptions::default(),
@@ -162,16 +164,16 @@ pub fn decode_vorbis(file: &[u8], pcm: &mut Vec<i16>) -> Result<Pcm, Error> {
         .ok_or(Error::Unsupported("ogg: no audio codec parameters"))?;
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())?;
-    pcm.clear();
+    let mut samples = Vec::new();
     let mut spec = None;
     while let Some(packet) = format.next_packet()? {
         if packet.track_id != track_id {
             continue;
         }
         let frames = decoder.decode(&packet)?;
-        let start = pcm.len();
-        pcm.resize(start + frames.samples_interleaved(), 0);
-        frames.copy_to_slice_interleaved(&mut pcm[start..]);
+        samples.resize(frames.samples_interleaved(), 0);
+        frames.copy_to_slice_interleaved(&mut samples);
+        on_packet(&samples);
         spec.get_or_insert_with(|| frames.spec().clone());
     }
     let spec = spec.ok_or(Error::Unsupported("ogg: no audio packets"))?;
