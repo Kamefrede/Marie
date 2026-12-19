@@ -1,0 +1,148 @@
+//! Picture SVGs, which the PC looks up before `.dzi`.
+//!
+//! `data4`'s picture SVGs seen so far are one solid rectangle (`white`, `black`) or a wrapper that places one sibling
+//! `.dzi` under a group transform.
+
+use crate::tf::{Frame, Transform};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Picture<'a> {
+    /// The first `<rect>`'s fill, opaque.
+    Fill([u8; 4]),
+    /// One `<image>` on a `canvas`-sized page, scaled evenly by `scale` then moved by `offset` (its own `x`/`y`
+    /// folded in).
+    Image {
+        canvas: [f32; 2],
+        href: &'a str,
+        scale: f32,
+        offset: [f32; 2],
+    },
+}
+
+/// Reads either shape; anything else is `None`.
+#[must_use]
+pub fn picture(bytes: &[u8]) -> Option<Picture<'_>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if let Some(rect) = element(text, "rect") {
+        return colour(attribute(rect, "fill")?.trim()).map(Picture::Fill);
+    }
+    let svg = element(text, "svg")?;
+    let canvas = [
+        attribute(svg, "width")?.parse().ok()?,
+        attribute(svg, "height")?.parse().ok()?,
+    ];
+    let image = element(text, "image")?;
+    let group = match element(text, "g").and_then(|group| attribute(group, "transform")) {
+        Some(list) => match Frame::parse(0, list).ok()? {
+            Frame::Affine(transform) => transform,
+            Frame::Position(_) => return None,
+        },
+        None => Transform::IDENTITY,
+    };
+    let at = |name| attribute(image, name).map_or(Some(0.0), |value| value.parse::<f32>().ok());
+    let (x, y) = (at("x")?, at("y")?);
+    let [scale, scale_y] = group.scale;
+    if (scale - scale_y).abs() > f32::EPSILON {
+        return None;
+    }
+    Some(Picture::Image {
+        canvas,
+        href: attribute(image, "xlink:href")?,
+        scale,
+        offset: [
+            scale.mul_add(x, group.offset[0]),
+            scale.mul_add(y, group.offset[1]),
+        ],
+    })
+}
+
+/// The attribute text of the first `<name …>` element.
+fn element<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = text;
+    loop {
+        let start = rest.find('<')? + 1;
+        rest = &rest[start..];
+        let Some(tail) = rest.strip_prefix(name) else {
+            continue;
+        };
+        if tail.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
+            return Some(&tail[..tail.find('>')?]);
+        }
+    }
+}
+
+fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = element;
+    while let Some(at) = rest.find(name) {
+        let before = rest[..at].chars().next_back();
+        rest = &rest[at + name.len()..];
+        if !before.is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let Some(tail) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let tail = tail.trim_start();
+        let quote = tail.chars().next().filter(|&c| c == '"' || c == '\'')?;
+        let (value, _) = tail[1..].split_once(quote)?;
+        return Some(value);
+    }
+    None
+}
+
+fn colour(value: &str) -> Option<[u8; 4]> {
+    match value {
+        "black" => return Some([0, 0, 0, 255]),
+        "white" => return Some([255, 255, 255, 255]),
+        _ => {}
+    }
+    let hex = value.strip_prefix('#')?;
+    let digits: Vec<u8> = hex
+        .chars()
+        .map(|c| c.to_digit(16).and_then(|d| u8::try_from(d).ok()))
+        .collect::<Option<_>>()?;
+    match *digits.as_slice() {
+        [r, g, b] => Some([r * 17, g * 17, b * 17, 255]),
+        [r1, r0, g1, g0, b1, b0] => Some([r1 * 16 + r0, g1 * 16 + g0, b1 * 16 + b0, 255]),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Picture, picture};
+
+    #[test]
+    fn reads_named_and_hex_fills() {
+        let svg = |rect: &str| format!("<svg width='1024' height='576'>{rect}</svg>");
+        assert_eq!(
+            picture(svg(r#"<rect width="100%" height="100%" fill="white"/>"#).as_bytes()),
+            Some(Picture::Fill([255; 4]))
+        );
+        assert_eq!(
+            picture(svg("<rect fill = '#102030' x='0'/>").as_bytes()),
+            Some(Picture::Fill([0x10, 0x20, 0x30, 255]))
+        );
+        assert_eq!(
+            picture(svg("<rect fill='#fff'/>").as_bytes()),
+            Some(Picture::Fill([255; 4]))
+        );
+        assert_eq!(picture(svg("<rect stroke-fill='red'/>").as_bytes()), None);
+    }
+
+    #[test]
+    fn reads_a_wrapped_image() {
+        let svg = "<svg width='800' height='600'><defs><filter id='Add'><feBlend mode='screen'/></filter></defs>\
+                   <g transform='scale(0.5) translate(4 0)'><image id='image' x='2' y='6' width='1600' \
+                   height='1200' xlink:href='./p.dzi'/></g></svg>";
+        assert_eq!(
+            picture(svg.as_bytes()),
+            Some(Picture::Image {
+                canvas: [800.0, 600.0],
+                href: "./p.dzi",
+                scale: 0.5,
+                offset: [3.0, 3.0],
+            })
+        );
+    }
+}

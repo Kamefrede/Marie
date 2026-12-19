@@ -118,3 +118,32 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
         .collect();
     assert_eq!(sources, [Source::Texture(TILE)]);
 }
+
+/// Pictures with no masks at all, like the PC's missing `masuk7`.
+struct NoMasks;
+
+impl Pictures for NoMasks {
+    fn picture(&mut self, name: &str) -> Result<Layer, String> {
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<TextureId, String> {
+        Err(format!("mask {name} not found"))
+    }
+}
+
+#[test]
+fn a_missing_mask_fades_evenly_and_is_counted() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, &[], Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+
+    let first = engine.step(&mut tags, &mut NoMasks).unwrap();
+    assert_eq!(engine.changes.len(), 1, "the change still happens");
+    assert_eq!(engine.missing, []);
+    assert_eq!(engine.missing_masks, [(0, "mask m not found".to_owned())]);
+    assert_eq!(first.passes[0].quads.len(), 0, "no mask in the capture");
+    let fade = first.passes[1].quads.last().unwrap();
+    assert_eq!(fade.program, Program::Texture);
+    assert!((fade.colour[3] - 1.0).abs() < f32::EPSILON);
+}

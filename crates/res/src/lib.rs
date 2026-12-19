@@ -3,6 +3,7 @@
 //! Times are microseconds on the caller's clock.
 
 pub mod pack;
+pub mod picture;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

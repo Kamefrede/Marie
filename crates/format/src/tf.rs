@@ -11,7 +11,7 @@ pub struct Transform {
 }
 
 impl Transform {
-    const IDENTITY: Self = Self {
+    pub(crate) const IDENTITY: Self = Self {
         scale: [1.0, 1.0],
         offset: [0.0, 0.0],
     };
@@ -48,7 +48,7 @@ pub enum Frame {
 }
 
 impl Frame {
-    fn parse(line: usize, text: &str) -> Result<Self, TextError> {
+    pub(crate) fn parse(line: usize, text: &str) -> Result<Self, TextError> {
         let bad = TextError {
             line,
             what: "bad transform",

@@ -13,14 +13,15 @@ use engine::{Engine, Pictures};
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
+use format::svg;
 use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
+use res::picture::{self, Kind};
 use res::{Source as _, Storage, Vfs};
-use scene::{Content, Layer, Tween};
+use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
 /// The recorder's save tree starts with `g_ex = 1` (the route-clear gate); the reference runs with it set.
 const START_GLOBALS: &[(&str, u32)] = &[("g_ex", 1)];
-const PICTURE_DIRS: [&str; 2] = ["data/picture/event", "data/picture/bg"];
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
 /// The picture area: 960x540, 2 px below the top of the 544 px display (architecture §2.5, an assumption).
@@ -74,12 +75,69 @@ impl Loader {
     }
 
     fn load_picture(&mut self, name: &str) -> Result<Layer, String> {
-        let path = PICTURE_DIRS
-            .iter()
-            .map(|dir| format!("{dir}/{name}.dzi"))
-            .find(|path| self.vfs.lookup(path).is_some())
+        let (path, kind) = picture::find(name, |path| self.vfs.lookup(path).is_some())
             .ok_or_else(|| format!("picture {name} not found"))?;
-        let bytes = self.read(&path)?;
+        match kind {
+            Kind::Svg => self.load_svg(&path),
+            Kind::Png => {
+                let image = codec::decode_png(&self.read(&path)?, &mut self.rgba)
+                    .map_err(|error| format!("{path}: {error}"))?;
+                let tile = Tile {
+                    texture: self.upload(image.width, image.height)?,
+                    x: 0,
+                    y: 0,
+                    width: image.width,
+                    height: image.height,
+                };
+                Ok(fit(vec![tile], to_f32(image.width), to_f32(image.height)))
+            }
+            Kind::Dzi => {
+                let (tiles, width, height) = self.load_dzi(&path)?;
+                Ok(fit(tiles, to_f32(width), to_f32(height)))
+            }
+            Kind::Movie => Err(format!("movie layer, not yet: {path}")),
+        }
+    }
+
+    fn load_svg(&mut self, path: &str) -> Result<Layer, String> {
+        let bytes = self.read(path)?;
+        let shape =
+            svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
+        let (canvas, href, placement) = match shape {
+            svg::Picture::Fill(fill) => {
+                return Ok(Layer {
+                    content: Content::Fill(fill),
+                    scale: 1.0,
+                    offset: [0.0, 0.0],
+                    opacity: Tween::constant(1.0),
+                });
+            }
+            svg::Picture::Image {
+                canvas,
+                href,
+                scale,
+                offset,
+            } => (canvas, href, (scale, offset)),
+        };
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let image = format!("{dir}/{}", href.trim_start_matches("./"));
+        let (tiles, _, _) = self.load_dzi(&image)?;
+        let page = fit(Vec::new(), canvas[0], canvas[1]);
+        let [left, top] = page.offset;
+        Ok(Layer {
+            content: Content::Picture(tiles),
+            scale: page.scale * placement.0,
+            offset: [
+                page.scale.mul_add(placement.1[0], left),
+                page.scale.mul_add(placement.1[1], top),
+            ],
+            opacity: Tween::constant(1.0),
+        })
+    }
+
+    /// The tiles of `path`'s level [`LEVEL`], and the picture's width and height.
+    fn load_dzi(&mut self, path: &str) -> Result<(Vec<Tile>, u32, u32), String> {
+        let bytes = self.read(path)?;
         let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
         let level = dzi
             .levels
@@ -87,19 +145,24 @@ impl Loader {
             .ok_or_else(|| format!("{path} has no level {LEVEL}"))?;
         let mut failure = None;
         let tiles = scene::picture(level, PITCH, |tile| {
-            self.tile(&dzi::tile_stem(&path, tile))
+            self.tile(&dzi::tile_stem(path, tile))
                 .map_err(|error| failure = Some(error))
                 .ok()
         })
         .map_err(|tile| failure.unwrap_or_else(|| format!("tile {tile}")))?;
-        let scale = to_f32(WIDTH) / to_f32(dzi.width);
-        let top = AREA_TOP - (to_f32(dzi.height).mul_add(scale, -AREA_HEIGHT)) / 2.0;
-        Ok(Layer {
-            content: Content::Picture(tiles),
-            scale,
-            offset: [0.0, top],
-            opacity: Tween::constant(1.0),
-        })
+        Ok((tiles, dzi.width, dzi.height))
+    }
+}
+
+/// A page of `width` by `height` fit to the display's width and centred in the picture area.
+fn fit(tiles: Vec<Tile>, width: f32, height: f32) -> Layer {
+    let scale = to_f32(WIDTH) / width;
+    let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
+    Layer {
+        content: Content::Picture(tiles),
+        scale,
+        offset: [0.0, top],
+        opacity: Tween::constant(1.0),
     }
 }
 
@@ -217,6 +280,11 @@ fn run(data4: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
         }
     };
     writer.finish().map_err(|error| error.to_string())?;
+    summarise(&engine, &end);
+    Ok(())
+}
+
+fn summarise(engine: &Engine<'_>, end: &str) {
     println!(
         "stopped at frame {}: {end}; {} picture changes, {} missing",
         engine.frame,
@@ -226,10 +294,12 @@ fn run(data4: &Path, out: &Path, max_frames: u64) -> Result<(), String> {
     for (frame, error) in &engine.missing {
         println!("missing at frame {frame}: {error}");
     }
+    for (frame, error) in &engine.missing_masks {
+        println!("mask missing at frame {frame}, fading evenly: {error}");
+    }
     for (unknown, count) in &engine.natives.unknown {
         println!("not taken: {unknown:?} x{count}");
     }
-    Ok(())
 }
 
 fn main() -> ExitCode {

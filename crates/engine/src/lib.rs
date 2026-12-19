@@ -68,6 +68,8 @@ pub struct Engine<'a> {
     pub changes: Vec<Change>,
     /// Picture changes the platform could not supply, with the reason.
     pub missing: Vec<(u64, String)>,
+    /// Masks the platform could not supply; the change fades evenly instead, as the PC carries on without them.
+    pub missing_masks: Vec<(u64, String)>,
     /// Set when the script stops; later frames draw the scene as it was left.
     pub end: Option<End>,
 }
@@ -105,6 +107,7 @@ impl<'a> Engine<'a> {
             title_done: false,
             changes: Vec::new(),
             missing: Vec::new(),
+            missing_masks: Vec::new(),
             end: None,
         })
     }
@@ -170,14 +173,19 @@ impl<'a> Engine<'a> {
                     } else {
                         pictures.picture(&src)
                     };
-                    let mask = mask.map(|name| pictures.mask(&name)).transpose();
-                    let (layer, mask) = match (layer, mask) {
-                        (Ok(layer), Ok(mask)) => (layer, mask),
-                        (Err(error), _) | (_, Err(error)) => {
+                    let layer = match layer {
+                        Ok(layer) => layer,
+                        Err(error) => {
                             self.missing.push((self.frame, error));
                             continue;
                         }
                     };
+                    let mask = mask.and_then(|name| {
+                        pictures
+                            .mask(&name)
+                            .map_err(|error| self.missing_masks.push((self.frame, error)))
+                            .ok()
+                    });
                     let duration = Micros::from(ms) * 1000;
                     self.scene.begin_overlap(time, duration, OVERLAP_SLOT, mask);
                     self.scene.layers.push(layer);
