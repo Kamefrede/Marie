@@ -7,6 +7,7 @@
 //! ```text
 //! <scaled ms> click <window class> <x> <y>   x, y in the engine's 1024x600 logical screen
 //! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
+//! <scaled ms> command <window class> <menu command id>
 //! every <period scaled ms> <first scaled ms> <last scaled ms> <click or key line without its time>
 //! on-log "<engine log line>" [options] <click or key line without its time>
 //! on-tag <tag kind> [options] <click or key line without its time>
@@ -15,7 +16,8 @@
 //! on-hook <hook event> [options] <click or key line without its time>
 //! ```
 //!
-//! `every` repeats one input from the first time to the last at the period.
+//! `every` repeats one input from the first time to the last at the period. `command` posts the `WM_COMMAND` a menu
+//! item sends, such as quick save (40040, `research/pc-reference-hooks.md`, "Booting from a save").
 //!
 //! The `on-` lines fire each time their event happens, so they follow the engine whatever its startup time (run 10
 //! logged "enable cancel" at 2.7 s real, run 12 at 7.3 s). `on-log` matches a whole debug-log line exactly, `on-tag`
@@ -96,7 +98,7 @@ use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetClientRect, GetParent, GetWindowThreadProcessId, PostMessageW,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
 use crate::{iat, reveal, trace};
@@ -145,6 +147,7 @@ enum Action {
         keys: Vec<(u16, u16)>,
         hold: Duration,
     },
+    Command(u16),
 }
 
 struct Input {
@@ -205,9 +208,14 @@ fn parse_line(line: &str) -> Result<Input, String> {
                 },
             )
         }
+        [time, "command", window, id] => (
+            time,
+            window,
+            Action::Command(id.parse().map_err(|_| format!("not a command id: {id}"))?),
+        ),
         _ => {
             return Err(
-                "expected `<ms> click <class> <x> <y>` or `<ms> key <class> <key>[+<key>...] [hold ms]`"
+                "expected `<ms> click <class> <x> <y>`, `<ms> key <class> <key>[+<key>...] [hold ms]` or `<ms> command <class> <id>`"
                     .to_owned(),
             );
         }
@@ -919,6 +927,12 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
                 hold.as_millis()
             ));
         }
+        Action::Command(id) => {
+            let ok = send(window, WM_COMMAND, usize::from(*id), 0);
+            trace::event(&format!(
+                "{head},\"action\":\"command\",\"id\":{id},\"ok\":{ok}"
+            ));
+        }
     }
 }
 
@@ -948,6 +962,9 @@ mod tests {
                 Duration::from_secs(2)
             )
         );
+
+        let command = parse("5000 command APP 40040\n").expect("valid plan").timed;
+        assert!(matches!(command[0].action, Action::Command(40040)));
 
         let error = parse("1000 click APP 1 1\n2000 key APP shift+f13\n").err();
         assert_eq!(error.as_deref(), Some("line 2: unknown key: f13"));
