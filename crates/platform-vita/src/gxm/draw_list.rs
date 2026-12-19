@@ -1,0 +1,541 @@
+//! [`gfx::Renderer`] on the GXM renderer: draw lists into the display buffers and capture slots.
+//!
+//! The programs are Sony's compiler's output (`tools/build-shaders-vita3k.sh`): open-shacccg refuses a varying
+//! beyond the texture coordinate and any arithmetic on a sampled texel.
+
+use std::collections::HashMap;
+
+use vitasdk_sys::{
+    SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FUNC_ADD,
+    SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_MASK_A, SCE_GXM_COLOR_SURFACE_LINEAR,
+    SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_INDEX_FORMAT_U16, SCE_GXM_INDEX_SOURCE_INDEX_16BIT,
+    SCE_GXM_MULTISAMPLE_NONE, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SceGxmBlendInfo,
+    SceGxmColorSurface, SceGxmFragmentProgram, SceGxmProgram, SceGxmRenderTarget,
+    SceGxmRenderTargetParams, SceGxmShaderPatcherId, SceGxmSyncObject, SceGxmTexture,
+    SceGxmVertexAttribute, SceGxmVertexProgram, SceGxmVertexStream, sceGxmBeginScene,
+    sceGxmColorSurfaceInit, sceGxmCreateRenderTarget, sceGxmDestroyRenderTarget,
+    sceGxmDisplayQueueAddEntry, sceGxmDraw, sceGxmEndScene, sceGxmSetFragmentProgram,
+    sceGxmSetFragmentTexture, sceGxmSetVertexProgram, sceGxmSetVertexStream,
+    sceGxmShaderPatcherCreateFragmentProgram, sceGxmShaderPatcherCreateVertexProgram,
+    sceGxmShaderPatcherRegisterProgram, sceGxmShaderPatcherReleaseFragmentProgram,
+    sceGxmShaderPatcherReleaseVertexProgram, sceGxmShaderPatcherUnregisterProgram,
+};
+
+use super::{
+    BUFFERS, DisplayData, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, TexelFormat, UID_INVALID,
+    WIDTH, alpha_over, checked_program, linear_texture, resource_index, set_sampler, to_words,
+};
+use crate::memory::{GpuBlock, Kind, Mapping};
+use crate::{Error, check};
+use gfx::{Blend, CaptureSlot, DrawList, Program, Quad, Source, Target, TextureId};
+
+const VERTEX_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_v.gxp");
+const TEXTURE_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_texture_f.gxp");
+const MASK_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_mask_f.gxp");
+const RED_ALPHA_GXP: &[u8] =
+    include_bytes!("../../../vita-app/shaders/shacccg/gfx_red_alpha_f.gxp");
+/// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter: as render-wgpu.
+const VERTEX_FLOATS: usize = 9;
+const QUAD_BYTES: usize = 4 * VERTEX_FLOATS * 4;
+/// Vertex memory for this many quads a frame; a full-size picture change draws under 100.
+const MAX_QUADS: usize = 2048;
+const WHITE_SIDE: u32 = 8;
+
+/// Which fragment program a quad uses, and the blend its patched program was built with.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Fragment {
+    Texture,
+    Mask,
+    RedAsAlpha,
+}
+
+/// How a patched fragment program blends: one of [`Blend`], or the opaque write that clears a target.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Write {
+    Blend(Blend),
+    Opaque,
+}
+
+/// One capture slot: a display-sized colour surface in video memory, its own render target, and a texture over
+/// the same memory.
+struct Capture {
+    surface: SceGxmColorSurface,
+    target: *mut SceGxmRenderTarget,
+    texture: SceGxmTexture,
+    _memory: GpuBlock,
+}
+
+/// What the draw-list renderer adds to [`Renderer`], made on its first use.
+pub(super) struct DrawListState {
+    /// The GXP words stay alive while the patcher holds them registered: vertex first, then one per [`Fragment`].
+    gxp: Vec<Vec<u32>>,
+    ids: Vec<SceGxmShaderPatcherId>,
+    vertex: *mut SceGxmVertexProgram,
+    fragments: HashMap<(Fragment, Write), *mut SceGxmFragmentProgram>,
+    /// The sampler unit of `tex` in each fragment program.
+    units: HashMap<Fragment, u32>,
+    textures: Vec<(SceGxmTexture, GpuBlock)>,
+    captures: HashMap<CaptureSlot, Capture>,
+    white: SceGxmTexture,
+    vertices: GpuBlock,
+}
+
+impl Renderer {
+    fn draw_list_state(&mut self) -> Result<&mut DrawListState, Error> {
+        if self.draw_list.is_none() {
+            let state = self.new_draw_list_state()?;
+            self.draw_list = Some(state);
+        }
+        self.draw_list
+            .as_mut()
+            .ok_or(Error::Invalid("draw-list state missing"))
+    }
+
+    fn new_draw_list_state(&mut self) -> Result<DrawListState, Error> {
+        let mut state = DrawListState {
+            gxp: [VERTEX_GXP, TEXTURE_GXP, MASK_GXP, RED_ALPHA_GXP]
+                .map(to_words)
+                .into(),
+            ids: Vec::new(),
+            vertex: core::ptr::null_mut(),
+            fragments: HashMap::new(),
+            units: HashMap::new(),
+            textures: Vec::new(),
+            captures: HashMap::new(),
+            // SAFETY: SceGxmTexture is plain words; it is initialised below before use.
+            white: unsafe { core::mem::zeroed() },
+            vertices: GpuBlock::new(Kind::Uncached, MAX_QUADS * QUAD_BYTES, Mapping::Read)?,
+        };
+        for program in &state.gxp {
+            let header = checked_program(program)?;
+            let mut id = core::ptr::null_mut();
+            // SAFETY: `header` passed sceGxmProgramCheck and lives in `state` until Drop unregisters it.
+            check("sceGxmShaderPatcherRegisterProgram", unsafe {
+                sceGxmShaderPatcherRegisterProgram(self.patcher, header, &raw mut id)
+            })?;
+            state.ids.push(id);
+        }
+        let vertex_header = state.gxp[0].as_ptr().cast::<SceGxmProgram>();
+        let attribute =
+            |name, offset: u16, components: u8| -> Result<SceGxmVertexAttribute, Error> {
+                Ok(SceGxmVertexAttribute {
+                    streamIndex: 0,
+                    offset,
+                    format: u8::try_from(vitasdk_sys::SCE_GXM_ATTRIBUTE_FORMAT_F32).unwrap_or(0),
+                    componentCount: components,
+                    regIndex: resource_index(vertex_header, name)?,
+                })
+            };
+        let attributes = [
+            attribute(c"aPosition", 0, 2)?,
+            attribute(c"aTexcoord", 8, 2)?,
+            attribute(c"aColour", 16, 4)?,
+            attribute(c"aParameter", 32, 1)?,
+        ];
+        let stream = SceGxmVertexStream {
+            stride: u16::try_from(VERTEX_FLOATS * 4).unwrap_or(0),
+            indexSource: u16::try_from(SCE_GXM_INDEX_SOURCE_INDEX_16BIT).unwrap_or(0),
+        };
+        // SAFETY: the vertex id is registered, the arrays hold the counts passed, and the out-pointer is valid.
+        check("sceGxmShaderPatcherCreateVertexProgram", unsafe {
+            sceGxmShaderPatcherCreateVertexProgram(
+                self.patcher,
+                state.ids[0],
+                attributes.as_ptr(),
+                4,
+                &raw const stream,
+                1,
+                &raw mut state.vertex,
+            )
+        })?;
+        for (fragment, index) in [
+            (Fragment::Texture, 1),
+            (Fragment::Mask, 2),
+            (Fragment::RedAsAlpha, 3),
+        ] {
+            let header = state.gxp[index].as_ptr().cast::<SceGxmProgram>();
+            state
+                .units
+                .insert(fragment, u32::from(resource_index(header, c"tex")?));
+        }
+        let mut white = GpuBlock::new(
+            Kind::Uncached,
+            TexelFormat::A8B8G8R8.bytes(WHITE_SIDE, WHITE_SIDE),
+            Mapping::Read,
+        )?;
+        white.write(0, &[255; (WHITE_SIDE * WHITE_SIDE * 4) as usize])?;
+        state.white = linear_texture(white.base(), TexelFormat::A8B8G8R8, WHITE_SIDE, WHITE_SIDE)?;
+        state.textures.push((state.white, white));
+        Ok(state)
+    }
+
+    fn fragment_program(
+        &mut self,
+        fragment: Fragment,
+        write: Write,
+    ) -> Result<*mut SceGxmFragmentProgram, Error> {
+        let patcher = self.patcher;
+        let state = self.draw_list_state()?;
+        if let Some(&program) = state.fragments.get(&(fragment, write)) {
+            return Ok(program);
+        }
+        let index = match fragment {
+            Fragment::Texture => 1,
+            Fragment::Mask => 2,
+            Fragment::RedAsAlpha => 3,
+        };
+        let blend = blend_info(write);
+        let mut program = core::ptr::null_mut();
+        // SAFETY: the fragment id is registered, the vertex header is the registered vertex GXP, and the
+        // out-pointer is valid.
+        check("sceGxmShaderPatcherCreateFragmentProgram", unsafe {
+            sceGxmShaderPatcherCreateFragmentProgram(
+                patcher,
+                state.ids[index],
+                SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                SCE_GXM_MULTISAMPLE_NONE,
+                &raw const blend,
+                state.gxp[0].as_ptr().cast(),
+                &raw mut program,
+            )
+        })?;
+        state.fragments.insert((fragment, write), program);
+        Ok(program)
+    }
+
+    fn capture(&mut self, slot: CaptureSlot) -> Result<&Capture, Error> {
+        let state = self.draw_list_state()?;
+        if let std::collections::hash_map::Entry::Vacant(entry) = state.captures.entry(slot) {
+            entry.insert(new_capture()?);
+        }
+        state
+            .captures
+            .get(&slot)
+            .ok_or(Error::Invalid("capture slot missing"))
+    }
+
+    fn draw_pass(
+        &mut self,
+        target: Target,
+        quads: &[Quad],
+        first_quad: usize,
+    ) -> Result<(), Error> {
+        let back = (self.front + 1) % BUFFERS;
+        let (render_target, sync, surface): (_, *mut SceGxmSyncObject, *const SceGxmColorSurface) =
+            match target {
+                Target::Display => (
+                    self.target,
+                    self.syncs[back],
+                    &raw const self.surfaces[back],
+                ),
+                Target::Capture(slot) => {
+                    let capture = self.capture(slot)?;
+                    (
+                        capture.target,
+                        core::ptr::null_mut(),
+                        &raw const capture.surface,
+                    )
+                }
+            };
+        // SAFETY: every handle is live; the surface belongs to the target drawn, and the depth/stencil surface is
+        // the renderer's own.
+        check("sceGxmBeginScene", unsafe {
+            sceGxmBeginScene(
+                self.context,
+                0,
+                render_target,
+                core::ptr::null(),
+                core::ptr::null_mut(),
+                sync,
+                surface,
+                &raw const self.depth_stencil,
+            )
+        })?;
+        let drawn = self.draw_quads(quads, first_quad);
+        // SAFETY: a scene is open on this context; null notifications mean "none".
+        let ended = check("sceGxmEndScene", unsafe {
+            sceGxmEndScene(self.context, core::ptr::null(), core::ptr::null())
+        });
+        drawn?;
+        ended?;
+        if target != Target::Display {
+            return Ok(());
+        }
+        let data = DisplayData {
+            base: self.blocks[back].base(),
+        };
+        // SAFETY: both sync objects are live; GXM copies `data` before returning.
+        check("sceGxmDisplayQueueAddEntry", unsafe {
+            sceGxmDisplayQueueAddEntry(
+                self.syncs[self.front],
+                self.syncs[back],
+                (&raw const data).cast(),
+            )
+        })?;
+        self.front = back;
+        Ok(())
+    }
+
+    /// Draws the clear quad (the pass's clear colour is in its vertices), then `quads`, whose vertices sit in the vertex block from quad `first_quad + 1` on.
+    fn draw_quads(&mut self, quads: &[Quad], first_quad: usize) -> Result<(), Error> {
+        self.set_viewport();
+        let clear_program = self.fragment_program(Fragment::Texture, Write::Opaque)?;
+        let white = self.draw_list_state()?.white;
+        self.draw_one(clear_program, Fragment::Texture, &white, first_quad)?;
+        for (index, quad) in (first_quad + 1..).zip(quads) {
+            let fragment = match quad.program {
+                Program::Texture => Fragment::Texture,
+                Program::Mask { .. } => Fragment::Mask,
+                Program::RedAsAlpha => Fragment::RedAsAlpha,
+            };
+            let program = self.fragment_program(fragment, Write::Blend(quad.blend))?;
+            let texture = self.source_texture(quad.source)?;
+            self.draw_one(program, fragment, &texture, index)?;
+        }
+        Ok(())
+    }
+
+    fn source_texture(&mut self, source: Source) -> Result<SceGxmTexture, Error> {
+        match source {
+            Source::Texture(TextureId(index)) => usize::try_from(index)
+                .ok()
+                .and_then(|index| self.draw_list_state().ok()?.textures.get(index + 1))
+                .map(|(texture, _)| *texture)
+                .ok_or(Error::Invalid("unknown texture")),
+            Source::Capture(slot) => self
+                .draw_list_state()?
+                .captures
+                .get(&slot)
+                .map(|capture| capture.texture)
+                .ok_or(Error::Invalid("capture slot sampled before it was drawn")),
+        }
+    }
+
+    fn draw_one(
+        &mut self,
+        program: *mut SceGxmFragmentProgram,
+        fragment: Fragment,
+        texture: &SceGxmTexture,
+        quad: usize,
+    ) -> Result<(), Error> {
+        let context = self.context;
+        let indices = self.indices;
+        let state = self.draw_list_state()?;
+        let unit = state.units[&fragment];
+        // SAFETY: `quad` lies within the vertex block, checked when its vertices were written.
+        let vertices = unsafe { state.vertices.base().cast::<u8>().add(quad * QUAD_BYTES) };
+        // SAFETY: a scene is open on this live context; the programs, vertices, texture and indices live in memory
+        // the renderer owns, mapped for GPU reads.
+        unsafe {
+            sceGxmSetVertexProgram(context, state.vertex);
+            sceGxmSetFragmentProgram(context, program);
+            check(
+                "sceGxmSetVertexStream",
+                sceGxmSetVertexStream(context, 0, vertices.cast()),
+            )?;
+            check(
+                "sceGxmSetFragmentTexture",
+                sceGxmSetFragmentTexture(context, unit, texture),
+            )?;
+            check(
+                "sceGxmDraw",
+                sceGxmDraw(
+                    context,
+                    SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
+                    SCE_GXM_INDEX_FORMAT_U16,
+                    indices,
+                    4,
+                ),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl gfx::Renderer for Renderer {
+    type Error = Error;
+
+    fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, Error> {
+        let (width_px, height_px) = (width as usize, height as usize);
+        if rgba.len() != width_px * height_px * 4 {
+            return Err(Error::Invalid("texture bytes do not match its size"));
+        }
+        // A linear texture's rows are 8 texels apart at least.
+        let stride = width.next_multiple_of(8);
+        let row_bytes = width_px * 4;
+        let mut block = GpuBlock::new(
+            Kind::Uncached,
+            TexelFormat::A8B8G8R8.bytes(stride, height),
+            Mapping::Read,
+        )?;
+        for (row, texels) in rgba.chunks_exact(row_bytes).enumerate() {
+            block.write(row * stride as usize * 4, texels)?;
+        }
+        let mut texture = linear_texture(block.base(), TexelFormat::A8B8G8R8, width, height)?;
+        set_sampler(&mut texture, Filter::Linear)?;
+        let state = self.draw_list_state()?;
+        state.textures.push((texture, block));
+        u32::try_from(state.textures.len() - 2)
+            .map(TextureId)
+            .map_err(|_| Error::Invalid("too many textures"))
+    }
+
+    fn submit(&mut self, list: &DrawList) -> Result<(), Error> {
+        // The GPU may still read the last frame's vertices; this replay waits rather than keeping a ring.
+        self.wait_idle();
+        let mut bytes = Vec::new();
+        for pass in &list.passes {
+            bytes.extend(vertex_bytes(&full_screen(pass.clear)));
+            for quad in &pass.quads {
+                bytes.extend(vertex_bytes(quad));
+            }
+        }
+        self.draw_list_state()?
+            .vertices
+            .write(0, &bytes)
+            .map_err(|_| Error::Invalid("more quads than the vertex block holds"))?;
+        let mut first = 0;
+        for pass in &list.passes {
+            self.draw_pass(pass.target, &pass.quads, first)?;
+            first += pass.quads.len() + 1;
+        }
+        Ok(())
+    }
+
+    fn read_frame(&mut self) -> Result<Vec<u8>, Error> {
+        let frame = self.finish();
+        if frame.len() == FRAME_BYTES {
+            Ok(frame)
+        } else {
+            Err(Error::Invalid("display buffer read short"))
+        }
+    }
+}
+
+impl Renderer {
+    /// Releases what [`DrawListState`] made with the patcher; called from `Drop` before the patcher goes.
+    pub(super) fn release_draw_list(&mut self) {
+        let Some(state) = self.draw_list.take() else {
+            return;
+        };
+        // SAFETY: the GPU is idle (Drop waits first); each object is released once, before the patcher.
+        unsafe {
+            for &program in state.fragments.values() {
+                sceGxmShaderPatcherReleaseFragmentProgram(self.patcher, program);
+            }
+            if !state.vertex.is_null() {
+                sceGxmShaderPatcherReleaseVertexProgram(self.patcher, state.vertex);
+            }
+            for &id in &state.ids {
+                sceGxmShaderPatcherUnregisterProgram(self.patcher, id);
+            }
+            for capture in state.captures.values() {
+                sceGxmDestroyRenderTarget(capture.target);
+            }
+        }
+    }
+}
+
+fn new_capture() -> Result<Capture, Error> {
+    let memory = GpuBlock::new(Kind::Cdram, FRAME_BYTES, Mapping::ReadWrite)?;
+    // SAFETY: SceGxmColorSurface is plain words; sceGxmColorSurfaceInit fills it below.
+    let mut surface: SceGxmColorSurface = unsafe { core::mem::zeroed() };
+    // SAFETY: the surface is writable and the block holds a PITCH x HEIGHT A8B8G8R8 image.
+    check("sceGxmColorSurfaceInit", unsafe {
+        sceGxmColorSurfaceInit(
+            &raw mut surface,
+            SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+            SCE_GXM_COLOR_SURFACE_LINEAR,
+            SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+            SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+            WIDTH,
+            HEIGHT,
+            PITCH,
+            memory.base(),
+        )
+    })?;
+    let params = SceGxmRenderTargetParams {
+        flags: 0,
+        width: u16::try_from(WIDTH).unwrap_or(u16::MAX),
+        height: u16::try_from(HEIGHT).unwrap_or(u16::MAX),
+        scenesPerFrame: 1,
+        multisampleMode: 0,
+        multisampleLocations: 0,
+        driverMemBlock: UID_INVALID,
+    };
+    let mut target = core::ptr::null_mut();
+    // SAFETY: `params` is valid and the out-pointer is writable.
+    check("sceGxmCreateRenderTarget", unsafe {
+        sceGxmCreateRenderTarget(&raw const params, &raw mut target)
+    })?;
+    let mut texture = linear_texture(memory.base(), TexelFormat::A8B8G8R8, PITCH, HEIGHT)?;
+    set_sampler(&mut texture, Filter::Linear)?;
+    Ok(Capture {
+        surface,
+        target,
+        texture,
+        _memory: memory,
+    })
+}
+
+/// The quad that clears a target: the white texture over the whole target, tinted `colour`.
+fn full_screen(colour: gfx::Rgba) -> Quad {
+    let (width, height) = (
+        f32::from(u16::try_from(WIDTH).unwrap_or(0)),
+        f32::from(u16::try_from(HEIGHT).unwrap_or(0)),
+    );
+    Quad {
+        source: Source::Texture(TextureId(0)),
+        uv: [0.0, 0.0, 1.0, 1.0],
+        corners: [[0.0, 0.0], [0.0, height], [width, 0.0], [width, height]],
+        colour: colour.map(|channel| f32::from(channel) / 255.0),
+        program: Program::Texture,
+        blend: Blend::Alpha,
+    }
+}
+
+/// The quad's four vertices as the vertex block holds them.
+fn vertex_bytes(quad: &Quad) -> Vec<u8> {
+    let [left, top, right, bottom] = quad.uv;
+    let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
+    let parameter = match quad.program {
+        Program::Texture | Program::RedAsAlpha => 0.0,
+        Program::Mask { progress } => progress,
+    };
+    let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
+    quad.corners
+        .iter()
+        .zip(uvs)
+        .flat_map(|([x, y], [u, v])| {
+            let mut vertex = [0.0; VERTEX_FLOATS];
+            vertex[..2].copy_from_slice(&[x / half(WIDTH) - 1.0, 1.0 - y / half(HEIGHT)]);
+            vertex[2..4].copy_from_slice(&[u, v]);
+            vertex[4..8].copy_from_slice(&quad.colour);
+            vertex[8] = parameter;
+            vertex
+        })
+        .flat_map(f32::to_le_bytes)
+        .collect()
+}
+
+fn blend_info(write: Write) -> SceGxmBlendInfo {
+    let nibble = |value: u32| u8::try_from(value).unwrap_or(0);
+    let replace = |mask: u32| SceGxmBlendInfo {
+        colorMask: nibble(mask),
+        _bitfield_align_1: [],
+        _bitfield_1: SceGxmBlendInfo::new_bitfield_1(
+            nibble(SCE_GXM_BLEND_FUNC_ADD),
+            nibble(SCE_GXM_BLEND_FUNC_ADD),
+            nibble(SCE_GXM_BLEND_FACTOR_ONE),
+            nibble(SCE_GXM_BLEND_FACTOR_ZERO),
+            nibble(SCE_GXM_BLEND_FACTOR_ONE),
+            nibble(SCE_GXM_BLEND_FACTOR_ZERO),
+        ),
+    };
+    match write {
+        Write::Blend(Blend::Alpha) => alpha_over(),
+        Write::Blend(Blend::ReplaceAlpha) => replace(SCE_GXM_COLOR_MASK_A),
+        Write::Opaque => replace(vitasdk_sys::SCE_GXM_COLOR_MASK_ALL),
+    }
+}

@@ -46,6 +46,10 @@
 //!   unloads the compiler. Reports the program size and the load and compile times. `tools/build-shaders-vita3k.sh`
 //!   runs these steps in `Vita3K` for the shaders open-shacccg cannot compile.
 //!
+//! - `replay DIR FRAME...`: builds build step 3's scene change (`art_bench::replay`) from the archive files under
+//!   `DIR`, by archive path, as `tools replay` writes them, draws frames 0 to the last `FRAME` through the
+//!   `gfx::Renderer` draw list, and saves each listed frame as `frame-FRAME.ppm` for `tools frame-compare`.
+//!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
 #[cfg(target_os = "vita")]
@@ -146,6 +150,9 @@ mod vita {
                 ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
                 ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
                 ["jpeg-probe", file] => jpeg_probe(file),
+                ["replay", dir, frames @ ..] if !frames.is_empty() => {
+                    replay(&mut renderer, dir, frames)
+                }
                 ["shacccg", module, source, stage, output] => {
                     shacccg(module, source, stage, output)
                 }
@@ -200,6 +207,46 @@ mod vita {
             mb_per_s(end, elapsed),
             ms(percentile(&per_read, 50)),
             ms(percentile(&per_read, 99)),
+        ))
+    }
+
+    fn replay(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        dir: &str,
+        frames: &[&str],
+    ) -> Result<String, String> {
+        let frames = frames
+            .iter()
+            .map(|frame| number(frame))
+            .collect::<Result<Vec<u32>, String>>()?;
+        let last_frame = frames.iter().copied().max().unwrap_or(0);
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let read = |file: &str| {
+            std::fs::read(format!("{}/{file}", path(dir)))
+                .map_err(|error| format!("{file}: {error}"))
+        };
+        let (renderer, _) = gpu(renderer).map_err(gxm)?;
+        let t0 = process_time_us();
+        let scene = art_bench::replay::scene(renderer, &read)?;
+        let t1 = process_time_us();
+        let mut submit_us = Vec::new();
+        for frame in 0..=last_frame {
+            let list = scene.frame(art_bench::replay::frame_time(frame));
+            let t2 = process_time_us();
+            gfx::Renderer::submit(renderer, &list).map_err(gxm)?;
+            submit_us.push(process_time_us() - t2);
+            if frames.contains(&frame) {
+                let rgba = gfx::Renderer::read_frame(renderer).map_err(gxm)?;
+                write_ppm(&format!("frame-{frame}.ppm"), &rgba)?;
+            }
+        }
+        submit_us.sort_unstable();
+        Ok(format!(
+            "\"kind\":\"replay\",\"frames\":{},\"setup_ms\":{},\"submit_p50_ms\":{},\"submit_max_ms\":{}",
+            last_frame + 1,
+            ms(t1 - t0),
+            ms(percentile(&submit_us, 50)),
+            ms(submit_us.last().copied().unwrap_or(0)),
         ))
     }
 

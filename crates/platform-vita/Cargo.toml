@@ -15,6 +15,7 @@ nursery = { level = "deny", priority = -1 }
 undocumented_unsafe_blocks = "deny"
 
 [target.'cfg(target_os = "vita")'.dependencies]
+gfx = { path = "../gfx" }
 res = { path = "../res" }
 vitasdk-sys = { version = "0.3.3", features = [
     "SceAudio_stub",

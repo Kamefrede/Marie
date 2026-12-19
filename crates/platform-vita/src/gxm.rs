@@ -35,6 +35,8 @@ use vitasdk_sys::{
     sceGxmTextureSetMinFilter, sceGxmTextureSetUAddrMode, sceGxmTextureSetVAddrMode,
 };
 
+mod draw_list;
+
 use crate::memory::{GpuBlock, Kind, Mapping, patcher_alloc, patcher_free};
 use crate::movie::VideoFrame;
 use crate::{Error, check};
@@ -196,6 +198,8 @@ pub struct Renderer {
     blocks: Vec<GpuBlock>,
     /// The blocks behind `textures` and `quads`, freed by [`Renderer::release`].
     drawables: Vec<GpuBlock>,
+    /// The `gfx::Renderer` programs, textures and capture slots, made on the first draw list.
+    draw_list: Option<draw_list::DrawListState>,
 }
 
 /// GPU-mapped memory the CPU fills with texels before [`Renderer::textures_in`] takes it.
@@ -260,6 +264,7 @@ impl Renderer {
             host_memory: vec![0; CONTEXT_HOST_MEM_SIZE / 8],
             blocks: Vec::new(),
             drawables: Vec::new(),
+            draw_list: None,
         };
         renderer.create_display_buffers()?;
         renderer.create_depth_stencil()?;
@@ -743,10 +748,11 @@ impl Renderer {
         Ok(())
     }
 
-    fn draw(&self, programs: &Programs, draws: &[(QuadId, TextureId)]) -> Result<(), Error> {
+    /// Maps normalised device coordinates onto the whole display, with no culling and no depth test.
+    fn set_viewport(&self) {
         let half_width = f32::from(u16::try_from(WIDTH / 2).unwrap_or(0));
         let half_height = f32::from(u16::try_from(HEIGHT / 2).unwrap_or(0));
-        // SAFETY: a scene is open on this live context, and an id is only handed out once both programs exist.
+        // SAFETY: a scene is open on this live context.
         unsafe {
             sceGxmSetViewport(
                 self.context,
@@ -759,6 +765,13 @@ impl Renderer {
             );
             sceGxmSetCullMode(self.context, SCE_GXM_CULL_NONE);
             sceGxmSetFrontDepthFunc(self.context, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        }
+    }
+
+    fn draw(&self, programs: &Programs, draws: &[(QuadId, TextureId)]) -> Result<(), Error> {
+        self.set_viewport();
+        // SAFETY: a scene is open on this live context, and an id is only handed out once both programs exist.
+        unsafe {
             sceGxmSetVertexProgram(self.context, programs.vertex);
             sceGxmSetFragmentProgram(self.context, programs.fragment);
         }
@@ -811,12 +824,13 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        if !self.context.is_null() {
+            self.wait_idle();
+        }
+        self.release_draw_list();
         // SAFETY: each object is destroyed once, after the GPU is idle and before the memory it uses, and
         // GXM terminates last. Null handles are those `new` never created.
         unsafe {
-            if !self.context.is_null() {
-                self.wait_idle();
-            }
             for programs in &self.programs {
                 if !programs.fragment.is_null() {
                     sceGxmShaderPatcherReleaseFragmentProgram(self.patcher, programs.fragment);
