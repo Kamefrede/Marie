@@ -1,11 +1,12 @@
 //! The run's sound on the Vita: the frame thread sends the engine's audio commands to an audio decode thread, which
-//! streams every file through `res` in chunks into an `audio::Mixer`. A mixer thread pulls
-//! 512-frame grains from it into `sceAudioOut`.
+//! streams every file through `res` in chunks and decodes it a packet at a time into the mixer's fixed rings. A mixer
+//! thread pulls 512-frame grains into `sceAudioOut`. The two share no lock (architecture §3.1).
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
-use audio::{Channel, Mixer};
+use audio::{Channel, Feeder, Meter};
+use codec::Decoded;
 use engine::Audio;
 use format::cfi::RotateKey;
 use format::libp::Entry;
@@ -21,12 +22,12 @@ const CORE_1: i32 = 0x20000;
 const CORE_2: i32 = 0x40000;
 const MIXER_PRIORITY: i32 = 64;
 const DECODE_PRIORITY: i32 = 120;
-/// Every file is read in chunks of this size, a new one whenever less than a second of its channel is queued.
-const CHUNK: u64 = 64 * 1024;
+/// Every file is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
+const CHUNK: u64 = 16 * 1024;
 
 pub struct Sound {
     commands: mpsc::Sender<Audio>,
-    mixer: Arc<Mutex<Mixer>>,
+    meter: Meter,
 }
 
 impl Sound {
@@ -39,11 +40,12 @@ impl Sound {
         let vfs = Vfs::mount(archives, vec![RotateKey::AMANTES_AMENTES; 2])?;
         log(&format!("marie: sound mounts {} archives", paths.len()));
 
-        let mixer = Arc::new(Mutex::new(Mixer::new(RATE)));
+        let (feeder, mut mixer) = audio::mixer(RATE);
+        let meter = feeder.meter();
         let (commands, received) = mpsc::channel();
         let mut decoder = Decoder {
             vfs,
-            mixer: Arc::clone(&mixer),
+            feeder,
             streams: Vec::new(),
         };
         std::thread::spawn(move || {
@@ -53,21 +55,20 @@ impl Sound {
             decoder.run(&received);
         });
         let output = AudioOut::open(GRAIN, RATE).map_err(|error| error.to_string())?;
-        let pull = Arc::clone(&mixer);
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_2, MIXER_PRIORITY) {
                 log(&format!("marie: mixer placement: {error}"));
             }
             let mut grain = vec![0; GRAIN * 2];
             loop {
-                lock(&pull).mix(&mut grain);
+                mixer.mix(&mut grain);
                 if let Err(error) = output.output(&grain) {
                     log(&format!("marie: audio out: {error}"));
                     return;
                 }
             }
         });
-        Ok(Self { commands, mixer })
+        Ok(Self { commands, meter })
     }
 
     pub fn play(&self, commands: Vec<Audio>) {
@@ -78,15 +79,11 @@ impl Sound {
 
     /// Output frames where an open channel had no samples ready.
     pub fn underruns(&self) -> u64 {
-        lock(&self.mixer).underruns()
+        self.meter.underruns()
     }
 }
 
-fn lock(mixer: &Mutex<Mixer>) -> MutexGuard<'_, Mixer> {
-    mixer.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A file being read and decoded into its channel in chunks, so memory holds about a second of it. A channel's
+/// A file being read in chunks and decoded into its channel's ring a packet at a time. A channel's
 /// stream outlives its file: the next file on the channel restarts it and reuses its decoder's tables.
 struct Stream {
     channel: Channel,
@@ -99,7 +96,7 @@ struct Stream {
 
 struct Decoder {
     vfs: Vfs<Archives>,
-    mixer: Arc<Mutex<Mixer>>,
+    feeder: Feeder,
     /// At most one per channel: a new file on a channel replaces the one playing there.
     streams: Vec<Stream>,
 }
@@ -117,11 +114,11 @@ impl Decoder {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
             let vfs = &self.vfs;
-            let mixer = &self.mixer;
+            let feeder = &mut self.feeder;
             for stream in self.streams.iter_mut().filter(|stream| stream.playing) {
-                stream.playing = feed(vfs, mixer, stream).unwrap_or_else(|error| {
+                stream.playing = feed(vfs, feeder, stream).unwrap_or_else(|error| {
                     log(&format!("marie: sound {:?}: {error}", stream.channel));
-                    lock(mixer).stop(stream.channel);
+                    feeder.stop(stream.channel);
                     false
                 });
             }
@@ -146,7 +143,7 @@ impl Decoder {
             ),
         };
         if let Some(volume) = volume {
-            lock(&self.mixer).fade(channel, volume, fade);
+            self.feeder.fade(channel, volume, fade);
         }
         let Some(path) = path else {
             return Ok(());
@@ -155,7 +152,7 @@ impl Decoder {
             .vfs
             .lookup(&path)
             .ok_or_else(|| format!("{path} is not mounted"))?;
-        lock(&self.mixer).stop(channel);
+        self.feeder.stop(channel);
         match self
             .streams
             .iter_mut()
@@ -181,43 +178,54 @@ impl Decoder {
     }
 }
 
-/// Reads and decodes `stream`'s chunks until a second is queued or the file ends; false once it ended. The channel
-/// starts with its first samples, so a file's start is no underrun.
-fn feed(vfs: &Vfs<Archives>, mixer: &Mutex<Mixer>, stream: &mut Stream) -> Result<bool, String> {
+/// Decodes `stream` a packet at a time, reading a chunk whenever the decoder runs out of whole pages, until a second
+/// is queued, the ring has no room for a packet, or the file ends; false once it ended. The channel starts with its
+/// first samples, so a file's start is no underrun.
+fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result<bool, String> {
     let size = u64::from(stream.entry.size);
-    while stream.read < size && lock(mixer).queued(stream.channel) < RATE as usize {
-        let len = CHUNK.min(stream.entry.read_len() - stream.read);
-        let chunk = vfs.read(
-            stream.entry,
-            stream.read,
-            usize::try_from(len).map_err(|error| error.to_string())?,
-        )?;
-        let real =
-            usize::try_from(len.min(size - stream.read)).map_err(|error| error.to_string())?;
-        stream.read += len;
-        stream.vorbis.push(&chunk[..real]);
-        if stream.read >= size {
-            stream.vorbis.finish();
-        }
-        let mut pcm = Vec::new();
-        let ended = stream
+    while feeder.queued(stream.channel) < RATE as usize
+        && feeder.free(stream.channel) >= codec::MAX_PACKET_FRAMES
+    {
+        let (format, samples) = match stream
             .vorbis
-            .decode(|samples| pcm.extend_from_slice(samples))
-            .map_err(|error| error.to_string())?;
-        let mut mixer = lock(mixer);
-        if let Some(format) = stream.vorbis.format() {
-            if !stream.started {
-                mixer.start(stream.channel);
-                stream.started = true;
+            .decode_packet()
+            .map_err(|error| error.to_string())?
+        {
+            Decoded::Packet(format, samples) => (format, samples),
+            Decoded::Ended => {
+                feeder.end(stream.channel);
+                return Ok(false);
             }
-            mixer
-                .push(stream.channel, format, &pcm)
-                .map_err(|error| error.to_string())?;
+            Decoded::Starved if stream.read < size => {
+                read_chunk(vfs, stream)?;
+                continue;
+            }
+            Decoded::Starved => return Err("the file ends mid-packet".to_owned()),
+        };
+        if !stream.started {
+            feeder.start(stream.channel);
+            stream.started = true;
         }
-        if ended {
-            mixer.end(stream.channel);
-            return Ok(false);
-        }
+        feeder
+            .push(stream.channel, format, samples)
+            .map_err(|error| error.to_string())?;
     }
-    Ok(stream.read < size)
+    Ok(true)
+}
+
+fn read_chunk(vfs: &Vfs<Archives>, stream: &mut Stream) -> Result<(), String> {
+    let size = u64::from(stream.entry.size);
+    let len = CHUNK.min(stream.entry.read_len() - stream.read);
+    let chunk = vfs.read(
+        stream.entry,
+        stream.read,
+        usize::try_from(len).map_err(|error| error.to_string())?,
+    )?;
+    let real = usize::try_from(len.min(size - stream.read)).map_err(|error| error.to_string())?;
+    stream.read += len;
+    stream.vorbis.push(&chunk[..real]);
+    if stream.read >= size {
+        stream.vorbis.finish();
+    }
+    Ok(())
 }

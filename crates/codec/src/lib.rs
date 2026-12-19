@@ -177,6 +177,19 @@ pub fn decode_vorbis(file: &[u8], mut on_packet: impl FnMut(&[i16])) -> Result<P
     })
 }
 
+/// Vorbis I: a packet yields at most half the largest block size of 8,192, per channel.
+pub const MAX_PACKET_FRAMES: usize = 4_096;
+
+/// What [`VorbisStream::decode_packet`] found.
+pub enum Decoded<'a> {
+    /// One packet's format and interleaved samples.
+    Packet(Pcm, &'a [i16]),
+    /// The next packet's pages have not all arrived.
+    Starved,
+    /// The stream's last packet was decoded.
+    Ended,
+}
+
 /// Decodes an Ogg Vorbis stream from chunks as they arrive.
 ///
 /// The output equals [`decode_vorbis`] on the whole file. Only whole Ogg pages reach the demuxer, so a chunk that
@@ -326,48 +339,69 @@ impl VorbisStream {
     ///
     /// When the stream holds no Vorbis track or a packet fails to decode.
     pub fn decode(&mut self, mut on_packet: impl FnMut(&[i16])) -> Result<bool, Error> {
-        let finished = self.lock().finished;
+        loop {
+            match self.decode_packet()? {
+                Decoded::Packet(_, samples) => on_packet(samples),
+                Decoded::Starved => return Ok(false),
+                Decoded::Ended => return Ok(true),
+            }
+        }
+    }
+
+    /// Decodes the next packet whose pages have arrived. A packet holds at most [`MAX_PACKET_FRAMES`] frames.
+    ///
+    /// # Errors
+    ///
+    /// When the stream holds no Vorbis track or a packet fails to decode.
+    pub fn decode_packet(&mut self) -> Result<Decoded<'_>, Error> {
+        let (finished, empty) = {
+            let feed = self.lock();
+            (feed.finished, feed.complete == 0)
+        };
         if self.decoder.is_none() {
+            // The probe reports an empty source as no format at all, not as a starved one.
+            if empty && !finished {
+                return Ok(Decoded::Starved);
+            }
             match self.open() {
                 Ok(decoder) => self.decoder = Some(decoder),
                 Err(error) if !finished && is_starved(&error) => {
                     self.lock().read = 0;
-                    return Ok(false);
+                    return Ok(Decoded::Starved);
                 }
                 Err(error) => return Err(error),
             }
         }
         let Some(stream) = self.decoder.as_mut() else {
-            return Ok(false);
+            return Ok(Decoded::Starved);
         };
-        loop {
-            let packet = match stream.format.next_packet() {
-                Ok(Some(packet)) => packet,
-                Ok(None) => return Ok(true),
+        let packet = loop {
+            match stream.format.next_packet() {
+                Ok(Some(packet)) if packet.track_id == stream.track_id => break packet,
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(Decoded::Ended),
                 Err(symphonia::core::errors::Error::IoError(error))
                     if !finished && error.kind() == io::ErrorKind::UnexpectedEof =>
                 {
-                    return Ok(false);
+                    return Ok(Decoded::Starved);
                 }
                 Err(error) => return Err(error.into()),
-            };
-            if packet.track_id != stream.track_id {
-                continue;
             }
-            let frames = stream.vorbis.decode(&packet)?;
-            self.samples.resize(frames.samples_interleaved(), 0);
-            frames.copy_to_slice_interleaved(&mut self.samples);
-            on_packet(&self.samples);
-            if self.format.is_none() {
-                let spec = frames.spec();
-                let channels = u16::try_from(spec.channels().count())
-                    .map_err(|_| Error::Unsupported("ogg: too many channels"))?;
-                self.format = Some(Pcm {
-                    rate: spec.rate(),
-                    channels,
-                });
-            }
+        };
+        let frames = stream.vorbis.decode(&packet)?;
+        self.samples.resize(frames.samples_interleaved(), 0);
+        frames.copy_to_slice_interleaved(&mut self.samples);
+        if self.format.is_none() {
+            let spec = frames.spec();
+            let channels = u16::try_from(spec.channels().count())
+                .map_err(|_| Error::Unsupported("ogg: too many channels"))?;
+            self.format = Some(Pcm {
+                rate: spec.rate(),
+                channels,
+            });
         }
+        let format = self.format.ok_or(Error::Unsupported("ogg: no format"))?;
+        Ok(Decoded::Packet(format, &self.samples))
     }
 
     fn open(&mut self) -> Result<Decoder, Error> {

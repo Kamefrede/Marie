@@ -7,7 +7,8 @@ use std::io::{BufWriter, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
-use audio::{Channel, Mixer};
+use audio::{Channel, Feeder, Mixer};
+use codec::Decoded;
 use engine::Audio;
 use format::cfi::RotateKey;
 use format::libp::Entry;
@@ -16,7 +17,7 @@ use res::{Source as _, Storage, Vfs};
 /// Every Ogg file in the game seen so far is 44.1 kHz, so the mix runs at that rate and never resamples.
 const RATE: u32 = 44_100;
 const FRAMES_PER_FRAME: usize = RATE as usize / 30;
-/// BGM is read in chunks of this size, a new one whenever less than a second is queued.
+/// BGM is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
 const BGM_CHUNK: u64 = 64 * 1024;
 
 /// The archives sound reads from, one file per mounted archive.
@@ -59,10 +60,20 @@ struct Bgm {
     stream: codec::VorbisStream,
 }
 
+/// A sound effect or voice decoded whole at its command, entering its channel's ring as room frees up.
+struct Pending {
+    channel: Channel,
+    format: codec::Pcm,
+    samples: Vec<i16>,
+    pushed: usize,
+}
+
 pub struct Sound {
     vfs: Vfs<Archives>,
+    feeder: Feeder,
     mixer: Mixer,
     bgm: Option<Bgm>,
+    pending: Vec<Pending>,
     wav: BufWriter<File>,
     events: BufWriter<File>,
     frames: u64,
@@ -87,10 +98,13 @@ impl Sound {
             "frame,wav_frame,channel,path,volume,fade_frames,decoded_frames"
         )
         .map_err(|error| error.to_string())?;
+        let (feeder, mixer) = audio::mixer(RATE);
         Ok(Self {
             vfs,
-            mixer: Mixer::new(RATE),
+            feeder,
+            mixer,
             bgm: None,
+            pending: Vec::new(),
             wav,
             events,
             frames: 0,
@@ -105,6 +119,7 @@ impl Sound {
             self.apply(frame, command)?;
         }
         self.feed_bgm()?;
+        self.feed_pending()?;
         self.mixer.mix(&mut self.grain);
         let bytes: Vec<u8> = self
             .grain
@@ -130,14 +145,14 @@ impl Sound {
             ),
         };
         if let Some(volume) = volume {
-            self.mixer.fade(channel, volume, fade);
+            self.feeder.fade(channel, volume, fade);
         }
         let mut decoded = 0;
         if let Some(path) = &path {
             match self.vfs.lookup(path) {
                 None => self.missing.push(path.clone()),
                 Some(entry) if channel == Channel::Bgm => {
-                    self.mixer.start(Channel::Bgm);
+                    self.feeder.start(Channel::Bgm);
                     self.bgm = Some(Bgm {
                         entry,
                         read: 0,
@@ -150,12 +165,15 @@ impl Sound {
                     let format =
                         codec::decode_vorbis(&file, |samples| pcm.extend_from_slice(samples))
                             .map_err(|error| format!("{path}: {error}"))?;
-                    self.mixer.start(channel);
-                    self.mixer
-                        .push(channel, format, &pcm)
-                        .map_err(|error| format!("{path}: {error}"))?;
-                    self.mixer.end(channel);
+                    self.feeder.start(channel);
                     decoded = pcm.len() / usize::from(format.channels);
+                    self.pending.retain(|pending| pending.channel != channel);
+                    self.pending.push(Pending {
+                        channel,
+                        format,
+                        samples: pcm,
+                        pushed: 0,
+                    });
                 }
             }
         }
@@ -169,40 +187,69 @@ impl Sound {
         .map_err(|error| error.to_string())
     }
 
-    /// Reads and decodes BGM chunks until a second is queued or the file ends.
+    /// Decodes BGM a packet at a time, reading a chunk whenever the decoder runs out of whole pages, until a second
+    /// is queued or the file ends.
     fn feed_bgm(&mut self) -> Result<(), String> {
         let Some(bgm) = &mut self.bgm else {
             return Ok(());
         };
         let size = u64::from(bgm.entry.size);
-        while self.mixer.queued(Channel::Bgm) < RATE as usize && bgm.read < size {
-            let len = BGM_CHUNK.min(bgm.entry.read_len() - bgm.read);
-            let chunk = self.vfs.read(
-                bgm.entry,
-                bgm.read,
-                usize::try_from(len).map_err(|error| error.to_string())?,
-            )?;
-            let real =
-                usize::try_from(len.min(size - bgm.read)).map_err(|error| error.to_string())?;
-            bgm.read += len;
-            bgm.stream.push(&chunk[..real]);
-            if bgm.read >= size {
-                bgm.stream.finish();
-            }
-            let mut pcm = Vec::new();
-            let ended = bgm
+        while self.feeder.queued(Channel::Bgm) < RATE as usize {
+            match bgm
                 .stream
-                .decode(|samples| pcm.extend_from_slice(samples))
-                .map_err(|error| error.to_string())?;
-            if let Some(format) = bgm.stream.format() {
-                self.mixer
-                    .push(Channel::Bgm, format, &pcm)
-                    .map_err(|error| error.to_string())?;
-            }
-            if ended {
-                self.mixer.end(Channel::Bgm);
+                .decode_packet()
+                .map_err(|error| error.to_string())?
+            {
+                Decoded::Packet(format, samples) => self
+                    .feeder
+                    .push(Channel::Bgm, format, samples)
+                    .map_err(|error| error.to_string())?,
+                Decoded::Ended => {
+                    self.feeder.end(Channel::Bgm);
+                    self.bgm = None;
+                    return Ok(());
+                }
+                Decoded::Starved if bgm.read < size => {
+                    let len = BGM_CHUNK.min(bgm.entry.read_len() - bgm.read);
+                    let chunk = self.vfs.read(
+                        bgm.entry,
+                        bgm.read,
+                        usize::try_from(len).map_err(|error| error.to_string())?,
+                    )?;
+                    let real = usize::try_from(len.min(size - bgm.read))
+                        .map_err(|error| error.to_string())?;
+                    bgm.read += len;
+                    bgm.stream.push(&chunk[..real]);
+                    if bgm.read >= size {
+                        bgm.stream.finish();
+                    }
+                }
+                Decoded::Starved => return Err("BGM ends mid-packet".to_owned()),
             }
         }
+        Ok(())
+    }
+
+    /// Pushes as much of each pending sound as its ring takes, ending the channel once all of it is in.
+    fn feed_pending(&mut self) -> Result<(), String> {
+        for pending in &mut self.pending {
+            let width = usize::from(pending.format.channels);
+            let room = self.feeder.free(pending.channel) * width;
+            let end = (pending.pushed + room).min(pending.samples.len());
+            self.feeder
+                .push(
+                    pending.channel,
+                    pending.format,
+                    &pending.samples[pending.pushed..end],
+                )
+                .map_err(|error| error.to_string())?;
+            pending.pushed = end;
+            if end == pending.samples.len() {
+                self.feeder.end(pending.channel);
+            }
+        }
+        self.pending
+            .retain(|pending| pending.pushed < pending.samples.len());
         Ok(())
     }
 
@@ -223,7 +270,7 @@ impl Sound {
         println!(
             "audio.wav: {} frames at {RATE} Hz, {} underrun frames, {} sound files missing",
             self.frames,
-            self.mixer.underruns(),
+            self.feeder.underruns(),
             self.missing.len()
         );
         Ok(())
