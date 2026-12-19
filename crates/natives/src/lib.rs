@@ -79,6 +79,16 @@ pub enum Command {
     Message(u32),
     /// `_ms_clear`: the page empties.
     MessageClear,
+    /// `<se>`: sound effect `src` (`se/<src>.ogg`) plays once.
+    Se { src: String },
+    /// `<sound>`: the music track starts playing `src` (`bgm/<src>.ogg`) if given, and its volume moves to `volume`
+    /// (linear, 1 is full) over `fade`. The unit of `fade` (`fade-time`) is not settled: the reference's tag parser has
+    /// not been read, so the script's number is carried as written.
+    Sound {
+        src: Option<String>,
+        volume: Option<f32>,
+        fade: f32,
+    },
 }
 
 /// Something the natives saw and the scene does not take yet.
@@ -172,6 +182,13 @@ impl<'a> Natives<'a> {
             "charclear" => self.commands.push(Command::CharClear),
             "char" => self.char(&attrs),
             "layer" => self.layer(&attrs),
+            "se" => match attr("src") {
+                Some(src) => self.commands.push(Command::Se {
+                    src: src.to_owned(),
+                }),
+                None => self.count(Unknown::Tag("se without src".to_owned())),
+            },
+            "sound" => self.sound(&attrs),
             _ => self.count(Unknown::Tag(name.to_owned())),
         }
         None
@@ -196,6 +213,23 @@ impl<'a> Natives<'a> {
             expression: expression.to_owned(),
             place,
             ms: attr("tm").map_or(0, tag::millis),
+        });
+    }
+
+    fn sound(&mut self, attrs: &[(&str, &str)]) {
+        const TAKEN: [&str; 3] = ["src", "volume", "fade-time"];
+        for &(key, _) in attrs {
+            if !TAKEN.contains(&key) {
+                self.count(Unknown::Tag(format!("sound {key}")));
+            }
+        }
+        let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
+        self.commands.push(Command::Sound {
+            src: tag::attr(attrs, "src")
+                .filter(|src| !src.is_empty())
+                .map(str::to_owned),
+            volume: number("volume"),
+            fade: number("fade-time").unwrap_or(0.0),
         });
     }
 

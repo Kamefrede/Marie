@@ -16,7 +16,7 @@ pub enum WaitKind {
     Time,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event<'a> {
     Label {
         name: &'a str,
@@ -53,6 +53,14 @@ pub enum Event<'a> {
     LateStart {
         change: u32,
         frames: u32,
+    },
+    /// An audio command the engine gave the platform: `channel` `se`, `music` or `voice`, the file it names, and the
+    /// volume and fade it asks for.
+    Audio {
+        channel: &'a str,
+        src: Option<&'a str>,
+        volume: Option<f32>,
+        fade: Option<f32>,
     },
 }
 
@@ -196,6 +204,25 @@ impl<W: io::Write> Sink for Writer<W> {
                     line,
                     "\"late_start\",\"change\":{change},\"frames\":{frames}"
                 );
+            }
+            Event::Audio {
+                channel,
+                src,
+                volume,
+                fade,
+            } => {
+                line.push_str("\"audio\",\"channel\":");
+                string(line, channel);
+                if let Some(src) = src {
+                    line.push_str(",\"src\":");
+                    string(line, src);
+                }
+                if let Some(volume) = volume {
+                    let _ = write!(line, ",\"volume\":{volume}");
+                }
+                if let Some(fade) = fade {
+                    let _ = write!(line, ",\"fade\":{fade}");
+                }
             }
         }
         line.push_str("}\n");

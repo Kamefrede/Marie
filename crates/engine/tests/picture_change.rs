@@ -52,7 +52,7 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: `tag(<cg src='pic' mask='m' time='100ms'>)`, then `<se>` (not taken yet), then the end.
+/// `main`: `tag(<cg src='pic' mask='m' time='100ms'>)`, then `<msgframe>` (not taken yet), then the end.
 fn exec() -> Exec {
     let mut data = Vec::new();
     let mut string = |text: &str| {
@@ -61,7 +61,7 @@ fn exec() -> Exec {
         offset
     };
     let cg = string("<cg src='pic' mask='m' time='100ms'>");
-    let layer = string("<se id='01'>");
+    let layer = string("<msgframe id='01'>");
     Exec {
         variables: Vec::new(),
         memory_size: 16,
@@ -110,10 +110,10 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
         let resumed = frame == 3;
         assert_eq!(tags.0.len() == 2, resumed, "frame {frame}");
     }
-    assert_eq!(tags.0, ["cg", "se"]);
+    assert_eq!(tags.0, ["cg", "msgframe"]);
     assert_eq!(engine.end, Some(engine::End::Script));
     let unknown: Vec<_> = engine.natives.unknown.keys().collect();
-    assert_eq!(unknown, [&natives::Unknown::Tag("se".into())]);
+    assert_eq!(unknown, [&natives::Unknown::Tag("msgframe".into())]);
     assert_eq!(last.passes.len(), 1);
     let sources: Vec<_> = last.passes[0]
         .quads
@@ -209,7 +209,7 @@ fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late()
         engine.step(&mut tags, &mut slow).unwrap();
         assert_eq!(tags.0.len() == 3, frame == 5, "frame {frame}");
     }
-    assert_eq!(tags.0[2], "se");
+    assert_eq!(tags.0[2], "msgframe");
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn a_change_that_fails_after_loading_is_missing_not_late() {
     assert_eq!(engine.late_starts, []);
     assert_eq!(
         tags.0,
-        ["cg", "se"],
+        ["cg", "msgframe"],
         "the script carries on past the missing picture"
     );
 }

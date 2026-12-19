@@ -204,6 +204,41 @@ pub struct Engine<'a> {
     pub pages: Vec<Vec<u32>>,
     /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
     pub ahead: Vec<u32>,
+    /// Audio commands since the platform last took them, in script order.
+    pub audio: Vec<Audio>,
+    exec: &'a Exec,
+}
+
+/// What the platform's mixer is asked to do. File names are the script's, without directory or extension.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Audio {
+    /// Sound effect `src` (`se/`) plays once.
+    Se { src: String },
+    /// The music track starts `src` (`bgm/`) if given, and its volume moves to `volume` over `fade` (unit not
+    /// settled, see [`Command::Sound`]).
+    Music {
+        src: Option<String>,
+        volume: Option<f32>,
+        fade: f32,
+    },
+    /// A message's voice line `name` (`voice/`) plays.
+    Voice { name: String },
+}
+
+/// The voice names a message's text carries: `07 08`, then the name up to NUL.
+fn voices(units: &[u16]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = units;
+    while let Some(at) = rest.windows(2).position(|pair| pair == [0x07, 0x08]) {
+        let name = &rest[at + 2..];
+        let end = name
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(name.len());
+        names.push(String::from_utf16_lossy(&name[..end]));
+        rest = &name[end..];
+    }
+    names
 }
 
 impl<'a> Engine<'a> {
@@ -242,6 +277,8 @@ impl<'a> Engine<'a> {
             page: Vec::new(),
             pages: Vec::new(),
             ahead: Vec::new(),
+            audio: Vec::new(),
+            exec,
         })
     }
 
@@ -361,7 +398,9 @@ impl<'a> Engine<'a> {
                 | Command::LayerClear
                 | Command::CharClear
                 | Command::Message(_)
-                | Command::MessageClear => {
+                | Command::MessageClear
+                | Command::Se { .. }
+                | Command::Sound { .. } => {
                     requested -= 1;
                     continue;
                 }
@@ -615,6 +654,21 @@ impl<'a> Engine<'a> {
         true
     }
 
+    fn play(&mut self, audio: Audio, sink: &mut impl Sink) {
+        let (channel, src, volume, fade) = match &audio {
+            Audio::Se { src } => ("se", Some(src.as_str()), None, None),
+            Audio::Music { src, volume, fade } => ("music", src.as_deref(), *volume, Some(*fade)),
+            Audio::Voice { name } => ("voice", Some(name.as_str()), None, None),
+        };
+        sink.event(&Event::Audio {
+            channel,
+            src,
+            volume,
+            fade,
+        });
+        self.audio.push(audio);
+    }
+
     /// Applies held commands in order until one waits for its pictures, counting each late one.
     fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         while let Some(command) = self.held.front() {
@@ -632,6 +686,25 @@ impl<'a> Engine<'a> {
                 }
                 Command::Message(index) => {
                     self.page.push(*index);
+                    let units = self.exec.message_utf16(*index).unwrap_or_default();
+                    for name in voices(&units) {
+                        self.play(Audio::Voice { name }, sink);
+                    }
+                    true
+                }
+                Command::Se { src } => {
+                    self.play(Audio::Se { src: src.clone() }, sink);
+                    true
+                }
+                Command::Sound { src, volume, fade } => {
+                    self.play(
+                        Audio::Music {
+                            src: src.clone(),
+                            volume: *volume,
+                            fade: *fade,
+                        },
+                        sink,
+                    );
                     true
                 }
                 Command::MessageClear => {
@@ -676,7 +749,9 @@ impl<'a> Engine<'a> {
                 Command::LayerClear
                 | Command::CharClear
                 | Command::Message(_)
-                | Command::MessageClear => {}
+                | Command::MessageClear
+                | Command::Se { .. }
+                | Command::Sound { .. } => {}
             }
         }
     }
