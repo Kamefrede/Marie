@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 format = { path = "../format" }
 gfx = { path = "../gfx" }
+glyph = { path = "../glyph" }
 
 [lints]
 workspace = true

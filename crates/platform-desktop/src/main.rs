@@ -19,9 +19,10 @@ use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
 use format::svg;
-use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
+use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
 use res::picture::{self, Kind};
 use res::{Source as _, Storage, Vfs};
+use scene::text::{FONT, Window};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -30,12 +31,7 @@ const PITCH: u32 = 256;
 /// The picture area: 960x540, 2 px below the top of the 544 px display (architecture §2.5, an assumption).
 const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
-/// The layout font: AnticCezanne Pro M at the PC's 25 px (architecture, Text).
-const FONT: &str = "data/font/anticcezannepro.otf";
-const LAYOUT_PPEM: u32 = 25;
-/// The baseline below a line's top, and the unscaled size the PC records carry (`malie.ini` `FontSize`). The PC's
-/// ink boxes hang off the same baseline.
-const BASELINE: i32 = 22;
+/// The unscaled size the PC records carry (`malie.ini` `FontSize`).
 const FONT_SIZE: i32 = 20;
 /// The PC's message window rect, as its `text_page` records give it.
 const MESSAGE_RECT: [i32; 4] = [203, 58, 1071, 667];
@@ -487,8 +483,9 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
     let white = renderer.upload(1, 1, &[255; 4])?;
     let exec =
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
-    let mut loader = Loader::start(&vfs, packs, renderer);
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
+    let mut text = TextLog::new(&read(&vfs, FONT)?, out, &mut renderer)?;
+    let mut loader = Loader::start(&vfs, packs, renderer);
     let trace_path = out.join("trace.jsonl");
     let file =
         File::create(&trace_path).map_err(|error| format!("{}: {error}", trace_path.display()))?;
@@ -505,7 +502,6 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
             ("start", "label:main"),
         ],
     );
-    let mut text = TextLog::new(&read(&vfs, FONT)?, out)?;
     let mut engine = Engine::new(&exec, Vec::new(), white)?;
     let frames_path = out.join("frames.csv");
     let mut frames = BufWriter::new(
@@ -523,8 +519,9 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
         if let Some(end) = &engine.end {
             break format!("{end:?}");
         }
-        let list = engine.step(&mut writer, &mut loader)?;
+        let mut list = engine.step(&mut writer, &mut loader)?;
         text.pages(&exec, &mut engine.pages)?;
+        text.draw(&exec, &engine.page, &mut list, &mut loader.renderer)?;
         loader.renderer.submit(&list)?;
         writeln!(frames, "{frame},{}", loader.vita_bytes).map_err(|error| error.to_string())?;
         let time = engine::frame_time(frame);
@@ -590,42 +587,25 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes each page as the PC recorder's `text_page` event, so `tools text-diff` compares it with a PC run.
+/// Writes each page as the PC recorder's `text_page` event, so `tools text-diff` compares it with a PC run, and
+/// each shown page's drawn glyphs as its `text_quad` events.
 struct TextLog {
-    face: glyph::Face,
+    window: Window,
     out: BufWriter<File>,
     pages: u32,
 }
 
 impl TextLog {
-    fn new(font: &[u8], dir: &Path) -> Result<Self, String> {
-        let mut face =
-            glyph::Face::new(font.to_vec()).map_err(|error| format!("{FONT}: {error:?}"))?;
-        face.set_pixel_size(LAYOUT_PPEM)
-            .map_err(|error| format!("{FONT}: {error:?}"))?;
+    fn new(font: &[u8], dir: &Path, renderer: &mut render_wgpu::Renderer) -> Result<Self, String> {
+        let window = Window::new(font.to_vec(), [0.0, AREA_TOP], renderer)
+            .map_err(|error| format!("{FONT}: {error}"))?;
         let path = dir.join("text.jsonl");
         let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
-            face,
+            window,
             out: BufWriter::new(file),
             pages: 0,
         })
-    }
-
-    /// Pen width and ink box of `code` at the layout size, as the PC's measure (`0x50cbf0`) and ink box (`0x50d3b0`)
-    /// round FreeType's unhinted metrics: `[left, top, right, bottom]` from the pen origin on the baseline.
-    fn glyph(&mut self, code: u32) -> Result<(i32, [i32; 4]), String> {
-        let loaded = self
-            .face
-            .load(code)
-            .map_err(|error| format!("glyph {code}: {error:?}"))?;
-        let ink = [
-            loaded.bearing_x >> 6,
-            (-63 - loaded.bearing_y) >> 6,
-            (loaded.bearing_x + loaded.width + 63) >> 6,
-            (loaded.height - loaded.bearing_y + 63) >> 6,
-        ];
-        Ok(((loaded.advance + 63) >> 6, ink))
     }
 
     fn pages(&mut self, exec: &Exec, pages: &mut Vec<Vec<u32>>) -> Result<(), String> {
@@ -636,38 +616,16 @@ impl TextLog {
     }
 
     fn page(&mut self, exec: &Exec, messages: &[u32]) -> Result<(), String> {
-        let mut items = Vec::new();
-        for &index in messages {
-            let units = exec
-                .message_utf16(index)
-                .ok_or_else(|| format!("message {index} is not in the table"))?;
-            items.extend(scene::text::items(&units).0);
-        }
-        let mut glyphs = HashMap::new();
-        for item in &items {
-            if let scene::text::Item::Char(code) = *item
-                && !glyphs.contains_key(&code)
-            {
-                glyphs.insert(code, self.glyph(code)?);
-            }
-        }
-        let placed = scene::text::layout(&items, scene::text::MESSAGE, |code| {
-            glyphs.get(&code).map_or(0, |glyph| glyph.0)
-        });
-        let records: Vec<String> = placed
+        let records: Vec<String> = self
+            .window
+            .records(exec, messages)?
             .iter()
-            .map(|place| {
-                let [left, top, right, bottom] = place.pen;
-                let [ink_left, ink_top, ink_right, ink_bottom] = glyphs
-                    .get(&place.code)
-                    .map_or([0, -1, 0, 0], |glyph| glyph.1);
+            .map(|record| {
+                let [left, top, right, bottom] = record.pen;
+                let [ink_left, ink_top, ink_right, ink_bottom] = record.ink;
                 format!(
-                    "[{},{left},{top},{right},{bottom},{},{},{},{},{FONT_SIZE}]",
-                    place.code,
-                    left + ink_left,
-                    top + BASELINE + ink_top,
-                    left + ink_right,
-                    top + BASELINE + ink_bottom
+                    "[{},{left},{top},{right},{bottom},{ink_left},{ink_top},{ink_right},{ink_bottom},{FONT_SIZE}]",
+                    record.code
                 )
             })
             .collect();
@@ -682,6 +640,38 @@ impl TextLog {
             records.join(",")
         )
         .map_err(|error| error.to_string())
+    }
+
+    /// Draws the shown page and logs its quads when it changed.
+    fn draw(
+        &mut self,
+        exec: &Exec,
+        page: &[u32],
+        list: &mut DrawList,
+        renderer: &mut render_wgpu::Renderer,
+    ) -> Result<(), String> {
+        if !self.window.draw(exec, page, list, renderer)? {
+            return Ok(());
+        }
+        for (index, record) in self.window.records.iter().enumerate() {
+            let Some(slot) = self.window.typesetter.atlas.get(record.code) else {
+                continue;
+            };
+            if record.ink[2] <= record.ink[0] || record.ink[3] <= record.ink[1] {
+                continue;
+            }
+            let [left, top, right, bottom] = record.ink;
+            writeln!(
+                self.out,
+                "{{\"ev\":\"text_quad\",\"page\":{},\"index\":{index},\"code_point\":{},\"dest\":[{left},{top},{right},{bottom}],\"texture_size\":[{},{}]}}",
+                self.pages + 1,
+                record.code,
+                slot.width,
+                slot.height
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 }
 

@@ -4,6 +4,23 @@
 //! Positions are in the PC's 1280x720 widget units on its 25 px layout font,
 //! whatever the back buffer: the PC's breaks and positions are identical at 1280x720 and 960x540.
 
+use std::collections::HashMap;
+
+use gfx::{Blend, Program, Quad, Source, TextureId};
+
+/// The PC's layout font size, its pixel size before any back-buffer scale (architecture, Text).
+pub const LAYOUT_PPEM: u32 = 25;
+/// The message font.
+pub const FONT: &str = "data/font/anticcezannepro.otf";
+/// The glyph bitmaps' size: the layout font at the display's scale, 25 px x 0.75 rounded (architecture, Text).
+pub const DRAW_PPEM: u32 = 19;
+/// Display pixels per PC widget unit: the PC lays out at 1280 wide, the display is 960.
+pub const DISPLAY_SCALE: f32 = 0.75;
+/// The glyph atlas's side in texels. Its RGBA bytes, 256 KiB, are the text's texture budget.
+pub const ATLAS_SIZE: u32 = 256;
+/// The baseline below a line's top. The PC's ink boxes hang off it.
+pub const BASELINE: i32 = 22;
+
 /// One laid-out character: its code point and pen box `[left, top, right, bottom]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placed {
@@ -136,6 +153,284 @@ pub fn layout(items: &[Item], frame: Frame, width: impl Fn(u32) -> i32) -> Vec<P
         }
     }
     placed
+}
+
+/// A character as the PC's `text_page` record carries it: pen box and ink box, both in layout pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub code: u32,
+    pub pen: [i32; 4],
+    pub ink: [i32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Glyph(glyph::Error),
+    /// The rasteriser rejected this code point's outline.
+    Raster(u32),
+    /// One page needs more glyphs than the atlas holds.
+    AtlasFull,
+}
+
+/// Lays pages out on the layout font and draws them from a glyph atlas whose bitmaps are rasterised at the draw size.
+pub struct Typesetter {
+    face: glyph::Face,
+    draw_ppem: u32,
+    /// Pen width and ink box `[left, top, right, bottom]` from the pen origin on the baseline, per code point.
+    metrics: HashMap<u32, (i32, [i32; 4])>,
+    pub atlas: glyph::Atlas,
+}
+
+impl Typesetter {
+    /// # Errors
+    /// When FreeType rejects the font.
+    pub fn new(font: Vec<u8>, draw_ppem: u32, atlas_size: u32) -> Result<Self, Error> {
+        Ok(Self {
+            face: glyph::Face::new(font).map_err(Error::Glyph)?,
+            draw_ppem,
+            metrics: HashMap::new(),
+            atlas: glyph::Atlas::new(atlas_size),
+        })
+    }
+
+    /// Pen width and ink box of `code` at the layout size, as the PC's measure (`0x50cbf0`) and ink box (`0x50d3b0`)
+    /// round FreeType's unhinted metrics.
+    fn metrics(&mut self, code: u32) -> Result<(i32, [i32; 4]), Error> {
+        if let Some(&metrics) = self.metrics.get(&code) {
+            return Ok(metrics);
+        }
+        self.face
+            .set_pixel_size(LAYOUT_PPEM)
+            .map_err(Error::Glyph)?;
+        let loaded = self.face.load(code).map_err(Error::Glyph)?;
+        let ink = [
+            loaded.bearing_x >> 6,
+            (-63 - loaded.bearing_y) >> 6,
+            (loaded.bearing_x + loaded.width + 63) >> 6,
+            (loaded.height - loaded.bearing_y + 63) >> 6,
+        ];
+        let metrics = ((loaded.advance + 63) >> 6, ink);
+        self.metrics.insert(code, metrics);
+        Ok(metrics)
+    }
+
+    /// Lays `items` into `frame` as the PC's records.
+    ///
+    /// # Errors
+    /// When a character has no glyph.
+    pub fn page(&mut self, items: &[Item], frame: Frame) -> Result<Vec<Record>, Error> {
+        for item in items {
+            if let Item::Char(code) = *item {
+                self.metrics(code)?;
+            }
+        }
+        let placed = layout(items, frame, |code| {
+            self.metrics.get(&code).map_or(0, |metrics| metrics.0)
+        });
+        Ok(placed
+            .iter()
+            .map(|place| {
+                let [ink_left, ink_top, ink_right, ink_bottom] = self
+                    .metrics
+                    .get(&place.code)
+                    .map_or([0, -1, 0, 0], |metrics| metrics.1);
+                let [left, top, ..] = place.pen;
+                let baseline = top + BASELINE;
+                Record {
+                    code: place.code,
+                    pen: place.pen,
+                    ink: [
+                        left + ink_left,
+                        baseline + ink_top,
+                        left + ink_right,
+                        baseline + ink_bottom,
+                    ],
+                }
+            })
+            .collect())
+    }
+
+    /// One quad per inked record, sampling `texture`, the atlas's texture, and placing the glyph over its ink box
+    /// scaled by `scale` and moved by `offset` into display pixels. Glyphs missing from the atlas are rasterised
+    /// into it at the draw size; when the page does not fit, the atlas is cleared and packed with this page alone.
+    /// The caller uploads the atlas when [`glyph::Atlas::take_dirty`] says so.
+    ///
+    /// # Errors
+    /// When a glyph fails to rasterise, or the page's glyphs alone overflow the atlas.
+    pub fn quads(
+        &mut self,
+        records: &[Record],
+        texture: TextureId,
+        scale: f32,
+        offset: [f32; 2],
+    ) -> Result<Vec<Quad>, Error> {
+        let inked: Vec<&Record> = records
+            .iter()
+            .filter(|record| record.ink[2] > record.ink[0] && record.ink[3] > record.ink[1])
+            .collect();
+        if !self.pack(&inked)? {
+            self.atlas.clear();
+            if !self.pack(&inked)? {
+                return Err(Error::AtlasFull);
+            }
+        }
+        let size = to_f32(self.atlas.size());
+        let place = |value: i32, offset: f32| to_f32_signed(value).mul_add(scale, offset);
+        Ok(inked
+            .iter()
+            .filter_map(|record| {
+                let slot = self.atlas.get(record.code)?;
+                let [left, top, right, bottom] = record.ink;
+                Some(Quad {
+                    source: Source::Texture(texture),
+                    uv: [
+                        to_f32(slot.x) / size,
+                        to_f32(slot.y) / size,
+                        to_f32(slot.x + slot.width) / size,
+                        to_f32(slot.y + slot.height) / size,
+                    ],
+                    corners: crate::rect(
+                        place(left, offset[0]),
+                        place(top, offset[1]),
+                        place(right, offset[0]),
+                        place(bottom, offset[1]),
+                    ),
+                    colour: [1.0; 4],
+                    program: Program::Texture,
+                    blend: Blend::Alpha,
+                })
+            })
+            .collect())
+    }
+
+    /// Rasterises and packs every record's glyph not yet in the atlas. False when the atlas filled up.
+    fn pack(&mut self, records: &[&Record]) -> Result<bool, Error> {
+        for record in records {
+            if self.atlas.get(record.code).is_some() {
+                continue;
+            }
+            self.face
+                .set_pixel_size(self.draw_ppem)
+                .map_err(Error::Glyph)?;
+            let loaded = self.face.load(record.code).map_err(Error::Glyph)?;
+            let bitmap =
+                glyph::raster::render(&loaded.outline()).map_err(|_| Error::Raster(record.code))?;
+            if self.atlas.insert(record.code, &bitmap).is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// The message window as the player sees it: the shown page's glyphs, whole, over the frame. The reveal timing is not
+/// modelled yet.
+pub struct Window {
+    pub typesetter: Typesetter,
+    atlas: TextureId,
+    /// Where the PC's 1280x720 origin lies on the display.
+    offset: [f32; 2],
+    /// The messages the shown page was laid out from, its records and its quads.
+    shown: Vec<u32>,
+    pub records: Vec<Record>,
+    quads: Vec<Quad>,
+}
+
+impl Window {
+    /// # Errors
+    /// When FreeType rejects the font, or `renderer` cannot hold the atlas texture.
+    pub fn new<R: gfx::Renderer>(
+        font: Vec<u8>,
+        offset: [f32; 2],
+        renderer: &mut R,
+    ) -> Result<Self, String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        let typesetter = Typesetter::new(font, DRAW_PPEM, ATLAS_SIZE)
+            .map_err(|error| format!("font: {error:?}"))?;
+        let atlas = renderer
+            .upload(ATLAS_SIZE, ATLAS_SIZE, typesetter.atlas.rgba())
+            .map_err(|error| format!("glyph atlas: {error:?}"))?;
+        Ok(Self {
+            typesetter,
+            atlas,
+            offset,
+            shown: Vec::new(),
+            records: Vec::new(),
+            quads: Vec::new(),
+        })
+    }
+
+    /// Lays out the page of `messages`.
+    ///
+    /// # Errors
+    /// When a message is not in the table or a character has no glyph.
+    pub fn records(
+        &mut self,
+        exec: &format::exec::Exec,
+        messages: &[u32],
+    ) -> Result<Vec<Record>, String> {
+        let mut page = Vec::new();
+        for &index in messages {
+            let units = exec
+                .message_utf16(index)
+                .ok_or_else(|| format!("message {index} is not in the table"))?;
+            page.extend(items(&units).0);
+        }
+        self.typesetter
+            .page(&page, MESSAGE)
+            .map_err(|error| format!("page of messages {messages:?}: {error:?}"))
+    }
+
+    /// Adds the page of `messages` to the frame's display pass. True when the page changed since the last frame and
+    /// was laid out again into [`Window::records`].
+    ///
+    /// # Errors
+    /// As [`Window::records`], or when the atlas fails to rasterise or upload.
+    pub fn draw<R: gfx::Renderer>(
+        &mut self,
+        exec: &format::exec::Exec,
+        messages: &[u32],
+        list: &mut gfx::DrawList,
+        renderer: &mut R,
+    ) -> Result<bool, String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        let changed = messages != self.shown;
+        if changed {
+            self.records = self.records(exec, messages)?;
+            self.quads = self
+                .typesetter
+                .quads(&self.records, self.atlas, DISPLAY_SCALE, self.offset)
+                .map_err(|error| format!("page of messages {messages:?}: {error:?}"))?;
+            if self.typesetter.atlas.take_dirty() {
+                renderer
+                    .update(self.atlas, self.typesetter.atlas.rgba())
+                    .map_err(|error| format!("glyph atlas: {error:?}"))?;
+            }
+            messages.clone_into(&mut self.shown);
+        }
+        if let Some(display) = list
+            .passes
+            .iter_mut()
+            .rfind(|pass| pass.target == gfx::Target::Display)
+        {
+            display.quads.extend_from_slice(&self.quads);
+        }
+        Ok(changed)
+    }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "atlas texels stay below 2^24")]
+const fn to_f32(value: u32) -> f32 {
+    value as f32
+}
+
+#[allow(clippy::cast_precision_loss, reason = "layout pixels stay below 2^24")]
+const fn to_f32_signed(value: i32) -> f32 {
+    value as f32
 }
 
 /// Reads a message's UTF-16 text into items: printable characters and paragraph breaks.
