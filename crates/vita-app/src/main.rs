@@ -4,7 +4,11 @@
 //! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks), and the picture packs
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
-//! present, holds the frame limit.
+//! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
+//! it when both are there; `frames.csv` counts the mixer's underrun frames so far.
+
+#[cfg(target_os = "vita")]
+mod sound;
 
 #[cfg(target_os = "vita")]
 mod vita {
@@ -762,7 +766,7 @@ mod vita {
         let mut times = create(&format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,resident_bytes"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,resident_bytes,underruns"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -779,6 +783,7 @@ mod vita {
         let mut text = Window::new(read(&vfs, FONT)?, [0.0, AREA_TOP], &mut loader.renderer)?;
         let mut changes = create(&format!("{OUT}/changes.txt"))?;
         let mut engine = Engine::new(&exec, Vec::new(), white)?;
+        let sound = crate::sound::Sound::start(DIR)?;
         let max_frames = max_frames();
         let mut written = 0;
         let end = loop {
@@ -796,6 +801,7 @@ mod vita {
             let mut list = engine.step(&mut writer, &mut loader)?;
             loader.end_frame(frame, engine.textures());
             let stepped = process_time_us();
+            sound.play(std::mem::take(&mut engine.audio));
             text.typeset(&exec, &engine.page)?;
             text.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
             let typeset = process_time_us();
@@ -807,7 +813,7 @@ mod vita {
             let updates = std::mem::take(&mut loader.renderer.updates);
             writeln!(
                 times,
-                "{frame},{},{},{},{},{},{},{},{},{},{}",
+                "{frame},{},{},{},{},{},{},{},{},{},{},{}",
                 stepped - started - loader.load_us,
                 loader.load_us,
                 texted - stepped,
@@ -817,7 +823,8 @@ mod vita {
                 updates.wait_us,
                 updates.write_us,
                 submitted - texted,
-                loader.residency.resident()
+                loader.residency.resident(),
+                sound.underruns()
             )
             .map_err(|error| error.to_string())?;
             let time = engine::frame_time(frame);

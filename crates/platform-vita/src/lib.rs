@@ -1,6 +1,7 @@
 //! Safe wrappers over the Vita system calls and C libraries the apps need, through the `vitasdk-sys` bindings.
 #![cfg(target_os = "vita")]
 
+mod audio_out;
 mod audiodec;
 mod clib;
 mod gxm;
@@ -15,6 +16,7 @@ mod thread;
 use core::ffi::c_int;
 use core::fmt;
 
+pub use audio_out::AudioOut;
 pub use audiodec::{AudioCodec, AudioDecoder};
 pub use clib::{decode_png, decode_webp, decode_webp_into};
 pub use gxm::{

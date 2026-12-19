@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "vita")'.dependencies]
+audio = { path = "../audio" }
 codec = { path = "../codec" }
 engine = { path = "../engine" }
 format = { path = "../format" }
