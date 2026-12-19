@@ -780,6 +780,41 @@ mod vita {
         Ok(times)
     }
 
+    /// Writes the picture changes that ended by `frame` from the frame just drawn; returns how many are written.
+    fn write_ended_changes(
+        changes: &mut BufWriter<File>,
+        mut written: usize,
+        frame: u64,
+        engine: &Engine,
+        loader: &mut Loader,
+        list: &gfx::DrawList,
+    ) -> Result<usize, String> {
+        let time = engine::frame_time(frame);
+        let ended = engine.changes[written..]
+            .iter()
+            .take_while(|change| change.end <= time && change.frame < frame)
+            .count();
+        if ended == 0 {
+            return Ok(written);
+        }
+        let rgba = loader
+            .renderer
+            .read_frame()
+            .map_err(|error| error.to_string())?;
+        let quads: usize = list
+            .passes
+            .iter()
+            .filter(|pass| pass.target == Target::Display)
+            .map(|pass| pass.quads.len())
+            .sum();
+        let layers = engine.scene.layers.len();
+        for change in &engine.changes[written..written + ended] {
+            write_change(changes, written, change.frame, frame, layers, quads, &rgba)?;
+            written += 1;
+        }
+        Ok(written)
+    }
+
     fn run() -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv()?;
@@ -840,37 +875,8 @@ mod vita {
                 sound.as_ref().map_or(0, crate::sound::Sound::underruns)
             )
             .map_err(|error| error.to_string())?;
-            let time = engine::frame_time(frame);
-            let ended = engine.changes[written..]
-                .iter()
-                .take_while(|change| change.end <= time && change.frame < frame)
-                .count();
-            if ended == 0 {
-                continue;
-            }
-            let rgba = loader
-                .renderer
-                .read_frame()
-                .map_err(|error| error.to_string())?;
-            let quads: usize = list
-                .passes
-                .iter()
-                .filter(|pass| pass.target == Target::Display)
-                .map(|pass| pass.quads.len())
-                .sum();
-            let layers = engine.scene.layers.len();
-            for change in &engine.changes[written..written + ended] {
-                write_change(
-                    &mut changes,
-                    written,
-                    change.frame,
-                    frame,
-                    layers,
-                    quads,
-                    &rgba,
-                )?;
-                written += 1;
-            }
+            written =
+                write_ended_changes(&mut changes, written, frame, &engine, &mut loader, &list)?;
         };
         writer
             .finish()
