@@ -586,10 +586,13 @@ mod vita {
     }
 
     /// The archives plus `tools bench-prep` tile files: `pictures/<picture>/<level>/<NN>.<ext>`.
+    ///
+    /// Each read opens its tile file and closes it again: an event picture's level has up to 70 tile files, more
+    /// than the descriptors a Vita process may hold open at once (sceIoOpen then fails with EMFILE, 0x80010018).
     struct BenchStore<'a> {
         vfs: &'a Vfs<Archives>,
         ext: &'static str,
-        files: OnceLock<(Archives, Vec<u32>)>,
+        paths: OnceLock<Vec<String>>,
     }
 
     impl<'a> BenchStore<'a> {
@@ -597,7 +600,7 @@ mod vita {
             Self {
                 vfs,
                 ext,
-                files: OnceLock::new(),
+                paths: OnceLock::new(),
             }
         }
     }
@@ -607,10 +610,16 @@ mod vita {
             let Some(file) = entry.archive.checked_sub(BENCH_ARCHIVE) else {
                 return self.vfs.read(entry, start, len);
             };
-            let (files, _) = self.files.get().ok_or("bench files not open")?;
+            let path = self
+                .paths
+                .get()
+                .and_then(|paths| paths.get(usize::from(file)))
+                .ok_or("bench file not looked up")?;
             let end = u64::from(entry.size).min(start + len as u64);
             let mut bytes = vec![0; usize::try_from(end.saturating_sub(start)).unwrap_or(0)];
-            files.read_at(file, start, &mut bytes)?;
+            let opened =
+                Archives::open(core::slice::from_ref(path)).map_err(|error| error.to_string())?;
+            opened.read_at(0, start, &mut bytes)?;
             Ok(bytes)
         }
     }
@@ -642,18 +651,17 @@ mod vita {
             if paths.len() > usize::from(u8::MAX - BENCH_ARCHIVE) {
                 return Err(format!("{} bench files in one step", paths.len()));
             }
-            let archives = Archives::open(&paths).map_err(|error| error.to_string())?;
             let entries = (BENCH_ARCHIVE..)
-                .zip(&sizes)
-                .map(|(archive, &size)| Entry {
+                .zip(sizes)
+                .map(|(archive, size)| Entry {
                     archive,
                     offset: 0,
                     size,
                 })
                 .collect();
-            self.files
-                .set((archives, sizes))
-                .map_err(|_| "bench files opened twice")?;
+            self.paths
+                .set(paths)
+                .map_err(|_| "bench files looked up twice")?;
             Ok(entries)
         }
     }
