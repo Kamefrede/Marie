@@ -34,7 +34,7 @@ const AREA_HEIGHT: f32 = 540.0;
 const FONT: &str = "data/font/anticcezannepro.otf";
 const LAYOUT_PPEM: u32 = 25;
 /// The baseline below a line's top, and the unscaled size the PC records carry (`malie.ini` `FontSize`). The PC's
-/// ink boxes start one row above the FreeType bitmap and end at its bottom (fit on recorder 16's 4,754 inked records).
+/// ink boxes hang off the same baseline.
 const BASELINE: i32 = 22;
 const FONT_SIZE: i32 = 20;
 /// The PC's message window rect, as its `text_page` records give it.
@@ -612,15 +612,20 @@ impl TextLog {
         })
     }
 
-    /// Pen width and bitmap of `code` at the layout size.
-    fn glyph(&mut self, code: u32) -> Result<(i32, glyph::raster::Bitmap), String> {
+    /// Pen width and ink box of `code` at the layout size, as the PC's measure (`0x50cbf0`) and ink box (`0x50d3b0`)
+    /// round FreeType's unhinted metrics: `[left, top, right, bottom]` from the pen origin on the baseline.
+    fn glyph(&mut self, code: u32) -> Result<(i32, [i32; 4]), String> {
         let loaded = self
             .face
             .load(code)
             .map_err(|error| format!("glyph {code}: {error:?}"))?;
-        let bitmap = glyph::raster::render(&loaded.outline())
-            .map_err(|error| format!("glyph {code}: {error:?}"))?;
-        Ok(((loaded.advance + 63) >> 6, bitmap))
+        let ink = [
+            loaded.bearing_x >> 6,
+            (-63 - loaded.bearing_y) >> 6,
+            (loaded.bearing_x + loaded.width + 63) >> 6,
+            (loaded.height - loaded.bearing_y + 63) >> 6,
+        ];
+        Ok(((loaded.advance + 63) >> 6, ink))
     }
 
     fn pages(&mut self, exec: &Exec, pages: &mut Vec<Vec<u32>>) -> Result<(), String> {
@@ -653,20 +658,16 @@ impl TextLog {
             .iter()
             .map(|place| {
                 let [left, top, right, bottom] = place.pen;
-                let (ink_left, ink_top, width, rows) = match glyphs.get(&place.code) {
-                    Some((_, bitmap)) if bitmap.rows > 0 => (
-                        left + bitmap.left,
-                        top + BASELINE - bitmap.top - 1,
-                        i32::try_from(bitmap.width).unwrap_or(0),
-                        i32::try_from(bitmap.rows).unwrap_or(0) + 1,
-                    ),
-                    _ => (left, top + BASELINE - 1, 0, 1),
-                };
+                let [ink_left, ink_top, ink_right, ink_bottom] = glyphs
+                    .get(&place.code)
+                    .map_or([0, -1, 0, 0], |glyph| glyph.1);
                 format!(
-                    "[{},{left},{top},{right},{bottom},{ink_left},{ink_top},{},{},{FONT_SIZE}]",
+                    "[{},{left},{top},{right},{bottom},{},{},{},{},{FONT_SIZE}]",
                     place.code,
-                    ink_left + width,
-                    ink_top + rows
+                    left + ink_left,
+                    top + BASELINE + ink_top,
+                    left + ink_right,
+                    top + BASELINE + ink_bottom
                 )
             })
             .collect();

@@ -57,6 +57,12 @@ const fn check(call: &'static str, code: ft::FT_Error) -> Result<(), Error> {
 pub struct Glyph {
     /// Horizontal advance in 26.6 pixels.
     pub advance: i32,
+    /// Unhinted outline box from the slot's metrics, 26.6 pixels: left bearing, top bearing (up is positive), width
+    /// and height.
+    pub bearing_x: i32,
+    pub bearing_y: i32,
+    pub width: i32,
+    pub height: i32,
     pub points: Vec<Vector>,
     pub tags: Vec<u8>,
     pub contours: Vec<u16>,
@@ -190,6 +196,10 @@ impl Face {
         };
         Ok(Glyph {
             advance: pos(slot.advance.x, code_point)?,
+            bearing_x: pos(slot.metrics.horiBearingX, code_point)?,
+            bearing_y: pos(slot.metrics.horiBearingY, code_point)?,
+            width: pos(slot.metrics.width, code_point)?,
+            height: pos(slot.metrics.height, code_point)?,
             points,
             tags,
             contours,
