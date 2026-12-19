@@ -1,7 +1,7 @@
 //! Marie on the Vita: the engine runs the 18+ script from first boot, as the desktop's headless `marie` does,
 //! advancing every key wait on the next frame, and draws each frame with GXM.
 //!
-//! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the DZIs and the masks), and the picture packs
+//! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks), and the picture packs
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit.
@@ -19,12 +19,14 @@ mod vita {
     use format::exec::Exec;
     use format::libp::Entry;
     use format::pack::{BlockFormat, EMPTY};
+    use format::svg;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
         Archives, Renderer, TexelFormat, TextureMemory, exit_process, log, place_current_thread,
         process_time_us,
     };
     use res::pack::{PackLoad, Plain};
+    use res::picture::{self, Kind};
     use res::{Queue, Source as _, Vfs};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
@@ -32,7 +34,6 @@ mod vita {
     const DIR: &str = "ux0:data/marie-bench";
     const OUT: &str = "ux0:data/marie-bench/out";
     const DEFAULT_FRAMES: u64 = 3000;
-    const PICTURE_DIRS: [&str; 2] = ["data/picture/event", "data/picture/bg"];
     const LEVEL: usize = 0;
     const PITCH: u32 = 256;
     const AREA_TOP: f32 = 2.0;
@@ -76,12 +77,72 @@ mod vita {
         }
 
         fn load_picture(&mut self, name: &str) -> Result<Layer, String> {
-            let path = PICTURE_DIRS
-                .iter()
-                .map(|dir| format!("{dir}/{name}.dzi"))
-                .find(|path| self.vfs.lookup(path).is_some())
+            let (path, kind) = picture::find(name, |path| self.vfs.lookup(path).is_some())
                 .ok_or_else(|| format!("picture {name} not found"))?;
-            let bytes = self.read(&path)?;
+            match kind {
+                Kind::Svg => self.load_svg(&path),
+                Kind::Png => {
+                    let image = codec::decode_png(&self.read(&path)?, &mut self.rgba)
+                        .map_err(|error| format!("{path}: {error}"))?;
+                    let tile = Tile {
+                        texture: self
+                            .renderer
+                            .upload(image.width, image.height, &self.rgba)
+                            .map_err(|error| error.to_string())?,
+                        x: 0,
+                        y: 0,
+                        width: image.width,
+                        height: image.height,
+                    };
+                    Ok(fit(vec![tile], to_f32(image.width), to_f32(image.height)))
+                }
+                Kind::Dzi => {
+                    let (tiles, width, height) = self.load_dzi(&path)?;
+                    Ok(fit(tiles, to_f32(width), to_f32(height)))
+                }
+                Kind::Movie => Err(format!("movie layer, not yet: {path}")),
+            }
+        }
+
+        fn load_svg(&mut self, path: &str) -> Result<Layer, String> {
+            let bytes = self.read(path)?;
+            let shape =
+                svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
+            let (canvas, href, placement) = match shape {
+                svg::Picture::Fill(fill) => {
+                    return Ok(Layer {
+                        content: Content::Fill(fill),
+                        scale: 1.0,
+                        offset: [0.0, 0.0],
+                        opacity: Tween::constant(1.0),
+                    });
+                }
+                svg::Picture::Image {
+                    canvas,
+                    href,
+                    scale,
+                    offset,
+                } => (canvas, href, (scale, offset)),
+            };
+            let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            let image = format!("{dir}/{}", href.trim_start_matches("./"));
+            let (tiles, _, _) = self.load_dzi(&image)?;
+            let page = fit(Vec::new(), canvas[0], canvas[1]);
+            let [left, top] = page.offset;
+            Ok(Layer {
+                content: Content::Picture(tiles),
+                scale: page.scale * placement.0,
+                offset: [
+                    page.scale.mul_add(placement.1[0], left),
+                    page.scale.mul_add(placement.1[1], top),
+                ],
+                opacity: Tween::constant(1.0),
+            })
+        }
+
+        /// The tiles of `path`'s level [`LEVEL`] from its pack, and the picture's width and height.
+        fn load_dzi(&mut self, path: &str) -> Result<(Vec<Tile>, u32, u32), String> {
+            let bytes = self.read(path)?;
             let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
             if dzi.levels.get(LEVEL).is_none() {
                 return Err(format!("{path} has no level {LEVEL}"));
@@ -90,14 +151,7 @@ mod vita {
             let pack_path = format!("{DIR}/install/{stem}/{LEVEL}.mpk");
             let file = read_pack(&pack_path)?;
             let tiles = self.upload_pack(&pack_path, &file)?;
-            let scale = to_f32(WIDTH) / to_f32(dzi.width);
-            let top = AREA_TOP - (to_f32(dzi.height).mul_add(scale, -AREA_HEIGHT)) / 2.0;
-            Ok(Layer {
-                content: Content::Picture(tiles),
-                scale,
-                offset: [0.0, top],
-                opacity: Tween::constant(1.0),
-            })
+            Ok((tiles, dzi.width, dzi.height))
         }
 
         /// LZ4-inflates every tile of the pack `file` into texture memory and lays them on the level's grid. Each
@@ -233,6 +287,31 @@ mod vita {
             self.load_us += process_time_us() - started;
             self.masks.insert(name.to_owned(), mask);
             Ok(mask)
+        }
+
+        fn chara(&mut self, name: &str, dress: &str, expression: &str) -> Result<Layer, String> {
+            let path = format!("data/picture/chara/{name}/{dress}/{expression}.svg");
+            if let Some(layer) = self.pictures.get(&path) {
+                return Ok(layer.clone());
+            }
+            let started = process_time_us();
+            let layer = self.load_svg(&path);
+            self.load_us += process_time_us() - started;
+            let layer = layer?;
+            self.pictures.insert(path, layer.clone());
+            Ok(layer)
+        }
+    }
+
+    /// A page of `width` by `height` fit to the display's width and centred in the picture area.
+    fn fit(tiles: Vec<Tile>, width: f32, height: f32) -> Layer {
+        let scale = to_f32(WIDTH) / width;
+        let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
+        Layer {
+            content: Content::Picture(tiles),
+            scale,
+            offset: [0.0, top],
+            opacity: Tween::constant(1.0),
         }
     }
 
