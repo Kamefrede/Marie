@@ -41,9 +41,9 @@
 //!   or in its own physically contiguous block; where that passes, decodes to YCbCr too. Logs and reports every
 //!   placement's return codes.
 //!
-//! - `shacccg MODULE SOURCE STAGE OUTPUT`: loads Sony's runtime Cg compiler from the `.suprx` `MODULE`, compiles the
-//!   Cg file `SOURCE` (entry `main`) for `STAGE`, `vertex` or `fragment`, writes the GXP to `out/OUTPUT`, and
-//!   unloads the compiler. Reports the program size and the load and compile times. `tools/build-shaders-vita3k.sh`
+//! - `shacccg MODULE SOURCE STAGE OUTPUT [precise]`: loads Sony's runtime Cg compiler from the `.suprx` `MODULE`,
+//!   compiles the Cg file `SOURCE` (entry `main`) for `STAGE`, `vertex` or `fragment`, with fast math and fast
+//!   precision off when `precise` is given, writes the GXP to `out/OUTPUT`, and unloads the compiler. Reports the program size and the load and compile times. `tools/build-shaders-vita3k.sh`
 //!   runs these steps in `Vita3K` for the shaders open-shacccg cannot compile.
 //!
 //! - `replay DIR FRAME...`: builds build step 3's scene change (`art_bench::replay`) from the archive files under
@@ -171,7 +171,10 @@ mod vita {
                     replay(&mut renderer, dir, frames)
                 }
                 ["shacccg", module, source, stage, output] => {
-                    shacccg(module, source, stage, output)
+                    shacccg(module, source, stage, output, false)
+                }
+                ["shacccg", module, source, stage, output, "precise"] => {
+                    shacccg(module, source, stage, output, true)
                 }
                 _ => Err("unknown plan line".to_owned()),
             };
@@ -267,7 +270,13 @@ mod vita {
         ))
     }
 
-    fn shacccg(module: &str, source: &str, stage: &str, output: &str) -> Result<String, String> {
+    fn shacccg(
+        module: &str,
+        source: &str,
+        stage: &str,
+        output: &str,
+        precise: bool,
+    ) -> Result<String, String> {
         let stage = match stage {
             "vertex" => Stage::Vertex,
             "fragment" => Stage::Fragment,
@@ -279,7 +288,7 @@ mod vita {
         let t0 = process_time_us();
         let compiler = ShaderCompiler::load(&module).map_err(|error| error.to_string())?;
         let t1 = process_time_us();
-        let result = compiler.compile(&text, stage);
+        let result = compiler.compile(&text, stage, precise);
         let t2 = process_time_us();
         let version = compiler.version();
         compiler.unload().map_err(|error| error.to_string())?;
@@ -287,7 +296,7 @@ mod vita {
         std::fs::write(format!("{OUT}/{output}"), &program)
             .map_err(|error| format!("write: {error}"))?;
         Ok(format!(
-            "\"kind\":\"shacccg\",\"version\":{},\"bytes\":{},\"load_ms\":{},\"compile_ms\":{}",
+            "\"kind\":\"shacccg\",\"version\":{},\"precise\":{precise},\"bytes\":{},\"load_ms\":{},\"compile_ms\":{}",
             quote(&version),
             program.len(),
             ms(t1 - t0),

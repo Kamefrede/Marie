@@ -184,11 +184,12 @@ impl ShaderCompiler {
             .into_owned()
     }
 
-    /// Compiles the Cg `source`, entry point `main`, to a GXP program.
+    /// Compiles the Cg `source`, entry point `main`, to a GXP program. `precise` turns off the compiler's fast math
+    /// and fast precision, whatever their defaults are.
     ///
     /// # Errors
     /// [`Error::Compile`] with the diagnostics when the compiler produced no program.
-    pub fn compile(&self, source: &str, stage: Stage) -> Result<Vec<u8>, Error> {
+    pub fn compile(&self, source: &str, stage: Stage, precise: bool) -> Result<Vec<u8>, Error> {
         let size =
             u32::try_from(source.len()).map_err(|_| Error::Invalid("shader source over 4 GiB"))?;
         let source = SourceFile {
@@ -211,6 +212,10 @@ impl ShaderCompiler {
         options.entry_function_name = c"main".as_ptr();
         options.use_fx = 1;
         options.optimization_level = OPTIMIZATION_LEVEL;
+        if precise {
+            options.use_fastmath = 0;
+            options.use_fastprecision = 0;
+        }
         let mut callbacks = CallbackList {
             open_file: None,
             others: [core::ptr::null(); 5],
