@@ -196,9 +196,8 @@ mod vita {
         started: bool,
         /// The shown frame's time counted over the loops played so far.
         shown_us: u64,
-        /// The shown frame's own timestamp, which restarts with each loop.
+        /// The shown frame's own timestamp, which may restart with each loop.
         last_ms: u64,
-        loops_us: u64,
     }
 
     /// The open pack files the I/O thread reads, indexed by [`Entry::archive`]: the worker opens a pack into a free
@@ -343,11 +342,13 @@ mod vita {
                 let Some(frame) = playing.movie.take_video() else {
                     continue;
                 };
-                if frame.timestamp_ms < playing.last_ms {
-                    playing.loops_us += playing.last_ms * 1000 + MOVIE_FRAME_US;
-                }
+                // Whether a loop restarts the timestamps is unknown on hardware (Vita3K does not loop), so a step
+                // back counts as one frame: right for both, and for a first frame stamped after 0.
+                playing.shown_us += frame
+                    .timestamp_ms
+                    .checked_sub(playing.last_ms)
+                    .map_or(MOVIE_FRAME_US, |ms| ms * 1000);
                 playing.last_ms = frame.timestamp_ms;
-                playing.shown_us = playing.loops_us + frame.timestamp_ms * 1000;
                 self.renderer
                     .point_movie(Some(texture), &frame)
                     .map_err(|error| error.to_string())?;
@@ -417,7 +418,6 @@ mod vita {
                     started: false,
                     shown_us: first.timestamp_ms * 1000,
                     last_ms: first.timestamp_ms,
-                    loops_us: 0,
                 },
             );
             // The tile spans the padded frame: its padding rows fall below the movie's own height, and the
