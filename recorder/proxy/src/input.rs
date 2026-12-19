@@ -11,13 +11,15 @@
 //! on-log "<engine log line>" [options] <click or key line without its time>
 //! on-tag <tag kind> [options] <click or key line without its time>
 //! on-call <script function> [options] <click or key line without its time>
+//! on-message <code> [options] <click or key line without its time>
 //! ```
 //!
 //! `every` repeats one input from the first time to the last at the period.
 //!
 //! The `on-` lines fire each time their event happens, so they follow the engine whatever its startup time (run 10
 //! logged "enable cancel" at 2.7 s real, run 12 at 7.3 s). `on-log` matches a whole debug-log line exactly, `on-tag`
-//! a logged tag's kind (`layerwait` for `<layerwait ...>`), `on-call` a script function the VM calls. Options:
+//! a logged tag's kind (`layerwait` for `<layerwait ...>`), `on-call` a script function the VM calls, `on-message` a `FrameLayer_SendMessage` the script sends, by its code
+//! (the second argument: `117` shows a choice). Options:
 //! - `after <real ms>`: the delay from the event to the input (default 0).
 //! - `max <n>`: fire only the first n times.
 //! - `until "<engine log line>"`: a key input stays held until that line is logged, its hold time being the cap.
@@ -30,6 +32,10 @@
 //!
 //! Holding Shift+Ctrl runs the skip check (`0x5096f0`) through every message wait it meets (run 11a: 643 tags in 3 s),
 //! so the chord suits movie waits only: `on-log "enable cancel" ... until "disable cancel"`.
+//!
+//! A choice takes keys: the text screen's accelerator table (`0x7aff90`, set at `0x53d25e`) maps Up/Left to `0x1f40`
+//! and Down/Right to `0x1f41` (move the choice cursor) and Return/Z to `0x3f1` (confirm the focused choice). Its
+//! entries carry no modifier flags and the exe reads no modifier for them, so they work with Shift+Ctrl held.
 //!
 //! Keys: `return`, `escape`, `space`, `up`, `down`, `left`, `right`, `shift`, `control`. A `+` chord holds its keys
 //! together, pressed in order and released in reverse, for the hold time (default `HOLD`).
@@ -218,6 +224,8 @@ enum On {
     Tag(String),
     /// A script function the VM calls, by name: `_ms_pause`.
     Call(String),
+    /// A `FrameLayer_SendMessage` the script sends, by its code.
+    Message(u32),
 }
 
 /// A plan line that fires on an engine event instead of at a time.
@@ -260,7 +268,7 @@ fn words(line: &str) -> Result<Vec<String>, String> {
 }
 
 fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
-    const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>` or `on-call <function>`, then \
+    const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>`, `on-call <function>` or `on-message <code>`, then \
                          [after <real ms>] [max <n>] [until \"<log text>\"] and a click or key input";
     let words = words(text)?;
     let [kind, subject, rest @ ..] = words.as_slice() else {
@@ -270,6 +278,11 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         "on-log" => On::Log(subject.clone()),
         "on-tag" => On::Tag(subject.clone()),
         "on-call" => On::Call(subject.clone()),
+        "on-message" => On::Message(
+            subject
+                .parse()
+                .map_err(|_| format!("not a message code: {subject}"))?,
+        ),
         _ => return Err(USAGE.to_owned()),
     };
     let (mut after, mut max, mut until) = (Duration::ZERO, None, None);
@@ -389,7 +402,7 @@ pub fn on_log(text: &str, tag_kind: Option<&str>) {
         let hit = match &trigger.on {
             On::Log(line) => line == text,
             On::Tag(kind) => tag_kind == Some(kind.as_str()),
-            On::Call(_) => false,
+            On::Call(_) | On::Message(_) => false,
         };
         if hit {
             fire(trigger, text);
@@ -405,6 +418,18 @@ pub fn on_call(name: &str) {
     for trigger in triggers {
         if matches!(&trigger.on, On::Call(function) if function == name) {
             fire(trigger, name);
+        }
+    }
+}
+
+/// A `FrameLayer_SendMessage` the script is about to send: fires `on-message` triggers.
+pub fn on_message(code: u32) {
+    let Some(triggers) = TRIGGERS.get() else {
+        return;
+    };
+    for trigger in triggers {
+        if trigger.on == On::Message(code) {
+            fire(trigger, &code.to_string());
         }
     }
 }
@@ -773,11 +798,12 @@ mod tests {
             "1000 click APP 1 1\n",
             "on-call _ms_pause after 1500 click ImageWnd 512 300 # advance\n",
             "on-tag layerwait key ImageWnd return\n",
+            "on-message 117 after 2000 key ImageWnd down\n",
         );
         let plan = parse(plan).expect("valid plan");
         assert_eq!(plan.timed.len(), 1);
-        let [chord, pause, tag] = plan.triggers.as_slice() else {
-            panic!("three triggers")
+        let [chord, pause, tag, choice] = plan.triggers.as_slice() else {
+            panic!("four triggers")
         };
         assert_eq!(
             (&chord.on, chord.line, chord.max, chord.until.as_deref()),
@@ -804,11 +830,18 @@ mod tests {
             (&tag.on, tag.after, tag.max),
             (&On::Tag("layerwait".to_owned()), Duration::ZERO, None)
         );
+        assert_eq!(
+            (&choice.on, choice.after),
+            (&On::Message(117), Duration::from_secs(2))
+        );
+        assert!(matches!(&choice.action, Action::Keys { name, .. } if name == "down"));
 
         let error = parse("on-log \"enable cancel\" until \"x\" click APP 1 1\n").err();
         assert_eq!(error.as_deref(), Some("line 1: `until` needs a key input"));
         let error = parse("on-log \"enable cancel key APP return\n").err();
         assert_eq!(error.as_deref(), Some("line 1: unclosed quote"));
+        let error = parse("on-message show key APP return\n").err();
+        assert_eq!(error.as_deref(), Some("line 1: not a message code: show"));
     }
 
     #[test]

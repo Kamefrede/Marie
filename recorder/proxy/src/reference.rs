@@ -3,7 +3,8 @@
 //!
 //! - Both engine logs are switched on (unless `MARIE_RECORDER_ENGINE_LOG=0`), and their `OutputDebugStringW` lines
 //!   become events through `engine_log.rs`.
-//! - The native dispatcher logs each native's id, name and argument words, and for `tag` the formatted tag string.
+//! - The native dispatcher logs each native's id, name and argument words, and for `tag` the formatted tag string;
+//!   after the native returns, its return value (`System_GetResult`'s is the choice picked).
 //! - The VM step logs each opcode `0x2D` script-function call by index and name.
 #![allow(unsafe_code)]
 
@@ -40,6 +41,7 @@ const VM_FUNCTIONS: usize = 0x008a_f998;
 /// The CRT's `_vsnwprintf(buffer, count, format, args)`, the formatter `tag` itself uses.
 const FORMAT: usize = 0x006a_b6fa;
 const TAG_NATIVE: usize = 0x0064_e060;
+const SEND_MESSAGE: &str = "FrameLayer_SendMessage";
 
 const OPCODE_CALL: u8 = 0x2d;
 const ENTRY_NAME_WORD: usize = 2;
@@ -191,10 +193,20 @@ extern "C" fn dispatch_hook(functions: u32, id: u32, args: *const u32, count: u3
             trace::string(&tag_text(args, count))
         ));
     }
+    if name == SEND_MESSAGE
+        && let Some(&code) = words.get(1)
+    {
+        input::on_message(code);
+    }
     let detour = DISPATCH
         .get()
         .expect("the detour is stored before it is enabled");
-    detour.original().call(functions, id, args, count)
+    // `0x685150` returns the native's own `eax` for both calling conventions.
+    let value = detour.original().call(functions, id, args, count);
+    trace::event(&format!(
+        "\"ev\":\"native_ret\",\"id\":{id},\"value\":{value}"
+    ));
+    value
 }
 
 fn read_global(va: usize) -> u32 {

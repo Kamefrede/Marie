@@ -181,6 +181,12 @@ echo "== tags: count per source and kind (tag text stays out of this output)"
 grep '"ev":"tag"' "$trace" | grep -oE '"source":"[a-z]*","text":"<[A-Za-z:_]*' | sed 's/"text":"</kind /' | sort | uniq -c || true
 echo "== script calls and natives: count per name"
 grep -E '"ev":"(script_call|native)"' "$trace" | grep -oE '"ev":"[a-z_]*".*"name":"[^"]*"' | sed -E 's/"ev":"([a-z_]*)".*"name":"([^"]*)"/\1 \2/' | sort | uniq -c | sort -rn || true
+echo "== choices: each choice shown (message 117) and each System_GetResult return, in order"
+grep -E '"ev":"native(_ret)?"' "$trace" | awk '
+  /"name":"FrameLayer_SendMessage","args":\[[0-9]+,117,/ { match($0, /"t_us":[0-9]+/); print "choice shown at " substr($0, RSTART + 7, RLENGTH - 7) " us"; shown++ }
+  /"ev":"native",/ { getresult = ($0 ~ /"name":"System_GetResult"/) }
+  /"ev":"native_ret"/ && getresult { match($0, /"value":[0-9]+/); print "  System_GetResult returned " substr($0, RSTART + 8, RLENGTH - 8) }
+  END { print "choices shown: " shown + 0 }' || true
 echo "== engine log: first lines and repeat counts"
 echo "log lines: $(grep -c '"ev":"log"' "$trace" || true); log_repeat events: $(grep -c '"ev":"log_repeat"' "$trace" || true)"
 echo "== archive I/O: the mount summary, then each archive's last io_file summary"

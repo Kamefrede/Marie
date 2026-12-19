@@ -279,3 +279,19 @@ cdecl with a `push ebp; mov ebp,esp` prologue. `tools text-diff` compares two tr
 | `TextTex` factory `(code point*, size, font, flags)` | `0x533c00` | Callers `0x53485e`, `0x58df95`, `0x62df77` (the format's per-glyph bitmap, size from the ceil at `0x62df65`). Logged as `text_tex`. |
 | Glyph draw `(record*, texture, …, flags)` | `0x62eb80` | Only caller `0x62e423`, once per glyph per frame. |
 | Quad draw `(dest*, src*, texture, flags)` | `0x515720` | Only caller `0x62ec60`: `dest` is the record's ink box as floats, `src` is `0, 0, texture width, height`. Logged as `text_quad` once per record until the quad, texture size or `D3DTS_WORLD` changes; view, projection and viewport as `text_camera` on change. |
+
+## How a choice is answered
+
+Static reading of `malie_fabula.exe` (step 4, anchors slice). Addresses are VAs at the image base `0x400000`.
+
+- **Keys move and confirm.** The text screen installs a 26-entry accelerator table at `0x7aff90` (`push 0x1a; push
+  0x7aff90; call 0x622a30` at `0x53d25e`). It matches the Android table (`research/controls.md`): Left/Up →
+  `0x1f40` and Right/Down → `0x1f41` (choice cursor), Return/Z/PageDown → `0x3f1` (confirm the focused choice).
+- **Held modifiers do not block them.** Every entry's flag word is 0. `GetAsyncKeyState` has four call sites: the
+  mouse and key wrappers `0x509570`/`0x5095f0` (the latter called only from the skip check `0x5096f0`) and an edit
+  control at `0x526ef9`/`0x527356`. None is on the accelerator path, so Down and Return work with Shift+Ctrl held.
+- **The pick reaches the script as `System_GetResult`'s return.** The dispatcher `0x6852e0` calls `0x685150`, which
+  returns the native's own `eax` for both calling conventions (`0x6853e0` cdecl, `0x685420` stdcall). The recorder
+  logs it as `native_ret`.
+- **Not settled statically:** which option has focus when the choice opens, and whether the cursor skips disabled
+  options. The run's `native_ret` records the pick either way, so Marie's input log is written from it.
