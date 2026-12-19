@@ -14,6 +14,7 @@ mod input;
 mod lookups;
 mod modules;
 mod reference;
+mod reveal;
 mod saves;
 mod startup;
 mod text;

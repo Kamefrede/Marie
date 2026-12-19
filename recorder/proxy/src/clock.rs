@@ -62,15 +62,27 @@ fn wait_ready() {
     trace::event(&format!("\"ev\":\"gate\",\"timed_out\":{timed_out}"));
 }
 
+impl Clock {
+    const fn scaled(&self, real: u32) -> u32 {
+        self.base
+            .wrapping_add(real.wrapping_sub(self.base).wrapping_mul(self.scale))
+    }
+}
+
+/// The engine's `timeGetTime` now, without the gate or a `time` event; 0 before the patch.
+pub fn engine_ms() -> u32 {
+    CLOCK
+        .get()
+        .map_or(0, |clock| clock.scaled((clock.original)()))
+}
+
 extern "system" fn scaled_time() -> u32 {
     let clock = CLOCK.get().expect("CLOCK is set before host code runs");
     if clock.gate {
         wait_ready();
     }
     let real = (clock.original)();
-    let scaled = clock
-        .base
-        .wrapping_add(real.wrapping_sub(clock.base).wrapping_mul(clock.scale));
+    let scaled = clock.scaled(real);
     if clock.log_calls {
         trace::event(&format!(
             "\"ev\":\"time\",\"real\":{real},\"scaled\":{scaled}"

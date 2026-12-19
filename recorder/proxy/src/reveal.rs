@@ -1,0 +1,284 @@
+//! When each glyph of a page first becomes visible, so the engine's text speed and waits can be diffed (`tools
+//! text-timeline`).
+//!
+//! Static reading of the glyph loop in `0x62e030` (the text widget's draw): a text object (`[widget+0x1c]`) shows
+//! records below `+0xa4` at full alpha, hides records at or past `+0xa8`, and fades the records between by the
+//! progress float `+0xa0` (0 to 1). Only a record with a non-zero alpha and a texture reaches the glyph draw
+//! `0x62eb80`, so a record's first draw is its first visible frame.
+//!
+//! - `0x62e4b0` (`(widget, from, to)`, writes `+0xa4` and `+0xa8`): `text_range` on every call. The message window
+//!   calls it once per segment (`0x522884`: the previous wait's end to the next one's) and to show a page whole
+//!   (`0x523763`: 0 to the segment end, progress 1).
+//! - `0x62e830` (`(widget, progress)`, writes `+0xa0`): called every frame while a segment fades, so `text_fade` is
+//!   logged only at 0, at the first moving value after 0, and at 1. At 1 with `to` at or past the page's record count,
+//!   `text_complete` marks the page complete.
+//! - The glyph draw marks its record; at each `Present` (`direct3d.rs`) one `text_reveal` per page whose drawn set grew
+//!   that frame: the frame, the count drawn so far and the highest index reached.
+//!
+//! Every event carries `frame` (Presents so far) and `ms` (the engine's scaled `timeGetTime`).
+#![allow(unsafe_code)]
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use detour::TypedDetour;
+
+use crate::{clock, trace};
+
+const RANGE: usize = 0x0062_e4b0;
+const FADE: usize = 0x0062_e830;
+const RECORD_SIZE: usize = 0x38;
+
+type Range = extern "C" fn(usize, i32, i32);
+type Fade = extern "C" fn(usize, f32);
+
+static RANGE_DETOUR: OnceLock<TypedDetour<Range>> = OnceLock::new();
+static FADE_DETOUR: OnceLock<TypedDetour<Fade>> = OnceLock::new();
+static FRAME: AtomicU32 = AtomicU32::new(0);
+
+/// A page as `text.rs` logged it, and how much of it the player has seen.
+struct Shown {
+    page: u32,
+    records: usize,
+    count: usize,
+    drawn: Vec<bool>,
+    drawn_count: usize,
+    highest: Option<usize>,
+    /// Records first drawn since the last Present.
+    fresh: usize,
+    range: (i32, i32),
+    fade: Option<f32>,
+    complete: bool,
+}
+
+#[derive(Default)]
+struct State {
+    objects: HashMap<usize, Shown>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    f(guard.get_or_insert_with(State::default))
+}
+
+fn stamp() -> String {
+    format!(
+        "\"frame\":{},\"ms\":{}",
+        FRAME.load(Ordering::Relaxed),
+        clock::engine_ms()
+    )
+}
+
+/// Reads a `T` at `address`.
+///
+/// # Safety
+/// The bytes there must be a live, readable `T`.
+const unsafe fn read<T: Copy>(address: usize) -> T {
+    // SAFETY: the caller's contract.
+    unsafe { core::ptr::with_exposed_provenance::<T>(address).read_unaligned() }
+}
+
+/// The two detours, for `reference::install` to enable in its transaction. `at` maps a VA to its address.
+///
+/// # Safety
+/// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
+pub unsafe fn detours(
+    at: fn(usize) -> usize,
+) -> Result<(&'static TypedDetour<Range>, &'static TypedDetour<Fade>), detour::Error> {
+    // SAFETY: both are cdecl with `push ebp; mov ebp,esp` prologues; `0x522884` pushes (widget, from, to) and
+    // `0x522894` (widget, f32).
+    let (range_target, fade_target) = unsafe {
+        (
+            core::mem::transmute::<usize, Range>(at(RANGE)),
+            core::mem::transmute::<usize, Fade>(at(FADE)),
+        )
+    };
+    // SAFETY: target and hook share each signature, and every caller passes all arguments.
+    let range = unsafe { TypedDetour::new(range_target, range_hook as Range) }?;
+    // SAFETY: as above.
+    let fade = unsafe { TypedDetour::new(fade_target, fade_hook as Fade) }?;
+    Ok((
+        RANGE_DETOUR.get_or_init(|| range),
+        FADE_DETOUR.get_or_init(|| fade),
+    ))
+}
+
+/// `text.rs` logged a new page on `object`: its reveal starts over.
+pub fn page(object: usize, page: u32, records: usize, count: usize) {
+    with_state(|state| {
+        let range = state
+            .objects
+            .get(&object)
+            .map_or((0, 0), |shown| shown.range);
+        state.objects.insert(
+            object,
+            Shown {
+                page,
+                records,
+                count,
+                drawn: vec![false; count],
+                drawn_count: 0,
+                highest: None,
+                fresh: 0,
+                range,
+                fade: None,
+                complete: false,
+            },
+        );
+    });
+}
+
+/// `text.rs` re-formatted `object` with an unchanged layout; its records may have moved.
+pub fn reformatted(object: usize, records: usize) {
+    with_state(|state| {
+        if let Some(shown) = state.objects.get_mut(&object) {
+            shown.records = records;
+        }
+    });
+}
+
+/// The glyph draw reached `record`.
+pub fn drawn(record: usize) {
+    with_state(|state| {
+        let Some(shown) = state.objects.values_mut().find(|shown| {
+            record >= shown.records && record < shown.records + shown.count * RECORD_SIZE
+        }) else {
+            return;
+        };
+        let index = (record - shown.records) / RECORD_SIZE;
+        if core::mem::replace(&mut shown.drawn[index], true) {
+            return;
+        }
+        shown.drawn_count += 1;
+        shown.fresh += 1;
+        shown.highest = shown.highest.max(Some(index));
+    });
+}
+
+/// A `Present` returned: logs the pages whose drawn set grew this frame, then counts the frame.
+pub fn frame_end() {
+    let mut lines = Vec::new();
+    with_state(|state| {
+        for (object, shown) in &mut state.objects {
+            if shown.fresh == 0 {
+                continue;
+            }
+            let mut line = String::new();
+            let _ = write!(
+                line,
+                "\"ev\":\"text_reveal\",{},\"page\":{},\"object\":\"{object:#x}\",\"count\":{},\"index\":{},\"new\":{},\"records\":{}",
+                stamp(),
+                shown.page,
+                shown.drawn_count,
+                shown.highest.unwrap_or(0),
+                shown.fresh,
+                shown.count
+            );
+            shown.fresh = 0;
+            lines.push(line);
+        }
+    });
+    for line in lines {
+        trace::event(&line);
+    }
+    FRAME.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The text object of `widget`, or 0.
+const fn object_of(widget: usize) -> usize {
+    if widget == 0 {
+        return 0;
+    }
+    // SAFETY: a live widget; `+0x1c` is its text object, as both setters read it.
+    unsafe { read(widget + 0x1c) }
+}
+
+extern "C" fn range_hook(widget: usize, from: i32, to: i32) {
+    let detour = RANGE_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    detour.original().call(widget, from, to);
+    let object = object_of(widget);
+    if object == 0 {
+        return;
+    }
+    let page = with_state(|state| {
+        state.objects.get_mut(&object).map_or(0, |shown| {
+            shown.range = (from, to);
+            shown.fade = None;
+            shown.page
+        })
+    });
+    trace::event(&format!(
+        "\"ev\":\"text_range\",{},\"page\":{page},\"object\":\"{object:#x}\",\"from\":{from},\"to\":{to}",
+        stamp()
+    ));
+}
+
+/// Which `text_fade` values are logged: the start, the first step after it and the end.
+fn fade_worth_logging(last: Option<f32>, progress: f32) -> bool {
+    match last {
+        None => true,
+        Some(last) if last.to_bits() == progress.to_bits() => false,
+        Some(last) => progress == 0.0 || progress >= 1.0 || last == 0.0,
+    }
+}
+
+extern "C" fn fade_hook(widget: usize, progress: f32) {
+    let detour = FADE_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    detour.original().call(widget, progress);
+    let object = object_of(widget);
+    if object == 0 {
+        return;
+    }
+    let logged = with_state(|state| {
+        let shown = state.objects.get_mut(&object)?;
+        let log = fade_worth_logging(shown.fade, progress);
+        shown.fade = Some(progress);
+        let to = usize::try_from(shown.range.1).unwrap_or(0);
+        let complete = progress >= 1.0 && to >= shown.count && !shown.complete;
+        shown.complete |= complete;
+        Some((log, complete, shown.page, shown.range, shown.count))
+    });
+    let Some((log, complete, page, (from, to), count)) = logged else {
+        return;
+    };
+    if log {
+        trace::event(&format!(
+            "\"ev\":\"text_fade\",{},\"page\":{page},\"object\":\"{object:#x}\",\"from\":{from},\"to\":{to},\"progress\":{progress}",
+            stamp()
+        ));
+    }
+    if complete {
+        trace::event(&format!(
+            "\"ev\":\"text_complete\",{},\"page\":{page},\"object\":\"{object:#x}\",\"records\":{count}",
+            stamp()
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fade_worth_logging;
+
+    #[test]
+    fn a_fade_logs_its_start_first_step_and_end() {
+        let values = [0.0, 0.0, 0.1, 0.2, 0.5, 1.0, 1.0, 0.0];
+        let mut last = None;
+        let logged: Vec<f32> = values
+            .into_iter()
+            .filter(|&progress| {
+                let log = fade_worth_logging(last, progress);
+                last = Some(progress);
+                log
+            })
+            .collect();
+        assert_eq!(logged, [0.0, 0.1, 1.0, 0.0]);
+    }
+}

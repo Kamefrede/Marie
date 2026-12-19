@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
-use crate::{engine_log, glyph, iat, input, startup, text, trace};
+use crate::{engine_log, glyph, iat, input, reveal, startup, text, trace};
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
 /// The exe's `.text` section (`objdump -h`): RVA and virtual size.
@@ -265,6 +265,8 @@ pub fn install() -> Result<(), detour::Error> {
     let (char_index, load, transform, to_bitmap) = unsafe { glyph::detours(at) }?;
     // SAFETY: as above.
     let (format, wrap, font, text_tex, glyph_draw, quad_draw) = unsafe { text::detours(at) }?;
+    // SAFETY: as above.
+    let (range, fade) = unsafe { reveal::detours(at) }?;
     let mut transaction = Transaction::new();
     transaction
         .enable(SET_SECOND_LOG.get_or_init(|| set))
@@ -280,7 +282,9 @@ pub fn install() -> Result<(), detour::Error> {
         .enable(font)
         .enable(text_tex)
         .enable(glyph_draw)
-        .enable(quad_draw);
+        .enable(quad_draw)
+        .enable(range)
+        .enable(fade);
     trace::event("\"ev\":\"hooks_commit\"");
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;

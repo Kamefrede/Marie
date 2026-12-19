@@ -28,7 +28,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::TypedDetour;
 
-use crate::trace;
+use crate::{reveal, trace};
 
 const FORMAT: usize = 0x0062_dd30;
 const WRAP: usize = 0x0067_1290;
@@ -257,8 +257,10 @@ fn log_page(widget: usize, page: u32) -> bool {
         changed_page(&mut state.page_of_object, object, sig)
     });
     let Some(reformats) = reformats else {
+        reveal::reformatted(object, records);
         return false;
     };
+    reveal::page(object, page, records, count);
     let mut list = String::new();
     for glyph in &glyphs {
         if !list.is_empty() {
@@ -357,6 +359,7 @@ extern "C" fn glyph_draw_hook(
         .get()
         .expect("the detour is stored before it is enabled");
     DRAWING.with(|drawing| drawing.set(record));
+    reveal::drawn(record);
     detour
         .original()
         .call(record, texture, third, fourth, flags);
