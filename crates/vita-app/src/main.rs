@@ -805,10 +805,24 @@ mod vita {
         write_ppm(&format!("{OUT}/change-{index}.ppm"), rgba)
     }
 
+    /// Streams the frame a row at a time: a whole-file buffer is 1.5 MB of heap on top of the 2 MB read-back.
     fn write_ppm(path: &str, rgba: &[u8]) -> Result<(), String> {
-        let mut ppm = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
-        ppm.extend(rgba.as_chunks::<4>().0.iter().flat_map(|pixel| &pixel[..3]));
-        fs::write(path, ppm).map_err(|error| format!("{path}: {error}"))
+        let fail = |error: std::io::Error| format!("{path}: {error}");
+        let mut ppm = create(path)?;
+        write!(ppm, "P6\n{WIDTH} {HEIGHT}\n255\n").map_err(fail)?;
+        let mut row = Vec::with_capacity(WIDTH as usize * 3);
+        for pixels in rgba.chunks(WIDTH as usize * 4) {
+            row.clear();
+            row.extend(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|pixel| &pixel[..3]),
+            );
+            ppm.write_all(&row).map_err(fail)?;
+        }
+        ppm.flush().map_err(fail)
     }
 
     /// The frames `shots.txt` lists (one comma-separated line, as `marie --shots`), written as `shot-<frame>.ppm`.
@@ -1267,13 +1281,16 @@ mod vita {
         Ok(())
     }
 
+    fn load_exec(vfs: &Vfs<Archives>) -> Result<Exec, String> {
+        site(c"exec");
+        Exec::parse(&read(vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())
+    }
+
     fn run() -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv()?;
         let (mut loader, white, vfs) = new_loader()?;
-        site(c"exec");
-        let exec =
-            Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
+        let exec = load_exec(&vfs)?;
         site(c"trace and text");
         let mut writer = trace_writer(&exec)?;
         let mut times = frames_csv()?;
