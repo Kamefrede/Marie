@@ -35,7 +35,7 @@
 //!   message wait ignores a click for an unknown time after it starts (recorder 20: 1.5 s ignored, 2.5 s taken), so
 //!   the plan clicks until one lands. Each click is an `input` event with its `repeat` number; a click due after the
 //!   script moved on is not sent.
-//! - `revealed`: each click (each repeat too) first waits until the last started page's segment has faded in whole
+//! - `revealed`: each click (each repeat too) first waits until the message text's current segment has faded in whole
 //!   (`reveal.rs`: its `text_fade` reached 1), so no click ends a reveal early. The `input` event's `revealed_ms` is
 //!   that wait. Recorder runs logged every `_ms_pause` and `_ms_page` call after its segment's fade reached 1, and the
 //!   click that ends a wait is followed by an `_ms_out` call before the next segment's range, so a click gated on the

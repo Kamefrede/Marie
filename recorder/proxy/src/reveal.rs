@@ -121,6 +121,17 @@ struct State {
     objects: HashMap<usize, Shown>,
     /// The object whose page started last.
     latest: usize,
+    /// The object whose segment was set last: the message text. The name plate's page gets no segment (recorder-wine
+    /// 14: `MALIE_NAME` starts its page right after the message's, and no `text_range` or `text_fade` follows on it).
+    segment: usize,
+}
+
+impl State {
+    fn segment_shown(&self) -> bool {
+        self.objects
+            .get(&self.segment)
+            .is_none_or(|shown| shown.fade.is_some_and(|progress| progress >= 1.0))
+    }
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -242,15 +253,10 @@ pub fn progress() -> String {
     })
 }
 
-/// Whether the last started page's current segment has finished fading in: its `text_fade` reached 1. True with no
-/// page yet, as nothing can be cut short.
+/// Whether the current segment of the last segmented page has finished fading in: its `text_fade` reached 1. True with
+/// no segment yet, as nothing can be cut short. A new page on that object waits for its own segment.
 pub fn segment_shown() -> bool {
-    with_state(|state| {
-        state
-            .objects
-            .get(&state.latest)
-            .is_none_or(|shown| shown.fade.is_some_and(|progress| progress >= 1.0))
-    })
+    with_state(|state| state.segment_shown())
 }
 
 /// Presents so far.
@@ -314,6 +320,7 @@ extern "C" fn range_hook(widget: usize, from: i32, to: i32) {
         return;
     }
     let page = with_state(|state| {
+        state.segment = object;
         state.objects.get_mut(&object).map_or(0, |shown| {
             shown.range = (from, to);
             shown.fade = None;
@@ -372,7 +379,39 @@ extern "C" fn fade_hook(widget: usize, progress: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Timing, fade_worth_logging, parse_timing};
+    use super::{Shown, State, Timing, fade_worth_logging, parse_timing};
+
+    fn shown(page: u32, fade: Option<f32>) -> Shown {
+        Shown {
+            page,
+            records: 0,
+            count: 0,
+            drawn: vec![],
+            drawn_count: 0,
+            highest: None,
+            fresh: 0,
+            range: (0, 0),
+            fade,
+            complete: false,
+        }
+    }
+
+    #[test]
+    fn a_name_page_started_after_the_message_does_not_hold_its_clicks() {
+        let (message, name) = (0x10, 0x20);
+        let mut state = State {
+            latest: name,
+            segment: message,
+            ..State::default()
+        };
+        state.objects.insert(message, shown(118, Some(0.5)));
+        state.objects.insert(name, shown(119, None));
+        assert!(!state.segment_shown());
+        state.objects.insert(message, shown(118, Some(1.0)));
+        assert!(state.segment_shown());
+        state.objects.insert(message, shown(120, None));
+        assert!(!state.segment_shown());
+    }
 
     #[test]
     fn text_timing_picks_hooks_by_name() {
