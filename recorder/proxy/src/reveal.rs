@@ -242,6 +242,17 @@ pub fn progress() -> String {
     })
 }
 
+/// Whether the last started page's current segment has finished fading in: its `text_fade` reached 1. True with no
+/// page yet, as nothing can be cut short.
+pub fn segment_shown() -> bool {
+    with_state(|state| {
+        state
+            .objects
+            .get(&state.latest)
+            .is_none_or(|shown| shown.fade.is_some_and(|progress| progress >= 1.0))
+    })
+}
+
 /// Presents so far.
 pub fn frames() -> u32 {
     FRAME.load(Ordering::Relaxed)

@@ -27,6 +27,11 @@
 //!   message wait ignores a click for an unknown time after it starts (recorder 20: 1.5 s ignored, 2.5 s taken), so
 //!   the plan clicks until one lands. Each click is an `input` event with its `repeat` number; a click due after the
 //!   script moved on is not sent.
+//! - `revealed`: each click (each repeat too) first waits until the last started page's segment has faded in whole
+//!   (`reveal.rs`: its `text_fade` reached 1), so no click ends a reveal early. The `input` event's `revealed_ms` is
+//!   that wait. Recorder runs logged every `_ms_pause` and `_ms_page` call after its segment's fade reached 1, and the
+//!   click that ends a wait is followed by an `_ms_out` call before the next segment's range, so a click gated on the
+//!   segment's fade on the step that fired it lands inside the wait.
 //!
 //! Each event an `on-` line matches is an `input_trigger` event, `"fires":false` once past `max`.
 //!
@@ -68,6 +73,7 @@
 #![allow(unsafe_code)]
 
 use core::ffi::CStr;
+use core::fmt::Write as _;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
@@ -85,7 +91,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
-use crate::{iat, trace};
+use crate::{iat, reveal, trace};
 
 const PLAN_FILE: &str = "input-plan.txt";
 const TOP_CLASS: &str = "APP";
@@ -255,6 +261,8 @@ struct Trigger {
     until: Option<String>,
     /// A click's period while the script stays on the step that fired it.
     repeat: Option<Duration>,
+    /// Each click waits for the current segment to finish fading in.
+    revealed: bool,
     window: String,
     action: Action,
     fired: AtomicU32,
@@ -287,7 +295,7 @@ fn words(line: &str) -> Result<Vec<String>, String> {
 
 fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
     const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>`, `on-call <function>` or `on-message <code>`, then \
-                         [after <real ms>] [max <n>] [until \"<log text>\"] [repeat <real ms>] and a click or key input";
+                         [after <real ms>] [max <n>] [until \"<log text>\"] [repeat <real ms>] [revealed] and a click or key input";
     let words = words(text)?;
     let [kind, subject, rest @ ..] = words.as_slice() else {
         return Err(USAGE.to_owned());
@@ -304,6 +312,7 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         _ => return Err(USAGE.to_owned()),
     };
     let (mut after, mut max, mut until, mut repeat) = (Duration::ZERO, None, None, None);
+    let mut revealed = false;
     let mut rest = rest;
     loop {
         match rest {
@@ -331,6 +340,10 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
                 repeat = Some(Duration::from_millis(period));
                 rest = tail;
             }
+            [option, tail @ ..] if option == "revealed" => {
+                revealed = true;
+                rest = tail;
+            }
             _ => break,
         }
     }
@@ -338,8 +351,12 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
     if until.is_some() && !matches!(input.action, Action::Keys { .. }) {
         return Err("`until` needs a key input".to_owned());
     }
-    if repeat.is_some() && !matches!(input.action, Action::Click { .. }) {
+    let click = matches!(input.action, Action::Click { .. });
+    if repeat.is_some() && !click {
         return Err("`repeat` needs a click input".to_owned());
+    }
+    if revealed && !click {
+        return Err("`revealed` needs a click input".to_owned());
     }
     Ok(Trigger {
         line,
@@ -348,6 +365,7 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         max,
         until,
         repeat,
+        revealed,
         window: input.window,
         action: input.action,
         fired: AtomicU32::new(0),
@@ -507,22 +525,41 @@ fn fire(trigger: &'static Trigger, event: &str) {
         std::thread::sleep(trigger.after);
         let head = format!("\"trigger\":{},\"count\":{count}", trigger.line);
         let Some(period) = trigger.repeat else {
+            let mut head = head;
+            if trigger.revealed {
+                let waited = wait_revealed(None);
+                let _ = write!(head, ",\"revealed_ms\":{}", waited.as_millis());
+            }
             let until = trigger.until.as_ref().map(|_| &trigger.released);
             post(&trigger.window, &trigger.action, &head, until);
             return;
         };
         let mut repeat: u32 = 1;
         while SCRIPT_STEP.load(Ordering::Relaxed) == step {
-            post(
-                &trigger.window,
-                &trigger.action,
-                &format!("{head},\"repeat\":{repeat}"),
-                None,
-            );
+            let mut label = format!("{head},\"repeat\":{repeat}");
+            if trigger.revealed {
+                let waited = wait_revealed(Some(step));
+                if SCRIPT_STEP.load(Ordering::Relaxed) != step {
+                    return;
+                }
+                let _ = write!(label, ",\"revealed_ms\":{}", waited.as_millis());
+            }
+            post(&trigger.window, &trigger.action, &label, None);
             repeat += 1;
             std::thread::sleep(period);
         }
     });
+}
+
+/// Waits until the current segment has faded in whole, or the script leaves `step`; returns the time waited.
+fn wait_revealed(step: Option<u32>) -> Duration {
+    let start = Instant::now();
+    while !reveal::segment_shown()
+        && step.is_none_or(|step| SCRIPT_STEP.load(Ordering::Relaxed) == step)
+    {
+        std::thread::sleep(UNTIL_POLL);
+    }
+    start.elapsed()
 }
 
 /// Points the exe's `USER32` input imports at the hooks below and logs one `iat` event per import.
@@ -904,12 +941,17 @@ mod tests {
             "on-tag layerwait key ImageWnd return\n",
             "on-message 117 after 2000 key ImageWnd down\n",
             "on-call _ms_page after 500 repeat 1000 click ImageWnd 512 300\n",
+            "on-call _ms_pause revealed repeat 500 click ImageWnd 512 300\n",
         );
         let plan = parse(plan).expect("valid plan");
         assert_eq!(plan.timed.len(), 1);
-        let [chord, pause, tag, choice, page] = plan.triggers.as_slice() else {
-            panic!("five triggers")
+        let [chord, pause, tag, choice, page, gated] = plan.triggers.as_slice() else {
+            panic!("six triggers")
         };
+        assert_eq!(
+            (gated.revealed, gated.repeat, page.revealed),
+            (true, Some(Duration::from_millis(500)), false)
+        );
         assert_eq!(
             (page.after, page.repeat, pause.repeat),
             (
@@ -955,6 +997,11 @@ mod tests {
         assert_eq!(
             error.as_deref(),
             Some("line 1: `repeat` needs a click input")
+        );
+        let error = parse("on-call _ms_pause revealed key APP return\n").err();
+        assert_eq!(
+            error.as_deref(),
+            Some("line 1: `revealed` needs a click input")
         );
         let error = parse("on-call _ms_pause repeat 0 click APP 1 1\n").err();
         assert_eq!(
