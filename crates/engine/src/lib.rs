@@ -483,6 +483,9 @@ pub enum Audio {
     SeStop { ms: u32 },
     /// Voice line `name` (`voice/`) plays.
     Voice { name: String },
+    /// A story SVG's `<a:audio>` at archive path `path` plays once when the picture shows, on the effect channel
+    /// (**assumed**: the PC's channel for it is not read).
+    Picture { path: String },
 }
 
 impl<'a> Engine<'a> {
@@ -1033,7 +1036,13 @@ impl<'a> Engine<'a> {
     }
 
     /// Applies a `<layer>`; false while its picture is not resident.
-    fn layer(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
+    fn layer(
+        &mut self,
+        command: &Command,
+        time: Micros,
+        pictures: &mut impl Pictures,
+        sink: &mut impl Sink,
+    ) -> bool {
         let Command::Layer {
             id,
             src,
@@ -1056,6 +1065,11 @@ impl<'a> Engine<'a> {
             }
             None => None,
         };
+        if let Some(Shown::Svg(_, sounds)) = &shown {
+            for path in sounds {
+                self.play(Audio::Picture { path: path.clone() }, sink);
+            }
+        }
         let story = self.stories.entry(id.clone()).or_insert_with(|| {
             let centre = center.unwrap_or([0.0, 0.0]);
             Story {
@@ -1072,7 +1086,7 @@ impl<'a> Engine<'a> {
                 story.base = Some(layer);
                 story.svg = None;
             }
-            Some(Shown::Svg(svg)) => {
+            Some(Shown::Svg(svg, _)) => {
                 story.base = None;
                 story.svg = Some(svg);
             }
@@ -1280,6 +1294,7 @@ impl<'a> Engine<'a> {
             )]
             Audio::SeStop { ms } => ("se", None, Some(0.0), Some(*ms as f32 / 1000.0)),
             Audio::Voice { name } => ("voice", Some(name.as_str()), None, None),
+            Audio::Picture { path } => ("se", Some(path.as_str()), None, None),
         };
         sink.event(&Event::Audio {
             channel,
@@ -1360,7 +1375,7 @@ impl<'a> Engine<'a> {
                 self.clear_page();
                 true
             }
-            Command::Layer { .. } => self.layer(&command, time, pictures),
+            Command::Layer { .. } => self.layer(&command, time, pictures, sink),
             Command::Char { .. } => self.chara(&command, time, pictures),
             Command::Cg { src, mask, ms } => self.cg(src, mask.as_deref(), *ms, time, pictures),
             Command::Se { .. }
@@ -1430,7 +1445,8 @@ impl<'a> Engine<'a> {
 /// A story layer's picture once resident.
 enum Shown {
     Flat(Layer),
-    Svg(StorySvg),
+    /// The SVG and the archive paths of the sounds it plays when it shows.
+    Svg(StorySvg, Vec<String>),
 }
 
 /// Story picture `src` once it and every picture it names are resident; an SVG one starts its clock at `time`.
@@ -1452,6 +1468,8 @@ fn story_source(
     let parsed = screen::parse(&bound).map_err(|error| format!("{name}: {error}"))?;
     let mut hrefs = Vec::new();
     images(&parsed.nodes, &mut hrefs);
+    let mut sounds = Vec::new();
+    audio(&parsed.nodes, &dir, &mut sounds);
     let mut resident = BTreeMap::new();
     let mut loading = false;
     for href in hrefs {
@@ -1466,11 +1484,35 @@ fn story_source(
     if loading {
         return Ok(None);
     }
-    Ok(Some(Shown::Svg(StorySvg {
-        screen: parsed,
-        start: time,
-        pictures: resident,
-    })))
+    Ok(Some(Shown::Svg(
+        StorySvg {
+            screen: parsed,
+            start: time,
+            pictures: resident,
+        },
+        sounds,
+    )))
+}
+
+/// The archive path of every `<a:audio>` in `nodes`, below `dir`: a `.wav` href stands for the `.ogg` beside it
+/// (**assumed** from the archive, which holds only the `.ogg`).
+fn audio(nodes: &[screen::Node], dir: &str, paths: &mut Vec<String>) {
+    for node in nodes {
+        match &node.kind {
+            screen::Kind::Audio(href) => {
+                let href = href.trim_start_matches("./");
+                let stem = href.strip_suffix(".wav").unwrap_or(href);
+                let ogg = if stem.len() == href.len() {
+                    href.to_owned()
+                } else {
+                    format!("{stem}.ogg")
+                };
+                paths.push(format!("{dir}/{ogg}"));
+            }
+            screen::Kind::Group { children, .. } => audio(children, dir, paths),
+            _ => {}
+        }
+    }
 }
 
 /// Every image href in `nodes`, `<defs>` included, each once.

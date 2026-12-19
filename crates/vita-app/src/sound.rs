@@ -163,6 +163,7 @@ impl Decoder {
     fn apply(&mut self, command: Audio) -> Result<(), String> {
         let (channel, path, volume, fade) = match command {
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
+            Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
             Audio::Se { src } => (
                 Channel::Se,
                 Some(format!("data/se/{src}.ogg")),

@@ -1,8 +1,9 @@
 //! A story layer whose picture is an animated SVG template: the `?query` fills the template, the image it names
 //! draws through `story_picture`, its group opacity animates from the time the layer showed, and a save at the key
-//! wait that follows restores the layer by name with its clock restarting at the load.
+//! wait that follows restores the layer by name with its clock restarting at the load. Its `<a:audio>` plays when it
+//! shows.
 
-use engine::{Engine, Found, Pictures};
+use engine::{Audio, Engine, Found, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::{Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -16,6 +17,7 @@ const SVG: &str = "<svg width='640px' height='360px'>
     <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;1' values='0;1' fill='freeze'/>
     <image x='0' y='0' width='1280' height='720' xlink:href='./{$id}.png'/>
   </g>
+  <a:audio xlink:href='./{$id}.wav'/>
 </svg>";
 
 struct Fixed;
@@ -139,6 +141,13 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_restarts_on_a_load() {
     let first = engine.step(&mut log, &mut Fixed).unwrap();
     assert_eq!(engine.missing, []);
     assert_eq!(story_opacity(&first), 0.0);
+    assert_eq!(
+        std::mem::take(&mut engine.audio),
+        [Audio::Picture {
+            path: "event/7.ogg".into()
+        }],
+        "the sound plays when the picture shows, its .wav href standing for the .ogg"
+    );
     let mut opacities = Vec::new();
     let save = loop {
         let list = engine.step(&mut log, &mut Fixed).unwrap();
