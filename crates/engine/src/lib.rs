@@ -302,6 +302,10 @@ pub struct Engine<'a> {
     reveal_from: usize,
     reveal_to: usize,
     reveal_start: Micros,
+    /// When a click completed the segment before its reveal ran out, as the PC's click does.
+    reveal_cut: Option<Micros>,
+    /// Whether the script waits for the reader's advance, so a click that completes the reveal moves the advance up.
+    key_wait: bool,
     /// Who speaks on the page, for its backlog entry: the PC keeps the last message 172 until `_ms_clear` files the
     /// entry (`0x652530`).
     pub speaker: Option<String>,
@@ -376,6 +380,8 @@ impl<'a> Engine<'a> {
             reveal_from: 0,
             reveal_to: 0,
             reveal_start: 0,
+            reveal_cut: None,
+            key_wait: false,
             speaker: None,
             pages: Vec::new(),
             ahead: Vec::new(),
@@ -413,6 +419,9 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         let Some(title) = &mut self.title else {
+            if matches!(input, Input::Tap { .. } | Input::Confirm) {
+                self.complete_reveal();
+            }
             return Ok(());
         };
         let pressed = match input {
@@ -484,6 +493,7 @@ impl<'a> Engine<'a> {
         let waiting = self.choice().is_some() || self.title.is_some() || self.paused;
         if self.end.is_none() && self.stopped.is_none() && !waiting && due {
             self.resume_at = None;
+            self.key_wait = false;
             let stop = self
                 .vm
                 .run(&mut self.natives, sink, STEP_BUDGET)
@@ -531,6 +541,7 @@ impl<'a> Engine<'a> {
             // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
             Stop::Wait(Wait::Key) if self.mode == Mode::Play => self.paused = true,
             Stop::Wait(Wait::Key) => {
+                self.key_wait = true;
                 self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
             }
             Stop::Wait(Wait::Time(ms)) => {
@@ -561,9 +572,22 @@ impl<'a> Engine<'a> {
             return self.reveal_start;
         }
         let ms = scene::text::reveal_ms(self.reveal_to - self.reveal_from);
-        self.reveal_start + ms * 1000
+        let natural = self.reveal_start + ms * 1000;
+        self.reveal_cut.map_or(natural, |cut| cut.min(natural))
     }
 
+    /// A click during a reveal shows the segment whole from this frame, as on the PC. A headless run's advance then
+    /// follows a frame later, as after a reveal that ran out.
+    fn complete_reveal(&mut self) {
+        let time = frame_time(self.frame);
+        if time >= self.reveal_end() {
+            return;
+        }
+        self.reveal_cut = Some(time);
+        if self.key_wait {
+            self.resume_at = Some(self.frame + 1);
+        }
+    }
 
     /// How far the window's page shows on the frame [`Engine::step`] last drew.
     #[must_use]
@@ -601,6 +625,19 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// `_ms_clear`: the page, its speaker and its reveal empty, and the platform gets the page.
+    fn clear_page(&mut self) {
+        self.speaker = None;
+        self.page_records = 0;
+        self.page_pauses.clear();
+        self.reveal_from = 0;
+        self.reveal_to = 0;
+        self.reveal_cut = None;
+        if !self.page.is_empty() {
+            self.pages.push(std::mem::take(&mut self.page));
+        }
+    }
+
     /// `_ms_out`: the next segment, up to the next click pause or the page's end, starts its reveal at `time`.
     fn next_segment(&mut self, time: Micros) {
         let from = self.reveal_to;
@@ -613,6 +650,7 @@ impl<'a> Engine<'a> {
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = time;
+        self.reveal_cut = None;
     }
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
@@ -1012,14 +1050,7 @@ impl<'a> Engine<'a> {
                     true
                 }
                 Command::MessageClear => {
-                    self.speaker = None;
-                    self.page_records = 0;
-                    self.page_pauses.clear();
-                    self.reveal_from = 0;
-                    self.reveal_to = 0;
-                    if !self.page.is_empty() {
-                        self.pages.push(std::mem::take(&mut self.page));
-                    }
+                    self.clear_page();
                     true
                 }
                 Command::Layer { .. } => self.layer(&command, time, pictures),
