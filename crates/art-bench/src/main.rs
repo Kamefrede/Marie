@@ -50,6 +50,12 @@
 //!   `DIR`, by archive path, as `tools replay` writes them, draws frames 0 to the last `FRAME` through the
 //!   `gfx::Renderer` draw list, and saves each listed frame as `frame-FRAME.ppm` for `tools frame-compare`.
 //!
+//! - `pack SET CHUNK_BYTES BGM FILE...`: a picture change from Vita picture packs (`tools vita-install`): reads every
+//!   pack `FILE` through `res` as one urgent batch, each in one pass of `CHUNK_BYTES` reads, LZ4-inflating each tile
+//!   into texture memory as its block arrives (`art_bench::pack`). `BGM` is `-`, or an archive path in the set `SET`,
+//!   mounted as for `scene`, streamed from before the packs are queued. Reports when each pack is read and ready to
+//!   draw; the first pack's tiles are drawn at 1:1 over black and saved as `frame-STEP.ppm`.
+//!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
 #[cfg(target_os = "vita")]
@@ -66,12 +72,14 @@ mod vita {
         run as run_scene,
     };
     use format::libp::Entry;
+    use format::pack::BlockFormat;
     use platform_vita::{
         Archives, AudioCodec, AudioDecoder, DrawProbe, Filter, Mjpeg, Movie, ProbeMemory,
         ProgramsId, Renderer, ShaderCompiler, Stage, TexelFormat, TextureMemory, decode_webp_into,
         exit_process, log, place_current_thread, probe_jpeg, probe_thread, process_time_us,
         wait_vblank,
     };
+    use res::pack::Plain;
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
 
     const DIR: &str = "ux0:data/marie-bench";
@@ -145,6 +153,15 @@ mod vita {
                     number(level)?,
                     decoder,
                     bgm.first().copied(),
+                ),
+                ["pack", set, chunk, bgm, files @ ..] if !files.is_empty() => pack_step(
+                    &mut renderer,
+                    &mut mounted,
+                    &format!("frame-{index}.ppm"),
+                    set,
+                    number(chunk)?,
+                    bgm,
+                    files,
                 ),
                 ["movie", file, seconds] => movie(&mut renderer, file, number(seconds)?),
                 ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
@@ -504,6 +521,124 @@ mod vita {
         ))
     }
 
+    fn pack_step(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        mounted: &mut Option<(String, Vfs<Archives>)>,
+        frame_ppm: &str,
+        set: &str,
+        chunk: u32,
+        bgm: &str,
+        files: &[&str],
+    ) -> Result<String, String> {
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let bgm = if bgm == "-" {
+            None
+        } else {
+            mount(mounted, set)?;
+            let vfs = mounted
+                .as_ref()
+                .map(|(_, vfs)| vfs)
+                .ok_or("no archives mounted")?;
+            Some(
+                vfs.lookup(bgm)
+                    .ok_or_else(|| format!("{bgm} is not in the archives"))?,
+            )
+        };
+        let paths: Vec<String> = files.iter().map(|file| path(file)).collect();
+        let mut packs = Vec::new();
+        for (archive, path) in (BENCH_ARCHIVE..).zip(&paths) {
+            let len = std::fs::metadata(path)
+                .map_err(|error| format!("{path}: {error}"))?
+                .len();
+            let size = u32::try_from(len).map_err(|_| format!("{path} is over 4 GiB"))?;
+            packs.push(Entry {
+                archive,
+                offset: 0,
+                size,
+            });
+        }
+        let source = PackSource {
+            vfs: mounted.as_ref().map(|(_, vfs)| vfs),
+            packs: Plain(Archives::open(&paths).map_err(gxm)?),
+        };
+        let (renderer, programs) = gpu(renderer).map_err(gxm)?;
+        let mut memory = TextureMemory::new(MAX_TILE_FILES * TILE_BYTES).map_err(gxm)?;
+        let report = art_bench::pack::run(
+            &source,
+            chunk,
+            &packs,
+            bgm,
+            &place,
+            &process_time_us,
+            memory.bytes(),
+        )?;
+
+        let first = report.loads.first().ok_or("no pack")?;
+        let pack = first.pack().ok_or("no pack header")?;
+        let layouts: Vec<(usize, u32, u32, TexelFormat)> = first
+            .placed()
+            .iter()
+            .map(|placed| {
+                let format = match placed.tile.format {
+                    BlockFormat::Bc1 => TexelFormat::Bc1,
+                    BlockFormat::Bc3 => TexelFormat::Bc3,
+                };
+                let tile = placed.tile;
+                (
+                    placed.offset,
+                    u32::from(tile.width),
+                    u32::from(tile.height),
+                    format,
+                )
+            })
+            .collect();
+        let cells: Vec<Option<usize>> = pack
+            .grid
+            .iter()
+            .map(|&slot| (slot != format::pack::EMPTY).then_some(usize::from(slot)))
+            .collect();
+        let drawn = draw_tiles(
+            renderer,
+            *programs,
+            memory,
+            &layouts,
+            &cells,
+            u32::from(pack.cols),
+        );
+        renderer.release();
+        write_ppm(frame_ppm, &drawn.map_err(gxm)?)?;
+        Ok(format!(
+            "{},\"chunk\":{chunk},\"bgm\":{},\"frame\":\"{frame_ppm}\"",
+            report.json_fields(),
+            bgm.is_some()
+        ))
+    }
+
+    /// Pack files by `BENCH_ARCHIVE` numbers, read as they are; the mounted archives for the rest.
+    struct PackSource<'a> {
+        vfs: Option<&'a Vfs<Archives>>,
+        packs: Plain<Archives>,
+    }
+
+    impl Source for PackSource<'_> {
+        fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String> {
+            match entry.archive.checked_sub(BENCH_ARCHIVE) {
+                Some(file) => self.packs.read(
+                    Entry {
+                        archive: file,
+                        ..entry
+                    },
+                    start,
+                    len,
+                ),
+                None => self
+                    .vfs
+                    .ok_or("no archives mounted")?
+                    .read(entry, start, len),
+            }
+        }
+    }
+
     fn movie(
         renderer: &mut Option<(Renderer, ProgramsId)>,
         file: &str,
@@ -602,9 +737,9 @@ mod vita {
     type Placer = fn(Role) -> Result<(i32, i32), String>;
     type Clock = fn() -> u64;
 
+    const PLACE: Placer = place;
+    const NOW: Clock = process_time_us;
     fn platform<M>(decoder: &M) -> Platform<'_, Placer, M, Clock> {
-        const PLACE: Placer = place;
-        const NOW: Clock = process_time_us;
         Platform {
             place: &PLACE,
             decoder,

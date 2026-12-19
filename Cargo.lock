@@ -37,6 +37,7 @@ dependencies = [
  "format",
  "gfx",
  "glyph",
+ "lz4_flex",
  "platform-vita",
  "res",
  "scene",

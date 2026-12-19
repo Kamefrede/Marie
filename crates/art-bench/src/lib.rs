@@ -2,5 +2,6 @@
 
 pub mod glyphs;
 pub mod movie;
+pub mod pack;
 pub mod replay;
 pub mod scene;

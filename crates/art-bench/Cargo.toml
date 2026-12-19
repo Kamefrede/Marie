@@ -17,3 +17,6 @@ platform-vita = { path = "../platform-vita", features = ["shacccg"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+lz4_flex = "0.11"
