@@ -119,25 +119,32 @@ impl Frame {
     }
 }
 
-/// The prologue's message box: container `[203, 58, 1069, 665]` (recorder-wine-6 `text_place`), wrap 866, 25 px lines
-/// 37 apart.
-pub const MESSAGE: Frame = Frame {
-    left: 203,
-    top: 58,
-    height: 607,
-    wrap: 866,
-    line_height: 25,
-};
+impl Frame {
+    /// The container in a message frame's `ui:custom` box `[x, y, width, height]`, with 25 px lines: the PC's
+    /// container is the box less 2 px on the right and bottom, **measured** on all three boxes recorder-wine-6 and
+    /// -14 placed text in (`novel` `message`, `normal` `message` and `name`), not read from the exe.
+    #[must_use]
+    pub const fn from_box([x, y, width, height]: [i32; 4]) -> Self {
+        Self {
+            left: x,
+            top: y,
+            height: height - 2,
+            wrap: width - 2,
+            line_height: LAYOUT_PPEM.cast_signed(),
+        }
+    }
+}
 
-/// The `normal` frame's name box: container `[203, 444, 491, 469]`, wrap 288, the page's 25 px (recorder-wine-14
-/// `text_place`).
-pub const NAME: Frame = Frame {
-    left: 203,
-    top: 444,
-    height: 25,
-    wrap: 288,
-    line_height: 25,
-};
+/// Where the window lays out text: the message frame's `message` box, and its `name` box when it has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Boxes {
+    pub message: Frame,
+    pub name: Option<Frame>,
+}
+
+/// The `novel` frame's message box, 203, 58, 868x609: container `[203, 58, 1069, 665]` (recorder-wine-6
+/// `text_place`), wrap 866, 25 px lines 37 apart. It holds text before a frame SVG is read.
+pub const MESSAGE: Frame = Frame::from_box([203, 58, 868, 609]);
 
 /// Where the text block sits in its container's height.
 ///
@@ -524,6 +531,7 @@ pub struct Window {
     /// The messages and alignment the shown page was laid out from, its records and its quads.
     shown: Vec<u32>,
     shown_align: Align,
+    shown_frame: Frame,
     pub records: Vec<Record>,
     quads: Vec<Quad>,
     /// The record each of [`Window::quads`] draws.
@@ -569,6 +577,7 @@ impl Window {
             offset,
             shown: Vec::new(),
             shown_align: Align::Top,
+            shown_frame: MESSAGE,
             records: Vec::new(),
             quads: Vec::new(),
             quad_records: Vec::new(),
@@ -578,7 +587,7 @@ impl Window {
         })
     }
 
-    /// Lays out the page of `messages`, placed by `align`.
+    /// Lays out the page of `messages` in `frame`, placed by `align`.
     ///
     /// # Errors
     /// When a message is not in the table or a character has no glyph.
@@ -587,6 +596,7 @@ impl Window {
         exec: &format::exec::Exec,
         messages: &[u32],
         align: Align,
+        frame: Frame,
     ) -> Result<Vec<Record>, String> {
         let mut page = Vec::new();
         for &index in messages {
@@ -596,21 +606,21 @@ impl Window {
             page.extend(items(&units).0);
         }
         self.typesetter
-            .page(&page, MESSAGE, align)
+            .page(&page, frame, align)
             .map_err(|error| format!("page of messages {messages:?}: {error:?}"))
     }
 
-    /// Lays out the speaker `name` in the [`NAME`] box, the block centred in its width: the PC's block sat at the
+    /// Lays out the speaker `name` in the name box `frame`, the block centred in its width: the PC's block sat at the
     /// box's middle for the one name width recorder-wine-14 saw, so centring is **assumed**.
-    fn name_records(&mut self, name: &str) -> Result<Vec<Record>, String> {
+    fn name_records(&mut self, name: &str, frame: Frame) -> Result<Vec<Record>, String> {
         let items: Vec<Item> = name.chars().map(|c| Item::Char(u32::from(c))).collect();
         let mut records = self
             .typesetter
-            .page(&items, NAME, Align::Top)
+            .page(&items, frame, Align::Top)
             .map_err(|error| format!("name plate: {error:?}"))?;
         let right = records.iter().map(|record| record.pen[2]).max();
-        let width = right.map_or(0, |right| right - NAME.left);
-        let shift = (NAME.wrap - width) / 2;
+        let width = right.map_or(0, |right| right - frame.left);
+        let shift = (frame.wrap - width) / 2;
         for record in &mut records {
             for x in [0, 2] {
                 record.pen[x] += shift;
@@ -620,8 +630,8 @@ impl Window {
         Ok(records)
     }
 
-    /// Lays out the page of `messages` and the plate's `name`, and rasterises their new glyphs into one atlas, when
-    /// either changed since the last call. True when the page changed.
+    /// Lays out the page of `messages` in `boxes.message` and the plate's `name` in `boxes.name`, and rasterises
+    /// their new glyphs into one atlas, when either changed since the last call. True when the page changed.
     ///
     /// # Errors
     /// As [`Window::records`], or when the atlas fails to rasterise.
@@ -630,17 +640,20 @@ impl Window {
         exec: &format::exec::Exec,
         messages: &[u32],
         align: Align,
+        boxes: Boxes,
         name: Option<&str>,
     ) -> Result<bool, String> {
-        let page_changed = messages != self.shown || align != self.shown_align;
+        let page_changed = messages != self.shown
+            || align != self.shown_align
+            || boxes.message != self.shown_frame;
         if !page_changed && name == self.shown_name.as_deref() {
             return Ok(false);
         }
         if page_changed {
-            self.records = self.records(exec, messages, align)?;
+            self.records = self.records(exec, messages, align, boxes.message)?;
         }
-        let name_records = match name {
-            Some(name) => self.name_records(name)?,
+        let name_records = match name.zip(boxes.name) {
+            Some((name, frame)) => self.name_records(name, frame)?,
             None => Vec::new(),
         };
         // The page and the name are packed together, so a full atlas cleared for the page keeps the name's glyphs.
@@ -664,6 +677,7 @@ impl Window {
             .collect();
         messages.clone_into(&mut self.shown);
         self.shown_align = align;
+        self.shown_frame = boxes.message;
         self.unuploaded = true;
         Ok(page_changed)
     }

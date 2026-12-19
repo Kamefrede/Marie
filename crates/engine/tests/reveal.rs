@@ -5,8 +5,14 @@ use engine::{Engine, Input, MaskError, Mode, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
-use scene::text::{Align, Reveal};
+use scene::text::{Align, Boxes, MESSAGE, Reveal};
 use trace::{Event, Sink};
+
+/// The boxes text lays out in when no frame SVG was read: the `novel` message box.
+const NOVEL: Boxes = Boxes {
+    message: MESSAGE,
+    name: None,
+};
 
 struct NoPictures;
 
@@ -117,7 +123,7 @@ fn a_page_reveals_up_to_each_click_pause_and_a_click_completes_the_segment() {
 
     // Unclicked, the second segment's 175 ms reveal ends at 275 ms, shown whole on frame 9; the advance comes on 10.
     assert_eq!(frame_cleared(&mut engine), 10);
-    assert_eq!(engine.pages, [(vec![0], Align::Top)]);
+    assert_eq!(engine.pages, [(vec![0], Align::Top, NOVEL)]);
     assert!(engine.natives.unknown.is_empty());
 }
 
@@ -171,5 +177,5 @@ fn in_play_mode_a_click_during_a_reveal_completes_it_and_the_next_one_advances()
         .input(Input::Tap { x: 0.0, y: 0.0 }, &mut Ignore)
         .unwrap();
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
-    assert_eq!(engine.pages, [(vec![0], Align::Top)]);
+    assert_eq!(engine.pages, [(vec![0], Align::Top, NOVEL)]);
 }

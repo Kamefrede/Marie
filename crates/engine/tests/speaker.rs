@@ -4,8 +4,14 @@ use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
-use scene::text::Align;
+use scene::text::{Align, Boxes, MESSAGE};
 use trace::{Event, Sink};
+
+/// The boxes text lays out in when no frame SVG was read: the `novel` message box.
+const NOVEL: Boxes = Boxes {
+    message: MESSAGE,
+    name: None,
+};
 
 struct NoPictures;
 
@@ -74,6 +80,6 @@ fn message_172_names_the_speaker_until_the_page_clears() {
 
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     assert_eq!(engine.speaker, None);
-    assert_eq!(engine.pages, [(vec![0], Align::Top)]);
+    assert_eq!(engine.pages, [(vec![0], Align::Top, NOVEL)]);
     assert!(engine.natives.unknown.is_empty());
 }

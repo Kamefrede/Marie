@@ -73,6 +73,8 @@ pub enum Kind {
         rect: [f32; 4],
         states: Vec<(&'static str, String)>,
     },
+    /// `ui:custom`: a box the engine fills, such as a message frame's `message` and `name` text boxes.
+    Custom { rect: [f32; 4] },
 }
 
 /// An `<animate attributeName='opacity'>` or a scale `<animateTransform>`: `values` at `key_times` (fractions of `dur`), linear between them.
@@ -225,6 +227,7 @@ pub fn parse(text: &str) -> Result<Screen, String> {
                 push(&mut open, group(body, vec![bare(leaf(name, body)?)])?);
             }
             "image" | "rect" | "ui:button" => push(&mut open, leaf(name, body)?),
+            "ui:custom" => push(&mut open, Kind::Custom { rect: rect(body)? }),
             "a:audio" => push(&mut open, audio(body)?),
             "animate" if empty && attribute(body, "attributeName") == Some("opacity") => {
                 push(&mut open, Kind::Opacity(animate(body)?));

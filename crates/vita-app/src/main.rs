@@ -1400,7 +1400,7 @@ mod vita {
         fn typeset(&mut self, exec: &Exec, engine: &Engine<'_>) -> Result<(), String> {
             let name = engine.name_plate().map(|(name, _)| name);
             self.window
-                .typeset(exec, &engine.page, engine.align, name)?;
+                .typeset(exec, &engine.page, engine.align, engine.text_boxes(), name)?;
             self.window.prepare(exec, &engine.ahead, GLYPHS_AHEAD)
         }
 

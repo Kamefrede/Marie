@@ -39,7 +39,7 @@ use format::svg;
 use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
-use scene::text::{Align, FONT, GLYPHS_AHEAD, Labels, Window};
+use scene::text::{Align, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Window};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -53,9 +53,6 @@ const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
 /// The unscaled size the PC records carry (`malie.ini` `FontSize`).
 const FONT_SIZE: i32 = 20;
-/// The PC's message window rect, as its `text_page` records give it.
-const MESSAGE_RECT: [i32; 4] = [203, 58, 1071, 667];
-
 /// A decoded tile in CPU memory, waiting for the frame thread to upload it.
 struct Pixels {
     rgba: Vec<u8>,
@@ -803,9 +800,10 @@ fn run(
             written += 1;
         }
     };
+    let boxes = engine.text_boxes();
     engine
         .pages
-        .push((std::mem::take(&mut engine.page), engine.align));
+        .push((std::mem::take(&mut engine.page), engine.align, boxes));
     text.pages(&exec, &mut engine.pages)?;
     writer.finish().map_err(|error| error.to_string())?;
     frames.flush().map_err(|error| error.to_string())?;
@@ -902,17 +900,27 @@ impl TextLog {
         })
     }
 
-    fn pages(&mut self, exec: &Exec, pages: &mut Vec<(Vec<u32>, Align)>) -> Result<(), String> {
-        for (page, align) in pages.drain(..).filter(|(page, _)| !page.is_empty()) {
-            self.page(exec, &page, align)?;
+    fn pages(
+        &mut self,
+        exec: &Exec,
+        pages: &mut Vec<(Vec<u32>, Align, Boxes)>,
+    ) -> Result<(), String> {
+        for (page, align, boxes) in pages.drain(..).filter(|(page, ..)| !page.is_empty()) {
+            self.page(exec, &page, align, boxes.message)?;
         }
         Ok(())
     }
 
-    fn page(&mut self, exec: &Exec, messages: &[u32], align: Align) -> Result<(), String> {
+    fn page(
+        &mut self,
+        exec: &Exec,
+        messages: &[u32],
+        align: Align,
+        frame: Frame,
+    ) -> Result<(), String> {
         let records: Vec<String> = self
             .window
-            .records(exec, messages, align)?
+            .records(exec, messages, align, frame)?
             .iter()
             .map(|record| {
                 let [left, top, right, bottom] = record.pen;
@@ -924,7 +932,13 @@ impl TextLog {
             })
             .collect();
         self.pages += 1;
-        let [rect_left, rect_top, rect_right, rect_bottom] = MESSAGE_RECT;
+        // The PC logs the frame's whole `ui:custom` box, 2 px past the container on the right and bottom.
+        let [rect_left, rect_top, rect_right, rect_bottom] = [
+            frame.left,
+            frame.top,
+            frame.left + frame.wrap + 2,
+            frame.top + frame.height + 2,
+        ];
         writeln!(
             self.out,
             "{{\"seq\":{},\"t_us\":0,\"ev\":\"text_page\",\"page\":{},\"object\":\"0x0\",\"rect\":[{rect_left},{rect_top},{rect_right},{rect_bottom}],\"count\":{},\"glyphs\":[{}]}}",
@@ -953,9 +967,13 @@ impl TextLog {
         let frame = engine.frame.saturating_sub(1);
         self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
         let name = engine.name_plate();
-        let changed = self
-            .window
-            .typeset(exec, page, engine.align, name.map(|(name, _)| name))?;
+        let changed = self.window.typeset(
+            exec,
+            page,
+            engine.align,
+            engine.text_boxes(),
+            name.map(|(name, _)| name),
+        )?;
         self.window.upload(renderer)?;
         self.window
             .extend(list, reveal, name.map_or(0.0, |(_, alpha)| alpha));

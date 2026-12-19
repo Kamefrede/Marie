@@ -152,7 +152,11 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 let (inner, own) = animated(children, *transform, *own, clock);
                 self.nodes(children, then(at, inner), opacity * own, clock);
             }
-            Kind::Scale(_) | Kind::Opacity(_) | Kind::Translate { .. } | Kind::Audio(_) => {}
+            Kind::Scale(_)
+            | Kind::Opacity(_)
+            | Kind::Translate { .. }
+            | Kind::Audio(_)
+            | Kind::Custom { .. } => {}
             Kind::Button { states, .. } => {
                 let (wanted, since) = (self.state)(node.id.as_deref().unwrap_or_default());
                 let shown = states

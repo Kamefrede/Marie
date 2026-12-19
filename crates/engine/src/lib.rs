@@ -448,8 +448,8 @@ pub struct Engine<'a> {
     /// Who speaks on the page, for its backlog entry: the PC keeps the last message 172 until `_ms_clear` files the
     /// entry (`0x652530`).
     pub speaker: Option<String>,
-    /// Pages cleared since the platform last took them, each with the alignment it showed with.
-    pub pages: Vec<(Vec<u32>, scene::text::Align)>,
+    /// Pages cleared since the platform last took them, each with the alignment and the boxes it showed with.
+    pub pages: Vec<(Vec<u32>, scene::text::Align, scene::text::Boxes)>,
     /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
     pub ahead: Vec<u32>,
     /// Audio commands since the platform last took them, in script order.
@@ -897,8 +897,9 @@ impl<'a> Engine<'a> {
         self.reveal_to = 0;
         self.reveal_cut = None;
         if !self.page.is_empty() {
+            let boxes = self.text_boxes();
             self.pages
-                .push((std::mem::take(&mut self.page), self.align));
+                .push((std::mem::take(&mut self.page), self.align, boxes));
         }
     }
 
@@ -923,10 +924,16 @@ impl<'a> Engine<'a> {
         self.message_window.show_name(plate.as_deref(), time);
     }
 
-    /// The name the speaker name plate shows: the page's speaker when the window shows the frame with a name box.
+    /// The name the speaker name plate shows: the page's speaker when the window's frame has a name box.
     fn plate(&self) -> Option<&str> {
-        let framed = self.window.frame.as_deref() == Some(message_window::NAME_FRAME);
+        let framed = self.text_boxes().name.is_some();
         self.speaker.as_deref().filter(|_| framed)
+    }
+
+    /// Where the window's frame lays out the page and the speaker name plate.
+    #[must_use]
+    pub fn text_boxes(&self) -> scene::text::Boxes {
+        self.message_window.boxes(&self.window)
     }
 
     /// The speaker name plate the frame last stepped shows: its name and alpha, none while it or the window is hidden.
@@ -995,6 +1002,10 @@ impl<'a> Engine<'a> {
                         Some(dress) => pictures.chara(name, dress, expression),
                         None => continue,
                     }
+                }
+                Command::MessageFrame { src: Some(src), .. } => {
+                    let _ = pictures.screen(&message_window::svg_path(src));
+                    continue;
                 }
                 Command::Layer { src: None, .. }
                 | Command::LayerClear
@@ -1478,6 +1489,14 @@ impl<'a> Engine<'a> {
             | Command::Sound { .. }
             | Command::MusicStop { .. }
             | Command::Voice { .. } => self.sound(&command, sink),
+            // A new frame waits for its SVG, whose boxes place the text.
+            Command::MessageFrame { src: Some(src), .. }
+                if !self
+                    .message_window
+                    .load(src, self.frame, pictures, &mut self.missing) =>
+            {
+                false
+            }
             Command::MessageFrame { .. } | Command::MessageColor { .. } | Command::Shake { .. } => {
                 self.stage(&command, time)
             }

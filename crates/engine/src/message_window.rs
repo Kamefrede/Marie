@@ -3,6 +3,7 @@
 
 use format::screen;
 use gfx::Blend;
+use scene::text::{Boxes, Frame};
 use scene::{Layer, Micros, Tween};
 
 use crate::{Pictures, Window};
@@ -19,13 +20,11 @@ const TOP: f32 = 2.0;
 const OPACITY: f32 = 0.8;
 /// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
 const FADE: Micros = 300_000;
-/// The frame whose art has a name box: `normal`'s [203, 444, 491, 469] (recorder-wine-14 `text_place`).
-pub const NAME_FRAME: &str = "normal";
 
 #[derive(Default)]
 pub struct MessageWindow {
-    /// Each frame's SVG by name, parsed once; `None` when it failed.
-    screens: Vec<(String, Option<screen::Screen>)>,
+    /// Each frame's SVG by name, parsed once, and its text boxes; `None` when it failed.
+    screens: Vec<(String, Option<(screen::Screen, Boxes)>)>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
@@ -160,6 +159,64 @@ impl MessageWindow {
         &self.faded
     }
 
+    /// Reads and parses frame `name`'s SVG once: true once it is parsed or failed, false while it loads. Failures join
+    /// `missing` once.
+    pub fn load(
+        &mut self,
+        name: &str,
+        frame: u64,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> bool {
+        if self.screens.iter().any(|(loaded, _)| loaded == name) {
+            return true;
+        }
+        let path = svg_path(name);
+        let parsed = match pictures.screen(&path) {
+            Ok(Some(text)) => screen::parse(&text)
+                .map(|parsed| {
+                    let boxes = boxes(&parsed);
+                    (parsed, boxes)
+                })
+                .map_err(|error| format!("{path}: {error}")),
+            Ok(None) => return false,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &parsed {
+            self.report(frame, error.clone(), missing);
+        }
+        self.screens.push((name.to_owned(), parsed.ok()));
+        true
+    }
+
+    fn report(&mut self, frame: u64, error: String, missing: &mut Vec<(u64, String)>) {
+        if !self.reported.contains(&error) {
+            missing.push((frame, format!("message window: {error}")));
+            self.reported.push(error);
+        }
+    }
+
+    fn parsed(&self, name: &str) -> Option<&(screen::Screen, Boxes)> {
+        self.screens
+            .iter()
+            .find_map(|(loaded, parsed)| (loaded == name).then_some(parsed.as_ref()))
+            .flatten()
+    }
+
+    /// Where `window`'s frame lays out text: its SVG's boxes once read, the `novel` message box and no name box
+    /// before.
+    #[must_use]
+    pub fn boxes(&self, window: &Window) -> Boxes {
+        let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
+        self.parsed(name).map_or(
+            Boxes {
+                message: scene::text::MESSAGE,
+                name: None,
+            },
+            |(_, boxes)| *boxes,
+        )
+    }
+
     /// Fills `layers` with `window`'s frame art, unless they already hold all of it.
     fn resolve(
         &mut self,
@@ -173,41 +230,24 @@ impl MessageWindow {
             return;
         }
         self.layers.clear();
-        let mut report = |reported: &mut Vec<String>, error: String| {
-            if !reported.contains(&error) {
-                missing.push((frame, format!("message window: {error}")));
-                reported.push(error);
-            }
-        };
-        if !self.screens.iter().any(|(loaded, _)| loaded == name) {
-            let path = format!("{DIR}/{name}.svg");
-            match pictures.screen(&path) {
-                Ok(Some(text)) => {
-                    let parsed = screen::parse(&text)
-                        .inspect_err(|error| report(&mut self.reported, format!("{path}: {error}")))
-                        .ok();
-                    self.screens.push((name.to_owned(), parsed));
-                }
-                Ok(None) => return,
-                Err(error) => {
-                    report(&mut self.reported, error);
-                    self.screens.push((name.to_owned(), None));
-                }
-            }
+        if !self.load(name, frame, pictures, missing) {
+            return;
         }
-        let Some(parsed) = self
-            .screens
-            .iter()
-            .find_map(|(loaded, parsed)| (loaded == name).then_some(parsed.as_ref()))
-            .flatten()
-        else {
+        let Some((parsed, _)) = self.parsed(name) else {
             return;
         };
+        let placed: Vec<(String, [f32; 4], f32, bool)> =
+            scene::screen::resolve(parsed, |_| ("off", 0.0))
+                .into_iter()
+                .filter_map(|placed| match placed.paint {
+                    scene::screen::Paint::Picture(href) => {
+                        Some((href.to_owned(), placed.rect, placed.opacity, placed.add))
+                    }
+                    scene::screen::Paint::Fill(_) => None,
+                })
+                .collect();
         let mut complete = true;
-        for placed in scene::screen::resolve(parsed, |_| ("off", 0.0)) {
-            let scene::screen::Paint::Picture(href) = placed.paint else {
-                continue;
-            };
+        for (href, rect, opacity, add) in placed {
             let picture = href.trim_start_matches("./").trim_end_matches(".png");
             let path = format!("{DIR}/{picture}.dzi");
             let picture = match pictures.screen_picture(&path) {
@@ -217,24 +257,42 @@ impl MessageWindow {
                     continue;
                 }
                 Err(error) => {
-                    report(&mut self.reported, error);
+                    self.report(frame, error, missing);
                     continue;
                 }
             };
-            let [left, top, right, _] = placed.rect;
+            let [left, top, right, _] = rect;
             self.layers.push(Layer {
                 scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
                 offset: [left * SCALE, top.mul_add(SCALE, TOP)],
-                opacity: Tween::constant(placed.opacity * OPACITY),
-                blend: if placed.add {
-                    Blend::Screen
-                } else {
-                    Blend::Alpha
-                },
+                opacity: Tween::constant(opacity * OPACITY),
+                blend: if add { Blend::Screen } else { Blend::Alpha },
                 content: picture.content,
             });
         }
         self.complete = complete.then(|| name.to_owned());
+    }
+}
+
+/// Frame `name`'s SVG, below `data/`.
+#[must_use]
+pub fn svg_path(name: &str) -> String {
+    format!("{DIR}/{name}.svg")
+}
+
+/// The frame's `ui:custom` `message` and `name` boxes, in the 1280x720 art's units the PC lays text out in.
+fn boxes(parsed: &screen::Screen) -> Boxes {
+    let custom = |id| match screen::find(&parsed.nodes, id).map(|node| &node.kind) {
+        Some(screen::Kind::Custom { rect }) => {
+            #[expect(clippy::cast_possible_truncation, reason = "whole-pixel boxes")]
+            let rect = rect.map(|value| value as i32);
+            Some(Frame::from_box(rect))
+        }
+        _ => None,
+    };
+    Boxes {
+        message: custom("message").unwrap_or(scene::text::MESSAGE),
+        name: custom("name"),
     }
 }
 
@@ -253,6 +311,8 @@ pub fn text_colour(name: Option<&str>) -> [f32; 3] {
 mod tests {
     use gfx::{Blend, TextureId};
     use scene::{Content, Layer, Tile, Tween};
+
+    use scene::text::Frame;
 
     use super::MessageWindow;
     use crate::{Pictures, Window};
@@ -362,6 +422,34 @@ mod tests {
         assert!(
             (alpha(&window, 0) - 1.0).abs() < 1e-6,
             "a load shows it at once"
+        );
+    }
+
+    #[test]
+    fn a_frame_lays_out_text_in_its_svg_message_and_name_boxes() {
+        let svg = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+            <ui:custom id='message' x='203' y='485' width='868' height='160'/>
+            <ui:custom id='name' x='203' y='444' width='290' height='27'/>
+            </g></svg>";
+        let parsed = format::screen::parse(svg).expect("frame SVG");
+        let boxes = super::boxes(&parsed);
+        let rect = |frame: Frame| {
+            [
+                frame.left,
+                frame.top,
+                frame.left + frame.wrap,
+                frame.top + frame.height,
+            ]
+        };
+        assert_eq!(
+            rect(boxes.message),
+            [203, 485, 1069, 643],
+            "the PC's normal container"
+        );
+        assert_eq!(
+            boxes.name.map(rect),
+            Some([203, 444, 491, 469]),
+            "the PC's name box"
         );
     }
 

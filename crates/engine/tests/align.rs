@@ -5,8 +5,14 @@ use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
-use scene::text::Align;
+use scene::text::{Align, Boxes, MESSAGE};
 use trace::{Event, Sink};
+
+/// The boxes text lays out in when no frame SVG was read: the `novel` message box.
+const NOVEL: Boxes = Boxes {
+    message: MESSAGE,
+    name: None,
+};
 
 struct NoPictures;
 
@@ -76,7 +82,7 @@ fn message_173_places_the_pages_after_it_until_the_next_one() {
     assert_eq!(engine.align, Align::Middle);
 
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
-    assert_eq!(engine.pages, [(vec![0], Align::Middle)]);
+    assert_eq!(engine.pages, [(vec![0], Align::Middle, NOVEL)]);
     assert_eq!(engine.page, [0]);
     assert_eq!(engine.align, Align::Top);
     assert!(engine.natives.unknown.is_empty());
