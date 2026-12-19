@@ -20,6 +20,10 @@ const MESSAGE_CLEAR: u32 = 222;
 /// The voice line for the segment about to be typed: the PC plays it on this message (`0x64d6d0`), not on the
 /// `07 08` name in the text.
 const MESSAGE_VOICE: u32 = 142;
+/// Music track `n` (`bgm/NN`) starts unless it is already playing, and the music fades out over a time in ms
+/// (`0x64d8b0`, `0x64d8e0`).
+const MESSAGE_MUSIC: u32 = 140;
+const MESSAGE_MUSIC_STOP: u32 = 141;
 /// The choice messages: open, one option each, show. An option word carries `OPTION_ENABLED` when it can be picked.
 const MESSAGE_CHOICE_OPEN: u32 = 115;
 const MESSAGE_CHOICE_OPTION: u32 = 116;
@@ -89,7 +93,8 @@ pub enum Command {
     Se { src: String },
     /// `<sound>`: the music track starts playing `src` (`bgm/<src>.ogg`) if given, and its volume moves to `volume`
     /// (linear, 1 is full) over `fade`. The unit of `fade` (`fade-time`) is not settled: the reference's tag parser has
-    /// not been read, so the script's number is carried as written.
+    /// not been read, so the script's number is carried as written. Messages 140 and 141 come as `<sound>` with their
+    /// ms in seconds.
     Sound {
         src: Option<String>,
         volume: Option<f32>,
@@ -117,6 +122,8 @@ pub struct Natives<'a> {
     picks: std::vec::IntoIter<u32>,
     /// The enabled options of the choice the last [`Wait::Unanswered`] stopped at.
     pub unanswered: Option<Vec<u32>>,
+    /// The track message 140 started, 0 once message 141 stopped it.
+    track: u32,
 }
 
 impl<'a> Natives<'a> {
@@ -132,6 +139,7 @@ impl<'a> Natives<'a> {
             shown: None,
             picks: picks.into_iter(),
             unanswered: None,
+            track: 0,
         }
     }
 
@@ -266,6 +274,19 @@ impl<'a> Natives<'a> {
         });
     }
 
+    /// The PC names the file `%02d` below 100, `%d` from there (`0x627320`), and plays it at full volume.
+    fn music(&mut self, track: u32, fade_ms: u32) {
+        if track == self.track {
+            return;
+        }
+        self.track = track;
+        self.commands.push(Command::Sound {
+            src: Some(format!("{track:02}")),
+            volume: Some(1.0),
+            fade: seconds(fade_ms),
+        });
+    }
+
     fn layer(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
         const TAKEN: [&str; 7] = [
             "id", "src", "position", "center", "scale", "opacity", "time",
@@ -292,6 +313,12 @@ impl<'a> Natives<'a> {
             ms: tag::attr(attrs, "time").map_or(0, tag::millis),
         });
     }
+}
+
+/// A message's fade in ms as the `fade-time` seconds [`Command::Sound`] carries.
+#[expect(clippy::cast_precision_loss, reason = "fades are a few thousand ms")]
+fn seconds(ms: u32) -> f32 {
+    ms as f32 / 1000.0
 }
 
 impl<S: Sink> vm::Natives<S> for Natives<'_> {
@@ -365,6 +392,20 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
                     _ => self.count(Unknown::Message(MESSAGE_APPEND), sink),
                 },
                 MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
+                MESSAGE_MUSIC => match rest.first() {
+                    Some(&track) if track > 0 => {
+                        self.music(track, rest.get(1).copied().unwrap_or(0));
+                    }
+                    _ => self.count(Unknown::Message(MESSAGE_MUSIC), sink),
+                },
+                MESSAGE_MUSIC_STOP => {
+                    self.track = 0;
+                    self.commands.push(Command::Sound {
+                        src: None,
+                        volume: Some(0.0),
+                        fade: seconds(rest.get(1).copied().unwrap_or(0)),
+                    });
+                }
                 MESSAGE_VOICE => match rest.get(1).and_then(|&name| self.data(name)) {
                     Some(name) => self.commands.push(Command::Voice { name }),
                     None => self.count(Unknown::Message(MESSAGE_VOICE), sink),

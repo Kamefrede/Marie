@@ -123,3 +123,60 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
     assert_eq!(engine.end, None, "the script waits on the page");
     assert!(engine.natives.unknown.is_empty());
 }
+
+/// `main`: message 140 starts track 7, again (already playing), message 141 fades it out over 3000 ms, message 140
+/// starts track 123, then the end.
+#[test]
+fn messages_140_and_141_start_and_fade_out_music_tracks() {
+    let message = |code: u8, first: u8, second: u32| {
+        let mut bytes = vec![0x0D];
+        bytes.extend(second.to_le_bytes());
+        bytes.extend([0x11, first, 0x11, code, 0x0F, 0x04, 0, 4, 0x0E]);
+        bytes
+    };
+    let mut code: Vec<u8> = [
+        message(140, 7, 0),
+        message(140, 7, 0),
+        message(141, 0, 3000),
+        message(140, 123, 0),
+    ]
+    .concat();
+    code.push(0x05);
+    let exec = Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![Function {
+            name: "FrameLayer_SendMessage".into(),
+            id: 0,
+            offset: 0,
+        }],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data: Vec::new(),
+        code,
+        message_index: Vec::new(),
+        messages: Vec::new(),
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    engine
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+
+    let music = |src: Option<&str>, volume, fade| Audio::Music {
+        src: src.map(str::to_owned),
+        volume: Some(volume),
+        fade,
+    };
+    assert_eq!(
+        engine.audio,
+        [
+            music(Some("07"), 1.0, 0.0),
+            music(None, 0.0, 3.0),
+            music(Some("123"), 1.0, 0.0),
+        ]
+    );
+    assert!(engine.natives.unknown.is_empty());
+}
