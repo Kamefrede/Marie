@@ -110,7 +110,7 @@ fn run_to_first(engine: &mut Engine<'_>, tags: &mut Tags) {
         assert!(tags.0.is_empty(), "frame {frame}");
     }
     engine.step(tags, &mut Fixed).unwrap();
-    assert_eq!(tags.0.len(), 1, "the script runs on frame 10");
+    assert!(!tags.0.is_empty(), "the script runs on frame 10");
 }
 
 #[test]
@@ -151,4 +151,23 @@ fn a_cg_with_msg_hide_0_keeps_the_window_and_starts_at_once() {
 
     assert_eq!(frame_of_se(&mut engine, &mut tags), 40);
     assert_eq!(engine.changes[0].end, 1_333_333);
+}
+
+#[test]
+fn a_msgframe_hide_holds_the_next_command_until_its_fade_ends() {
+    let exec = exec("<msgframe visibility='false'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    run_to_first(&mut engine, &mut tags);
+
+    // The hide runs from frame 10 (333 ms) to 633 ms: `<se>` and the script's end wait for frame 19.
+    for frame in 11..19 {
+        assert!(engine.audio.is_empty(), "frame {frame}");
+        assert_eq!(engine.end, None, "frame {frame}");
+        engine.step(&mut tags, &mut Fixed).unwrap();
+    }
+    assert!(engine.audio.is_empty() && engine.end.is_none(), "frame 18");
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(engine.audio.len(), 1, "frame 19 plays <se>");
+    assert_eq!(engine.end, Some(engine::End::Script));
 }

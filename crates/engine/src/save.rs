@@ -93,7 +93,9 @@ impl Engine<'_> {
     /// # Errors
     /// Anywhere else.
     pub fn save(&self) -> Result<Save, String> {
-        if self.rest != Some(Wait::Key) && self.choice().is_none() {
+        // A stop not settled yet is one whose commands are not all applied, or whose `<msgframe visibility=false>`
+        // fade still holds the script.
+        if self.stopped.is_some() || (self.rest != Some(Wait::Key) && self.choice().is_none()) {
             return Err(format!(
                 "frame {}: a save is taken at a key wait or a choice",
                 self.frame

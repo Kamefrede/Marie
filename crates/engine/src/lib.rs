@@ -416,6 +416,10 @@ pub struct Engine<'a> {
     held: VecDeque<Command>,
     /// The frame the first held command was first refused on.
     held_since: Option<u64>,
+    /// Until when `<msgframe visibility=false>` holds the commands after it and the script's stop: the PC's tag
+    /// returns when the window's fade ends (`0x661df0` blocks in `0x662650`; recorder-wine-11 to 16, 6 hides, the
+    /// native returns 0 ms after the fade).
+    hidden_at: Micros,
     /// The commands that rebuild the screen and the music, for a save.
     standing: Vec<Command>,
     /// How many of the first held commands come from a loaded save: applied without trace events or lateness.
@@ -569,6 +573,7 @@ impl<'a> Engine<'a> {
             end: None,
             held: VecDeque::new(),
             held_since: None,
+            hidden_at: 0,
             standing: Vec::new(),
             restoring: 0,
             stopped: None,
@@ -726,6 +731,7 @@ impl<'a> Engine<'a> {
         }
         self.apply(time, sink, pictures);
         if self.held.is_empty()
+            && time >= self.hidden_at
             && let Some(stop) = self.stopped.take()
         {
             self.settle(&stop)?;
@@ -1362,7 +1368,10 @@ impl<'a> Engine<'a> {
                 if let Some(visible) = visible {
                     self.window.hidden = !visible;
                     if !visible {
-                        self.message_window.show(false, time);
+                        let hidden = self.message_window.show(false, time);
+                        if self.restoring == 0 {
+                            self.hidden_at = hidden;
+                        }
                     }
                 }
             }
@@ -1449,6 +1458,9 @@ impl<'a> Engine<'a> {
         sink: &mut impl Sink,
         pictures: &mut impl Pictures,
     ) -> bool {
+        if time < self.hidden_at {
+            return false;
+        }
         let Some(command) = self.held.front() else {
             return false;
         };
