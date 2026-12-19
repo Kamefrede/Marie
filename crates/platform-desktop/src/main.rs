@@ -560,9 +560,13 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
     writer.finish().map_err(|error| error.to_string())?;
     frames.flush().map_err(|error| error.to_string())?;
     summarise(&engine, &end);
-    let dzis = loader.stop();
+    write_pictures(out, &loader.stop())
+}
+
+/// Lists every DZI the run read in `pictures.txt`: the install set `tools vita-install --pictures` converts.
+fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
     let mut list = String::new();
-    for dzi in &dzis {
+    for dzi in dzis {
         list.push_str(dzi);
         list.push('\n');
     }
