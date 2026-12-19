@@ -1,5 +1,6 @@
 //! Marie on the Vita: the engine runs the 18+ script from first boot, as the desktop's headless `marie` does,
-//! advancing every key wait on the next frame, and draws each frame with GXM.
+//! and draws each frame with GXM. Key waits wait for the reader (play mode) unless `inputs.txt` scripts the run, which
+//! advances every key wait on the next frame as `marie` does, or `play.txt` is present too.
 //!
 //! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks), and the picture packs
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
@@ -8,9 +9,9 @@
 //! it when both are there; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
 //! frame and channel that starved.
 //! `global.dat`, when present, is a PC global save (`tools global-save --g-pro`): with `g_pro` set the title waits for
-//! a press instead of playing the prologue. The pad and the front panel answer the title; `inputs.txt`, when present,
-//! adds scripted input as `marie --inputs` reads it, so title runs stay unattended. `shots.txt`, when present, lists
-//! frames to write as `shot-<frame>.ppm`, as `marie --shots` does.
+//! a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
+//! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended. `shots.txt`,
+//! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does.
 
 #[cfg(target_os = "vita")]
 mod sound;
@@ -905,8 +906,8 @@ mod vita {
         }
 
         /// The inputs before frame `frame`'s step. The pad follows research/controls.md's Western map: Cross
-        /// confirms, Up and Left move the focus back, Down and Right forward. A finger on the front panel hovers, so
-        /// the button under it lights, and lifting it taps where it last was.
+        /// confirms and advances, Up and Left move the focus or choice cursor back, Down and Right forward. A finger
+        /// on the front panel hovers, so the button under it lights, and lifting it taps where it last was.
         fn inputs(&mut self, frame: u64) -> Vec<Input> {
             let mut inputs: Vec<Input> = self
                 .script
@@ -980,6 +981,20 @@ mod vita {
         write_ppm(&format!("{OUT}/shot-{frame}.ppm"), &rgba)
     }
 
+    /// The reader drives the run unless `inputs.txt` scripts it; `play.txt` keeps the reader on beside a script.
+    fn plays(player: &Player) -> Result<bool, String> {
+        let path = format!("{DIR}/play.txt");
+        let play = fs::exists(&path).map_err(|error| format!("{path}: {error}"))?;
+        Ok(player.script.is_empty() || play)
+    }
+
+    /// The sound threads, or none when the data folder has no sound archives: the run goes on silent.
+    fn start_sound() -> Option<crate::sound::Sound> {
+        crate::sound::Sound::start(DIR)
+            .inspect_err(|error| log(&format!("marie: no sound: {error}")))
+            .ok()
+    }
+
     fn run() -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv()?;
@@ -994,10 +1009,11 @@ mod vita {
         let mut underruns = underruns_csv()?;
         engine.g_pro = g_pro()?;
         let mut player = Player::start()?;
+        if plays(&player)? {
+            engine.mode = engine::Mode::Play;
+        }
         let shots = shots()?;
-        let mut sound = crate::sound::Sound::start(DIR)
-            .inspect_err(|error| log(&format!("marie: no sound: {error}")))
-            .ok();
+        let mut sound = start_sound();
         let max_frames = max_frames();
         let mut written = 0;
         let end = loop {
