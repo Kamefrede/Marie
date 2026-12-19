@@ -19,7 +19,7 @@ pub enum Picture<'a> {
     },
 }
 
-/// Reads either shape; anything else is `None`.
+/// Reads either shape; anything else, such as a page of several images, is `None`.
 #[must_use]
 pub fn picture(bytes: &[u8]) -> Option<Picture<'_>> {
     let text = std::str::from_utf8(bytes).ok()?;
@@ -32,6 +32,9 @@ pub fn picture(bytes: &[u8]) -> Option<Picture<'_>> {
         attribute(svg, "height")?.parse().ok()?,
     ];
     let image = element(text, "image")?;
+    if text.matches("<image").count() > 1 {
+        return None;
+    }
     let group = match element(text, "g").and_then(|group| attribute(group, "transform")) {
         Some(list) => match Frame::parse(0, list).ok()? {
             Frame::Affine(transform) => transform,
@@ -128,6 +131,10 @@ mod tests {
             Some(Picture::Fill([255; 4]))
         );
         assert_eq!(picture(svg("<rect stroke-fill='red'/>").as_bytes()), None);
+        assert_eq!(
+            picture(svg("<image xlink:href='a.png'/><image xlink:href='b.png'/>").as_bytes()),
+            None
+        );
     }
 
     #[test]

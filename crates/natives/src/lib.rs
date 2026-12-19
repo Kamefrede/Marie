@@ -33,10 +33,12 @@ pub enum Wait {
     /// The picture change just commanded, until its transition ends. The PC blocks the script inside `<cg>` for
     /// at least the transition's `time` (research/cg-blocking.md).
     Transition,
+    /// `<layerwait>`: until every running layer and character tween ends.
+    Layers,
 }
 
 /// A scene change a native asked for. Durations are in milliseconds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     /// `<cg>`: the whole screen changes to picture `src` through `mask` (none: an even fade) over `ms`. `src`
     /// `black` is the solid black screen.
@@ -47,6 +49,29 @@ pub enum Command {
     },
     /// `<layerclear>`: every story layer above the picture goes.
     LayerClear,
+    /// `<layer>`: story layer `id` takes picture `src` if given, and tweens to the given values over `ms`.
+    /// Positions are in the 800x600 picture page: page point `center` is drawn at `position`, scaled by `scale`
+    /// about it.
+    Layer {
+        id: String,
+        src: Option<String>,
+        position: Option<[f32; 2]>,
+        center: Option<[f32; 2]>,
+        scale: Option<f32>,
+        opacity: Option<f32>,
+        ms: u32,
+    },
+    /// `<char>`: character `name` shows `expression` in `dress` (none: the dress it wears) at page x `place` (none:
+    /// where it stands), cross-fading over `ms`. The script does not wait for it.
+    Char {
+        name: String,
+        dress: Option<String>,
+        expression: String,
+        place: Option<f32>,
+        ms: u32,
+    },
+    /// `<charclear>`: every character goes.
+    CharClear,
 }
 
 /// Something the natives saw and the scene does not take yet.
@@ -121,9 +146,62 @@ impl<'a> Natives<'a> {
                 return Some(Wait::Transition);
             }
             "layerclear" => self.commands.push(Command::LayerClear),
+            "layerwait" => return Some(Wait::Layers),
+            "charclear" => self.commands.push(Command::CharClear),
+            "char" => self.char(&attrs),
+            "layer" => self.layer(&attrs),
             _ => self.count(Unknown::Tag(name.to_owned())),
         }
         None
+    }
+
+    fn char(&mut self, attrs: &[(&str, &str)]) {
+        let attr = |key| tag::attr(attrs, key).filter(|value| !value.is_empty());
+        let (Some(name), Some(expression)) = (attr("na"), attr("ex")) else {
+            self.count(Unknown::Tag("char without na or ex".to_owned()));
+            return;
+        };
+        let place = attr("pl").and_then(|place| {
+            let x = tag::char_place(place);
+            if x.is_none() {
+                self.count(Unknown::Tag(format!("char pl={place}")));
+            }
+            x
+        });
+        self.commands.push(Command::Char {
+            name: name.to_owned(),
+            dress: attr("dr").map(str::to_owned),
+            expression: expression.to_owned(),
+            place,
+            ms: attr("tm").map_or(0, tag::millis),
+        });
+    }
+
+    fn layer(&mut self, attrs: &[(&str, &str)]) {
+        const TAKEN: [&str; 7] = [
+            "id", "src", "position", "center", "scale", "opacity", "time",
+        ];
+        let Some(id) = tag::attr(attrs, "id") else {
+            self.count(Unknown::Tag("layer without id".to_owned()));
+            return;
+        };
+        for &(key, _) in attrs {
+            if !TAKEN.contains(&key) {
+                self.count(Unknown::Tag(format!("layer {key}")));
+            }
+        }
+        let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
+        self.commands.push(Command::Layer {
+            id: id.to_owned(),
+            src: tag::attr(attrs, "src")
+                .filter(|src| !src.is_empty())
+                .map(str::to_owned),
+            position: tag::attr(attrs, "position").and_then(tag::point),
+            center: tag::attr(attrs, "center").and_then(tag::point),
+            scale: number("scale"),
+            opacity: number("opacity"),
+            ms: tag::attr(attrs, "time").map_or(0, tag::millis),
+        });
     }
 }
 

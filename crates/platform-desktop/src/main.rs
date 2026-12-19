@@ -187,6 +187,16 @@ impl Pictures for Loader {
         self.masks.insert(name.to_owned(), mask);
         Ok(mask)
     }
+
+    fn chara(&mut self, name: &str, dress: &str, expression: &str) -> Result<Layer, String> {
+        let path = format!("data/picture/chara/{name}/{dress}/{expression}.svg");
+        if let Some(layer) = self.pictures.get(&path) {
+            return Ok(layer.clone());
+        }
+        let layer = self.load_svg(&path)?;
+        self.pictures.insert(path, layer.clone());
+        Ok(layer)
+    }
 }
 
 #[allow(clippy::cast_precision_loss, reason = "picture sizes stay below 2^24")]

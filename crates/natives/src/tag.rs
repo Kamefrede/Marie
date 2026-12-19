@@ -18,10 +18,54 @@ pub fn parse(text: &str) -> (&str, Vec<(&str, &str)>) {
     (name, attrs)
 }
 
-/// A `time=` value in milliseconds: `700ms`, or a bare number, read as milliseconds (architecture §3.4). Anything
-/// else reads as 0, a cut.
+/// A `time=` value in milliseconds: `700ms`, `7s` or `0.35s`, or a bare number, read as milliseconds (architecture
+/// §3.4). Anything else reads as 0, a cut.
 pub fn millis(value: &str) -> u32 {
-    value.trim().trim_end_matches("ms").parse().unwrap_or(0)
+    let value = value.trim();
+    if let Some(ms) = value.strip_suffix("ms") {
+        return ms.parse().unwrap_or(0);
+    }
+    if let Some(seconds) = value.strip_suffix('s') {
+        let seconds: f64 = seconds.parse().unwrap_or(0.0);
+        return to_millis(seconds * 1000.0);
+    }
+    value.parse().unwrap_or(0)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to u32 first"
+)]
+fn to_millis(ms: f64) -> u32 {
+    ms.round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
+pub fn attr<'a>(attrs: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|&&(name, _)| name == key)
+        .map(|&(_, value)| value)
+}
+
+/// `x,y` or `x y`; a third (depth) value is ignored.
+pub fn point(value: &str) -> Option<[f32; 2]> {
+    let mut numbers = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(str::parse);
+    Some([numbers.next()?.ok()?, numbers.next()?.ok()?])
+}
+
+/// A `<char pl=…>` place as the page x the PC expands it to (`title-start` reference trace: `c` 400, `l` 200,
+/// `r` 600).
+pub fn char_place(place: &str) -> Option<f32> {
+    match place {
+        "c" => Some(400.0),
+        "l" => Some(200.0),
+        "r" => Some(600.0),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -39,9 +83,18 @@ mod tests {
     }
 
     #[test]
+    fn reads_points() {
+        assert_eq!(super::point("400,300"), Some([400.0, 300.0]));
+        assert_eq!(super::point("360 750"), Some([360.0, 750.0]));
+        assert_eq!(super::point("-100"), None);
+    }
+
+    #[test]
     fn reads_durations() {
         assert_eq!(super::millis("700ms"), 700);
         assert_eq!(super::millis("250"), 250);
-        assert_eq!(super::millis("1s"), 0);
+        assert_eq!(super::millis("1s"), 1000);
+        assert_eq!(super::millis("0.350000s"), 350);
+        assert_eq!(super::millis("0.8"), 0);
     }
 }

@@ -48,7 +48,7 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: `tag(<cg src='pic' mask='m' time='100ms'>)`, then `<layer>` (not taken yet), then the end.
+/// `main`: `tag(<cg src='pic' mask='m' time='100ms'>)`, then `<se>` (not taken yet), then the end.
 fn exec() -> Exec {
     let mut data = Vec::new();
     let mut string = |text: &str| {
@@ -57,7 +57,7 @@ fn exec() -> Exec {
         offset
     };
     let cg = string("<cg src='pic' mask='m' time='100ms'>");
-    let layer = string("<layer id='01'>");
+    let layer = string("<se id='01'>");
     Exec {
         variables: Vec::new(),
         memory_size: 16,
@@ -106,10 +106,10 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
         let resumed = frame == 3;
         assert_eq!(tags.0.len() == 2, resumed, "frame {frame}");
     }
-    assert_eq!(tags.0, ["cg", "layer"]);
+    assert_eq!(tags.0, ["cg", "se"]);
     assert_eq!(engine.end, Some(engine::End::Script));
     let unknown: Vec<_> = engine.natives.unknown.keys().collect();
-    assert_eq!(unknown, [&natives::Unknown::Tag("layer".into())]);
+    assert_eq!(unknown, [&natives::Unknown::Tag("se".into())]);
     assert_eq!(last.passes.len(), 1);
     let sources: Vec<_> = last.passes[0]
         .quads
