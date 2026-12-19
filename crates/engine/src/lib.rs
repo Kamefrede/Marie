@@ -271,7 +271,8 @@ impl<'a> Engine<'a> {
             && let Some(stop) = self.stopped.take()
         {
             self.settle(&stop)?;
-            if matches!(stop, Stop::Wait(Wait::Key)) {
+            // The title dialog restarts the script at the scenario, whose first page no message wait precedes.
+            if matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG))) {
                 self.ahead = self.look_ahead(pictures);
             }
         }
@@ -311,9 +312,9 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// At a message wait, requests the pictures the script names over the next messages, and at a choice over
-    /// every branch's next messages, so they are resident before the change (architecture §3.4). Returns the
-    /// messages it ran past.
+    /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
+    /// a choice over every branch's next messages, so they are resident before the change (architecture §3.4).
+    /// Returns the messages it ran past.
     fn look_ahead(&self, pictures: &mut impl Pictures) -> Vec<u32> {
         let mut commands = Vec::new();
         if let Some(options) = self.run_ahead(Vec::new(), &mut commands) {
