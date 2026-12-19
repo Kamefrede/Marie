@@ -1,0 +1,13 @@
+[package]
+name = "natives"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+format = { path = "../format" }
+trace = { path = "../trace" }
+vm = { path = "../vm" }
+
+[lints]
+workspace = true

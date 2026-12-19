@@ -1,0 +1,190 @@
+//! The script's natives: `tag` strings and `FrameLayer_SendMessage` codes become [`Command`]s for the scene, and the
+//! waits the frame step resumes. Every native call and `tag` is traced. Tags and messages the scene does not take yet
+//! are counted in [`Natives::unknown`], never dropped silently.
+
+mod tag;
+
+use std::collections::BTreeMap;
+
+use format::exec::{Exec, Function};
+use trace::{Arg, Event, Sink};
+use vm::{DATA_BASE, Outcome};
+
+/// Message codes the script's helpers send through `FrameLayer_SendMessage` (`_ms_page`, `_ms_pause`, `MALIE_WAIT`).
+const MESSAGE_PAGE: u32 = 220;
+const MESSAGE_PAUSE: u32 = 221;
+const MESSAGE_WAIT: u32 = 106;
+/// The choice messages: open, one option each, show. An option word carries `OPTION_ENABLED` when it can be picked.
+const MESSAGE_CHOICE_OPEN: u32 = 115;
+const MESSAGE_CHOICE_OPTION: u32 = 116;
+const MESSAGE_CHOICE_SHOW: u32 = 117;
+const OPTION_ENABLED: u32 = 0x1_0000;
+/// What the VM waits for when a native yields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// The reader's advance.
+    Key,
+    /// A scripted duration in milliseconds.
+    Time(u32),
+    /// A system dialog, by id.
+    Dialog(u32),
+    /// A choice the input log does not answer, or answers with an option that cannot be picked.
+    Unanswered,
+}
+
+/// A scene change a native asked for. Durations are in milliseconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// `<cg>`: the whole screen changes to picture `src` through `mask` (none: an even fade) over `ms`. `src`
+    /// `black` is the solid black screen.
+    Cg {
+        src: String,
+        mask: Option<String>,
+        ms: u32,
+    },
+    /// `<layerclear>`: every story layer above the picture goes.
+    LayerClear,
+}
+
+/// Something the natives saw and the scene does not take yet.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unknown {
+    Tag(String),
+    Message(u32),
+    Native(String),
+}
+
+pub struct Natives<'a> {
+    exec: &'a Exec,
+    arguments: Vec<Arg>,
+    /// The scene commands since the frame step last drained them.
+    pub commands: Vec<Command>,
+    pub unknown: BTreeMap<Unknown, u32>,
+    options: Option<Vec<u32>>,
+    shown: Option<Vec<u32>>,
+    picks: std::vec::IntoIter<u32>,
+}
+
+impl<'a> Natives<'a> {
+    /// `picks` answers the script's choices in order.
+    #[must_use]
+    pub fn new(exec: &'a Exec, picks: Vec<u32>) -> Self {
+        Self {
+            exec,
+            arguments: Vec::new(),
+            commands: Vec::new(),
+            unknown: BTreeMap::new(),
+            options: None,
+            shown: None,
+            picks: picks.into_iter(),
+        }
+    }
+
+    fn data(&self, value: u32) -> Option<String> {
+        let offset = value.checked_sub(DATA_BASE)?;
+        let units = self.exec.data_utf16(offset)?;
+        Some(String::from_utf16_lossy(&units))
+    }
+
+    fn count(&mut self, unknown: Unknown) {
+        *self.unknown.entry(unknown).or_default() += 1;
+    }
+
+    fn tag(&mut self, text: &str, sink: &mut impl Sink) {
+        let (name, attrs) = tag::parse(text);
+        sink.event(&Event::Tag {
+            name,
+            attrs: &attrs,
+        });
+        let attr = |key| {
+            attrs
+                .iter()
+                .find(|&&(name, _)| name == key)
+                .map(|&(_, value)| value)
+        };
+        match name {
+            "cg" => {
+                let Some(src) = attr("src") else {
+                    self.count(Unknown::Tag("cg without src".to_owned()));
+                    return;
+                };
+                self.commands.push(Command::Cg {
+                    src: src.to_owned(),
+                    mask: attr("mask")
+                        .filter(|mask| !mask.is_empty())
+                        .map(str::to_owned),
+                    ms: attr("time").map_or(0, tag::millis),
+                });
+            }
+            "layerclear" => self.commands.push(Command::LayerClear),
+            _ => self.count(Unknown::Tag(name.to_owned())),
+        }
+    }
+}
+
+impl<S: Sink> vm::Natives<S> for Natives<'_> {
+    type Wait = Wait;
+
+    fn call(&mut self, function: &Function, args: &[u32], sink: &mut S) -> Outcome<Wait> {
+        let data_len = u32::try_from(self.exec.data.len()).unwrap_or(u32::MAX);
+        self.arguments.clear();
+        self.arguments.extend(
+            args.iter()
+                .map(|&value| match value.checked_sub(DATA_BASE) {
+                    Some(offset) if offset < data_len => Arg::Data(offset),
+                    _ => Arg::Int(value),
+                }),
+        );
+        sink.event(&Event::Native {
+            name: &function.name,
+            args: &self.arguments,
+        });
+        let first = args.first().copied().unwrap_or(0);
+        let mut outcome = Outcome {
+            value: 0,
+            wait: None,
+        };
+        match (function.name.as_str(), args) {
+            ("tag", [text, ..]) => {
+                if let Some(text) = self.data(*text) {
+                    self.tag(&text, sink);
+                }
+            }
+            ("qj_flag", _) => outcome.value = first,
+            ("System_GetScreen", _) => outcome.value = 0x5000_0000 | first,
+            ("MalieSystem_OpenDialog", _) => outcome.wait = Some(Wait::Dialog(first)),
+            ("System_GetResult", _) => {
+                let Some(options) = self.shown.take() else {
+                    return outcome;
+                };
+                let enabled = |picked: &u32| {
+                    options
+                        .get(*picked as usize)
+                        .is_some_and(|word| word & OPTION_ENABLED != 0)
+                };
+                match self.picks.next().filter(enabled) {
+                    Some(picked) => {
+                        let count = u32::try_from(options.len()).unwrap_or(u32::MAX);
+                        sink.event(&Event::Choice { count, picked });
+                        outcome.value = picked;
+                    }
+                    None => outcome.wait = Some(Wait::Unanswered),
+                }
+            }
+            ("FrameLayer_SendMessage", [_, code, rest @ ..]) => match *code {
+                MESSAGE_PAGE | MESSAGE_PAUSE => outcome.wait = Some(Wait::Key),
+                MESSAGE_WAIT => outcome.wait = Some(Wait::Time(rest.first().copied().unwrap_or(0))),
+                MESSAGE_CHOICE_OPEN => self.options = Some(Vec::new()),
+                MESSAGE_CHOICE_OPTION => {
+                    if let (Some(options), Some(&id)) = (&mut self.options, rest.first()) {
+                        options.push(id);
+                    }
+                }
+                MESSAGE_CHOICE_SHOW => self.shown = self.options.take(),
+                other => self.count(Unknown::Message(other)),
+            },
+            _ => self.count(Unknown::Native(function.name.clone())),
+        }
+        outcome
+    }
+}
