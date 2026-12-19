@@ -5,6 +5,7 @@
 //! whatever the back buffer: the PC's breaks and positions are identical at 1280x720 and 960x540.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gfx::{Blend, Program, Quad, Source, TextureId};
 
@@ -313,7 +314,7 @@ impl Typesetter {
     /// # Errors
     /// When FreeType rejects the font.
     pub fn new(
-        font: Vec<u8>,
+        font: Arc<[u8]>,
         layout_ppem: u32,
         draw_ppem: u32,
         atlas_size: u32,
@@ -525,7 +526,7 @@ impl Window {
     /// # Errors
     /// When FreeType rejects the font, or `renderer` cannot hold the atlas texture.
     pub fn new<R: gfx::Renderer>(
-        font: Vec<u8>,
+        font: Arc<[u8]>,
         offset: [f32; 2],
         renderer: &mut R,
     ) -> Result<Self, String>
@@ -808,7 +809,7 @@ pub struct Labels {
 impl Labels {
     /// # Errors
     /// When FreeType rejects the font, or `renderer` cannot hold the atlas texture.
-    pub fn new<R: gfx::Renderer>(font: Vec<u8>, renderer: &mut R) -> Result<Self, String>
+    pub fn new<R: gfx::Renderer>(font: Arc<[u8]>, renderer: &mut R) -> Result<Self, String>
     where
         R::Error: core::fmt::Debug,
     {

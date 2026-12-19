@@ -1177,9 +1177,9 @@ mod vita {
 
     impl Text {
         fn new(vfs: &Vfs<Archives>, renderer: &mut Renderer) -> Result<Self, String> {
-            let font = read(vfs, FONT)?;
+            let font: Arc<[u8]> = read(vfs, FONT)?.into();
             Ok(Self {
-                window: Window::new(font.clone(), [0.0, AREA_TOP], renderer)?,
+                window: Window::new(Arc::clone(&font), [0.0, AREA_TOP], renderer)?,
                 labels: Labels::new(font, renderer)?,
             })
         }

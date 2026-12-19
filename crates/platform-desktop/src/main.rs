@@ -724,7 +724,7 @@ fn run(
     let exec =
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
-    let mut text = TextLog::new(&read(&vfs, FONT)?, out, &mut renderer)?;
+    let mut text = TextLog::new(read(&vfs, FONT)?.into(), out, &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut writer = trace_writer(&exec, out)?;
     let mut engine = start(&exec, white, options, &mut loader)?;
@@ -883,11 +883,14 @@ struct TextLog {
 }
 
 impl TextLog {
-    fn new(font: &[u8], dir: &Path, renderer: &mut render_wgpu::Renderer) -> Result<Self, String> {
-        let window = Window::new(font.to_vec(), [0.0, AREA_TOP], renderer)
+    fn new(
+        font: Arc<[u8]>,
+        dir: &Path,
+        renderer: &mut render_wgpu::Renderer,
+    ) -> Result<Self, String> {
+        let window = Window::new(Arc::clone(&font), [0.0, AREA_TOP], renderer)
             .map_err(|error| format!("{FONT}: {error}"))?;
-        let labels =
-            Labels::new(font.to_vec(), renderer).map_err(|error| format!("{FONT}: {error}"))?;
+        let labels = Labels::new(font, renderer).map_err(|error| format!("{FONT}: {error}"))?;
         let path = dir.join("text.jsonl");
         let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {

@@ -4,6 +4,7 @@
 use std::ffi::c_long;
 use std::fmt;
 use std::ptr;
+use std::sync::Arc;
 
 use freetype_sys as ft;
 
@@ -93,7 +94,7 @@ pub struct Face {
     hmtx: Box<[u8]>,
     long_metrics: usize,
     // FreeType reads the font from this buffer for as long as the face lives.
-    font: Box<[u8]>,
+    font: Arc<[u8]>,
 }
 
 impl Face {
@@ -102,8 +103,7 @@ impl Face {
     /// # Errors
     /// When FreeType cannot start, rejects the darkening property, or cannot parse the font.
     #[allow(unsafe_code)]
-    pub fn new(bytes: Vec<u8>) -> Result<Self, Error> {
-        let bytes = bytes.into_boxed_slice();
+    pub fn new(bytes: Arc<[u8]>) -> Result<Self, Error> {
         let size = c_long::try_from(bytes.len()).map_err(|_| Error::TooLarge)?;
         let mut library = ptr::null_mut();
         // SAFETY: FT_Init_FreeType writes a new library handle through a valid out pointer.

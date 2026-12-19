@@ -52,7 +52,7 @@ pub fn compare(
     trace: &str,
     mut read_capture: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Report, String> {
-    let mut face = Face::new(font).map_err(|error| error.to_string())?;
+    let mut face = Face::new(font.into()).map_err(|error| error.to_string())?;
     let mut report = Report::default();
     let mut ppem = 0;
     for line in trace
