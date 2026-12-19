@@ -1,14 +1,16 @@
 //! Pure-Rust decoders for the game's media: PNG and WebP pictures to RGBA8, Ogg Vorbis to interleaved 16-bit PCM.
 //! Pictures decode into a buffer the caller owns and reuses, so a steady stream of tiles allocates nothing; Vorbis
-//! streams to a callback one packet at a time.
+//! streams to a callback one packet at a time, from the whole file or from chunks as they arrive.
 
 use std::fmt;
-use std::io::Cursor;
+use std::io::{self, Cursor};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
 /// The size of a decoded picture. Its pixels are RGBA8, rows packed, `width * 4` bytes per row.
@@ -153,17 +155,7 @@ pub fn decode_vorbis(file: &[u8], mut on_packet: impl FnMut(&[i16])) -> Result<P
         FormatOptions::default(),
         MetadataOptions::default(),
     )?;
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or(Error::Unsupported("ogg: no audio track"))?;
-    let track_id = track.id;
-    let params = track
-        .codec_params
-        .as_ref()
-        .and_then(|params| params.audio())
-        .ok_or(Error::Unsupported("ogg: no audio codec parameters"))?;
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+    let (mut decoder, track_id) = make_vorbis_decoder(format.as_ref())?;
     let mut samples = Vec::new();
     let mut spec = None;
     while let Some(packet) = format.next_packet()? {
@@ -183,6 +175,217 @@ pub fn decode_vorbis(file: &[u8], mut on_packet: impl FnMut(&[i16])) -> Result<P
         rate: spec.rate(),
         channels,
     })
+}
+
+/// Decodes an Ogg Vorbis stream from chunks as they arrive.
+///
+/// The output equals [`decode_vorbis`] on the whole file. Only whole Ogg pages reach the demuxer, so a chunk that
+/// ends mid-page waits for the next one instead of failing.
+pub struct VorbisStream {
+    feed: Arc<Mutex<Feed>>,
+    decoder: Option<Decoder>,
+    samples: Vec<i16>,
+    format: Option<Pcm>,
+}
+
+struct Decoder {
+    format: Box<dyn FormatReader>,
+    vorbis: Box<dyn AudioDecoder>,
+    track_id: u32,
+}
+
+/// The bytes pushed so far. The demuxer reads from `read` up to `complete`, the end of the last whole page.
+#[derive(Default)]
+struct Feed {
+    bytes: Vec<u8>,
+    read: usize,
+    complete: usize,
+    finished: bool,
+}
+
+/// The demuxer's view of a [`Feed`]: a reader that runs dry at the last whole page.
+struct FeedSource(Arc<Mutex<Feed>>);
+
+impl io::Read for FeedSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut feed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = feed.read;
+        let count = (feed.complete - start).min(buf.len());
+        buf[..count].copy_from_slice(&feed.bytes[start..start + count]);
+        feed.read += count;
+        drop(feed);
+        Ok(count)
+    }
+}
+
+impl io::Seek for FeedSource {
+    fn seek(&mut self, _: io::SeekFrom) -> io::Result<u64> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+}
+
+impl MediaSource for FeedSource {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Bytes the demuxer has read are dropped once this many pile up, so a long track holds about one chunk.
+const FEED_COMPACT: usize = 64 * 1024;
+
+impl Feed {
+    fn push(&mut self, chunk: &[u8]) {
+        if self.read >= FEED_COMPACT {
+            self.bytes.drain(..self.read);
+            self.complete -= self.read;
+            self.read = 0;
+        }
+        self.bytes.extend_from_slice(chunk);
+        while let Some(page) = page_len(&self.bytes[self.complete..]) {
+            self.complete += page;
+        }
+    }
+}
+
+/// The length of the Ogg page at the front of `bytes`, when all of it is there.
+fn page_len(bytes: &[u8]) -> Option<usize> {
+    const HEADER: usize = 27;
+    let segments = usize::from(*bytes.get(HEADER - 1)?);
+    let table = bytes.get(HEADER..HEADER + segments)?;
+    let body: usize = table.iter().map(|&lace| usize::from(lace)).sum();
+    let len = HEADER + segments + body;
+    (bytes.len() >= len).then_some(len)
+}
+
+impl Default for VorbisStream {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VorbisStream {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            feed: Arc::default(),
+            decoder: None,
+            samples: Vec::new(),
+            format: None,
+        }
+    }
+
+    /// Hands the stream the next chunk of the file.
+    pub fn push(&mut self, chunk: &[u8]) {
+        self.lock().push(chunk);
+    }
+
+    /// Marks the file complete, so a file cut short fails in [`Self::decode`] instead of waiting for more.
+    pub fn finish(&mut self) {
+        self.lock().finished = true;
+    }
+
+    /// The format, once the headers have arrived and the first packet decoded.
+    #[must_use]
+    pub const fn format(&self) -> Option<Pcm> {
+        self.format
+    }
+
+    /// Decodes every packet whose pages have arrived, handing each packet's interleaved samples to `on_packet`.
+    /// Returns `true` once the stream's last page has been decoded.
+    ///
+    /// # Errors
+    ///
+    /// When the stream holds no Vorbis track or a packet fails to decode.
+    pub fn decode(&mut self, mut on_packet: impl FnMut(&[i16])) -> Result<bool, Error> {
+        let finished = self.lock().finished;
+        if self.decoder.is_none() {
+            match self.open() {
+                Ok(decoder) => self.decoder = Some(decoder),
+                Err(error) if !finished && is_starved(&error) => {
+                    self.lock().read = 0;
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let Some(stream) = self.decoder.as_mut() else {
+            return Ok(false);
+        };
+        loop {
+            let packet = match stream.format.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => return Ok(true),
+                Err(symphonia::core::errors::Error::IoError(error))
+                    if !finished && error.kind() == io::ErrorKind::UnexpectedEof =>
+                {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if packet.track_id != stream.track_id {
+                continue;
+            }
+            let frames = stream.vorbis.decode(&packet)?;
+            self.samples.resize(frames.samples_interleaved(), 0);
+            frames.copy_to_slice_interleaved(&mut self.samples);
+            on_packet(&self.samples);
+            if self.format.is_none() {
+                let spec = frames.spec();
+                let channels = u16::try_from(spec.channels().count())
+                    .map_err(|_| Error::Unsupported("ogg: too many channels"))?;
+                self.format = Some(Pcm {
+                    rate: spec.rate(),
+                    channels,
+                });
+            }
+        }
+    }
+
+    fn open(&self) -> Result<Decoder, Error> {
+        let source = MediaSourceStream::new(
+            Box::new(FeedSource(Arc::clone(&self.feed))),
+            MediaSourceStreamOptions::default(),
+        );
+        let format = symphonia::default::get_probe().probe(
+            &Hint::new(),
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )?;
+        let (vorbis, track_id) = make_vorbis_decoder(format.as_ref())?;
+        Ok(Decoder {
+            format,
+            vorbis,
+            track_id,
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Feed> {
+        self.feed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// True when opening failed only because the headers have not all arrived.
+fn is_starved(error: &Error) -> bool {
+    matches!(error, Error::Audio(symphonia::core::errors::Error::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof)
+}
+
+fn make_vorbis_decoder(format: &dyn FormatReader) -> Result<(Box<dyn AudioDecoder>, u32), Error> {
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or(Error::Unsupported("ogg: no audio track"))?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or(Error::Unsupported("ogg: no audio codec parameters"))?;
+    let decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+    Ok((decoder, track.id))
 }
 
 fn pixel_count(image: Image) -> Result<usize, Error> {
