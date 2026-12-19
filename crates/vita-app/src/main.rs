@@ -1507,7 +1507,7 @@ mod vita {
         let mut sound = start_sound(&vfs);
         let max_frames = max_frames();
         site(c"frame loop");
-        let mut written = compares()?.then_some(0);
+        let mut ppms = compares()?.then_some(0);
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -1568,14 +1568,7 @@ mod vita {
                     )
                     .map_err(|error| error.to_string())?;
             }
-            write_ended_changes(
-                &mut changes,
-                &mut written,
-                frame,
-                &engine,
-                &mut loader,
-                &list,
-            )?;
+            write_ended_changes(&mut changes, &mut ppms, frame, &engine, &mut loader, &list)?;
         };
         writer
             .finish()
