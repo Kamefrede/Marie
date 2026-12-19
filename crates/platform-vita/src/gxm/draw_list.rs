@@ -11,7 +11,7 @@ use vitasdk_sys::{
     SCE_GXM_COLOR_MASK_B, SCE_GXM_COLOR_MASK_G, SCE_GXM_COLOR_MASK_R, SCE_GXM_COLOR_SURFACE_LINEAR,
     SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_INDEX_FORMAT_U16, SCE_GXM_INDEX_SOURCE_INDEX_16BIT,
     SCE_GXM_MULTISAMPLE_NONE, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SceGxmBlendInfo,
+    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLES, SceGxmBlendInfo,
     SceGxmColorSurface, SceGxmFragmentProgram, SceGxmProgram, SceGxmRenderTarget,
     SceGxmRenderTargetParams, SceGxmShaderPatcherId, SceGxmSyncObject, SceGxmTexture,
     SceGxmVertexAttribute, SceGxmVertexProgram, SceGxmVertexStream, sceGxmBeginScene,
@@ -48,8 +48,10 @@ const PREMULTIPLIED_GXP: &[u8] =
 /// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter: as render-wgpu.
 const VERTEX_FLOATS: usize = 9;
 const QUAD_BYTES: usize = 4 * VERTEX_FLOATS * 4;
-/// Vertex memory for this many quads a frame; a full-size picture change draws under 100.
-const MAX_QUADS: usize = 2048;
+/// Vertex memory for this many quads a frame: a full novel page of edged text is about 2,700 (nine per glyph).
+/// Its vertices stay within the 16-bit indices' reach.
+const MAX_QUADS: usize = 8192;
+const _: () = assert!(MAX_QUADS * 4 <= 1 << 16);
 const WHITE_SIDE: u32 = 8;
 
 /// Which fragment program a quad uses, and the blend its patched program was built with.
@@ -115,6 +117,8 @@ pub(super) struct DrawListState {
     captures: HashMap<CaptureSlot, Capture>,
     white: SceGxmTexture,
     vertices: GpuBlock,
+    /// Two triangles per quad over consecutive quads' vertices, so one draw covers a run of quads.
+    indices: GpuBlock,
 }
 
 impl Renderer {
@@ -150,6 +154,7 @@ impl Renderer {
             // SAFETY: SceGxmTexture is plain words; it is initialised below before use.
             white: unsafe { core::mem::zeroed() },
             vertices: GpuBlock::new(Kind::Uncached, MAX_QUADS * QUAD_BYTES, Mapping::Read)?,
+            indices: quad_list_indices()?,
         };
         for program in &state.gxp {
             let header = checked_program(program)?;
@@ -327,22 +332,23 @@ impl Renderer {
         Ok(())
     }
 
-    /// Draws the clear quad (the pass's clear colour is in its vertices), then `quads`, whose vertices sit in the vertex block from quad `first_quad + 1` on.
+    /// Draws the clear quad (the pass's clear colour is in its vertices), then `quads`, whose vertices sit in the vertex
+    /// block from quad `first_quad + 1` on. Consecutive quads with the same program, blend and source share one draw.
     fn draw_quads(&mut self, quads: &[Quad], first_quad: usize) -> Result<(), Error> {
         self.set_viewport();
         let clear_program = self.fragment_program(Fragment::Texture, Write::Opaque)?;
         let white = self.draw_list_state()?.white;
-        self.draw_one(clear_program, Fragment::Texture, &white, first_quad)?;
-        for (index, quad) in (first_quad + 1..).zip(quads) {
-            let fragment = match quad.program {
-                Program::Texture => Fragment::Texture,
-                Program::Mask { .. } => Fragment::Mask,
-                Program::RedAsAlpha => Fragment::RedAsAlpha,
-                Program::Premultiplied => Fragment::Premultiplied,
-            };
-            let program = self.fragment_program(fragment, Write::Blend(quad.blend))?;
+        self.draw_run(clear_program, Fragment::Texture, &white, first_quad, 1)?;
+        let mut first = first_quad + 1;
+        for run in quads.chunk_by(|a, b| {
+            a.source == b.source && a.blend == b.blend && fragment(a.program) == fragment(b.program)
+        }) {
+            let quad = &run[0];
+            let program =
+                self.fragment_program(fragment(quad.program), Write::Blend(quad.blend))?;
             let texture = self.source_texture(quad.source)?;
-            self.draw_one(program, fragment, &texture, index)?;
+            self.draw_run(program, fragment(quad.program), &texture, first, run.len())?;
+            first += run.len();
         }
         Ok(())
     }
@@ -369,21 +375,28 @@ impl Renderer {
         }
     }
 
-    fn draw_one(
+    fn draw_run(
         &mut self,
         program: *mut SceGxmFragmentProgram,
         fragment: Fragment,
         texture: &SceGxmTexture,
-        quad: usize,
+        first_quad: usize,
+        quads: usize,
     ) -> Result<(), Error> {
         let context = self.context;
-        let indices = self.indices;
         let state = self.draw_list_state()?;
         let unit = state.units[&fragment];
-        // SAFETY: `quad` lies within the vertex block, checked when its vertices were written.
-        let vertices = unsafe { state.vertices.base().cast::<u8>().add(quad * QUAD_BYTES) };
+        let index_count = u32::try_from(quads * 6).map_err(|_| Error::Invalid("run too long"))?;
+        // SAFETY: the run's quads lie within the vertex block, checked when their vertices were written.
+        let vertices = unsafe {
+            state
+                .vertices
+                .base()
+                .cast::<u8>()
+                .add(first_quad * QUAD_BYTES)
+        };
         // SAFETY: a scene is open on this live context; the programs, vertices, texture and indices live in memory
-        // the renderer owns, mapped for GPU reads.
+        // the renderer owns, mapped for GPU reads; the index block covers MAX_QUADS quads.
         unsafe {
             sceGxmSetVertexProgram(context, state.vertex);
             sceGxmSetFragmentProgram(context, program);
@@ -399,15 +412,39 @@ impl Renderer {
                 "sceGxmDraw",
                 sceGxmDraw(
                     context,
-                    SCE_GXM_PRIMITIVE_TRIANGLE_STRIP,
+                    SCE_GXM_PRIMITIVE_TRIANGLES,
                     SCE_GXM_INDEX_FORMAT_U16,
-                    indices,
-                    4,
+                    state.indices.base(),
+                    index_count,
                 ),
             )?;
         }
         Ok(())
     }
+}
+
+const fn fragment(program: Program) -> Fragment {
+    match program {
+        Program::Texture => Fragment::Texture,
+        Program::Mask { .. } => Fragment::Mask,
+        Program::RedAsAlpha => Fragment::RedAsAlpha,
+        Program::Premultiplied => Fragment::Premultiplied,
+    }
+}
+
+/// Indices for `MAX_QUADS` quads, each two triangles over its four vertices (top-left, bottom-left, top-right,
+/// bottom-right).
+fn quad_list_indices() -> Result<GpuBlock, Error> {
+    let indices: Vec<u8> = (0..MAX_QUADS)
+        .flat_map(|quad| {
+            let base = u16::try_from(quad * 4).unwrap_or(u16::MAX);
+            [base, base + 1, base + 2, base + 2, base + 1, base + 3]
+        })
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut block = GpuBlock::new(Kind::Uncached, indices.len(), Mapping::Read)?;
+    block.write(0, &indices)?;
+    Ok(block)
 }
 
 impl gfx::Renderer for Renderer {
