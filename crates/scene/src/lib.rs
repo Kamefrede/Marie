@@ -3,6 +3,7 @@
 //! platform.
 
 pub mod probe;
+pub mod text;
 
 use format::dzi::Level;
 use gfx::{
