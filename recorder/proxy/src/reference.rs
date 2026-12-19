@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCritical
 
 use crate::{
     engine_log, glyph, iat, input, message_color, msgframe, place, reveal, sestop, shake, speed,
-    startup, text, trace, wait,
+    startup, text, trace, tween, wait,
 };
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
@@ -302,6 +302,8 @@ pub fn install() -> Result<(), detour::Error> {
     unsafe { message_color::enable(at, &mut transaction) }?;
     // SAFETY: as above.
     unsafe { msgframe::enable(at, &mut transaction) }?;
+    // SAFETY: as above.
+    unsafe { tween::enable(at, &mut transaction) }?;
     trace::event("\"ev\":\"hooks_commit\"");
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;

@@ -25,6 +25,7 @@ mod speed;
 mod startup;
 mod text;
 mod trace;
+mod tween;
 mod wait;
 mod watch;
 
