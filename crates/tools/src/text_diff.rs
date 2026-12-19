@@ -135,29 +135,52 @@ struct Diff {
     unmatched_a: usize,
     unmatched_b: usize,
     mismatches: Vec<String>,
+    /// Mismatches by kind: `rect`, `line starts`, then per record the first that differs of `line top`, `pen x`,
+    /// `ink` and `size`.
+    kinds: BTreeMap<&'static str, usize>,
+}
+
+impl Diff {
+    fn push(&mut self, kind: &'static str, mismatch: String) {
+        *self.kinds.entry(kind).or_default() += 1;
+        self.mismatches.push(mismatch);
+    }
 }
 
 fn compare_pair(a: &Page, b: &Page, diff: &mut Diff) {
     diff.pairs += 1;
     let label = format!("pages {} / {}", a.number, b.number);
     if a.rect != b.rect {
-        diff.mismatches
-            .push(format!("{label}: rect {:?} vs {:?}", a.rect, b.rect));
+        diff.push(
+            "rect",
+            format!("{label}: rect {:?} vs {:?}", a.rect, b.rect),
+        );
     }
     let (breaks_a, breaks_b) = (a.breaks(), b.breaks());
     diff.lines += breaks_a.len();
     if breaks_a != breaks_b {
-        diff.mismatches
-            .push(format!("{label}: line starts {breaks_a:?} vs {breaks_b:?}"));
+        diff.push(
+            "line starts",
+            format!("{label}: line starts {breaks_a:?} vs {breaks_b:?}"),
+        );
     }
     for (index, (ra, rb)) in a.records.iter().zip(&b.records).enumerate() {
         diff.records += 1;
-        if ra.pen != rb.pen || ra.ink != rb.ink || ra.size != rb.size {
-            diff.mismatches.push(format!(
-                "{label} record {index} (code point {}): pen {:?} vs {:?}, ink {:?} vs {:?}, size {} vs {}",
-                ra.code, ra.pen, rb.pen, ra.ink, rb.ink, ra.size, rb.size
-            ));
-        }
+        let kind = if ra.pen[1] != rb.pen[1] || ra.pen[3] != rb.pen[3] {
+            "line top"
+        } else if ra.pen != rb.pen {
+            "pen x"
+        } else if ra.ink != rb.ink {
+            "ink"
+        } else if ra.size != rb.size {
+            "size"
+        } else {
+            continue;
+        };
+        diff.push(kind, format!(
+            "{label} record {index} (code point {}): pen {:?} vs {:?}, ink {:?} vs {:?}, size {} vs {}",
+            ra.code, ra.pen, rb.pen, ra.ink, rb.ink, ra.size, rb.size
+        ));
     }
 }
 
@@ -208,6 +231,7 @@ pub fn run(a: &Path, b: &Path) -> Result<(), String> {
         diff.unmatched_b,
         diff.mismatches.len()
     );
+    println!("mismatches by kind {:?}", diff.kinds);
     for mismatch in diff.mismatches.iter().take(SHOWN) {
         println!("  {mismatch}");
     }
@@ -285,6 +309,10 @@ mod tests {
         assert_eq!(diff.pairs, 1);
         assert_eq!(diff.mismatches.len(), 2, "{:?}", diff.mismatches);
         assert!(diff.mismatches[0].contains("line starts [0] vs [0, 2]"));
+        assert_eq!(
+            diff.kinds,
+            BTreeMap::from([("line starts", 1), ("line top", 1)])
+        );
     }
 
     #[test]

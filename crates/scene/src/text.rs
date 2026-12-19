@@ -101,6 +101,10 @@ pub fn layout(items: &[Item], frame: Frame, width: impl Fn(u32) -> i32) -> Vec<P
                 Item::Newline => None,
             })
             .collect();
+        // The PC advances no line for an empty paragraph: `\n\n` leaves no blank line (recorder 16, 20 pages).
+        if codes.is_empty() {
+            continue;
+        }
         let tokens = tokens(&codes);
         let token_width = |range: &std::ops::Range<usize>| -> i32 {
             codes[range.clone()].iter().map(|&code| width(code)).sum()
@@ -118,9 +122,7 @@ pub fn layout(items: &[Item], frame: Frame, width: impl Fn(u32) -> i32) -> Vec<P
             }
             run_width += token_px;
         }
-        if first < tokens.len() || lines.is_empty() {
-            lines.push(first..tokens.len());
-        }
+        lines.push(first..tokens.len());
         let last = lines.len() - 1;
         for (number, line) in lines.iter().enumerate() {
             let line_tokens = &tokens[line.clone()];
@@ -520,6 +522,26 @@ mod tests {
                 [4, 3]
             ]
         );
+    }
+
+    #[test]
+    fn an_empty_paragraph_leaves_no_blank_line() {
+        let frame = Frame {
+            left: 0,
+            top: 0,
+            wrap: 100,
+            line_height: 2,
+            pitch: 3,
+        };
+        let mut items = chars("a");
+        items.extend([Item::Newline, Item::Newline]);
+        items.extend(chars("b"));
+        items.push(Item::Newline);
+        let tops: Vec<i32> = layout(&items, frame, |_| 4)
+            .iter()
+            .map(|p| p.pen[1])
+            .collect();
+        assert_eq!(tops, [0, 3]);
     }
 
     #[test]
