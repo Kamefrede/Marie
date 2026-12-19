@@ -1,0 +1,210 @@
+//! A script choice drawn as the PC draws it.
+//!
+//! One `screen/select/select.svg` per enabled option, stacked to end at page y 400, each button in its state, and the
+//! option's text over it for the platform to typeset (`research/system-screens.md`, "The choice screen").
+
+use format::screen;
+use gfx::Blend;
+use scene::{Layer, Tween};
+
+use crate::Pictures;
+
+const SVG: &str = "screen/select/select.svg";
+const DIR: &str = "screen/select";
+/// The page's logical width and the display's scale and bar, as the title's (architecture §2.5).
+const PAGE_WIDTH: f32 = 1024.0;
+const SCALE: f32 = 960.0 / PAGE_WIDTH;
+const TOP: f32 = 2.0;
+/// The template's `width` and `height`: an option's place and step on the page.
+const OPTION_WIDTH: f32 = 749.0;
+const OPTION_HEIGHT: f32 = 58.0;
+/// Where the stack of options ends on the page.
+const STACK_END: f32 = 400.0;
+/// The template's `scale(0.8)` over its 1280x720-scale art.
+const ART_SCALE: f32 = 0.8;
+/// The button and the richtext boxes in the art's units: x, y, width, height.
+const BOX: [f32; 4] = [2.0, 10.0, 931.0, 69.0];
+/// The richtext's font size in the art's units.
+pub const TEXT_SIZE: f32 = 24.0;
+/// `?opacity=` over 100: the setting it carries is **assumed** the message window's opacity, at its full default.
+const OPACITY: f32 = 1.0;
+/// [`crate::frame_time`]'s rate.
+const FPS: f32 = 30.0;
+
+/// An option's text and where the platform draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    pub text: String,
+    /// Left, top, right, bottom of the richtext box in display pixels.
+    pub rect: [f32; 4],
+    /// Display pixels per em.
+    pub size: f32,
+    /// `text_focus` (red) instead of `text` (white).
+    pub focused: bool,
+    pub opacity: f32,
+}
+
+#[derive(Default)]
+pub struct ChoiceScreen {
+    /// `select.svg`, parsed once.
+    screen: Option<screen::Screen>,
+    /// The option under the pointer, an index into the enabled options.
+    pub over: Option<usize>,
+    /// Each option's focus and over flags and the frame it entered them on; its animates run from there.
+    entered: Vec<((bool, bool), u64)>,
+    /// What failed to load, reported once each.
+    reported: Vec<String>,
+    /// The layers last drawn, so their textures stay resident.
+    pub layers: Vec<Layer>,
+    /// The option texts last drawn, for the platform to typeset.
+    pub labels: Vec<Label>,
+}
+
+impl ChoiceScreen {
+    /// The layers frame `frame` shows for a choice of `texts` with option `focus` focused, top last. Pictures still
+    /// loading are left out; failures join `missing` once.
+    pub fn draw(
+        &mut self,
+        frame: u64,
+        texts: &[&str],
+        focus: usize,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> &[Layer] {
+        self.layers.clear();
+        self.labels.clear();
+        self.entered.resize(texts.len(), ((false, false), frame));
+        for (index, entered) in self.entered.iter_mut().enumerate() {
+            let now = (index == focus, self.over == Some(index));
+            if entered.0 != now {
+                *entered = (now, frame);
+            }
+        }
+        let mut report = |reported: &mut Vec<String>, error: String| {
+            if !reported.contains(&error) {
+                missing.push((frame, format!("choice screen: {error}")));
+                reported.push(error);
+            }
+        };
+        if self.screen.is_none() {
+            match pictures.screen(SVG) {
+                Ok(Some(text)) => match screen::parse(&text) {
+                    Ok(parsed) => self.screen = Some(parsed),
+                    Err(error) => report(&mut self.reported, format!("{SVG}: {error}")),
+                },
+                Ok(None) => {}
+                Err(error) => report(&mut self.reported, error),
+            }
+        }
+        let Some(parsed) = &self.screen else {
+            return &self.layers;
+        };
+        for (index, (&text, &((focused, over), since))) in
+            texts.iter().zip(&self.entered).enumerate()
+        {
+            let [x, y] = place(index, texts.len());
+            let state = match (focused, over) {
+                (false, false) => "off",
+                (true, false) => "off_focus",
+                (false, true) => "off_over",
+                (true, true) => "off_focusover",
+            };
+            let seconds = to_f32(frame.saturating_sub(since)) / FPS;
+            for placed in scene::screen::resolve(parsed, |_| (state, seconds)) {
+                let name = placed
+                    .href
+                    .trim_start_matches("./")
+                    .trim_end_matches(".png");
+                let path = format!("{DIR}/{name}.dzi");
+                let picture = match pictures.screen_picture(&path) {
+                    Ok(Some(picture)) => picture,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        report(&mut self.reported, error);
+                        continue;
+                    }
+                };
+                let [left, top, right, _] = placed.rect;
+                self.layers.push(Layer {
+                    scale: (right - left) * SCALE * picture.scale,
+                    offset: [(x + left) * SCALE, (y + top).mul_add(SCALE, TOP)],
+                    opacity: Tween::constant(placed.opacity * OPACITY),
+                    blend: if placed.add {
+                        Blend::Screen
+                    } else {
+                        Blend::Alpha
+                    },
+                    content: picture.content,
+                });
+            }
+            self.labels.push(Label {
+                text: text.to_owned(),
+                rect: display_box(x, y),
+                size: TEXT_SIZE * ART_SCALE * SCALE,
+                focused,
+                opacity: OPACITY,
+            });
+        }
+        &self.layers
+    }
+
+    /// The option of a choice of `count` whose button holds display point `x`, `y`.
+    #[must_use]
+    pub fn at(x: f32, y: f32, count: usize) -> Option<usize> {
+        (0..count).find(|&index| {
+            let [px, py] = place(index, count);
+            let [left, top, right, bottom] = display_box(px, py);
+            (left..right).contains(&x) && (top..bottom).contains(&y)
+        })
+    }
+}
+
+/// Option `index`'s top-left on the page in a stack of `count`, truncated as the PC's `0x571140` does.
+fn place(index: usize, count: usize) -> [f32; 2] {
+    let x = ((PAGE_WIDTH - OPTION_WIDTH) / 2.0).trunc();
+    let top = OPTION_HEIGHT
+        .mul_add(-to_f32_usize(count), STACK_END)
+        .max(0.0);
+    [x, OPTION_HEIGHT.mul_add(to_f32_usize(index), top)]
+}
+
+/// [`BOX`] of the option at page point `x`, `y`, in display pixels.
+fn display_box(x: f32, y: f32) -> [f32; 4] {
+    let [left, top, width, height] = BOX.map(|value| value * ART_SCALE);
+    [
+        (x + left) * SCALE,
+        (y + top).mul_add(SCALE, TOP),
+        (x + left + width) * SCALE,
+        (y + top + height).mul_add(SCALE, TOP),
+    ]
+}
+
+#[allow(clippy::cast_precision_loss, reason = "values stay below 2^24")]
+const fn to_f32(value: u64) -> f32 {
+    value as f32
+}
+
+#[allow(clippy::cast_precision_loss, reason = "option counts stay small")]
+const fn to_f32_usize(value: usize) -> f32 {
+    value as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChoiceScreen, place};
+
+    #[test]
+    fn two_options_stack_to_end_at_400_and_hit_their_own_boxes() {
+        assert_eq!(place(0, 2), [137.0, 284.0]);
+        assert_eq!(place(1, 2), [137.0, 342.0]);
+        let centre = |index: usize| {
+            let [x, y] = place(index, 2);
+            [(x + 374.0) * 0.9375, (y + 30.0).mul_add(0.9375, 2.0)]
+        };
+        for index in 0..2 {
+            let [x, y] = centre(index);
+            assert_eq!(ChoiceScreen::at(x, y, 2), Some(index));
+        }
+        assert_eq!(ChoiceScreen::at(10.0, 10.0, 2), None);
+    }
+}

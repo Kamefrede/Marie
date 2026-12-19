@@ -3,11 +3,13 @@
 //! (scripted durations) or by input: the reader's advance in play mode, the next frame in compare mode (the default,
 //! so headless traces stay comparable).
 
+pub mod choice_screen;
 pub mod residency;
 pub mod title_screen;
 
 use std::collections::{BTreeMap, VecDeque};
 
+use choice_screen::ChoiceScreen;
 use format::exec::Exec;
 use gfx::{CaptureSlot, DrawList, TextureId};
 use natives::{Command, Natives, Wait};
@@ -278,6 +280,8 @@ pub struct Engine<'a> {
     reader_wait: ReaderWait,
     /// The focused option of the open choice, an index into [`Engine::choice`].
     pub choice_focus: usize,
+    /// The open choice as drawn, with the option under the pointer.
+    pub choice_screen: ChoiceScreen,
     pub changes: Vec<Change>,
     /// The `<cg>` picture under every other layer.
     back: Option<Layer>,
@@ -372,6 +376,7 @@ impl<'a> Engine<'a> {
             mode: Mode::Compare,
             reader_wait: ReaderWait::None,
             choice_focus: 0,
+            choice_screen: ChoiceScreen::default(),
             changes: Vec::new(),
             back: None,
             stories: BTreeMap::new(),
@@ -413,6 +418,7 @@ impl<'a> Engine<'a> {
     pub fn answer(&mut self, picked: u32, sink: &mut impl Sink) -> Result<(), String> {
         let value = self.natives.answer(picked, sink)?;
         self.choice_focus = 0;
+        self.choice_screen.over = None;
         self.vm.set_result(value).map_err(|error| error.to_string())
     }
 
@@ -467,7 +473,7 @@ impl<'a> Engine<'a> {
 
     /// A choice takes Back and Forward as its cursor over the enabled options, wrapping, and Confirm as the pick of
     /// the focused one. Hidden options are not in the cursor's path, as the PC does not show them
-    /// (research/playthrough.md). A tap needs the drawn options' bounds, which no platform draws yet.
+    /// (research/playthrough.md). The pointer over an option focuses it, and a tap on one picks it.
     fn choose(&mut self, input: Input, count: usize, sink: &mut impl Sink) -> Result<(), String> {
         if count == 0 {
             return Ok(());
@@ -483,7 +489,22 @@ impl<'a> Engine<'a> {
                     self.answer(picked, sink)?;
                 }
             }
-            Input::Hover { .. } | Input::Tap { .. } => {}
+            Input::Hover { x, y } => {
+                let over = ChoiceScreen::at(x, y, count);
+                if let Some(index) = over {
+                    self.choice_focus = index;
+                }
+                self.choice_screen.over = over;
+            }
+            Input::Tap { x, y } => {
+                let picked = ChoiceScreen::at(x, y, count).and_then(|index| {
+                    self.choice()
+                        .and_then(|enabled| enabled.get(index).copied())
+                });
+                if let Some(picked) = picked {
+                    self.answer(picked, sink)?;
+                }
+            }
         }
         Ok(())
     }
@@ -530,6 +551,19 @@ impl<'a> Engine<'a> {
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
+        }
+        if self.choice().is_some() {
+            let texts = self.natives.unanswered_texts();
+            let shown = self.choice_screen.draw(
+                self.frame,
+                &texts,
+                self.choice_focus,
+                pictures,
+                &mut self.missing,
+            );
+            self.scene.layers.extend_from_slice(shown);
+        } else {
+            self.choice_screen.labels.clear();
         }
         let list = self.scene.frame(time);
         self.frame += 1;
