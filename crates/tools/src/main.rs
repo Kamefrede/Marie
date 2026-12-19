@@ -22,7 +22,7 @@
 //! `tools trace-align <marie.jsonl> <reference.jsonl>` lines that trace's script calls, natives, tags and anchors up
 //! against a recorder trace, reports per-kind matched counts, the `MALIE_WAIT` timing and the first mismatch.
 //!
-//! `tools vita-install [--every <n>] [--picture <dzi>]... [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
+//! `tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
 //! one per DZI level, and their SHA-256 manifest; a rerun skips packs already written. `--every <n>` takes every n-th
 //! DZI only; `--picture <dzi>` (repeatable) takes only those DZIs. `--check` instead decodes each pack and compares it byte for byte with texpresso's decode of the source.
 //!
@@ -112,7 +112,7 @@ fn main() -> ExitCode {
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--picture <dzi>]... [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm]".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

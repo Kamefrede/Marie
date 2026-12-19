@@ -2,9 +2,10 @@
 //! from first boot, advancing every key wait on the next frame, draws each frame through wgpu, and writes the trace
 //! (`trace.jsonl`) and the frame each picture change ends on (`change-N.ppm`). With `--packs <install dir>`, DZI tiles
 //! come from the Vita picture packs `tools vita-install` wrote, BC-decoded as the Vita's GPU samples them, so the
-//! desktop frames can be compared with the Vita's.
+//! desktop frames can be compared with the Vita's. `pictures.txt` lists every DZI the run read, lookahead requests
+//! included: the install set `tools vita-install --pictures` converts for a device folder that covers the same run.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::os::unix::fs::FileExt;
@@ -92,6 +93,7 @@ struct Loader {
     jobs: Option<mpsc::Sender<Job>>,
     done: mpsc::Receiver<(String, Result<Decoded, String>)>,
     workers: Vec<thread::JoinHandle<()>>,
+    dzis: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Loader {
@@ -103,12 +105,14 @@ impl Loader {
         let (jobs, queue) = mpsc::channel::<Job>();
         let queue = Arc::new(Mutex::new(queue));
         let (finished, done) = mpsc::channel();
+        let dzis = Arc::new(Mutex::new(BTreeSet::new()));
         let workers = (0..WORKERS)
             .map(|_| {
                 let vfs = Arc::clone(vfs);
                 let packs = packs.map(Path::to_owned);
                 let queue = Arc::clone(&queue);
                 let finished = finished.clone();
+                let dzis = Arc::clone(&dzis);
                 thread::spawn(move || {
                     let mut rgba = Vec::new();
                     loop {
@@ -116,7 +120,7 @@ impl Loader {
                         let Ok(job) = job else {
                             return;
                         };
-                        let decoded = decode(&vfs, packs.as_deref(), &job, &mut rgba);
+                        let decoded = decode(&vfs, packs.as_deref(), &dzis, &job, &mut rgba);
                         if finished.send((job.key(), decoded)).is_err() {
                             return;
                         }
@@ -130,6 +134,7 @@ impl Loader {
             jobs: Some(jobs),
             done,
             workers,
+            dzis,
         }
     }
 
@@ -195,12 +200,13 @@ impl Loader {
         }
     }
 
-    /// Stops the workers once their current job is done.
-    fn stop(mut self) {
+    /// Stops the workers once their current job is done, and returns every DZI they read.
+    fn stop(mut self) -> BTreeSet<String> {
         self.jobs = None;
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
+        std::mem::take(&mut *self.dzis.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -212,16 +218,18 @@ fn read(vfs: &Vfs<Archive>, path: &str) -> Result<Vec<u8>, String> {
     vfs.read(entry, 0, len)
 }
 
-/// With `packs`, DZI tiles come from that Vita install folder's packs instead of the lossless tiles.
+/// With `packs`, DZI tiles come from that Vita install folder's packs instead of the lossless tiles. Every DZI read
+/// joins `dzis`.
 fn decode(
     vfs: &Vfs<Archive>,
     packs: Option<&Path>,
+    dzis: &Mutex<BTreeSet<String>>,
     job: &Job,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
     match job {
-        Job::Picture(name) => decode_picture(vfs, packs, name, rgba),
-        Job::Chara(path) => decode_svg(vfs, packs, path, rgba),
+        Job::Picture(name) => decode_picture(vfs, packs, dzis, name, rgba),
+        Job::Chara(path) => decode_svg(vfs, packs, dzis, path, rgba),
         Job::Mask(name) => {
             let path = format!("data/picture/mask/{name}.png");
             let image = codec::decode_png(&read(vfs, &path)?, rgba)
@@ -249,13 +257,14 @@ fn whole(rgba: &[u8], width: u32, height: u32) -> Pixels {
 fn decode_picture(
     vfs: &Vfs<Archive>,
     packs: Option<&Path>,
+    dzis: &Mutex<BTreeSet<String>>,
     name: &str,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
     let (path, kind) = picture::find(name, |path| vfs.lookup(path).is_some())
         .ok_or_else(|| format!("picture {name} not found"))?;
     match kind {
-        Kind::Svg => decode_svg(vfs, packs, &path, rgba),
+        Kind::Svg => decode_svg(vfs, packs, dzis, &path, rgba),
         Kind::Png => {
             let image = codec::decode_png(&read(vfs, &path)?, rgba)
                 .map_err(|error| format!("{path}: {error}"))?;
@@ -263,7 +272,7 @@ fn decode_picture(
             Ok(fit(vec![tile], to_f32(image.width), to_f32(image.height)))
         }
         Kind::Dzi => {
-            let (tiles, width, height) = decode_dzi(vfs, packs, &path, rgba)?;
+            let (tiles, width, height) = decode_dzi(vfs, packs, dzis, &path, rgba)?;
             Ok(fit(tiles, to_f32(width), to_f32(height)))
         }
         Kind::Movie => Err(format!("movie layer, not yet: {path}")),
@@ -273,6 +282,7 @@ fn decode_picture(
 fn decode_svg(
     vfs: &Vfs<Archive>,
     packs: Option<&Path>,
+    dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
@@ -296,7 +306,7 @@ fn decode_svg(
     };
     let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
-    let (tiles, _, _) = decode_dzi(vfs, packs, &image, rgba)?;
+    let (tiles, _, _) = decode_dzi(vfs, packs, dzis, &image, rgba)?;
     let page = fit(Vec::new(), canvas[0], canvas[1]);
     let [left, top] = page.offset;
     Ok(Decoded {
@@ -314,10 +324,14 @@ fn decode_svg(
 fn decode_dzi(
     vfs: &Vfs<Archive>,
     packs: Option<&Path>,
+    dzis: &Mutex<BTreeSet<String>>,
     path: &str,
     rgba: &mut Vec<u8>,
 ) -> Result<(Vec<Pixels>, u32, u32), String> {
     let bytes = read(vfs, path)?;
+    dzis.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(path.to_owned());
     let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
     let level = dzi
         .levels
@@ -499,7 +513,15 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
     };
     writer.finish().map_err(|error| error.to_string())?;
     summarise(&engine, &end);
-    loader.stop();
+    let dzis = loader.stop();
+    let mut list = String::new();
+    for dzi in &dzis {
+        list.push_str(dzi);
+        list.push('\n');
+    }
+    let path = out.join("pictures.txt");
+    fs::write(&path, list).map_err(|error| format!("{}: {error}", path.display()))?;
+    println!("{} DZIs read, listed in pictures.txt", dzis.len());
     Ok(())
 }
 
