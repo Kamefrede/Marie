@@ -143,7 +143,7 @@ impl Story {
         };
         Some(Layer {
             content: base.content.clone(),
-            scale: base.scale * scale,
+            scale: base.scale.map(|base| base * scale),
             offset: [place(0), place(1)],
             opacity: self.opacity,
             blend: gfx::Blend::Alpha,
@@ -862,7 +862,7 @@ impl<'a> Engine<'a> {
             .chain(title)
             .flat_map(|layer| match &layer.content {
                 Content::Picture(tiles) => tiles.as_slice(),
-                Content::Fill(_) => &[],
+                Content::Fill { .. } => &[],
             })
             .map(|tile| tile.texture);
         tiles.chain(mask)
@@ -1042,8 +1042,8 @@ impl<'a> Engine<'a> {
     ) -> bool {
         let layer = if src == "black" {
             Ok(Some(Layer {
-                content: Content::Fill([0, 0, 0, 255]),
-                scale: 1.0,
+                content: Content::fill([0, 0, 0, 255]),
+                scale: [1.0; 2],
                 offset: [0.0, 0.0],
                 opacity: Tween::constant(1.0),
                 blend: gfx::Blend::Alpha,

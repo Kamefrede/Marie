@@ -11,8 +11,8 @@ fn change() -> Scene {
     let mut scene = Scene {
         white: TextureId(0),
         layers: vec![Layer {
-            content: Content::Fill([0, 0, 0, 255]),
-            scale: 1.0,
+            content: Content::fill([0, 0, 0, 255]),
+            scale: [1.0; 2],
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
@@ -38,7 +38,7 @@ fn change() -> Scene {
     ];
     scene.layers.push(Layer {
         content: Content::Picture(tiles),
-        scale: 0.6,
+        scale: [0.6; 2],
         offset: [0.0, -88.0],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,

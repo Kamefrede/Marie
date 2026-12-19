@@ -59,19 +59,31 @@ pub struct Tile {
 }
 
 /// What a layer draws.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Content {
-    /// The whole display in one colour.
-    Fill(Rgba),
+    /// One colour over `rect` (left, top, right, bottom in layer units).
+    Fill { colour: Rgba, rect: [f32; 4] },
     /// Tiles of one DZI level, in picture pixels.
     Picture(Vec<Tile>),
 }
 
-/// A layer: its content placed by `scale` then `offset` (display pixels), at `opacity`, combined by `blend`.
+impl Content {
+    /// The whole display in one colour.
+    #[must_use]
+    pub fn fill(colour: Rgba) -> Self {
+        Self::Fill {
+            colour,
+            rect: [0.0, 0.0, to_f32(WIDTH.into()), to_f32(HEIGHT.into())],
+        }
+    }
+}
+
+/// A layer: its content placed by `scale` per axis, negative to mirror, then `offset` (display pixels), at `opacity`,
+/// combined by `blend`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub content: Content,
-    pub scale: f32,
+    pub scale: [f32; 2],
     pub offset: [f32; 2],
     pub opacity: Tween,
     /// [`Blend::Alpha`], or [`Blend::Screen`] for a screen's `Add` pictures.
@@ -231,27 +243,33 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
             },
             blend: layer.blend,
         };
+        let [left, top] = layer.offset;
+        let [scale_x, scale_y] = layer.scale;
+        let place = |[x0, y0, x1, y1]: [f32; 4]| {
+            rect(
+                scale_x.mul_add(x0, left),
+                scale_y.mul_add(y0, top),
+                scale_x.mul_add(x1, left),
+                scale_y.mul_add(y1, top),
+            )
+        };
         match &layer.content {
-            Content::Fill(colour) => {
+            Content::Fill { colour, rect } => {
                 let [r, g, b, a] = colour.map(|channel| f32::from(channel) / 255.0);
                 quads.push(quad(
                     Source::Texture(white),
-                    rect(0.0, 0.0, to_f32(WIDTH.into()), to_f32(HEIGHT.into())),
+                    place(*rect),
                     [r, g, b, a * opacity],
                 ));
             }
             Content::Picture(tiles) => {
-                let [left, top] = layer.offset;
                 quads.extend(tiles.iter().map(|tile| {
-                    let place = |value: u32| to_f32(value.into()) * layer.scale;
+                    let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
+                    let [width, height] =
+                        [tile.width, tile.height].map(|value| to_f32(value.into()));
                     quad(
                         Source::Texture(tile.texture),
-                        rect(
-                            left + place(tile.x),
-                            top + place(tile.y),
-                            left + place(tile.x + tile.width),
-                            top + place(tile.y + tile.height),
-                        ),
+                        place([x, y, x + width, y + height]),
                         [1.0, 1.0, 1.0, opacity],
                     )
                 }));

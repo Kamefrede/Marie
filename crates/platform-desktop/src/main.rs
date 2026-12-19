@@ -231,7 +231,7 @@ impl Loader {
             return Ok(Slot::Mask(mask));
         }
         let content = if let Some(fill) = decoded.fill {
-            Content::Fill(fill)
+            Content::fill(fill)
         } else {
             let mut tiles = Vec::with_capacity(decoded.tiles.len());
             for tile in decoded.tiles {
@@ -247,13 +247,13 @@ impl Loader {
         };
         let textures = match &content {
             Content::Picture(tiles) => tiles.iter().map(|tile| tile.texture).collect(),
-            Content::Fill(_) => Vec::new(),
+            Content::Fill { .. } => Vec::new(),
         };
         self.residency
             .insert(key, decoded.vita_bytes, textures, self.frame);
         Ok(Slot::Layer(Layer {
             content,
-            scale: decoded.scale,
+            scale: [decoded.scale; 2],
             offset: decoded.offset,
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,

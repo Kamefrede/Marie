@@ -261,8 +261,8 @@ mod vita {
                 Decoded::Fill(fill) => Ok((
                     0,
                     Slot::Layer(Layer {
-                        content: Content::Fill(fill),
-                        scale: 1.0,
+                        content: Content::fill(fill),
+                        scale: [1.0; 2],
                         offset: [0.0, 0.0],
                         opacity: Tween::constant(1.0),
                         blend: gfx::Blend::Alpha,
@@ -293,7 +293,7 @@ mod vita {
                         bytes,
                         Slot::Layer(Layer {
                             content: Content::Picture(vec![tile]),
-                            scale,
+                            scale: [scale; 2],
                             offset,
                             opacity: Tween::constant(1.0),
                             blend: gfx::Blend::Alpha,
@@ -333,7 +333,7 @@ mod vita {
                         bytes,
                         Slot::Layer(Layer {
                             content: Content::Picture(tiles),
-                            scale,
+                            scale: [scale; 2],
                             offset,
                             opacity: Tween::constant(1.0),
                             blend: gfx::Blend::Alpha,

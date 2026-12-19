@@ -84,8 +84,8 @@ where
     let mut scene = Scene {
         white,
         layers: vec![Layer {
-            content: Content::Fill([0, 0, 0, 255]),
-            scale: 1.0,
+            content: Content::fill([0, 0, 0, 255]),
+            scale: [1.0; 2],
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
@@ -100,7 +100,7 @@ where
     );
     scene.layers.push(Layer {
         content: Content::Picture(tiles),
-        scale: SCALE,
+        scale: [SCALE; 2],
         offset: [0.0, TOP],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,

@@ -117,7 +117,7 @@ impl ChoiceScreen {
                 };
                 let [left, top, right, _] = placed.rect;
                 self.layers.push(Layer {
-                    scale: (right - left) * SCALE * picture.scale,
+                    scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
                     offset: [(x + left) * SCALE, (y + top).mul_add(SCALE, TOP)],
                     opacity: Tween::constant(placed.opacity * OPACITY),
                     blend: if placed.add {

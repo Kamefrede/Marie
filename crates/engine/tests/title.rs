@@ -57,7 +57,7 @@ impl Pictures for Title {
                 width: 256,
                 height: 256,
             }]),
-            scale: 1.0 / 232.0,
+            scale: [1.0 / 232.0; 2],
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
@@ -147,7 +147,7 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     // x 524, y 408 of 1280x720 under scale(0.8), times 960/1024 to the display, y 2 px down; 232 art units over the
     // 232-pixel picture.
     assert_eq!(newgame.offset, [393.0, 308.0]);
-    assert!((newgame.scale - 0.75).abs() < 1e-6);
+    assert!((newgame.scale[0] - 0.75).abs() < 1e-6);
     assert_eq!(glows[0], Some(1.0));
     assert_eq!(glows[15], Some(0.0));
     assert_eq!(glows[30], Some(1.0));

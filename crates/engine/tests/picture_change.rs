@@ -25,7 +25,7 @@ impl Pictures for Fixed {
                 width: 256,
                 height: 256,
             }]),
-            scale: 1.0,
+            scale: [1.0; 2],
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
