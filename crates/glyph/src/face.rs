@@ -21,6 +21,8 @@ pub enum Error {
     OutOfRange(u32),
     /// The font is larger than FreeType's `FT_Long` size argument holds.
     TooLarge,
+    /// The font's `hhea` or `hmtx` table is missing or shorter than its glyph count needs.
+    BadMetrics,
 }
 
 impl fmt::Display for Error {
@@ -38,6 +40,7 @@ impl fmt::Display for Error {
                 "the glyph for U+{code_point:04X} exceeds 32-bit coordinates"
             ),
             Self::TooLarge => f.write_str("font file too large"),
+            Self::BadMetrics => f.write_str("the font's hhea or hmtx table is missing or short"),
         }
     }
 }
@@ -57,9 +60,9 @@ const fn check(call: &'static str, code: ft::FT_Error) -> Result<(), Error> {
 pub struct Glyph {
     /// Horizontal advance in 26.6 pixels.
     pub advance: i32,
-    /// Unhinted outline box from the slot's metrics, 26.6 pixels: left bearing, top bearing (up is positive), width
-    /// and height.
-    pub bearing_x: i32,
+    /// The left side bearing the font stores in `hmtx`, in unscaled font units.
+    pub side_bearing: i16,
+    /// Unhinted outline box from the slot's metrics, 26.6 pixels: top bearing (up is positive), width and height.
     pub bearing_y: i32,
     pub width: i32,
     pub height: i32,
@@ -86,6 +89,9 @@ impl Glyph {
 pub struct Face {
     library: ft::FT_Library,
     handle: ft::FT_Face,
+    /// `hmtx`'s long metrics (advance, side bearing) then its lone side bearings, big-endian.
+    hmtx: Box<[u8]>,
+    long_metrics: usize,
     // FreeType reads the font from this buffer for as long as the face lives.
     font: Box<[u8]>,
 }
@@ -107,6 +113,8 @@ impl Face {
         let mut face = Self {
             library,
             handle: ptr::null_mut(),
+            hmtx: Box::default(),
+            long_metrics: 0,
             font: bytes,
         };
         let no_stem_darkening: ft::FT_Bool = 0;
@@ -129,7 +137,40 @@ impl Face {
                 &raw mut face.handle,
             )
         })?;
+        let hhea = face.table(*b"hhea")?;
+        let long_metrics = hhea.get(34..36).ok_or(Error::BadMetrics)?;
+        face.long_metrics = usize::from(u16::from_be_bytes([long_metrics[0], long_metrics[1]]));
+        face.hmtx = face.table(*b"hmtx")?.into_boxed_slice();
         Ok(face)
+    }
+
+    /// Copies the sfnt table `tag` out of the font.
+    #[allow(unsafe_code)]
+    fn table(&self, tag: [u8; 4]) -> Result<Vec<u8>, Error> {
+        let tag = ft::FT_ULong::from(u32::from_be_bytes(tag));
+        let mut length: ft::FT_ULong = 0;
+        // SAFETY: the face is live; a null buffer asks FreeType for the table's length only.
+        check("FT_Load_Sfnt_Table", unsafe {
+            ft::FT_Load_Sfnt_Table(self.handle, tag, 0, ptr::null_mut(), &raw mut length)
+        })
+        .map_err(|_| Error::BadMetrics)?;
+        let mut table = vec![0; usize::try_from(length).map_err(|_| Error::BadMetrics)?];
+        // SAFETY: the buffer holds the `length` bytes FreeType just reported for this table.
+        check("FT_Load_Sfnt_Table", unsafe {
+            ft::FT_Load_Sfnt_Table(self.handle, tag, 0, table.as_mut_ptr(), &raw mut length)
+        })?;
+        Ok(table)
+    }
+
+    /// The `hmtx` left side bearing of glyph `index`. Past the long metrics, the table holds side bearings alone.
+    fn side_bearing(&self, index: usize) -> Result<i16, Error> {
+        let offset = if index < self.long_metrics {
+            4 * index + 2
+        } else {
+            4 * self.long_metrics + 2 * (index - self.long_metrics)
+        };
+        let bytes = self.hmtx.get(offset..offset + 2).ok_or(Error::BadMetrics)?;
+        Ok(i16::from_be_bytes([bytes[0], bytes[1]]))
     }
 
     /// Sets the em size in whole pixels, as `FT_Set_Char_Size` at 72 dpi does.
@@ -196,7 +237,8 @@ impl Face {
         };
         Ok(Glyph {
             advance: pos(slot.advance.x, code_point)?,
-            bearing_x: pos(slot.metrics.horiBearingX, code_point)?,
+            side_bearing: self
+                .side_bearing(usize::try_from(index).map_err(|_| Error::BadMetrics)?)?,
             bearing_y: pos(slot.metrics.horiBearingY, code_point)?,
             width: pos(slot.metrics.width, code_point)?,
             height: pos(slot.metrics.height, code_point)?,

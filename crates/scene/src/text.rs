@@ -202,7 +202,8 @@ impl Typesetter {
     }
 
     /// Pen width and ink box of `code` at the layout size, as the PC's measure (`0x50cbf0`) and ink box (`0x50d3b0`)
-    /// round FreeType's unhinted metrics.
+    /// round FreeType's unhinted metrics. The PC's slot holds the font's `hmtx` side bearing, unscaled, as its
+    /// `horiBearingX` (66 of 66 glyphs logged at `0x50d3b0`), so the box's left reads font units as 26.6 pixels.
     fn metrics(&mut self, code: u32) -> Result<(i32, [i32; 4]), Error> {
         if let Some(&metrics) = self.metrics.get(&code) {
             return Ok(metrics);
@@ -211,10 +212,11 @@ impl Typesetter {
             .set_pixel_size(LAYOUT_PPEM)
             .map_err(Error::Glyph)?;
         let loaded = self.face.load(code).map_err(Error::Glyph)?;
+        let bearing_x = i32::from(loaded.side_bearing);
         let ink = [
-            loaded.bearing_x >> 6,
+            bearing_x >> 6,
             (-63 - loaded.bearing_y) >> 6,
-            (loaded.bearing_x + loaded.width + 63) >> 6,
+            (bearing_x + loaded.width + 63) >> 6,
             (loaded.height - loaded.bearing_y + 63) >> 6,
         ];
         let metrics = ((loaded.advance + 63) >> 6, ink);
