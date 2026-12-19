@@ -848,6 +848,7 @@ dependencies = [
  "engine",
  "format",
  "gfx",
+ "glyph",
  "install",
  "render-wgpu",
  "res",

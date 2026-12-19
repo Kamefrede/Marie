@@ -30,6 +30,15 @@ const PITCH: u32 = 256;
 /// The picture area: 960x540, 2 px below the top of the 544 px display (architecture §2.5, an assumption).
 const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
+/// The layout font: AnticCezanne Pro M at the PC's 25 px (architecture, Text).
+const FONT: &str = "data/font/anticcezannepro.otf";
+const LAYOUT_PPEM: u32 = 25;
+/// The baseline below a line's top, and the unscaled size the PC records carry (`malie.ini` `FontSize`). The PC's
+/// ink boxes start one row above the FreeType bitmap and end at its bottom (fit on recorder 16's 4,754 inked records).
+const BASELINE: i32 = 22;
+const FONT_SIZE: i32 = 20;
+/// The PC's message window rect, as its `text_page` records give it.
+const MESSAGE_RECT: [i32; 4] = [203, 58, 1071, 667];
 
 struct Archive(File);
 
@@ -496,6 +505,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
             ("start", "label:main"),
         ],
     );
+    let mut text = TextLog::new(&read(&vfs, FONT)?, out)?;
     let mut engine = Engine::new(&exec, Vec::new(), white)?;
     let frames_path = out.join("frames.csv");
     let mut frames = BufWriter::new(
@@ -514,6 +524,7 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
             break format!("{end:?}");
         }
         let list = engine.step(&mut writer, &mut loader)?;
+        text.pages(&exec, &mut engine.pages)?;
         loader.renderer.submit(&list)?;
         writeln!(frames, "{frame},{}", loader.vita_bytes).map_err(|error| error.to_string())?;
         let time = engine::frame_time(frame);
@@ -557,8 +568,11 @@ fn run(data4: &Path, out: &Path, max_frames: u64, packs: Option<&Path>) -> Resul
             fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
         }
     };
+    engine.pages.push(std::mem::take(&mut engine.page));
+    text.pages(&exec, &mut engine.pages)?;
     writer.finish().map_err(|error| error.to_string())?;
     frames.flush().map_err(|error| error.to_string())?;
+    println!("{} text pages in text.jsonl", text.pages);
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
 }
@@ -574,6 +588,100 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
     fs::write(&path, list).map_err(|error| format!("{}: {error}", path.display()))?;
     println!("{} DZIs read, listed in pictures.txt", dzis.len());
     Ok(())
+}
+
+/// Writes each page as the PC recorder's `text_page` event, so `tools text-diff` compares it with a PC run.
+struct TextLog {
+    face: glyph::Face,
+    out: BufWriter<File>,
+    pages: u32,
+}
+
+impl TextLog {
+    fn new(font: &[u8], dir: &Path) -> Result<Self, String> {
+        let mut face =
+            glyph::Face::new(font.to_vec()).map_err(|error| format!("{FONT}: {error:?}"))?;
+        face.set_pixel_size(LAYOUT_PPEM)
+            .map_err(|error| format!("{FONT}: {error:?}"))?;
+        let path = dir.join("text.jsonl");
+        let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Self {
+            face,
+            out: BufWriter::new(file),
+            pages: 0,
+        })
+    }
+
+    /// Pen width and bitmap of `code` at the layout size.
+    fn glyph(&mut self, code: u32) -> Result<(i32, glyph::raster::Bitmap), String> {
+        let loaded = self
+            .face
+            .load(code)
+            .map_err(|error| format!("glyph {code}: {error:?}"))?;
+        let bitmap = glyph::raster::render(&loaded.outline())
+            .map_err(|error| format!("glyph {code}: {error:?}"))?;
+        Ok(((loaded.advance + 63) >> 6, bitmap))
+    }
+
+    fn pages(&mut self, exec: &Exec, pages: &mut Vec<Vec<u32>>) -> Result<(), String> {
+        for page in pages.drain(..).filter(|page| !page.is_empty()) {
+            self.page(exec, &page)?;
+        }
+        Ok(())
+    }
+
+    fn page(&mut self, exec: &Exec, messages: &[u32]) -> Result<(), String> {
+        let mut items = Vec::new();
+        for &index in messages {
+            let units = exec
+                .message_utf16(index)
+                .ok_or_else(|| format!("message {index} is not in the table"))?;
+            items.extend(scene::text::items(&units).0);
+        }
+        let mut glyphs = HashMap::new();
+        for item in &items {
+            if let scene::text::Item::Char(code) = *item
+                && !glyphs.contains_key(&code)
+            {
+                glyphs.insert(code, self.glyph(code)?);
+            }
+        }
+        let placed = scene::text::layout(&items, scene::text::MESSAGE, |code| {
+            glyphs.get(&code).map_or(0, |glyph| glyph.0)
+        });
+        let records: Vec<String> = placed
+            .iter()
+            .map(|place| {
+                let [left, top, right, bottom] = place.pen;
+                let (ink_left, ink_top, width, rows) = match glyphs.get(&place.code) {
+                    Some((_, bitmap)) if bitmap.rows > 0 => (
+                        left + bitmap.left,
+                        top + BASELINE - bitmap.top - 1,
+                        i32::try_from(bitmap.width).unwrap_or(0),
+                        i32::try_from(bitmap.rows).unwrap_or(0) + 1,
+                    ),
+                    _ => (left, top + BASELINE - 1, 0, 1),
+                };
+                format!(
+                    "[{},{left},{top},{right},{bottom},{ink_left},{ink_top},{},{},{FONT_SIZE}]",
+                    place.code,
+                    ink_left + width,
+                    ink_top + rows
+                )
+            })
+            .collect();
+        self.pages += 1;
+        let [rect_left, rect_top, rect_right, rect_bottom] = MESSAGE_RECT;
+        writeln!(
+            self.out,
+            "{{\"seq\":{},\"t_us\":0,\"ev\":\"text_page\",\"page\":{},\"object\":\"0x0\",\"rect\":[{rect_left},{rect_top},{rect_right},{rect_bottom}],\"count\":{},\"glyphs\":[{}]}}",
+            self.pages,
+            self.pages,
+            records.len(),
+            records.join(",")
+        )
+        .map_err(|error| error.to_string())
+    }
 }
 
 fn summarise(engine: &Engine<'_>, end: &str) {
