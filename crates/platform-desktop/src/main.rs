@@ -14,6 +14,7 @@
 //! `hover <x> <y>` or `tap <x> <y>` in display pixels. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 
+mod reveal;
 mod sound;
 
 use std::collections::{BTreeSet, HashMap};
@@ -627,13 +628,7 @@ fn run(
         let step_us = started.elapsed().as_micros();
         sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
-        text.draw(
-            &exec,
-            &engine.page,
-            engine.reveal(),
-            &mut list,
-            &mut loader.renderer,
-        )?;
+        text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
         loader.renderer.submit(&list)?;
         if let Some(completed) = frame.checked_sub(1) {
@@ -718,11 +713,12 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
 }
 
 /// Writes each page as the PC recorder's `text_page` event, so `tools text-diff` compares it with a PC run, and
-/// each shown page's drawn glyphs as its `text_quad` events.
+/// each shown page's drawn glyphs as its `text_quad` events and its reveal as the recorder's reveal events.
 struct TextLog {
     window: Window,
     out: BufWriter<File>,
     pages: u32,
+    reveal: reveal::RevealLog,
 }
 
 impl TextLog {
@@ -735,6 +731,7 @@ impl TextLog {
             window,
             out: BufWriter::new(file),
             pages: 0,
+            reveal: reveal::RevealLog::default(),
         })
     }
 
@@ -769,19 +766,32 @@ impl TextLog {
             records.len(),
             records.join(",")
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        for line in self.reveal.finish(self.pages, records.len()) {
+            writeln!(self.out, "{line}").map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
-    /// Draws the shown page and logs its quads when it changed.
+    /// Draws the page `engine` showed on the frame it last stepped, logs its reveal, and logs its quads when it
+    /// changed.
     fn draw(
         &mut self,
         exec: &Exec,
-        page: &[u32],
-        reveal: scene::text::Reveal,
+        engine: &Engine<'_>,
         list: &mut DrawList,
         renderer: &mut render_wgpu::Renderer,
     ) -> Result<(), String> {
-        if !self.window.draw(exec, page, reveal, list, renderer)? {
+        let (page, reveal) = (&engine.page, engine.reveal());
+        let frame = engine.frame.saturating_sub(1);
+        let changed = self.window.draw(exec, page, reveal, list, renderer)?;
+        let records = if page.is_empty() {
+            0
+        } else {
+            self.window.records.len()
+        };
+        self.reveal.frame(self.pages + 1, frame, records, reveal);
+        if !changed {
             return Ok(());
         }
         for (index, record) in self.window.records.iter().enumerate() {
