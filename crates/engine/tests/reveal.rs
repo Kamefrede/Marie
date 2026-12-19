@@ -93,7 +93,7 @@ fn a_page_reveals_up_to_each_click_pause_and_a_click_completes_the_segment() {
 
     // Frame 2 (67 ms) is inside the first segment's 125 ms reveal: the click shows it whole on that frame.
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
-    engine.input(Input::Confirm).unwrap();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     assert_eq!(
         engine.reveal(),

@@ -243,6 +243,16 @@ pub enum Mode {
     Play,
 }
 
+/// What a key wait waits for before the script resumes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReaderWait {
+    None,
+    /// The segment being revealed to show whole: compare mode resumes a frame later.
+    Reveal,
+    /// The reader's advance: play mode resumes on it.
+    Advance,
+}
+
 /// Why a run stopped.
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
@@ -264,8 +274,8 @@ pub struct Engine<'a> {
     pub title: Option<TitleScreen>,
     /// Chosen by the platform before the first step.
     pub mode: Mode,
-    /// In play mode, the key wait the script holds at.
-    paused: bool,
+    /// What the key wait the script holds at waits for.
+    reader_wait: ReaderWait,
     /// The focused option of the open choice, an index into [`Engine::choice`].
     pub choice_focus: usize,
     pub changes: Vec<Change>,
@@ -304,8 +314,6 @@ pub struct Engine<'a> {
     reveal_start: Micros,
     /// When a click completed the segment before its reveal ran out, as the PC's click does.
     reveal_cut: Option<Micros>,
-    /// Whether the script waits for the reader's advance, so a click that completes the reveal moves the advance up.
-    key_wait: bool,
     /// Who speaks on the page, for its backlog entry: the PC keeps the last message 172 until `_ms_clear` files the
     /// entry (`0x652530`).
     pub speaker: Option<String>,
@@ -359,7 +367,7 @@ impl<'a> Engine<'a> {
             g_pro: false,
             title: None,
             mode: Mode::Compare,
-            paused: false,
+            reader_wait: ReaderWait::None,
             choice_focus: 0,
             changes: Vec::new(),
             back: None,
@@ -381,7 +389,6 @@ impl<'a> Engine<'a> {
             reveal_to: 0,
             reveal_start: 0,
             reveal_cut: None,
-            key_wait: false,
             speaker: None,
             pages: Vec::new(),
             ahead: Vec::new(),
@@ -414,8 +421,10 @@ impl<'a> Engine<'a> {
         if let Some(enabled) = self.choice() {
             return self.choose(input, enabled.len(), sink);
         }
-        if self.paused && matches!(input, Input::Confirm | Input::Tap { .. }) {
-            self.paused = false;
+        if self.reader_wait == ReaderWait::Advance
+            && matches!(input, Input::Confirm | Input::Tap { .. })
+        {
+            self.reader_wait = ReaderWait::None;
             return Ok(());
         }
         let Some(title) = &mut self.title else {
@@ -490,10 +499,12 @@ impl<'a> Engine<'a> {
     ) -> Result<DrawList, String> {
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
-        let waiting = self.choice().is_some() || self.title.is_some() || self.paused;
+        let waiting = self.choice().is_some()
+            || self.title.is_some()
+            || self.reader_wait == ReaderWait::Advance;
         if self.end.is_none() && self.stopped.is_none() && !waiting && due {
             self.resume_at = None;
-            self.key_wait = false;
+            self.reader_wait = ReaderWait::None;
             let stop = self
                 .vm
                 .run(&mut self.natives, sink, STEP_BUDGET)
@@ -539,9 +550,11 @@ impl<'a> Engine<'a> {
                 self.resume_at = Some(first_frame_at(end).max(self.frame + 1));
             }
             // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
-            Stop::Wait(Wait::Key) if self.mode == Mode::Play => self.paused = true,
+            Stop::Wait(Wait::Key) if self.mode == Mode::Play => {
+                self.reader_wait = ReaderWait::Advance;
+            }
             Stop::Wait(Wait::Key) => {
-                self.key_wait = true;
+                self.reader_wait = ReaderWait::Reveal;
                 self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
             }
             Stop::Wait(Wait::Time(ms)) => {
@@ -584,7 +597,7 @@ impl<'a> Engine<'a> {
             return;
         }
         self.reveal_cut = Some(time);
-        if self.key_wait {
+        if self.reader_wait == ReaderWait::Reveal {
             self.resume_at = Some(self.frame + 1);
         }
     }
