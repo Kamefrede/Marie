@@ -28,6 +28,8 @@ pub struct Logo {
     start: Micros,
     /// When the script resumes, or the title shows.
     pub end: Micros,
+    /// Whether the opening has been reported, as the PC logs `setFocus` on the dialog's first frame.
+    opened: bool,
     /// Whether `showLogo` has started.
     called: bool,
     /// Whether the scenario follows (`g_pro` clear) rather than the title.
@@ -46,10 +48,16 @@ impl Logo {
             start,
             end: start + Micros::from(title::OPEN_MS + title::LOGO_END_MS + close) * 1000,
             scenario,
+            opened: false,
             called: false,
             reported: Vec::new(),
             layers: Vec::new(),
         }
+    }
+
+    /// Whether the dialog opens now: true once, on its first frame.
+    pub const fn opens(&mut self) -> bool {
+        !std::mem::replace(&mut self.opened, true)
     }
 
     /// Whether `showLogo` starts at `time`: true once, on the first frame at or after [`title::OPEN_MS`].

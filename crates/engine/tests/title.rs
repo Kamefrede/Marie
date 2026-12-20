@@ -349,8 +349,8 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     assert_eq!(engine.missing, []);
     assert_eq!(
         dialog_calls,
-        [(30, "showLogo".to_owned())],
-        "showLogo starts once, 1 s after the dialog opens"
+        [(0, "setFocus".to_owned()), (30, "showLogo".to_owned())],
+        "the dialog opens on frame 0 and showLogo starts once, 1 s later"
     );
     // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it through the 1 s opening and showLogo's first
     // second, half in 100 ms into its easeOutExpo fade from 2 s, whole, half out 100 ms after 5 s, 0 from 6 s

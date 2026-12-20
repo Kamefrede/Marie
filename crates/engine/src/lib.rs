@@ -903,6 +903,9 @@ impl<'a> Engine<'a> {
         );
         self.scene.layers.extend_from_slice(framed);
         if let Some(logo) = &mut self.logo {
+            if logo.opens() {
+                sink.event(&Event::DialogCall { name: "setFocus" });
+            }
             if logo.calls_show_logo(time) {
                 sink.event(&Event::DialogCall { name: "showLogo" });
             }

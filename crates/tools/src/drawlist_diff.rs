@@ -8,8 +8,8 @@
 //!
 //! Frames align by engine ms. The PC's clock starts at an arbitrary value, so with `--trace <marie trace.jsonl>` the
 //! two runs are anchored on the script calls both made (the PC recorder's `script_call` and its
-//! `svgScript_callFunction` log lines, marie's `call` and `dialog_call`, matched as a longest common subsequence by
-//! name): a PC frame keeps its distance from the latest anchor at or before it, and its
+//! `svgScript_callFunction` log lines and its `setFocus <n> <layer>` log line as a dialog opens, marie's `call` and
+//! `dialog_call`, matched as a longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
 //! findings are keyed by marie's label at that anchor. Without a trace both sides are anchored at their first frame
 //! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
@@ -105,7 +105,10 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
     Ok(text
         .lines()
         .filter(|line| {
-            line.contains("\"dl_") || line.contains("\"script_call\"") || line.contains(DIALOG_CALL)
+            line.contains("\"dl_")
+                || line.contains("\"script_call\"")
+                || line.contains(DIALOG_CALL)
+                || line.contains(DIALOG_OPEN)
         })
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect())
@@ -113,6 +116,10 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
 
 /// The PC's log line as a dialog's `svgScript` function starts, followed by the function's name.
 const DIALOG_CALL: &str = "svgScript_callFunction ";
+/// The PC's log line as a dialog opens and takes the focus (`setFocus NULL` is its close), followed by the focus.
+const DIALOG_OPEN: &str = "setFocus ";
+/// Marie's `dialog_call` name for [`DIALOG_OPEN`].
+const SET_FOCUS: &str = "setFocus";
 
 /// The PC's once-per-Present clear of the back buffer. Its other clear site, `0x50fa94`, clears a capture target or
 /// the startup screen; marie's capture passes are left out of the diff too.
@@ -198,10 +205,14 @@ fn window_fill(window: &Value) -> Option<u32> {
     Some((scaled << 24) | (color & 0x00ff_ffff))
 }
 
-/// The dialog function a PC `log` event starts, if any.
+/// The dialog function a PC `log` event starts, or [`SET_FOCUS`] as a dialog opens, if any.
 fn dialog_call(event: &Value) -> Option<String> {
     let text = event["text"].as_str()?;
-    text.strip_prefix(DIALOG_CALL).map(str::to_owned)
+    if let Some(name) = text.strip_prefix(DIALOG_CALL) {
+        return Some(name.to_owned());
+    }
+    let focus = text.strip_prefix(DIALOG_OPEN)?;
+    (focus != "NULL").then(|| SET_FOCUS.to_owned())
 }
 
 /// A PC script call's name and the engine ms it ran at.
@@ -1007,8 +1018,8 @@ mod tests {
     }
 
     /// A logo at window alpha 0.01 under the PC's later clock, anchored on the script calls both runs made: the
-    /// picture's colour comes from its window, and the frames after `showLogo` and `_ms_clear` keep their distance
-    /// from those calls.
+    /// picture's colour comes from its window, and the frames after the dialog's `setFocus`, `showLogo` and
+    /// `_ms_clear` keep their distance from those calls. The close's `setFocus NULL` is no anchor.
     #[test]
     fn window_alpha_and_script_call_anchors() {
         let pc = write(
@@ -1017,8 +1028,10 @@ mod tests {
                 r#"{"ev":"script_call","name":"run"}"#,
                 r#"{"ev":"dl_window","frame":0,"window":"0x9","class":"Sprite3D","alpha":0.01,"color":"0xffffffff"}"#,
                 r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","window":"0x9","fvf":"0x102","blend":[1,5,6,1],"v":[[564,328,0,0,0],[716,392,0,1,1]]}"#,
+                r#"{"ev":"log","text":"setFocus 0 pltTitle"}"#,
                 r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
                 r#"{"ev":"log","text":"svgScript_callFunction showLogo"}"#,
+                r#"{"ev":"log","text":"setFocus NULL"}"#,
                 r#"{"ev":"dl_frame","frame":1,"ms":6600}"#,
                 r#"{"ev":"script_call","name":"_ms_clear"}"#,
                 r#"{"ev":"dl_frame","frame":2,"ms":9000}"#,
@@ -1039,6 +1052,7 @@ mod tests {
             &[
                 r#"{"seq":0,"t":0,"k":"label","name":"main"}"#,
                 r#"{"seq":1,"t":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":0,"k":"dialog_call","name":"setFocus"}"#,
                 r#"{"seq":2,"t":1000,"k":"dialog_call","name":"showLogo"}"#,
                 r#"{"seq":2,"t":6500,"k":"label","name":"a0"}"#,
                 r#"{"seq":3,"t":6500,"k":"call","name":"_ms_clear"}"#,

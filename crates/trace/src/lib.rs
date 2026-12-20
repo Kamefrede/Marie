@@ -32,7 +32,8 @@ pub enum Event<'a> {
     Call {
         name: &'a str,
     },
-    /// A dialog's `svgScript` function the engine starts, as the PC logs `svgScript_callFunction <name>`.
+    /// A dialog's `svgScript` function the engine starts, as the PC logs `svgScript_callFunction <name>`, or
+    /// `setFocus` as a dialog opens, as the PC logs `setFocus <n> <layer>`.
     DialogCall {
         name: &'a str,
     },
