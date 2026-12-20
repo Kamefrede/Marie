@@ -124,6 +124,24 @@ pub fn movie_frame(elapsed: Micros, first: Micros) -> u64 {
     frame + 1
 }
 
+/// The movie packet the PC shows `elapsed` after a movie starts, counted without restarting across loops.
+///
+/// The count names packet `count % packets.len()` of the file's `packets` (each packet's time, ascending), which loop
+/// every `length`.
+/// The PC's decoder uploads packet k + 1 as soon as its clock reaches packet k's time, one packet early, and loops on
+/// the packets' own times, adding the file's duration per loop (research/drawlist.md, "Movie upload"; `mv_11` has a
+/// 67 ms step, so no 30 a second grid fits it). So it shows as many packets as have times at or before `elapsed`.
+#[must_use]
+pub fn movie_packet(packets: &[Micros], length: Micros, elapsed: Micros) -> u64 {
+    if length == 0 {
+        return 0;
+    }
+    let loops = elapsed / length;
+    let since = elapsed % length;
+    let shown = packets.partition_point(|&time| time <= since);
+    loops * packets.len() as u64 + shown as u64
+}
+
 impl Layer {
     /// The textures this layer draws from, none for a fill.
     #[must_use]

@@ -93,3 +93,51 @@ fn shows_each_frame_from_the_time_of_the_frame_before_as_the_pc_does() {
     let mv_11 = [0, 32_900, 33_000, 66_900, 67_000, 100_000];
     assert_eq!(frames(&mv_11, 0), [1, 1, 2, 2, 3, 4]);
 }
+
+/// A movie's packet table from `tests/packets`: its duration and its packet times, in us.
+fn packets(name: &str) -> (u64, Vec<u64>) {
+    let path = format!("{}/tests/packets/{name}.txt", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut ms = text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.parse::<u64>().unwrap() * 1000);
+    let length = ms.next().unwrap();
+    (length, ms.collect())
+}
+
+/// Row 66: on `mv_01e` (8,280 packets on the rounded 30 a second grid from 3 ms) the packet rule shows what the grid
+/// rule showed at every millisecond, which matched the PC on every draw but its decode delay.
+#[test]
+fn mv_01e_packet_times_show_what_the_grid_showed() {
+    let (length, times) = packets("mv_01e");
+    assert_eq!(times.len(), 8_280);
+    for us in (0..times[times.len() - 1]).step_by(1_000) {
+        assert_eq!(
+            scene::movie_packet(&times, length, us),
+            scene::movie_frame(us, 3_000),
+            "at {us} us"
+        );
+    }
+}
+
+/// Row 66: `mv_11` (180 packets, an empty 33 ms slot, 6,033 ms long) shows what the PC's never-restarting stream shows:
+/// packet j of loop n at n x 6,033 ms + its time, each from the time of the one before.
+#[test]
+fn mv_11_loops_on_its_own_packet_times_as_the_pc_does() {
+    let (length, times) = packets("mv_11");
+    assert_eq!((length, times.len()), (6_033_000, 180));
+    let stream: Vec<u64> = (0..3)
+        .flat_map(|loop_| times.iter().map(move |time| loop_ * length + time))
+        .collect();
+    for us in (0..2 * length).step_by(500) {
+        let pc = stream.partition_point(|&time| time <= us) as u64;
+        assert_eq!(scene::movie_packet(&times, length, us), pc, "at {us} us");
+    }
+    let shown = |us| scene::movie_packet(&times, length, us);
+    assert_eq!([shown(0), shown(66_999), shown(67_000)], [1, 1, 2]);
+    assert_eq!(
+        [shown(6_000_000), shown(6_033_000), shown(6_100_000)],
+        [180, 181, 182]
+    );
+}
