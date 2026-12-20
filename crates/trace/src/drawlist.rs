@@ -1,6 +1,6 @@
 //! marie's side of the shared draw-list record (research/drawlist.md).
 //!
-//! One `dl_quad` line per quad and a `dl_frame` line after them, in the PC's 1280x720 back-buffer pixels, colours as ARGB words, blends as D3D9 render states.
+//! Per pass, one `dl_clear` line then one `dl_quad` line per quad; a `dl_frame` line after them, in the PC's 1280x720 back-buffer pixels, colours as ARGB words, blends as D3D9 render states.
 
 use std::fmt::Write as _;
 
@@ -28,6 +28,12 @@ pub fn write(
             Target::Display => "display".to_owned(),
             Target::Capture(slot) => format!("capture:{}", slot.0),
         };
+        let [red, green, blue, alpha] = pass.clear.map(u32::from);
+        let clear = alpha << 24 | red << 16 | green << 8 | blue;
+        let _ = writeln!(
+            out,
+            "{{\"ev\":\"dl_clear\",\"frame\":{frame},\"target\":\"{target}\",\"color\":\"0x{clear:08x}\",\"rect\":null}}"
+        );
         for quad in &pass.quads {
             let texture = match quad.source {
                 Source::Texture(id) => name(quad).unwrap_or_else(|| format!("tex:{}", id.0)),
@@ -144,6 +150,7 @@ mod tests {
         assert_eq!(
             lines,
             [
+                "{\"ev\":\"dl_clear\",\"frame\":3,\"target\":\"display\",\"color\":\"0xff000000\",\"rect\":null}",
                 "{\"ev\":\"dl_quad\",\"frame\":3,\"order\":0,\"target\":\"display\",\"dest\":[0,0,1280,720],\
                  \"src\":[0,0,1,1],\"texture\":\"fill\",\"fill\":\"0x80ff0000\",\"blend\":[1,5,6,1],\
                  \"program\":\"texture\"}",

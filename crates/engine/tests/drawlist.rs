@@ -98,6 +98,7 @@ fn mid_fade_the_old_screen_is_half_transparent_over_the_placed_picture() {
     assert_eq!(
         records,
         [
+            "{\"ev\":\"dl_clear\",\"frame\":4,\"target\":\"display\",\"color\":\"0xff000000\",\"rect\":null}",
             "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":0,\"target\":\"display\",\"dest\":[40,80,680,720],\
              \"src\":[0,0,1,1],\"texture\":\"dzi:pic.dzi#0/0_0\",\"fill\":\"0xffffffff\",\"blend\":[1,5,6,1],\
              \"program\":\"texture\"}",
@@ -111,7 +112,7 @@ fn mid_fade_the_old_screen_is_half_transparent_over_the_placed_picture() {
 
 #[test]
 fn the_time_not_the_frame_sets_the_fade() {
-    let fill = |records: &[String]| records[1].split("\"fill\":").nth(1).unwrap()[..12].to_owned();
+    let fill = |records: &[String]| records[2].split("\"fill\":").nth(1).unwrap()[..12].to_owned();
 
     let (on_frame, between) = (records_at(100), records_at(110));
 

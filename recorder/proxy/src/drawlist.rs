@@ -528,6 +528,20 @@ extern "system" fn create_texture_hook(
     result
 }
 
+/// `Clear`'s rects as `[[x1,y1,x2,y2],...]`, or `null` when it clears the whole viewport.
+fn clear_rects(count: u32, rects: *const c_void) -> String {
+    if rects.is_null() {
+        return "null".to_owned();
+    }
+    // SAFETY: Clear's contract: `rects` points at `count` D3DRECTs of four i32 each.
+    let values = unsafe { core::slice::from_raw_parts(rects.cast::<[i32; 4]>(), count as usize) };
+    let rects: Vec<String> = values
+        .iter()
+        .map(|[x1, y1, x2, y2]| format!("[{x1},{y1},{x2},{y2}]"))
+        .collect();
+    format!("[{}]", rects.join(","))
+}
+
 extern "system" fn clear_hook(
     device: *mut c_void,
     rects: u32,
@@ -540,7 +554,10 @@ extern "system" fn clear_hook(
     record(
         "clear",
         device,
-        &format!("\"rects\":{rects},\"flags\":\"{flags:#x}\",\"color\":\"{color:#010x}\""),
+        &format!(
+            "\"rects\":{rects},\"rect\":{},\"flags\":\"{flags:#x}\",\"color\":\"{color:#010x}\",\"z\":{z},\"stencil\":{stencil}",
+            clear_rects(rects, rect)
+        ),
     );
     let detour = CLEAR
         .get()
