@@ -34,7 +34,7 @@
 //!
 //! A PC draw with untransformed `XYZ` vertices (pictures, fills, `<ef>` passes) is projected through its
 //! `dl_transform` (world, view, projection, then the 1280x720 viewport); `EFFECT_ef` draws are the `effect` kind,
-//! against marie's `effect:` quads.
+//! against marie's quads over capture slot 1 (the engine's `EFFECT_SLOT`); slot 0 is the transition's capture.
 //!
 //! Differences are exact: no tolerance. Equal findings on consecutive frames merge into one span.
 
@@ -465,6 +465,9 @@ fn pc_quad<'a>(
 }
 
 fn marie_kind(texture: &str) -> Kind {
+    if texture == "capture:1" {
+        return Kind::Effect;
+    }
     match texture
         .split_once(':')
         .map_or(texture, |(prefix, _)| prefix)
@@ -472,7 +475,6 @@ fn marie_kind(texture: &str) -> Kind {
         "dzi" | "png" => Kind::Picture,
         "fill" => Kind::Fill,
         "capture" => Kind::Transition,
-        "effect" => Kind::Effect,
         "movie" => Kind::Movie,
         "mask" => Kind::Mask,
         "glyph" => Kind::Glyph,
@@ -1488,6 +1490,34 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// marie's `<ef>` pass samples capture slot 1: it pairs with the PC's `EFFECT_ef` draw; slot 0 stays a transition.
+    #[test]
+    fn effect_passes_pair_with_capture_slot_one() {
+        let pc = write(
+            "pc-effect.jsonl",
+            &[
+                r#"{"ev":"dl_transform","frame":0,"xform":8,"world":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"view":[1,0,0,0,0,1,0,0,0,0,1,0,-400,-300,300,1],"proj":[0.0025,0,0,0,0,-0.0033333334,0,0,0,0,0.001001001,0,0,0,-0.001001001,1]}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x542d1a","class":"EFFECT_ef","fvf":"0x102","blend":[1,5,2,1],"stage0":[4,2,3,4,2,3],"tfactor":"0x40ffffff","xform":8,"v":[[0,0,0,0,0],[800,600,0,1,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let marie = write(
+            "marie-effect.jsonl",
+            &[
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"capture:1","fill":"0x40ffffff","blend":[1,5,2,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+            ],
+        );
+        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+        assert_eq!(marie_frames[0].quads[0].kind, Kind::Effect);
+        assert_eq!(
+            diff_frame(&pc_frames[0], &marie_frames[0]),
+            Vec::<String>::new()
+        );
+        assert_eq!(marie_kind("capture:0"), Kind::Transition);
     }
 
     /// A dest edge the PC projects to -0 is marie's 0: no finding.
