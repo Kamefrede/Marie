@@ -39,7 +39,9 @@
 //! `dl_transform` (world, view, projection, then the 1280x720 viewport); `EFFECT_ef` draws are the `effect` kind,
 //! against marie's quads over capture slot 1 (the engine's `EFFECT_SLOT`); slot 0 is the transition's capture.
 //!
-//! Differences are exact: no tolerance. Equal findings on consecutive frames merge into one span.
+//! Differences are exact but for one: a dest edge within one 1/256 px step ([`SUBPIXEL`]) of the PC's is the same edge,
+//! since the PC's projected edges are snapped to that grid ([`POSITION_TOLERANCE`]). Equal findings on consecutive
+//! frames merge into one span.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -216,6 +218,11 @@ const FVF_XYZ: u32 = 0x2;
 /// The logged matrices are f32 decimals, so their product carries noise far below a pixel. Projected positions are
 /// snapped to 1/256 px, finer than any D3D9 rasterizer's sub-pixel grid, so that noise is no finding.
 const SUBPIXEL: f64 = 256.0;
+
+/// The PC's projected edge is marie's exact edge rounded to the [`SUBPIXEL`] grid, so the two can sit up to half a step
+/// apart, and marie's f32 edge on a step boundary rounds either way: one whole step is the widest gap that is still the
+/// same edge (ef-15: 740 of 781 effect spans were such gaps, max 0.0021 px; snapping marie too left 44 boundary flips).
+const POSITION_TOLERANCE: f64 = 1.0 / SUBPIXEL;
 
 /// An `XYZ` vertex in the PC's 1280x720 pixels: world, view and projection, the divide by w, then the viewport.
 fn project(transform: &Transform, x: f64, y: f64, z: f64) -> (f64, f64) {
@@ -902,9 +909,11 @@ fn movie_frame(name: &str) -> Option<(&str, i64)> {
 /// What differs between a PC quad and marie's, as finding texts (marie minus PC).
 fn compare(pc: &Quad, marie: &Quad) -> Vec<String> {
     let mut out = Vec::new();
-    // Exact by design: any difference in the logged floats is a finding. Adding +0 turns -0 into 0: a projected edge
-    // at the origin comes out as -0 on the PC, the same pixel as marie's 0.
-    let bits = |dest: [f64; 4]| dest.map(|value| (value + 0.0).to_bits());
+    let same = |a: [f64; 4], b: [f64; 4]| {
+        a.iter()
+            .zip(b)
+            .all(|(a, b)| (a - b).abs() <= POSITION_TOLERANCE)
+    };
     // A fill shows only inside the screen: two fills over the whole screen are the same however far past it they reach.
     let shown = |dest: Option<[f64; 4]>| {
         dest.map(|dest| {
@@ -921,7 +930,7 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<String> {
         })
     };
     if let (Some(a), Some(b)) = (shown(pc.dest), shown(marie.dest))
-        && bits(a) != bits(b)
+        && !same(a, b)
     {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2], b[3] - a[3]];
         out.push(format!(
@@ -1756,6 +1765,27 @@ mod tests {
         };
         assert_eq!(compare(&quad(-0.0), &quad(0.0)), Vec::<String>::new());
         assert_eq!(compare(&quad(-0.5), &quad(0.0)).len(), 1);
+    }
+
+    /// ef-15's effect edge: marie's -8.906006 against the PC's -8.90625, snapped to 1/256 px, is the same edge; an edge
+    /// more than one step off is a finding.
+    #[test]
+    fn edges_within_one_subpixel_step_are_equal() {
+        let quad = |left: f64| Quad {
+            kind: Kind::Effect,
+            dest: Some([left, 0.0, 1280.0, 720.0]),
+            fill: None,
+            edge: None,
+            blend: None,
+            texture: None,
+        };
+        let pc = quad(-8.906_25);
+        assert_eq!(compare(&pc, &quad(-8.906_006)), Vec::<String>::new());
+        assert_eq!(
+            compare(&pc, &quad(-8.906_25 + 1.0 / 256.0)),
+            Vec::<String>::new()
+        );
+        assert_eq!(compare(&pc, &quad(-8.906_25 + 2.0 / 256.0)).len(), 1);
     }
 
     /// A whole-screen fill the PC projects past the screen's edges is marie's fill over the screen.
