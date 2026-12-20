@@ -595,43 +595,131 @@ pub struct Window {
     pub color: Option<String>,
 }
 
-/// An `<ef>` effect SVG playing over the display captured at `start`, until its last animation ends at `end`.
+/// An `<ef>` effect: the PC's hard-coded builder for its `src` (0x542e90 picks one of four, ef-12), two passes over the
+/// display captured at `start`, until the builder's 1 s timer ends.
 struct Effect {
-    screen: Screen,
+    passes: [Pass; 2],
     start: Micros,
-    end: Micros,
 }
 
-impl Effect {
-    /// The effect's layers at `time`: the SVG's root fills the display, and each `$` image is the capture.
-    fn layers(&self, time: Micros) -> Vec<Layer> {
-        let seconds = to_f32(time.saturating_sub(self.start) / 1000) / 1000.0;
+/// One copy of the capture: each property set at the effect's start, then tweened by each later tween in turn.
+struct Pass {
+    alpha: Vec<Tween>,
+    scale: Vec<Tween>,
+    /// In the PC's world units, 600 to the display's height; negative is up.
+    y: Vec<Tween>,
+    blend: gfx::Blend,
+}
+
+/// Every builder ends with a 1 s tween on its first pass (0x542190), which the effect's done flag waits for.
+const EFFECT_LENGTH: Micros = 1_000_000;
+
+impl Pass {
+    fn new(alpha: f32, scale: f32, y: f32) -> Self {
+        Self {
+            alpha: vec![Tween::constant(alpha)],
+            scale: vec![Tween::constant(scale)],
+            y: vec![Tween::constant(y)],
+            blend: gfx::Blend::Alpha,
+        }
+    }
+
+    /// The pass's layer at `elapsed` from the effect's start, scaled about the display's centre.
+    fn layer(&self, elapsed: Micros) -> Layer {
+        let alpha = tweened(&self.alpha, elapsed);
+        let scale = tweened(&self.scale, elapsed);
         let display = [gfx::WIDTH, gfx::HEIGHT].map(|length| to_f32(u64::from(length)));
-        let unit = [0, 1].map(|axis| display[axis] / self.screen.size[axis]);
-        scene::screen::play(&self.screen, seconds)
-            .into_iter()
-            .filter(|placed| placed.paint == scene::screen::Paint::Picture(EFFECT_CAPTURE))
-            .map(|placed| {
-                let [left, top, right, bottom] = placed.rect;
-                Layer {
-                    content: Content::Capture(EFFECT_SLOT),
-                    scale: [(right - left) * unit[0], (bottom - top) * unit[1]],
-                    offset: [left * unit[0], top * unit[1]],
-                    opacity: Tween::constant(placed.opacity),
-                    // The PC draws the effect's `Add` additively ([1,5,2,1], ef-8), not as the title's screen.
-                    blend: if placed.add {
-                        gfx::Blend::Add
-                    } else {
-                        gfx::Blend::Alpha
-                    },
-                }
-            })
-            .collect()
+        let size = display.map(|length| length * scale);
+        let y = tweened(&self.y, elapsed) * display[1] / EFFECT_WORLD_HEIGHT;
+        Layer {
+            content: Content::Capture(EFFECT_SLOT),
+            scale: size,
+            offset: [
+                (display[0] - size[0]) / 2.0,
+                (display[1] - size[1]) / 2.0 + y,
+            ],
+            opacity: Tween::constant(alpha),
+            blend: self.blend,
+        }
     }
 }
 
-/// The href an effect SVG names the captured display by.
-const EFFECT_CAPTURE: &str = "$";
+/// The PC's effect quad spans 600 world units of the display's height (ef-12 run 1, `EFFECT_ef` vertices).
+const EFFECT_WORLD_HEIGHT: f32 = 600.0;
+
+/// The value of a property `tweens` drive at `elapsed`: the latest tween begun by then.
+fn tweened(tweens: &[Tween], elapsed: Micros) -> f32 {
+    tweens
+        .iter()
+        .rev()
+        .find(|tween| tween.start <= elapsed)
+        .map_or(0.0, |tween| tween.at(elapsed))
+}
+
+/// Appends a tween from the property's last value to `to`, `delay` after the effect's start.
+fn then(tweens: &mut Vec<Tween>, delay: Micros, duration: Micros, to: f32, ease: Ease) {
+    let from = tweens.last().map_or(to, |tween| tween.to);
+    tweens.push(Tween {
+        start: delay,
+        duration,
+        from,
+        to,
+        ease,
+    });
+}
+
+impl Effect {
+    /// The passes builder `src` sets up (ef-12 report, finding 1), or none for a name the PC ignores.
+    fn build(src: &str, start: Micros) -> Option<Self> {
+        const SECOND: Micros = 1_000_000;
+        let passes = match src {
+            "effect1" => {
+                let mut b = Pass::new(1.0, 1.0, 0.0);
+                then(&mut b.alpha, 0, SECOND, 0.0, Ease::InOutSine);
+                then(&mut b.scale, 0, SECOND, 1.05, Ease::OutExpo);
+                [Pass::new(0.0, 1.0, 0.0), b]
+            }
+            "effect2" => {
+                const STEP: Micros = 62_500;
+                let mut a = Pass::new(1.0, 1.0, -20.0);
+                let mut delay = 0;
+                for y in [-20.0, 15.0, -15.0, 10.0, -10.0, 5.0, -5.0, 0.0] {
+                    then(&mut a.y, delay, STEP, y, Ease::InOutSine);
+                    delay += STEP;
+                }
+                let mut b = Pass::new(1.0, 1.1, 0.0);
+                b.blend = gfx::Blend::Add;
+                then(&mut b.alpha, 0, SECOND, 0.0, Ease::OutExpo);
+                then(&mut b.scale, 0, SECOND, 3.0, Ease::OutExpo);
+                [a, b]
+            }
+            "effect3" | "effect4" => {
+                const RISE: Micros = 333_000;
+                const FALL: Micros = 166_500;
+                let (low, high, ease) = if src == "effect3" {
+                    (10.0, -10.0, Ease::InOutSine)
+                } else {
+                    (0.0, 20.0, Ease::OutSine)
+                };
+                let mut a = Pass::new(1.0, 1.0, low);
+                then(&mut a.y, 0, RISE, high, ease);
+                then(&mut a.y, RISE, FALL, 0.0, Ease::InSine);
+                let mut b = Pass::new(1.0, 1.0, 0.0);
+                then(&mut b.alpha, 0, SECOND, 0.0, Ease::OutSine);
+                then(&mut b.scale, 0, SECOND, 1.1, Ease::OutSine);
+                [a, b]
+            }
+            _ => return None,
+        };
+        Some(Self { passes, start })
+    }
+
+    /// The effect's layers at `time`, bottom first.
+    fn layers(&self, time: Micros) -> Vec<Layer> {
+        let elapsed = time.saturating_sub(self.start);
+        self.passes.iter().map(|pass| pass.layer(elapsed)).collect()
+    }
+}
 
 /// A screen shake of `amplitude` PC pixels from engine time `start` for `duration`, on y when `vertical`, else on x.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -995,6 +1083,14 @@ impl<'a> Engine<'a> {
                 let end = self.layers_end();
                 self.resume_at = Some(first_frame_at(end).max(self.frame + 1));
             }
+            // A src without a builder ends its wait at once, as the PC's done flag does.
+            Stop::Wait(Wait::Effect) => {
+                let end = self
+                    .effect
+                    .as_ref()
+                    .map(|effect| effect.start + EFFECT_LENGTH);
+                self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
+            }
             // A missing movie ends its wait at once.
             Stop::Wait(Wait::Movie) => {
                 let end = self.back.as_ref().and_then(Layer::movie_end);
@@ -1288,10 +1384,8 @@ impl<'a> Engine<'a> {
                     let _ = pictures.screen(&message_window::svg_path(src));
                     continue;
                 }
-                Command::Effect { src } => {
-                    pictures.story_svg(screen::split_query(src).0).map(|_| None)
-                }
-                Command::Layer { src: None, .. }
+                Command::Effect { .. }
+                | Command::Layer { src: None, .. }
                 | Command::LayerClear
                 | Command::CharClear
                 | Command::Message(_)
@@ -1360,7 +1454,9 @@ impl<'a> Engine<'a> {
             let stop = vm.run(&mut natives, &mut Silent, LOOKAHEAD_BUDGET).ok()?;
             commands.append(&mut natives.commands);
             match stop {
-                Stop::Wait(Wait::Transition | Wait::Layers | Wait::Movie | Wait::Time(_)) => {}
+                Stop::Wait(
+                    Wait::Transition | Wait::Layers | Wait::Movie | Wait::Effect | Wait::Time(_),
+                ) => {}
                 Stop::Wait(Wait::Key) if messages + 1 < LOOKAHEAD_MESSAGES => messages += 1,
                 Stop::Wait(Wait::Unanswered) => return natives.unanswered.take(),
                 Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::TitlePoint | Wait::ScenarioEnd)
@@ -1650,9 +1746,10 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// The running `<ef>`'s capture and layers at `time`, dropping it once its last animation has ended.
+    /// The running `<ef>`'s capture and layers at `time`, dropping it once its timer has ended.
     fn running_effect(&mut self, time: Micros) -> Option<scene::Effect> {
-        self.effect.take_if(|effect| time >= effect.end);
+        self.effect
+            .take_if(|effect| time >= effect.start + EFFECT_LENGTH);
         self.effect.as_ref().map(|effect| scene::Effect {
             slot: EFFECT_SLOT,
             start: effect.start,
@@ -1660,47 +1757,13 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Starts effect SVG `src` over the display as this frame draws it, once the SVG is read.
-    fn effect(&mut self, src: &str, time: Micros, pictures: &mut impl Pictures) -> bool {
-        let (name, query) = screen::split_query(src);
-        let text = match pictures.story_svg(name) {
-            Ok(None) => return false,
-            Ok(Some(Found::Svg { text, .. })) => text,
-            Ok(Some(Found::Flat)) => {
-                self.missing
-                    .push((self.frame, format!("effect {name}: not an animated SVG")));
-                return true;
-            }
-            Err(error) => {
-                self.missing
-                    .push((self.frame, format!("effect {name}: {error}")));
-                return true;
-            }
-        };
-        let bound = match query {
-            Some(query) => screen::bind(&text, query),
-            None => text,
-        };
-        let parsed = match screen::parse(&bound) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                self.missing
-                    .push((self.frame, format!("effect {name}: {error}")));
-                return true;
-            }
-        };
-        let seconds = animations_end(&parsed.nodes);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "an effect lasts seconds"
-        )]
-        let length = (seconds * 1_000_000.0).round() as Micros;
-        self.effect = Some(Effect {
-            screen: parsed,
-            start: time,
-            end: time + length,
-        });
+    /// Starts builder `src` over the display as this frame draws it.
+    fn effect(&mut self, src: &str, time: Micros) -> bool {
+        self.effect = Effect::build(src, time);
+        if self.effect.is_none() {
+            self.missing
+                .push((self.frame, format!("effect {src}: no builder")));
+        }
         true
     }
 
@@ -1844,7 +1907,7 @@ impl<'a> Engine<'a> {
                 true
             }
             Command::Layer { .. } => self.layer(&command, time, pictures, sink),
-            Command::Effect { src } => self.effect(src, time, pictures),
+            Command::Effect { src } => self.effect(src, time),
             Command::Char { .. } => self.chara(&command, time, pictures),
             Command::Cg {
                 src,
@@ -2018,27 +2081,6 @@ fn images(nodes: &[screen::Node], hrefs: &mut Vec<String>) {
             _ => {}
         }
     }
-}
-
-/// When the last animation in `nodes` that does not repeat ends, in seconds from the start.
-fn animations_end(nodes: &[screen::Node]) -> f32 {
-    let end = |animate: &screen::Animate| {
-        if animate.repeat {
-            0.0
-        } else {
-            animate.begin + animate.dur
-        }
-    };
-    nodes
-        .iter()
-        .map(|node| match &node.kind {
-            screen::Kind::Group { children, .. } => animations_end(children),
-            screen::Kind::Use { animations, .. } => animations_end(animations),
-            screen::Kind::Opacity(animate) | screen::Kind::Scale(animate) => end(animate),
-            screen::Kind::Translate { x, y, .. } => end(x).max(end(y)),
-            _ => 0.0,
-        })
-        .fold(0.0, f32::max)
 }
 
 /// Drops the trace events of a lookahead run: the script has not reached them yet.

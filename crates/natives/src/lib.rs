@@ -76,6 +76,8 @@ pub enum Wait {
     /// `<layerwait type=movie>`: until the full-screen movie ends or the reader skips it, then
     /// [`Natives::end_movie`].
     Movie,
+    /// `<ef>`: until the effect it started ends; the PC's next native comes 1.015-1.03 s after the tag (ef-12 run 1).
+    Effect,
 }
 
 /// A scene change a native asked for. Durations are in milliseconds.
@@ -368,9 +370,12 @@ impl<'a> Natives<'a> {
             },
             "shake" => return self.shake(attr("src").unwrap_or_default(), sink),
             "ef" => match attr("src").filter(|src| !src.is_empty()) {
-                Some(src) => self.commands.push(Command::Effect {
-                    src: src.to_owned(),
-                }),
+                Some(src) => {
+                    self.commands.push(Command::Effect {
+                        src: src.to_owned(),
+                    });
+                    return Some(Wait::Effect);
+                }
                 None => self.count(Unknown::Tag("ef without src".to_owned()), sink),
             },
             "layercamera" => self.layer_camera(&attrs, sink),

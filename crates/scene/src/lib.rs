@@ -25,6 +25,10 @@ pub enum Ease {
     /// Tweener's default transition, `easeOutExpo`, in the caurina form the PC runs: `1 - 2^(-10 progress)`, scaled by
     /// 1.001 (each logged logo alpha solves to a whole-ms time only with it) until the end, which lands on `to`.
     OutExpo,
+    /// Tweener's `easeInSine`: `1 - cos(progress * pi/2)`, slow then fast.
+    InSine,
+    /// Tweener's `easeInOutSine`: `(1 - cos(progress * pi)) / 2`.
+    InOutSine,
 }
 
 /// A tween: `from` until `start`, then `ease` to `to` over `duration`, then `to`.
@@ -62,6 +66,8 @@ impl Tween {
             Ease::Linear => linear,
             Ease::OutSine => (linear * core::f32::consts::FRAC_PI_2).sin(),
             Ease::OutExpo => 1.001 * (1.0 - (-10.0 * linear).exp2()),
+            Ease::InSine => 1.0 - (linear * core::f32::consts::FRAC_PI_2).cos(),
+            Ease::InOutSine => (1.0 - (linear * core::f32::consts::PI).cos()) / 2.0,
         };
         (self.to - self.from).mul_add(progress, self.from)
     }
@@ -295,9 +301,12 @@ impl Scene {
             });
         }
         let mut display = display;
-        display
-            .quads
-            .extend(layer_quads(&effect.layers, self.white, time));
+        display.quads.extend(layer_quads(
+            &effect.layers,
+            self.white,
+            time,
+            EFFECT_FAINTEST,
+        ));
         list.passes.push(display);
         list
     }
@@ -307,7 +316,7 @@ impl Scene {
         let shown = |layers| Pass {
             target: Target::Display,
             clear: [0, 0, 0, 255],
-            quads: layer_quads(layers, self.white, time),
+            quads: layer_quads(layers, self.white, time, WINDOW_FAINTEST),
         };
         let Some(overlap) = self
             .overlap
@@ -334,7 +343,7 @@ impl Scene {
         };
         let mut passes = Vec::with_capacity(2);
         if time == overlap.progress.start {
-            let mut quads = layer_quads(&overlap.old, self.white, time);
+            let mut quads = layer_quads(&overlap.old, self.white, time, WINDOW_FAINTEST);
             quads.extend(overlap.mask.map(|mask| {
                 full_screen(
                     Source::Texture(mask),
@@ -404,13 +413,18 @@ pub fn picture<'a>(
     Ok(tiles)
 }
 
-fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
+/// The PC draws no window whose alpha is under one 8-bit step: its faded-out logo's last frame drawn is at 0.00427, the
+/// next (about 0.0036) is not, and no draw in drawlist-3/4/5's PC runs is under 1/255.
+const WINDOW_FAINTEST: f32 = 1.0 / 255.0;
+/// `EFFECT_ef` draws any pass whose alpha is above 0, down to byte 0 (ef-12 run 1: effect2's pass B from 773 ms on).
+const EFFECT_FAINTEST: f32 = f32::MIN_POSITIVE;
+
+/// The quads of `layers` at `time`, leaving out those fainter than `faintest`.
+fn layer_quads(layers: &[Layer], white: TextureId, time: Micros, faintest: f32) -> Vec<Quad> {
     let mut quads = Vec::new();
     for layer in layers {
         let opacity = layer.opacity.at(time);
-        // The PC draws no window whose alpha is under one 8-bit step: its faded-out logo's last frame drawn is at
-        // 0.00427, the next (about 0.0036) is not, and no draw in drawlist-3/4/5's PC runs is under 1/255.
-        if opacity * 255.0 < 1.0 {
+        if opacity < faintest {
             continue;
         }
         let quad = |source, uv, corners, colour: [f32; 4]| Quad {

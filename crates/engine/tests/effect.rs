@@ -1,5 +1,5 @@
-//! `<ef src=…>`: the display is captured on the tag's frame, and the effect SVG's passes draw that capture over the
-//! scene at the times its own SMIL sets, its `Add` pass additively, until its last animation ends.
+//! `<ef src=…>`: the display is captured on the tag's frame, and the PC's hard-coded builder for `src` draws two passes
+//! of that capture over the scene as tweens, its `Add` pass additively, until its 1 s timer ends (ef-12).
 
 use engine::{Engine, Found, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -10,23 +10,6 @@ use trace::{Event, Sink};
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 
 const WHITE: TextureId = TextureId(0);
-
-/// Shaped like the game's effect files (written for this test): a shaken copy of the capture, and a copy that fades
-/// while it grows about the centre through the `Add` filter.
-const EFFECT: &str = "<svg width='800' height='600' xmlns:m='' m:expand='true'>
-  <defs><filter id='Add'><feBlend mode='screen' in2='BackgroundImage' in='SourceGraphic'/></filter></defs>
-  <defs><image id='cg' x='0' y='0' width='800' height='600' xlink:href='$'/></defs>
-  <use xlink:href='#cg'>
-    <animateTransform attributeName='transform' type='translate' begin='0' dur='500ms'
-      values='0,10;0,-10;0,0' fill='freeze' additive='sum'/>
-  </use>
-  <g m:expand='true' transform='translate(400,300)'>
-    <use xlink:href='#cg' transform='translate(-400,-300)' filter='url(#Add)'/>
-    <animate attributeName='opacity' begin='0' dur='1s' keyTimes='0;1' values='1;0' fill='freeze'/>
-    <animateTransform attributeName='transform' type='scale' begin='0' dur='1s' keyTimes='0;1'
-      values='1;1.1' fill='freeze' additive='sum'/>
-  </g>
-</svg>";
 
 struct Fixed;
 
@@ -45,18 +28,26 @@ impl Pictures for Fixed {
     }
 
     fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
-        assert_eq!(name, "effect3");
-        Ok(Some(Found::Svg {
-            dir: "event".into(),
-            text: EFFECT.into(),
-        }))
+        Err(format!("no story svg {name}"))
     }
 }
 
-struct Quiet;
+/// Counts the script's `FrameLayer_SendMessage` calls.
+#[derive(Default)]
+struct Messages(usize);
 
-impl Sink for Quiet {
-    fn event(&mut self, _: &Event<'_>) {}
+impl Sink for Messages {
+    fn event(&mut self, event: &Event<'_>) {
+        if matches!(
+            event,
+            Event::Native {
+                name: "FrameLayer_SendMessage",
+                ..
+            }
+        ) {
+            self.0 += 1;
+        }
+    }
 }
 
 const TAG: u8 = 0;
@@ -71,10 +62,10 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
 }
 
-/// `main`: `<ef src='effect3'>`, then message 0 revealed by `_ms_out` and a key wait, then the end.
+/// `main`: `<ef src='effect2'>`, then message 0 revealed by `_ms_out` and a key wait, then the end.
 fn exec() -> Exec {
     let messages: Vec<u8> = "xx\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let data: Vec<u8> = "<ef src='effect3'>"
+    let data: Vec<u8> = "<ef src='effect2'>"
         .encode_utf16()
         .chain([0])
         .flat_map(u16::to_le_bytes)
@@ -126,13 +117,24 @@ fn close(got: f32, want: f32) -> bool {
 }
 
 #[test]
-fn an_effect_draws_the_captured_display_by_its_svgs_clock_then_ends() {
+fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
-    let frames: Vec<DrawList> = (0..32)
-        .map(|_| engine.step(&mut Quiet, &mut Fixed).unwrap())
-        .collect();
+    let mut messages = Messages::default();
+    let mut frames = Vec::new();
+    let mut resumed = None;
+    for frame in 0..32 {
+        frames.push(engine.step(&mut messages, &mut Fixed).unwrap());
+        if messages.0 > 0 {
+            resumed.get_or_insert(frame);
+        }
+    }
     assert_eq!(engine.missing, []);
+    assert_eq!(
+        resumed,
+        Some(30),
+        "the script waits for the effect's 1 s, as the PC's next native comes 1.015-1.03 s after the tag"
+    );
 
     let first = &frames[0];
     assert_eq!(
@@ -159,38 +161,51 @@ fn an_effect_draws_the_captured_display_by_its_svgs_clock_then_ends() {
     };
     assert_eq!(shaken.blend, Blend::Alpha);
     assert_eq!(shaken.colour[3], 1.0);
-    assert!(close(shaken.corners[0][1], 10.0 * unit_y), "{shaken:?}");
+    assert!(close(shaken.corners[0][1], -20.0 * unit_y), "{shaken:?}");
     assert!(close(shaken.corners[3][0], 960.0), "{shaken:?}");
     assert_eq!(
         added.blend,
         Blend::Add,
-        "the effect's Add is the PC's additive"
+        "the PC draws pass B with [1,5,2,1]"
     );
     assert_eq!(added.colour[3], 1.0);
-    assert!(close(added.corners[0][0], 0.0), "{added:?}");
-
-    let [shaken, _] = passes(&frames[6])[..] else {
-        panic!("two passes at 200 ms");
-    };
     assert!(
-        close(shaken.corners[0][1], -6.0 * unit_y),
-        "200 ms: 10 -> -10 over 250 ms, linear: {shaken:?}"
+        close(added.corners[0][0], -0.05 * 960.0),
+        "pass B starts at scale 1.1 about the centre: {added:?}"
+    );
+
+    let [shaken, _] = passes(&frames[3])[..] else {
+        panic!("two passes at 100 ms");
+    };
+    let eased = (1.0 - (0.6 * std::f32::consts::PI).cos()) / 2.0;
+    assert!(
+        close(shaken.corners[0][1], 35.0f32.mul_add(eased, -20.0) * unit_y),
+        "100 ms: the shake's second step, -20 -> 15 over 62.5 ms on easeInOutSine: {shaken:?}"
     );
 
     let [shaken, added] = passes(&frames[15])[..] else {
         panic!("two passes at 500 ms");
     };
-    assert!(close(shaken.corners[0][1], 0.0), "{shaken:?}");
-    assert_eq!(added.colour[3], 127.0 / 255.0, "half faded, cut to a byte");
     assert!(
-        close(added.corners[0][0], -0.025 * 960.0) && close(added.corners[3][1], 1.025 * 544.0),
-        "grown to 1.05 about the centre: {added:?}"
+        close(shaken.corners[0][1], 0.0),
+        "the shake ends at 500 ms: {shaken:?}"
+    );
+    let expo = 1.001 * (1.0 - 2f32.powi(-5));
+    assert_eq!(
+        added.colour[3],
+        7.0 / 255.0,
+        "alpha 1 -> 0 on easeOutExpo, cut to a byte"
+    );
+    let scale = 1.9f32.mul_add(expo, 1.1);
+    assert!(
+        close(added.corners[0][0], (1.0 - scale) / 2.0 * 960.0),
+        "scale 1.1 -> 3 on the same curve: {added:?}"
     );
 
     assert_eq!(
         passes(&frames[29]).len(),
         2,
-        "the effect runs until its last animation ends at 1 s"
+        "the effect runs until its 1 s timer ends"
     );
     assert_eq!(passes(&frames[30]), [], "and draws nothing from then");
 }
