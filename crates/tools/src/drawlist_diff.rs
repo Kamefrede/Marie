@@ -556,7 +556,12 @@ fn dzi_file(quad: &Quad) -> Option<&str> {
 /// The one rect that `quads` cover edge to edge with no gap or overlap, when they share colour and blend.
 fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
     let first = quads.first()?;
-    let rects: Vec<[f64; 4]> = quads.iter().map(|quad| quad.dest).collect::<Option<_>>()?;
+    // Marie writes tile edges through f32 (924 as 923.99994): snap them to the PC sub-pixel grid, which keeps the sums below exact.
+    let snap = |rect: [f64; 4]| rect.map(|edge| (edge * SUBPIXEL).round() / SUBPIXEL);
+    let rects: Vec<[f64; 4]> = quads
+        .iter()
+        .map(|quad| quad.dest.map(snap))
+        .collect::<Option<_>>()?;
     if quads
         .iter()
         .any(|quad| quad.fill != first.fill || quad.blend != first.blend)
@@ -580,7 +585,7 @@ fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
         .enumerate()
         .all(|(at, a)| rects[at + 1..].iter().all(|b| !overlap(a, b)));
     let covered: f64 = rects.iter().map(area).sum();
-    // Exact: tile edges are whole PC pixels, so a gap or overlap shows in the sums.
+    // Exact once snapped: a gap or overlap shows in the sums.
     (disjoint && covered.to_bits() == area(&union).to_bits()).then_some(union)
 }
 
@@ -1379,10 +1384,10 @@ mod tests {
             )
         };
         let lines = [
-            tile("frame", "[0,0,256,256]"),
-            tile("frame", "[256,0,512,256]"),
-            tile("frame", "[0,256,256,300]"),
-            tile("frame", "[256,256,512,300]"),
+            tile("frame", "[0,0,255.99998,256]"),
+            tile("frame", "[255.99998,0,512,256]"),
+            tile("frame", "[0,256,255.99998,299.99997]"),
+            tile("frame", "[255.99998,256,512,299.99997]"),
             tile("gap", "[0,400,256,500]"),
             tile("gap", "[300,400,512,500]"),
             r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":6}"#.to_owned(),
