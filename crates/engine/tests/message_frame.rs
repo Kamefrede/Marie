@@ -1,0 +1,112 @@
+//! The frame the message window lays its page out in: `normal`, as the PC's engine start leaves it, until a
+//! `<msgframe src>` names another. A label jump sends none; the prologue sends `novel`.
+
+use engine::{Engine, MaskError, Pictures};
+use format::exec::{Exec, Function, Label};
+use gfx::TextureId;
+use scene::Layer;
+use scene::text::Frame;
+use trace::{Event, Sink};
+
+/// The two frames' `message` boxes, as in `data4`'s `screen/messageframe` SVGs.
+const NORMAL: [i32; 4] = [203, 485, 868, 160];
+const NOVEL: [i32; 4] = [203, 58, 868, 609];
+
+struct Frames;
+
+impl Pictures for Frames {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no picture {name}"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        let [x, y, width, height] = match path {
+            "screen/messageframe/normal.svg" => NORMAL,
+            "screen/messageframe/novel.svg" => NOVEL,
+            _ => return Err(format!("no screen {path}")),
+        };
+        Ok(Some(format!(
+            "<svg width='1280px' height='720px'>
+            <ui:custom id='message' x='{x}' y='{y}' width='{width}' height='{height}'/>
+            </svg>"
+        )))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no screen picture {path}"))
+    }
+}
+
+struct Quiet;
+
+impl Sink for Quiet {
+    fn event(&mut self, _: &Event<'_>) {}
+}
+
+/// `main`: each of `tags` in turn, message 0 joins the page, `_ms_out` shows the window, a click pause, the end.
+fn exec(tags: &[&str]) -> Exec {
+    let mut data = Vec::new();
+    let mut code = Vec::new();
+    for tag in tags {
+        let offset = u8::try_from(data.len()).unwrap();
+        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        code.extend([0x09, offset, 0x04, 0, 1, 0x0E]);
+    }
+    code.extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
+    code.extend([0x11, 223, 0x0F, 0x04, 1, 2, 0x0E]);
+    code.extend([0x11, 221, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
+    let message: Vec<u8> = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let message_len = u32::try_from(message.len()).unwrap();
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![
+            Function {
+                name: "tag".into(),
+                id: 0,
+                offset: 0,
+            },
+            Function {
+                name: "FrameLayer_SendMessage".into(),
+                id: 1,
+                offset: 0,
+            },
+        ],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data,
+        code,
+        message_index: std::iter::once(0..message_len).collect(),
+        messages: message,
+    }
+}
+
+/// The message box the page lays out in once the window has shown.
+fn message_box(tags: &[&str]) -> Frame {
+    let exec = exec(tags);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Quiet, &mut Frames).unwrap();
+    }
+    assert_eq!(engine.page, [0]);
+    engine.text_boxes().message
+}
+
+#[test]
+fn a_story_with_no_msgframe_src_lays_its_page_out_in_the_normal_frame() {
+    assert_eq!(message_box(&[]), Frame::from_box(NORMAL));
+}
+
+#[test]
+fn a_msgframe_src_novel_moves_the_page_to_the_novel_frame() {
+    assert_eq!(
+        message_box(&["<msgframe src='novel'>"]),
+        Frame::from_box(NOVEL)
+    );
+}

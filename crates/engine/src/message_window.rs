@@ -9,9 +9,10 @@ use scene::{Layer, Micros, Tween};
 use crate::{Pictures, Window};
 
 const DIR: &str = "screen/messageframe";
-/// The frame the window shows before any `<msgframe src>`. **Assumed**: `novel`, whose `message` box (203, 58,
-/// 868x609) holds message 173's text container [203, 58, 1069, 665].
-const DEFAULT_FRAME: &str = "novel";
+/// The frame the window shows before any `<msgframe src>`: the PC's engine start runs its `clear` (`0x64e250`), whose
+/// last tag is `<msgframe src='normal' visibility='hidden'>` (tall-pc-2 run 1, seq 1956-1964). A story the prologue
+/// reaches sets `novel` itself.
+const DEFAULT_FRAME: &str = "normal";
 /// The page's logical width and the display's scale and bar, as the choice screen's (architecture §2.5).
 const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;
@@ -344,7 +345,7 @@ mod tests {
         }
 
         fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
-            assert_eq!(path, "screen/messageframe/novel.svg");
+            assert_eq!(path, "screen/messageframe/normal.svg");
             Ok(Some(FRAME.to_owned()))
         }
 
