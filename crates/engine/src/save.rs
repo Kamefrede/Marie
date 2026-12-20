@@ -14,7 +14,7 @@ use crate::{Engine, Mode, Pictures, ReaderWait, frame_time};
 /// is restored to fade.
 pub fn stand(standing: &mut Vec<Command>, command: &Command) {
     let snapped = match command {
-        Command::Cg { src, .. } => {
+        Command::Cg { src, .. } | Command::Movie { src } => {
             standing.retain(|kept| {
                 !matches!(
                     kept,

@@ -11,8 +11,8 @@ use scene::MOVIE_FPS;
 pub struct Movie {
     /// Each video packet with its presentation time in microseconds.
     packets: Vec<(u64, Vec<u8>)>,
-    /// The loop period in microseconds: the last packet's time plus one frame.
-    period: u64,
+    /// The movie's length and loop period in microseconds: the last packet's time plus one frame.
+    pub period: u64,
     decoder: vp8_decoder::Decoder,
     /// The next packet [`Movie::show`] decodes.
     next: usize,

@@ -40,6 +40,9 @@ const MESSAGE_CHOICE_SHOW: u32 = 117;
 const MESSAGE_TITLE_POINT: u32 = 157;
 const MESSAGE_SCENARIO_END: u32 = 1000;
 const OPTION_ENABLED: u32 = 0x1_0000;
+/// `MALIE_MOVIE`: a full-screen movie the script waits for. The message's tag is a `<movie src>` the PC expands into
+/// tags of its own (movies-fix report, recorder-19 seq 3390-3574).
+const MESSAGE_MOVIE: u32 = 240;
 
 fn align_flags(position: u32) -> Option<u8> {
     const FLAGS: [u8; 10] = [0x00, 0x10, 0x20, 0x01, 0x11, 0x21, 0x02, 0x12, 0x00, 0x22];
@@ -67,6 +70,9 @@ pub enum Wait {
     TitlePoint,
     /// `MALIE_END`'s message 1000: the scenario is over and the script continues at the title point.
     ScenarioEnd,
+    /// `<layerwait type=movie>`: until the full-screen movie ends or the reader skips it, then
+    /// [`Natives::end_movie`].
+    Movie,
 }
 
 /// A scene change a native asked for. Durations are in milliseconds.
@@ -83,6 +89,8 @@ pub enum Command {
     },
     /// `<layerclear>`: every story layer above the picture goes.
     LayerClear,
+    /// `<layer parent='back'>` with a movie source: movie `src` becomes the background and plays once.
+    Movie { src: String },
     /// `<layer>`: story layer `id` takes picture `src` if given, and tweens to the given values over `ms`.
     /// Positions are in the 800x600 picture page: page point `center` is drawn at `position`, scaled by `scale`
     /// about it.
@@ -320,8 +328,13 @@ impl<'a> Natives<'a> {
                 });
                 return Some(Wait::Transition);
             }
+            "layerclear" if attr("parent") == Some("chara") => {
+                self.commands.push(Command::CharClear);
+            }
             "layerclear" => self.commands.push(Command::LayerClear),
+            "layerwait" if attr("type") == Some("movie") => return Some(Wait::Movie),
             "layerwait" => return Some(Wait::Layers),
+            "movie" => return self.movie(attr("src").unwrap_or_default(), sink),
             "charclear" => self.commands.push(Command::CharClear),
             "char" => self.char(&attrs, sink),
             "layer" => self.layer(&attrs, sink),
@@ -449,10 +462,57 @@ impl<'a> Natives<'a> {
         });
     }
 
+    /// The PC's `<movie>` expansion, tag for tag: the window hides, the movie becomes the background, the characters
+    /// and story layers go, and the script waits for the movie. The skip is allowed on a first viewing too: the PC
+    /// marks the movie seen before the wait (movies-fix-2, `CGModeInfo_EntryCheck` at seq 3159).
+    fn movie(&mut self, src: &str, sink: &mut impl Sink) -> Option<Wait> {
+        if src.is_empty() {
+            self.count(Unknown::Tag("movie without src".to_owned()), sink);
+            return None;
+        }
+        let tags = [
+            "<msgframe visibility='hidden'>".to_owned(),
+            format!(
+                "<layer id=\"bg\" parent=\"back\" src=\"<param src-type='movie' src='{src}' width='1024' height='600' loop=''>\">"
+            ),
+            "<layerclear parent='chara'>".to_owned(),
+            "<layerclear>".to_owned(),
+        ];
+        for tag in tags {
+            self.tag(&tag, sink);
+        }
+        self.tag(
+            "<layerwait id='bg' parent='back' type='movie' cancel=''>",
+            sink,
+        )
+    }
+
+    /// The end of a [`Wait::Movie`]: the window shows again, the last tag of the PC's `<movie>` expansion.
+    pub fn end_movie(&mut self, sink: &mut impl Sink) {
+        self.tag("<msgframe visibility='visible'>", sink);
+    }
+
+    /// `<layer id=bg parent=back src=<param src-type=movie src=…>>`: the movie background `<movie>` sets. `loop=''`
+    /// plays it once. The layer's 1024x600 size is not taken: how the PC places an 800x600 movie in it is unmeasured.
+    fn movie_layer(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
+        let source = tag::attr(attrs, "src").unwrap_or_default();
+        let (_, param) = tag::parse(source);
+        match (tag::attr(&param, "src-type"), tag::attr(&param, "src")) {
+            (Some("movie"), Some(src)) if !src.is_empty() => self.commands.push(Command::Movie {
+                src: src.to_owned(),
+            }),
+            _ => self.count(Unknown::Tag("layer parent=back".to_owned()), sink),
+        }
+    }
+
     fn layer(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
         const TAKEN: [&str; 7] = [
             "id", "src", "position", "center", "scale", "opacity", "time",
         ];
+        if tag::attr(attrs, "parent") == Some("back") {
+            self.movie_layer(attrs, sink);
+            return;
+        }
         let Some(id) = tag::attr(attrs, "id") else {
             self.count(Unknown::Tag("layer without id".to_owned()), sink);
             return;
@@ -518,6 +578,10 @@ impl<'a> Natives<'a> {
                     fade: seconds(rest.get(1).copied().unwrap_or(0)),
                 });
             }
+            MESSAGE_MOVIE => match rest.get(1).and_then(|&text| self.data(text)) {
+                Some(text) => return self.tag(&text, sink),
+                None => self.count(Unknown::Message(MESSAGE_MOVIE), sink),
+            },
             MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
                 Some(name) => self.commands.push(Command::Speaker { name }),
                 None => self.count(Unknown::Message(MESSAGE_SPEAKER), sink),

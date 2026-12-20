@@ -237,6 +237,7 @@ impl Loader {
             let texture = self
                 .renderer
                 .upload(first.width, first.height, &first.rgba)?;
+            let length = movie.period;
             self.movies.insert(texture, Player::start(movie));
             Content::Movie {
                 tile: Tile {
@@ -247,6 +248,8 @@ impl Loader {
                     height: first.height,
                 },
                 start: 0,
+                length,
+                once: false,
             }
         } else {
             let mut tiles = Vec::with_capacity(decoded.tiles.len());

@@ -371,10 +371,13 @@ pub enum Input {
     Forward,
     /// Return, Space, Z; Cross on a Western Vita.
     Confirm,
+    /// Skips a full-screen movie: Shift+Ctrl on the PC, as its skip keys; never a click, Return or Escape
+    /// (research/pc-reference-hooks.md "What ends the movie wait").
+    Skip,
 }
 
 impl Input {
-    /// A scripted input line, `<frame> <input>`: `confirm`, `back`, `forward`, `hover <x> <y>` or `tap <x> <y>` in
+    /// A scripted input line, `<frame> <input>`: `confirm`, `back`, `forward`, `skip`, `hover <x> <y>` or `tap <x> <y>` in
     /// display pixels.
     #[must_use]
     pub fn parse_line(line: &str) -> Option<(u64, Self)> {
@@ -384,6 +387,7 @@ impl Input {
             ["confirm"] => Self::Confirm,
             ["back"] => Self::Back,
             ["forward"] => Self::Forward,
+            ["skip"] => Self::Skip,
             ["hover", x, y] => {
                 let (x, y) = point(x, y)?;
                 Self::Hover { x, y }
@@ -696,6 +700,10 @@ impl<'a> Engine<'a> {
         if let Some(enabled) = self.choice() {
             return self.choose(input, enabled.len(), sink);
         }
+        if input == Input::Skip {
+            self.skip_movie();
+            return Ok(());
+        }
         let advances = matches!(input, Input::Confirm | Input::Tap { .. });
         if advances && self.title.is_none() {
             self.advance();
@@ -718,6 +726,7 @@ impl<'a> Engine<'a> {
                 None
             }
             Input::Confirm => Some(title.focus),
+            Input::Skip => None,
         };
         let Some(button) = pressed else {
             return Ok(());
@@ -768,6 +777,7 @@ impl<'a> Engine<'a> {
                     self.answer(picked, sink)?;
                 }
             }
+            Input::Skip => {}
         }
         Ok(())
     }
@@ -791,6 +801,9 @@ impl<'a> Engine<'a> {
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
             self.resume_at = None;
             self.reader_wait = ReaderWait::None;
+            if self.rest == Some(Wait::Movie) {
+                self.natives.end_movie(sink);
+            }
             let mut stop = Stop::Wait(Wait::TitlePoint);
             // The title point only marks where a scenario's end resumes; the PC runs on past it in the same frame.
             while stop == Stop::Wait(Wait::TitlePoint) {
@@ -875,6 +888,11 @@ impl<'a> Engine<'a> {
                 let end = self.layers_end();
                 self.resume_at = Some(first_frame_at(end).max(self.frame + 1));
             }
+            // A missing movie ends its wait at once.
+            Stop::Wait(Wait::Movie) => {
+                let end = self.back.as_ref().and_then(Layer::movie_end);
+                self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
+            }
             // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
             Stop::Wait(Wait::Key) if self.mode == Mode::Play => {
                 self.reader_wait = ReaderWait::Advance;
@@ -908,6 +926,18 @@ impl<'a> Engine<'a> {
             .variable("g_pro")
             .and_then(|variable| self.vm.variable(variable.address));
         self.g_pro || script.is_some_and(|value| value != 0)
+    }
+
+    /// [`Input::Skip`] during a [`Wait::Movie`]: the movie stops on the frame it shows and the script resumes this
+    /// frame. Elsewhere a skip does nothing, as skip mode is not ported.
+    fn skip_movie(&mut self) {
+        if self.rest != Some(Wait::Movie) {
+            return;
+        }
+        if let Some(back) = &mut self.back {
+            back.end_movie(frame_time(self.frame));
+        }
+        self.resume_at = Some(self.frame);
     }
 
     /// The engine time the segment being revealed shows whole.
@@ -1111,6 +1141,7 @@ impl<'a> Engine<'a> {
                     }
                     pictures.picture(src)
                 }
+                Command::Movie { src } => pictures.picture(src),
                 Command::Layer { src: Some(src), .. } => {
                     story_source(src, 0, pictures).map(|_| None)
                 }
@@ -1199,7 +1230,7 @@ impl<'a> Engine<'a> {
             let stop = vm.run(&mut natives, &mut Silent, LOOKAHEAD_BUDGET).ok()?;
             commands.append(&mut natives.commands);
             match stop {
-                Stop::Wait(Wait::Transition | Wait::Layers | Wait::Time(_)) => {}
+                Stop::Wait(Wait::Transition | Wait::Layers | Wait::Movie | Wait::Time(_)) => {}
                 Stop::Wait(Wait::Key) if messages + 1 < LOOKAHEAD_MESSAGES => messages += 1,
                 Stop::Wait(Wait::Unanswered) => return natives.unanswered.take(),
                 Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::TitlePoint | Wait::ScenarioEnd)
@@ -1625,6 +1656,17 @@ impl<'a> Engine<'a> {
                 ms,
                 hide,
             } => self.cg(src, mask.as_deref(), *ms, *hide, time, pictures),
+            Command::Movie { src } => {
+                let applied = self.cg(src, None, 0, false, time, pictures);
+                let found = self.missing.len() == counts.0;
+                if applied
+                    && found
+                    && let Some(back) = &mut self.back
+                {
+                    back.play_once();
+                }
+                applied
+            }
             Command::Se { .. }
             | Command::SeStop { .. }
             | Command::Sound { .. }
@@ -1662,7 +1704,7 @@ impl<'a> Engine<'a> {
     /// Records `command`, applied `frames` frames after it was first refused, as a late start.
     fn record_late(&mut self, command: &Command, frames: u64, sink: &mut impl Sink) {
         match command {
-            Command::Cg { .. } => {
+            Command::Cg { .. } | Command::Movie { .. } => {
                 let change = self.changes.len() - 1;
                 sink.event(&Event::LateStart {
                     change: u32::try_from(change).unwrap_or(u32::MAX),

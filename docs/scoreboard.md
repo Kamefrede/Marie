@@ -117,6 +117,7 @@ its fix lands and the scoreboard row it moves says so. Code paths were checked a
 | Movies VP8 WebM to H.264 MP4 for sceAvPlayer, one player at a time | hardware decode | 2026-12-18/19 |
 | 44.1 kHz mix, 48 kHz files resampled; Vorbis kept | one mixer rate; Vorbis 15.8x realtime on hardware | 2026-12-19 |
 | 192 MiB picture budget with eviction, 48 MiB heap, lookahead; a late picture delays its transition, old screen live | memory and the scene-change budget | 2026-12-17 (owner), 2026-12-18/19 |
+| R skips a full-screen movie, standing in for the PC's Shift+Ctrl hold (and pad button 7); Cross does not, as a click does not on the PC | no keyboard; R is the skip button in the Vita map (research/controls.md) | 2026-12-20 |
 | Western button map (Cross confirms, d-pad focus, touch hovers while held, taps on release); the Japanese swap still owed (row 40) | Vita controls | 2026-12-19 |
 | Saves in our own `MRSV` format; PC saves do not load | PC layout not researched | 2026-12-19 |
 | No route-clear gate or Steam check at start | not applicable on the Vita | 2026-12-19 |

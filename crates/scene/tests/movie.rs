@@ -18,6 +18,8 @@ const fn movie(start: u64) -> Layer {
                 height: 600,
             },
             start: 0,
+            length: 60 * FRAME,
+            once: false,
         },
         scale: [1.2; 2],
         offset: [0.0, -88.0],
@@ -52,4 +54,22 @@ fn keeps_counting_while_an_overlap_replaces_it() {
     };
     scene.begin_overlap(30 * FRAME, 30 * FRAME, CaptureSlot(0), None);
     assert_eq!(scene.movie_frames(40 * FRAME), vec![(MOVIE, 40)]);
+}
+
+#[test]
+fn a_movie_played_once_holds_its_last_frame_from_its_end() {
+    let mut layer = movie(100 * FRAME);
+    layer.play_once();
+    assert_eq!(layer.movie_end(), Some(160 * FRAME));
+    let mut scene = Scene {
+        white: TextureId(0),
+        layers: vec![layer],
+        overlap: None,
+    };
+    assert_eq!(scene.movie_frames(159 * FRAME), vec![(MOVIE, 59)]);
+    assert_eq!(scene.movie_frames(200 * FRAME), vec![(MOVIE, 59)]);
+
+    scene.layers[0].end_movie(120 * FRAME);
+    assert_eq!(scene.layers[0].movie_end(), Some(120 * FRAME));
+    assert_eq!(scene.movie_frames(200 * FRAME), vec![(MOVIE, 19)]);
 }

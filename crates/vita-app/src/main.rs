@@ -121,7 +121,8 @@ mod vita {
         /// A story picture's SVG directory and text when it is a story SVG, else `None`.
         Story(Option<(String, String)>),
         /// A movie opened, looping, with its first frame not yet decoded, and its visible size.
-        Movie(Movie, (u32, u32)),
+        /// A movie, its visible size and its length in microseconds.
+        Movie(Movie, (u32, u32), u64),
         /// A whole PNG picture decoded into texture memory, rows as [`gfx::Renderer::upload`] lays them out, or
         /// with no place a mask.
         Rgba {
@@ -222,6 +223,7 @@ mod vita {
     struct Opening {
         movie: Movie,
         size: (u32, u32),
+        length: u64,
         opened_us: u64,
     }
 
@@ -268,13 +270,14 @@ mod vita {
         fn poll(&mut self, job: Job) -> Option<&Slot> {
             let started = process_time_us();
             while let Ok((key, decoded)) = self.done.try_recv() {
-                if let Ok(Decoded::Movie(movie, size)) = decoded {
+                if let Ok(Decoded::Movie(movie, size, length)) = decoded {
                     let opened_us = process_time_us();
                     self.opening.insert(
                         key,
                         Opening {
                             movie,
                             size,
+                            length,
                             opened_us,
                         },
                     );
@@ -421,7 +424,9 @@ mod vita {
                     .movie
                     .pause()
                     .map_err(|error| error.to_string())
-                    .and_then(|()| self.make_movie(opening.movie, &first, opening.size))
+                    .and_then(|()| {
+                        self.make_movie(opening.movie, &first, opening.size, opening.length)
+                    })
                     .map(|(bytes, slot)| {
                         self.residency
                             .insert(&key, bytes, slot.textures(), self.frame);
@@ -449,6 +454,7 @@ mod vita {
             movie: Movie,
             first: &VideoFrame,
             (width, height): (u32, u32),
+            length: u64,
         ) -> Result<(usize, Slot), String> {
             let (scale, offset) = fit(to_f32(width), to_f32(height));
             let texture = self
@@ -476,7 +482,12 @@ mod vita {
             Ok((
                 0,
                 Slot::Layer(Layer {
-                    content: Content::Movie { tile, start: 0 },
+                    content: Content::Movie {
+                        tile,
+                        start: 0,
+                        length,
+                        once: false,
+                    },
                     scale,
                     offset,
                     opacity: Tween::constant(1.0),
@@ -936,10 +947,12 @@ mod vita {
             .map_err(|error| format!("{mp4}: {error}"))?;
         let size = format::mp4::video_size(&head)
             .ok_or_else(|| format!("{mp4}: no video track header"))?;
+        let length = format::mp4::video_length(&head)
+            .ok_or_else(|| format!("{mp4}: no video media header"))?;
         let storage = Archives::open(&[mp4]).map_err(|error| error.to_string())?;
         let mut movie = Movie::open(storage, 0, 0, len).map_err(|error| error.to_string())?;
         movie.set_looping(true).map_err(|error| error.to_string())?;
-        Ok(Decoded::Movie(movie, size))
+        Ok(Decoded::Movie(movie, size, length))
     }
 
     fn placed(
@@ -1344,6 +1357,10 @@ mod vita {
             }
             if pressed.has(Buttons::DOWN) || pressed.has(Buttons::RIGHT) {
                 inputs.push(Input::Forward);
+            }
+            // R is the Vita's skip button (research/controls.md), standing in for the PC's Shift+Ctrl.
+            if pressed.has(Buttons::R) {
+                inputs.push(Input::Skip);
             }
             match (self.last.touch, now.touch) {
                 (_, Some([x, y])) if self.last.touch != now.touch => {

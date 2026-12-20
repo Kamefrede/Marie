@@ -1,0 +1,142 @@
+//! A full-screen movie (message 240, `MALIE_MOVIE`): the PC's `<movie>` expansion hides the window, the movie plays
+//! once as the background, and the script waits until it ends or the reader skips it, then the window shows again.
+
+use engine::{Engine, Input, MaskError, Pictures};
+use format::exec::{Exec, Function, Label};
+use gfx::TextureId;
+use scene::{Content, Layer, Tile, Tween};
+use trace::{Event, Sink};
+
+const MOVIE: TextureId = TextureId(1);
+/// Ten movie frames at 30 a second.
+const LENGTH: u64 = 333_333;
+
+struct OneMovie;
+
+impl Pictures for OneMovie {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        assert_eq!(name, "m");
+        Ok(Some(Layer {
+            content: Content::Movie {
+                tile: Tile {
+                    texture: MOVIE,
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 600,
+                },
+                start: 0,
+                length: LENGTH,
+                once: false,
+            },
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+        }))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+}
+
+#[derive(Default)]
+struct Tags(Vec<String>);
+
+impl Sink for Tags {
+    fn event(&mut self, event: &Event<'_>) {
+        if let Event::Tag { name, .. } = event {
+            self.0.push((*name).to_owned());
+        }
+    }
+}
+
+/// `main`: `FrameLayer_SendMessage(0, 240, 0, "<movie src='m'>")`, then the end.
+fn exec() -> Exec {
+    let tag = "<movie src='m'>";
+    let data: Vec<u8> = tag
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut code = vec![0x0A, 0, 0];
+    for arg in [0_u32, 240, 0] {
+        code.push(0x0D);
+        code.extend(arg.to_le_bytes());
+    }
+    code.extend([0x04, 0, 4, 0x0E, 0x05]);
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![Function {
+            name: "FrameLayer_SendMessage".into(),
+            id: 0,
+            offset: 0,
+        }],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data,
+        code,
+        message_index: Vec::new(),
+        messages: Vec::new(),
+    }
+}
+
+/// Steps until the script ends, giving `input` before frame `at`; returns the frame the script ended on and the movie
+/// frame shown after it.
+fn run(input: Option<(u64, Input)>, tags: &mut Tags) -> (u64, Vec<(TextureId, u64)>) {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let mut shown = Vec::new();
+    while engine.end.is_none() {
+        assert!(engine.frame < 100, "the movie wait never ends");
+        if let Some((at, input)) = input
+            && engine.frame == at
+        {
+            engine.input(input, tags).unwrap();
+        }
+        engine.step(tags, &mut OneMovie).unwrap();
+        shown = engine.scene.movie_frames(engine::frame_time(engine.frame));
+    }
+    assert_eq!(engine.missing, []);
+    assert!(engine.natives.unknown.is_empty());
+    (engine.frame - 1, shown)
+}
+
+#[test]
+fn the_script_waits_for_the_movie_to_end_and_the_window_shows_after() {
+    let mut tags = Tags::default();
+    let (end, shown) = run(None, &mut tags);
+    assert_eq!(
+        tags.0,
+        [
+            "movie",
+            "msgframe",
+            "layer",
+            "layerclear",
+            "layerclear",
+            "layerwait",
+            "msgframe"
+        ]
+    );
+    // The movie starts on frame 0 and its 333,333 us end on frame 10.
+    assert_eq!(end, 10);
+    assert_eq!(shown, [(MOVIE, 9)], "the movie holds its last frame");
+
+    let mut confirmed = Tags::default();
+    let (confirm_end, _) = run(Some((3, Input::Confirm)), &mut confirmed);
+    assert_eq!(confirm_end, end, "a click does not end the movie");
+
+    let mut skipped = Tags::default();
+    let (skip_end, held) = run(Some((3, Input::Skip)), &mut skipped);
+    assert_eq!(skip_end, 3, "a skip ends the movie on its frame");
+    assert_eq!(
+        held,
+        [(MOVIE, 2)],
+        "the movie holds the frame shown at the skip"
+    );
+    assert_eq!(skipped.0, tags.0);
+}

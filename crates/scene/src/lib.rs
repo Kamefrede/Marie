@@ -66,8 +66,13 @@ pub enum Content {
     /// Tiles of one DZI level, in picture pixels.
     Picture(Vec<Tile>),
     /// A movie in one texture the platform rewrites each frame with the frame [`Scene::movie_frames`] names, counted
-    /// at [`MOVIE_FPS`] from `start`.
-    Movie { tile: Tile, start: Micros },
+    /// at [`MOVIE_FPS`] from `start`. A movie `length` long loops, or plays `once` and holds its last frame.
+    Movie {
+        tile: Tile,
+        start: Micros,
+        length: Micros,
+        once: bool,
+    },
 }
 
 /// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
@@ -88,6 +93,34 @@ impl Layer {
     pub const fn start_movie(&mut self, time: Micros) {
         if let Content::Movie { start, .. } = &mut self.content {
             *start = time;
+        }
+    }
+
+    /// Makes a movie layer play once from its start and hold its last frame; any other layer is unchanged.
+    pub const fn play_once(&mut self) {
+        if let Content::Movie { once, .. } = &mut self.content {
+            *once = true;
+        }
+    }
+
+    /// Ends a movie layer that plays once at `time`, holding the frame it shows then; any other layer is unchanged.
+    pub const fn end_movie(&mut self, time: Micros) {
+        if let Content::Movie { start, length, .. } = &mut self.content {
+            *length = time.saturating_sub(*start);
+        }
+    }
+
+    /// When a movie layer that plays once ends; `None` for any other layer.
+    #[must_use]
+    pub const fn movie_end(&self) -> Option<Micros> {
+        match self.content {
+            Content::Movie {
+                start,
+                length,
+                once: true,
+                ..
+            } => Some(start + length),
+            _ => None,
         }
     }
 }
@@ -160,7 +193,7 @@ impl Scene {
     }
 
     /// Each drawn movie's texture with the frame it shows at `time`, counted from its start without wrapping and
-    /// rounded, since frame times are whole microseconds.
+    /// rounded, since frame times are whole microseconds. A movie that plays once holds its last frame from its end.
     #[must_use]
     pub fn movie_frames(&self, time: Micros) -> Vec<(TextureId, u64)> {
         let old = self.overlap.iter().flat_map(|overlap| &overlap.old);
@@ -168,10 +201,17 @@ impl Scene {
             .iter()
             .chain(old)
             .filter_map(|layer| match layer.content {
-                Content::Movie { tile, start } => Some((
-                    tile.texture,
-                    (time.saturating_sub(start) * MOVIE_FPS + 500_000) / 1_000_000,
-                )),
+                Content::Movie {
+                    tile,
+                    start,
+                    length,
+                    once,
+                } => {
+                    let elapsed = time.saturating_sub(start);
+                    let last = length.saturating_sub(1_000_000 / MOVIE_FPS);
+                    let shown = if once { elapsed.min(last) } else { elapsed };
+                    Some((tile.texture, (shown * MOVIE_FPS + 500_000) / 1_000_000))
+                }
                 Content::Fill { .. } | Content::Picture(_) => None,
             })
             .collect()
