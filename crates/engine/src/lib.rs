@@ -903,6 +903,9 @@ impl<'a> Engine<'a> {
         );
         self.scene.layers.extend_from_slice(framed);
         if let Some(logo) = &mut self.logo {
+            if logo.calls_show_logo(time) {
+                sink.event(&Event::DialogCall { name: "showLogo" });
+            }
             let shown = logo.draw(self.frame, time, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
         }

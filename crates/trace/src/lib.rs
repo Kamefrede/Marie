@@ -32,6 +32,10 @@ pub enum Event<'a> {
     Call {
         name: &'a str,
     },
+    /// A dialog's `svgScript` function the engine starts, as the PC logs `svgScript_callFunction <name>`.
+    DialogCall {
+        name: &'a str,
+    },
     Native {
         name: &'a str,
         args: &'a [Arg],
@@ -171,6 +175,10 @@ impl<W: io::Write> Sink for Writer<W> {
             }
             Event::Call { name } => {
                 line.push_str("\"call\",\"name\":");
+                string(line, name);
+            }
+            Event::DialogCall { name } => {
+                line.push_str("\"dialog_call\",\"name\":");
                 string(line, name);
             }
             Event::Native { name, args } => {

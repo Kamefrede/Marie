@@ -93,6 +93,18 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
+/// The dialog calls a step traced.
+#[derive(Default)]
+struct DialogCalls(Vec<String>);
+
+impl Sink for DialogCalls {
+    fn event(&mut self, event: &Event<'_>) {
+        if let Event::DialogCall { name } = event {
+            self.0.push((*name).to_owned());
+        }
+    }
+}
+
 fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     // The VM's stack grows down, so the last argument is pushed first.
     for arg in args.iter().rev() {
@@ -318,8 +330,11 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     let mut opacities = Vec::new();
+    let mut dialog_calls = Vec::new();
     while engine.frame < SCENARIO_FRAME {
-        engine.step(&mut Ignore, &mut Title).unwrap();
+        let mut calls = DialogCalls::default();
+        engine.step(&mut calls, &mut Title).unwrap();
+        dialog_calls.extend(calls.0.into_iter().map(|name| (engine.frame - 1, name)));
         assert_eq!(
             engine.page,
             [],
@@ -332,6 +347,11 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
 
     assert_eq!(engine.page, [7], "f stays 0, so r_0 runs the prologue");
     assert_eq!(engine.missing, []);
+    assert_eq!(
+        dialog_calls,
+        [(30, "showLogo".to_owned())],
+        "showLogo starts once, 1 s after the dialog opens"
+    );
     // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it through the 1 s opening and showLogo's first
     // second, half in 100 ms into its easeOutExpo fade from 2 s, whole, half out 100 ms after 5 s, 0 from 6 s
     // through the close.

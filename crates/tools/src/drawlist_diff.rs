@@ -7,8 +7,9 @@
 //! against marie's run of quads on one `glyph:` texture: the edge copies, then the fill, whose box is compared.
 //!
 //! Frames align by engine ms. The PC's clock starts at an arbitrary value, so with `--trace <marie trace.jsonl>` the
-//! two runs are anchored on the script calls both made (the PC recorder's `script_call`, marie's `call`, matched as a
-//! longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
+//! two runs are anchored on the script calls both made (the PC recorder's `script_call` and its
+//! `svgScript_callFunction` log lines, marie's `call` and `dialog_call`, matched as a longest common subsequence by
+//! name): a PC frame keeps its distance from the latest anchor at or before it, and its
 //! findings are keyed by marie's label at that anchor. Without a trace both sides are anchored at their first frame
 //! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
@@ -103,10 +104,15 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(text
         .lines()
-        .filter(|line| line.contains("\"dl_") || line.contains("\"script_call\""))
+        .filter(|line| {
+            line.contains("\"dl_") || line.contains("\"script_call\"") || line.contains(DIALOG_CALL)
+        })
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect())
 }
+
+/// The PC's log line as a dialog's `svgScript` function starts, followed by the function's name.
+const DIALOG_CALL: &str = "svgScript_callFunction ";
 
 /// The PC's once-per-Present clear of the back buffer. Its other clear site, `0x50fa94`, clears a capture target or
 /// the startup screen; marie's capture passes are left out of the diff too.
@@ -192,6 +198,12 @@ fn window_fill(window: &Value) -> Option<u32> {
     Some((scaled << 24) | (color & 0x00ff_ffff))
 }
 
+/// The dialog function a PC `log` event starts, if any.
+fn dialog_call(event: &Value) -> Option<String> {
+    let text = event["text"].as_str()?;
+    text.strip_prefix(DIALOG_CALL).map(str::to_owned)
+}
+
 /// A PC script call's name and the engine ms it ran at.
 type PcCall = (String, i64);
 
@@ -208,6 +220,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
         let frame = event["frame"].as_i64().unwrap_or(-1);
         match event["ev"].as_str() {
             Some("script_call") => pending.push(event["name"].as_str().unwrap_or("").to_owned()),
+            Some("log") => pending.extend(dialog_call(&event)),
             Some("dl_quad") => {
                 glyph_quads.insert((frame, event["order"].as_i64().unwrap_or(-1)), event);
             }
@@ -288,7 +301,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
             Frame {
                 ms,
                 quads,
-                unmerged: Vec::new(),
+                ..Frame::default()
             }
         })
         .collect();
@@ -474,7 +487,9 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
         let name = event["name"].as_str().unwrap_or("").to_owned();
         match event["k"].as_str() {
             Some("label") => label = name,
-            Some("call") => calls.push((name, event["t"].as_i64().unwrap_or(0), label.clone())),
+            Some("call" | "dialog_call") => {
+                calls.push((name, event["t"].as_i64().unwrap_or(0), label.clone()));
+            }
             _ => {}
         }
     }
@@ -992,7 +1007,8 @@ mod tests {
     }
 
     /// A logo at window alpha 0.01 under the PC's later clock, anchored on the script calls both runs made: the
-    /// picture's colour comes from its window, and the frame after `_ms_clear` keeps its distance from that call.
+    /// picture's colour comes from its window, and the frames after `showLogo` and `_ms_clear` keep their distance
+    /// from those calls.
     #[test]
     fn window_alpha_and_script_call_anchors() {
         let pc = write(
@@ -1002,9 +1018,11 @@ mod tests {
                 r#"{"ev":"dl_window","frame":0,"window":"0x9","class":"Sprite3D","alpha":0.01,"color":"0xffffffff"}"#,
                 r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","window":"0x9","fvf":"0x102","blend":[1,5,6,1],"v":[[564,328,0,0,0],[716,392,0,1,1]]}"#,
                 r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                r#"{"ev":"log","text":"svgScript_callFunction showLogo"}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":6600}"#,
                 r#"{"ev":"script_call","name":"_ms_clear"}"#,
-                r#"{"ev":"dl_frame","frame":1,"ms":9000}"#,
-                r#"{"ev":"dl_frame","frame":2,"ms":9040}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":9000}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":9040}"#,
             ],
         );
         let marie = write(
@@ -1021,6 +1039,7 @@ mod tests {
             &[
                 r#"{"seq":0,"t":0,"k":"label","name":"main"}"#,
                 r#"{"seq":1,"t":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":1000,"k":"dialog_call","name":"showLogo"}"#,
                 r#"{"seq":2,"t":6500,"k":"label","name":"a0"}"#,
                 r#"{"seq":3,"t":6500,"k":"call","name":"_ms_clear"}"#,
             ],
@@ -1039,8 +1058,9 @@ mod tests {
             pairs,
             [
                 (0, 0, "main".to_owned()),
-                (1, 6500, "a0".to_owned()),
-                (2, 6540, "a0".to_owned())
+                (1, 1000, "main".to_owned()),
+                (2, 6500, "a0".to_owned()),
+                (3, 6540, "a0".to_owned())
             ]
         );
     }

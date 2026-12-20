@@ -28,6 +28,8 @@ pub struct Logo {
     start: Micros,
     /// When the script resumes, or the title shows.
     pub end: Micros,
+    /// Whether `showLogo` has started.
+    called: bool,
     /// Whether the scenario follows (`g_pro` clear) rather than the title.
     pub scenario: bool,
     /// What failed to load, reported once each.
@@ -44,9 +46,18 @@ impl Logo {
             start,
             end: start + Micros::from(title::OPEN_MS + title::LOGO_END_MS + close) * 1000,
             scenario,
+            called: false,
             reported: Vec::new(),
             layers: Vec::new(),
         }
+    }
+
+    /// Whether `showLogo` starts at `time`: true once, on the first frame at or after [`title::OPEN_MS`].
+    pub fn calls_show_logo(&mut self, time: Micros) -> bool {
+        let due = time >= self.start + Micros::from(title::OPEN_MS) * 1000;
+        let starts = due && !self.called;
+        self.called |= due;
+        starts
     }
 
     /// [`title::LOGO_PHASE`]'s pictures at `time`, bottom first, each once resident. A failed load joins `missing`
