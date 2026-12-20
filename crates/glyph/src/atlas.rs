@@ -60,6 +60,11 @@ impl Atlas {
         self.slots.get(&code).copied()
     }
 
+    /// Every packed glyph's code point and slot.
+    pub fn slots(&self) -> impl Iterator<Item = (u32, Slot)> + '_ {
+        self.slots.iter().map(|(&code, &slot)| (code, slot))
+    }
+
     /// Packs `code`'s bitmap, or returns `None` when the atlas has no room left for it.
     pub fn insert(&mut self, code: u32, bitmap: &Bitmap) -> Option<Slot> {
         if let Some(slot) = self.get(code) {

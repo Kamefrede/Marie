@@ -787,6 +787,12 @@ impl Window {
         Ok(())
     }
 
+    /// The atlas texture the shown quads sample, and the atlas packed into it.
+    #[must_use]
+    pub const fn atlas(&self) -> (TextureId, &glyph::Atlas) {
+        (self.atlases[self.front], &self.typesetter.atlas)
+    }
+
     /// Adds the shown page's quads, as far as `reveal` shows them, and the name plate's at `name_alpha` to the frame's
     /// display pass, each glyph [`edged`] in [`colours`] of [`Window::colour`] (recorder-wine-15: the PC draws both
     /// with a white fill and a black edge, mode 0).
@@ -939,6 +945,12 @@ impl Labels {
             placed: Vec::new(),
             glyphs: Vec::new(),
         })
+    }
+
+    /// The labels' atlas texture and the atlas packed into it.
+    #[must_use]
+    pub const fn atlas(&self) -> (TextureId, &glyph::Atlas) {
+        (self.texture, &self.typesetter.atlas)
     }
 
     /// Adds `labels` to the frame's display pass, typesetting them when their texts or boxes changed. The atlas

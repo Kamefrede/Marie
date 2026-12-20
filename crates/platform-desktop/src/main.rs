@@ -17,8 +17,12 @@
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
+//! `--drawlist <file> --at-ms <times>` writes the draw list at each engine time in the PC recorder's `dl_quad` and
+//! `dl_frame` records (research/drawlist.md), with every picture load finished on the frame that asks for it so the
+//! same time gives the same list on every run; the run stops after the last time.
 
 mod archives;
+mod drawlist;
 mod movie;
 mod reveal;
 mod sound;
@@ -57,6 +61,9 @@ const AREA_HEIGHT: f32 = 540.0;
 const FONT_SIZE: i32 = 20;
 /// A decoded tile in CPU memory, waiting for the frame thread to upload it.
 struct Pixels {
+    /// What the texture holds, as the draw list names it: `dzi:<file>#<level>/<tile>`, `png:<file>`,
+    /// `movie:<file>` or `mask:<file>`.
+    name: String,
     rgba: Vec<u8>,
     x: u32,
     y: u32,
@@ -126,6 +133,11 @@ struct Loader {
     frame: u64,
     /// Every resident movie by the texture it draws into.
     movies: HashMap<TextureId, Player>,
+    /// Every uploaded texture's [`Pixels::name`].
+    names: HashMap<TextureId, String>,
+    /// Set when a load must finish on the frame that asks for it, so every run of the same engine time draws the same
+    /// list.
+    sync: bool,
 }
 
 impl Loader {
@@ -172,21 +184,16 @@ impl Loader {
             ahead: false,
             frame: 0,
             movies: HashMap::new(),
+            names: HashMap::new(),
+            sync: false,
         }
     }
 
     /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new. None when a
     /// lookahead asks for a new picture past the budget.
     fn poll(&mut self, job: Job) -> Option<&Slot> {
-        while let Ok((key, decoded)) = self.done.try_recv() {
-            let slot = match decoded.and_then(|decoded| self.upload(&key, decoded)) {
-                Ok(slot) => slot,
-                Err(error) => {
-                    self.residency.failed(&key);
-                    Slot::Failed(error)
-                }
-            };
-            self.slots.insert(key, slot);
+        while let Ok(done) = self.done.try_recv() {
+            self.finish(done);
         }
         let key = job.key();
         if self.ahead {
@@ -205,7 +212,28 @@ impl Loader {
             };
             self.slots.insert(key.clone(), slot);
         }
+        while self.sync && matches!(self.slots.get(&key), Some(Slot::Loading)) {
+            let Ok(done) = self.done.recv() else {
+                self.slots.insert(
+                    key.clone(),
+                    Slot::Failed("the decode workers have stopped".to_owned()),
+                );
+                break;
+            };
+            self.finish(done);
+        }
         self.slots.get(&key)
+    }
+
+    fn finish(&mut self, (key, decoded): (String, Result<Decoded, String>)) {
+        let slot = match decoded.and_then(|decoded| self.upload(&key, decoded)) {
+            Ok(slot) => slot,
+            Err(error) => {
+                self.residency.failed(&key);
+                Slot::Failed(error)
+            }
+        };
+        self.slots.insert(key, slot);
     }
 
     /// Ends `frame`: pictures past the budget that `engine` no longer draws are evicted.
@@ -220,6 +248,7 @@ impl Loader {
     fn free(&mut self, completed: u64) {
         for texture in self.residency.fenced(completed) {
             self.movies.remove(&texture);
+            self.names.remove(&texture);
             self.renderer.free(texture);
         }
     }
@@ -228,6 +257,7 @@ impl Loader {
         if key.starts_with("mask:") {
             let tile = decoded.tiles.first().ok_or("a mask with no pixels")?;
             let mask = self.renderer.upload(tile.width, tile.height, &tile.rgba)?;
+            self.names.insert(mask, tile.name.clone());
             self.residency
                 .insert(key, decoded.vita_bytes, vec![mask], self.frame);
             return Ok(Slot::Mask(mask));
@@ -239,6 +269,7 @@ impl Loader {
             let texture = self
                 .renderer
                 .upload(first.width, first.height, &first.rgba)?;
+            self.names.insert(texture, first.name.clone());
             let length = movie.period;
             self.movies.insert(texture, Player::start(movie));
             Content::Movie {
@@ -256,8 +287,10 @@ impl Loader {
         } else {
             let mut tiles = Vec::with_capacity(decoded.tiles.len());
             for tile in decoded.tiles {
+                let texture = self.renderer.upload(tile.width, tile.height, &tile.rgba)?;
+                self.names.insert(texture, tile.name);
                 tiles.push(Tile {
-                    texture: self.renderer.upload(tile.width, tile.height, &tile.rgba)?,
+                    texture,
                     x: tile.x,
                     y: tile.y,
                     width: tile.width,
@@ -354,7 +387,12 @@ fn decode(
                 fill: None,
                 movie: None,
                 vita_bytes: vita_rgba_bytes(image.width, image.height),
-                tiles: vec![whole(rgba, image.width, image.height)],
+                tiles: vec![whole(
+                    format!("mask:{path}"),
+                    rgba,
+                    image.width,
+                    image.height,
+                )],
                 scale: [1.0; 2],
                 offset: [0.0, 0.0],
             })
@@ -362,8 +400,9 @@ fn decode(
     }
 }
 
-fn whole(rgba: &[u8], width: u32, height: u32) -> Pixels {
+fn whole(name: String, rgba: &[u8], width: u32, height: u32) -> Pixels {
     Pixels {
+        name,
         rgba: rgba.to_vec(),
         x: 0,
         y: 0,
@@ -386,7 +425,7 @@ fn decode_picture(
         Kind::Png => {
             let image = codec::decode_png(&read(vfs, &path)?, rgba)
                 .map_err(|error| format!("{path}: {error}"))?;
-            let tile = whole(rgba, image.width, image.height);
+            let tile = whole(format!("png:{path}"), rgba, image.width, image.height);
             let bytes = vita_rgba_bytes(image.width, image.height);
             Ok(fit(
                 vec![tile],
@@ -408,7 +447,7 @@ fn decode_picture(
                 .ok_or_else(|| format!("{path} is not in data4"))?;
             let movie = Movie::open(EntryReader::new(Arc::clone(vfs), entry), rgba)
                 .map_err(|error| format!("{path}: {error}"))?;
-            let tile = whole(rgba, movie.width, movie.height);
+            let tile = whole(format!("movie:{path}"), rgba, movie.width, movie.height);
             let bytes = vita_rgba_bytes(movie.width, movie.height);
             let [width, height] = [movie.width, movie.height].map(to_f32);
             let mut decoded = fit(vec![tile], bytes, width, height);
@@ -519,7 +558,7 @@ fn decode_unit(
         Some("png") => {
             let image = codec::decode_png(&read(vfs, &found)?, rgba)
                 .map_err(|error| format!("{found}: {error}"))?;
-            let tile = whole(rgba, image.width, image.height);
+            let tile = whole(format!("png:{found}"), rgba, image.width, image.height);
             let bytes = vita_rgba_bytes(image.width, image.height);
             Ok(unit(vec![tile], bytes, image.width, image.height))
         }
@@ -565,6 +604,7 @@ fn decode_dzi(
                 .next()
                 .ok_or_else(|| format!("{path}: pack ends before tile {name}"))?;
             pixels.push(Pixels {
+                name: format!("dzi:{path}#{LEVEL}/{name}"),
                 rgba: tile.texels,
                 x,
                 y,
@@ -581,6 +621,7 @@ fn decode_dzi(
         .map_err(|error| format!("{stem}: {error}"))?;
         vita_bytes += vita_rgba_bytes(image.width, image.height);
         pixels.push(Pixels {
+            name: format!("dzi:{path}#{LEVEL}/{name}"),
             rgba: rgba.clone(),
             x,
             y,
@@ -776,6 +817,12 @@ fn run(
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let mut text = TextLog::new(read(&vfs, FONT)?.into(), out, &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
+    loader.sync = options.drawlist.is_some();
+    let mut recorder = options
+        .drawlist
+        .as_ref()
+        .map(|(path, times)| drawlist::Recorder::new(path, times.clone()))
+        .transpose()?;
     let mut writer = trace_writer(&exec, out)?;
     let mut engine = start(&exec, white, options, &mut loader)?;
     let mut save_at = options.save_at.clone();
@@ -785,6 +832,9 @@ fn run(
     let end = loop {
         if engine.frame >= max_frames {
             break "frame limit".to_owned();
+        }
+        if recorder.as_ref().is_some_and(drawlist::Recorder::done) {
+            break "every --at-ms time written".to_owned();
         }
         let frame = engine.frame;
         writer.set_time(engine::frame_time(frame) / 1000, frame);
@@ -805,7 +855,18 @@ fn run(
         loader.play_movies(engine.scene.movie_frames(engine::frame_time(frame)))?;
         sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
+        let scene_quads = list
+            .passes
+            .iter()
+            .rfind(|pass| pass.target == Target::Display)
+            .map_or(0, |pass| pass.quads.len());
         text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
+        if let Some(recorder) = &mut recorder {
+            let glyphs = text.glyph_codes();
+            recorder.frame(frame, &engine.scene, &list, scene_quads, |quad| {
+                name_quad(quad, white, &loader.names, &glyphs)
+            })?;
+        }
         text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
         loader.renderer.submit(&list)?;
         if let Some(completed) = frame.checked_sub(1) {
@@ -822,36 +883,7 @@ fn run(
             let rgba = loader.renderer.read_frame()?;
             write_ppm(&out.join(format!("shot-{frame}.ppm")), &rgba)?;
         }
-        let time = engine::frame_time(frame);
-        let ended = engine.changes[written..]
-            .iter()
-            .take_while(|change| change.end <= time && change.frame < frame)
-            .count();
-        if ended == 0 {
-            continue;
-        }
-        let rgba = loader.renderer.read_frame()?;
-        for change in &engine.changes[written..written + ended] {
-            let display = list
-                .passes
-                .iter()
-                .filter(|pass| pass.target == Target::Display);
-            let quads: usize = display.map(|pass| pass.quads.len()).sum();
-            let layers = engine.scene.layers.len();
-            println!(
-                "change {written} at frame {} ({}): shown frame {frame}, {layers} layers, {quads} display quads, \
-                 rgba fnv {:016x}",
-                change.frame,
-                if change.src == "black" {
-                    "fill"
-                } else {
-                    "picture"
-                },
-                trace::fnv1a64(&rgba)
-            );
-            write_ppm(&out.join(format!("change-{written}.ppm")), &rgba)?;
-            written += 1;
-        }
+        write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
     };
     let boxes = engine.text_boxes();
     engine
@@ -859,11 +891,88 @@ fn run(
         .push((std::mem::take(&mut engine.page), engine.align, boxes));
     text.pages(&exec, &mut engine.pages)?;
     writer.finish().map_err(|error| error.to_string())?;
+    if let Some(recorder) = recorder {
+        recorder.finish()?;
+    }
     frames.flush().map_err(|error| error.to_string())?;
     println!("{} text pages in text.jsonl", text.pages);
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
+}
+
+/// A quad's texture by what it holds: a loaded picture's [`Pixels::name`], `fill` for the white texture fills tint,
+/// `glyph:<code point>` for a glyph atlas cell.
+fn name_quad(
+    quad: &gfx::Quad,
+    white: TextureId,
+    names: &HashMap<TextureId, String>,
+    glyphs: &HashMap<(TextureId, [u32; 2]), u32>,
+) -> Option<String> {
+    let gfx::Source::Texture(texture) = quad.source else {
+        return None;
+    };
+    if texture == white {
+        return Some("fill".to_owned());
+    }
+    if let Some(name) = names.get(&texture) {
+        return Some(name.clone());
+    }
+    let cell = [quad.uv[0], quad.uv[1]].map(|uv| {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "atlas texels, below 2^24"
+        )]
+        let texel = (uv * to_f32(scene::text::ATLAS_SIZE)).round() as u32;
+        texel
+    });
+    glyphs
+        .get(&(texture, cell))
+        .map(|code| format!("glyph:{code}"))
+}
+
+/// Prints and writes, as `change-N.ppm`, the frame each picture change ended on, for the changes that ended by the
+/// frame `engine` last stepped, which drew `list`.
+fn write_changes(
+    engine: &Engine<'_>,
+    list: &DrawList,
+    renderer: &mut render_wgpu::Renderer,
+    out: &Path,
+    written: &mut usize,
+) -> Result<(), String> {
+    let frame = engine.frame - 1;
+    let time = engine::frame_time(frame);
+    let ended = engine.changes[*written..]
+        .iter()
+        .take_while(|change| change.end <= time && change.frame < frame)
+        .count();
+    if ended == 0 {
+        return Ok(());
+    }
+    let rgba = renderer.read_frame()?;
+    for change in &engine.changes[*written..*written + ended] {
+        let display = list
+            .passes
+            .iter()
+            .filter(|pass| pass.target == Target::Display);
+        let quads: usize = display.map(|pass| pass.quads.len()).sum();
+        let layers = engine.scene.layers.len();
+        println!(
+            "change {written} at frame {} ({}): shown frame {frame}, {layers} layers, {quads} display quads, \
+             rgba fnv {:016x}",
+            change.frame,
+            if change.src == "black" {
+                "fill"
+            } else {
+                "picture"
+            },
+            trace::fnv1a64(&rgba)
+        );
+        write_ppm(&out.join(format!("change-{written}.ppm")), &rgba)?;
+        *written += 1;
+    }
+    Ok(())
 }
 
 /// The engine at first boot, or from the save `--load` names, in the run's mode.
@@ -954,6 +1063,18 @@ impl TextLog {
             logged_name: None,
             reveal: reveal::RevealLog::default(),
         })
+    }
+
+    /// Each glyph the shown text and choice labels sample, by atlas texture and cell origin.
+    fn glyph_codes(&self) -> HashMap<(TextureId, [u32; 2]), u32> {
+        [self.window.atlas(), self.labels.atlas()]
+            .into_iter()
+            .flat_map(|(texture, atlas)| {
+                atlas
+                    .slots()
+                    .map(move |(code, slot)| ((texture, [slot.x, slot.y]), code))
+            })
+            .collect()
     }
 
     fn pages(
@@ -1208,7 +1329,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--drawlist <file> --at-ms <ms,...|from..to[:step]>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1218,6 +1339,8 @@ struct Options {
     play: bool,
     save_at: Option<(u64, PathBuf)>,
     load: Option<PathBuf>,
+    /// `--drawlist` and `--at-ms`: where the records go and the engine times in ms.
+    drawlist: Option<(PathBuf, Vec<u64>)>,
 }
 
 fn g_pro(save: &Path) -> Result<bool, String> {
@@ -1279,6 +1402,16 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 };
                 options.save_at = Some((frame, PathBuf::from(path)));
+                args = rest;
+            }
+            [flag, path, at, times, rest @ ..] if flag == "--drawlist" && at == "--at-ms" => {
+                match drawlist::parse_times(times) {
+                    Ok(times) => options.drawlist = Some((PathBuf::from(path), times)),
+                    Err(error) => {
+                        eprintln!("{error}");
+                        return ExitCode::FAILURE;
+                    }
+                }
                 args = rest;
             }
             [flag, path, rest @ ..] if flag == "--load" => {
