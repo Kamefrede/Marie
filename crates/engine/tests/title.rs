@@ -34,10 +34,10 @@ const SVG: &str = "<svg width='640px' height='360px'>
 struct Title;
 
 const LOGO_TEXTURE: u32 = 4;
-/// `showLogo` ends 6 s after the dialog opens on frame 0.
-const LOGO_END_FRAME: u64 = 180;
-/// The first frame at or after 6.508 s: the logo's end and the dialog's 508 ms close.
-const SCENARIO_FRAME: u64 = 196;
+/// `showLogo` starts 1 s after the dialog opens on frame 0 and ends 6 s later.
+const LOGO_END_FRAME: u64 = 210;
+/// The first frame at or after 7.508 s: the logo's end and the dialog's 508 ms close.
+const SCENARIO_FRAME: u64 = 226;
 
 impl Pictures for Title {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
@@ -314,15 +314,18 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
 
     assert_eq!(engine.page, [7], "f stays 0, so r_0 runs the prologue");
     assert_eq!(engine.missing, []);
-    // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it, half in at 1.5 s, whole, half out at 4.5 s,
-    // gone from 5 s through the close.
+    // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it through the 1 s opening and showLogo's first
+    // second, half in 100 ms into its easeOutExpo fade from 2 s, whole, half out 100 ms after 5 s, gone from 6 s
+    // through the close.
     let at = |frame: usize| opacities[frame].map(|opacity| (opacity * 1000.0).round() / 1000.0);
     assert_eq!(at(0), Some(0.01));
-    assert_eq!(at(45), Some(0.505));
-    assert_eq!(at(90), Some(1.0));
-    assert_eq!(at(135), Some(0.5));
-    assert_eq!(at(150), None);
-    assert_eq!(at(195), None);
+    assert_eq!(at(60), Some(0.01));
+    assert_eq!(at(63), Some(0.505));
+    assert_eq!(at(120), Some(1.0));
+    assert_eq!(at(150), Some(1.0));
+    assert_eq!(at(153), Some(0.499));
+    assert_eq!(at(180), None);
+    assert_eq!(at(225), None);
     // The logo's layer: x 564, y 328 of 1280x720 under scale(0.8), times 960/1024, y 2 px down.
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.step(&mut Ignore, &mut Title).unwrap();

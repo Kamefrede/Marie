@@ -113,6 +113,12 @@ pub const LOGO_RECT: Rect = Rect {
     height: 64.0,
 };
 
+/// From the dialog's opening to `showLogo`, in ms.
+///
+/// The engine's opening transition (`EFFECT_overlap`) runs this long once `title.svg` is loaded, then calls
+/// `showLogo` (PC drawlist-1/3/4 runs: `setFocus` to `showLogo` 1,008-1,030 ms).
+pub const OPEN_MS: u32 = 1000;
+
 /// When `showLogo` ends, in ms from its start.
 pub const LOGO_END_MS: u32 = 6000;
 
@@ -122,19 +128,32 @@ pub const LOGO_END_MS: u32 = 6000;
 /// Showing the title instead follows at once.
 pub const LOGO_CLOSE_MS: u32 = 508;
 
-/// `brand_logo`'s alpha `ms` into `showLogo`. `onLoad` sets it to 0.01, as 0 would skip loading it; it tweens to 1 from
-/// 1 s to 2 s and to 0 from 4 s to 5 s. **Assumed** linear: the tweens' easing is not read.
+/// The alpha `initItem` gives every picture: 0 would skip loading it.
+pub const HIDDEN: f32 = 0.01;
+
+/// Tweener's default transition, `easeOutExpo`, in the caurina form the PC runs: `t` ms of `d` move `b` by `c`. The
+/// 1.001 factor is the PC's (each logged logo alpha solves to a whole-ms `t` only with it).
+#[must_use]
+pub fn ease_out_expo(t: u32, b: f32, c: f32, d: u32) -> f32 {
+    if t >= d {
+        return b + c;
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "tween times are under a minute of ms"
+    )]
+    let progress = 1.0 - (-10.0 * t as f32 / d as f32).exp2();
+    (c * 1.001).mul_add(progress, b)
+}
+
+/// `brand_logo`'s alpha `ms` into `showLogo`: `initItem`'s [`HIDDEN`] until its tweens, to 1 over 1-2 s and to 0
+/// over 4-5 s, both `easeOutExpo`.
 #[must_use]
 pub fn logo_opacity(ms: u32) -> f32 {
-    const HIDDEN: f32 = 0.01;
-    #[allow(clippy::cast_precision_loss, reason = "a ramp spans under 1000 ms")]
-    let ramp = |from: u32| (ms - from) as f32 / 1000.0;
     match ms {
         0..1000 => HIDDEN,
-        1000..2000 => (1.0 - HIDDEN).mul_add(ramp(1000), HIDDEN),
-        2000..4000 => 1.0,
-        4000..5000 => 1.0 - ramp(4000),
-        _ => 0.0,
+        1000..4000 => ease_out_expo(ms - 1000, HIDDEN, 1.0 - HIDDEN, 1000),
+        _ => ease_out_expo(ms - 4000, 1.0, -1.0, 1000).max(0.0),
     }
 }
 
@@ -182,11 +201,24 @@ mod tests {
     }
 
     #[test]
-    fn the_logo_fades_in_from_one_second_and_out_by_five() {
-        assert!((logo_opacity(0) - 0.01).abs() < 1e-6);
-        assert!((logo_opacity(1500) - 0.505).abs() < 1e-6);
+    fn the_logo_follows_the_pcs_logged_alphas() {
+        // PC drawlist-3 run-2 logo window alphas, at ms since each tween's start (2,633.9 and 5,633.3 ms after `run`).
+        let fade_in = [
+            (1, 0.0168),
+            (8, 0.0635),
+            (100, 0.5055),
+            (266, 0.8442),
+            (839, 0.9982),
+        ];
+        for (t, alpha) in fade_in {
+            assert!((logo_opacity(1000 + t) - alpha).abs() < 5e-4, "in +{t}");
+        }
+        let fade_out = [(3, 0.9794), (75, 0.5942), (555, 0.0204), (843, 0.0019)];
+        for (t, alpha) in fade_out {
+            assert!((logo_opacity(4000 + t) - alpha).abs() < 5e-4, "out +{t}");
+        }
+        assert!((logo_opacity(0) - HIDDEN).abs() < 1e-6);
         assert!((logo_opacity(3000) - 1.0).abs() < 1e-6);
-        assert!((logo_opacity(4500) - 0.5).abs() < 1e-6);
         assert!(logo_opacity(5000).abs() < 1e-6);
     }
 

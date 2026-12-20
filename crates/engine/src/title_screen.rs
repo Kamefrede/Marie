@@ -23,8 +23,10 @@ const G_EX: bool = false;
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
 
-/// `showLogo` while it runs: `title.nut` shows it each time the title dialog opens, on a black screen.
+/// The title dialog from its opening through `showLogo`: `title.nut` shows the logo each time the dialog opens, on a
+/// black screen.
 pub struct Logo {
+    /// When the dialog opened; `showLogo` starts [`title::OPEN_MS`] later.
     start: Micros,
     /// When the script resumes, or the title shows.
     pub end: Micros,
@@ -41,7 +43,7 @@ impl Logo {
         let close = if scenario { title::LOGO_CLOSE_MS } else { 0 };
         Self {
             start,
-            end: start + Micros::from(title::LOGO_END_MS + close) * 1000,
+            end: start + Micros::from(title::OPEN_MS + title::LOGO_END_MS + close) * 1000,
             scenario,
             reported: false,
             layer: None,
@@ -57,7 +59,9 @@ impl Logo {
         missing: &mut Vec<(u64, String)>,
     ) -> Option<&Layer> {
         let ms = u32::try_from((time - self.start) / 1000).unwrap_or(u32::MAX);
-        let opacity = title::logo_opacity(ms);
+        let opacity = ms
+            .checked_sub(title::OPEN_MS)
+            .map_or(title::HIDDEN, title::logo_opacity);
         self.layer = match pictures.screen_picture(LOGO) {
             Ok(Some(picture)) if opacity > 0.0 => {
                 let rect = title::LOGO_RECT;
