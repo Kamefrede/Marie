@@ -91,14 +91,15 @@ impl Recorder {
         self.next == self.times.len()
     }
 
-    /// Writes every requested time that frame `frame` shows. `count` gives a movie texture's packet count at a clock.
+    /// Writes every requested time that frame `frame` shows, and returns each with its list. `count` gives a movie
+    /// texture's packet count at a clock.
     pub fn frame<S, W>(
         &mut self,
         frame: u64,
         shown: &Shown<'_, S, W>,
         count: impl Fn(TextureId, u64, bool) -> Result<Option<u64>, String>,
         name: impl Fn(&Quad) -> Option<String>,
-    ) -> Result<(), String>
+    ) -> Result<Vec<(u64, DrawList)>, String>
     where
         S: Fn(u64, u64, u64) -> Scene,
         W: Fn(u64, u64) -> Vec<Quad>,
@@ -110,6 +111,7 @@ impl Recorder {
             .rfind(|pass| pass.target == Target::Display)
             .map_or(&[][..], |pass| &pass.quads[shown.scene_quads..]);
         let labels = text.get(shown.window_quads..).unwrap_or_default();
+        let mut written = Vec::new();
         while let Some(&[time, prev, prevprev]) = self.times.get(self.next) {
             if engine::frame_at(time) > frame {
                 break;
@@ -148,8 +150,9 @@ impl Recorder {
                 .write_all(self.lines.as_bytes())
                 .map_err(|error| error.to_string())?;
             self.lines.clear();
+            written.push((time, at));
         }
-        Ok(())
+        Ok(written)
     }
 
     pub fn finish(mut self) -> Result<(), String> {
@@ -179,5 +182,59 @@ mod tests {
         assert!(parse_times("1@2@3@4").is_err());
         assert!(parse_times("1.2345").is_err());
         assert!(parse_times("1.-5").is_err());
+    }
+
+    #[test]
+    fn each_time_returns_the_list_it_wrote() {
+        let path =
+            std::env::temp_dir().join(format!("marie-drawlist-{}.jsonl", std::process::id()));
+        let mut recorder = Recorder::new(
+            &path,
+            vec![[40_000, 30_000, 20_000], [50_000, 40_000, 30_000]],
+        )
+        .unwrap();
+        let window = Quad {
+            source: Source::Texture(TextureId(7)),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            corners: [[0.0, 0.0], [0.0, 8.0], [8.0, 0.0], [8.0, 8.0]],
+            colour: [1.0; 4],
+            program: gfx::Program::Texture,
+            blend: gfx::Blend::Alpha,
+        };
+        let scene = Scene {
+            white: TextureId(0),
+            layers: Vec::new(),
+            overlap: None,
+            effect: None,
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let list = scene.frame(engine::frame_time(1));
+        let shown = Shown {
+            list: &list,
+            scene_quads: 0,
+            window_quads: 0,
+            scene_at: |time, prev, prevprev| {
+                asked.borrow_mut().push([time, prev, prevprev]);
+                scene.clone()
+            },
+            window_at: |_, _| vec![window],
+        };
+
+        let written = recorder
+            .frame(1, &shown, |_, _, _| Ok(None), |_| None)
+            .unwrap();
+        recorder.finish().unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let expected = |time| {
+            let mut at = scene.frame(time);
+            at.passes.last_mut().unwrap().quads.push(window);
+            (time, at)
+        };
+        assert_eq!(written, vec![expected(40_000), expected(50_000)]);
+        assert_eq!(
+            *asked.borrow(),
+            vec![[40_000, 30_000, 20_000], [50_000, 40_000, 30_000]]
+        );
     }
 }

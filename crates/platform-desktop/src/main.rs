@@ -19,7 +19,8 @@
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
 //! `--drawlist <file> --at-ms <times>` writes the draw list at each engine time in the PC recorder's `dl_quad` and
 //! `dl_frame` records (research/drawlist.md), with every picture load finished on the frame that asks for it so the
-//! same time gives the same list on every run; the run stops after the last time. `--label <name>` plays that label
+//! same time gives the same list on every run; the run stops after the last time. With `--at-shots` each time's list is
+//! also drawn and written as `at-<us>.ppm`, the frame at that exact engine time. `--label <name>` plays that label
 //! where the first boot's scenario would start, with the same fresh state, as the PC recorder's `MARIE_RECORDER_LABEL`
 //! does, so both sides' draw lists of a label compare like for like.
 
@@ -868,7 +869,7 @@ fn run(
         text.pages(&exec, &mut engine.pages)?;
         let scene_quads = display_quads(&list);
         let window_quads = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
-        if let Some(recorder) = &mut recorder {
+        let at_lists = if let Some(recorder) = &mut recorder {
             let glyphs = text.glyph_codes();
             let movies = &loader.movies;
             let count = |texture, clock, once| {
@@ -886,8 +887,10 @@ fn run(
             };
             recorder.frame(frame, &shown, count, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
-            })?;
-        }
+            })?
+        } else {
+            Vec::new()
+        };
         text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
         loader.renderer.submit(&list)?;
         if let Some(completed) = frame.checked_sub(1) {
@@ -900,11 +903,8 @@ fn run(
             loader.residency.resident(),
             engine.times,
         )?;
-        if options.shots.contains(&frame) {
-            let rgba = loader.renderer.read_frame()?;
-            write_ppm(&out.join(format!("shot-{frame}.ppm")), &rgba)?;
-        }
         write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
+        write_shots(options, frame, &at_lists, &mut loader.renderer, out)?;
     };
     let boxes = engine.text_boxes();
     engine
@@ -920,6 +920,31 @@ fn run(
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
+}
+
+/// Writes frame `frame` as `shot-<frame>.ppm` when `--shots` names it, then, with `--at-shots`, draws each `--at-ms`
+/// time's list and writes it as `at-<us>.ppm`. Called after the frame's own list, so a capture the frame takes is the
+/// one its later times sample.
+fn write_shots(
+    options: &Options,
+    frame: u64,
+    at_lists: &[(u64, DrawList)],
+    renderer: &mut render_wgpu::Renderer,
+    out: &Path,
+) -> Result<(), String> {
+    if options.shots.contains(&frame) {
+        let rgba = renderer.read_frame()?;
+        write_ppm(&out.join(format!("shot-{frame}.ppm")), &rgba)?;
+    }
+    if !options.at_shots {
+        return Ok(());
+    }
+    for (time, at) in at_lists {
+        renderer.submit(at)?;
+        let rgba = renderer.read_frame()?;
+        write_ppm(&out.join(format!("at-{time}.ppm")), &rgba)?;
+    }
+    Ok(())
 }
 
 /// A quad's texture by what it holds: a loaded picture's [`Pixels::name`], `fill` for the white texture fills tint,
@@ -1387,12 +1412,14 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev[@prevprev]],...|from..to[:step]>] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev[@prevprev]],...|from..to[:step]> [--at-shots]] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
     global: Option<PathBuf>,
     shots: Vec<u64>,
+    /// `--at-shots`: draw each `--at-ms` time's list and write the frame.
+    at_shots: bool,
     inputs: Vec<(u64, Input)>,
     play: bool,
     save_at: Option<(u64, PathBuf)>,
@@ -1470,6 +1497,10 @@ fn cli(mut args: &[String]) -> Result<(), String> {
             }
             [flag, label, rest @ ..] if flag == "--label" => {
                 options.label = Some(label.clone());
+                args = rest;
+            }
+            [flag, rest @ ..] if flag == "--at-shots" => {
+                options.at_shots = true;
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--play" => {
