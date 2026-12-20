@@ -16,7 +16,8 @@
 //! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
 //! since a coarse `--at-ms` step leaves tweens apart. `--times` prints those aligned times as an `--at-ms` list, so a
-//! second marie run can write exactly them. Times are kept in us: the PC's clock ticks in whole ms, marie's records
+//! second marie run can write exactly them, each as `ms@prev` with the PC's pass before it (the message window's elements land one
+//! pass late). Times are kept in us: the PC's clock ticks in whole ms, marie's records
 //! and frames fall between (frame 226 is at 7,533.333 ms), and a marie call's time is its frame's exact time.
 //! A PC frame with a `tween_tick` (the recorder logs the PC's tween pass in draw-list runs) takes that pass's update
 //! time, base + now, instead of its `Present` ms: the PC evaluates every tween of the frame at that time.
@@ -1220,7 +1221,9 @@ pub fn main(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Prints the marie times the PC frames align to, as one `--at-ms` list in ms with their fractions.
+/// Prints the marie times the PC frames align to, as one `--at-ms` list in ms with their fractions, each after `@`
+/// with the time of the PC's tween pass before it, kept at the PC's own gap: the message window's elements land one
+/// pass late.
 fn times(
     pc_path: &Path,
     marie_path: &Path,
@@ -1228,15 +1231,32 @@ fn times(
     offset: Option<i64>,
 ) -> Result<(), String> {
     let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace)?;
-    let mut list: Vec<i64> = aligned(&pc, &marie, &anchors, offset)?
-        .into_iter()
-        .map(|(_, us, _)| us)
+    let list = paired_times(&pc, &aligned(&pc, &marie, &anchors, offset)?);
+    println!("{}", list.join(","));
+    Ok(())
+}
+
+/// Each aligned time once, ascending, as `ms@prev` when the PC frame has one before it, else `ms`.
+fn paired_times(pc: &[Frame], aligned: &[(usize, i64, String)]) -> Vec<String> {
+    let mut list: Vec<(i64, Option<i64>)> = aligned
+        .iter()
+        .map(|&(index, us, _)| {
+            let gap = index
+                .checked_sub(1)
+                .map(|before| pc[index].us - pc[before].us);
+            (us, gap.map(|gap| (us - gap).max(0)))
+        })
         .collect();
     list.sort_unstable();
-    list.dedup();
-    let text: Vec<String> = list.into_iter().map(ms_text).collect();
-    println!("{}", text.join(","));
-    Ok(())
+    list.dedup_by_key(|(us, _)| *us);
+    list.into_iter()
+        .map(|(us, prev)| {
+            prev.map_or_else(
+                || ms_text(us),
+                |prev| format!("{}@{}", ms_text(us), ms_text(prev)),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1577,6 +1597,17 @@ mod tests {
         let times: Vec<i64> = frames.iter().map(|frame| frame.us).collect();
         assert_eq!(times, [990_000, 1_001_000, 1_020_000]);
         assert_eq!(calls, [("showLogo".to_owned(), 999_000)]);
+
+        let aligned = [
+            (0, 5_000, String::new()),
+            (1, 16_000, String::new()),
+            (2, 35_000, String::new()),
+        ];
+        assert_eq!(
+            paired_times(&frames, &aligned),
+            ["5", "16@5", "35@16"],
+            "each record names the PC's pass before it, at the PC's own gap"
+        );
     }
 
     /// `250_a` at its first tag (ef-4 run 1, frame 500): the picture's raw 1600x2400 vertices go through its window's

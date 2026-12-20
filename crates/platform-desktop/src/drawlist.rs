@@ -1,35 +1,53 @@
 //! `--drawlist <file> --at-ms <times>`: the draw list at exact engine times, in the PC recorder's record
 //! (research/drawlist.md). A time's list is the scene of the last frame at or before it, drawn at the time itself;
-//! the text the frame drew is laid over it unchanged.
+//! the text the frame drew is laid over it, the message window's art and page text faded for the time. A time may
+//! name the tween pass before it, `ms@prev`, as `drawlist-diff --times` prints the PC's: the window's elements land
+//! one pass late. Without one the pass before is one engine frame earlier.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
 
-use engine::Engine;
 use gfx::{DrawList, Quad, Source, Target, TextureId};
+use scene::Scene;
+
+/// What a frame drew, and how to draw its scene and its page text at a record's time and pass before.
+pub struct Shown<'a, S, W> {
+    pub list: &'a DrawList,
+    /// The scene quads the display pass starts with.
+    pub scene_quads: usize,
+    /// The page and name plate quads after them; the option texts follow.
+    pub window_quads: usize,
+    pub scene_at: S,
+    pub window_at: W,
+}
 
 pub struct Recorder {
     out: BufWriter<File>,
-    /// Requested engine times in us, ascending.
-    times: Vec<u64>,
+    /// Requested engine times in us, ascending, each with the time of the tween pass before it.
+    times: Vec<(u64, u64)>,
     next: usize,
     lines: String,
 }
 
 /// Engine times in us from `ms,ms,...` (each ms may carry a fraction, as `drawlist-diff --times` prints frame times
-/// such as 7533.333) or `from..to` (every whole ms between, both ends included) or `from..to:step`.
-pub fn parse_times(spec: &str) -> Result<Vec<u64>, String> {
-    let bad = || format!("--at-ms takes ms,ms,... or from..to[:step], not {spec}");
+/// such as 7533.333, and the time of the pass before it after `@`) or `from..to` (every whole ms between, both ends
+/// included) or `from..to:step`, each with the time of its pass before.
+pub fn parse_times(spec: &str) -> Result<Vec<(u64, u64)>, String> {
+    let bad = || format!("--at-ms takes ms[@prev],... or from..to[:step], not {spec}");
+    let before = |time: u64| time.saturating_sub(engine::frame_time(1));
     let Some((from, rest)) = spec.split_once("..") else {
         let mut times = spec
             .split(',')
-            .map(micros)
-            .collect::<Option<Vec<u64>>>()
+            .map(|pair| match pair.split_once('@') {
+                Some((time, prev)) => Some((micros(time)?, micros(prev)?)),
+                None => micros(pair).map(|time| (time, before(time))),
+            })
+            .collect::<Option<Vec<(u64, u64)>>>()
             .ok_or_else(bad)?;
         times.sort_unstable();
-        times.dedup();
+        times.dedup_by_key(|(time, _)| *time);
         return Ok(times);
     };
     let (to, step) = rest.split_once(':').unwrap_or((rest, "1"));
@@ -38,7 +56,7 @@ pub fn parse_times(spec: &str) -> Result<Vec<u64>, String> {
     };
     Ok((from..=to)
         .step_by(usize::try_from(step).map_err(|_| bad())?)
-        .map(|ms| ms * 1000)
+        .map(|ms| (ms * 1000, before(ms * 1000)))
         .collect())
 }
 
@@ -53,7 +71,7 @@ fn micros(ms: &str) -> Option<u64> {
 }
 
 impl Recorder {
-    pub fn new(path: &Path, times: Vec<u64>) -> Result<Self, String> {
+    pub fn new(path: &Path, times: Vec<(u64, u64)>) -> Result<Self, String> {
         let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             out: BufWriter::new(file),
@@ -67,23 +85,26 @@ impl Recorder {
         self.next == self.times.len()
     }
 
-    /// Writes every requested time that frame `frame` shows, its scene placed at the time itself. `list` is the frame's list, whose display pass holds
-    /// `scene_quads` scene quads and then the text's. `count` gives a movie texture's packet count at a clock.
-    pub fn frame(
+    /// Writes every requested time that frame `frame` shows. `count` gives a movie texture's packet count at a clock.
+    pub fn frame<S, W>(
         &mut self,
         frame: u64,
-        engine: &Engine,
-        list: &DrawList,
-        scene_quads: usize,
+        shown: &Shown<'_, S, W>,
         count: impl Fn(TextureId, u64, bool) -> Result<Option<u64>, String>,
         name: impl Fn(&Quad) -> Option<String>,
-    ) -> Result<(), String> {
-        let text = list
+    ) -> Result<(), String>
+    where
+        S: Fn(u64, u64) -> Scene,
+        W: Fn(u64, u64) -> Vec<Quad>,
+    {
+        let text = shown
+            .list
             .passes
             .iter()
             .rfind(|pass| pass.target == Target::Display)
-            .map_or(&[][..], |pass| &pass.quads[scene_quads..]);
-        while let Some(&time) = self.times.get(self.next) {
+            .map_or(&[][..], |pass| &pass.quads[shown.scene_quads..]);
+        let labels = text.get(shown.window_quads..).unwrap_or_default();
+        while let Some(&(time, prev)) = self.times.get(self.next) {
             if engine::frame_at(time) > frame {
                 break;
             }
@@ -91,19 +112,20 @@ impl Recorder {
             if engine::frame_at(time) < frame {
                 continue;
             }
-            let scene = engine.scene_at(time);
+            let scene = (shown.scene_at)(time, prev);
             let mut at = scene.frame(time);
             if let Some(display) = at
                 .passes
                 .iter_mut()
                 .rfind(|pass| pass.target == Target::Display)
             {
-                display.quads.extend_from_slice(text);
+                display.quads.extend((shown.window_at)(time, prev));
+                display.quads.extend_from_slice(labels);
             }
             let mut movies = HashMap::new();
             for (texture, clock, once) in scene.movie_clocks(time) {
-                if let Some(shown) = count(texture, clock, once)? {
-                    movies.insert(texture, shown);
+                if let Some(packets) = count(texture, clock, once)? {
+                    movies.insert(texture, packets);
                 }
             }
             trace::drawlist::write(&mut self.lines, frame, time, &at, |quad| {
@@ -136,10 +158,13 @@ mod tests {
     #[test]
     fn times_keep_their_fraction_of_a_ms() {
         assert_eq!(
-            parse_times("7533.333,100,7.5"),
-            Ok(vec![7500, 100_000, 7_533_333])
+            parse_times("7533.333@7525,100,7.5"),
+            Ok(vec![(7500, 0), (100_000, 66_667), (7_533_333, 7_525_000)])
         );
-        assert_eq!(parse_times("0..20:10"), Ok(vec![0, 10_000, 20_000]));
+        assert_eq!(
+            parse_times("0..40:20"),
+            Ok(vec![(0, 0), (20_000, 0), (40_000, 6667)])
+        );
         assert!(parse_times("1.2345").is_err());
         assert!(parse_times("1.-5").is_err());
     }

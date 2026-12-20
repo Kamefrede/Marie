@@ -78,7 +78,9 @@ fn tag_records_at(tag: &str, time: u64) -> Vec<String> {
     while engine.frame <= engine::frame_at(time) {
         engine.step(&mut Quiet, &mut Fixed).unwrap();
     }
-    let list = engine.scene_at(time).frame(time);
+    let list = engine
+        .scene_at(time, time.saturating_sub(engine::frame_time(1)))
+        .frame(time);
     let mut out = String::new();
     trace::drawlist::write(
         &mut out,

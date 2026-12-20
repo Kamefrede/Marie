@@ -23,8 +23,6 @@ const TOP: f32 = 2.0;
 const OPACITY: f32 = 0.7;
 /// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
 const FADE: Micros = 300_000;
-/// How late the frame elements' alphas land: one tween pass, one frame of a 60 Hz display.
-const PASS: Micros = 16_667;
 
 #[derive(Default)]
 pub struct MessageWindow {
@@ -136,13 +134,32 @@ impl MessageWindow {
         (alpha > 0.0).then_some((name, alpha))
     }
 
-    /// The frame art's alpha at engine time `time`, before [`OPACITY`]: the window's alpha now times element 4's, which
-    /// `0x6505c0` sets from the window's alpha a tween pass earlier and which inherits element 5's, set the same way
-    /// (drawlist-4 run-1: the drawn `novel_base` alpha is 0.7 `v[n-1]^2 v[n]` over the tween's values `v`). The fade
-    /// so starts slower than its easeOutSine.
-    fn art_alpha(&self, time: Micros) -> f32 {
-        let late = self.fade.alpha(time.saturating_sub(PASS), out_sine);
+    /// The frame art's alpha at engine time `time`, before [`OPACITY`], when the tween pass before ran at `prev`: the
+    /// window's alpha now times element 4's, which `0x6505c0` sets from the window's alpha at the pass before and which
+    /// inherits element 5's, set the same way (drawlist-4 run-1: the drawn `novel_base` alpha is 0.7 `v[n-1]^2 v[n]`
+    /// over the tween's values `v`). The fade so starts slower than its easeOutSine. The PC's pass is one of its
+    /// frames, so the lag is one frame of whatever engine runs.
+    fn art_alpha(&self, time: Micros, prev: Micros) -> f32 {
+        let late = self.fade.alpha(prev, out_sine);
         self.fade.alpha(time, out_sine) * late * late
+    }
+
+    /// The page text's alpha at engine time `time`, the tween pass before at `prev`: the text window's own alpha, set
+    /// one pass late as the frame elements', times the window's alpha now (drawlist-4 run-1: `RICHTEXT3D` draws at
+    /// `v[n-1] v[n]`).
+    #[must_use]
+    pub fn text_alpha(&self, time: Micros, prev: Micros) -> f32 {
+        self.fade.alpha(prev, out_sine) * self.fade.alpha(time, out_sine)
+    }
+
+    /// The frame art [`Self::draw`] last drew, faded for engine time `time` and the pass before at `prev`, for a draw
+    /// list record between frames.
+    pub fn faded_at(&self, time: Micros, prev: Micros) -> impl Iterator<Item = Layer> + '_ {
+        let alpha = self.art_alpha(time, prev);
+        self.layers.iter().map(move |layer| Layer {
+            opacity: Tween::constant(layer.opacity.to * alpha),
+            ..layer.clone()
+        })
     }
 
     /// Whether the window is shown or showing.
@@ -151,20 +168,26 @@ impl MessageWindow {
         self.fade.shown
     }
 
-    /// The frame art `window` shows on frame `frame` at engine time `time`, bottom first, at the window's alpha:
-    /// none once it is hidden or while `allowed` is false. Pictures still loading are left out; failures join
-    /// `missing` once.
+    /// The frame art `window` shows on frame `frame` at engine time `time`, the frame before at `prev`, bottom first,
+    /// at the window's alpha: none once it is hidden or while `allowed` is false. Pictures still loading are left out;
+    /// failures join `missing` once.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the frame's times, look, gate and loaders"
+    )]
     pub fn draw(
         &mut self,
         frame: u64,
         time: Micros,
+        prev: Micros,
         window: &Window,
         allowed: bool,
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        let alpha = self.art_alpha(time);
-        if alpha <= 0.0 || !allowed {
+        let alpha = self.art_alpha(time, prev);
+        // A show's first frame keeps its art at alpha 0: a record between it and the next frame fades it in.
+        if !allowed || (alpha <= 0.0 && !self.fade.shown) {
             self.complete = None;
             self.layers.clear();
             return &self.layers;
@@ -398,7 +421,15 @@ mod tests {
         window.show(true, 0);
         let mut draw = |frame, look: &Window, pictures: &mut Loading| {
             window
-                .draw(frame, 300_000, look, !look.hidden, pictures, &mut missing)
+                .draw(
+                    frame,
+                    300_000,
+                    266_667,
+                    look,
+                    !look.hidden,
+                    pictures,
+                    &mut missing,
+                )
                 .len()
         };
 
@@ -566,26 +597,80 @@ mod tests {
         let look = Window::default();
         window.show(true, 0);
 
-        let mut opacity = |window: &mut MessageWindow, frame, time, pictures: &mut Loading| {
-            window
-                .draw(frame, time, &look, true, pictures, &mut missing)
-                .first()
-                .map_or(0.0, |layer| layer.opacity.to)
-        };
-        // drawlist-4 run-1 frame 975: tween values 0.5793 then 0.6129 draw `novel_base` at 0.14397.
-        let pc = 0.7 * 0.5793_f32.powi(2) * 0.6129;
-        assert!((pc - 0.14397).abs() < 1e-4);
-        let half = opacity(&mut window, 0, 150_000, &mut pictures);
-        let (now, late) = (super::out_sine(0.5), super::out_sine(133_333.0 / 300_000.0));
+        let mut opacity =
+            |window: &mut MessageWindow, frame, time, prev, pictures: &mut Loading| {
+                window
+                    .draw(frame, time, prev, &look, true, pictures, &mut missing)
+                    .first()
+                    .map_or(0.0, |layer| layer.opacity.to)
+            };
+        // drawlist-4 run-1 frame 975: passes 118 ms and 126 ms into the fade, tween values 0.5793 then 0.6129, draw
+        // `novel_base` at 0.14397 and the page text at 0.5793 x 0.6129.
+        let pc = opacity(&mut window, 0, 126_000, 118_000, &mut pictures);
+        assert!((pc - 0.14397).abs() < 1e-4, "{pc}");
+        let text = window.text_alpha(126_000, 118_000);
+        let pc_text = 0.5793_f32 * 0.6129;
+        assert!((text - pc_text).abs() < 1e-4, "{text}");
+        // Live at 30 fps the pass before is the frame before, 33,333 us earlier.
+        let half = opacity(&mut window, 1, 150_000, 116_667, &mut pictures);
+        let (now, late) = (super::out_sine(0.5), super::out_sine(116_667.0 / 300_000.0));
         let expected = 0.7 * late * late * now;
         assert!((half - expected).abs() < 1e-6, "{half}");
         assert!(half < 0.21, "well under easeOutSine's 0.7 x 0.707: {half}");
-        let whole = opacity(&mut window, 1, 316_667, &mut pictures);
+        let whole = opacity(&mut window, 2, 333_333, 300_000, &mut pictures);
         assert!(
             (whole - 0.7).abs() < 1e-6,
             "drawlist-4 run-1 frame 994: 0.70000"
         );
-        let refused = window.draw(2, 316_667, &look, false, &mut pictures, &mut missing);
+        let refused = window.draw(
+            3,
+            333_333,
+            300_000,
+            &look,
+            false,
+            &mut pictures,
+            &mut missing,
+        );
         assert!(refused.is_empty(), "not at the title");
+    }
+
+    #[test]
+    fn a_show_draws_its_art_from_its_first_frame_so_a_record_after_it_fades_in() {
+        let mut window = MessageWindow::default();
+        let mut pictures = Loading { asks: 1 };
+        let mut missing = Vec::new();
+        window.show(true, 1_000_000);
+        let drawn = window.draw(
+            0,
+            1_000_000,
+            966_667,
+            &Window::default(),
+            true,
+            &mut pictures,
+            &mut missing,
+        );
+        assert_eq!(drawn.first().map(|layer| layer.opacity.to), Some(0.0));
+        let record: Vec<f32> = window
+            .faded_at(1_126_000, 1_118_000)
+            .map(|layer| layer.opacity.to)
+            .collect();
+        assert_eq!(record.len(), 1);
+        assert!((record[0] - 0.14397).abs() < 1e-4, "{record:?}");
+    }
+
+    #[test]
+    fn the_page_text_fades_out_with_the_window_a_pass_late() {
+        let mut window = MessageWindow::default();
+        window.show(true, 0);
+        assert!((window.text_alpha(333_333, 300_000) - 1.0).abs() < 1e-6);
+        window.show(false, 1_000_000);
+        let text = window.text_alpha(1_150_000, 1_116_667);
+        let (now, late) = (
+            1.0 - super::out_sine(0.5),
+            1.0 - super::out_sine(116_667.0 / 300_000.0),
+        );
+        let expected = now * late;
+        assert!((text - expected).abs() < 1e-6, "{text}");
+        assert!(window.text_alpha(1_300_000, 1_266_667).abs() < 1e-6);
     }
 }

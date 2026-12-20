@@ -793,10 +793,16 @@ impl Window {
         (self.atlases[self.front], &self.typesetter.atlas)
     }
 
-    /// Adds the shown page's quads, as far as `reveal` shows them, and the name plate's at `name_alpha` to the frame's
-    /// display pass, each glyph [`edged`] in [`colours`] of [`Window::colour`] (recorder-wine-15: the PC draws both
+    /// Adds the shown page's quads, as far as `reveal` shows them and at the window's text alpha `window_alpha`, and the
+    /// name plate's at `name_alpha` to the frame's display pass, each glyph [`edged`] in [`colours`] of [`Window::colour`] (recorder-wine-15: the PC draws both
     /// with a white fill and a black edge, mode 0).
-    pub fn extend(&self, list: &mut gfx::DrawList, reveal: Reveal, name_alpha: f32) {
+    pub fn extend(
+        &self,
+        list: &mut gfx::DrawList,
+        reveal: Reveal,
+        window_alpha: f32,
+        name_alpha: f32,
+    ) {
         let Some(display) = display(list) else {
             return;
         };
@@ -808,7 +814,7 @@ impl Window {
             }
         }
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
-            let alpha = reveal.alpha(record);
+            let alpha = reveal.alpha(record) * window_alpha;
             if alpha > 0.0 {
                 let (fill, edge) = colours(self.colour, alpha);
                 push_edged(display, quad, fill, edge, DISPLAY_SCALE);

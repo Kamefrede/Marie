@@ -866,12 +866,8 @@ fn run(
         loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
         sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
-        let scene_quads = list
-            .passes
-            .iter()
-            .rfind(|pass| pass.target == Target::Display)
-            .map_or(0, |pass| pass.quads.len());
-        text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
+        let scene_quads = display_quads(&list);
+        let window_quads = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         if let Some(recorder) = &mut recorder {
             let glyphs = text.glyph_codes();
             let movies = &loader.movies;
@@ -881,7 +877,14 @@ fn run(
                     .map(|player: &Player| player.count(clock, once))
                     .transpose()
             };
-            recorder.frame(frame, &engine, &list, scene_quads, count, |quad| {
+            let shown = drawlist::Shown {
+                list: &list,
+                scene_quads,
+                window_quads,
+                scene_at: |time, prev| engine.scene_at(time, prev),
+                window_at: |time, prev| text.window_quads(&engine, time, prev),
+            };
+            recorder.frame(frame, &shown, count, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
             })?;
         }
@@ -1172,14 +1175,14 @@ impl TextLog {
     }
 
     /// Draws the page `engine` showed on the frame it last stepped and the open choice's option texts, logs the page's
-    /// reveal, and logs its quads when it changed.
+    /// reveal, and logs its quads when it changed. Returns how many display quads the page and name plate took.
     fn draw(
         &mut self,
         exec: &Exec,
         engine: &Engine<'_>,
         list: &mut DrawList,
         renderer: &mut render_wgpu::Renderer,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let (page, reveal) = (&engine.page, engine.reveal());
         let frame = engine.frame.saturating_sub(1);
         self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
@@ -1193,8 +1196,14 @@ impl TextLog {
             name.map(|(name, _)| name),
         )?;
         self.window.upload(renderer)?;
-        self.window
-            .extend(list, reveal, name.map_or(0.0, |(_, alpha)| alpha));
+        let before = display_quads(list);
+        self.window.extend(
+            list,
+            reveal,
+            engine.text_alpha(),
+            name.map_or(0.0, |(_, alpha)| alpha),
+        );
+        let window_quads = display_quads(list) - before;
         self.labels
             .draw(&engine.choice_screen.labels, list, renderer)?;
         let records = if page.is_empty() {
@@ -1204,7 +1213,7 @@ impl TextLog {
         };
         self.reveal.frame(self.pages + 1, frame, records, reveal);
         if !changed {
-            return Ok(());
+            return Ok(window_quads);
         }
         for (index, record) in self.window.records.iter().enumerate() {
             let Some(slot) = self.window.typesetter.atlas.get(record.code) else {
@@ -1224,8 +1233,33 @@ impl TextLog {
             )
             .map_err(|error| error.to_string())?;
         }
-        Ok(())
+        Ok(window_quads)
     }
+
+    /// The page and name plate quads [`Self::draw`] last drew, with the page faded for engine time `time` and the tween
+    /// pass before at `prev`.
+    fn window_quads(&self, engine: &Engine<'_>, time: u64, prev: u64) -> Vec<gfx::Quad> {
+        let window_alpha = engine.message_window.text_alpha(time, prev);
+        let mut list = DrawList {
+            passes: vec![gfx::Pass {
+                target: Target::Display,
+                clear: [0; 4],
+                quads: Vec::new(),
+            }],
+        };
+        let name_alpha = engine.name_plate().map_or(0.0, |(_, alpha)| alpha);
+        self.window
+            .extend(&mut list, engine.reveal(), window_alpha, name_alpha);
+        list.passes.pop().map_or_else(Vec::new, |pass| pass.quads)
+    }
+}
+
+/// How many quads `list`'s display pass holds.
+fn display_quads(list: &DrawList) -> usize {
+    list.passes
+        .iter()
+        .rfind(|pass| pass.target == Target::Display)
+        .map_or(0, |pass| pass.quads.len())
 }
 
 fn summarise(engine: &Engine<'_>, end: &str) {
@@ -1353,7 +1387,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms,...|from..to[:step]>] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev],...|from..to[:step]>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1365,8 +1399,8 @@ struct Options {
     load: Option<PathBuf>,
     /// `--label`: the label the first boot's scenario start plays instead.
     label: Option<String>,
-    /// `--drawlist` and `--at-ms`: where the records go and the engine times in ms.
-    drawlist: Option<(PathBuf, Vec<u64>)>,
+    /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its pass before.
+    drawlist: Option<(PathBuf, Vec<(u64, u64)>)>,
 }
 
 fn g_pro(save: &Path) -> Result<bool, String> {

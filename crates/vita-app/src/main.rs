@@ -1525,7 +1525,8 @@ mod vita {
             self.window.colour =
                 engine::message_window::text_colour(engine.window.color.as_deref());
             let name_alpha = engine.name_plate().map_or(0.0, |(_, alpha)| alpha);
-            self.window.extend(list, engine.reveal(), name_alpha);
+            self.window
+                .extend(list, engine.reveal(), engine.text_alpha(), name_alpha);
             self.labels
                 .draw(&engine.choice_screen.labels, list, renderer)
         }

@@ -570,6 +570,8 @@ pub struct Engine<'a> {
     pub window: Window,
     /// The window's frame art as drawn.
     pub message_window: MessageWindow,
+    /// Where the window's frame art sits in the scene's layers.
+    window_layers: std::ops::Range<usize>,
     /// The running `<shake>`, if any.
     pub shake: Option<Shake>,
     /// The running `<ef>`, if any.
@@ -851,6 +853,7 @@ impl<'a> Engine<'a> {
             audio: Vec::new(),
             window: Window::default(),
             message_window: MessageWindow::default(),
+            window_layers: 0..0,
             shake: None,
             effect: None,
             staged: 0,
@@ -1038,12 +1041,14 @@ impl<'a> Engine<'a> {
         let framed = self.message_window.draw(
             self.frame,
             time,
+            frame_time(self.frame.saturating_sub(1)),
             &self.window,
             self.title.is_none() && self.logo.is_none(),
             pictures,
             &mut self.missing,
         );
         self.scene.layers.extend_from_slice(framed);
+        self.window_layers = self.staged..self.scene.layers.len();
         if let Some(logo) = &mut self.logo {
             if logo.opens() {
                 sink.event(&Event::DialogCall { name: "setFocus" });
@@ -1208,7 +1213,7 @@ impl<'a> Engine<'a> {
     /// Nothing shows while `<msgframe visibility=false>` hides the window.
     #[must_use]
     pub fn reveal(&self) -> scene::text::Reveal {
-        if self.window.hidden {
+        if self.window.hidden && self.text_alpha() <= 0.0 {
             return scene::text::Reveal {
                 from: 0,
                 to: 0,
@@ -1321,6 +1326,15 @@ impl<'a> Engine<'a> {
     #[must_use]
     pub fn text_boxes(&self) -> scene::text::Boxes {
         self.message_window.boxes(&self.window)
+    }
+
+    /// The page text's alpha from the message window's fade on the frame last stepped.
+    #[must_use]
+    pub fn text_alpha(&self) -> f32 {
+        self.message_window.text_alpha(
+            frame_time(self.frame.saturating_sub(1)),
+            frame_time(self.frame.saturating_sub(2)),
+        )
     }
 
     /// The speaker name plate the frame last stepped shows: its name and alpha, none while it is hidden.
@@ -1520,11 +1534,18 @@ impl<'a> Engine<'a> {
         layers
     }
 
-    /// The scene as it shows at `time`, a time the last [`Engine::step`]'s frame shows: that step's scene with the
-    /// stage and the `<ef>` placed at `time` itself, as the PC places them at its own update time.
+    /// The scene as it shows at `time`, a time the last [`Engine::step`]'s frame shows, with the tween pass before at
+    /// `prev`: that step's scene with the stage and the `<ef>` placed at `time` itself and the message window's frame art
+    /// faded on the pass pair, as the PC draws them at its own update times.
     #[must_use]
-    pub fn scene_at(&self, time: Micros) -> Scene {
+    pub fn scene_at(&self, time: Micros, prev: Micros) -> Scene {
         let mut scene = self.scene.clone();
+        for (layer, faded) in scene.layers[self.window_layers.clone()]
+            .iter_mut()
+            .zip(self.message_window.faded_at(time, prev))
+        {
+            *layer = faded;
+        }
         scene.layers.splice(..self.staged, self.stage_layers(time));
         scene.effect = self.effect_at(time);
         scene
