@@ -66,3 +66,24 @@ the key: frame counts differ by machine.
 - Colour and alpha: 1/255 steps of the ARGB words.
 - Order: the sequence of quads in a frame, compared as a list; an insertion or a swap is one finding.
 - Blend: the four blend states, compared exactly.
+
+## What marie writes (part 3)
+
+`marie --drawlist <file> --at-ms <ms,...|from..to[:step]> <data4.dat> <out dir> <frames>` writes `dl_quad` and
+`dl_frame` records from `gfx::DrawList` (`trace::drawlist`, linked by the desktop and vita-app alike).
+
+- The list at engine time `t` is the scene of the last frame at or before `t` (`engine::frame_at`), drawn at `t`
+  itself, so a tween's value is exact between frames. The text that frame drew lies over it unchanged: the reveal is
+  frame-quantised.
+- Loads finish on the frame that asks for them, so a time gives the same list on every run (two prologue runs over
+  `0..60000:100`: byte-identical files).
+- `dl_quad`: `frame`, `order` (across passes), `target` (`display` or `capture:<slot>`), `dest` (left, top, right,
+  bottom in the PC's 1280x720 pixels: display x and y-2 times 4/3; mirrored layers keep right < left), `src` (UV),
+  `texture`, `fill` (the colour factor as an ARGB word), `blend` (D3D9 `ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`,
+  `BLENDOP`), `program`. The mask capture's `ReplaceAlpha` has no D3D9 blend-state form; it is written `[1,1,2,1]`.
+- `dl_frame`: `frame` (marie's 30 fps frame), `ms` (the requested time), `quads`, `passes`. No `draws`, `in_quad` or
+  `sites`: marie has no call sites.
+- Texture names: `dzi:<file>#<level>/<tile>` (the tile name from the DZI), `png:<file>`, `movie:<file>@<movie frame>`,
+  `mask:<file>`, `glyph:<code point>`, `fill` (the white texture fills tint), `capture:<slot>`. Part 2 names the
+  PC's textures the same way.
+- Each glyph is written as its edge copies then its fill, one quad each; the PC batches them into one draw.
