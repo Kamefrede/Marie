@@ -8,7 +8,8 @@
 //! `audio.wav` is the run's sound mix, one frame's 1/30 s per frame, and `audio.csv` where each sound starts in it.
 //! Pictures and sound read `data4` alone, or with `--pc <PC game dir>` that copy's `data1`-`data3` merged under it.
 //! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
-//! takes the first enabled option, a picks file its option indices in order.
+//! takes the first enabled option, a picks file its option indices in order. With `--choices`, a title waiting for a
+//! press gets the player's confirm on New Game, so a sweep from first boot runs on past the prologue's title return.
 //! `--global <save>` reads a PC global save (`tools global-save`); with `g_pro` set the title waits for a press instead
 //! of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
@@ -1158,14 +1159,18 @@ fn write_save(engine: &Engine<'_>, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Answers an open choice from `choices`, then takes the frame's scripted inputs. False when a choice stays open
-/// that only an input could answer, outside play mode.
+/// Answers an open choice from `choices`, then takes the frame's scripted inputs. With `choices`, a title waiting
+/// for a press takes the player's confirm on its focused button, New Game, as the title-play run's inputs do. False
+/// when a choice stays open that only an input could answer, outside play mode.
 fn take_input(
     engine: &mut Engine<'_>,
     choices: Option<&mut Choices>,
     options: &Options,
     writer: &mut impl trace::Sink,
 ) -> Result<bool, String> {
+    if choices.is_some() && engine.title.is_some() {
+        engine.input(Input::Confirm, writer)?;
+    }
     if let Some(enabled) = engine.choice() {
         match choices.and_then(|choices| choices.pick(enabled)) {
             Some(picked) => engine.answer(picked, writer)?,
