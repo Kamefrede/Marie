@@ -39,7 +39,7 @@ pub fn run(data4: &Path, out: &Path, frames: &[u32]) -> Result<(), String> {
             .push((path.to_owned(), bytes.clone()));
         Ok(bytes)
     };
-    let mut renderer = render_wgpu::Renderer::headless()?;
+    let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display)?;
     let scene = replay::scene(&mut renderer, &read)?;
 
     let desktop = out.join("desktop");

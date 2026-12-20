@@ -1,4 +1,5 @@
-//! [`gfx::Renderer`] on wgpu, headless: the display is a 960x544 texture read back on request.
+//! [`gfx::Renderer`] on wgpu, headless: the display is a texture read back on request, 960x544 or, to compare with the
+//! PC pixel for pixel, the PC's 1280x720 ([`Grid`]).
 //!
 //! The development desktop reaches its GPU through Dozen (Vulkan over D3D12) under WSL, which wgpu hides unless
 //! told to allow a non-conformant adapter. A CPU adapter is refused: llvmpipe misses the float reference.
@@ -7,6 +8,37 @@ use std::collections::HashMap;
 use std::task::{Context, Poll, Waker};
 
 use gfx::{Blend, CaptureSlot, DrawList, HEIGHT, Program, Quad, Source, Target, TextureId, WIDTH};
+
+/// The pixel grid the renderer draws on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grid {
+    /// The display's own 960x544.
+    Display,
+    /// The PC's 1280x720: each display corner `(x, y)` lands on `(x, y - 2) * 4/3`, the rule `dl_quad.dest` writes
+    /// (research/drawlist.md). Display rows 0-1 and 542-543 fall outside.
+    Pc,
+}
+
+impl Grid {
+    /// Width and height in pixels.
+    #[must_use]
+    pub const fn size(self) -> [u32; 2] {
+        match self {
+            Self::Display => [WIDTH, HEIGHT],
+            Self::Pc => [1280, 720],
+        }
+    }
+
+    /// Display corner `(x, y)` in normalised device coordinates.
+    fn position(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let (top, height) = match self {
+            Self::Display => (0.0, HEIGHT),
+            Self::Pc => (2.0, 540),
+        };
+        let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
+        [x / half(WIDTH) - 1.0, 1.0 - (y - top) / half(height)]
+    }
+}
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter.
@@ -57,6 +89,7 @@ fn mask_weight(in: Varyings, texel: vec4<f32>) -> f32 {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    grid: Grid,
     display: wgpu::Texture,
     captures: HashMap<CaptureSlot, wgpu::Texture>,
     /// Indexed by [`TextureId`]; a freed texture's place stays empty, so ids are never reused.
@@ -78,11 +111,17 @@ impl Renderer {
         }
     }
 
-    /// Opens the high-performance adapter and logs it.
+    /// The grid the display and every capture are drawn on.
+    #[must_use]
+    pub const fn grid(&self) -> Grid {
+        self.grid
+    }
+
+    /// Opens the high-performance adapter and logs it; the display and every capture are `grid`'s size.
     ///
     /// # Errors
     /// When no adapter or device opens, or the adapter is a CPU.
-    pub fn headless() -> Result<Self, String> {
+    pub fn headless(grid: Grid) -> Result<Self, String> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
         descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
@@ -102,7 +141,7 @@ impl Renderer {
         }
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .map_err(|error| format!("no device: {error}"))?;
-        let display = target(&device, "display", wgpu::TextureUsages::COPY_SRC);
+        let display = target(&device, grid, "display", wgpu::TextureUsages::COPY_SRC);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("bilinear"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -135,6 +174,7 @@ impl Renderer {
         Ok(Self {
             device,
             queue,
+            grid,
             display,
             captures: HashMap::new(),
             textures: Vec::new(),
@@ -261,12 +301,17 @@ impl gfx::Renderer for Renderer {
                 self.captures.entry(slot).or_insert_with(|| {
                     target(
                         &self.device,
+                        self.grid,
                         "capture",
                         wgpu::TextureUsages::TEXTURE_BINDING,
                     )
                 });
             }
-            let vertices: Vec<u8> = pass.quads.iter().flat_map(vertex_bytes).collect();
+            let vertices: Vec<u8> = pass
+                .quads
+                .iter()
+                .flat_map(|quad| vertex_bytes(self.grid, quad))
+                .collect();
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("quads"),
                 size: u64::try_from(vertices.len().max(VERTEX_BYTES))
@@ -311,9 +356,10 @@ impl gfx::Renderer for Renderer {
     }
 
     fn read_frame(&mut self) -> Result<Vec<u8>, String> {
+        let [width, height] = self.grid.size();
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: u64::from(WIDTH * 4 * HEIGHT),
+            size: u64::from(width * 4 * height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -326,11 +372,11 @@ impl gfx::Renderer for Renderer {
                 buffer: &readback,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(WIDTH * 4),
+                    bytes_per_row: Some(width * 4),
                     rows_per_image: None,
                 },
             },
-            extent(WIDTH, HEIGHT),
+            extent(width, height),
         );
         self.queue.submit([encoder.finish()]);
         readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
@@ -347,11 +393,17 @@ impl gfx::Renderer for Renderer {
     }
 }
 
-/// A 960x544 render target, also usable as `usage`.
-fn target(device: &wgpu::Device, label: &str, usage: wgpu::TextureUsages) -> wgpu::Texture {
+/// A render target `grid`'s size, also usable as `usage`.
+fn target(
+    device: &wgpu::Device,
+    grid: Grid,
+    label: &str,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    let [width, height] = grid.size();
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: extent(WIDTH, HEIGHT),
+        size: extent(width, height),
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -449,19 +501,18 @@ fn pipeline(
 }
 
 /// The quad's four vertices as the vertex buffer holds them.
-fn vertex_bytes(quad: &Quad) -> Vec<u8> {
+fn vertex_bytes(grid: Grid, quad: &Quad) -> Vec<u8> {
     let [left, top, right, bottom] = quad.uv;
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
         Program::MaskWeight { sweep } | Program::Mask { sweep } => f32::from(sweep),
     };
-    let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
     quad.corners
         .iter()
         .zip(uvs)
-        .flat_map(|([x, y], [u, v])| {
-            let position = [x / half(WIDTH) - 1.0, 1.0 - y / half(HEIGHT)];
+        .flat_map(|(&corner, [u, v])| {
+            let position = grid.position(corner);
             let mut vertex = [0.0; VERTEX_FLOATS];
             vertex[..2].copy_from_slice(&position);
             vertex[2..4].copy_from_slice(&[u, v]);

@@ -20,7 +20,8 @@
 //! `--drawlist <file> --at-ms <times>` writes the draw list at each engine time in the PC recorder's `dl_quad` and
 //! `dl_frame` records (research/drawlist.md), with every picture load finished on the frame that asks for it so the
 //! same time gives the same list on every run; the run stops after the last time. With `--at-shots` each time's list is
-//! also drawn and written as `at-<us>.ppm`, the frame at that exact engine time. `--label <name>` plays that label
+//! also drawn and written as `at-<us>.ppm`, the frame at that exact engine time; the run then draws every frame on the
+//! PC's 1280x720 grid (`render_wgpu::Grid::Pc`), so its shots and captures pair pixel for pixel with a PC grab. `--label <name>` plays that label
 //! where the first boot's scenario would start, with the same fresh state, as the PC recorder's `MARIE_RECORDER_LABEL`
 //! does, so both sides' draw lists of a label compare like for like.
 
@@ -45,7 +46,7 @@ use format::dzi::{self, Dzi};
 use format::exec::Exec;
 use format::svg;
 use format::tf::Transform;
-use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
+use gfx::{DrawList, Renderer as _, Target, TextureId};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
 use scene::text::{Align, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Record, Window};
@@ -777,9 +778,10 @@ const fn to_f32(value: u32) -> f32 {
     value as f32
 }
 
-/// Writes a display-sized RGBA frame as a binary PPM.
-fn write_ppm(path: &Path, rgba: &[u8]) -> Result<(), String> {
-    let mut bytes = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
+/// Writes an RGBA frame `grid`'s size as a binary PPM.
+fn write_ppm(path: &Path, grid: render_wgpu::Grid, rgba: &[u8]) -> Result<(), String> {
+    let [width, height] = grid.size();
+    let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
     bytes.extend(rgba.as_chunks::<4>().0.iter().flat_map(|pixel| &pixel[..3]));
     fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -822,7 +824,7 @@ fn run(
     options: &Options,
 ) -> Result<(), String> {
     let vfs = Arc::new(archives::mount(data4, pc)?);
-    let mut renderer = render_wgpu::Renderer::headless()?;
+    let mut renderer = render_wgpu::Renderer::headless(options.grid())?;
     let white = renderer.upload(1, 1, &[255; 4])?;
     let exec =
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
@@ -934,7 +936,11 @@ fn write_shots(
 ) -> Result<(), String> {
     if options.shots.contains(&frame) {
         let rgba = renderer.read_frame()?;
-        write_ppm(&out.join(format!("shot-{frame}.ppm")), &rgba)?;
+        write_ppm(
+            &out.join(format!("shot-{frame}.ppm")),
+            renderer.grid(),
+            &rgba,
+        )?;
     }
     if !options.at_shots {
         return Ok(());
@@ -942,7 +948,7 @@ fn write_shots(
     for (time, at) in at_lists {
         renderer.submit(at)?;
         let rgba = renderer.read_frame()?;
-        write_ppm(&out.join(format!("at-{time}.ppm")), &rgba)?;
+        write_ppm(&out.join(format!("at-{time}.ppm")), renderer.grid(), &rgba)?;
     }
     Ok(())
 }
@@ -1015,7 +1021,11 @@ fn write_changes(
             },
             trace::fnv1a64(&rgba)
         );
-        write_ppm(&out.join(format!("change-{written}.ppm")), &rgba)?;
+        write_ppm(
+            &out.join(format!("change-{written}.ppm")),
+            renderer.grid(),
+            &rgba,
+        )?;
         *written += 1;
     }
     Ok(())
@@ -1428,6 +1438,17 @@ struct Options {
     label: Option<String>,
     /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
     drawlist: Option<(PathBuf, Vec<[u64; 3]>)>,
+}
+
+impl Options {
+    /// The PC's grid with `--at-shots`, whose frames pair pixel for pixel with a PC grab; the display's otherwise.
+    const fn grid(&self) -> render_wgpu::Grid {
+        if self.at_shots {
+            render_wgpu::Grid::Pc
+        } else {
+            render_wgpu::Grid::Display
+        }
+    }
 }
 
 fn g_pro(save: &Path) -> Result<bool, String> {

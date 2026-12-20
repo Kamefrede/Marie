@@ -127,7 +127,7 @@ fn two_step_block(renderer: &mut render_wgpu::Renderer, sweep: i16) {
 /// Runs on the main thread (`harness = false`): under WSL, a process that opened Dozen from a test-harness thread
 /// faults at exit (SIGSEGV even with the renderer leaked); the same open and drop on the main thread exits 0.
 fn main() {
-    let mut renderer = render_wgpu::Renderer::headless().unwrap();
+    let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     // (mask byte, sweep byte, expected byte): the PC's 8-bit stages, clamp(255 - m + sweep, 0, 255), exactly.
     let cases = [
         (255, 255, 255),

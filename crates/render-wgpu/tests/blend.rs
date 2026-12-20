@@ -31,7 +31,7 @@ fn draw(
 
 /// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
 fn main() {
-    let mut renderer = render_wgpu::Renderer::headless().unwrap();
+    let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
     // The PC's <ef> pass B blend [1,5,2,1]: src * src_alpha + dst, clamped; the target's alpha is kept.
     let cases = [
         ([64, 64, 64, 255], [200, 100, 0, 128], [164, 114, 64, 255]),

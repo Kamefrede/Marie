@@ -16,5 +16,9 @@ harness = false
 name = "blend"
 harness = false
 
+[[test]]
+name = "grid"
+harness = false
+
 [lints]
 workspace = true
