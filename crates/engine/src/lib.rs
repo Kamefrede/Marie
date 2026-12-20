@@ -977,7 +977,11 @@ impl<'a> Engine<'a> {
             }
             Stop::Wait(Wait::ScenarioEnd) => {
                 self.natives.result = return_to_title(&mut self.vm, self.exec)?;
-                self.held.push_back(clear_frame());
+                self.natives.restore(natives::State {
+                    track: 0,
+                    ..self.natives.state()
+                });
+                self.held.extend(clear());
             }
             Stop::End => self.end = Some(End::Script),
             Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
@@ -1926,6 +1930,18 @@ fn clear_frame() -> Command {
         src: Some(message_window::DEFAULT_FRAME.to_owned()),
         visible: Some(false),
     }
+}
+
+/// The PC's whole `clear` (`0x64e250`), as the return to the title runs it. `<soundstop>` stops the music at once
+/// and forgets its track (`0x627710` hands `0x6269d0` 0 ms, which zeroes `0x88bbb4`). Its five `<layerclear>`s
+/// (`back`, `chara`, bare, `cutin`, `front`) leave no story layer or character, which [`Command::LayerClear`]
+/// covers but for `back`: marie keeps the `<cg>` picture (scoreboard, known differences).
+fn clear() -> [Command; 3] {
+    [
+        Command::MusicStop { fade: 0.0 },
+        Command::LayerClear,
+        clear_frame(),
+    ]
 }
 
 #[allow(

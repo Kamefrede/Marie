@@ -1,7 +1,7 @@
 //! The title dialog first shows the brand logo for 6 s, every time it opens. Then, with the prologue seen (`g_pro`), it
 //! waits and draws `title.svg`; on a first boot the scenario starts once the dialog closes.
 
-use engine::{Engine, Input, MaskError, Pictures};
+use engine::{Audio, Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -308,9 +308,16 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     assert!(engine.title.is_none(), "a first boot plays the prologue");
     // As the prologue's own `<msgframe src='novel'>` leaves it.
     engine.window.frame = Some("novel".into());
+    // As a message 140 playing track 5 leaves it.
+    engine.natives.restore(natives::State {
+        track: 5,
+        ..engine.natives.state()
+    });
     let mut pages = Vec::new();
+    let mut played = Vec::new();
     for _ in 0..(SCENARIO_FRAME + 60) {
         engine.step(&mut Ignore, &mut Title).unwrap();
+        played.append(&mut engine.audio);
         pages.push(engine.page.clone());
         if engine.title.is_some() {
             break;
@@ -321,12 +328,23 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         engine.title.is_some(),
         "MALIE_END returns to main@title, whose logo shows again, then the title waits now that g_pro is set"
     );
+    assert_eq!(
+        engine.natives.state().track,
+        0,
+        "the clear's <soundstop> forgets the track"
+    );
 
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     for _ in 0..3 {
         engine.step(&mut Ignore, &mut Title).unwrap();
+        played.append(&mut engine.audio);
     }
     assert!(engine.page.contains(&8), "New Game runs the story");
+    assert_eq!(
+        played,
+        [Audio::MusicStop { fade: 0.0 }],
+        "the clear's <soundstop> stops the music at once"
+    );
     assert_eq!(
         engine.window.frame.as_deref(),
         Some("normal"),
