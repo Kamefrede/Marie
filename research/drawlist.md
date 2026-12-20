@@ -52,8 +52,26 @@ draw state is the dispatcher's 0x54-byte entry copy: world matrix, then inherite
 | capture | `0x515ff3` <- `0x53762b` <- `0x5353ea` <- `0x54214c` <- `0x546ab6` (`EFFECT_overlap` create) | DEFAULT render target, X8R8G8B8 |
 | movie | `0x508d9f` <- `0x50907b` <- `0x5769d8` | MANAGED, format 50 |
 
-Not yet named: the file, DZI level and tile of a picture texture. Next hook: the picture loader under `0x5352ad`
-(its file name argument), keyed by the texture pointer the pair's MANAGED half returns.
+## Texture names (drawlist-4)
+
+- Picture: `0x537550` is the picture resource type's load callback (`[type+0x60]`, called at `0x5353e8` by the
+  resource lock `0x535300`), `cdecl (key*)` with the UTF-16 name at `[key]`. A name holding `$` is a blank texture
+  (`%d,%d,%d` after the `$`; the capture path `0x53762b`); any other is loaded as a `DIB` (`0x52ea20`) and made into
+  one whole-picture texture (`0x537b80`, 2 mip levels). It returns a 0x10-byte record, texture at `+8`. The recorder
+  logs `dl_picture` (`name`, `record`, `tex`). The PC has no DZI level or tile split: a picture is one texture of the
+  whole image (1600x1200, 1024x1024, ...). marie's `dzi:<file>#<level>/<tile>` names compare by file.
+- Capture: the same callback, names ending in `$` (11 in drawlist-4 run 1). The text before `$` is the slot label.
+- Glyph: D3D glyph textures are shared (89 created for 323 `TextTex` objects, drawlist-3 run 2), so they name no
+  glyph. A glyph draw's identity is its quad: `dl_draw.quad` -> `dl_quad.texture` (the `TextTex` object) ->
+  `dl_glyph` (every `0x533c00` call in draw-list runs: `texture`, `code_point`, `size`, `font` pointer, `flags`).
+- Movie: not named yet. The `MOVIE3D` draw calls `0x577480(player, ...)`; `[player+0x398]` counts decoded frames,
+  `[player+0x3a0]` holds the Y, U and V plane textures `0x575d10` fills. The file name's place in the player is not
+  found.
+- `Clear` draws carry whatever texture stage 0 holds; they sample none, so they count as untextured.
+
+Measured (drawlist-4 run 1, `identity.py`): 314,515 draws; texture named 314,513 (all but the 2 movie draws);
+window and texture named 307,669 (97.8%). The rest are the 6,844 clears outside any window callback, named by site
+(`0x517106` frame clear 6,831, `0x50fa94` 12, `0x515ff3` 1), and the 2 movie draws.
 
 ## The record
 
@@ -73,9 +91,9 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
 - `dl_quad`: `frame`, `order`, `dest` and `src` (four floats each, as `0x515720` gets them), `texture`, `flags`
   (low nibble = edge mode), `fill`, `fill_2`, `edge` (ARGB words).
 
-Pointers identify a texture within one run only. Part 2 replaces them with a stable name: the file, the mip level and
-the tile a texture was created from (hooks on texture creation map pointer to name). Until then the diff compares
-geometry, colour and order, and treats textures as opaque per run.
+Pointers identify a texture within one run only; `dl_picture` and `dl_glyph` give the stable names (above).
+- `dl_picture`: `frame`, `name` (the loader's UTF-16 name), `record`, `tex`. The latest one for a `tex` names it.
+- `dl_glyph`: `frame`, `texture` (the `TextTex` object a glyph quad draws), `code_point`, `size`, `font`, `flags`.
 
 ## How frames align
 
