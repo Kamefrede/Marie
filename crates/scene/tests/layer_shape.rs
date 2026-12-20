@@ -80,3 +80,27 @@ fn a_padded_edge_tile_draws_only_over_its_picture() {
     );
     assert_eq!(quad.uv, [0.0, 0.0, 152.0 / 256.0, 0.25]);
 }
+
+#[test]
+fn a_layer_under_one_alpha_step_draws_nothing() {
+    let quads = |opacity: f32| {
+        let scene = Scene {
+            white: TextureId(0),
+            layers: vec![Layer {
+                content: Content::Fill {
+                    colour: [255, 255, 255, 255],
+                    rect: [0.0, 0.0, 10.0, 10.0],
+                },
+                scale: [1.0; 2],
+                offset: [0.0; 2],
+                opacity: Tween::constant(opacity),
+                blend: Blend::Alpha,
+            }],
+            overlap: None,
+        };
+        scene.frame(0).passes[0].quads.len()
+    };
+    assert_eq!(quads(0.0036), 0, "the logo's first alpha the PC skips");
+    assert_eq!(quads(0.00427), 1, "the logo's last alpha the PC draws");
+    assert_eq!(quads(0.01), 1, "initItem's hidden alpha");
+}

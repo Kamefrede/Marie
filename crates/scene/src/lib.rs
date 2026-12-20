@@ -344,7 +344,9 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
     let mut quads = Vec::new();
     for layer in layers {
         let opacity = layer.opacity.at(time);
-        if opacity <= 0.0 {
+        // The PC draws no window whose alpha is under one 8-bit step: its faded-out logo's last frame drawn is at
+        // 0.00427, the next (about 0.0036) is not, and no draw in drawlist-3/4/5's PC runs is under 1/255.
+        if opacity * 255.0 < 1.0 {
             continue;
         }
         let quad = |source, uv, corners, colour: [f32; 4]| Quad {
