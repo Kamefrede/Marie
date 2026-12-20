@@ -102,7 +102,7 @@ fn mid_fade_the_old_screen_is_half_transparent_over_the_placed_picture() {
             "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":0,\"target\":\"display\",\"dest\":[40,80,680,720],\
              \"src\":[0,0,1,1],\"texture\":\"dzi:pic.dzi#0/0_0\",\"fill\":\"0xffffffff\",\"blend\":[1,5,6,1],\
              \"program\":\"texture\"}",
-            "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":1,\"target\":\"display\",\"dest\":[0,-2.6666667,1280,722.6667],\
+            "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":1,\"target\":\"display\",\"dest\":[0,0,1280,720],\
              \"src\":[0,0,1,1],\"texture\":\"capture:0\",\"fill\":\"0x80ffffff\",\"blend\":[1,5,6,1],\
              \"program\":\"texture\"}",
             "{\"ev\":\"dl_frame\",\"frame\":4,\"ms\":150,\"quads\":2,\"passes\":1}",

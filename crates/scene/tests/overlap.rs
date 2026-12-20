@@ -87,6 +87,17 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
         ]
     );
     assert_eq!(display.quads[2].program, Program::Mask { sweep: 255 });
+    let area = [[0.0, 2.0], [0.0, 542.0], [960.0, 2.0], [960.0, 542.0]];
+    assert_eq!(
+        (mask.corners, mask.uv),
+        (area, [0.0, 0.0, 1.0, 1.0]),
+        "the whole mask over the picture area, the PC's back buffer"
+    );
+    assert_eq!(
+        (display.quads[2].corners, display.quads[2].uv),
+        (area, [0.0, 2.0 / 544.0, 1.0, 542.0 / 544.0]),
+        "the capture's picture area over the picture area"
+    );
 
     let middle = scene.frame(FRAME + 21 * FRAME / 2);
     assert_eq!(middle.passes.len(), 1);

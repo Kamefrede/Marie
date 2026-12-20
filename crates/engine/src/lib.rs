@@ -18,7 +18,7 @@ use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
 use message_window::MessageWindow;
 use natives::{Command, Natives, Wait};
-use scene::{Content, Ease, Layer, Micros, Scene, Tween};
+use scene::{AREA_HEIGHT, AREA_TOP, Content, Ease, Layer, Micros, Scene, Tween};
 use title_screen::{Logo, TitleScreen};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
@@ -37,9 +37,6 @@ const TITLE_DIALOG: u32 = 441;
 const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
 /// Its own slot, as an `<ef>` can still run when a `<cg>` captures the old picture.
 const EFFECT_SLOT: CaptureSlot = CaptureSlot(1);
-/// The display's picture area: 540 px tall, 2 px below the top (architecture §2.5, an assumption).
-const AREA_TOP: f32 = 2.0;
-const AREA_HEIGHT: f32 = 540.0;
 /// The 800x600 page every picture SVG lays out in: fit to the display's width and centred in the picture area.
 const PAGE_SCALE: f32 = 960.0 / 800.0;
 const PAGE_OFFSET: [f32; 2] = [
@@ -624,19 +621,19 @@ impl Pass {
         }
     }
 
-    /// The pass's layer at `elapsed` from the effect's start, scaled about the display's centre.
+    /// The pass's layer at `elapsed` from the effect's start, scaled about the picture area's centre.
     fn layer(&self, elapsed: Micros) -> Layer {
         let alpha = tweened(&self.alpha, elapsed);
         let scale = tweened(&self.scale, elapsed);
-        let display = [gfx::WIDTH, gfx::HEIGHT].map(|length| to_f32(u64::from(length)));
-        let size = display.map(|length| length * scale);
-        let y = tweened(&self.y, elapsed) * display[1] / EFFECT_WORLD_HEIGHT;
+        let area = [to_f32(u64::from(gfx::WIDTH)), AREA_HEIGHT];
+        let size = area.map(|length| length * scale);
+        let y = tweened(&self.y, elapsed) * AREA_HEIGHT / EFFECT_WORLD_HEIGHT;
         Layer {
             content: Content::Capture(EFFECT_SLOT),
             scale: size,
             offset: [
-                (display[0] - size[0]) / 2.0,
-                (display[1] - size[1]) / 2.0 + y,
+                (area[0] - size[0]) / 2.0,
+                AREA_TOP + (area[1] - size[1]) / 2.0 + y,
             ],
             opacity: Tween::constant(alpha),
             blend: self.blend,
@@ -644,7 +641,7 @@ impl Pass {
     }
 }
 
-/// The PC's effect quad spans 600 world units of the display's height (ef-12 run 1, `EFFECT_ef` vertices).
+/// The PC's effect quad spans 600 world units of the picture area's height (ef-12 run 1, `EFFECT_ef` vertices).
 const EFFECT_WORLD_HEIGHT: f32 = 600.0;
 
 /// The value of a property `tweens` drive at `elapsed`: the latest tween begun by then.

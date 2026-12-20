@@ -60,7 +60,6 @@ mod vita {
     const DEFAULT_FRAMES: u64 = 3000;
     const LEVEL: usize = 0;
     const PITCH: u32 = 256;
-    const AREA_TOP: f32 = 2.0;
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;
     const CORE_1: i32 = 0x20000;
@@ -1502,7 +1501,7 @@ mod vita {
         fn new(vfs: &Vfs<Archives>, renderer: &mut Renderer) -> Result<Self, String> {
             let font: Arc<[u8]> = read(vfs, FONT)?.into();
             Ok(Self {
-                window: Window::new(Arc::clone(&font), [0.0, AREA_TOP], renderer)?,
+                window: Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)?,
                 labels: Labels::new(font, renderer)?,
             })
         }

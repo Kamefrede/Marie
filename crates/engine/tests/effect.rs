@@ -155,14 +155,24 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
         "the display is captured once"
     );
 
-    let unit_y = 544.0 / 600.0;
+    // The PC's 600 world units span the 540 px picture area, which starts 2 px down.
+    let unit_y = 540.0 / 600.0;
+    let area_top = 2.0;
     let [shaken, added] = passes(first)[..] else {
         panic!("two passes at the start: {:?}", passes(first));
     };
     assert_eq!(shaken.blend, Blend::Alpha);
     assert_eq!(shaken.colour[3], 1.0);
-    assert!(close(shaken.corners[0][1], -20.0 * unit_y), "{shaken:?}");
+    assert!(
+        close(shaken.corners[0][1], (-20.0f32).mul_add(unit_y, area_top)),
+        "{shaken:?}"
+    );
     assert!(close(shaken.corners[3][0], 960.0), "{shaken:?}");
+    assert_eq!(
+        shaken.uv,
+        [0.0, 2.0 / 544.0, 1.0, 542.0 / 544.0],
+        "the pass samples the capture's picture area"
+    );
     assert_eq!(
         added.blend,
         Blend::Add,
@@ -179,7 +189,10 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
     };
     let eased = (1.0 - (0.6 * std::f32::consts::PI).cos()) / 2.0;
     assert!(
-        close(shaken.corners[0][1], 35.0f32.mul_add(eased, -20.0) * unit_y),
+        close(
+            shaken.corners[0][1],
+            35.0f32.mul_add(eased, -20.0).mul_add(unit_y, area_top)
+        ),
         "100 ms: the shake's second step, -20 -> 15 over 62.5 ms on easeInOutSine: {shaken:?}"
     );
 
@@ -187,7 +200,7 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
         panic!("two passes at 500 ms");
     };
     assert!(
-        close(shaken.corners[0][1], 0.0),
+        close(shaken.corners[0][1], area_top),
         "the shake ends at 500 ms: {shaken:?}"
     );
     let expo = 1.001 * (1.0 - 2f32.powi(-5));

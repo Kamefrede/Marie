@@ -56,8 +56,6 @@ use crate::movie::{EntryReader, Movie, Player};
 
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
-/// The picture area: 960x540, 2 px below the top of the 544 px display (architecture §2.5, an assumption).
-const AREA_TOP: f32 = 2.0;
 /// The unscaled size the PC records carry (`malie.ini` `FontSize`).
 const FONT_SIZE: i32 = 20;
 /// A decoded tile in CPU memory, waiting for the frame thread to upload it.
@@ -1076,7 +1074,7 @@ impl TextLog {
         dir: &Path,
         renderer: &mut render_wgpu::Renderer,
     ) -> Result<Self, String> {
-        let window = Window::new(Arc::clone(&font), [0.0, AREA_TOP], renderer)
+        let window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)
             .map_err(|error| format!("{FONT}: {error}"))?;
         let labels = Labels::new(font, renderer).map_err(|error| format!("{FONT}: {error}"))?;
         let path = dir.join("text.jsonl");

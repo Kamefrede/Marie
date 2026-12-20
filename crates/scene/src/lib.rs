@@ -15,6 +15,18 @@ use gfx::{
 /// Frame time in microseconds.
 pub type Micros = u64;
 
+/// The display's picture area: 540 px tall, 2 px below the top (architecture §2.5, an assumption). It is the PC's
+/// 1280x720 back buffer, so a full-screen PC quad covers this area, not the whole display.
+pub const AREA_TOP: f32 = 2.0;
+pub const AREA_HEIGHT: f32 = 540.0;
+/// The picture area within a display-sized capture, as a quad's uv rectangle.
+const AREA_UV: [f32; 4] = [
+    0.0,
+    AREA_TOP / to_f32(HEIGHT as u64),
+    1.0,
+    (AREA_TOP + AREA_HEIGHT) / to_f32(HEIGHT as u64),
+];
+
 /// How a tween's progress runs from 0 to 1 over its duration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ease {
@@ -103,7 +115,7 @@ pub enum Content {
         length: Micros,
         once: bool,
     },
-    /// The display as a capture slot holds it, over the unit square.
+    /// The picture area of a capture slot's display, over the unit square.
     Capture(CaptureSlot),
 }
 
@@ -333,10 +345,10 @@ impl Scene {
             };
         }
         let mut display = shown(&self.layers);
-        let full_screen = |source, program, blend, alpha| Quad {
+        let picture_area = |source, uv, program, blend, alpha| Quad {
             source,
-            uv: [0.0, 0.0, 1.0, 1.0],
-            corners: rect(0.0, 0.0, to_f32(WIDTH.into()), to_f32(HEIGHT.into())),
+            uv,
+            corners: rect(0.0, AREA_TOP, to_f32(WIDTH.into()), AREA_TOP + AREA_HEIGHT),
             colour: [1.0, 1.0, 1.0, alpha],
             program,
             blend,
@@ -345,8 +357,9 @@ impl Scene {
         if time == overlap.progress.start {
             let mut quads = layer_quads(&overlap.old, self.white, time, WINDOW_FAINTEST);
             quads.extend(overlap.mask.map(|mask| {
-                full_screen(
+                picture_area(
                     Source::Texture(mask),
+                    [0.0, 0.0, 1.0, 1.0],
                     Program::RedAsAlpha,
                     Blend::ReplaceAlpha,
                     1.0,
@@ -368,8 +381,9 @@ impl Scene {
             ),
             None => (Program::Texture, 1.0 - progress),
         };
-        display.quads.push(full_screen(
+        display.quads.push(picture_area(
             Source::Capture(overlap.slot),
+            AREA_UV,
             program,
             Blend::Alpha,
             alpha,
@@ -460,7 +474,7 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros, faintest: f32) 
             }
             Content::Capture(slot) => quads.push(quad(
                 Source::Capture(*slot),
-                [0.0, 0.0, 1.0, 1.0],
+                AREA_UV,
                 place([0.0, 0.0, 1.0, 1.0]),
                 [1.0, 1.0, 1.0, pc_alpha(opacity)],
             )),

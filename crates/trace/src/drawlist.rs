@@ -10,6 +10,7 @@ use gfx::{Blend, DrawList, Program, Quad, Source, Target};
 const PC_SCALE: f32 = 4.0 / 3.0;
 /// The picture area's top on the display (architecture §2.5): the PC's row 0.
 const AREA_TOP: f32 = 2.0;
+const AREA_HEIGHT: f32 = 540.0;
 
 /// Appends frame `frame`'s records at engine time `time` in us to `out`; the record carries it as ms, with the
 /// fraction where there is one.
@@ -67,6 +68,10 @@ fn write_quad(
     let [left, right] = [top_left[0], bottom_right[0]].map(|x| x * PC_SCALE);
     let [top, bottom] = [top_left[1], bottom_right[1]].map(|y| (y - AREA_TOP) * PC_SCALE);
     let [u0, v0, u1, v1] = quad.uv;
+    let [v0, v1] = match quad.source {
+        Source::Texture(_) => [v0, v1],
+        Source::Capture(_) => [v0, v1].map(pc_capture_v),
+    };
     let [enable, src, dest, op] = d3d_blend(quad.blend);
     let program = match quad.program {
         Program::Texture => "\"texture\"".to_owned(),
@@ -82,6 +87,16 @@ fn write_quad(
         escape(texture),
         argb(quad.colour)
     );
+}
+
+/// A display capture's `v` as the PC's: its captures are the back buffer, the picture area alone.
+fn pc_capture_v(v: f32) -> f32 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the row in f64 then f32, so a v of a whole row lands on it exactly"
+    )]
+    let row = (f64::from(v) * f64::from(gfx::HEIGHT)) as f32;
+    (row - AREA_TOP) / AREA_HEIGHT
 }
 
 /// `ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`, `BLENDOP`. [`Blend::ReplaceAlpha`] keeps the colour (`ZERO`, `ONE`);
@@ -138,6 +153,7 @@ mod tests {
         };
         let capture = Quad {
             source: Source::Capture(CaptureSlot(1)),
+            uv: [0.0, 2.0 / 544.0, 1.0, 542.0 / 544.0],
             program: Program::Mask { sweep: 127 },
             ..quad
         };
