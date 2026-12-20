@@ -222,6 +222,7 @@ impl Sound {
                 Decoded::Starved => return Err("BGM ends mid-packet".to_owned()),
             }
         }
+        self.feeder.play(Channel::Bgm);
         Ok(())
     }
 
@@ -239,6 +240,7 @@ impl Sound {
                 )
                 .map_err(|error| error.to_string())?;
             pending.pushed = end;
+            self.feeder.play(pending.channel);
             if end == pending.samples.len() {
                 self.feeder.end(pending.channel);
             }

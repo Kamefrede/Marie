@@ -82,6 +82,8 @@ struct Lane {
     begin: AtomicUsize,
     /// More samples may come. Cleared on end and stop.
     open: AtomicBool,
+    /// Set on start: the mixer neither plays nor counts the channel until the feeder has queued its first samples.
+    held: AtomicBool,
     /// A sequence lock over `target` and `fade_frames`: odd while the feeder writes them.
     fade_sequence: AtomicU32,
     target: AtomicU32,
@@ -97,6 +99,7 @@ impl Lane {
             generation: AtomicU32::new(0),
             begin: AtomicUsize::new(0),
             open: AtomicBool::new(false),
+            held: AtomicBool::new(false),
             fade_sequence: AtomicU32::new(0),
             target: AtomicU32::new(1.0_f32.to_bits()),
             fade_frames: AtomicU32::new(0),
@@ -117,11 +120,12 @@ impl Lane {
         self.used().min(since_begin)
     }
 
-    /// Moves the mixer to the current tail: `open` true starts the channel, false stops it.
+    /// Moves the mixer to the current tail: `open` true starts the channel held, false stops it.
     fn restart(&self, open: bool) {
         self.begin
             .store(self.tail.load(Ordering::Relaxed), Ordering::Relaxed);
         self.open.store(open, Ordering::Relaxed);
+        self.held.store(open, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Release);
     }
 }
@@ -172,10 +176,17 @@ impl Feeder {
         self.shared.rate
     }
 
-    /// Starts `channel` from position 0, dropping what it was playing. Its volume carries over.
+    /// Starts `channel` from position 0, dropping what it was playing. Its volume carries over. The channel stays
+    /// silent, and counts no underrun, until [`Self::play`] or [`Self::end`]: a file's start is not a dry run.
     pub fn start(&mut self, channel: Channel) {
         self.fading_out[channel as usize] = None;
         self.lane(channel).restart(true);
+    }
+
+    /// Lets the mixer play a started `channel` from what is queued. Call it once a fill pass has queued the file's
+    /// first samples. On a playing channel it does nothing.
+    pub fn play(&mut self, channel: Channel) {
+        self.lane(channel).held.store(false, Ordering::Release);
     }
 
     /// Appends decoded PCM to `channel`. Mono is spread to both sides. During a fade-out, frames past its end are
@@ -228,9 +239,11 @@ impl Feeder {
         Ok(())
     }
 
-    /// Marks `channel`'s PCM complete: once its queue runs out it stops, with no underrun counted.
+    /// Marks `channel`'s PCM complete and plays it: once its queue runs out it stops, with no underrun counted.
     pub fn end(&mut self, channel: Channel) {
-        self.lane(channel).open.store(false, Ordering::Release);
+        let lane = self.lane(channel);
+        lane.open.store(false, Ordering::Release);
+        lane.held.store(false, Ordering::Release);
     }
 
     /// Stops `channel` now.
@@ -454,6 +467,13 @@ fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mu
         lane.begin.load(Ordering::Relaxed)
     };
     track.sync_fade(lane);
+    if lane.held.load(Ordering::Acquire) {
+        for _ in 0..sums.len() {
+            track.step_gain();
+        }
+        lane.head.store(head, Ordering::Release);
+        return 0;
+    }
     let open = lane.open.load(Ordering::Acquire);
     let tail = lane.tail.load(Ordering::Acquire);
     let mut dry = 0;
@@ -532,6 +552,7 @@ mod tests {
         let (mut feeder, mut mixer) = mixer(RATE);
         feeder.start(Channel::Se);
         feeder.push(Channel::Se, MONO, &[5, -6]).unwrap();
+        feeder.play(Channel::Se);
         assert_eq!(mix(&mut mixer, 2), [5, 5, -6, -6]);
     }
 
@@ -548,6 +569,9 @@ mod tests {
             .push(Channel::Se, STEREO, &[10_000, -10_000, 20, -20])
             .unwrap();
         feeder.push(Channel::Voice, MONO, &[1, 3]).unwrap();
+        for channel in CHANNELS {
+            feeder.play(channel);
+        }
         assert_eq!(mix(&mut mixer, 2), [32_767, -32_768, 123, 83]);
     }
 
@@ -559,6 +583,7 @@ mod tests {
         feeder
             .push(Channel::Bgm, STEREO, &[1_000, -1_000, 3, -3])
             .unwrap();
+        feeder.play(Channel::Bgm);
         assert_eq!(mix(&mut mixer, 2), [500, -500, 2, -2]);
     }
 
@@ -597,6 +622,7 @@ mod tests {
         let (mut feeder, mut mixer) = mixer(RATE);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[10_000; 6]).unwrap();
+        feeder.play(Channel::Bgm);
         feeder.fade(Channel::Bgm, 0.0, 4);
         let left: Vec<i16> = mix(&mut mixer, 6).into_iter().step_by(2).collect();
         assert_eq!(left, [7_500, 5_000, 2_500, 0, 0, 0]);
@@ -612,6 +638,7 @@ mod tests {
         let (mut feeder, mut mixer) = mixer(RATE);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1]).unwrap();
+        feeder.play(Channel::Bgm);
         mix(&mut mixer, 3);
         assert_eq!(feeder.underruns(), 2);
         assert_eq!(feeder.meter().starved(Channel::Bgm), 2);
@@ -626,15 +653,56 @@ mod tests {
         let (mut feeder, mut mixer) = mixer(RATE);
         feeder.start(Channel::Voice);
         feeder.push(Channel::Voice, MONO, &[4, 4, 4]).unwrap();
+        feeder.play(Channel::Voice);
         mix(&mut mixer, 2);
         feeder.start(Channel::Voice);
         feeder.push(Channel::Voice, MONO, &[6]).unwrap();
+        feeder.play(Channel::Voice);
         assert_eq!(mix(&mut mixer, 1), [6, 6]);
         assert_eq!(mixer.position(Channel::Voice), 1);
         assert_eq!(feeder.queued(Channel::Voice), 0);
         feeder.push(Channel::Voice, MONO, &[8]).unwrap();
         feeder.stop(Channel::Voice);
         assert_eq!(mix(&mut mixer, 1), [0, 0]);
+        assert_eq!(feeder.underruns(), 0);
+    }
+
+    #[test]
+    fn a_grain_between_start_and_the_first_push_plays_and_counts_nothing() {
+        let (mut feeder, mut mixer) = mixer(RATE);
+        feeder.start(Channel::Voice);
+        assert_eq!(mix(&mut mixer, 512), vec![0; 1024]);
+        assert_eq!(mixer.position(Channel::Voice), 0);
+        assert_eq!(feeder.underruns(), 0);
+        assert!(!feeder.closed(Channel::Voice));
+        feeder.push(Channel::Voice, MONO, &[7, 8]).unwrap();
+        feeder.play(Channel::Voice);
+        assert_eq!(mix(&mut mixer, 2), [7, 7, 8, 8]);
+        assert_eq!(mixer.position(Channel::Voice), 2);
+    }
+
+    #[test]
+    fn a_short_first_packet_waits_for_the_fill_pass_and_counts_nothing() {
+        let (mut feeder, mut mixer) = mixer(RATE);
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[1; 128]).unwrap();
+        assert_eq!(mix(&mut mixer, 512), vec![0; 1024]);
+        assert_eq!(feeder.queued(Channel::Bgm), 128);
+        feeder.push(Channel::Bgm, MONO, &[2; 512]).unwrap();
+        feeder.play(Channel::Bgm);
+        let left: Vec<i16> = mix(&mut mixer, 512).into_iter().step_by(2).collect();
+        assert_eq!(left[0], 1);
+        assert_eq!(left[128], 2);
+        assert_eq!(feeder.underruns(), 0);
+    }
+
+    #[test]
+    fn a_file_that_ends_in_its_first_fill_pass_plays() {
+        let (mut feeder, mut mixer) = mixer(RATE);
+        feeder.start(Channel::Se);
+        feeder.push(Channel::Se, MONO, &[3]).unwrap();
+        feeder.end(Channel::Se);
+        assert_eq!(mix(&mut mixer, 2), [3, 3, 0, 0]);
         assert_eq!(feeder.underruns(), 0);
     }
 
@@ -670,6 +738,7 @@ mod tests {
         feeder.stop(Channel::Voice);
         feeder.start(Channel::Voice);
         feeder.push(Channel::Voice, MONO, &[2; 3]).unwrap();
+        feeder.play(Channel::Voice);
         assert_eq!(feeder.queued(Channel::Voice), 3);
         assert_eq!(feeder.free(Channel::Voice), RING_FRAMES - 13);
         assert_eq!(mix(&mut mixer, 2), [2, 2, 2, 2]);
@@ -683,6 +752,7 @@ mod tests {
         feeder.start(Channel::Bgm);
         let full = vec![1; RING_FRAMES * 2];
         feeder.push(Channel::Bgm, STEREO, &full).unwrap();
+        feeder.play(Channel::Bgm);
         assert_eq!(feeder.free(Channel::Bgm), 0);
         assert_eq!(feeder.push(Channel::Bgm, MONO, &[2]), Err(Error::Full(1)));
         mix(&mut mixer, RING_FRAMES - 1);
@@ -706,6 +776,7 @@ mod tests {
                     continue;
                 }
                 feeder.push(Channel::Bgm, MONO, &packet).unwrap();
+                feeder.play(Channel::Bgm);
                 next = end;
             }
             feeder.end(Channel::Bgm);

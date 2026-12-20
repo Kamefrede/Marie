@@ -252,7 +252,7 @@ impl Decoder {
 
 /// Decodes `stream` a packet at a time, reading a chunk whenever the decoder runs out of whole pages, until a second
 /// is queued, the ring has no room for a packet, or the file ends; false once it ended. The channel starts with its
-/// first samples, so a file's start is no underrun.
+/// first packet and plays once the pass has queued what it could, so a file's start is no underrun.
 fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result<bool, String> {
     let size = u64::from(stream.entry.size);
     while feeder.queued(stream.channel) < RATE as usize
@@ -285,6 +285,7 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
             return Ok(false);
         }
     }
+    feeder.play(stream.channel);
     Ok(true)
 }
 
