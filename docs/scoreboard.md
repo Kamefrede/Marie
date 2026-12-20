@@ -40,6 +40,87 @@ vary a little between runs (picture loads race the clock).
 | Vita3K dry run | sweep segments 2-4 from story-svg-4's saves, `PROFILE=vita3k` VPK, chained 255 s runs (vita-chapter-6): frames 14,835-17,708 (seg 2), 29,823-33,810 (seg 3), 44,801-50,997 (seg 4); no segment reached its end (Vita3K ~7 frames/s with 3-4 runs side by side, ~15,000 frames a segment). Frame 16,187 passed (no `vqadd.u64` stop with the vita3k profile). Late starts 0, late layers 0, fallback 0; missing 1 per fresh run, the message-window frame pack absent from the install set. Trace order equal to the desktop sweep's from the same point in every run with events (2,524 events). heap_used peak 34.7 MB (arena 35.9 of 48 MiB) at seg-2 f 15,600; resident pictures peak 21.9 MB of 192 MiB. step_us p99 0.4-13.4 ms, submit_us p50 67-183 ms (Vita3K's GPU, not the Vita's) |
 | Sound files | not measured: 23 distinct `se` sources in `r_1`; BGM and voice names come from the sound branch |
 
+## Known differences from the PC
+
+Every known way our engine differs from `malie_fabula.exe` on `data4`: what the player sees, hears or does. Status is one of `fix
+running`, `landed <commit>`, `waits on <unported screen or feature>` or `unmeasured: <measurement to run>`. A row leaves the table when
+its fix lands and the scoreboard row it moves says so. Code paths were checked against 11335df; evidence paths are under
+`~/.cache/marie/evidence/`.
+
+| # | Area | What differs | Evidence | Status |
+|---|---|---|---|---|
+| 1 | Flow | New Game may replay the prologue: `title::press` drops the button's `f` (prologue 0, New Game 1) and `r_0` tests `f == 0`; only `tools vm-run` sets it | title-screen-2 ("f is still not set"), research/title-flow.md; `crates/engine/src/lib.rs:672` | unmeasured: `marie --play --global <g_pro save>`, confirm New Game, log the label after `r_0` |
+| 2 | Flow | A scenario's end (`MALIE_END`, message 1000, then 157 and dialog 441) does not reopen the title; the engine opens it once (`title_done` never reset) and the script runs on. The PC returns to the title after the prologue and every ending | research/title-flow.md (trace seq 70137-70144), message-codes-2 (1000 x2 not taken); `crates/engine/src/lib.rs:834`, `crates/natives/src/lib.rs:516` | waits on the title return in `engine` (only `tools vm-run` has it) |
+| 3 | Flow | No boot logo (`showLogo`, `<systemvoice src=logo>`): a first boot starts the prologue at once | sound-1, recorder-9 (`showLogo_onComplete` at 3.03 s); `crates/title/src/lib.rs:96` | waits on the logo sequence |
+| 4 | Flow | No global save is written: `g_pro`, `g_ex`, read marks and CG unlocks never persist, so every boot without a PC `global.dat` replays the prologue | research/settings-toggle.md, playthrough.md; `crates/vita-app/src/main.rs:1363` reads only | waits on the system save (`global.dat`/`system.dat`) |
+| 5 | Title | Load, Config, Extra and End log "not yet"; no title music or system SEs play | title-start, title-screen-2, release-history.md §2; `crates/title/src/lib.rs:122` | waits on the Load, Config, Extra and End screens; title sound unmeasured: log the PC's sound calls on the title |
+| 6 | Title | Focus held at both ends, state animations from state entry and the 2 px bar placement are assumed; never compared with a PC title frame | title-screen-2/3; `crates/engine/src/title_screen.rs:13`, `:134` | unmeasured: PC title frame and focus stepping capture |
+| 7 | Movies | Full-screen movies (message 240 `<movie>`) never play: the intro `mv_01e`, `mv_201`, the endings and the chapter cards; `<layerwait type=movie>` passes at once where the PC waited 57 s | recorder-9 (seq 10136), research/movie-backend.md, pc-reference-hooks.md; `crates/natives/src/lib.rs:516`, `:340` | waits on movie mode (message 240) |
+| 8 | Movies | Two movies at once (`mv_55` with a looping `mv_54` in one scene): the Vita plays one, the second is a missing picture | research/movie-backend.md, movie-layer-4; `crates/vita-app/src/main.rs:258` | unmeasured: whether a second SceAvPlayer instance fits, at that scene |
+| 9 | Movies | A `<cg>` movie's loop and timing on hardware are unverified (Vita3K's SetLooping is a stub); a load restarts the movie from frame 0 (PC unread) | movie-layer-2, movie-layer-5 | unmeasured: hardware run past f 30,337; PC load of a movie scene |
+| 10 | Movies | Colour matrix: the desktop decodes BT.601 (as ffmpeg), the Vita's CSC1 is BT.709; silent movies and the loop seam are unmeasured on the PC | research/movie-backend.md | unmeasured: one PC movie frame against both |
+| 11 | Pictures | The `.tf` 16:9 framing is not applied: the PC writes each picture's `.tf` line (e.g. `translate(0 48)`) onto its image; ours centres the 800x600 page | picture-size, research/pc-data.md "Images"; `crates/engine/src/lib.rs:37-41` | unmeasured: PC frame of one bg with a non-zero `.tf` against `marie` |
+| 12 | Pictures | `<layercamera>` other than the centred reset (101 tags in `data4`: zoom 1.3-8, rotate, position) is counted, not drawn; chapter 1 uses only the reset | picture-size slice 2; `crates/natives/src/lib.rs:367-377` | waits on the layercamera port (`0x64c366`) |
+| 13 | Pictures | `<layer rotate>` (1 in the prologue), `<imgblk>` and `shakeloop`/`hshakeloop` are counted, not drawn | proto-3, movie-layer, shake-engine; `crates/natives/src/lib.rs:340`, `:388`, `:443` | waits on each tag's port |
+| 14 | Pictures | Screen effects through `System_TakeScreen` (30 sites: `_flash`, `_shake`, `_break`, `MALIE_EFFECT`) fall to an unknown native | research/script-natives.md Q1; `crates/natives/src/lib.rs:587` | unmeasured: which labels reach them |
+| 15 | Pictures | Layer, character and `<layer time>` tweens are linear; the PC's tweener defaults to easeOutExpo with no transition key | recorder-wine-16 (`0x63d070`); `crates/scene/src/lib.rs:39-48` | unmeasured: trace one `<layer time>` curve on the PC |
+| 16 | Pictures | Mask transitions: ramp width 0.25, sweep direction and framing are guesses; no PC frame of a mask transition | step3-replay, proto-checks; `crates/gfx/src/lib.rs:128` | unmeasured: PC frames mid-mask |
+| 17 | Pictures | Character draw order (c/l/r, cutin), old-expression fade-out, `<charclear>` fade and `<layerwait>` at normal pace are unsettled | research/layers-and-characters.md, proto-2, proto-3 | unmeasured: recorder trace of a character change |
+| 18 | Pictures | Shake: the stage moves and the window does not, `amp` in 1280-wide pixels (x0.75), each tween from the last end: all assumed | recorder-wine-10, shake-engine; `crates/engine/src/lib.rs:1364` | unmeasured: frame capture or hook on `0x4fbce0` at the first shake |
+| 19 | Pictures | Story SVGs: cell animation at `m:fps`, query binding, `<a:audio>` on the SE channel and `.wav` to `.ogg` are assumed; no PC frame of `blood2`, `noise` or `dead1` | story-svg, story-svg-4; `crates/engine/src/lib.rs:551` | unmeasured: PC frames of those layers |
+| 20 | Text | Italic runs `07 0F`/`07 10` (622 runs, 578 messages) draw upright; the PC slants the quad 15 degrees | research/italics.md Q3/Q4, recorder-wine-15 (flag 0x100); `crates/scene/src/text.rs:1071` | waits on the italic shear |
+| 21 | Text | Ruby readings (471 in the 18+ script, half size on the PC) are dropped | research/english-text.md Q4; `crates/scene/src/text.rs:1055-1067` | waits on ruby layout |
+| 22 | Text | Inline images `06 n` (853 pairs in 18 strings, `screen/char/NN.png`) are skipped | research/english-text.md Q4; `crates/scene/src/text.rs:1074` | waits on inline images |
+| 23 | Text | Align codes `07 02 n`/`07 03`, single-byte colour and size codes (`01`-`04`) and the `07 09` voice end are skipped | research/english-text.md; `crates/scene/src/text.rs:1068`, `:1078` | unmeasured: count each in `data4`'s exec, then a PC page that uses one |
+| 24 | Text | Glyph textures 1 px short in height on every glyph against the PC's 960 run (width equal on 4,402 of 4,753) | message-text-4, Text and fonts row | unmeasured: whether it shows in a frame |
+| 25 | Text | `tools text-timeline --segments` reports 24 reveal mismatches at 38 ms; Wine's own frames land -302 to +731 ms off the model | recorder-wine-5, Text and fonts row | unmeasured: a Windows (not Wine) timing run |
+| 26 | Text | Kinsoku walk-back stops at a line's second token; the PC's rule there is unread | text-edge-3; `crates/scene/src/text.rs:244` | unmeasured: a PC page that hits it |
+| 27 | Text | Glyph-colour in-out ramps (about 310-340 ms) after a `<cg>` on PC pages 215 and 299 have no counterpart | recorder-wine-15/16 | unmeasured: their source in the PC |
+| 28 | Text | `<message color>`: only `red` is read; every other keyword and `user` draw white (chapter 1 uses white and red only) | chapter-tags, recorder-wine-8 (`0x64c9d0`); `crates/engine/src/message_window.rs:327` | unmeasured: colours used in later chapters; `user` waits on Config |
+| 29 | Window | After a load the window and plate cut in; the PC fades the window 0.3 s easeOutSine, then the plate, and shows the page whole after the fade (+9-10 frames) | load-resume §3; `crates/engine/src/lib.rs:1480`, `crates/engine/src/save.rs:210` | fix running (load-window) |
+| 30 | Window | Default frame `novel` before any `<msgframe src>` and MessageOpacity 0.8 on the frame art and choice options are assumed (the PC's element 4 factor `0x6201c0()` is unread) | message-window, recorder-wine-16; `crates/engine/src/message_window.rs:12-20`, `crates/engine/src/choice_screen.rs:32` | unmeasured: PC pixel capture of a window page |
+| 31 | Window | Name glyphs at the plate's alpha (so the plate shows alone 0.3 s after a hide) are assumed; the PC drew the name at full alpha in 10 of 14 shows; tween target `0x20163a8` (1 to 0 at each show) is not modelled; no shot of a plate page anywhere | plate-fade, recorder-wine-16, name-plate; `crates/engine/src/message_window.rs:43` | unmeasured: frame capture across a hide |
+| 32 | Window | The PC hides the plate 90 ms after `_ms_clear` in 1 of 8 cases; ours hides only at the next segment | recorder-wine-14, name-plate; `crates/engine/src/lib.rs:936` | unmeasured: the rule for that case |
+| 33 | Window | Message 224 window mode 2 (style by speaker, `0x61f240`) is not modelled; whether Dies irae uses mode 2 is unread | research/script-natives.md Q5, message-codes-2 | unmeasured: hook the writer at `0x61f07e` |
+| 34 | Window | The frame's buttons (`hideframe`, close; hover easeOutCubic 0.5 s) are not interactive | message-window-2, research/system-screens.md | waits on hide window |
+| 35 | Script | Messages 190/191 (4 and 6 in chapter 1), 230-232 (10), 250 (14), 500 (11), 109 (10), 143, 157, 182 are not taken; effects unread | message-codes-2, research/script-natives.md Q5; `crates/natives/src/lib.rs:516` | unmeasured: recorder hooks on each; 250 likely waits on the Save screen |
+| 36 | Timing | Timed waits round up to 33 ms frames: a 1 s `<wait>` holds 31 frames (1,033 ms), 3.3% long at every length | anchors-1 (-5 to +38 ms); `crates/engine/src/lib.rs:831` (`div_ceil(1000 / 30)`) | unmeasured: `<wait>` durations against recorder engine time over chapter 1 |
+| 37 | Input | A click never ends a `<wait>`; the PC ends it on read text, under skip or scene skip (gate `0x61ebf0`) | recorder-wine-8; `crates/engine/src/lib.rs:870-882` | waits on read marks |
+| 38 | Input | A second click in one wait is dropped; the PC queues it and shows the next segment whole (19 of 87 segments) | recorder-wine-3 | unmeasured: confirm the queue rule on Windows |
+| 39 | Input | Choice cursor wraps and focus starts on the first option; the PC's edge and first focus are unread | reader-input, research/pc-reference-hooks.md; `crates/engine/src/lib.rs:693` | unmeasured: PC choice at its first and last option |
+| 40 | Input | Only Cross, the d-pad and touch act; Circle, Square, Triangle, L, R, Start, Select do nothing; no Japanese Circle-confirm swap; no key repeat | research/controls.md; `crates/vita-app/src/main.rs:1339-1347`, `crates/platform-vita/src/input.rs:19` | waits on the reader actions (rows 41-43); the swap waits on reading `SCE_SYSTEM_PARAM_ID_ENTER_BUTTON` |
+| 41 | Modes | No skip mode (Ctrl, F8, read/all), and none of its side effects: instant window show and hide, the 141 fade at 0, voices skipped, transitions capped | recorder-wine-12/13, research/controls.md, cg-blocking.md | waits on skip mode and read marks |
+| 42 | Modes | No auto mode, backlog, hide window, voice replay, quick save/load or return to title | research/controls.md, feature-gaps.md | waits on auto mode, the Backlog, the Menu |
+| 43 | Sound | Voice keeps playing past an advance; the PC's `voicecut` is on by default | research/settings-toggle.md, sound-1; `crates/engine/src/lib.rs:870-882` | unmeasured: does the PC stop the voice on advance |
+| 44 | Sound | BGM stops at its file's end; the PC's loop is unread | sound-1, sound-3; `crates/vita-app/src/sound.rs:269` | unmeasured: play the PC past a track's end |
+| 45 | Sound | One SE slot: a new SE cuts the playing one; the PC holds several | sound-3, recorder-wine-7/8; `crates/audio/src/lib.rs:13-18` | unmeasured: PC run with two overlapping SEs |
+| 46 | Sound | `fade-time` in seconds and linear, 141's fade in ms, `<sound src>` with no cross-fade: assumed | sound-3, message-codes-2; `crates/audio/src/lib.rs:52` | unmeasured: hook `0x6277d0`/`0x627850` |
+| 47 | Sound | Volumes fixed at full: the PC's config defaults (BGM, SE, voice, system voice, movie) and per-character voice off are absent | message-codes-2, research/settings-toggle.md | waits on Config; defaults unmeasured |
+| 48 | Sound | Decoder edges against ffmpeg (bgm/54 first and last 3 frames; 3 files 128 samples or 1 frame longer); the PC's output path is unmeasured | sound-9 | unmeasured: PC audio capture |
+| 49 | Saves | After a load the script resumes about 7 frames late against the PC; restore hold 3-50 frames; whether the PC takes an early click or replays the page's voice is unread (ours never restores it) | load-resume, load-delay, midpoint-gate-3; `crates/engine/src/save.rs:89` | unmeasured: load-window is measuring click and voice |
+| 50 | Saves | On load ours restarts BGM from its start and drops a running shake, `sestop` fade or SE; story SVG, choice focus and movie animations restart | saves-1/3/4, story-svg-3, chapter-tags-2; `crates/engine/src/save.rs:8-13` | unmeasured: PC load of each case |
+| 51 | Saves | The PC's 500 ms load-menu screen fades (and the 0.3 s window hide before them); no in-game load exists | load-resume | waits on the Load screen |
+| 52 | Saves | No save or load screens, slots, thumbnails, quick save or autosave; a save is refused mid-reveal (PC unmeasured) | saves-2/3, window-wait-2, research/system-screens.md | waits on the Save and Load screens |
+| 53 | Extra | No CG gallery, movie gallery, scene replay or music room | research/extra-cgs.md, feature-gaps.md | waits on Extra and the system save |
+| 54 | Config | No Config screen: speeds, `readcolor`, `openface`, `aspect` (4:3), `autosave`, volumes, per-character voices | research/settings-toggle.md | waits on Config |
+| 55 | Vita | Hardware cost of the edged page and choice (Vita3K peak 3,917 quads in 49 draws), resume frames up to 58.5 ms and one lookahead frame of 36.4 ms in Vita3K, and late starts are unmeasured on a Vita | text-edge-3, midpoint-gate-2, midpoint-gate-3 | unmeasured: next hardware session |
+
+### Deliberate adaptations
+
+| Adaptation | Why | Decided |
+|---|---|---|
+| Locked 30 fps; tweens, reveals and fades sampled at 30 (a segment ends 0-33 ms after the model, PC 0-17) | the Vita's budget | 2026-12-16 (owner) |
+| 1024x576 logical screen drawn at 960x540 with 2 px bars in 960x544; 16:9 only, `data4`'s 4:3 pictures cropped at full width | the Vita's display | 2026-12-18 (owner: 16:9) |
+| Text at the PC's 960 rule: 25 px layout, 19 ppem glyphs on 0.75 quads | byte-exact to the PC's own 960 run | 2026-12-18 |
+| Pictures as BC1/BC3 + LZ4 packs, converted on the player's PC (max channel 5-56 against lossless, min 33.9 dB) | no decode on the Vita; a change within 250 ms | 2026-12-19 |
+| Movies VP8 WebM to H.264 MP4 for sceAvPlayer, one player at a time | hardware decode | 2026-12-18/19 |
+| 44.1 kHz mix, 48 kHz files resampled; Vorbis kept | one mixer rate; Vorbis 15.8x realtime on hardware | 2026-12-19 |
+| 192 MiB picture budget with eviction, 48 MiB heap, lookahead; a late picture delays its transition, old screen live | memory and the scene-change budget | 2026-12-17 (owner), 2026-12-18/19 |
+| Western button map (Cross confirms, d-pad focus, touch hovers while held, taps on release); the Japanese swap still owed (row 40) | Vita controls | 2026-12-19 |
+| Saves in our own `MRSV` format; PC saves do not load | PC layout not researched | 2026-12-19 |
+| No route-clear gate or Steam check at start | not applicable on the Vita | 2026-12-19 |
+| Choice hover scales pictures 1.01x but not label glyphs (0.2 display px) | glyph atlas cost | 2026-12-19 |
+
 ## Dies irae ~Amantes amentes~
 
 `data1`-`data3` alone. No rows yet. This edition comes after Acta est Fabula.
