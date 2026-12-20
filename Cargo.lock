@@ -1300,6 +1300,9 @@ dependencies = [
 [[package]]
 name = "trace"
 version = "0.1.0"
+dependencies = [
+ "gfx",
+]
 
 [[package]]
 name = "twox-hash"

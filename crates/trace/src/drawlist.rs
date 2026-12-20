@@ -1,0 +1,157 @@
+//! marie's side of the shared draw-list record (research/drawlist.md).
+//!
+//! One `dl_quad` line per quad and a `dl_frame` line after them, in the PC's 1280x720 back-buffer pixels, colours as ARGB words, blends as D3D9 render states.
+
+use std::fmt::Write as _;
+
+use gfx::{Blend, DrawList, Program, Quad, Source, Target};
+
+/// PC pixels per display pixel: the 960x540 picture area is the PC's 1280x720 back buffer.
+const PC_SCALE: f32 = 4.0 / 3.0;
+/// The picture area's top on the display (architecture §2.5): the PC's row 0.
+const AREA_TOP: f32 = 2.0;
+
+/// Appends frame `frame`'s records at engine time `ms` to `out`.
+///
+/// `name` gives each textured quad's stable name (picture
+/// file, DZI level and tile; glyph; movie and its frame; mask); a texture it does not know is written as `tex:<id>`.
+pub fn write(
+    out: &mut String,
+    frame: u64,
+    ms: u64,
+    list: &DrawList,
+    mut name: impl FnMut(&Quad) -> Option<String>,
+) {
+    let mut order = 0;
+    for pass in &list.passes {
+        let target = match pass.target {
+            Target::Display => "display".to_owned(),
+            Target::Capture(slot) => format!("capture:{}", slot.0),
+        };
+        for quad in &pass.quads {
+            let texture = match quad.source {
+                Source::Texture(id) => name(quad).unwrap_or_else(|| format!("tex:{}", id.0)),
+                Source::Capture(slot) => format!("capture:{}", slot.0),
+            };
+            write_quad(out, frame, order, &target, &texture, quad);
+            order += 1;
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{{\"ev\":\"dl_frame\",\"frame\":{frame},\"ms\":{ms},\"quads\":{order},\"passes\":{}}}",
+        list.passes.len()
+    );
+}
+
+fn write_quad(
+    out: &mut String,
+    frame: u64,
+    order: usize,
+    target: &str,
+    texture: &str,
+    quad: &Quad,
+) {
+    let [top_left, _, _, bottom_right] = quad.corners;
+    let [left, right] = [top_left[0], bottom_right[0]].map(|x| x * PC_SCALE);
+    let [top, bottom] = [top_left[1], bottom_right[1]].map(|y| (y - AREA_TOP) * PC_SCALE);
+    let [u0, v0, u1, v1] = quad.uv;
+    let [enable, src, dest, op] = d3d_blend(quad.blend);
+    let program = match quad.program {
+        Program::Texture => "\"texture\"".to_owned(),
+        Program::Mask { progress } => format!("[\"mask\",{progress}]"),
+        Program::RedAsAlpha => "\"red_as_alpha\"".to_owned(),
+        Program::Premultiplied => "\"premultiplied\"".to_owned(),
+    };
+    let _ = writeln!(
+        out,
+        "{{\"ev\":\"dl_quad\",\"frame\":{frame},\"order\":{order},\"target\":\"{target}\",\
+         \"dest\":[{left},{top},{right},{bottom}],\"src\":[{u0},{v0},{u1},{v1}],\"texture\":\"{}\",\
+         \"fill\":\"0x{:08x}\",\"blend\":[{enable},{src},{dest},{op}],\"program\":{program}}}",
+        escape(texture),
+        argb(quad.colour)
+    );
+}
+
+/// `ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`, `BLENDOP`. [`Blend::ReplaceAlpha`] keeps the colour (`ZERO`, `ONE`);
+/// its alpha write has no D3D9 blend-state equivalent and reads as that.
+const fn d3d_blend(blend: Blend) -> [u8; 4] {
+    const ZERO: u8 = 1;
+    const ONE: u8 = 2;
+    const INV_SRC_COLOR: u8 = 4;
+    const SRC_ALPHA: u8 = 5;
+    const INV_SRC_ALPHA: u8 = 6;
+    const ADD: u8 = 1;
+    match blend {
+        Blend::Alpha => [1, SRC_ALPHA, INV_SRC_ALPHA, ADD],
+        Blend::ReplaceAlpha => [1, ZERO, ONE, ADD],
+        Blend::Screen => [1, ONE, INV_SRC_COLOR, ADD],
+    }
+}
+
+/// The colour factor as a D3D9 ARGB word, each channel rounded to 1/255.
+fn argb(colour: [f32; 4]) -> u32 {
+    let [red, green, blue, alpha] = colour.map(|channel| {
+        let scaled = (channel.clamp(0.0, 1.0) * 255.0).round();
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 0-255"
+        )]
+        let byte = scaled as u32;
+        byte
+    });
+    alpha << 24 | red << 16 | green << 8 | blue
+}
+
+fn escape(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use gfx::{CaptureSlot, Pass, TextureId};
+
+    use super::*;
+
+    #[test]
+    fn a_half_faded_fill_is_written_in_pc_pixels() {
+        let quad = Quad {
+            source: Source::Texture(TextureId(7)),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            corners: [[0.0, 2.0], [0.0, 542.0], [960.0, 2.0], [960.0, 542.0]],
+            colour: [1.0, 0.0, 0.0, 0.5],
+            program: Program::Texture,
+            blend: Blend::Alpha,
+        };
+        let capture = Quad {
+            source: Source::Capture(CaptureSlot(1)),
+            program: Program::Mask { progress: 0.25 },
+            ..quad
+        };
+        let list = DrawList {
+            passes: vec![Pass {
+                target: Target::Display,
+                clear: [0, 0, 0, 255],
+                quads: vec![quad, capture],
+            }],
+        };
+        let mut out = String::new();
+        write(&mut out, 3, 100, &list, |quad| {
+            (quad.source == Source::Texture(TextureId(7))).then(|| "fill".to_owned())
+        });
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "{\"ev\":\"dl_quad\",\"frame\":3,\"order\":0,\"target\":\"display\",\"dest\":[0,0,1280,720],\
+                 \"src\":[0,0,1,1],\"texture\":\"fill\",\"fill\":\"0x80ff0000\",\"blend\":[1,5,6,1],\
+                 \"program\":\"texture\"}",
+                "{\"ev\":\"dl_quad\",\"frame\":3,\"order\":1,\"target\":\"display\",\"dest\":[0,0,1280,720],\
+                 \"src\":[0,0,1,1],\"texture\":\"capture:1\",\"fill\":\"0x80ff0000\",\"blend\":[1,5,6,1],\
+                 \"program\":[\"mask\",0.25]}",
+                "{\"ev\":\"dl_frame\",\"frame\":3,\"ms\":100,\"quads\":2,\"passes\":1}",
+            ]
+        );
+    }
+}

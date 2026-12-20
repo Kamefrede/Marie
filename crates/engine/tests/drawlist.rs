@@ -1,0 +1,124 @@
+//! A scripted fade's draw-list records at an exact engine time, as `marie --drawlist --at-ms` writes them: the engine
+//! steps to the frame whose state shows at that time, the scene draws at the time itself, and the records place the
+//! quads in the PC's 1280x720 pixels.
+
+use engine::{Engine, MaskError, Pictures};
+use format::exec::{Exec, Function, Label};
+use gfx::TextureId;
+use scene::{Content, Layer, Tile, Tween};
+
+const WHITE: TextureId = TextureId(0);
+const TILE: TextureId = TextureId(1);
+
+struct Fixed;
+
+struct Quiet;
+
+impl trace::Sink for Quiet {
+    fn event(&mut self, _: &trace::Event<'_>) {}
+}
+
+impl Pictures for Fixed {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        assert_eq!(name, "pic");
+        Ok(Some(Layer {
+            content: Content::Picture(vec![Tile {
+                texture: TILE,
+                x: 0,
+                y: 0,
+                width: 240,
+                height: 240,
+            }]),
+            scale: [2.0; 2],
+            offset: [30.0, 62.0],
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+        }))
+    }
+
+    fn mask(&mut self, _: &str) -> Result<Option<TextureId>, MaskError> {
+        Err(MaskError::Absent)
+    }
+}
+
+/// `main`: `tag(<cg src='pic' time='300ms'>)`, a fade with no mask, then the end.
+fn exec() -> Exec {
+    let mut data = Vec::new();
+    data.extend(
+        "<cg src='pic' time='300ms'>"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes),
+    );
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![Function {
+            name: "tag".into(),
+            id: 0,
+            offset: 0,
+        }],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data,
+        code: vec![0x09, 0, 0x04, 0, 1, 0x0E, 0x05],
+        message_index: Vec::new(),
+        messages: Vec::new(),
+    }
+}
+
+fn records_at(ms: u64) -> Vec<String> {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let time = ms * 1000;
+    while engine.frame <= engine::frame_at(time) {
+        engine.step(&mut Quiet, &mut Fixed).unwrap();
+    }
+    let list = engine.scene.frame(time);
+    let mut out = String::new();
+    trace::drawlist::write(
+        &mut out,
+        engine::frame_at(time),
+        ms,
+        &list,
+        |quad| match quad.source {
+            gfx::Source::Texture(TILE) => Some("dzi:pic.dzi#0/0_0".to_owned()),
+            _ => None,
+        },
+    );
+    out.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn mid_fade_the_old_screen_is_half_transparent_over_the_placed_picture() {
+    let records = records_at(150);
+
+    assert_eq!(
+        records,
+        [
+            "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":0,\"target\":\"display\",\"dest\":[40,80,680,720],\
+             \"src\":[0,0,1,1],\"texture\":\"dzi:pic.dzi#0/0_0\",\"fill\":\"0xffffffff\",\"blend\":[1,5,6,1],\
+             \"program\":\"texture\"}",
+            "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":1,\"target\":\"display\",\"dest\":[0,-2.6666667,1280,722.6667],\
+             \"src\":[0,0,1,1],\"texture\":\"capture:0\",\"fill\":\"0x80ffffff\",\"blend\":[1,5,6,1],\
+             \"program\":\"texture\"}",
+            "{\"ev\":\"dl_frame\",\"frame\":4,\"ms\":150,\"quads\":2,\"passes\":1}",
+        ]
+    );
+}
+
+#[test]
+fn the_time_not_the_frame_sets_the_fade() {
+    let fill = |records: &[String]| records[1].split("\"fill\":").nth(1).unwrap()[..12].to_owned();
+
+    let (on_frame, between) = (records_at(100), records_at(110));
+
+    assert_eq!(fill(&on_frame), "\"0xaaffffff\"", "a third through");
+    assert_eq!(
+        fill(&between),
+        "\"0xa2ffffff\"",
+        "ten ms on, between frames 3 and 4"
+    );
+}

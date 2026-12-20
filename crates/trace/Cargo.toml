@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Behaviour-trace event types and a hand-formatted JSON Lines writer; no dependencies, so the eboot links no JSON library.
+# Behaviour-trace event types and a hand-formatted JSON Lines writer; no JSON library, so the eboot links none.
+[dependencies]
+gfx = { path = "../gfx" }
+
 [lints]
 workspace = true

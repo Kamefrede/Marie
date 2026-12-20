@@ -1,5 +1,7 @@
 //! Behaviour-trace events (architecture §4.2) and a hand-formatted JSON Lines writer.
 
+pub mod drawlist;
+
 use std::fmt::Write as _;
 use std::io;
 

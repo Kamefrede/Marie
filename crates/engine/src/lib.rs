@@ -48,6 +48,12 @@ pub const fn frame_time(frame: u64) -> Micros {
     frame * 1_000_000 / 30
 }
 
+/// The last frame whose time is `time` or earlier: the frame whose state the display shows at `time`.
+#[must_use]
+pub const fn frame_at(time: Micros) -> u64 {
+    time * 30 / 1_000_000
+}
+
 /// The first frame whose time is `time` or later.
 #[must_use]
 pub const fn first_frame_at(time: Micros) -> u64 {
