@@ -117,6 +117,8 @@ pub(super) struct DrawListState {
     captures: HashMap<CaptureSlot, Capture>,
     white: SceGxmTexture,
     vertices: GpuBlock,
+    /// The frame's vertex bytes, built here and copied into `vertices` in one write; kept so its capacity is reused.
+    staging: Vec<u8>,
     /// Two triangles per quad over consecutive quads' vertices, so one draw covers a run of quads.
     indices: GpuBlock,
 }
@@ -154,6 +156,7 @@ impl Renderer {
             // SAFETY: SceGxmTexture is plain words; it is initialised below before use.
             white: unsafe { core::mem::zeroed() },
             vertices: GpuBlock::new(Kind::Uncached, MAX_QUADS * QUAD_BYTES, Mapping::Read)?,
+            staging: Vec::new(),
             indices: quad_list_indices()?,
         };
         for program in &state.gxp {
@@ -532,17 +535,21 @@ impl gfx::Renderer for Renderer {
     fn submit(&mut self, list: &DrawList) -> Result<(), Error> {
         // The GPU may still read the last frame's vertices; this replay waits rather than keeping a ring.
         self.wait_idle();
-        self.draw_list_state()?.submits += 1;
-        let mut bytes = Vec::new();
+        let state = self.draw_list_state()?;
+        state.submits += 1;
+        let quads: usize = list.passes.iter().map(|pass| pass.quads.len() + 1).sum();
+        let bytes = &mut state.staging;
+        bytes.clear();
+        bytes.reserve(quads * QUAD_BYTES);
         for pass in &list.passes {
-            bytes.extend(vertex_bytes(&full_screen(pass.clear)));
+            push_vertex_bytes(bytes, &full_screen(pass.clear));
             for quad in &pass.quads {
-                bytes.extend(vertex_bytes(quad));
+                push_vertex_bytes(bytes, quad);
             }
         }
-        self.draw_list_state()?
+        state
             .vertices
-            .write(0, &bytes)
+            .write(0, &state.staging)
             .map_err(|_| Error::Invalid("more quads than the vertex block holds"))?;
         let mut first = 0;
         for pass in &list.passes {
@@ -768,8 +775,8 @@ fn full_screen(colour: gfx::Rgba) -> Quad {
     }
 }
 
-/// The quad's four vertices as the vertex block holds them.
-fn vertex_bytes(quad: &Quad) -> Vec<u8> {
+/// Appends the quad's four vertices as the vertex block holds them.
+fn push_vertex_bytes(out: &mut Vec<u8>, quad: &Quad) {
     let [left, top, right, bottom] = quad.uv;
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
@@ -777,19 +784,16 @@ fn vertex_bytes(quad: &Quad) -> Vec<u8> {
         Program::Mask { progress } => progress,
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
-    quad.corners
-        .iter()
-        .zip(uvs)
-        .flat_map(|([x, y], [u, v])| {
-            let mut vertex = [0.0; VERTEX_FLOATS];
-            vertex[..2].copy_from_slice(&[x / half(WIDTH) - 1.0, 1.0 - y / half(HEIGHT)]);
-            vertex[2..4].copy_from_slice(&[u, v]);
-            vertex[4..8].copy_from_slice(&quad.colour);
-            vertex[8] = parameter;
-            vertex
-        })
-        .flat_map(f32::to_le_bytes)
-        .collect()
+    for (&[x, y], [u, v]) in quad.corners.iter().zip(uvs) {
+        let mut vertex = [0.0; VERTEX_FLOATS];
+        vertex[..2].copy_from_slice(&[x / half(WIDTH) - 1.0, 1.0 - y / half(HEIGHT)]);
+        vertex[2..4].copy_from_slice(&[u, v]);
+        vertex[4..8].copy_from_slice(&quad.colour);
+        vertex[8] = parameter;
+        for value in vertex {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
 }
 
 fn blend_info(write: Write) -> SceGxmBlendInfo {
