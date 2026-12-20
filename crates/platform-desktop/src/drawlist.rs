@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
 
+use engine::Engine;
 use gfx::{DrawList, Quad, Source, Target, TextureId};
-use scene::Scene;
 
 pub struct Recorder {
     out: BufWriter<File>,
@@ -67,12 +67,12 @@ impl Recorder {
         self.next == self.times.len()
     }
 
-    /// Writes every requested time that frame `frame` shows. `list` is the frame's list, whose display pass holds
+    /// Writes every requested time that frame `frame` shows, its scene placed at the time itself. `list` is the frame's list, whose display pass holds
     /// `scene_quads` scene quads and then the text's. `count` gives a movie texture's packet count at a clock.
     pub fn frame(
         &mut self,
         frame: u64,
-        scene: &Scene,
+        engine: &Engine,
         list: &DrawList,
         scene_quads: usize,
         count: impl Fn(TextureId, u64, bool) -> Result<Option<u64>, String>,
@@ -91,6 +91,7 @@ impl Recorder {
             if engine::frame_at(time) < frame {
                 continue;
             }
+            let scene = engine.scene_at(time);
             let mut at = scene.frame(time);
             if let Some(display) = at
                 .passes

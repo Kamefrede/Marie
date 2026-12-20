@@ -42,15 +42,12 @@ impl Pictures for Fixed {
     }
 }
 
-/// `main`: `tag(<cg src='pic' time='300ms'>)`, a fade with no mask, then the end.
-fn exec() -> Exec {
+const FADE: &str = "<cg src='pic' time='300ms'>";
+
+/// `main`: `tag(tag)`, then the end.
+fn exec(tag: &str) -> Exec {
     let mut data = Vec::new();
-    data.extend(
-        "<cg src='pic' time='300ms'>"
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes),
-    );
+    data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
     Exec {
         variables: Vec::new(),
         memory_size: 16,
@@ -71,12 +68,17 @@ fn exec() -> Exec {
 }
 
 fn records_at(time: u64) -> Vec<String> {
-    let exec = exec();
+    tag_records_at(FADE, time)
+}
+
+/// The records at `time` of a script that runs `tag`, with `tag` applied on frame 0.
+fn tag_records_at(tag: &str, time: u64) -> Vec<String> {
+    let exec = exec(tag);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     while engine.frame <= engine::frame_at(time) {
         engine.step(&mut Quiet, &mut Fixed).unwrap();
     }
-    let list = engine.scene.frame(time);
+    let list = engine.scene_at(time).frame(time);
     let mut out = String::new();
     trace::drawlist::write(
         &mut out,
@@ -141,4 +143,33 @@ fn a_frames_own_time_shows_that_frame() {
         records.last().unwrap(),
         "{\"ev\":\"dl_frame\",\"frame\":5,\"ms\":166.666,\"quads\":2,\"passes\":1}"
     );
+}
+
+#[test]
+fn an_effect_pass_between_frames_is_placed_at_the_time_itself() {
+    // effect1's pass B grows the capture from 1 to 1.05 over 1 s (easeOutExpo) about the picture area's centre, from
+    // the tag's frame 0; pass A is transparent. 110 ms lies between frames 3 and 4.
+    let left = |time: u64| {
+        let records = tag_records_at("<ef src='effect1'>", time);
+        let quad = records
+            .iter()
+            .find(|record| record.contains("capture:"))
+            .unwrap();
+        let dest = quad.split("\"dest\":[").nth(1).unwrap();
+        dest.split(',').next().unwrap().parse::<f32>().unwrap()
+    };
+    let grow = Tween {
+        start: 0,
+        duration: 1_000_000,
+        from: 1.0,
+        to: 1.05,
+        ease: scene::Ease::OutExpo,
+    };
+    let expected = |time| 1280.0 * (1.0 - grow.at(time)) / 2.0;
+
+    let (on_frame, between) = (left(100_000), left(110_000));
+
+    assert!((on_frame - expected(100_000)).abs() < 0.01, "{on_frame}");
+    assert!((between - expected(110_000)).abs() < 0.01, "{between}");
+    assert!(between < on_frame - 0.5, "{between} {on_frame}");
 }

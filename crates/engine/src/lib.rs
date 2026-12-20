@@ -366,6 +366,13 @@ struct Chara {
     leaving: Vec<Layer>,
 }
 
+impl Chara {
+    const fn faded(&self, time: Micros) -> bool {
+        let fade = self.shown.opacity;
+        time >= fade.start + fade.duration
+    }
+}
+
 /// A tween from the value `from` holds at `time` to `to` over `ms`.
 fn retarget(from: &Tween, to: f32, time: Micros, ms: u32, ease: Ease) -> Tween {
     Tween {
@@ -567,6 +574,8 @@ pub struct Engine<'a> {
     pub shake: Option<Shake>,
     /// The running `<ef>`, if any.
     effect: Option<Effect>,
+    /// How many of the scene's first layers [`Engine::stage_layers`] composed: the rest are the window and dialogs.
+    staged: usize,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
 }
@@ -844,6 +853,7 @@ impl<'a> Engine<'a> {
             message_window: MessageWindow::default(),
             shake: None,
             effect: None,
+            staged: 0,
             times: StepTimes::default(),
         })
     }
@@ -1022,8 +1032,9 @@ impl<'a> Engine<'a> {
             }
         }
         let drawing = Instant::now();
-        self.scene.layers = self.compose(time);
-        self.shake_layers(time);
+        self.end_finished(time);
+        self.scene.layers = self.stage_layers(time);
+        self.staged = self.scene.layers.len();
         let framed = self.message_window.draw(
             self.frame,
             time,
@@ -1060,7 +1071,7 @@ impl<'a> Engine<'a> {
         } else {
             self.choice_screen.labels.clear();
         }
-        self.scene.effect = self.running_effect(time);
+        self.scene.effect = self.effect_at(time);
         let list = self.scene.frame(time);
         self.times.draw_us = micros(drawing.elapsed());
         self.frame += 1;
@@ -1473,25 +1484,50 @@ impl<'a> Engine<'a> {
         stories.chain(charas).max().unwrap_or(0)
     }
 
-    /// The scene's layers at `time`, bottom first: the `<cg>` picture, story layers by id, then characters.
-    fn compose(&mut self, time: Micros) -> Vec<Layer> {
+    /// Drops the characters' leaving pictures, the `<shake>` and the `<ef>` whose time ended by `time`.
+    fn end_finished(&mut self, time: Micros) {
         for chara in &mut self.charas {
-            let fade = chara.shown.opacity;
-            if time >= fade.start + fade.duration {
+            if chara.faded(time) {
                 chara.leaving.clear();
             }
         }
+        self.shake
+            .take_if(|shake| time.saturating_sub(shake.start) >= shake.duration);
+        self.effect
+            .take_if(|effect| time >= effect.start + EFFECT_LENGTH);
+    }
+
+    /// The stage's layers at `time`, bottom first: the `<cg>` picture, story layers by id, then characters, moved by
+    /// the running `<shake>`.
+    fn stage_layers(&self, time: Micros) -> Vec<Layer> {
         let stories = self.stories.values().flat_map(|story| story.layers(time));
-        let charas = self
-            .charas
-            .iter()
-            .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]).cloned());
-        self.back
+        let charas = self.charas.iter().flat_map(|chara| {
+            let leaving = if chara.faded(time) {
+                &[][..]
+            } else {
+                &chara.leaving[..]
+            };
+            leaving.iter().chain([&chara.shown]).cloned()
+        });
+        let mut layers: Vec<Layer> = self
+            .back
             .iter()
             .cloned()
             .chain(stories)
             .chain(charas)
-            .collect()
+            .collect();
+        self.shake_layers(&mut layers, time);
+        layers
+    }
+
+    /// The scene as it shows at `time`, a time the last [`Engine::step`]'s frame shows: that step's scene with the
+    /// stage and the `<ef>` placed at `time` itself, as the PC places them at its own update time.
+    #[must_use]
+    pub fn scene_at(&self, time: Micros) -> Scene {
+        let mut scene = self.scene.clone();
+        scene.layers.splice(..self.staged, self.stage_layers(time));
+        scene.effect = self.effect_at(time);
+        scene
     }
 
     /// Applies a `<layer>`; false while its picture is not resident.
@@ -1713,18 +1749,17 @@ impl<'a> Engine<'a> {
     /// Moves every composed layer by the running `<shake>`'s displacement. **Assumed**: the tween's target in
     /// `0x5605c0` (the object `0x4fbce0` returns) is not read, so the whole story stage moves and the message window
     /// does not; `amp` is taken in the PC's 1280-wide back-buffer pixels and scaled to the display.
-    fn shake_layers(&mut self, time: Micros) {
+    fn shake_layers(&self, layers: &mut [Layer], time: Micros) {
         let Some(shake) = self.shake else {
             return;
         };
         let elapsed = time.saturating_sub(shake.start);
         if elapsed >= shake.duration {
-            self.shake = None;
             return;
         }
         let moved = shake.displacement(elapsed) * scene::text::DISPLAY_SCALE;
         let axis = usize::from(shake.vertical);
-        for layer in &mut self.scene.layers {
+        for layer in layers {
             layer.offset[axis] += moved;
         }
     }
@@ -1743,15 +1778,16 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// The running `<ef>`'s capture and layers at `time`, dropping it once its timer has ended.
-    fn running_effect(&mut self, time: Micros) -> Option<scene::Effect> {
-        self.effect
-            .take_if(|effect| time >= effect.start + EFFECT_LENGTH);
-        self.effect.as_ref().map(|effect| scene::Effect {
-            slot: EFFECT_SLOT,
-            start: effect.start,
-            layers: effect.layers(time),
-        })
+    /// The running `<ef>`'s capture and layers at `time`, none once its timer has ended.
+    fn effect_at(&self, time: Micros) -> Option<scene::Effect> {
+        let running = self.effect.as_ref();
+        running
+            .filter(|effect| time < effect.start + EFFECT_LENGTH)
+            .map(|effect| scene::Effect {
+                slot: EFFECT_SLOT,
+                start: effect.start,
+                layers: effect.layers(time),
+            })
     }
 
     /// Starts builder `src` over the display as this frame draws it.

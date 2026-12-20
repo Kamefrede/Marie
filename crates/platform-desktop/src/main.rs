@@ -881,7 +881,7 @@ fn run(
                     .map(|player: &Player| player.count(clock, once))
                     .transpose()
             };
-            recorder.frame(frame, &engine.scene, &list, scene_quads, count, |quad| {
+            recorder.frame(frame, &engine, &list, scene_quads, count, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
             })?;
         }
