@@ -12,19 +12,28 @@ call: `DrawPrimitive`, `DrawIndexedPrimitive`, `DrawPrimitiveUP`, `DrawIndexedPr
 
 - `0x515720` (sprite draw) has one caller: `0x62ec60` in the glyph draw `0x62eb80`. Hooking it alone covers text,
   nothing else. Each call issues 0 or 1 `DrawIndexedPrimitiveUP`; the edge copies are batched into that one call.
-- Every other draw leaves the exe through one of a few wrappers. Return address, then the caller above it:
+- Every draw happens inside one window's draw callback. The engine registers 92 window classes through `0x6216a0`
+  (a UTF-16 class name and a callback table); slot `+0x54` is the 3D draw callback, `cdecl (window, matrix)`. The
+  per-frame dispatcher `0x622160` walks a sorted list at `0x876bac` (0x54-byte entries: window at `-0x4c`, a 4x4
+  matrix at `-0x40`) and calls `[[window+0xc]+0x54]` at `0x6221f7`. A draw whose `stack` holds `0x6221f9` belongs to
+  the window class whose draw callback holds the frame below it. Measured paths (drawlist-2, static read, both
+  drawlist-1 runs):
 
-| Return address | Call | Caller | Path (named so far) |
+| Return address | Call | Caller | Path |
 |---|---|---|---|
-| `0x517106` | Clear | `0x62bb4d` | frame clear, once per Present |
-| `0x50fa94` | Clear | `0x546acf`, `0x53f049` | other clears (startup, render targets): open |
-| `0x510352` | DrawPrimitiveUP | `0x62cfd1` | open: the main picture/layer path |
-| `0x5101d2` | DrawPrimitiveUP | `0x62cb28` | open |
-| `0x513315`, `0x513622` | DrawPrimitiveUP | `0x54696b` | open |
-| `0x508c9d` | DrawPrimitive | `0x5774d0` | open: fires every frame during the movie |
+| `0x510352` (in `0x5101f0`) | DrawPrimitiveUP | `0x62cfd1` | `Sprite3D` draw `0x62c9c0`: textured picture quad |
+| `0x5101d2` (in `0x510110`) | DrawPrimitiveUP | `0x62cb28` | `Sprite3D` draw, no picture: colour fill |
+| `0x513315`, `0x513622` (in `0x512ec0`) | DrawPrimitiveUP | `0x54696b` | `EFFECT_overlap` draw `0x546880`: transition |
+| `0x508c9d` (in `0x508b70`) | DrawPrimitive | `0x5774d0` | `MOVIE3D` draw `0x51a040` -> `0x577480`: movie frame |
+| `0x515555` (in `0x515720`) | DrawIndexedPrimitiveUP | `0x62ec65` | `RICHTEXT3D` draw `0x62e030` -> glyph `0x62eb80` |
+| `0x517106` | Clear | `0x62bb4d` | frame clear in `0x62bb20` (screen render `0x53e200`), once per Present |
+| `0x50fa94` | Clear | `0x546acf` | `EFFECT_overlap` create `0x546810` -> `0x660c00`: capture clear |
+| `0x50fa94` | Clear | `0x53f049` | startup clear in WinMain init `0x53ef10` |
 
-Naming the open paths (movie, mask transition, picture layers, SVG) is the next slice: read each caller statically,
-then hook the wrapper that owns its quad, as `0x515720` owns the glyph's.
+  `Sprite3D` draw `0x62c9c0` has more branches, not yet seen in a trace: mask (`0x5136e0`, node `+0x84`),
+  `0x516000` (node `+0x2c`), `0x5181d0` (node `+0x90`), `0x516e20` (node `+0x8c`), and two picture types with their
+  own transforms (`0x7bd650`, `0x7bd668`). The window's node is `[window+0x1c]`; its picture is `[node]`, turned into a
+  texture by `0x5379e0`.
 
 ## The record
 
