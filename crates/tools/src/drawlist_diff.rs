@@ -371,9 +371,10 @@ const SWEEP: &str = "<sweep>";
 const WINDOW: &str = "<window>";
 
 /// The PC's script calls each at the engine time of the first event after it that reads the clock: a `tween_build`, a
-/// `tween_tick` or a `dl_frame`. A call that builds tweens is at the tweener's time, which its tweens start from: the
-/// last pass's update time while the tweener runs, or, when the next pass shows a new base (an idle tweener takes the
-/// build's ms as its base), that base. A stalled frame leaves the last pass well before the call (ef-16: effect2's
+/// `tween_tick` or a `dl_frame`. A call before a tween pass, and a call that builds tweens, is at the tweener's time,
+/// the clock the script ran on and its tweens start from: the last pass's update time while the tweener runs, or, when
+/// the next pass shows a new base (an idle tweener takes the build's ms as its base), that base (diff-guard: cut01's
+/// fade at 47.65 s starts at the last pass, 22 ms before the next one). A stalled frame leaves the last pass well before the call (ef-16: effect2's
 /// build at 119829173 ms starts its tweens at base + 884, 119829098, 75 ms earlier).
 #[derive(Default)]
 struct PcCalls {
@@ -417,7 +418,7 @@ impl PcCalls {
             us: tweener_us.unwrap_or(call.us),
             ..call
         }));
-        let timed = self.timed(us);
+        let timed = self.timed(tweener_us.unwrap_or(us));
         self.calls.extend(timed);
         if let (Some(base), Some(update)) = (base, update) {
             self.last_pass = Some((base, update));
@@ -2009,6 +2010,32 @@ mod tests {
             frame,
         };
         assert_eq!(calls, [call(119_824_329_000, 0), call(119_829_098_000, 2)]);
+    }
+
+    /// The prologue's cut01 page (mask-fix-6 run 2, frames 3409-3410): `_ms_out` runs after frame 3409's pass, whose
+    /// update is 120057432, and before the next pass at 120057454. The script ran on the last pass's clock, as cut01's
+    /// fade shows, so the call is at 120057432.
+    #[test]
+    fn calls_before_a_tween_pass_take_the_last_pass_time() {
+        let pc = write(
+            "pc-last-pass.jsonl",
+            &[
+                r#"{"ev":"tween_tick","frame":3409,"ms":120057430,"base":120000000,"now":57432}"#,
+                r#"{"ev":"dl_frame","frame":3409,"ms":120057434}"#,
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"tween_tick","frame":3410,"ms":120057452,"base":120000000,"now":57454}"#,
+                r#"{"ev":"dl_frame","frame":3410,"ms":120057456}"#,
+            ],
+        );
+        let PcRun { calls, .. } = read_pc(&pc).unwrap_or_default();
+        assert_eq!(
+            calls,
+            [PcCall {
+                name: "_ms_out".to_owned(),
+                us: 120_057_432_000,
+                frame: 1
+            }]
+        );
     }
 
     /// `250_a` at its first tag (ef-4 run 1, frame 500): the picture's raw 1600x2400 vertices go through its window's
