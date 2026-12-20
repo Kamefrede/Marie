@@ -4,7 +4,9 @@
 //! The PC's draws are typed by the path that issued them (research/drawlist.md "What the PC draws"): `picture`,
 //! `fill`, `transition`, `movie`, `glyph`. Marie's quads are typed by their texture name. Within a frame, quads pair
 //! up by kind and their order within that kind. A glyph is one PC `dl_quad` (its edge copies batched in one draw)
-//! against marie's run of quads on one `glyph:` texture: the edge copies, then the fill, whose box is compared.
+//! against marie's run of quads on one `glyph:` texture: the edge copies, then the fill. The PC's `dl_quad.dest` is
+//! the glyph rect `0x513c20` gets, before it moves the fill one unit right and down ([`GLYPH_FILL_SHIFT`]), so marie's
+//! fill box is moved back by that unit before it is compared.
 //!
 //! Frames align by engine ms. The PC's clock starts at an arbitrary value, so with `--trace <marie trace.jsonl>` the
 //! two runs are anchored on the script calls both made (the PC recorder's `script_call` and its
@@ -87,6 +89,10 @@ struct Frame {
 fn hex(value: &Value) -> Option<u32> {
     u32::from_str_radix(value.as_str()?.trim_start_matches("0x"), 16).ok()
 }
+
+/// How far `0x513c20` moves a glyph's fill from its rect, right and down: one rect unit, one 1280x720 pixel
+/// (research/system-screens.md, "Text edge").
+const GLYPH_FILL_SHIFT: f64 = 1.0;
 
 fn floats<const N: usize>(value: &Value) -> Option<[f64; N]> {
     let list = value.as_array()?;
@@ -522,9 +528,13 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                         edge = edge.or(fill);
                         continue;
                     }
+                    let mut dest = floats::<4>(&quad["dest"]);
+                    if kind == Kind::Glyph {
+                        dest = dest.map(|rect| rect.map(|edge| edge - GLYPH_FILL_SHIFT));
+                    }
                     frame.quads.push(Quad {
                         kind,
-                        dest: floats::<4>(&quad["dest"]),
+                        dest,
                         fill,
                         edge: if kind == Kind::Glyph {
                             edge.take()
@@ -1218,7 +1228,7 @@ mod tests {
                 r#"{"ev":"dl_clear","frame":0,"target":"display","color":"0xff000000","rect":null}"#,
                 r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"dzi:a.dzi#0/0","fill":"0xffffffff","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_quad","frame":0,"order":1,"target":"display","dest":[11,48,29,67],"src":[0,0,1,1],"texture":"glyph:65","fill":"0xff000000","blend":[1,5,6,1]}"#,
-                r#"{"ev":"dl_quad","frame":0,"order":2,"target":"display","dest":[10,48,28,67],"src":[0,0,1,1],"texture":"glyph:65","fill":"0xfffefefe","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_quad","frame":0,"order":2,"target":"display","dest":[11,49,29,68],"src":[0,0,1,1],"texture":"glyph:65","fill":"0xfffefefe","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":3}"#,
             ],
         );
@@ -1234,6 +1244,35 @@ mod tests {
         );
         let pairs = aligned(&pc_frames, &marie_frames, &[], None).unwrap_or_default();
         assert_eq!(pairs, [(1, 0, String::new())]);
+    }
+
+    /// The PC logs a glyph's rect before `0x513c20` moves the fill one pixel right and down; marie logs the moved
+    /// fill. The same glyph placed the same way is no difference (diff-triage: +1 px on every glyph was this).
+    #[test]
+    fn glyph_rect_compares_with_the_fill_moved_back() {
+        let pc = write(
+            "pc-glyph.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":1000,"quads":0}"#,
+                r#"{"ev":"dl_quad","frame":1,"order":3,"dest":[204,339,222,358],"src":[0,0,18,19],"texture":"0x1","flags":"0x0","fill":"0xffffffff","fill_2":"0xffffffff","edge":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":1,"order":4,"call":"dipup","ret":"0x5172a3","quad":3,"blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1100,"quads":1}"#,
+            ],
+        );
+        let marie = write(
+            "marie-glyph.jsonl",
+            &[
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[204,340,222,359],"src":[0,0,1,1],"texture":"glyph:77","fill":"0xff000000","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_quad","frame":0,"order":1,"target":"display","dest":[205,340,223,359],"src":[0,0,1,1],"texture":"glyph:77","fill":"0xffffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":2}"#,
+            ],
+        );
+        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+        assert_eq!(
+            diff_frame(&pc_frames[1], &marie_frames[0]),
+            Vec::<String>::new()
+        );
     }
 
     /// A picture under a later opaque full-screen fill cannot show: marie drawing it where the PC does not is no

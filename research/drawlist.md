@@ -192,3 +192,6 @@ the key: frame counts differ by machine.
   `mask:<file>`, `glyph:<code point>`, `fill` (the white texture fills tint), `capture:<slot>`. Part 2 names the
   PC's textures the same way.
 - Each glyph is written as its edge copies then its fill, one quad each; the PC batches them into one draw.
+  The PC's `dl_quad.dest` is the glyph rect before `0x513c20` moves the fill one unit right and down; marie's
+  fill quad is already moved, so `drawlist-diff` moves it back one 1280x720 pixel before comparing (text-offset: the
+  +1 px on every glyph, 3,247 spans, was this; 0 after).
