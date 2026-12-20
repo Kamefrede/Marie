@@ -881,9 +881,11 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
     Ok(calls)
 }
 
-/// Calls whose time differs by design, so they anchor nothing: the PC's `_ms_pause` comes after the page's reveal,
-/// marie's in the frame of its `_ms_out` (text-offset). A page's frames keep anchoring on its `_ms_out`.
-const UNANCHORED: [&str; 1] = ["_ms_pause"];
+/// Calls whose time differs by design, so they anchor nothing: the PC's `_ms_out` blocks until the segment's reveal
+/// ends, so its `_ms_pause` and `_ms_page` come after the reveal, marie's in the frame of its `_ms_out` (text-offset;
+/// window-fade-8: anchoring on `_ms_page` laid the PC's shown page over marie's window show at 47.0 s). A page's frames
+/// keep anchoring on its `_ms_out`.
+const UNANCHORED: [&str; 2] = ["_ms_pause", "_ms_page"];
 
 /// The calls both sides made, matched as their longest common subsequence by name, less [`UNANCHORED`], with the window
 /// fades between them ([`window_anchors`]).
@@ -2156,10 +2158,11 @@ mod tests {
         assert_eq!(times, [5_000_000, 5_799_999, 5_799_999, 5_883_000]);
     }
 
-    /// The PC calls `_ms_pause` after the page's reveal and marie in its `_ms_out` frame: the PC's frames after it keep
-    /// their distance from `_ms_out` (text-offset: re-anchoring on it set the PC's shown page against marie's fade).
+    /// The PC calls `_ms_pause` and `_ms_page` after the segment's reveal and marie in its `_ms_out` frame: the PC's
+    /// frames after them keep their distance from `_ms_out` (text-offset, window-fade-8: re-anchoring on them set the
+    /// PC's shown page against marie's fade).
     #[test]
-    fn ms_pause_anchors_nothing() {
+    fn ms_pause_and_ms_page_anchor_nothing() {
         let call = |name: &str, us, frame| PcCall {
             name: name.to_owned(),
             us,
@@ -2168,20 +2171,28 @@ mod tests {
         let pc = [
             call("_ms_out", 1_000_000, 4),
             call("_ms_pause", 2_140_000, 9),
+            call("_ms_out", 3_000_000, 14),
+            call("_ms_page", 3_640_000, 19),
         ];
         let marie = [
             ("_ms_out".to_owned(), 10_166_666, "page".to_owned()),
             ("_ms_pause".to_owned(), 10_166_666, "page".to_owned()),
+            ("_ms_out".to_owned(), 12_000_000, "page".to_owned()),
+            ("_ms_page".to_owned(), 12_000_000, "page".to_owned()),
         ];
+        let anchor = |pc_us, pc_frame, marie_us| Anchor {
+            pc_us,
+            pc_frame,
+            marie_us,
+            label: "page".to_owned(),
+            window: false,
+        };
         assert_eq!(
             anchors(&pc, &marie),
-            [Anchor {
-                pc_us: 1_000_000,
-                pc_frame: 4,
-                marie_us: 10_166_666,
-                label: "page".to_owned(),
-                window: false,
-            }]
+            [
+                anchor(1_000_000, 4, 10_166_666),
+                anchor(3_000_000, 14, 12_000_000)
+            ]
         );
     }
 }
