@@ -54,6 +54,55 @@ pub const fn first_frame_at(time: Micros) -> u64 {
     (time * 30).div_ceil(1_000_000)
 }
 
+/// Carries out a title button's `MalieSystem.setFlag("f", f)` then `MalieSystem.playLabel(label)`: `r_0` runs the
+/// prologue when `f` is 0 and the story otherwise.
+///
+/// # Errors
+/// When the script has no variable `f` or no label `label`.
+pub fn play(vm: &mut Vm<'_>, exec: &Exec, label: &str, f: u32) -> Result<(), String> {
+    let address = exec
+        .variable("f")
+        .ok_or("exec.dat has no variable f")?
+        .address;
+    vm.set_variable(address, f)
+        .map_err(|error| error.to_string())?;
+    vm.start_label(label).map_err(|error| error.to_string())
+}
+
+/// Runs at most this many budgets of `main` to find its title point.
+const TITLE_POINT_RUNS: u32 = 16;
+/// What `System_GetResult` returns right after a scenario's end (reference trace seq 70137).
+const SCENARIO_END_RESULT: u32 = 1;
+
+/// Takes a scenario's end as the PC does: `MALIE_END` never returns, and the script goes back to `main@title`.
+///
+/// The script continues at `main@title`'s `System_GetResult` after message 157, which returns
+/// [`SCENARIO_END_RESULT`] once. `main` then sends 157 again and opens the title (research/title-flow.md). The point is found by running a fresh `main` to its message 157, so a
+/// loaded game, which never passed it, returns the same way. Variable memory stays, so `g_pro` set by the prologue
+/// survives. Returns the value the next `System_GetResult` hands the script.
+///
+/// # Errors
+/// When `main` does not reach message 157.
+pub fn return_to_title(vm: &mut Vm<'_>, exec: &Exec) -> Result<u32, String> {
+    let mut fresh = Vm::new(exec);
+    fresh
+        .start_label("main")
+        .map_err(|error| error.to_string())?;
+    let mut natives = Natives::new(exec, Vec::new());
+    for _ in 0..TITLE_POINT_RUNS {
+        match fresh.run(&mut natives, &mut Silent, STEP_BUDGET) {
+            Ok(Stop::Wait(Wait::TitlePoint)) => {
+                vm.resume(&fresh.resume_point());
+                return Ok(SCENARIO_END_RESULT);
+            }
+            Ok(Stop::End) => break,
+            Ok(_) => {}
+            Err(error) => return Err(format!("main before message 157: {error}")),
+        }
+    }
+    Err("main does not reach message 157".to_owned())
+}
+
 /// Where the platform's resources come in: pictures by script name, made drawable.
 ///
 /// Each call is request-then-poll: the first call queues the load, and every call returns `Ok(None)` until the
@@ -385,7 +434,6 @@ pub struct Engine<'a> {
     pub scene: Scene,
     pub frame: u64,
     resume_at: Option<u64>,
-    title_done: bool,
     /// The global save's `g_pro` (the prologue seen): the title waits for a press instead of playing the prologue.
     /// Read before the first step.
     pub g_pro: bool,
@@ -572,7 +620,6 @@ impl<'a> Engine<'a> {
             },
             frame: 0,
             resume_at: None,
-            title_done: false,
             g_pro: false,
             title: None,
             mode: Mode::Compare,
@@ -669,11 +716,9 @@ impl<'a> Engine<'a> {
             return Ok(());
         };
         match title::press(button) {
-            title::Action::PlayLabel { label, .. } => {
+            title::Action::PlayLabel { label, f } => {
                 self.title = None;
-                self.vm
-                    .start_label(label)
-                    .map_err(|error| error.to_string())?;
+                play(&mut self.vm, self.exec, label, f)?;
             }
             title::Action::NotYet(button) => self
                 .missing
@@ -739,10 +784,14 @@ impl<'a> Engine<'a> {
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
             self.resume_at = None;
             self.reader_wait = ReaderWait::None;
-            let stop = self
-                .vm
-                .run(&mut self.natives, sink, STEP_BUDGET)
-                .map_err(|error| format!("frame {}: VM error {error}", self.frame))?;
+            let mut stop = Stop::Wait(Wait::TitlePoint);
+            // The title point only marks where a scenario's end resumes; the PC runs on past it in the same frame.
+            while stop == Stop::Wait(Wait::TitlePoint) {
+                stop = self
+                    .vm
+                    .run(&mut self.natives, sink, STEP_BUDGET)
+                    .map_err(|error| format!("frame {}: VM error {error}", self.frame))?;
+            }
             self.held.extend(std::mem::take(&mut self.natives.commands));
             self.stopped = Some(stop);
             self.rest = None;
@@ -831,22 +880,30 @@ impl<'a> Engine<'a> {
                 let frames = u64::from(ms).div_ceil(1000 / 30).max(1);
                 self.resume_at = Some(self.frame + frames);
             }
-            Stop::Wait(Wait::Dialog(TITLE_DIALOG)) if !self.title_done => {
-                self.title_done = true;
-                match title::open(self.g_pro) {
-                    Some(title::Action::PlayLabel { label, .. }) => self
-                        .vm
-                        .start_label(label)
-                        .map_err(|error| error.to_string())?,
-                    Some(title::Action::NotYet(_)) | None => {
-                        self.title = Some(TitleScreen::new(self.frame));
-                    }
+            Stop::Wait(Wait::Dialog(TITLE_DIALOG)) => match title::open(self.prologue_seen()) {
+                Some(title::Action::PlayLabel { label, f }) => {
+                    play(&mut self.vm, self.exec, label, f)?;
                 }
+                Some(title::Action::NotYet(_)) | None => {
+                    self.title = Some(TitleScreen::new(self.frame));
+                }
+            },
+            Stop::Wait(Wait::ScenarioEnd) => {
+                self.natives.result = return_to_title(&mut self.vm, self.exec)?;
             }
             Stop::End => self.end = Some(End::Script),
-            Stop::Wait(Wait::Dialog(_) | Wait::Unanswered) | Stop::Budget => {}
+            Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
         }
         Ok(())
+    }
+
+    /// The global save's `g_pro`, or the script's own once the prologue set it this session.
+    fn prologue_seen(&self) -> bool {
+        let script = self
+            .exec
+            .variable("g_pro")
+            .and_then(|variable| self.vm.variable(variable.address));
+        self.g_pro || script.is_some_and(|value| value != 0)
     }
 
     /// The engine time the segment being revealed shows whole.
@@ -1141,7 +1198,9 @@ impl<'a> Engine<'a> {
                 Stop::Wait(Wait::Transition | Wait::Layers | Wait::Time(_)) => {}
                 Stop::Wait(Wait::Key) if messages + 1 < LOOKAHEAD_MESSAGES => messages += 1,
                 Stop::Wait(Wait::Unanswered) => return natives.unanswered.take(),
-                Stop::Wait(Wait::Key | Wait::Dialog(_)) | Stop::Budget | Stop::End => return None,
+                Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::TitlePoint | Wait::ScenarioEnd)
+                | Stop::Budget
+                | Stop::End => return None,
             }
         }
     }

@@ -202,7 +202,6 @@ impl Engine<'_> {
         self.reveal_start = frame_time(self.frame);
         self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;
-        self.title_done = true;
         self.title = None;
         self.restoring = save.scene.len();
         self.held = save.scene.into();

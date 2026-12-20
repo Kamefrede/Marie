@@ -2,7 +2,7 @@
 //! scenario, and the platform can rasterise the page's glyphs before it shows.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::{Exec, Function, Label, Variable};
 use gfx::TextureId;
 use scene::Layer;
 use trace::{Event, Sink};
@@ -57,7 +57,13 @@ fn exec() -> Exec {
         offset: 0,
     };
     Exec {
-        variables: Vec::new(),
+        // `title.nut` sets `f` before the scenario starts.
+        variables: vec![Variable {
+            name: "f".into(),
+            class: 0,
+            address: 0,
+            convention: 0,
+        }],
         memory_size: 16,
         functions: vec![
             function("MalieSystem_OpenDialog", OPEN_DIALOG),

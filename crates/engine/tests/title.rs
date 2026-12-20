@@ -1,13 +1,17 @@
 //! With the prologue seen (`g_pro`), the title dialog waits and draws `title.svg` instead of starting the scenario.
 
 use engine::{Engine, Input, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::{Exec, Function, Label, Variable};
 use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
 const OPEN_DIALOG: u8 = 0;
 const SEND_MESSAGE: u8 = 1;
+const GET_RESULT: u8 = 2;
+/// The script variables `title.nut` and the prologue set.
+const F: u32 = 0;
+const G_PRO: u32 = 4;
 
 /// A frame, then New Game's button: its focus shows the normal art and a blinking glow.
 const SVG: &str = "<svg width='640px' height='360px'>
@@ -83,26 +87,56 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
 }
 
-/// `main` opens the title dialog; `maliescenario` appends one message to the page and waits for a key.
+fn jump_if_set(code: &mut Vec<u8>, target: u32) {
+    code.push(0x01);
+    code.extend(target.to_le_bytes());
+}
+
+/// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. `maliescenario`'s `r_0`
+/// tests `f`: 0 runs the prologue (message 7, `g_pro` set, `MALIE_END`), else the story (message 8).
 fn exec() -> Exec {
     let mut code = Vec::new();
+    call(&mut code, SEND_MESSAGE, &[0, 157, 0, 0]);
+    code.extend([0x04, GET_RESULT, 0]);
+    jump_if_set(&mut code, 0);
     call(&mut code, OPEN_DIALOG, &[441]);
     code.push(0x05);
     let scenario = u32::try_from(code.len()).unwrap();
+    code.push(0x0D);
+    code.extend(F.to_le_bytes());
+    code.push(0x06);
+    let branch = code.len();
+    jump_if_set(&mut code, 0);
+    code.extend([0x11, 1, 0x0D]);
+    code.extend(G_PRO.to_le_bytes());
+    code.extend([0x07, 0x0E]);
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
     call(&mut code, SEND_MESSAGE, &[0, 221]);
+    call(&mut code, SEND_MESSAGE, &[0, 1000, 0, 0]);
     code.push(0x05);
+    let story = u32::try_from(code.len()).unwrap();
+    code[branch + 1..branch + 5].copy_from_slice(&story.to_le_bytes());
+    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 8]);
+    call(&mut code, SEND_MESSAGE, &[0, 221]);
+    code.push(0x05);
+    let variable = |name: &str, address: u32| Variable {
+        name: name.into(),
+        class: 0,
+        address,
+        convention: 0,
+    };
     let function = |name: &str, id: u8| Function {
         name: name.into(),
         id: id.into(),
         offset: 0,
     };
     Exec {
-        variables: Vec::new(),
+        variables: vec![variable("f", F), variable("g_pro", G_PRO)],
         memory_size: 16,
         functions: vec![
             function("MalieSystem_OpenDialog", OPEN_DIALOG),
             function("FrameLayer_SendMessage", SEND_MESSAGE),
+            function("System_GetResult", GET_RESULT),
         ],
         labels: vec![
             Label {
@@ -188,5 +222,37 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
     assert!(engine.title.is_none());
-    assert_eq!(engine.page, [7], "the scenario's first message");
+    assert_eq!(
+        engine.page,
+        [8],
+        "New Game sets f to 1, so r_0 runs the story"
+    );
+}
+
+#[test]
+fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    assert!(engine.title.is_none(), "a first boot plays the prologue");
+    let mut pages = Vec::new();
+    for _ in 0..60 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        pages.push(engine.page.clone());
+        if engine.title.is_some() {
+            break;
+        }
+    }
+    assert!(pages.contains(&vec![7]), "the prologue's message");
+    assert!(
+        engine.title.is_some(),
+        "MALIE_END returns to main@title, whose title waits now that g_pro is set"
+    );
+
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    for _ in 0..3 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(engine.page.contains(&8), "New Game runs the story");
 }

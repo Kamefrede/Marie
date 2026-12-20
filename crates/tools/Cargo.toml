@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 art-bench = { path = "../art-bench" }
 codec = { path = "../codec" }
+engine = { path = "../engine" }
 format = { path = "../format" }
 install = { path = "../install" }
 trace = { path = "../trace" }

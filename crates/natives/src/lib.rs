@@ -35,6 +35,10 @@ const MESSAGE_ALIGN: u32 = 173;
 const MESSAGE_CHOICE_OPEN: u32 = 115;
 const MESSAGE_CHOICE_OPTION: u32 = 116;
 const MESSAGE_CHOICE_SHOW: u32 = 117;
+/// `main@title` sends 157 before it reads `System_GetResult`; `MALIE_END` sends 1000 at a scenario's end and never
+/// returns (research/title-flow.md).
+const MESSAGE_TITLE_POINT: u32 = 157;
+const MESSAGE_SCENARIO_END: u32 = 1000;
 const OPTION_ENABLED: u32 = 0x1_0000;
 
 fn align_flags(position: u32) -> Option<u8> {
@@ -59,6 +63,10 @@ pub enum Wait {
     Transition,
     /// `<layerwait>`: until every running layer and character tween ends.
     Layers,
+    /// `main@title`'s message 157, just before the `System_GetResult` a scenario's end resumes at.
+    TitlePoint,
+    /// `MALIE_END`'s message 1000: the scenario is over and the script continues at the title point.
+    ScenarioEnd,
 }
 
 /// A scene change a native asked for. Durations are in milliseconds.
@@ -182,6 +190,8 @@ pub struct Natives<'a> {
     pub unanswered: Option<Vec<u32>>,
     /// The track message 140 started, 0 once message 141 stopped it.
     track: u32,
+    /// What the next `System_GetResult` outside a choice returns.
+    pub result: u32,
 }
 
 impl<'a> Natives<'a> {
@@ -198,6 +208,7 @@ impl<'a> Natives<'a> {
             picks: picks.into_iter(),
             unanswered: None,
             track: 0,
+            result: 0,
         }
     }
 
@@ -483,6 +494,8 @@ impl<'a> Natives<'a> {
                 }
             }
             MESSAGE_CHOICE_SHOW => self.shown = self.options.take(),
+            MESSAGE_TITLE_POINT => return Some(Wait::TitlePoint),
+            MESSAGE_SCENARIO_END => return Some(Wait::ScenarioEnd),
             MESSAGE_APPEND => match rest {
                 [_, index, ..] => self.commands.push(Command::Message(*index)),
                 _ => self.count(Unknown::Message(MESSAGE_APPEND), sink),
@@ -557,6 +570,7 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
             ("System_GetScreen", _) => outcome.value = 0x5000_0000 | first,
             ("MalieSystem_OpenDialog", _) => outcome.wait = Some(Wait::Dialog(first)),
             ("System_GetResult", _) => {
+                outcome.value = std::mem::take(&mut self.result);
                 let Some(options) = self.shown.take() else {
                     return outcome;
                 };
