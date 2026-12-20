@@ -10,7 +10,7 @@
 # MARIE_RECORDER_SAVES=<name> runs on a separate save tree, $dest/saves-<name>: the proxy answers the exe's AppData and
 # Documents lookups with folders inside it, so the player's own save is neither read nor written. A new tree gets a
 # global.dat with g_ex = 1; with MARIE_RECORDER_G_PRO=1 also g_pro = 1, which makes title.nut show the title instead of
-# the first-boot prologue. An existing tree is kept, so saves made in it carry over to the next run.
+# the first-boot prologue. The file goes into both the malie.ini title's save folder and the Acta est Fabula one. An existing tree is kept, so saves made in it carry over to the next run.
 # MARIE_RECORDER_BOOT_SAVE=<file> copies a save slot file into $dest/boot/ and passes it as the exe's argument: the exe
 # loads it before its main loop starts (0x53eb70 -> loadgame 0x638610), as the load screen would.
 # MARIE_RECORDER_TEXT_TIMING=<names> installs only those text-timing hooks: a comma-separated subset of range, fade and
@@ -177,6 +177,14 @@ else
   echo "== creating $save with g_ex = 1${flags:+ and g_pro = 1}"
   mkdir -p "$(dirname "$save")"
   "$tools" global-save "${flags[@]}" "$save"
+fi
+# malie_fabula.exe first loads the global.dat under its own built-in title (a UTF-16 literal in the exe), and only
+# then the malie.ini one; without this copy the run plays the first-boot prologue even with g_pro set.
+fabula_save="$appdata/$brand/Dies irae ~Acta est Fabula~/save/global.dat"
+if [[ ! -e "$fabula_save" ]]; then
+  echo "== copying the flags to $fabula_save"
+  mkdir -p "$(dirname "$fabula_save")"
+  cp "$save" "$fabula_save"
 fi
 
 boot_arg=
