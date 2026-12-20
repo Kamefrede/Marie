@@ -107,6 +107,9 @@ fn jump_if_set(code: &mut Vec<u8>, target: u32) {
     code.extend(target.to_le_bytes());
 }
 
+/// A story label past `r_0`: message 9.
+const LATER: &str = "re_later";
+
 /// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. `maliescenario`'s `r_0`
 /// tests `f`: 0 runs the prologue (message 7, `g_pro` set, `MALIE_END`), else the story (message 8).
 fn exec() -> Exec {
@@ -132,6 +135,10 @@ fn exec() -> Exec {
     let story = u32::try_from(code.len()).unwrap();
     code[branch + 1..branch + 5].copy_from_slice(&story.to_le_bytes());
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 8]);
+    call(&mut code, SEND_MESSAGE, &[0, 221]);
+    code.push(0x05);
+    let later = u32::try_from(code.len()).unwrap();
+    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 9]);
     call(&mut code, SEND_MESSAGE, &[0, 221]);
     code.push(0x05);
     let variable = |name: &str, address: u32| Variable {
@@ -161,6 +168,10 @@ fn exec() -> Exec {
             Label {
                 name: "maliescenario".into(),
                 offset: scenario,
+            },
+            Label {
+                name: LATER.into(),
+                offset: later,
             },
         ],
         data: Vec::new(),
@@ -348,4 +359,26 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     // The logo's layer: x 564, y 328 of 1280x720 under scale(0.8), times 960/1024, y 2 px down.
     let logo = &engine.scene.layers[1];
     assert_eq!(logo.offset, [423.0, 248.0]);
+}
+
+#[test]
+fn a_label_jump_enters_its_label_where_the_first_boot_starts_the_scenario() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.jump = Some(LATER.to_owned());
+
+    while engine.frame < SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        assert_eq!(
+            engine.page,
+            [],
+            "frame {}: the jump waits out the logo as the scenario does",
+            engine.frame
+        );
+    }
+    engine.step(&mut Ignore, &mut Title).unwrap();
+
+    assert_eq!(engine.page, [9], "the jump plays its label instead of r_0");
+    assert_eq!(engine.jump, None, "only the first start jumps");
+    assert_eq!(engine.missing, []);
 }

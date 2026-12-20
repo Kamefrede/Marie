@@ -488,6 +488,10 @@ pub struct Engine<'a> {
     pub title: Option<TitleScreen>,
     /// Chosen by the platform before the first step.
     pub mode: Mode,
+    /// The label the story's first start plays instead of `maliescenario`, as the PC recorder's
+    /// `MARIE_RECORDER_LABEL` swaps `playLabel`'s name, so both sides enter a label with the same fresh state. Set
+    /// before the first step.
+    pub jump: Option<String>,
     /// What the key wait the script holds at waits for.
     reader_wait: ReaderWait,
     /// The focused option of the open choice, an index into [`Engine::choice`].
@@ -671,6 +675,7 @@ impl<'a> Engine<'a> {
             logo: None,
             title: None,
             mode: Mode::Compare,
+            jump: None,
             reader_wait: ReaderWait::None,
             choice_focus: 0,
             choice_screen: ChoiceScreen::default(),
@@ -771,7 +776,7 @@ impl<'a> Engine<'a> {
         match title::press(button) {
             title::Action::PlayLabel { label, f } => {
                 self.title = None;
-                play(&mut self.vm, self.exec, label, f)?;
+                self.play_label(label, f)?;
             }
             title::Action::NotYet(button) => self
                 .missing
@@ -954,7 +959,7 @@ impl<'a> Engine<'a> {
             Stop::Wait(Wait::Dialog(TITLE_DIALOG)) => {
                 let scenario = match title::open(self.prologue_seen()) {
                     Some(title::Action::PlayLabel { label, f }) => {
-                        play(&mut self.vm, self.exec, label, f)?;
+                        self.play_label(label, f)?;
                         true
                     }
                     Some(title::Action::NotYet(_)) | None => false,
@@ -968,6 +973,16 @@ impl<'a> Engine<'a> {
             Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
         }
         Ok(())
+    }
+
+    /// Plays `label` as the title's `playLabel` does, or [`Engine::jump`] in place of the story's first start.
+    fn play_label(&mut self, label: &str, f: u32) -> Result<(), String> {
+        let jump = if label == title::SCENARIO {
+            self.jump.take()
+        } else {
+            None
+        };
+        play(&mut self.vm, self.exec, jump.as_deref().unwrap_or(label), f)
     }
 
     /// The global save's `g_pro`, or the script's own once the prologue set it this session.

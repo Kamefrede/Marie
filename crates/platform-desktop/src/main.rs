@@ -19,7 +19,9 @@
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
 //! `--drawlist <file> --at-ms <times>` writes the draw list at each engine time in the PC recorder's `dl_quad` and
 //! `dl_frame` records (research/drawlist.md), with every picture load finished on the frame that asks for it so the
-//! same time gives the same list on every run; the run stops after the last time.
+//! same time gives the same list on every run; the run stops after the last time. `--label <name>` plays that label
+//! where the first boot's scenario would start, with the same fresh state, as the PC recorder's `MARIE_RECORDER_LABEL`
+//! does, so both sides' draw lists of a label compare like for like.
 
 mod archives;
 mod drawlist;
@@ -996,6 +998,12 @@ fn start<'a>(
     if let Some(save) = &options.global {
         engine.g_pro = g_pro(save)?;
     }
+    if let Some(label) = &options.label {
+        if !exec.labels.iter().any(|known| known.name == *label) {
+            return Err(format!("exec.dat has no label {label}"));
+        }
+        engine.jump = Some(label.clone());
+    }
     if let Some(path) = &options.load {
         let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
         let save = saves::Save::from_bytes(&bytes)
@@ -1336,7 +1344,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--drawlist <file> --at-ms <ms,...|from..to[:step]>] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms,...|from..to[:step]>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1346,6 +1354,8 @@ struct Options {
     play: bool,
     save_at: Option<(u64, PathBuf)>,
     load: Option<PathBuf>,
+    /// `--label`: the label the first boot's scenario start plays instead.
+    label: Option<String>,
     /// `--drawlist` and `--at-ms`: where the records go and the engine times in ms.
     drawlist: Option<(PathBuf, Vec<u64>)>,
 }
@@ -1364,7 +1374,16 @@ fn parse_inputs(path: &str) -> Result<Vec<(u64, Input)>, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut args = args.as_slice();
+    match cli(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cli(mut args: &[String]) -> Result<(), String> {
     let mut packs = None;
     let mut pc = None;
     let mut choices = None;
@@ -1380,13 +1399,7 @@ fn main() -> ExitCode {
                 args = rest;
             }
             [flag, policy, rest @ ..] if flag == "--choices" => {
-                match Choices::parse(policy) {
-                    Ok(policy) => choices = Some(policy),
-                    Err(error) => {
-                        eprintln!("{error}");
-                        return ExitCode::FAILURE;
-                    }
-                }
+                choices = Some(Choices::parse(policy)?);
                 args = rest;
             }
             [flag, save, rest @ ..] if flag == "--global" => {
@@ -1394,35 +1407,26 @@ fn main() -> ExitCode {
                 args = rest;
             }
             [flag, path, rest @ ..] if flag == "--inputs" => {
-                match parse_inputs(path) {
-                    Ok(inputs) => options.inputs = inputs,
-                    Err(error) => {
-                        eprintln!("{error}");
-                        return ExitCode::FAILURE;
-                    }
-                }
+                options.inputs = parse_inputs(path)?;
                 args = rest;
             }
             [flag, frame, path, rest @ ..] if flag == "--save-at" => {
-                let Ok(frame) = frame.parse() else {
-                    eprintln!("--save-at takes a frame number and a file");
-                    return ExitCode::FAILURE;
-                };
+                let frame = frame
+                    .parse()
+                    .map_err(|_| "--save-at takes a frame number and a file")?;
                 options.save_at = Some((frame, PathBuf::from(path)));
                 args = rest;
             }
             [flag, path, at, times, rest @ ..] if flag == "--drawlist" && at == "--at-ms" => {
-                match drawlist::parse_times(times) {
-                    Ok(times) => options.drawlist = Some((PathBuf::from(path), times)),
-                    Err(error) => {
-                        eprintln!("{error}");
-                        return ExitCode::FAILURE;
-                    }
-                }
+                options.drawlist = Some((PathBuf::from(path), drawlist::parse_times(times)?));
                 args = rest;
             }
             [flag, path, rest @ ..] if flag == "--load" => {
                 options.load = Some(PathBuf::from(path));
+                args = rest;
+            }
+            [flag, label, rest @ ..] if flag == "--label" => {
+                options.label = Some(label.clone());
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--play" => {
@@ -1430,25 +1434,21 @@ fn main() -> ExitCode {
                 args = rest;
             }
             [flag, list, rest @ ..] if flag == "--shots" => {
-                let Ok(shots) = list.split(',').map(str::parse).collect() else {
-                    eprintln!("--shots takes frame numbers separated by commas");
-                    return ExitCode::FAILURE;
-                };
-                options.shots = shots;
+                options.shots = list
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "--shots takes frame numbers separated by commas")?;
                 args = rest;
             }
             _ => break,
         }
     }
     let [data4, out, frames] = args else {
-        eprintln!("{USAGE}");
-        return ExitCode::FAILURE;
+        return Err(USAGE.to_owned());
     };
-    let Ok(frames) = frames.parse() else {
-        eprintln!("frames must be a number");
-        return ExitCode::FAILURE;
-    };
-    match run(
+    let frames = frames.parse().map_err(|_| "frames must be a number")?;
+    run(
         Path::new(data4),
         Path::new(out),
         frames,
@@ -1456,11 +1456,5 @@ fn main() -> ExitCode {
         pc.as_deref(),
         choices,
         &options,
-    ) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
-    }
+    )
 }
