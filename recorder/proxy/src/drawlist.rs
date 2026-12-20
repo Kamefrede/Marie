@@ -304,7 +304,7 @@ fn interface_address(get: impl FnOnce(*mut *mut c_void) -> i32) -> usize {
     object.expose_provenance()
 }
 
-/// Texture at stage 0, pixel shader, FVF and blend states, as JSON members.
+/// Textures at stages 0 and 1, pixel shader, FVF, blend states and texture-stage states, as JSON members.
 fn state_fields(device: *mut c_void) -> String {
     // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
     let get_texture = unsafe { method::<GetTexture>(device, GET_TEXTURE_SLOT) };
@@ -319,16 +319,21 @@ fn state_fields(device: *mut c_void) -> String {
     let blend = BLEND_STATES.map(|state| render_state(device, state).to_string());
     // SAFETY: slot 66 is `GetTextureStageState(this, stage, type, DWORD*)`.
     let get_stage = unsafe { method::<GetTextureStageState>(device, GET_TEXTURE_STAGE_STATE_SLOT) };
-    let stage = STAGE_STATES.map(|state| {
+    let stage_state = |stage, state| {
         let mut value = u32::MAX;
-        get_stage(device, 0, state, &raw mut value);
+        get_stage(device, stage, state, &raw mut value);
         value.to_string()
-    });
+    };
+    let stage0 = STAGE_STATES.map(|state| stage_state(0, state));
+    let stage1 = STAGE_STATES.map(|state| stage_state(1, state));
+    let texture1 = interface_address(|out| get_texture(device, 1, out));
+    let stage2_colour = stage_state(2, STAGE_STATES[0]);
     let factor = render_state(device, D3DRS_TEXTUREFACTOR);
     format!(
-        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stage0\":[{}],\"tfactor\":\"{factor:#010x}\",\"xform\":{}",
+        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stage0\":[{}],\"stage1\":[{}],\"tex1\":\"{texture1:#x}\",\"stage2_colorop\":{stage2_colour},\"tfactor\":\"{factor:#010x}\",\"xform\":{}",
         blend.join(","),
-        stage.join(","),
+        stage0.join(","),
+        stage1.join(","),
         transform_id(device)
     )
 }

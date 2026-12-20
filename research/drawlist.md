@@ -122,8 +122,9 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   `blend` (`ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`, `BLENDOP` as D3D9 values), `prim`, `count`; `UP` draws add
   `stride` and `v`: up to six vertices, each position (3 floats, or 4 with `rhw`), diffuse word, first UV.
 - `dl_draw` also carries the device state that changes what a draw shows beyond its vertices (ef-4): `stage0` (texture
-  stage 0's `COLOROP`, `COLORARG1`, `COLORARG2`, `ALPHAOP`, `ALPHAARG1`, `ALPHAARG2` as D3D9 values), `tfactor`
-  (`D3DRS_TEXTUREFACTOR`, ARGB word) and `xform`, the id of the world, view and projection transforms it draws with.
+  stage 0's `COLOROP`, `COLORARG1`, `COLORARG2`, `ALPHAOP`, `ALPHAARG1`, `ALPHAARG2` as D3D9 values), `stage1` (the same six
+  for stage 1), `tex1` (stage 1's texture), `stage2_colorop` (stage 2's `COLOROP`: 1 `DISABLE` ends the cascade),
+  `tfactor` (`D3DRS_TEXTUREFACTOR`, ARGB word) and `xform`, the id of the world, view and projection transforms it draws with.
 - `dl_transform`: `frame`, `xform`, `world`, `view`, `proj` (16 floats each, row-major `D3DMATRIX`). Logged when a draw's
   transforms differ from the last record's, before that draw; ids count up from 1 per run.
 - `dl_draw` also carries `window` (pointer) and `class` (null outside any window callback). A `clear` adds `rects`
