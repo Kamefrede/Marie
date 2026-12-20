@@ -62,10 +62,20 @@ where
         WHITE_SIDE,
         &[255; (WHITE_SIDE * WHITE_SIDE * 4) as usize],
     )?;
-    let mut rgba = Vec::new();
-    let mask_image =
-        codec::decode_png(&read(MASK)?, &mut rgba).map_err(|error| format!("{MASK}: {error}"))?;
-    let mask = upload(mask_image.width, mask_image.height, &rgba)?;
+    let mask_file = read(MASK)?;
+    let mask_png = codec::Png::read(&mask_file).map_err(|error| format!("{MASK}: {error}"))?;
+    let size = [mask_png.image.width, mask_png.image.height];
+    let [width, height] = size.map(|extent| extent + 1);
+    let pitch = width as usize * 4;
+    let mut rgba = vec![0; pitch * height as usize];
+    mask_png
+        .decode_into(&mut rgba, pitch)
+        .map_err(|error| format!("{MASK}: {error}"))?;
+    scene::pad_mask(&mut rgba, pitch, size);
+    let mask = scene::Mask {
+        texture: upload(width, height, &rgba)?,
+        size,
+    };
 
     let dzi_bytes = read(PICTURE)?;
     let dzi = Dzi::parse(&dzi_bytes).map_err(|error| format!("{PICTURE}: {error}"))?;

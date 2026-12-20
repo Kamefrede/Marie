@@ -37,7 +37,7 @@ impl Pictures for Fixed {
         }))
     }
 
-    fn mask(&mut self, _: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, _: &str) -> Result<Option<scene::Mask>, MaskError> {
         Err(MaskError::Absent)
     }
 }

@@ -18,7 +18,7 @@ use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
 use message_window::MessageWindow;
 use natives::{Command, Natives, Wait};
-use scene::{AREA_HEIGHT, AREA_TOP, Content, Ease, Layer, Micros, Scene, Tween};
+use scene::{AREA_HEIGHT, AREA_TOP, Content, Ease, Layer, Mask, Micros, Scene, Tween};
 use title_screen::{Logo, TitleScreen};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
@@ -166,7 +166,7 @@ pub trait Pictures {
     /// # Errors
     /// [`MaskError::Absent`] when no archive holds the mask, else [`MaskError::Failed`] when it cannot be read or
     /// decoded.
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError>;
+    fn mask(&mut self, name: &str) -> Result<Option<Mask>, MaskError>;
 
     /// Character `name` in `dress` showing `expression` once every tile is resident, placed as its picture SVG
     /// places it on the page.
@@ -1471,7 +1471,11 @@ impl<'a> Engine<'a> {
         let old = self.scene.overlap.iter().flat_map(|overlap| &overlap.old);
         let title = self.title.iter().flat_map(|title| &title.layers);
         let logo = self.logo.iter().flat_map(|logo| &logo.layers);
-        let mask = self.scene.overlap.iter().filter_map(|overlap| overlap.mask);
+        let mask = self
+            .scene
+            .overlap
+            .iter()
+            .filter_map(|overlap| overlap.mask.map(|mask| mask.texture));
         let tiles = self
             .back
             .iter()

@@ -30,7 +30,7 @@ impl Pictures for Fixed {
         Err(format!("{name} is drawn through its SVG"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         Err(MaskError::Failed(format!("no mask {name}")))
     }
 
@@ -219,7 +219,7 @@ impl Pictures for Ahead {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         Fixed.mask(name)
     }
 

@@ -215,6 +215,45 @@ pub struct Layer {
     pub blend: Blend,
 }
 
+/// The PC's back buffer, in its own pixels: the picture area.
+const PC_SIZE: [f32; 2] = [1280.0, 720.0];
+
+/// A transition mask: `texture` holds the `size` mask picture as [`pad_mask`] pads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mask {
+    pub texture: TextureId,
+    pub size: [u32; 2],
+}
+
+impl Mask {
+    /// The uv rectangle of the picture area, sampled as the PC samples its mask texture over its back buffer. D3D9
+    /// samples PC pixel j at j, not j + 0.5, and the PC's uv starts half a texel in, so the mask is read half a texel
+    /// minus half a PC pixel further on than a centre mapping, and the last PC row and column read past the mask
+    /// (mask-fix-13 run 1, frame 681: uv 0.5/1024..640.5/1024 x 0.5/512..480.5/512 for a 640x480 mask).
+    fn uv(self) -> [f32; 4] {
+        let [u, v] = [0, 1].map(|axis| {
+            let size = to_f32(self.size[axis].into());
+            let start = 0.5 - 0.5 * size / PC_SIZE[axis];
+            let texture = size + 1.0;
+            [start / texture, (start + size) / texture]
+        });
+        [u[0], v[0], u[1], v[1]]
+    }
+}
+
+/// Pads `size` mask texels with what the PC's mask texture holds past them: its last column again, and a
+/// transparent row below.
+///
+/// `texels` holds `size[1] + 1` rows `pitch` bytes apart of at least `size[0] + 1` texels. Measured, not traced: PC frames 677-681 match to a channel step of 4 with both, and miss by 32 or more on the
+/// last row or column with an edge or a transparent pad in their place (evidence/mask-fix-18).
+pub fn pad_mask(texels: &mut [u8], pitch: usize, size: [u32; 2]) {
+    let [width, height] = size.map(|extent| extent as usize);
+    for row in texels.chunks_exact_mut(pitch).take(height) {
+        row.copy_within((width - 1) * 4..width * 4, width * 4);
+    }
+    texels[height * pitch..height * pitch + (width + 1) * 4].fill(0);
+}
+
 /// The overlap transition: the old screen, captured into `slot` at `captured`, faded out over the new one.
 ///
 /// The capture holds the old layers and the window as it stands then. From `captured` it is drawn over the new layers
@@ -227,7 +266,7 @@ pub struct Layer {
 pub struct Overlap {
     pub slot: CaptureSlot,
     pub captured: Micros,
-    pub mask: Option<TextureId>,
+    pub mask: Option<Mask>,
     pub progress: Tween,
     pub old: Vec<Layer>,
 }
@@ -262,7 +301,7 @@ impl Scene {
         start: Micros,
         duration: Micros,
         slot: CaptureSlot,
-        mask: Option<TextureId>,
+        mask: Option<Mask>,
     ) {
         self.overlap = Some(Overlap {
             slot,
@@ -369,8 +408,8 @@ impl Scene {
             let mut quads = with_window(shown(&overlap.old)).quads;
             quads.extend(overlap.mask.map(|mask| {
                 picture_area(
-                    Source::Texture(mask),
-                    [0.0, 0.0, 1.0, 1.0],
+                    Source::Texture(mask.texture),
+                    mask.uv(),
                     Program::RedAsAlpha,
                     Blend::ReplaceAlpha,
                     1.0,

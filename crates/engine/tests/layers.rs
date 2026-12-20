@@ -45,7 +45,7 @@ impl Pictures for Fixed {
         Ok(Some(picture(STORY)))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         Err(MaskError::Failed(format!("no mask {name}")))
     }
 

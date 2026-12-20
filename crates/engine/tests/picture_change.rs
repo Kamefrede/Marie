@@ -41,9 +41,12 @@ impl Pictures for Fixed {
         }))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         assert_eq!(name, "m");
-        Ok(Some(MASK))
+        Ok(Some(scene::Mask {
+            texture: MASK,
+            size: [640, 480],
+        }))
     }
 }
 
@@ -169,7 +172,7 @@ impl Pictures for NoMasks {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         Err(MaskError::Failed(format!("mask {name} not found")))
     }
 }
@@ -202,7 +205,7 @@ impl Pictures for AbsentMasks {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, _: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, _: &str) -> Result<Option<scene::Mask>, MaskError> {
         Err(MaskError::Absent)
     }
 }
@@ -241,7 +244,7 @@ impl Pictures for Slow {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         Fixed.mask(name)
     }
 }
@@ -314,7 +317,7 @@ impl Pictures for SlowMissing {
         Err(format!("picture {name} not found"))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         Fixed.mask(name)
     }
 }
@@ -368,7 +371,7 @@ impl Pictures for NextFrame {
         Fixed.picture(name)
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         if !self.ready(format!("mask:{name}")) {
             return Ok(None);
         }

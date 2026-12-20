@@ -383,7 +383,7 @@ mod tests {
             Err(format!("no picture {name}"))
         }
 
-        fn mask(&mut self, name: &str) -> Result<Option<TextureId>, crate::MaskError> {
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
             Err(crate::MaskError::Failed(format!("no mask {name}")))
         }
 

@@ -112,7 +112,7 @@ impl Job {
 enum Slot {
     Loading,
     Layer(Layer),
-    Mask(TextureId),
+    Mask(scene::Mask),
     Failed(String),
 }
 
@@ -259,11 +259,14 @@ impl Loader {
     fn upload(&mut self, key: &str, decoded: Decoded) -> Result<Slot, String> {
         if key.starts_with("mask:") {
             let tile = decoded.tiles.first().ok_or("a mask with no pixels")?;
-            let mask = self.renderer.upload(tile.width, tile.height, &tile.rgba)?;
-            self.names.insert(mask, tile.name.clone());
+            let texture = self.renderer.upload(tile.width, tile.height, &tile.rgba)?;
+            self.names.insert(texture, tile.name.clone());
             self.residency
-                .insert(key, decoded.vita_bytes, vec![mask], self.frame);
-            return Ok(Slot::Mask(mask));
+                .insert(key, decoded.vita_bytes, vec![texture], self.frame);
+            return Ok(Slot::Mask(scene::Mask {
+                texture,
+                size: tile.shown,
+            }));
         }
         let content = if let Some(fill) = decoded.fill {
             Content::fill(fill)
@@ -390,18 +393,24 @@ fn decode(
         }
         Job::Mask(name) => {
             let path = mask_path(name);
-            let image = codec::decode_png(&read(vfs, &path)?, rgba)
+            let file = read(vfs, &path)?;
+            let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
+            let size = [png.image.width, png.image.height];
+            let [width, height] = size.map(|extent| extent + 1);
+            let pitch = width as usize * 4;
+            rgba.clear();
+            rgba.resize(pitch * height as usize, 0);
+            png.decode_into(rgba, pitch)
                 .map_err(|error| format!("{path}: {error}"))?;
+            scene::pad_mask(rgba, pitch, size);
             Ok(Decoded {
                 fill: None,
                 movie: None,
-                vita_bytes: vita_rgba_bytes(image.width, image.height),
-                tiles: vec![whole(
-                    format!("mask:{path}"),
-                    rgba,
-                    image.width,
-                    image.height,
-                )],
+                vita_bytes: vita_rgba_bytes(width, height),
+                tiles: vec![Pixels {
+                    shown: size,
+                    ..whole(format!("mask:{path}"), rgba, width, height)
+                }],
                 scale: [1.0; 2],
                 offset: [0.0, 0.0],
             })
@@ -700,7 +709,7 @@ impl Pictures for Loader {
         self.layer(Job::Picture(name.to_owned()))
     }
 
-    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
         match self.poll(Job::Mask(name.to_owned())) {
             None | Some(Slot::Loading) => Ok(None),
             Some(Slot::Mask(mask)) => Ok(Some(*mask)),

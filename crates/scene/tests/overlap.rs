@@ -1,11 +1,14 @@
 //! A picture change through the overlap transition, as the replay drives it: black, then a tiled picture over 700 ms.
 
 use gfx::{Blend, CaptureSlot, Program, Quad, Source, Target, TextureId};
-use scene::{Content, Layer, Scene, Tween};
+use scene::{Content, Layer, Mask, Scene, Tween};
 
 const FRAME: u64 = 1_000_000 / 30;
 const SLOT: CaptureSlot = CaptureSlot(0);
-const MASK: TextureId = TextureId(9);
+const MASK: Mask = Mask {
+    texture: TextureId(9),
+    size: [640, 480],
+};
 
 fn change() -> Scene {
     let mut scene = Scene {
@@ -68,7 +71,7 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
     assert_eq!(
         (mask.source, mask.program, mask.blend),
         (
-            Source::Texture(MASK),
+            Source::Texture(MASK.texture),
             Program::RedAsAlpha,
             Blend::ReplaceAlpha
         )
@@ -103,8 +106,7 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
     );
     let area = [[0.0, 2.0], [0.0, 542.0], [960.0, 2.0], [960.0, 542.0]];
     assert_eq!(
-        (mask.corners, mask.uv),
-        (area, [0.0, 0.0, 1.0, 1.0]),
+        mask.corners, area,
         "the whole mask over the picture area, the PC's back buffer"
     );
     for step in &display.quads[2..] {
@@ -145,4 +147,57 @@ fn without_a_mask_the_old_picture_fades_evenly() {
     let quad = scene.frame(FRAME + 7 * FRAME).passes[0].quads[2];
     assert_eq!(quad.program, Program::Texture);
     assert!((quad.colour[3] - 2.0 / 3.0).abs() < 0.01);
+}
+
+/// The texel a PC pixel's centre samples along one axis of the picture area, from a quad's uv edges.
+fn texel(uv: [f32; 2], texels: f32, pc_pixels: f32, pixel: f32) -> f32 {
+    let at = (pixel + 0.5) / pc_pixels;
+    (uv[1] - uv[0]).mul_add(at, uv[0]) * texels
+}
+
+#[test]
+fn the_mask_is_sampled_where_the_pc_samples_it() {
+    let scene = change();
+    let mask = scene.frame(FRAME).passes[0].quads[1];
+    // mask-fix-13 run 1, frame 681: the PC's overlap quad spans its 1280x720 back buffer with uv 0.5/1024..640.5/1024
+    // x 0.5/512..480.5/512 on a 640x480 mask, and D3D9 samples pixel j at j.
+    let pc = |pixel: f32, pc_pixels: f32, size: f32| 0.5 + pixel * size / pc_pixels;
+    for (uv, texels, pc_pixels, size) in [
+        ([mask.uv[0], mask.uv[2]], 641.0, 1280.0, 640.0),
+        ([mask.uv[1], mask.uv[3]], 481.0, 720.0, 480.0),
+    ] {
+        for pixel in [0.0, 1.0, pc_pixels - 1.0] {
+            let ours = texel(uv, texels, pc_pixels, pixel);
+            let theirs = pc(pixel, pc_pixels, size);
+            assert!(
+                (ours - theirs).abs() < 1e-3,
+                "PC pixel {pixel} of {pc_pixels}: texel {ours}, the PC's {theirs}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_padded_mask_repeats_its_last_column_over_a_transparent_row() {
+    let pitch = 4 * 4;
+    let mut texels = vec![0xaa; pitch * 3];
+    for (texel, value) in texels.as_chunks_mut::<4>().0.iter_mut().zip(1..) {
+        texel.fill(value);
+    }
+    scene::pad_mask(&mut texels, pitch, [2, 2]);
+    let rows: Vec<Vec<u8>> = texels
+        .chunks_exact(pitch)
+        .map(|row| {
+            row.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|texel| texel[0])
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [vec![1, 2, 2, 4], vec![5, 6, 6, 8], vec![0, 0, 0, 12]],
+        "the column past the mask repeats its last one, the row below is clear, the pitch's spare texels untouched"
+    );
 }

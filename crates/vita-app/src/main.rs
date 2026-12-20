@@ -123,13 +123,18 @@ mod vita {
         Story(Option<(String, String)>),
         /// A movie, its visible size, its length and its video packet times in microseconds.
         Movie(Movie, (u32, u32), u64, Vec<u64>),
-        /// A whole PNG picture decoded into texture memory, rows as [`gfx::Renderer::upload`] lays them out, or
-        /// with no place a mask.
+        /// A `size` mask decoded into texture memory and padded by [`scene::pad_mask`], one texel wider and taller.
+        Mask {
+            memory: TextureMemory,
+            size: [u32; 2],
+        },
+        /// A whole PNG picture decoded into texture memory, rows as [`gfx::Renderer::upload`] lays them out, and its
+        /// place.
         Rgba {
             memory: TextureMemory,
             width: u32,
             height: u32,
-            place: Option<([f32; 2], [f32; 2])>,
+            place: ([f32; 2], [f32; 2]),
         },
     }
 
@@ -144,7 +149,7 @@ mod vita {
     enum Slot {
         Loading,
         Layer(Layer),
-        Mask(TextureId),
+        Mask(scene::Mask),
         Text(String),
         Story(Option<(String, String)>),
         Failed(String),
@@ -154,7 +159,7 @@ mod vita {
         fn textures(&self) -> Vec<TextureId> {
             match self {
                 Self::Layer(layer) => layer.tiles().iter().map(|tile| tile.texture).collect(),
-                Self::Mask(mask) => vec![*mask],
+                Self::Mask(mask) => vec![mask.texture],
                 Self::Text(_) | Self::Story(_) | Self::Loading | Self::Failed(_) => Vec::new(),
             }
         }
@@ -513,6 +518,15 @@ mod vita {
                     }),
                 )),
                 Decoded::Movie(..) => Err("a movie is made by open_movies".to_owned()),
+                Decoded::Mask { mut memory, size } => {
+                    let bytes = memory.bytes().len();
+                    let layout = (0, size[0] + 1, size[1] + 1, TexelFormat::A8B8G8R8);
+                    let texture = self
+                        .renderer
+                        .upload_in(memory, &[layout])
+                        .map_err(|error| error.to_string())?[0];
+                    Ok((bytes, Slot::Mask(scene::Mask { texture, size })))
+                }
                 Decoded::Rgba {
                     mut memory,
                     width,
@@ -525,9 +539,7 @@ mod vita {
                         .renderer
                         .upload_in(memory, &[layout])
                         .map_err(|error| error.to_string())?[0];
-                    let Some((scale, offset)) = place else {
-                        return Ok((bytes, Slot::Mask(texture)));
-                    };
+                    let (scale, offset) = place;
                     let tile = Tile {
                         texture,
                         x: 0,
@@ -612,7 +624,7 @@ mod vita {
             self.layer(Job::Picture(name.to_owned()))
         }
 
-        fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
             match self.poll(Job::Mask(name.to_owned())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Mask(mask)) => Ok(Some(*mask)),
@@ -700,7 +712,7 @@ mod vita {
             match job {
                 Job::Picture(name) => self.picture(name),
                 Job::Chara(path) => self.svg(path, false),
-                Job::Mask(name) => self.png(&mask_path(name), false),
+                Job::Mask(name) => self.mask(&mask_path(name)),
                 Job::Svg(path) => String::from_utf8(read(&self.vfs, path)?)
                     .map(Decoded::Text)
                     .map_err(|error| format!("{path}: {error}")),
@@ -717,8 +729,22 @@ mod vita {
             }
         }
 
-        /// The PNG at `path`, placed as a page when `page`, else a mask, decoded straight into texture memory: no
-        /// heap copy of its pixels.
+        /// The mask PNG at `path`, decoded straight into texture memory and padded as the PC pads it.
+        fn mask(&self, path: &str) -> Result<Decoded, String> {
+            let file = read(&self.vfs, path)?;
+            let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
+            let size = [png.image.width, png.image.height];
+            let pitch = (size[0] + 1).next_multiple_of(8) as usize * 4;
+            let mut memory = TextureMemory::new(pitch * (size[1] as usize + 1))
+                .map_err(|error| format!("{path}: {error}"))?;
+            png.decode_into(memory.bytes(), pitch)
+                .map_err(|error| format!("{path}: {error}"))?;
+            scene::pad_mask(memory.bytes(), pitch, size);
+            Ok(Decoded::Mask { memory, size })
+        }
+
+        /// The PNG at `path`, placed as a page when `page`, else over the unit square, decoded straight into
+        /// texture memory: no heap copy of its pixels.
         fn png(&self, path: &str, page: bool) -> Result<Decoded, String> {
             let file = read(&self.vfs, path)?;
             let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
@@ -732,7 +758,14 @@ mod vita {
                 memory,
                 width: image.width,
                 height: image.height,
-                place: page.then(|| engine::place_picture(to_f32(image.width))),
+                place: if page {
+                    engine::place_picture(to_f32(image.width))
+                } else {
+                    (
+                        [1.0 / to_f32(image.width), 1.0 / to_f32(image.height)],
+                        [0.0; 2],
+                    )
+                },
             })
         }
 
@@ -830,25 +863,7 @@ mod vita {
                 .ok_or_else(|| format!("story picture {path} not found"))?;
             match found.rsplit_once('.').map(|(_, extension)| extension) {
                 Some("svg") => self.svg(&found, true),
-                Some("png") => {
-                    let png = self.png(&found, false)?;
-                    let Decoded::Rgba {
-                        memory,
-                        width,
-                        height,
-                        ..
-                    } = png
-                    else {
-                        return Ok(png);
-                    };
-                    let place = ([1.0 / to_f32(width), 1.0 / to_f32(height)], [0.0; 2]);
-                    Ok(Decoded::Rgba {
-                        memory,
-                        width,
-                        height,
-                        place: Some(place),
-                    })
-                }
+                Some("png") => self.png(&found, false),
                 _ => {
                     let (inflated, width, height) = self.dzi(&found)?;
                     let scale = [1.0 / to_f32(width), 1.0 / to_f32(height)];
