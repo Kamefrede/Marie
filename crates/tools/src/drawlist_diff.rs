@@ -343,24 +343,107 @@ fn ef_tag(event: &Value) -> Option<String> {
     Some(format!("<ef {src}>"))
 }
 
-/// A PC script call's name and the engine time in us it ran at.
-type PcCall = (String, i64);
+/// A PC script call: its name, the engine time in us it ran at, and the index of the first frame the PC presented after
+/// it. Time alone cannot order a call against the frames: a call that builds tweens is at the last pass's time, the time
+/// of the frame drawn before it.
+#[derive(Debug, PartialEq, Eq)]
+struct PcCall {
+    name: String,
+    us: i64,
+    frame: usize,
+}
 
 /// The anchor a masked change's sweep start makes on both sides: the PC's `mask_tick` `start`, marie's `sweep` event.
 /// A mask span's frames then keep their time since the sweep start, where both sides' progress is 0, whatever came
 /// between the script call and the sweep (a window hide, pictures loading).
 const SWEEP: &str = "<sweep>";
 
-/// Adds a `mask_tick`'s sweep start to `calls` once: every tick of one sweep logs the same start.
-fn push_sweep(calls: &mut Vec<PcCall>, tick: &Value) {
-    let sweep = (SWEEP.to_owned(), tick["start"].as_i64().unwrap_or(0) * 1000);
-    if !calls.contains(&sweep) {
-        calls.push(sweep);
+/// The PC's script calls each at the engine time of the first event after it that reads the clock: a `tween_build`, a
+/// `tween_tick` or a `dl_frame`. A call that builds tweens is at the tweener's time, which its tweens start from: the
+/// last pass's update time while the tweener runs, or, when the next pass shows a new base (an idle tweener takes the
+/// build's ms as its base), that base. A stalled frame leaves the last pass well before the call (ef-16: effect2's
+/// build at 119829173 ms starts its tweens at base + 884, 119829098, 75 ms earlier).
+#[derive(Default)]
+struct PcCalls {
+    calls: Vec<PcCall>,
+    /// Calls not yet timed, with the index of the frame being built.
+    pending: Vec<(String, usize)>,
+    /// Calls that built tweens, at the build's time, until the next pass shows whether the tweener kept its base.
+    built: Vec<PcCall>,
+    /// The last pass's base and update time.
+    last_pass: Option<(i64, i64)>,
+    /// The latest sweep start: every tick of one sweep logs the same start.
+    last_sweep: Option<i64>,
+    /// Frames presented so far.
+    frames: usize,
+}
+
+impl PcCalls {
+    fn call(&mut self, name: String) {
+        self.pending.push((name, self.frames));
+    }
+
+    fn timed(&mut self, us: i64) -> impl Iterator<Item = PcCall> + use<> {
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(move |(name, frame)| PcCall { name, us, frame })
+    }
+
+    fn tween_build(&mut self, us: i64) {
+        let built = self.timed(us);
+        self.built.extend(built);
+    }
+
+    /// A tween pass at `us` with the tweener's `base` and its update time `update`.
+    fn tween_tick(&mut self, us: i64, base: Option<i64>, update: Option<i64>) {
+        let tweener_us = match (self.last_pass, base) {
+            (Some((last_base, last_update)), Some(base)) if last_base == base => Some(last_update),
+            (_, base) => base,
+        };
+        let built = std::mem::take(&mut self.built);
+        self.calls.extend(built.into_iter().map(|call| PcCall {
+            us: tweener_us.unwrap_or(call.us),
+            ..call
+        }));
+        let timed = self.timed(us);
+        self.calls.extend(timed);
+        if let (Some(base), Some(update)) = (base, update) {
+            self.last_pass = Some((base, update));
+        }
+    }
+
+    /// A `mask_tick` with its sweep's start at `start_us`. The sweep anchors the frame the tick is in, but its start
+    /// can precede calls of that frame that were timed before the tick: it goes before them.
+    fn mask_tick(&mut self, start_us: i64) {
+        if self.last_sweep == Some(start_us) {
+            return;
+        }
+        self.last_sweep = Some(start_us);
+        let frame = self.frames;
+        let at = self
+            .calls
+            .iter()
+            .rposition(|call| call.frame != frame || call.us <= start_us)
+            .map_or(0, |index| index + 1);
+        self.calls.insert(
+            at,
+            PcCall {
+                name: SWEEP.to_owned(),
+                us: start_us,
+                frame,
+            },
+        );
+    }
+
+    fn present(&mut self, us: i64) {
+        self.calls.append(&mut self.built);
+        let timed = self.timed(us);
+        self.calls.extend(timed);
+        self.frames += 1;
     }
 }
 
-/// The PC's frames, and its script calls each at the engine ms of the first event after it that reads the clock: a
-/// `tween_build` (a call that starts tweens: its ms is the tweens' base), a `tween_tick` or a `dl_frame`.
+/// The PC's frames, and its script calls ([`PcCalls`]).
 fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
     let mut glyph_quads: BTreeMap<(i64, i64), Value> = BTreeMap::new();
     let mut windows: BTreeMap<String, Value> = BTreeMap::new();
@@ -368,15 +451,22 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
     let mut draws: BTreeMap<i64, Vec<(Value, Option<u32>)>> = BTreeMap::new();
     let mut movies: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut frames = Vec::new();
-    let mut calls: Vec<PcCall> = Vec::new();
-    let mut pending: Vec<String> = Vec::new();
+    let mut calls = PcCalls::default();
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
     for event in read_lines(path)? {
         let frame = event["frame"].as_i64().unwrap_or(-1);
         match event["ev"].as_str() {
-            Some("script_call") => pending.push(event["name"].as_str().unwrap_or("").to_owned()),
-            Some("log") => pending.extend(dialog_call(&event)),
-            Some("tag") if event["source"] == "log" => pending.extend(ef_tag(&event)),
+            Some("script_call") => calls.call(event["name"].as_str().unwrap_or("").to_owned()),
+            Some("log") => {
+                if let Some(name) = dialog_call(&event) {
+                    calls.call(name);
+                }
+            }
+            Some("tag") if event["source"] == "log" => {
+                if let Some(name) = ef_tag(&event) {
+                    calls.call(name);
+                }
+            }
             Some("dl_quad") => {
                 glyph_quads.insert((frame, event["order"].as_i64().unwrap_or(-1)), event);
             }
@@ -399,33 +489,21 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                 let fill = window.and_then(window_fill);
                 draws.entry(frame).or_default().push((event, fill));
             }
-            Some("mask_tick") => push_sweep(&mut calls, &event),
-            Some("tween_build") => {
-                let us = event["ms"].as_i64().unwrap_or(0) * 1000;
-                calls.extend(
-                    std::mem::take(&mut pending)
-                        .into_iter()
-                        .map(|name| (name, us)),
-                );
-            }
+            Some("mask_tick") => calls.mask_tick(event["start"].as_i64().unwrap_or(0) * 1000),
+            Some("tween_build") => calls.tween_build(event["ms"].as_i64().unwrap_or(0) * 1000),
             Some("tween_tick") => {
-                let us = event["ms"].as_i64().unwrap_or(0) * 1000;
-                calls.extend(
-                    std::mem::take(&mut pending)
-                        .into_iter()
-                        .map(|name| (name, us)),
-                );
-                if let (Some(base), Some(now)) = (event["base"].as_i64(), micros(&event["now"])) {
-                    updates.insert(frame, base * 1000 + now);
+                let base = event["base"].as_i64().map(|base| base * 1000);
+                let update = base
+                    .zip(micros(&event["now"]))
+                    .map(|(base, now)| base + now);
+                if let Some(update) = update {
+                    updates.insert(frame, update);
                 }
+                calls.tween_tick(event["ms"].as_i64().unwrap_or(0) * 1000, base, update);
             }
             Some("dl_frame") => {
                 let present = event["ms"].as_i64().unwrap_or(0) * 1000;
-                calls.extend(
-                    std::mem::take(&mut pending)
-                        .into_iter()
-                        .map(|name| (name, present)),
-                );
+                calls.present(present);
                 let us = updates.remove(&frame).unwrap_or(present);
                 frames.push((frame, us));
             }
@@ -457,8 +535,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
             }
         })
         .collect();
-    calls.sort_by_key(|call| call.1);
-    Ok((frames, calls))
+    Ok((frames, calls.calls))
 }
 
 /// One PC draw as a quad: `next_movie` names a movie draw, `glyph_quad` finds a glyph draw's `dl_quad` by its order.
@@ -746,6 +823,8 @@ fn ms_text(us: i64) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Anchor {
     pc_us: i64,
+    /// The first PC frame after the call.
+    pc_frame: usize,
     marie_us: i64,
     label: String,
 }
@@ -793,14 +872,14 @@ const UNANCHORED: [&str; 1] = ["_ms_pause"];
 /// The calls both sides made, matched as their longest common subsequence by name, less [`UNANCHORED`].
 fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
     let anchoring = |name: &String| !UNANCHORED.contains(&name.as_str());
-    let pc: Vec<&PcCall> = pc.iter().filter(|call| anchoring(&call.0)).collect();
+    let pc: Vec<&PcCall> = pc.iter().filter(|call| anchoring(&call.name)).collect();
     let marie: Vec<&(String, i64, String)> =
         marie.iter().filter(|call| anchoring(&call.0)).collect();
     let (n, m) = (pc.len(), marie.len());
     let mut table = vec![vec![0usize; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            table[i][j] = if pc[i].0 == marie[j].0 {
+            table[i][j] = if pc[i].name == marie[j].0 {
                 table[i + 1][j + 1] + 1
             } else {
                 table[i + 1][j].max(table[i][j + 1])
@@ -810,9 +889,10 @@ fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
     let (mut i, mut j) = (0, 0);
     let mut out = Vec::new();
     while i < n && j < m {
-        if pc[i].0 == marie[j].0 {
+        if pc[i].name == marie[j].0 {
             out.push(Anchor {
-                pc_us: pc[i].1,
+                pc_us: pc[i].us,
+                pc_frame: pc[i].frame,
                 marie_us: marie[j].1,
                 label: marie[j].2.clone(),
             });
@@ -828,8 +908,11 @@ fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
 }
 
 /// For each PC frame inside marie's time range: its index, the marie time in us it aligns to, and the label of the anchor
-/// it aligns on. With anchors, a frame keeps the time since the latest anchor at or before it (the first anchor for
-/// frames before any); without, both sides are anchored at their first drawn quad or at `offset` (us).
+/// it aligns on. With anchors, a frame keeps the time since the latest anchor whose call came before it in the trace
+/// (the first anchor for frames before any), but stays before the next anchor's marie time: a PC stall between two
+/// calls must not set a frame from before a call against marie after it (ef-16: the PC took 1,660 ms between the two
+/// calls before effect2's second tag, marie 800 ms). Without anchors, both sides are anchored at their first drawn quad
+/// or at `offset` (us).
 fn aligned(
     pc: &[Frame],
     marie: &[Frame],
@@ -848,27 +931,30 @@ fn aligned(
     let (Some(start), Some(end)) = (marie.first(), marie.last()) else {
         return Err("marie's list has no frame".to_owned());
     };
-    let place = |us: i64| -> (i64, String) {
+    let place = |index: usize, us: i64| -> (i64, String) {
         if offset.is_some() {
             return (us + shift, String::new());
         }
-        let latest = anchors.partition_point(|anchor| anchor.pc_us <= us);
-        latest
+        let latest = anchors.partition_point(|anchor| anchor.pc_frame <= index);
+        let Some(at) = latest
             .checked_sub(1)
             .or_else(|| (!anchors.is_empty()).then_some(0))
-            .map_or_else(
-                || (us + shift, String::new()),
-                |at| {
-                    let anchor = &anchors[at];
-                    (us - anchor.pc_us + anchor.marie_us, anchor.label.clone())
-                },
-            )
+        else {
+            return (us + shift, String::new());
+        };
+        let anchor = &anchors[at];
+        let kept = us - anchor.pc_us + anchor.marie_us;
+        let before_next = anchors
+            .get(latest)
+            .filter(|next| latest > 0 && next.marie_us > anchor.marie_us)
+            .map_or(kept, |next| kept.min(next.marie_us - 1));
+        (before_next, anchor.label.clone())
     };
     Ok(pc
         .iter()
         .enumerate()
         .map(|(index, frame)| {
-            let (us, label) = place(frame.us);
+            let (us, label) = place(index, frame.us);
             (index, us, label)
         })
         .filter(|(_, us, _)| *us >= start.us && *us <= end.us)
@@ -1665,7 +1751,14 @@ mod tests {
         let (frames, calls) = read_pc(&pc).unwrap_or_default();
         let times: Vec<i64> = frames.iter().map(|frame| frame.us).collect();
         assert_eq!(times, [990_000, 1_001_000, 1_020_000]);
-        assert_eq!(calls, [("showLogo".to_owned(), 999_000)]);
+        assert_eq!(
+            calls,
+            [PcCall {
+                name: "showLogo".to_owned(),
+                us: 999_000,
+                frame: 1
+            }]
+        );
 
         let aligned = [
             (0, 5_000, String::new()),
@@ -1677,6 +1770,60 @@ mod tests {
             ["5", "16@5", "35@16@5"],
             "each record names the PC's two passes before it, at the PC's own gaps"
         );
+    }
+
+    /// A sweep that started before a call timed earlier in its frame goes before that call; a later call of the frame
+    /// stays after it, and one sweep's ticks add it once.
+    #[test]
+    fn a_sweep_start_goes_before_its_frames_later_calls() {
+        let pc = write(
+            "pc-sweep-order.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":1,"ms":1000}"#,
+                r#"{"ev":"script_call","name":"_hide"}"#,
+                r#"{"ev":"tween_tick","frame":2,"ms":1490}"#,
+                r#"{"ev":"mask_tick","frame":2,"ms":1500,"start":1480,"progress":0}"#,
+                r#"{"ev":"script_call","name":"_cg"}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":1500}"#,
+                r#"{"ev":"mask_tick","frame":3,"ms":1517,"start":1480,"progress":0.017}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":1517}"#,
+            ],
+        );
+        let (_, calls) = read_pc(&pc).unwrap_or_default();
+        let names: Vec<(&str, usize)> = calls
+            .iter()
+            .map(|call| (call.name.as_str(), call.frame))
+            .collect();
+        assert_eq!(names, [(SWEEP, 1), ("_hide", 1), ("_cg", 1)]);
+    }
+
+    /// effect2's two tags (ef-12 run 1): the first builds on an idle tweener, which takes the build's ms as its base;
+    /// the second builds while the tweener runs, after a stalled frame, so its tweens start at the last pass, 75 ms
+    /// before the tag.
+    #[test]
+    fn calls_that_build_tweens_take_the_tweeners_time() {
+        let pc = write(
+            "pc-tweener.jsonl",
+            &[
+                r#"{"ev":"tag","source":"log","text":"<ef src='effect2'>"}"#,
+                r#"{"ev":"tween_build","frame":1407,"ms":119824329,"start":0,"end":0}"#,
+                r#"{"ev":"tween_tick","frame":1407,"ms":119824331,"base":119824329,"now":2}"#,
+                r#"{"ev":"dl_frame","frame":1407,"ms":119824332}"#,
+                r#"{"ev":"tween_tick","frame":1806,"ms":119829098,"base":119828214,"now":884}"#,
+                r#"{"ev":"dl_frame","frame":1806,"ms":119829140}"#,
+                r#"{"ev":"tag","source":"log","text":"<ef src='effect2'>"}"#,
+                r#"{"ev":"tween_build","frame":1807,"ms":119829173,"start":884,"end":884}"#,
+                r#"{"ev":"tween_tick","frame":1807,"ms":119829181,"base":119828214,"now":967}"#,
+                r#"{"ev":"dl_frame","frame":1807,"ms":119829185}"#,
+            ],
+        );
+        let (_, calls) = read_pc(&pc).unwrap_or_default();
+        let call = |us, frame| PcCall {
+            name: "<ef effect2>".to_owned(),
+            us,
+            frame,
+        };
+        assert_eq!(calls, [call(119_824_329_000, 0), call(119_829_098_000, 2)]);
     }
 
     /// `250_a` at its first tag (ef-4 run 1, frame 500): the picture's raw 1600x2400 vertices go through its window's
@@ -1849,12 +1996,53 @@ mod tests {
         );
     }
 
+    /// effect2's second tag (ef-12 run 1): the PC frame drawn at the pass the tag's tweens start from came before the
+    /// tag, so it keeps its distance from the call before; a stalled PC frame still before the tag stays before
+    /// marie's tag frame.
+    #[test]
+    fn frames_align_on_the_calls_before_them_in_the_trace() {
+        let frame = |us| Frame {
+            us,
+            ..Frame::default()
+        };
+        let pc = [
+            frame(1_000_000),
+            frame(2_900_000),
+            frame(3_000_000),
+            frame(3_083_000),
+        ];
+        let marie = [frame(0), frame(9_000_000)];
+        let anchor = |pc_us, pc_frame, marie_us| Anchor {
+            pc_us,
+            pc_frame,
+            marie_us,
+            label: "page".to_owned(),
+        };
+        let anchors = [
+            anchor(1_000_000, 0, 5_000_000),
+            anchor(3_000_000, 3, 5_800_000),
+        ];
+        let times: Vec<i64> = aligned(&pc, &marie, &anchors, None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, us, _)| us)
+            .collect();
+        assert_eq!(times, [5_000_000, 5_799_999, 5_799_999, 5_883_000]);
+    }
+
     /// The PC calls `_ms_pause` after the page's reveal and marie in its `_ms_out` frame: the PC's frames after it keep
     /// their distance from `_ms_out` (text-offset: re-anchoring on it set the PC's shown page against marie's fade).
     #[test]
     fn ms_pause_anchors_nothing() {
-        let call = |name: &str, us| (name.to_owned(), us);
-        let pc = [call("_ms_out", 1_000_000), call("_ms_pause", 2_140_000)];
+        let call = |name: &str, us, frame| PcCall {
+            name: name.to_owned(),
+            us,
+            frame,
+        };
+        let pc = [
+            call("_ms_out", 1_000_000, 4),
+            call("_ms_pause", 2_140_000, 9),
+        ];
         let marie = [
             ("_ms_out".to_owned(), 10_166_666, "page".to_owned()),
             ("_ms_pause".to_owned(), 10_166_666, "page".to_owned()),
@@ -1863,6 +2051,7 @@ mod tests {
             anchors(&pc, &marie),
             [Anchor {
                 pc_us: 1_000_000,
+                pc_frame: 4,
                 marie_us: 10_166_666,
                 label: "page".to_owned()
             }]
