@@ -122,6 +122,9 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   (1,104 frames). Of 47 segment starts, 39 equal the `now` of the frame before their `_ms_out` call; the other 8 open
   with the window's show fade, 303-335 ms after the call. `drawlist-diff` maps `now` to ms on the median `clock - now`
   of the frames around it, plus that pass lag, and times a call after a Present at the last frame's clock plus the lag.
+  The 8 show segments start at the `now` of the first frame whose tween pass reaches the fade's end (base + the window
+  tween's `end`), 3-35 ms after it at Wine's frame rate (window-fade-12: all 8). Marie starts them at the fade's end, so
+  `drawlist-diff` times their reveal from the fade's end: fade end + `now` - start.
 - `tween_tick` (recorder only): `frame`, `ms`, `base`, `now`, `pass`. The main loop's tween pass (`0x642390`, run
   once per loop pass before the draws) evaluates every tween at now = `timeGetTime()` - base, so base + now is the time
   the frame's tween values belong to; `drawlist-diff` times a PC frame by it. No event while no tween runs. In

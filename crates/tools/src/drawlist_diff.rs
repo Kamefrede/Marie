@@ -139,6 +139,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
                 || line.contains("\"script_call\"")
                 || line.contains("\"tween_tick\"")
                 || line.contains("\"tween_build\"")
+                || line.contains("\"text_speed\"")
                 || line.contains(DIALOG_CALL)
                 || line.contains(DIALOG_OPEN)
                 || line.contains(EF_TAG)
@@ -607,27 +608,73 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
     let mut lags = Vec::new();
     let mut clocks = Vec::new();
+    let mut shows = Vec::new();
+    // Each frame's `now` and tween pass update, the window show fade being built, its end, the segment being revealed.
+    let mut passes: Vec<(Option<i64>, Option<i64>)> = Vec::new();
+    let mut fade_length = None;
+    let mut fade_end = None;
+    let mut segment: Option<(i64, Option<i64>)> = None;
     for event in events {
         let frame = event["frame"].as_i64().unwrap_or(-1);
         match event["ev"].as_str() {
+            Some("tween_build")
+                if event["window"].is_string() && event["window"] == event["target"] =>
+            {
+                fade_length = micros(&event["end"]);
+            }
             Some("tween_tick") => {
-                if let (_, Some(update)) = tween_update(event) {
+                let (base, update) = tween_update(event);
+                fade_end = base
+                    .zip(fade_length.take())
+                    .map(|(base, end)| base + end)
+                    .or(fade_end);
+                if let Some(update) = update {
                     updates.insert(frame, update);
+                }
+            }
+            Some("text_speed") => {
+                let start = micros(&event["start"]);
+                if let Some(start) =
+                    start.filter(|&start| segment.is_none_or(|(known, _)| known != start))
+                {
+                    segment = Some((
+                        start,
+                        fade_end.filter(|&end| ends_on_frame(&passes, start, end)),
+                    ));
                 }
             }
             Some("dl_frame") => {
                 let clock = micros(&event["clock"]);
-                if let (Some(update), Some(clock)) = (updates.remove(&frame), clock) {
+                let update = updates.remove(&frame);
+                if let (Some(update), Some(clock)) = (update, clock) {
                     lags.push(update - clock);
                 }
-                clocks.push(clock.zip(micros(&event["now"])));
+                let now = micros(&event["now"]);
+                passes.push((now, update));
+                clocks.push(clock.zip(now));
+                shows.push(segment.and_then(|(start, end)| end.map(|end| (start, end))));
             }
             _ => {}
         }
     }
     lags.sort_unstable();
     let pass_lag = lags.get(lags.len() / 2).copied().unwrap_or(0);
-    (pass_lag, reveal_times(&clocks, pass_lag))
+    (pass_lag, reveal_times(&clocks, &shows, pass_lag))
+}
+
+/// Whether the segment starting at `now` = `start` started on the frame whose tween pass first reached the window show
+/// fade's `end`: the PC's script resumes from the show on the frame after it, and the segment starts at that frame's
+/// `now` (window-fade-12: 8 of 47 prologue segments, 3-35 ms after the fade's end).
+fn ends_on_frame(passes: &[(Option<i64>, Option<i64>)], start: i64, end: i64) -> bool {
+    let Some(index) = passes.iter().rposition(|(now, _)| *now == Some(start)) else {
+        return false;
+    };
+    let reached = passes[index].1.is_some_and(|update| update >= end);
+    let before = index
+        .checked_sub(1)
+        .and_then(|previous| passes[previous].1)
+        .is_none_or(|update| update < end);
+    reached && before
 }
 
 /// Each PC frame's reveal clock `now` in engine us, from each frame's (`clock`, `now`). `now` counts from its own
@@ -636,13 +683,24 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
 /// stall). So a frame's origin is the median `clock - now` of the frames around it. The frame latches `now` with
 /// `clock`, and its tween pass runs `pass_lag` later (run 1: median 3 ms); script calls and frames are timed on the
 /// pass ([`PcCalls`]), so the reveal is too: a segment `_ms_out` starts at the pass's `now` keeps its elapsed time.
-fn reveal_times(clocks: &[Option<(i64, i64)>], pass_lag: i64) -> Vec<Option<i64>> {
+/// A segment that waited out a window show fade (`shows`: its start and the fade's end) started on the PC's next frame
+/// after the fade, where marie starts it at the fade's end: its reveal is timed from the fade's end, so the PC's frame
+/// rate does not show as a lead.
+fn reveal_times(
+    clocks: &[Option<(i64, i64)>],
+    shows: &[Option<(i64, i64)>],
+    pass_lag: i64,
+) -> Vec<Option<i64>> {
     const AROUND: usize = 8;
     clocks
         .iter()
+        .zip(shows)
         .enumerate()
-        .map(|(index, clock)| {
+        .map(|(index, (clock, show))| {
             let (_, now) = (*clock)?;
+            if let Some((start, end)) = show {
+                return Some(end + now - start);
+            }
             let mut origins: Vec<i64> = clocks
                 [index.saturating_sub(AROUND)..clocks.len().min(index + AROUND + 1)]
                 .iter()
@@ -2205,6 +2263,32 @@ mod tests {
                 frame: 1
             }]
         );
+    }
+
+    /// The page at 47.32 s (window-fade-11 run 1, frames 1541-1577): the window's show fade ends at 127289484 + 301,
+    /// frame 1576's pass is the first past it, and the segment starts at that frame's `now`, 66697, 7 ms after the fade
+    /// ends. Frame 1577's reveal is 11 ms after the fade's end, where marie starts the segment, not 11 ms after the
+    /// frame's clock; frame 1576, before the segment, keeps the clock's reveal time.
+    #[test]
+    fn a_segment_after_a_window_show_reveals_from_the_fades_end() {
+        let pc = write(
+            "pc-window-show.jsonl",
+            &[
+                r#"{"ev":"tween_build","frame":1541,"ms":127289488,"target":"0x4133358","start":1,"end":301,"window":"0x4133358"}"#,
+                r#"{"ev":"tween_tick","frame":1541,"ms":127289489,"base":127289484,"now":5}"#,
+                r#"{"ev":"dl_frame","frame":1541,"ms":127289492,"clock":127289488,"now":66393}"#,
+                r#"{"ev":"tween_tick","frame":1575,"ms":127289783,"base":127289484,"now":299}"#,
+                r#"{"ev":"dl_frame","frame":1575,"ms":127289792,"clock":127289780,"now":66686}"#,
+                r#"{"ev":"tween_tick","frame":1576,"ms":127289793,"base":127289484,"now":309}"#,
+                r#"{"ev":"dl_frame","frame":1576,"ms":127289801,"clock":127289792,"now":66697}"#,
+                r#"{"ev":"text_speed","frame":1577,"ms":127289805,"now":66708,"start":66697}"#,
+                r#"{"ev":"tween_tick","frame":1577,"ms":127289805,"base":127289484,"now":321}"#,
+                r#"{"ev":"dl_frame","frame":1577,"ms":127289811,"clock":127289801,"now":66708}"#,
+            ],
+        );
+        let PcRun { frames, .. } = read_pc(&pc).unwrap_or_default();
+        let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
+        assert_eq!(reveals[2..], [Some(127_289_795_000), Some(127_289_796_000)]);
     }
 
     /// `250_a` at its first tag (ef-4 run 1, frame 500): the picture's raw 1600x2400 vertices go through its window's
