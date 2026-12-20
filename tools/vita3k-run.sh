@@ -56,7 +56,7 @@ env -u PULSE_SERVER DISPLAY="$display" SDL_AUDIODRIVER=dummy GALLIUM_DRIVER="$ga
     XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" XDG_DATA_HOME="$root/data" \
     "$vita3k" --frontend sdl -r "$title_id" >"$root/vita3k.log" 2>&1 &
 vita3k_pid=$!
-trap 'kill -9 "$vita3k_pid" 2>/dev/null; kill "$xvfb" 2>/dev/null; true' EXIT
+trap 'kill -9 "$vita3k_pid" 2>/dev/null || true; kill "$xvfb" 2>/dev/null || true' EXIT
 
 end=$((SECONDS + timeout_s))
 outcome=timeout
