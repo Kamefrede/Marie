@@ -28,8 +28,10 @@ pub use texture::enable as enable_texture_names;
 const CREATE_TEXTURE_SLOT: usize = 23;
 const CLEAR_SLOT: usize = 43;
 const STRETCH_RECT_SLOT: usize = 34;
+const GET_TRANSFORM_SLOT: usize = 45;
 const GET_RENDER_STATE_SLOT: usize = 58;
 const GET_TEXTURE_SLOT: usize = 64;
+const GET_TEXTURE_STAGE_STATE_SLOT: usize = 66;
 const DRAW_PRIMITIVE_SLOT: usize = 81;
 const DRAW_INDEXED_PRIMITIVE_SLOT: usize = 82;
 const DRAW_PRIMITIVE_UP_SLOT: usize = 83;
@@ -39,6 +41,11 @@ const GET_PIXEL_SHADER_SLOT: usize = 108;
 const RELEASE_SLOT: usize = 2;
 /// `D3DRS_ALPHABLENDENABLE`, `D3DRS_SRCBLEND`, `D3DRS_DESTBLEND`, `D3DRS_BLENDOP`.
 const BLEND_STATES: [u32; 4] = [27, 19, 20, 171];
+/// `D3DTSS_COLOROP`, `COLORARG1`, `COLORARG2`, `ALPHAOP`, `ALPHAARG1`, `ALPHAARG2`.
+const STAGE_STATES: [u32; 6] = [1, 2, 3, 4, 5, 6];
+const D3DRS_TEXTUREFACTOR: u32 = 60;
+/// `D3DTS_WORLD`, `D3DTS_VIEW`, `D3DTS_PROJECTION`.
+const TRANSFORMS: [(&str, u32); 3] = [("world", 256), ("view", 2), ("proj", 3)];
 const D3DPT_TRIANGLELIST: u32 = 4;
 const D3DPT_TRIANGLESTRIP: u32 = 5;
 const D3DPT_TRIANGLEFAN: u32 = 6;
@@ -85,6 +92,8 @@ type StretchRect = extern "system" fn(
     u32,
 ) -> i32;
 type GetRenderState = extern "system" fn(*mut c_void, u32, *mut u32) -> i32;
+type GetTransform = extern "system" fn(*mut c_void, u32, *mut [f32; 16]) -> i32;
+type GetTextureStageState = extern "system" fn(*mut c_void, u32, u32, *mut u32) -> i32;
 type GetTexture = extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
 type GetFvf = extern "system" fn(*mut c_void, *mut u32) -> i32;
 type GetPixelShader = extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
@@ -115,6 +124,9 @@ struct Frame {
 }
 
 static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+
+/// The transforms the last `dl_transform` logged, and its id: draws carry the id, a change logs a new record.
+static TRANSFORM: Mutex<Option<(u32, [[f32; 16]; 3])>> = Mutex::new(None);
 
 thread_local! {
     /// Inside a `0x515720` call: its order in the frame.
@@ -305,10 +317,58 @@ fn state_fields(device: *mut c_void) -> String {
     let get_fvf = unsafe { method::<GetFvf>(device, GET_FVF_SLOT) };
     get_fvf(device, &raw mut fvf);
     let blend = BLEND_STATES.map(|state| render_state(device, state).to_string());
+    // SAFETY: slot 66 is `GetTextureStageState(this, stage, type, DWORD*)`.
+    let get_stage = unsafe { method::<GetTextureStageState>(device, GET_TEXTURE_STAGE_STATE_SLOT) };
+    let stage = STAGE_STATES.map(|state| {
+        let mut value = u32::MAX;
+        get_stage(device, 0, state, &raw mut value);
+        value.to_string()
+    });
+    let factor = render_state(device, D3DRS_TEXTUREFACTOR);
     format!(
-        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}]",
-        blend.join(",")
+        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stage0\":[{}],\"tfactor\":\"{factor:#010x}\",\"xform\":{}",
+        blend.join(","),
+        stage.join(","),
+        transform_id(device)
     )
+}
+
+/// The id of the device's world, view and projection transforms; logs a `dl_transform` when they changed.
+fn transform_id(device: *mut c_void) -> u32 {
+    // SAFETY: slot 45 is `GetTransform(this, D3DTRANSFORMSTATETYPE, D3DMATRIX*)`.
+    let get = unsafe { method::<GetTransform>(device, GET_TRANSFORM_SLOT) };
+    let matrices = TRANSFORMS.map(|(_, state)| {
+        let mut matrix = [f32::NAN; 16];
+        get(device, state, &raw mut matrix);
+        matrix
+    });
+    let mut last = TRANSFORM.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((id, logged)) = *last
+        && logged
+            .iter()
+            .flatten()
+            .map(|value| value.to_bits())
+            .eq(matrices.iter().flatten().map(|value| value.to_bits()))
+    {
+        return id;
+    }
+    let id = last.map_or(1, |(id, _)| id + 1);
+    *last = Some((id, matrices));
+    drop(last);
+    let members: Vec<String> = TRANSFORMS
+        .iter()
+        .zip(&matrices)
+        .map(|((name, _), matrix)| {
+            let values: Vec<String> = matrix.iter().map(ToString::to_string).collect();
+            format!("\"{name}\":[{}]", values.join(","))
+        })
+        .collect();
+    trace::event(&format!(
+        "\"ev\":\"dl_transform\",\"frame\":{},\"xform\":{id},{}",
+        reveal::frames(),
+        members.join(",")
+    ));
+    id
 }
 
 const fn vertex_count(primitive: u32, count: u32) -> u32 {
