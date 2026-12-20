@@ -325,7 +325,7 @@ impl Scene {
 
     /// The draw list for frame time `time` without the effect.
     fn layers_frame(&self, time: Micros) -> DrawList {
-        let window = layer_quads(&self.window, self.white, time, WINDOW_FAINTEST);
+        let window = layer_quads(&self.window, self.white, time, window_drawn);
         let shown = |layers| Pass {
             target: Target::Display,
             clear: [0, 0, 0, 255],
