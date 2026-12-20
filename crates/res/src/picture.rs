@@ -1,6 +1,8 @@
 //! Where a script's picture name lives: the PC's lookup order, read from the reference traces
 //! (`picture/bg/` then `picture/event/`, each trying `.svg`, `.png`, `.dzi`, `.webm`, `.mpg`).
 
+use format::tf::{self, Framing, Transform};
+
 const DIRS: [&str; 2] = ["data/picture/bg", "data/picture/event"];
 
 /// What kind of file a picture name resolved to.
@@ -31,9 +33,31 @@ pub fn find(name: &str, exists: impl Fn(&str) -> bool) -> Option<(String, Kind)>
         .find(|(path, _)| exists(path))
 }
 
+/// The transform the PC writes onto picture SVG `path`'s image in its 16:9 mode: the 16:9 line of the picture's `.tf`
+/// sidecar, read through `read` when `exists` holds for it, else none.
+///
+/// # Errors
+/// When the sidecar cannot be read or parsed.
+pub fn framing(
+    path: &str,
+    exists: impl Fn(&str) -> bool,
+    read: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+) -> Result<Transform, String> {
+    let sidecar = tf::sidecar(path);
+    if !exists(&sidecar) {
+        return Ok(Transform::IDENTITY);
+    }
+    let framing =
+        Framing::parse(&read(&sidecar)?).map_err(|error| format!("{sidecar}: {error}"))?;
+    Ok(framing.wide_transform())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Kind, find};
+    use format::svg::{self, Picture};
+    use format::tf::Transform;
+
+    use super::{Kind, find, framing};
 
     #[test]
     fn bg_before_event_and_svg_before_dzi() {
@@ -58,5 +82,49 @@ mod tests {
             Some(("data/picture/event/mv.webm".to_owned(), Kind::Movie))
         );
         assert_eq!(find("none", exists), None);
+    }
+
+    /// Catalogue row 11: a picture SVG is placed through its `.tf` sidecar's 16:9 line, in DZI pixels inside the
+    /// wrapper's `scale(0.5)`, as the PC's `applyTransform` writes it onto the image.
+    #[test]
+    fn a_picture_is_framed_by_its_sidecar_16_9_line() {
+        let files = [
+            (
+                "data/picture/bg/a.tf",
+                "16:9,translate(0 48)\r\n4:3,scale(1.000000) translate(0 0)\r\n",
+            ),
+            (
+                "data/picture/event/p.tf",
+                "16:9,position(-4 -3 3)\n4:3,translate(0 0)\n",
+            ),
+        ];
+        let exists = |path: &str| files.iter().any(|(name, _)| *name == path);
+        let read = |path: &str| {
+            files
+                .iter()
+                .find(|(name, _)| *name == path)
+                .map(|(_, text)| text.as_bytes().to_vec())
+                .ok_or_else(|| format!("{path} absent"))
+        };
+        let framed = framing("data/picture/bg/a.svg", exists, read).unwrap();
+        let wrapper = "<svg width='800' height='600'><g transform='scale(0.5) translate(0 0)'><image id='image' \
+                       x='0' y='0' width='1600' height='1200' xlink:href='./a.dzi'/></g></svg>";
+        assert_eq!(
+            svg::picture(wrapper.as_bytes(), framed),
+            Some(Picture::Image {
+                canvas: [800.0, 600.0],
+                href: "./a.dzi",
+                scale: 0.5,
+                offset: [0.0, 24.0],
+            })
+        );
+        assert_eq!(
+            framing("data/picture/event/p.svg", exists, read),
+            Ok(Transform::IDENTITY)
+        );
+        assert_eq!(
+            framing("data/picture/bg/none.svg", exists, read),
+            Ok(Transform::IDENTITY)
+        );
     }
 }

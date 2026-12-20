@@ -96,7 +96,24 @@ pub struct Framing {
     pub standard: Frame,
 }
 
+/// Picture `path`'s sidecar, its extension swapped for `tf`, as the PC's loader names it.
+#[must_use]
+pub fn sidecar(path: &str) -> String {
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    format!("{stem}.tf")
+}
+
 impl Framing {
+    /// The transform the PC writes onto the picture in its 16:9 mode, the one the Vita shows. A lone
+    /// `position(x y z)` is untraced, so it frames nothing.
+    #[must_use]
+    pub const fn wide_transform(&self) -> Transform {
+        match self.wide {
+            Frame::Affine(transform) => transform,
+            Frame::Position(_) => Transform::IDENTITY,
+        }
+    }
+
     /// # Errors
     /// When a line is malformed, or the 16:9 or 4:3 line is missing or repeated.
     pub fn parse(bytes: &[u8]) -> Result<Self, TextError> {

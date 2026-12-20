@@ -37,6 +37,7 @@ use engine::{Engine, Found, Input, MaskError, Pictures};
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
 use format::svg;
+use format::tf::Transform;
 use gfx::{DrawList, HEIGHT, Renderer as _, Target, TextureId, WIDTH};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
@@ -434,7 +435,17 @@ fn decode_svg_in(
     unit: bool,
 ) -> Result<Decoded, String> {
     let bytes = read(vfs, path)?;
-    let shape = svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
+    let framing = if unit {
+        Transform::IDENTITY
+    } else {
+        picture::framing(
+            path,
+            |path| vfs.lookup(path).is_some(),
+            |path| read(vfs, path),
+        )?
+    };
+    let shape = svg::picture(&bytes, framing)
+        .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
     let (canvas, href, placement) = match shape {
         svg::Picture::Fill(fill) => {
             return Ok(Decoded {

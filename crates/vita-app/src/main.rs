@@ -40,6 +40,7 @@ mod vita {
     use format::libp::Entry;
     use format::pack::{BlockFormat, EMPTY};
     use format::svg;
+    use format::tf::Transform;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
         Archives, Buttons, Controls, Movie, Renderer, Sample, TexelFormat, TextureMemory,
@@ -760,8 +761,17 @@ mod vita {
         /// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
         fn svg(&self, path: &str, unit: bool) -> Result<Decoded, String> {
             let bytes = read(&self.vfs, path)?;
-            let shape =
-                svg::picture(&bytes).ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
+            let framing = if unit {
+                Transform::IDENTITY
+            } else {
+                picture::framing(
+                    path,
+                    |path| self.vfs.lookup(path).is_some(),
+                    |path| read(&self.vfs, path),
+                )?
+            };
+            let shape = svg::picture(&bytes, framing)
+                .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
             let (canvas, href, placement) = match shape {
                 svg::Picture::Fill(fill) => return Ok(Decoded::Fill(fill)),
                 svg::Picture::Image {

@@ -25,12 +25,15 @@ pub enum Picture<'a> {
 /// `<rect>`'s fill, so an animated page starting with a white rect would otherwise read as a flat fill.
 #[must_use]
 pub fn story(text: &str) -> bool {
-    picture(text.as_bytes()).is_none() || text.contains("<animate") || text.contains("{$")
+    picture(text.as_bytes(), Transform::IDENTITY).is_none()
+        || text.contains("<animate")
+        || text.contains("{$")
 }
 
-/// Reads either shape; anything else, such as a page of several images, is `None`.
+/// Reads either shape, the `<image>` carrying `framing` as its own `transform` (the PC writes a picture's `.tf` line
+/// there); anything else, such as a page of several images, is `None`.
 #[must_use]
-pub fn picture(bytes: &[u8]) -> Option<Picture<'_>> {
+pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
     let text = std::str::from_utf8(bytes).ok()?;
     if let Some(rect) = element(text, "rect") {
         return colour(attribute(rect, "fill")?.trim()).map(Picture::Fill);
@@ -52,19 +55,20 @@ pub fn picture(bytes: &[u8]) -> Option<Picture<'_>> {
         None => Transform::IDENTITY,
     };
     let at = |name| attribute(image, name).map_or(Some(0.0), |value| value.parse::<f32>().ok());
-    let (x, y) = (at("x")?, at("y")?);
-    let [scale, scale_y] = group.scale;
+    let position = [at("x")?, at("y")?];
+    let [scale, scale_y] = [0, 1].map(|axis| group.scale[axis] * framing.scale[axis]);
     if (scale - scale_y).abs() > f32::EPSILON {
         return None;
     }
+    let offset = [0, 1].map(|axis| {
+        let framed = framing.scale[axis].mul_add(position[axis], framing.offset[axis]);
+        group.scale[axis].mul_add(framed, group.offset[axis])
+    });
     Some(Picture::Image {
         canvas,
         href: attribute(image, "xlink:href")?,
         scale,
-        offset: [
-            scale.mul_add(x, group.offset[0]),
-            scale.mul_add(y, group.offset[1]),
-        ],
+        offset,
     })
 }
 
@@ -122,26 +126,41 @@ pub(crate) fn colour(value: &str) -> Option<[u8; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Picture, picture};
+    use super::{Picture, Transform, picture};
 
     #[test]
     fn reads_named_and_hex_fills() {
         let svg = |rect: &str| format!("<svg width='1024' height='576'>{rect}</svg>");
         assert_eq!(
-            picture(svg(r#"<rect width="100%" height="100%" fill="white"/>"#).as_bytes()),
+            picture(
+                svg(r#"<rect width="100%" height="100%" fill="white"/>"#).as_bytes(),
+                Transform::IDENTITY
+            ),
             Some(Picture::Fill([255; 4]))
         );
         assert_eq!(
-            picture(svg("<rect fill = '#102030' x='0'/>").as_bytes()),
+            picture(
+                svg("<rect fill = '#102030' x='0'/>").as_bytes(),
+                Transform::IDENTITY
+            ),
             Some(Picture::Fill([0x10, 0x20, 0x30, 255]))
         );
         assert_eq!(
-            picture(svg("<rect fill='#fff'/>").as_bytes()),
+            picture(svg("<rect fill='#fff'/>").as_bytes(), Transform::IDENTITY),
             Some(Picture::Fill([255; 4]))
         );
-        assert_eq!(picture(svg("<rect stroke-fill='red'/>").as_bytes()), None);
         assert_eq!(
-            picture(svg("<image xlink:href='a.png'/><image xlink:href='b.png'/>").as_bytes()),
+            picture(
+                svg("<rect stroke-fill='red'/>").as_bytes(),
+                Transform::IDENTITY
+            ),
+            None
+        );
+        assert_eq!(
+            picture(
+                svg("<image xlink:href='a.png'/><image xlink:href='b.png'/>").as_bytes(),
+                Transform::IDENTITY
+            ),
             None
         );
     }
@@ -152,12 +171,32 @@ mod tests {
                    <g transform='scale(0.5) translate(4 0)'><image id='image' x='2' y='6' width='1600' \
                    height='1200' xlink:href='./p.dzi'/></g></svg>";
         assert_eq!(
-            picture(svg.as_bytes()),
+            picture(svg.as_bytes(), Transform::IDENTITY),
             Some(Picture::Image {
                 canvas: [800.0, 600.0],
                 href: "./p.dzi",
                 scale: 0.5,
                 offset: [3.0, 3.0],
+            })
+        );
+    }
+
+    /// The PC writes a picture's 16:9 `.tf` line onto its `<image>`, inside the wrapper's group: in DZI pixels.
+    #[test]
+    fn frames_the_image_inside_the_group() {
+        let svg = "<svg width='800' height='600'><g transform='scale(0.5) translate(4 0)'><image id='image' x='2' \
+                   y='6' xlink:href='./p.dzi'/></g></svg>";
+        let framing = Transform {
+            scale: [2.0, 2.0],
+            offset: [0.0, 48.0],
+        };
+        assert_eq!(
+            picture(svg.as_bytes(), framing),
+            Some(Picture::Image {
+                canvas: [800.0, 600.0],
+                href: "./p.dzi",
+                scale: 1.0,
+                offset: [4.0, 30.0],
             })
         );
     }
