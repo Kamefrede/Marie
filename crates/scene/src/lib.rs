@@ -316,12 +316,9 @@ impl Scene {
             });
         }
         let mut display = display;
-        display.quads.extend(layer_quads(
-            &effect.layers,
-            self.white,
-            time,
-            EFFECT_FAINTEST,
-        ));
+        display
+            .quads
+            .extend(layer_quads(&effect.layers, self.white, time, effect_drawn));
         list.passes.push(display);
         list
     }
@@ -332,7 +329,7 @@ impl Scene {
         let shown = |layers| Pass {
             target: Target::Display,
             clear: [0, 0, 0, 255],
-            quads: layer_quads(layers, self.white, time, WINDOW_FAINTEST),
+            quads: layer_quads(layers, self.white, time, window_drawn),
         };
         let with_window = |mut pass: Pass| {
             pass.quads.extend(window.iter().copied());
@@ -363,7 +360,7 @@ impl Scene {
         };
         let mut passes = Vec::with_capacity(2);
         if time == overlap.progress.start {
-            let mut quads = layer_quads(&overlap.old, self.white, time, WINDOW_FAINTEST);
+            let mut quads = layer_quads(&overlap.old, self.white, time, window_drawn);
             quads.extend(overlap.mask.map(|mask| {
                 picture_area(
                     Source::Texture(mask),
@@ -442,16 +439,28 @@ pub fn picture<'a>(
 
 /// The PC draws no window whose alpha is under one 8-bit step: its faded-out logo's last frame drawn is at 0.00427, the
 /// next (about 0.0036) is not, and no draw in drawlist-3/4/5's PC runs is under 1/255.
-const WINDOW_FAINTEST: f32 = 1.0 / 255.0;
-/// `EFFECT_ef` draws any pass whose alpha is above 0, down to byte 0 (ef-12 run 1: effect2's pass B from 773 ms on).
-const EFFECT_FAINTEST: f32 = f32::MIN_POSITIVE;
+fn window_drawn(opacity: f32) -> bool {
+    opacity >= 1.0 / 255.0
+}
 
-/// The quads of `layers` at `time`, leaving out those fainter than `faintest`.
-fn layer_quads(layers: &[Layer], white: TextureId, time: Micros, faintest: f32) -> Vec<Quad> {
+/// `EFFECT_ef` draws any pass whose alpha is not exactly 0, at byte 0 when under one step or below 0: effect2's pass B
+/// from 773 ms on, and at 998 ms, where easeOutExpo's 1.001 scale takes it under 0 (ef-12 run 1 frame 3349); effect1's
+/// constant 0 pass A never.
+fn effect_drawn(opacity: f32) -> bool {
+    opacity.abs() > 0.0
+}
+
+/// The quads of `layers` at `time` whose opacity `drawn` keeps.
+fn layer_quads(
+    layers: &[Layer],
+    white: TextureId,
+    time: Micros,
+    drawn: fn(f32) -> bool,
+) -> Vec<Quad> {
     let mut quads = Vec::new();
     for layer in layers {
         let opacity = layer.opacity.at(time);
-        if opacity < faintest {
+        if !drawn(opacity) {
             continue;
         }
         let quad = |source, uv, corners, colour: [f32; 4]| Quad {
@@ -513,9 +522,9 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros, faintest: f32) 
 }
 
 /// The PC hands alpha to Direct3D as a byte truncated from its float (0.01 x 255 = 2.55 draws as 2, ef-5's 1,308 picture
-/// draws), so the quad carries that byte's value.
+/// draws), so the quad carries that byte's value; a float under 0 draws as byte 0 (ef-12 run 1 frame 3349).
 fn pc_alpha(alpha: f32) -> f32 {
-    (alpha * 255.0).floor() / 255.0
+    (alpha * 255.0).floor().max(0.0) / 255.0
 }
 
 const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> [[f32; 2]; 4] {

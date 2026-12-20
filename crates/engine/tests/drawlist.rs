@@ -208,3 +208,16 @@ fn an_effect_ends_on_the_pcs_passes() {
     );
     assert_eq!(captures([1023, 1014, 1005]), 0, "then neither");
 }
+
+#[test]
+fn an_effect_pass_eased_under_zero_draws_at_byte_zero() {
+    // ef-12 run 1 frame 3349: effect2's pass B at 998 ms, where easeOutExpo's 1.001 scale takes alpha 1 -> 0 under 0.
+    let records = tag_records_at_passes("<ef src='effect2'>", [998_000, 991_000, 986_000]);
+    let added: Vec<&String> = records
+        .iter()
+        .filter(|record| record.contains("capture:") && record.contains("[1,5,2,1]"))
+        .collect();
+
+    assert_eq!(added.len(), 1, "{records:?}");
+    assert!(added[0].contains("\"fill\":\"0x00ffffff\""), "{}", added[0]);
+}
