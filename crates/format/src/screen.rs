@@ -38,11 +38,15 @@ pub enum Kind {
         /// `filter='url(#Add)'`: the file's `Add` filter, a screen blend.
         add: bool,
     },
-    /// Draws the node `href` (`#id`) names, placed by its own `transform` alone.
+    /// Draws the node `href` (`#id`) names, placed by its own `transform` and moved and faded by its animations, as a
+    /// group's are.
     Use {
         href: String,
         transform: Transform,
-        animate: Option<Animate>,
+        /// [`Kind::Opacity`], [`Kind::Translate`] and [`Kind::Scale`] children.
+        animations: Vec<Node>,
+        /// `filter='url(#Add)'`: what it draws takes the `Add` blend.
+        add: bool,
     },
     Group {
         transform: Transform,
@@ -255,29 +259,48 @@ pub fn parse(text: &str) -> Result<Screen, String> {
     Ok(Screen { size, nodes })
 }
 
-/// A `<use>` and the text after it: its own `</use>` and `<animate>` when it is not empty.
+/// A `<use>` and the text after it: its own `</use>` and animations when it is not empty.
 fn use_element<'t>(body: &str, rest: &'t str, empty: bool) -> Result<(Kind, &'t str), String> {
-    let (animate, after) = if empty {
-        (None, rest)
+    let (animations, after) = if empty {
+        (Vec::new(), rest)
     } else {
         let (content, tail) = rest.split_once("</use>").ok_or("a use never closed")?;
-        let animate = content
-            .find("<animate ")
-            .map(|at| {
-                let tag = &content[at + 1..];
-                opacity_animate(tag.split('>').next().unwrap_or(tag))
+        let animations = content
+            .split('<')
+            .skip(1)
+            .map(|tag| tag.split('>').next().unwrap_or(tag).trim_end_matches('/'))
+            .filter_map(|tag| use_animation(tag).transpose())
+            .map(|kind| {
+                kind.map(|kind| Node {
+                    id: None,
+                    defined: false,
+                    kind,
+                })
             })
-            .transpose()?;
-        (animate, tail)
+            .collect::<Result<_, _>>()?;
+        (animations, tail)
     };
     let kind = Kind::Use {
         href: attribute(body, "xlink:href")
             .ok_or("a use without xlink:href")?
             .to_owned(),
         transform: transform(body)?,
-        animate,
+        animations,
+        add: attribute(body, "filter") == Some("url(#Add)"),
     };
     Ok((kind, after))
+}
+
+/// One animation tag inside a `<use>`; `None` for any other tag.
+fn use_animation(tag: &str) -> Result<Option<Kind>, String> {
+    let name = tag.split_whitespace().next().unwrap_or("");
+    let kind = match (name, attribute(tag, "type")) {
+        ("animate", _) => Kind::Opacity(opacity_animate(tag)?),
+        ("animateTransform", Some("translate")) => translate(tag)?,
+        ("animateTransform", Some("scale")) => Kind::Scale(animate(tag)?),
+        _ => return Ok(None),
+    };
+    Ok(Some(kind))
 }
 
 fn audio(body: &str) -> Result<Kind, String> {
@@ -467,15 +490,19 @@ fn splines(body: &str) -> Result<Vec<[f32; 4]>, String> {
         .collect()
 }
 
-/// A clock value such as `0.4` or `0.266667s`; absent is 0.
+/// A clock value such as `0.4`, `0.266667s` or `500ms`; absent is 0.
 fn seconds(body: &str, name: &str) -> Result<f32, String> {
-    attribute(body, name).map_or(Ok(0.0), |value| {
-        value
-            .trim()
-            .trim_end_matches('s')
-            .parse()
-            .map_err(|_| format!("{name} {value:?} is not a clock value"))
-    })
+    let Some(value) = attribute(body, name) else {
+        return Ok(0.0);
+    };
+    let value = value.trim();
+    let (number, unit) = value
+        .strip_suffix("ms")
+        .map_or_else(|| (value.trim_end_matches('s'), 1.0), |ms| (ms, 0.001));
+    number
+        .parse::<f32>()
+        .map(|number| number * unit)
+        .map_err(|_| format!("{name} {value:?} is not a clock value"))
 }
 
 fn close_group(open: &mut Group<'_>) -> Result<(), String> {
@@ -586,19 +613,19 @@ mod tests {
             panic!("a group");
         };
         assert_eq!(children.len(), 2);
-        let Kind::Use { animate, .. } = &children[1].kind else {
+        let Kind::Use { animations, .. } = &children[1].kind else {
             panic!("a use");
         };
         assert_eq!(
-            animate.as_ref(),
-            Some(&Animate {
+            animations.first().map(|node| &node.kind),
+            Some(&Kind::Opacity(Animate {
                 dur: 0.2,
                 key_times: vec![0.0, 1.0],
                 values: vec![0.0, 1.0],
                 repeat: false,
                 begin: 0.0,
                 calc: Calc::Linear,
-            })
+            }))
         );
     }
 

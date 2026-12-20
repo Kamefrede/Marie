@@ -118,9 +118,15 @@ fn element<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 pub(crate) fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = element;
     while let Some(at) = rest.find(name) {
-        let before = rest[..at].chars().next_back();
+        let mut before = rest[..at].chars().rev();
+        let separated = match before.next() {
+            Some(c) if c.is_whitespace() => true,
+            // The effect SVGs write `keySplines='0 .75 .25 1'keyTimes='0;1'`: a closing quote ends the previous attribute.
+            Some('\'' | '"') => before.next().is_some_and(|c| c != '='),
+            _ => false,
+        };
         rest = &rest[at + name.len()..];
-        if !before.is_some_and(char::is_whitespace) {
+        if !separated {
             continue;
         }
         let Some(tail) = rest.trim_start().strip_prefix('=') else {

@@ -132,14 +132,19 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             Kind::Use {
                 href,
                 transform,
-                animate,
+                animations,
+                add,
             } => {
-                let own = animate
-                    .as_ref()
-                    .and_then(|animate| value(animate, clock))
-                    .unwrap_or(1.0);
-                if let Some(used) = target(href) {
-                    self.node(used, then(at, *transform), opacity * own, clock);
+                let (inner, own) = animated(animations, *transform, 1.0, clock);
+                let Some(used) = target(href) else {
+                    return;
+                };
+                let first = self.placed.len();
+                self.node(used, then(at, inner), opacity * own, clock);
+                if *add {
+                    for placed in &mut self.placed[first..] {
+                        placed.add = true;
+                    }
                 }
             }
             Kind::Group {
@@ -431,5 +436,68 @@ mod tests {
         assert_eq!(cell(0.05), 1.0);
         assert_eq!(cell(0.15), 0.0);
         assert_eq!(cell(0.25), 1.0);
+    }
+
+    /// The `<ef src='effect2'>` file's shape and numbers: a capture (`$`) shaken by its `<use>`, and drawn again with
+    /// the `Add` filter, fading while it grows about the centre.
+    const EFFECT: &str = "<svg width='800' height='600' xmlns:m='' m:expand='true'>
+        <?
+        $a0 = $amp*0.75;
+        ?>
+        <svg width='800' height='600' xmlns:m='' m:expand='true'>
+        <defs><filter id='Add'><feBlend mode='screen' in2='BackgroundImage' in='SourceGraphic'/></filter></defs>
+        <defs><image id='cg' x='0' y='0' width='800' height='600' xlink:href='$'/></defs>
+        <use xlink:href='#cg'>
+          <animateTransform attributeName='transform' type='translate' begin='0' dur='500ms'
+            values='0,20;0,-20;0,15;0,-15;0,10;0,-10;0,5;0,-5;0,0' fill='freeze' additive='sum'/>
+        </use>
+        <g m:expand='true' transform='translate(400,300)'>
+          <use xlink:href='#cg' transform='translate(-400,-300)' filter='url(#Add)'/>
+          <animate attributeName='opacity' begin='0' dur='1s' keySplines='0 .75 .25 1'keyTimes='0;1' values='1;0' fill='freeze'/>
+          <animateTransform attributeName='transform' type='scale' begin='0' dur='1s' keyTimes='0;1'
+            keySplines='0 .75 .25 1' values='1.1;3' fill='freeze' additive='sum'/>
+        </g>
+        </svg>";
+
+    #[test]
+    fn an_effect_shakes_the_capture_then_grows_an_added_copy() {
+        let screen = format::screen::parse(EFFECT).unwrap();
+        let at = |seconds| play(&screen, seconds);
+        let shake = |seconds: f32| at(seconds)[0].rect[1];
+        assert_eq!(shake(0.0), 20.0);
+        assert_eq!(shake(0.0625), -20.0);
+        assert_eq!(shake(0.09375), -2.5);
+        assert_eq!(shake(0.4375), -5.0);
+        assert_eq!(shake(2.0), 0.0);
+        let start = at(0.0);
+        assert_eq!(start[0].paint, Paint::Picture("$"));
+        assert!(!start[0].add);
+        let near = |rect: [f32; 4], want: [f32; 4]| {
+            rect.iter()
+                .zip(want)
+                .all(|(got, want)| (got - want).abs() < 0.01)
+        };
+        assert_eq!(start[1].paint, Paint::Picture("$"));
+        assert!(start[1].add);
+        assert_eq!(start[1].opacity, 1.0);
+        assert!(
+            near(start[1].rect, [-40.0, -30.0, 840.0, 630.0]),
+            "{:?}",
+            start[1].rect
+        );
+        let half = at(0.5);
+        assert_eq!(half[1].opacity, 0.5);
+        assert!(
+            near(half[1].rect, [-420.0, -315.0, 1220.0, 915.0]),
+            "{:?}",
+            half[1].rect
+        );
+        let end = at(1.5);
+        assert_eq!(end[1].opacity, 0.0);
+        assert!(
+            near(end[1].rect, [-800.0, -600.0, 1600.0, 1200.0]),
+            "{:?}",
+            end[1].rect
+        );
     }
 }
