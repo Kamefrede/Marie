@@ -9,6 +9,7 @@ mod engine_log;
 mod exports;
 mod fault;
 mod glyph;
+mod grab;
 mod hooks;
 mod iat;
 mod input;

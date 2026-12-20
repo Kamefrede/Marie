@@ -29,7 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use detour::TypedDetour;
 
-use crate::{drawlist, lookups, modules, reveal, trace};
+use crate::{drawlist, grab, lookups, modules, reveal, trace};
 
 /// `IDirect3D9` has 17 methods; `CreateDevice` is the last.
 const D3D9_METHODS: usize = 17;
@@ -398,6 +398,7 @@ extern "system" fn present_hook(
     let detour = PRESENT
         .get()
         .expect("the detour is stored before it is enabled");
+    grab::before_present(this);
     let result = detour.original().call(this, source, dest, window, dirty);
     if drawlist::enabled() {
         drawlist::frame_end();

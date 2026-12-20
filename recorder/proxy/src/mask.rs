@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use detour::{Transaction, TypedDetour};
 
-use crate::{clock, reveal, trace};
+use crate::{clock, grab, reveal, trace};
 
 const UPDATE: usize = 0x0054_6b30;
 const ENGINE_CLOCK: usize = 0x0088_f6a0;
@@ -60,6 +60,7 @@ extern "C" fn update_hook(effect: usize, task: usize) -> u32 {
         .expect("the detour is stored before it is enabled")
         .original()
         .call(effect, task);
+    grab::mask_ticked();
     let data = read(effect + 0x1c) as usize;
     trace::event(&format!(
         "\"ev\":\"mask_tick\",\"frame\":{},\"ms\":{},\"clock\":{},\"effect\":\"{effect:#x}\",\"start\":{},\"state\":{},\"time\":{},\"progress\":{}",
