@@ -828,8 +828,10 @@ impl Window {
 const EDGE_COLOUR: [f32; 3] = [0.0, 0.0, 0.0];
 
 /// The fill and edge colours of text filled in `fill` at `alpha`: the PC's vertex colour carries one alpha for both
-/// (recorder-wine-15: the fill and edge alpha move together).
-const fn colours(fill: [f32; 3], alpha: f32) -> ([f32; 4], [f32; 4]) {
+/// (recorder-wine-15: the fill and edge alpha move together), as the byte truncated from it (window-fade-12: a reveal
+/// 19 ms into a 50 ms glyph fade draws 0x60, 96.9 truncated).
+fn colours(fill: [f32; 3], alpha: f32) -> ([f32; 4], [f32; 4]) {
+    let alpha = crate::pc_alpha(alpha);
     let [red, green, blue] = fill;
     let [edge_red, edge_green, edge_blue] = EDGE_COLOUR;
     (
@@ -1181,6 +1183,15 @@ mod tests {
             colours(red, 0.4),
             ([1.0, 0.0, 0.0, 0.4], [0.0, 0.0, 0.0, 0.4])
         );
+    }
+
+    /// The page at 47.32 s (window-fade-11 run 1, frame 1578): glyph 0 of an 11-record segment 19 ms in, 96.9 / 255,
+    /// draws 0x60 on the PC, fill and edge.
+    #[test]
+    fn message_text_alpha_is_the_byte_the_pc_truncates() {
+        let progress = 19.0 / 300.0;
+        let (fill, edge) = colours([1.0; 3], reveal_alpha(0, 11, progress));
+        assert_eq!((fill[3], edge[3]), (96.0 / 255.0, 96.0 / 255.0));
     }
 
     #[test]

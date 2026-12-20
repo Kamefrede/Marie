@@ -568,7 +568,7 @@ fn layer_quads(
 
 /// The PC hands alpha to Direct3D as a byte truncated from its float (0.01 x 255 = 2.55 draws as 2, ef-5's 1,308 picture
 /// draws), so the quad carries that byte's value; a float under 0 draws as byte 0 (ef-12 run 1 frame 3349).
-fn pc_alpha(alpha: f32) -> f32 {
+pub(crate) fn pc_alpha(alpha: f32) -> f32 {
     (alpha * 255.0).floor().max(0.0) / 255.0
 }
 
