@@ -19,8 +19,9 @@
 # proxy's glyph dumps (game folder glyphs/) as glyphs-<n>/.
 #
 # MARIE_RECORDER_WINE=1 runs under Wine instead, on an Xvfb screen that never shows: the prefix is
-# ~/.cache/marie/wine/prefix (made on first use), the game folder ~/.cache/marie/wine/fabula (symlinks into the Steam
-# install and r18, real files for what the run writes), and WINEDLLOVERRIDES loads the proxy. Wine draws and times
+# $MARIE_RECORDER_WINE_ROOT/prefix (made on first use), the game folder $MARIE_RECORDER_WINE_ROOT/fabula (symlinks into
+# the Steam install and r18, real files for what the run writes), and WINEDLLOVERRIDES loads the proxy. The root
+# defaults to ~/.cache/marie/wine; two runs at once need two roots, since each holds its run's wineserver and trace. Wine draws and times
 # frames its own way: research/pc-reference-hooks.md says which Wine traces match the Windows ones.
 #
 # Run it from a WSL shell that can launch Windows exes. The exe starts through WMI (Win32_Process Create), outside the
@@ -41,10 +42,11 @@ if [[ "$wine" == 1 ]]; then
   # Ubuntu's wineserver frees the string secure_getenv("TMPDIR") returns, so with TMPDIR set it aborts at start
   # ("free(): invalid pointer"); unset, it falls back to /tmp.
   unset TMPDIR
-  export WINEPREFIX="$HOME/.cache/marie/wine/prefix" WINEDEBUG=${WINEDEBUG:--all}
+  wine_root=${MARIE_RECORDER_WINE_ROOT:-$HOME/.cache/marie/wine}
+  export WINEPREFIX="$wine_root/prefix" WINEDEBUG=${WINEDEBUG:--all}
   # Ubuntu installs no wineserver on PATH.
   wineserver=/usr/lib/x86_64-linux-gnu/wine/wineserver
-  dest="$HOME/.cache/marie/wine/fabula"
+  dest="$wine_root/fabula"
   dest_win="Z:${dest//\//\\}"
 else
   dest=/mnt/d/MarieRef/fabula
