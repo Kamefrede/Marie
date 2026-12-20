@@ -27,6 +27,7 @@ impl Pictures for OneMovie {
                     shown: [800, 600],
                 },
                 start: 0,
+                first: 0,
                 length: LENGTH,
                 once: false,
             },

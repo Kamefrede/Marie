@@ -488,6 +488,7 @@ mod vita {
                     content: Content::Movie {
                         tile,
                         start: 0,
+                        first: first.timestamp_ms * 1000,
                         length,
                         once: false,
                     },

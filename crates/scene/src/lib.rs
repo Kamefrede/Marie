@@ -85,10 +85,12 @@ pub enum Content {
     /// Tiles of one DZI level, in picture pixels.
     Picture(Vec<Tile>),
     /// A movie in one texture the platform rewrites each frame with the frame [`Scene::movie_frames`] names, counted
-    /// at [`MOVIE_FPS`] from `start`. A movie `length` long loops, or plays `once` and holds its last frame.
+    /// at [`MOVIE_FPS`] from `start`; `first` is the first frame's time in the file. A movie `length` long loops, or
+    /// plays `once` and holds its last frame.
     Movie {
         tile: Tile,
         start: Micros,
+        first: Micros,
         length: Micros,
         once: bool,
     },
@@ -96,6 +98,27 @@ pub enum Content {
 
 /// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
 pub const MOVIE_FPS: u64 = 30;
+
+/// The movie frame the PC shows `elapsed` after a movie starts whose first frame is stamped `first`.
+///
+/// Its decode thread uploads frame k + 1 as soon as the clock reaches frame k's time, one period early (research/drawlist.md, "Movie
+/// upload"), so it shows as many frames as have times at or before `elapsed`. Frame times are whole milliseconds on the
+/// 30 a second grid from `first`, rounded to nearest (measured: 3, 36, 70, 103 ms for `mv_01e`).
+#[must_use]
+pub fn movie_frame(elapsed: Micros, first: Micros) -> u64 {
+    if elapsed < first {
+        return 0;
+    }
+    let since = elapsed - first;
+    let time = |frame: u64| (frame * 2000 / MOVIE_FPS).div_ceil(2) * 1000;
+    let mut frame = since * MOVIE_FPS / 1_000_000;
+    if time(frame + 1) <= since {
+        frame += 1;
+    } else if time(frame) > since {
+        frame -= 1;
+    }
+    frame + 1
+}
 
 impl Layer {
     /// The textures this layer draws from, none for a fill.
@@ -212,9 +235,9 @@ impl Scene {
         });
     }
 
-    /// Each drawn movie's texture with the frame it shows at `time`, counted from its start without wrapping and
-    /// rounded, since frame times are whole microseconds, and whether it plays once. A movie that plays once holds its
-    /// last frame from its end.
+    /// Each drawn movie's texture with the frame it shows at `time` ([`movie_frame`]), counted from its start without
+    /// wrapping, and whether it plays once. A movie that plays once holds the
+    /// frame shown just before one period before its end: the last frame, or for a skip the frame drawn a period earlier.
     #[must_use]
     pub fn movie_frames(&self, time: Micros) -> Vec<(TextureId, u64, bool)> {
         let old = self.overlap.iter().flat_map(|overlap| &overlap.old);
@@ -225,17 +248,14 @@ impl Scene {
                 Content::Movie {
                     tile,
                     start,
+                    first,
                     length,
                     once,
                 } => {
-                    let elapsed = time.saturating_sub(start);
-                    let last = length.saturating_sub(1_000_000 / MOVIE_FPS);
-                    let shown = if once { elapsed.min(last) } else { elapsed };
-                    Some((
-                        tile.texture,
-                        (shown * MOVIE_FPS + 500_000) / 1_000_000,
-                        once,
-                    ))
+                    let shown = movie_frame(time.saturating_sub(start), first);
+                    let last = movie_frame(length.saturating_sub(1_000_000 / MOVIE_FPS + 1), first);
+                    let shown = if once { shown.min(last) } else { shown };
+                    Some((tile.texture, shown, once))
                 }
                 Content::Fill { .. } | Content::Picture(_) => None,
             })

@@ -273,7 +273,7 @@ impl Loader {
                 .renderer
                 .upload(first.width, first.height, &first.rgba)?;
             self.names.insert(texture, first.name.clone());
-            let length = movie.period;
+            let (first_us, length) = (movie.first, movie.period);
             self.movies.insert(texture, Player::start(movie));
             Content::Movie {
                 tile: Tile {
@@ -285,6 +285,7 @@ impl Loader {
                     shown: [first.width, first.height],
                 },
                 start: 0,
+                first: first_us,
                 length,
                 once: false,
             }

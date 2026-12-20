@@ -82,6 +82,8 @@ pub struct Movie<R: Read + Seek = EntryReader> {
     scale: u64,
     /// The movie's length and loop period in microseconds: the last packet's time plus one frame.
     pub period: u64,
+    /// The first packet's time in microseconds.
+    pub first: u64,
     decoder: vp8_decoder::Decoder,
     /// The next video packet and its presentation time in microseconds, demuxed but not decoded yet.
     pending: Option<(u64, Vec<u8>)>,
@@ -127,6 +129,7 @@ impl<R: Read + Seek> Movie<R> {
             video,
             scale,
             period,
+            first: 0,
             decoder: vp8_decoder::Decoder::new(),
             pending: None,
             decoded: None,
@@ -134,6 +137,7 @@ impl<R: Read + Seek> Movie<R> {
             height: 0,
         };
         movie.rewind()?;
+        movie.first = movie.pending.as_ref().map_or(0, |(at, _)| *at);
         movie.show(0, rgba)?;
         Ok(movie)
     }
