@@ -35,6 +35,26 @@ call: `DrawPrimitive`, `DrawIndexedPrimitive`, `DrawPrimitiveUP`, `DrawIndexedPr
   own transforms (`0x7bd650`, `0x7bd668`). The window's node is `[window+0x1c]`; its picture is `[node]`, turned into a
   texture by `0x5379e0`.
 
+## Window and texture identity (drawlist-3)
+
+The recorder replaces the dispatcher's `mov eax,[eax+0x54]; call eax` at `0x6221f4` with a call to a thunk that
+logs the window, calls the callback and marks its end (`recorder/proxy/src/drawlist/window.rs`). Open windows form a
+stack, so a nested dispatch attributes to the innermost one. The `ebp` rule above fails for glyphs: the glyph path's
+frames end the walk before `0x6221f9`. The class table is the 0x7c-byte registration copy: UTF-16 name at `+0`. The
+draw state is the dispatcher's 0x54-byte entry copy: world matrix, then inherited alpha (float, `+0x40`).
+
+`IDirect3DDevice9::CreateTexture` (slot 23) is hooked with a 14-deep stack. Measured creation paths (drawlist-3 run 2):
+
+| Kind | Path (callers, innermost first) | Pool / format |
+|---|---|---|
+| picture | `0x515f..` <- `0x537aff`/`0x537b5b` <- `0x537ac3` <- `0x537687` <- `0x5353ea` <- `0x5352ad` | pairs: SYSTEMMEM and MANAGED, A8R8G8B8 |
+| glyph | `0x515f..` <- `0x533e17`/`0x515db9` <- `0x533dc6` <- `0x533b45` (`TextTex`) | pairs, A8R8G8B8 |
+| capture | `0x515ff3` <- `0x53762b` <- `0x5353ea` <- `0x54214c` <- `0x546ab6` (`EFFECT_overlap` create) | DEFAULT render target, X8R8G8B8 |
+| movie | `0x508d9f` <- `0x50907b` <- `0x5769d8` | MANAGED, format 50 |
+
+Not yet named: the file, DZI level and tile of a picture texture. Next hook: the picture loader under `0x5352ad`
+(its file name argument), keyed by the texture pointer the pair's MANAGED half returns.
+
 ## The record
 
 One JSON object per line. Both sides write the same fields; the recorder's trace adds `seq` and `t_us`.
@@ -46,6 +66,10 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   `order`, or null), `tex` (stage-0 texture pointer), `ps` (pixel shader pointer, 0 for fixed function), `fvf`,
   `blend` (`ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`, `BLENDOP` as D3D9 values), `prim`, `count`; `UP` draws add
   `stride` and `v`: up to six vertices, each position (3 floats, or 4 with `rhw`), diffuse word, first UV.
+- `dl_draw` also carries `window` (pointer) and `class` (null outside any window callback).
+- `dl_window`: `frame`, `window`, `class`, `group` (`[window+0x2c]`), `matrix` (16 floats), `alpha`; `Sprite3D` adds
+  `node`, `picture`, `color`, `rect`, `mask`. Logged when any of these change for that window.
+- `dl_texture`: `frame`, `tex`, `w`, `h`, `levels`, `usage`, `format`, `pool`, `hr`, `ret`, `stack`.
 - `dl_quad`: `frame`, `order`, `dest` and `src` (four floats each, as `0x515720` gets them), `texture`, `flags`
   (low nibble = edge mode), `fill`, `fill_2`, `edge` (ARGB words).
 
