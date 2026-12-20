@@ -10,8 +10,8 @@
 //!
 //! Frames align by engine ms. The PC's clock starts at an arbitrary value, so with `--trace <marie trace.jsonl>` the
 //! two runs are anchored on the script calls both made (the PC recorder's `script_call` and its
-//! `svgScript_callFunction` log lines, its `setFocus <n> <layer>` log line as a dialog opens and its `<ef>` tags; marie's
-//! `call`, `dialog_call` and `ef` tags; matched as a longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
+//! `svgScript_callFunction` log lines, its `setFocus <n> <layer>` log line as a dialog opens, its `<ef>` tags and each
+//! mask sweep's start (`mask_tick`'s `start`); marie's `call`, `dialog_call`, `ef` tags and `sweep` starts; matched as a longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
 //! findings are keyed by marie's label at that anchor. Without a trace both sides are anchored at their first frame
 //! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
@@ -132,6 +132,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
                 || line.contains(DIALOG_CALL)
                 || line.contains(DIALOG_OPEN)
                 || line.contains(EF_TAG)
+                || line.contains("\"mask_tick\"")
         })
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect())
@@ -338,6 +339,19 @@ fn ef_tag(event: &Value) -> Option<String> {
 /// A PC script call's name and the engine time in us it ran at.
 type PcCall = (String, i64);
 
+/// The anchor a masked change's sweep start makes on both sides: the PC's `mask_tick` `start`, marie's `sweep` event.
+/// A mask span's frames then keep their time since the sweep start, where both sides' progress is 0, whatever came
+/// between the script call and the sweep (a window hide, pictures loading).
+const SWEEP: &str = "<sweep>";
+
+/// Adds a `mask_tick`'s sweep start to `calls` once: every tick of one sweep logs the same start.
+fn push_sweep(calls: &mut Vec<PcCall>, tick: &Value) {
+    let sweep = (SWEEP.to_owned(), tick["start"].as_i64().unwrap_or(0) * 1000);
+    if !calls.contains(&sweep) {
+        calls.push(sweep);
+    }
+}
+
 /// The PC's frames, and its script calls each at the engine ms of the first event after it that reads the clock: a
 /// `tween_build` (a call that starts tweens: its ms is the tweens' base), a `tween_tick` or a `dl_frame`.
 fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
@@ -378,6 +392,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                 let fill = window.and_then(window_fill);
                 draws.entry(frame).or_default().push((event, fill));
             }
+            Some("mask_tick") => push_sweep(&mut calls, &event),
             Some("tween_build") => {
                 let us = event["ms"].as_i64().unwrap_or(0) * 1000;
                 calls.extend(
@@ -435,6 +450,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
             }
         })
         .collect();
+    calls.sort_by_key(|call| call.1);
     Ok((frames, calls))
 }
 
@@ -748,12 +764,18 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
             Some("tag") if name == "ef" => {
                 format!("<ef {}>", event["attrs"]["src"].as_str().unwrap_or(""))
             }
+            Some("sweep") => {
+                let us = event["start_us"].as_i64().unwrap_or(0);
+                calls.push((SWEEP.to_owned(), us, label.clone()));
+                continue;
+            }
             _ => continue,
         };
         let frame = event["f"].as_u64().unwrap_or(0);
         let us = i64::try_from(engine::frame_time(frame)).unwrap_or(i64::MAX);
         calls.push((call, us, label.clone()));
     }
+    calls.sort_by_key(|call| call.1);
     Ok(calls)
 }
 
@@ -1750,6 +1772,48 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(compare(&pc, &quad([0.0, 10.0, 1280.0, 720.0])).len(), 1);
+    }
+
+    /// A masked change whose sweep starts after a window hide: the PC's frames in the sweep keep their time since its
+    /// `mask_tick` start, not since the `<cg>`'s call, so each pairs with marie's frame at the same progress however
+    /// long the hide took on either side (mask-fix-11: the first story mask's sweep starts at clock 122,457,177).
+    #[test]
+    fn mask_frames_align_on_the_sweep_start() {
+        let pc = write(
+            "sweep-pc.jsonl",
+            &[
+                r#"{"ev":"script_call","name":"_cg"}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1000}"#,
+                r#"{"ev":"mask_tick","frame":2,"ms":1500,"clock":1500,"start":1480,"progress":0}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":1500}"#,
+                r#"{"ev":"mask_tick","frame":3,"ms":1517,"clock":1517,"start":1480,"progress":0.017}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":1517}"#,
+            ],
+        );
+        let marie = write(
+            "sweep-marie.jsonl",
+            &[
+                r#"{"seq":0,"t":33,"f":1,"k":"label","name":"scene"}"#,
+                r#"{"seq":1,"t":33,"f":1,"k":"call","name":"_cg"}"#,
+                r#"{"seq":2,"t":33,"f":1,"k":"sweep","start_us":333333}"#,
+            ],
+        );
+        let (frames, pc_calls) = read_pc(&pc).unwrap_or_default();
+        let marie_calls = read_marie_calls(&marie).unwrap_or_default();
+        let found = anchors(&pc_calls, &marie_calls);
+        let at = |us| Frame {
+            us,
+            quads: Vec::new(),
+            unmerged: Vec::new(),
+        };
+        let placed = aligned(&frames, &[at(0), at(1_000_000)], &found, None).unwrap_or_default();
+        assert_eq!(
+            placed
+                .iter()
+                .map(|(index, us, _)| (*index, *us))
+                .collect::<Vec<_>>(),
+            [(0, 33_333), (1, 353_333), (2, 370_333)]
+        );
     }
 
     /// The PC calls `_ms_pause` after the page's reveal and marie in its `_ms_out` frame: the PC's frames after it keep

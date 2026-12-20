@@ -1968,7 +1968,12 @@ impl<'a> Engine<'a> {
                 mask,
                 ms,
                 hide,
-            } => self.cg(src, mask.as_deref(), *ms, *hide, time, pictures),
+            } => {
+                let changes = self.changes.len();
+                let applied = self.cg(src, mask.as_deref(), *ms, *hide, time, pictures);
+                self.trace_sweep(changes, sink);
+                applied
+            }
             Command::Movie { src } => {
                 let applied = self.cg(src, None, 0, false, time, pictures);
                 let found = self.missing.len() == counts.0;
@@ -2012,6 +2017,18 @@ impl<'a> Engine<'a> {
         }
         self.record_late(&command, self.frame - since, sink);
         true
+    }
+
+    /// Traces the sweep start of a masked change recorded since the count `changes`.
+    fn trace_sweep(&self, changes: usize, sink: &mut impl Sink) {
+        if self.changes.len() > changes
+            && let Some(overlap) = &self.scene.overlap
+            && overlap.mask.is_some()
+        {
+            sink.event(&Event::Sweep {
+                start: overlap.progress.start,
+            });
+        }
     }
 
     /// Records `command`, applied `frames` frames after it was first refused, as a late start.

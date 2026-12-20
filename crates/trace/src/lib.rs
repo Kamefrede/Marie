@@ -61,6 +61,11 @@ pub enum Event<'a> {
         change: u32,
         frames: u32,
     },
+    /// A masked picture change's sweep starts at engine time `start` us, as the PC's `mask_tick` logs its `start`: the
+    /// time its progress is 0, after any window hide.
+    Sweep {
+        start: u64,
+    },
     /// An audio command the engine gave the platform: `channel` `se`, `music` or `voice`, the file it names, and the
     /// volume and fade it asks for.
     Audio {
@@ -211,6 +216,9 @@ impl<W: io::Write> Sink for Writer<W> {
                     line,
                     "\"late_start\",\"change\":{change},\"frames\":{frames}"
                 );
+            }
+            Event::Sweep { start } => {
+                let _ = write!(line, "\"sweep\",\"start_us\":{start}");
             }
             Event::Audio {
                 channel,
