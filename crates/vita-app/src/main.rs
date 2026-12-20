@@ -61,7 +61,6 @@ mod vita {
     const LEVEL: usize = 0;
     const PITCH: u32 = 256;
     const AREA_TOP: f32 = 2.0;
-    const AREA_HEIGHT: f32 = 540.0;
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;
     const CORE_1: i32 = 0x20000;
@@ -141,13 +140,6 @@ mod vita {
         Vec<u16>,
         u32,
     );
-
-    /// Where a page of `width` by `height` goes: fit to the display's width and centred in the picture area.
-    fn fit(width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
-        let scale = to_f32(WIDTH) / width;
-        let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
-        ([scale; 2], [0.0, top])
-    }
 
     enum Slot {
         Loading,
@@ -464,7 +456,7 @@ mod vita {
             (width, height): (u32, u32),
             length: u64,
         ) -> Result<(usize, Slot), String> {
-            let (scale, offset) = fit(to_f32(width), to_f32(height));
+            let (scale, offset) = engine::place_movie(to_f32(width), to_f32(height));
             let texture = self
                 .renderer
                 .point_movie(None, first)
@@ -731,7 +723,7 @@ mod vita {
                 memory,
                 width: image.width,
                 height: image.height,
-                place: page.then(|| fit(to_f32(image.width), to_f32(image.height))),
+                place: page.then(|| engine::place_picture(to_f32(image.width))),
             })
         }
 
@@ -742,8 +734,8 @@ mod vita {
                 Kind::Svg => self.svg(&path, false),
                 Kind::Png => self.png(&path, true),
                 Kind::Dzi => {
-                    let (inflated, width, height) = self.dzi(&path)?;
-                    Ok(placed(inflated, fit(to_f32(width), to_f32(height))))
+                    let (inflated, width, _) = self.dzi(&path)?;
+                    Ok(placed(inflated, engine::place_picture(to_f32(width))))
                 }
                 Kind::Movie => movie(&path).map_err(|error| format!("{path}: {error}")),
             }
@@ -801,7 +793,7 @@ mod vita {
             let ([page_x, page_y], origin) = if unit {
                 ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
             } else {
-                fit(canvas[0], canvas[1])
+                engine::place_picture(canvas[0])
             };
             let offset = [
                 page_x.mul_add(placement.1[0], origin[0]),

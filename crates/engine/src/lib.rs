@@ -35,10 +35,34 @@ const LOOKAHEAD_PICTURES: usize = 16;
 /// `maliescenario` afresh (step 4's report: its trace shows none of `main@adv`'s natives after the dialog).
 const TITLE_DIALOG: u32 = 441;
 const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
-/// The 800x600 page every picture SVG lays out in, as the platforms place it: fit to the display's width and centred
-/// in the 540 px picture area 2 px below the top (architecture §2.5, an assumption).
+/// The display's picture area: 540 px tall, 2 px below the top (architecture §2.5, an assumption).
+const AREA_TOP: f32 = 2.0;
+const AREA_HEIGHT: f32 = 540.0;
+/// The 800x600 page every picture SVG lays out in: fit to the display's width and centred in the picture area.
 const PAGE_SCALE: f32 = 960.0 / 800.0;
-const PAGE_OFFSET: [f32; 2] = [0.0, 2.0 - 600.0f32.mul_add(PAGE_SCALE, -540.0) / 2.0];
+const PAGE_OFFSET: [f32; 2] = [
+    0.0,
+    AREA_TOP - 600.0f32.mul_add(PAGE_SCALE, -AREA_HEIGHT) / 2.0,
+];
+
+/// Where a picture canvas `width` wide goes on the display, as `(scale, offset)`.
+///
+/// Fit to the display's width with its top-left at the page's: the PC places a canvas taller than 4:3 top-first
+/// (frame-cut-2: `01_a`'s 600-unit pan ends with the page covered).
+#[must_use]
+pub fn place_picture(width: f32) -> ([f32; 2], [f32; 2]) {
+    ([960.0 / width; 2], PAGE_OFFSET)
+}
+
+/// Where a movie `width` by `height` goes on the display, as `(scale, offset)`.
+///
+/// Fit to the display's width and centred in the picture area (movies-gate-2 measured a 1024x600 movie centred).
+#[must_use]
+pub fn place_movie(width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
+    let scale = 960.0 / width;
+    let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
+    ([scale; 2], [0.0, top])
+}
 /// The page x a character's picture SVG centres it on.
 const CHARA_CENTRE: f32 = 400.0;
 

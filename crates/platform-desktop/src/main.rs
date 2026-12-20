@@ -56,7 +56,6 @@ const LEVEL: usize = 0;
 const PITCH: u32 = 256;
 /// The picture area: 960x540, 2 px below the top of the 544 px display (architecture §2.5, an assumption).
 const AREA_TOP: f32 = 2.0;
-const AREA_HEIGHT: f32 = 540.0;
 /// The unscaled size the PC records carry (`malie.ini` `FontSize`).
 const FONT_SIZE: i32 = 20;
 /// A decoded tile in CPU memory, waiting for the frame thread to upload it.
@@ -427,16 +426,15 @@ fn decode_picture(
                 .map_err(|error| format!("{path}: {error}"))?;
             let tile = whole(format!("png:{path}"), rgba, image.width, image.height);
             let bytes = vita_rgba_bytes(image.width, image.height);
-            Ok(fit(
+            Ok(placed(
                 vec![tile],
                 bytes,
-                to_f32(image.width),
-                to_f32(image.height),
+                engine::place_picture(to_f32(image.width)),
             ))
         }
         Kind::Dzi => {
-            let (tiles, bytes, width, height) = decode_dzi(vfs, packs, dzis, &path, rgba)?;
-            Ok(fit(tiles, bytes, to_f32(width), to_f32(height)))
+            let (tiles, bytes, width, _) = decode_dzi(vfs, packs, dzis, &path, rgba)?;
+            Ok(placed(tiles, bytes, engine::place_picture(to_f32(width))))
         }
         Kind::Movie => {
             dzis.lock()
@@ -450,7 +448,7 @@ fn decode_picture(
             let tile = whole(format!("movie:{path}"), rgba, movie.width, movie.height);
             let bytes = vita_rgba_bytes(movie.width, movie.height);
             let [width, height] = [movie.width, movie.height].map(to_f32);
-            let mut decoded = fit(vec![tile], bytes, width, height);
+            let mut decoded = placed(vec![tile], bytes, engine::place_movie(width, height));
             decoded.movie = Some(movie);
             Ok(decoded)
         }
@@ -510,12 +508,10 @@ fn decode_svg_in(
     let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
     let (tiles, vita_bytes, _, _) = decode_dzi(vfs, packs, dzis, &image, rgba)?;
-    let page = fit(Vec::new(), 0, canvas[0], canvas[1]);
-    let [left, top] = page.offset;
     let ([page_x, page_y], origin) = if unit {
         ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
     } else {
-        (page.scale, [left, top])
+        engine::place_picture(canvas[0])
     };
     Ok(Decoded {
         fill: None,
@@ -668,17 +664,19 @@ fn vita_rgba_bytes(width: u32, height: u32) -> usize {
     usize::try_from(texels * 4).map_or(usize::MAX, |bytes| bytes.next_multiple_of(VITA_PAGE))
 }
 
-/// A page of `width` by `height` fit to the display's width and centred in the picture area.
-fn fit(tiles: Vec<Pixels>, vita_bytes: usize, width: f32, height: f32) -> Decoded {
-    let scale = to_f32(WIDTH) / width;
-    let top = AREA_TOP - height.mul_add(scale, -AREA_HEIGHT) / 2.0;
+/// `tiles` placed at `(scale, offset)`.
+const fn placed(
+    tiles: Vec<Pixels>,
+    vita_bytes: usize,
+    (scale, offset): ([f32; 2], [f32; 2]),
+) -> Decoded {
     Decoded {
         fill: None,
         movie: None,
         vita_bytes,
         tiles,
-        scale: [scale; 2],
-        offset: [0.0, top],
+        scale,
+        offset,
     }
 }
 
