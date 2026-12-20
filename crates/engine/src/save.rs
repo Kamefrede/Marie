@@ -196,10 +196,10 @@ impl Engine<'_> {
             self.add_records(index);
         }
         self.page = save.page;
-        let [from, to] = save.reveal.map(|records| records as usize);
-        self.reveal_from = from;
-        self.reveal_to = to;
-        self.reveal_start = frame_time(self.frame.saturating_sub(1));
+        // The page shows whole once the window has faded in, not segment by segment.
+        self.reveal_from = 0;
+        self.reveal_to = save.reveal[1] as usize;
+        self.reveal_start = frame_time(self.frame);
         self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;
         self.title_done = true;
@@ -207,9 +207,7 @@ impl Engine<'_> {
         self.restoring = save.scene.len();
         self.held = save.scene.into();
         if self.restoring == 0 {
-            self.message_window.cut(true);
-            let plate = self.plate().map(str::to_owned);
-            self.message_window.cut_name(plate.as_deref());
+            self.show_restored(frame_time(self.frame));
         }
         self.ahead = self.look_ahead(pictures);
         Ok(())

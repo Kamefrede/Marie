@@ -157,6 +157,13 @@ fn exec() -> Exec {
 }
 
 const FRAMES: u64 = 48;
+/// The window's 0.3 s show fade on a load, in 30 fps frames: the loaded run trails the unbroken one by it.
+const LOAD_FADE_FRAMES: u64 = 9;
+
+/// Each record's alpha up to the last one `reveal` draws.
+fn shown(reveal: scene::text::Reveal) -> Vec<f32> {
+    (0..reveal.to).map(|index| reveal.alpha(index)).collect()
+}
 const PICK: u32 = 1;
 
 /// Steps `engine` to frame `to`, answering the choice with [`PICK`].
@@ -207,9 +214,17 @@ fn round_trip(nth: usize, at_choice: bool) {
         .unwrap();
     assert_eq!(loaded.frame, save.frame);
     assert_eq!(loaded.ahead, ahead, "the lookahead runs again on a load");
-    assert_eq!(loaded.reveal(), reveal, "the page shows as it was saved");
+    assert_eq!(
+        loaded.reveal(),
+        scene::text::Reveal {
+            from: 0,
+            to: reveal.to,
+            progress: 0.0
+        },
+        "the page waits for the window's fade"
+    );
     let mut after = Log::default();
-    run(&mut loaded, &mut after, FRAMES);
+    run(&mut loaded, &mut after, FRAMES + LOAD_FADE_FRAMES);
 
     assert_eq!(after.0, log.0[events..]);
     assert_eq!(loaded.end, unbroken.end);
@@ -228,8 +243,8 @@ fn round_trip(nth: usize, at_choice: bool) {
         "the window keeps the look every msgframe and message set"
     );
     assert_eq!(
-        loaded.reveal(),
-        unbroken.reveal(),
+        shown(loaded.reveal()),
+        shown(unbroken.reveal()),
         "later segments reveal as unbroken"
     );
     assert_eq!(loaded.changes.len(), 0, "restored pictures are not changes");
@@ -346,4 +361,62 @@ fn a_save_refuses_other_bytes() {
             .contains("version 3")
     );
     assert!(saves::Save::from_bytes(b"nope").is_err());
+}
+
+/// Loads the first save `exec` takes in `mode` and steps on: each frame's reveal until the page shows, the frame it
+/// shows on included. `tap` advances on every frame of the window's fade but its last.
+fn load_until_readable(mode: engine::Mode, tap: bool) -> Vec<scene::text::Reveal> {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded.mode = mode;
+    loaded
+        .load(
+            saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),
+            &mut Fixed,
+        )
+        .unwrap();
+    let mut reveals = Vec::new();
+    loop {
+        let fading = u64::try_from(reveals.len()).unwrap() + 1 < LOAD_FADE_FRAMES;
+        if tap && fading {
+            loaded
+                .input(engine::Input::Confirm, &mut Log::default())
+                .unwrap();
+        }
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+        let reveal = loaded.reveal();
+        reveals.push(reveal);
+        if reveal.progress > 0.0 {
+            return reveals;
+        }
+    }
+}
+
+#[test]
+fn a_load_shows_the_page_whole_once_the_window_has_faded_in() {
+    for (mode, tap) in [
+        (engine::Mode::Compare, false),
+        (engine::Mode::Play, false),
+        (engine::Mode::Play, true),
+    ] {
+        let reveals = load_until_readable(mode, tap);
+        let (readable, fading) = reveals.split_last().unwrap();
+        assert_eq!(
+            fading.len(),
+            usize::try_from(LOAD_FADE_FRAMES).unwrap(),
+            "{mode:?}, tap {tap}: the page waits out the window's 0.3 s fade"
+        );
+        assert_eq!(
+            shown(*readable),
+            [1.0; 4],
+            "{mode:?}, tap {tap}: the page shows whole, not revealed again"
+        );
+    }
 }

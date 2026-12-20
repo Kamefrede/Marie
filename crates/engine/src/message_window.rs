@@ -104,15 +104,6 @@ impl MessageWindow {
         end
     }
 
-    /// Shows or hides the window at once, as a load does.
-    pub const fn cut(&mut self, shown: bool) {
-        self.fade = Fade {
-            start: 0,
-            from: if shown { 1.0 } else { 0.0 },
-            shown,
-        };
-    }
-
     /// Shows the name plate with `name`, or hides it on `None`, at engine time `time`, as the PC does at each
     /// segment's reveal start (recorder-wine-14: `name_show` on `_ms_out`'s show frame, 7 of 8 hides there too), once
     /// the window's own show has returned.
@@ -128,16 +119,6 @@ impl MessageWindow {
             start: time,
             from: self.name_fade.alpha(time, out_expo),
             shown,
-        };
-    }
-
-    /// Shows the name plate with `name`, or hides it, at once, as a load does.
-    pub fn cut_name(&mut self, name: Option<&str>) {
-        self.name = name.map(str::to_owned);
-        self.name_fade = Fade {
-            start: 0,
-            from: if name.is_some() { 1.0 } else { 0.0 },
-            shown: name.is_some(),
         };
     }
 
@@ -445,12 +426,6 @@ mod tests {
             "the hide starts from the alpha it had"
         );
         assert!(alpha(&window, 450).abs() < 1e-6);
-
-        window.cut(true);
-        assert!(
-            (alpha(&window, 0) - 1.0).abs() < 1e-6,
-            "a load shows it at once"
-        );
     }
 
     #[test]
@@ -566,13 +541,6 @@ mod tests {
             "the hide keeps the name while it fades"
         );
         assert_eq!(plate(&window, 1100), None);
-
-        window.cut_name(Some("C"));
-        assert_eq!(
-            plate(&window, 1100),
-            Some(("C".to_owned(), 1000.0)),
-            "a load shows it at once"
-        );
     }
 
     #[test]

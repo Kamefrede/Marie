@@ -736,7 +736,7 @@ impl<'a> Engine<'a> {
         let waiting = self.choice().is_some()
             || self.title.is_some()
             || self.reader_wait == ReaderWait::Advance;
-        if self.end.is_none() && self.stopped.is_none() && !waiting && due {
+        if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
             self.resume_at = None;
             self.reader_wait = ReaderWait::None;
             let stop = self
@@ -868,6 +868,9 @@ impl<'a> Engine<'a> {
     /// out, and play mode on the next advance. During the window's show fade the segment shows whole when the fade
     /// ends. Once the segment shows whole, it resumes play mode's key wait.
     fn advance(&mut self) {
+        if self.restoring > 0 {
+            return;
+        }
         let time = frame_time(self.frame);
         if time < self.reveal_end() {
             self.reveal_cut = Some(time);
@@ -968,6 +971,24 @@ impl<'a> Engine<'a> {
         self.reveal_to = to;
         self.reveal_start = shown;
         self.reveal_cut = None;
+    }
+
+    /// The end of a load's restore at `time`: the window shows with its fade and the name plate after it, and the saved
+    /// page shows whole on the fade's last frame, as the PC's quick load does (load-resume: `msgframe_show 1`, then
+    /// the plate's easeOutExpo, then `text_page` with `text_fade` 1, no re-reveal). Compare mode's key wait resumes
+    /// after it, as after a reveal.
+    fn show_restored(&mut self, time: Micros) {
+        // A save is taken at a key wait, after the `_ms_out` that showed the window.
+        self.window.hidden = false;
+        let shown = self.message_window.show(true, time);
+        let plate = self.plate().map(str::to_owned);
+        self.message_window.show_name(plate.as_deref(), shown);
+        self.reveal_start = shown;
+        self.reveal_cut = Some(shown);
+        if self.mode == Mode::Compare && self.rest == Some(Wait::Key) {
+            self.reader_wait = ReaderWait::Reveal;
+            self.resume_at = Some(first_frame_at(shown) + 1);
+        }
     }
 
     /// The name the speaker name plate shows: the page's speaker when the window's frame has a name box.
@@ -1477,11 +1498,7 @@ impl<'a> Engine<'a> {
             }
             self.restoring -= 1;
             if self.restoring == 0 {
-                // A save is taken at a key wait, after the `_ms_out` that showed the window.
-                self.window.hidden = false;
-                self.message_window.cut(true);
-                let plate = self.plate().map(str::to_owned);
-                self.message_window.cut_name(plate.as_deref());
+                self.show_restored(time);
             }
         }
         while self.apply_one(time, sink, pictures) {}
