@@ -1,4 +1,4 @@
-//! `tools drawlist-diff [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>`: compares the PC recorder's draw list with
+//! `tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>`: compares the PC recorder's draw list with
 //! marie's `--drawlist` records (research/drawlist.md), quad by quad.
 //!
 //! The PC's draws are typed by the path that issued them (research/drawlist.md "What the PC draws"): `picture`,
@@ -6,12 +6,16 @@
 //! up by kind and their order within that kind. A glyph is one PC `dl_quad` (its edge copies batched in one draw)
 //! against marie's run of quads on one `glyph:` texture: the edge copies, then the fill, whose box is compared.
 //!
-//! Frames align by engine ms. The PC's clock starts at an arbitrary value and the PC presents before it draws
-//! anything, so both sides are anchored at their first frame that draws a quad; `--offset-ms` gives the marie ms that
-//! matches the PC's first `dl_frame` instead. Each PC frame is compared with marie's latest record at or before the
-//! aligned time; the gap between the two times is reported, since a coarse `--at-ms` step leaves tweens apart.
-//! `tools drawlist-diff --times <pc.jsonl> <marie.jsonl>` prints those aligned times as an `--at-ms` list, so a
+//! Frames align by engine ms. The PC's clock starts at an arbitrary value, so with `--trace <marie trace.jsonl>` the
+//! two runs are anchored on the script calls both made (the PC recorder's `script_call`, marie's `call`, matched as a
+//! longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
+//! findings are keyed by marie's label at that anchor. Without a trace both sides are anchored at their first frame
+//! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
+//! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
+//! since a coarse `--at-ms` step leaves tweens apart. `--times` prints those aligned times as an `--at-ms` list, so a
 //! second marie run can write exactly them.
+//!
+//! A PC picture or fill draw's colour is its `Sprite3D` window's colour at the window's inherited alpha (`dl_window`).
 //!
 //! Differences are exact: no tolerance. Equal findings on consecutive frames merge into one span.
 
@@ -88,7 +92,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(text
         .lines()
-        .filter(|line| line.contains("\"dl_"))
+        .filter(|line| line.contains("\"dl_") || line.contains("\"script_call\""))
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect())
 }
@@ -132,29 +136,69 @@ fn vertices(draw: &Value) -> (Option<[f64; 4]>, Option<u32>) {
     (Some(box_), diffuse)
 }
 
-fn read_pc(path: &Path) -> Result<Vec<Frame>, String> {
+/// The colour factor a `Sprite3D` window draws with: its `color` with the alpha byte scaled by the window's inherited
+/// `alpha` (research/drawlist.md "Window and texture identity"). The picture draw's vertices carry no colour.
+fn window_fill(window: &Value) -> Option<u32> {
+    let color = hex(&window["color"])?;
+    let alpha = window["alpha"].as_f64()?;
+    let scaled = (f64::from(color >> 24) * alpha).round().clamp(0.0, 255.0);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=255"
+    )]
+    let scaled = scaled as u32;
+    Some((scaled << 24) | (color & 0x00ff_ffff))
+}
+
+/// A PC script call's name and the engine ms it ran at.
+type PcCall = (String, i64);
+
+/// The PC's frames, and its script calls each at the engine ms of the first frame presented after it.
+fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
     let mut glyph_quads: BTreeMap<(i64, i64), Value> = BTreeMap::new();
-    let mut draws: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
+    let mut windows: BTreeMap<String, Value> = BTreeMap::new();
+    let mut draws: BTreeMap<i64, Vec<(Value, Option<u32>)>> = BTreeMap::new();
     let mut frames = Vec::new();
+    let mut calls: Vec<PcCall> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
     for event in read_lines(path)? {
         let frame = event["frame"].as_i64().unwrap_or(-1);
         match event["ev"].as_str() {
+            Some("script_call") => pending.push(event["name"].as_str().unwrap_or("").to_owned()),
             Some("dl_quad") => {
                 glyph_quads.insert((frame, event["order"].as_i64().unwrap_or(-1)), event);
             }
-            Some("dl_draw") => draws.entry(frame).or_default().push(event),
-            Some("dl_frame") => frames.push((frame, event["ms"].as_i64().unwrap_or(0))),
+            Some("dl_window") => {
+                windows.insert(event["window"].as_str().unwrap_or("").to_owned(), event);
+            }
+            Some("dl_draw") => {
+                let window = event["window"]
+                    .as_str()
+                    .and_then(|window| windows.get(window));
+                let fill = window.and_then(window_fill);
+                draws.entry(frame).or_default().push((event, fill));
+            }
+            Some("dl_frame") => {
+                let ms = event["ms"].as_i64().unwrap_or(0);
+                calls.extend(
+                    std::mem::take(&mut pending)
+                        .into_iter()
+                        .map(|name| (name, ms)),
+                );
+                frames.push((frame, ms));
+            }
             _ => {}
         }
     }
-    Ok(frames
+    let frames = frames
         .into_iter()
         .map(|(frame, ms)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
-            list.sort_by_key(|draw| draw["order"].as_i64());
+            list.sort_by_key(|(draw, _)| draw["order"].as_i64());
             let quads = list
                 .iter()
-                .filter_map(|draw| {
+                .filter_map(|(draw, window_fill)| {
                     let kind = pc_kind(draw)?;
                     let texture = draw["texture"].as_str().map(str::to_owned);
                     let blend = blend(&draw["blend"]);
@@ -169,11 +213,11 @@ fn read_pc(path: &Path) -> Result<Vec<Frame>, String> {
                             texture,
                         });
                     }
-                    let (dest, fill) = vertices(draw);
+                    let (dest, diffuse) = vertices(draw);
                     Some(Quad {
                         kind,
                         dest,
-                        fill,
+                        fill: diffuse.or(*window_fill),
                         edge: None,
                         blend,
                         texture,
@@ -182,7 +226,8 @@ fn read_pc(path: &Path) -> Result<Vec<Frame>, String> {
                 .collect();
             Frame { ms, quads }
         })
-        .collect())
+        .collect();
+    Ok((frames, calls))
 }
 
 fn marie_kind(texture: &str) -> Kind {
@@ -258,27 +303,112 @@ fn first_drawing_ms(frames: &[Frame]) -> Option<i64> {
         .map(|frame| frame.ms)
 }
 
-/// For each PC frame inside marie's time range: its index and the marie time it aligns to.
+/// A script call both runs made: the engine ms it ran at on each side and marie's label at that point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Anchor {
+    pc_ms: i64,
+    marie_ms: i64,
+    label: String,
+}
+
+/// Marie's script calls from its `trace.jsonl`: name, engine ms, and the last label entered before the call.
+fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut label = String::new();
+    let mut calls = Vec::new();
+    for event in text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let name = event["name"].as_str().unwrap_or("").to_owned();
+        match event["k"].as_str() {
+            Some("label") => label = name,
+            Some("call") => calls.push((name, event["t"].as_i64().unwrap_or(0), label.clone())),
+            _ => {}
+        }
+    }
+    Ok(calls)
+}
+
+/// The calls both sides made, matched as their longest common subsequence by name.
+fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
+    let (n, m) = (pc.len(), marie.len());
+    let mut table = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if pc[i].0 == marie[j].0 {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < n && j < m {
+        if pc[i].0 == marie[j].0 {
+            out.push(Anchor {
+                pc_ms: pc[i].1,
+                marie_ms: marie[j].1,
+                label: marie[j].2.clone(),
+            });
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// For each PC frame inside marie's time range: its index, the marie time it aligns to, and the label of the anchor
+/// it aligns on. With anchors, a frame keeps the time since the latest anchor at or before it (the first anchor for
+/// frames before any); without, both sides are anchored at their first drawn quad or at `offset`.
 fn aligned(
     pc: &[Frame],
     marie: &[Frame],
+    anchors: &[Anchor],
     offset: Option<i64>,
-) -> Result<Vec<(usize, i64)>, String> {
+) -> Result<Vec<(usize, i64, String)>, String> {
     let shift = if let Some(offset) = offset {
         offset - pc.first().map_or(0, |frame| frame.ms)
-    } else {
+    } else if anchors.is_empty() {
         let pc_first = first_drawing_ms(pc).ok_or("the PC list draws no quad")?;
         let marie_first = first_drawing_ms(marie).ok_or("marie's list draws no quad")?;
         marie_first - pc_first
+    } else {
+        0
     };
     let (Some(start), Some(end)) = (marie.first(), marie.last()) else {
         return Err("marie's list has no frame".to_owned());
     };
+    let place = |ms: i64| -> (i64, String) {
+        if offset.is_some() {
+            return (ms + shift, String::new());
+        }
+        let latest = anchors.partition_point(|anchor| anchor.pc_ms <= ms);
+        latest
+            .checked_sub(1)
+            .or_else(|| (!anchors.is_empty()).then_some(0))
+            .map_or_else(
+                || (ms + shift, String::new()),
+                |at| {
+                    let anchor = &anchors[at];
+                    (ms - anchor.pc_ms + anchor.marie_ms, anchor.label.clone())
+                },
+            )
+    };
     Ok(pc
         .iter()
         .enumerate()
-        .map(|(index, frame)| (index, frame.ms + shift))
-        .filter(|&(_, ms)| ms >= start.ms && ms <= end.ms)
+        .map(|(index, frame)| {
+            let (ms, label) = place(frame.ms);
+            (index, ms, label)
+        })
+        .filter(|(_, ms, _)| *ms >= start.ms && *ms <= end.ms)
         .collect())
 }
 
@@ -433,15 +563,38 @@ struct Span {
     last: usize,
 }
 
-fn run(pc_path: &Path, marie_path: &Path, offset: Option<i64>) -> Result<(), String> {
-    let pc = read_pc(pc_path)?;
+/// The PC's frames, marie's records, and the anchors between them (none without marie's `trace.jsonl`).
+#[derive(Default)]
+struct Loaded {
+    pc: Vec<Frame>,
+    marie: Vec<Frame>,
+    anchors: Vec<Anchor>,
+}
+
+fn load(pc_path: &Path, marie_path: &Path, trace: Option<&Path>) -> Result<Loaded, String> {
+    let (pc, pc_calls) = read_pc(pc_path)?;
     let marie = read_marie(marie_path)?;
-    let pairs = aligned(&pc, &marie, offset)?;
+    let anchors = match trace {
+        Some(trace) => anchors(&pc_calls, &read_marie_calls(trace)?),
+        None => Vec::new(),
+    };
+    Ok(Loaded { pc, marie, anchors })
+}
+
+fn run(
+    pc_path: &Path,
+    marie_path: &Path,
+    trace: Option<&Path>,
+    offset: Option<i64>,
+) -> Result<(), String> {
+    let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace)?;
+    let pairs = aligned(&pc, &marie, &anchors, offset)?;
     let mut spans: BTreeMap<String, Vec<Span>> = BTreeMap::new();
     let mut gaps: Vec<i64> = Vec::new();
     let mut frames_differing = 0;
     let mut counts = [0usize; 2];
-    for (position, &(index, ms)) in pairs.iter().enumerate() {
+    for (position, (index, ms, label)) in pairs.iter().enumerate() {
+        let (index, ms) = (*index, *ms);
         let at = marie.partition_point(|frame| frame.ms <= ms);
         let Some(theirs) = at.checked_sub(1).and_then(|at| marie.get(at)) else {
             continue;
@@ -455,6 +608,11 @@ fn run(pc_path: &Path, marie_path: &Path, offset: Option<i64>) -> Result<(), Str
             frames_differing += 1;
         }
         for finding in findings {
+            let finding = if label.is_empty() {
+                finding
+            } else {
+                format!("[{label}] {finding}")
+            };
             let list = spans.entry(finding).or_default();
             match list.last_mut() {
                 Some(span) if span.last + 1 == position => {
@@ -483,6 +641,19 @@ fn run(pc_path: &Path, marie_path: &Path, offset: Option<i64>) -> Result<(), Str
         counts[0],
         counts[1],
         frames_differing,
+    );
+    let _ = writeln!(
+        report,
+        "anchors (shared script calls) {}{}",
+        anchors.len(),
+        anchors.iter().fold(String::new(), |mut list, anchor| {
+            let _ = write!(
+                list,
+                " {}@{}/{}",
+                anchor.label, anchor.pc_ms, anchor.marie_ms
+            );
+            list
+        })
     );
     let _ = writeln!(
         report,
@@ -522,20 +693,29 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let mut args = args;
     let mut times_only = false;
     let mut offset = None;
+    let mut trace: Option<&str> = None;
     loop {
         match args {
             [flag, rest @ ..] if flag == "--times" => {
                 times_only = true;
                 args = rest;
             }
+            [flag, path, rest @ ..] if flag == "--trace" => {
+                trace = Some(path);
+                args = rest;
+            }
             [flag, ms, rest @ ..] if flag == "--offset-ms" => {
                 offset = Some(ms.parse().map_err(|_| format!("bad --offset-ms {ms}"))?);
                 args = rest;
             }
-            [pc, marie] if times_only => return times(Path::new(pc), Path::new(marie), offset),
-            [pc, marie] => return run(Path::new(pc), Path::new(marie), offset),
+            [pc, marie] if times_only => {
+                return times(Path::new(pc), Path::new(marie), trace.map(Path::new), offset);
+            }
+            [pc, marie] => {
+                return run(Path::new(pc), Path::new(marie), trace.map(Path::new), offset);
+            }
             _ => return Err(
-                "usage: tools drawlist-diff [--times] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>"
+                "usage: tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>"
                     .to_owned(),
             ),
         }
@@ -543,13 +723,18 @@ pub fn main(args: &[String]) -> Result<(), String> {
 }
 
 /// Prints the marie times the PC frames align to, as one `--at-ms` list.
-fn times(pc_path: &Path, marie_path: &Path, offset: Option<i64>) -> Result<(), String> {
-    let pc = read_pc(pc_path)?;
-    let marie = read_marie(marie_path)?;
-    let mut list: Vec<i64> = aligned(&pc, &marie, offset)?
+fn times(
+    pc_path: &Path,
+    marie_path: &Path,
+    trace: Option<&Path>,
+    offset: Option<i64>,
+) -> Result<(), String> {
+    let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace)?;
+    let mut list: Vec<i64> = aligned(&pc, &marie, &anchors, offset)?
         .into_iter()
-        .map(|(_, ms)| ms)
+        .map(|(_, ms, _)| ms)
         .collect();
+    list.sort_unstable();
     list.dedup();
     let text: Vec<String> = list.iter().map(i64::to_string).collect();
     println!("{}", text.join(","));
@@ -590,7 +775,7 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":3}"#,
             ],
         );
-        let pc_frames = read_pc(&pc).unwrap_or_default();
+        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
         let marie_frames = read_marie(&marie).unwrap_or_default();
         let findings = diff_frame(&pc_frames[1], &marie_frames[0]);
         assert_eq!(
@@ -600,7 +785,61 @@ mod tests {
                 "glyph 0: fill 0xfffefefe vs PC 0xffffffff: a+0 r-1 g-1 b-1",
             ]
         );
-        let pairs = aligned(&pc_frames, &marie_frames, None).unwrap_or_default();
-        assert_eq!(pairs, [(1, 0)]);
+        let pairs = aligned(&pc_frames, &marie_frames, &[], None).unwrap_or_default();
+        assert_eq!(pairs, [(1, 0, String::new())]);
+    }
+
+    /// A logo at window alpha 0.01 under the PC's later clock, anchored on the script calls both runs made: the
+    /// picture's colour comes from its window, and the frame after `_ms_clear` keeps its distance from that call.
+    #[test]
+    fn window_alpha_and_script_call_anchors() {
+        let pc = write(
+            "pc-anchor.jsonl",
+            &[
+                r#"{"ev":"script_call","name":"run"}"#,
+                r#"{"ev":"dl_window","frame":0,"window":"0x9","class":"Sprite3D","alpha":0.01,"color":"0xffffffff"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","window":"0x9","fvf":"0x102","blend":[1,5,6,1],"v":[[564,328,0,0,0],[716,392,0,1,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                r#"{"ev":"script_call","name":"_ms_clear"}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":9000}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":9040}"#,
+            ],
+        );
+        let marie = write(
+            "marie-anchor.jsonl",
+            &[
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[564,328,716,392],"src":[0,0,1,1],"texture":"dzi:a.dzi#0/0","fill":"0x03ffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":6500,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":6540,"quads":0}"#,
+            ],
+        );
+        let trace = write(
+            "trace-anchor.jsonl",
+            &[
+                r#"{"seq":0,"t":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":6500,"k":"label","name":"a0"}"#,
+                r#"{"seq":3,"t":6500,"k":"call","name":"_ms_clear"}"#,
+            ],
+        );
+        let Loaded {
+            pc: pc_frames,
+            marie: marie_frames,
+            anchors,
+        } = load(&pc, &marie, Some(&trace)).unwrap_or_default();
+        assert_eq!(
+            diff_frame(&pc_frames[0], &marie_frames[0]),
+            Vec::<String>::new()
+        );
+        let pairs = aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default();
+        assert_eq!(
+            pairs,
+            [
+                (0, 0, "main".to_owned()),
+                (1, 6500, "a0".to_owned()),
+                (2, 6540, "a0".to_owned())
+            ]
+        );
     }
 }
