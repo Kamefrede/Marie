@@ -16,7 +16,7 @@ pub struct Options {
     pub stride: usize,
     pub check: bool,
     /// Convert only these DZIs and movies (archive paths, from `--picture` or a `--pictures` file with one per line, as
-    /// `marie`'s `pictures.txt`); empty converts every DZI. The full-screen movies are converted either way.
+    /// `marie`'s `pictures.txt`); empty converts every DZI and every full-screen movie the script can play.
     pub pictures: Vec<String>,
 }
 
@@ -104,10 +104,22 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
     }
 }
 
-/// The listed `.webm` paths and every full-screen movie the script can play (`natives::movie_sources`), sorted and
-/// without repeats.
+/// The listed `.webm` paths, sorted and without repeats; with no list, every full-screen movie the script can play
+/// (`natives::movie_sources`).
 fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<String>, String> {
     const EXEC: &str = "data/system/exec.dat";
+    if !pictures.is_empty() {
+        let listed: BTreeSet<String> = pictures
+            .iter()
+            .filter(|path| {
+                Path::new(path)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("webm"))
+            })
+            .cloned()
+            .collect();
+        return Ok(listed.into_iter().collect());
+    }
     let entry = vfs
         .lookup(EXEC)
         .ok_or_else(|| format!("{EXEC}: not in the archives"))?;
@@ -125,16 +137,6 @@ fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Strin
             }
         };
     }
-    paths.extend(
-        pictures
-            .iter()
-            .filter(|path| {
-                Path::new(path)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("webm"))
-            })
-            .cloned(),
-    );
     Ok(paths.into_iter().collect())
 }
 
