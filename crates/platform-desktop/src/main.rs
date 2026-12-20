@@ -706,6 +706,34 @@ fn write_ppm(path: &Path, rgba: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+fn frames_csv(out: &Path) -> Result<BufWriter<File>, String> {
+    let path = out.join("frames.csv");
+    let mut frames = BufWriter::new(
+        File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?,
+    );
+    writeln!(
+        frames,
+        "frame,step_us,vita_bytes,vm_us,apply_us,ahead_us,draw_us"
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(frames)
+}
+
+fn write_times(
+    frames: &mut impl std::io::Write,
+    frame: u64,
+    step_us: u128,
+    vita_bytes: usize,
+    times: engine::StepTimes,
+) -> Result<(), String> {
+    writeln!(
+        frames,
+        "{frame},{step_us},{vita_bytes},{},{},{},{}",
+        times.vm_us, times.apply_us, times.ahead_us, times.draw_us
+    )
+    .map_err(|error| error.to_string())
+}
+
 fn run(
     data4: &Path,
     out: &Path,
@@ -726,12 +754,7 @@ fn run(
     let mut writer = trace_writer(&exec, out)?;
     let mut engine = start(&exec, white, options, &mut loader)?;
     let mut save_at = options.save_at.clone();
-    let frames_path = out.join("frames.csv");
-    let mut frames = BufWriter::new(
-        File::create(&frames_path)
-            .map_err(|error| format!("{}: {error}", frames_path.display()))?,
-    );
-    writeln!(frames, "frame,step_us,vita_bytes").map_err(|error| error.to_string())?;
+    let mut frames = frames_csv(out)?;
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
     let end = loop {
@@ -763,8 +786,13 @@ fn run(
         if let Some(completed) = frame.checked_sub(1) {
             loader.free(completed);
         }
-        writeln!(frames, "{frame},{step_us},{}", loader.residency.resident())
-            .map_err(|error| error.to_string())?;
+        write_times(
+            &mut frames,
+            frame,
+            step_us,
+            loader.residency.resident(),
+            engine.times,
+        )?;
         if options.shots.contains(&frame) {
             let rgba = loader.renderer.read_frame()?;
             write_ppm(&out.join(format!("shot-{frame}.ppm")), &rgba)?;

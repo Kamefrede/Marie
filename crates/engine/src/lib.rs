@@ -10,6 +10,7 @@ mod save;
 pub mod title_screen;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use choice_screen::ChoiceScreen;
 use format::exec::Exec;
@@ -464,6 +465,21 @@ pub struct Engine<'a> {
     pub message_window: MessageWindow,
     /// The running `<shake>`, if any.
     pub shake: Option<Shake>,
+    /// Where the last [`Engine::step`] spent its time.
+    pub times: StepTimes,
+}
+
+/// The phases of one [`Engine::step`], in microseconds of wall time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StepTimes {
+    /// The script's own run.
+    pub vm_us: u64,
+    /// Applying held commands to the scene.
+    pub apply_us: u64,
+    /// The lookahead: copies of the script run ahead, and their picture requests.
+    pub ahead_us: u64,
+    /// Composing the layers and the draw list.
+    pub draw_us: u64,
 }
 
 /// The message window's frame, whether it shows, and its text colour by the script's name.
@@ -596,6 +612,7 @@ impl<'a> Engine<'a> {
             window: Window::default(),
             message_window: MessageWindow::default(),
             shake: None,
+            times: StepTimes::default(),
         })
     }
 
@@ -712,6 +729,8 @@ impl<'a> Engine<'a> {
         sink: &mut impl Sink,
         pictures: &mut impl Pictures,
     ) -> Result<DrawList, String> {
+        let started = Instant::now();
+        self.times = StepTimes::default();
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
         let waiting = self.choice().is_some()
@@ -729,7 +748,11 @@ impl<'a> Engine<'a> {
             self.rest = None;
             self.run_changes = self.changes.len();
         }
+        let ran = Instant::now();
+        self.times.vm_us = micros(ran - started);
         self.apply(time, sink, pictures);
+        let applied = Instant::now();
+        self.times.apply_us = micros(applied - ran);
         if self.held.is_empty()
             && time >= self.hidden_at
             && let Some(stop) = self.stopped.take()
@@ -743,9 +766,12 @@ impl<'a> Engine<'a> {
             if matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
                 && !waits_for_title
             {
+                let ahead = Instant::now();
                 self.ahead = self.look_ahead(pictures);
+                self.times.ahead_us = micros(ahead.elapsed());
             }
         }
+        let drawing = Instant::now();
         self.scene.layers = self.compose(time);
         self.shake_layers(time);
         let framed = self.message_window.draw(
@@ -775,6 +801,7 @@ impl<'a> Engine<'a> {
             self.choice_screen.labels.clear();
         }
         let list = self.scene.frame(time);
+        self.times.draw_us = micros(drawing.elapsed());
         self.frame += 1;
         Ok(list)
     }
@@ -1687,4 +1714,8 @@ impl Sink for Silent {
 )]
 const fn to_f32(value: u64) -> f32 {
     value as f32
+}
+
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }

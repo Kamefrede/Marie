@@ -1220,7 +1220,7 @@ mod vita {
         let mut times = create(&format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,resident_bytes,underruns"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -1538,11 +1538,13 @@ mod vita {
             let texted = process_time_us();
             loader.submit(frame, &list)?;
             let submitted = process_time_us();
+            let step_us = stepped - started - loader.load_us;
+            let submit_us = submitted - texted;
             let updates = std::mem::take(&mut loader.renderer.updates);
             writeln!(
                 times,
-                "{frame},{},{},{},{},{},{},{},{},{},{},{}",
-                stepped - started - loader.load_us,
+                "{frame},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                step_us,
                 loader.load_us,
                 texted - stepped,
                 typeset - stepped,
@@ -1550,9 +1552,13 @@ mod vita {
                 updates.waited,
                 updates.wait_us,
                 updates.write_us,
-                submitted - texted,
+                submit_us,
                 loader.residency.resident(),
-                sound.as_ref().map_or(0, crate::sound::Sound::underruns)
+                sound.as_ref().map_or(0, crate::sound::Sound::underruns),
+                engine.times.vm_us,
+                engine.times.apply_us,
+                engine.times.ahead_us,
+                engine.times.draw_us
             )
             .map_err(|error| error.to_string())?;
             if shots.contains(&frame) {
@@ -1560,12 +1566,7 @@ mod vita {
             }
             if let Some(sound) = &mut sound {
                 sound
-                    .log_underruns(
-                        &mut underruns,
-                        frame,
-                        stepped - started - loader.load_us,
-                        submitted - texted,
-                    )
+                    .log_underruns(&mut underruns, frame, step_us, submit_us)
                     .map_err(|error| error.to_string())?;
             }
             write_ended_changes(&mut changes, &mut ppms, frame, &engine, &mut loader, &list)?;
