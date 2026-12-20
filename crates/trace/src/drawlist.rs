@@ -97,6 +97,7 @@ const fn d3d_blend(blend: Blend) -> [u8; 4] {
         Blend::Alpha => [1, SRC_ALPHA, INV_SRC_ALPHA, ADD],
         Blend::ReplaceAlpha => [1, ZERO, ONE, ADD],
         Blend::Screen => [1, ONE, INV_SRC_COLOR, ADD],
+        Blend::Add => [1, SRC_ALPHA, ONE, ADD],
     }
 }
 

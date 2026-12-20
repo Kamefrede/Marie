@@ -380,7 +380,7 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
             colour,
             program: match layer.blend {
                 Blend::Screen => Program::Premultiplied,
-                Blend::Alpha | Blend::ReplaceAlpha => Program::Texture,
+                Blend::Alpha | Blend::ReplaceAlpha | Blend::Add => Program::Texture,
             },
             blend: layer.blend,
         };

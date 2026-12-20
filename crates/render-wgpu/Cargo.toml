@@ -12,5 +12,9 @@ wgpu = { version = "31", default-features = false, features = ["vulkan", "gles",
 name = "mask"
 harness = false
 
+[[test]]
+name = "blend"
+harness = false
+
 [lints]
 workspace = true

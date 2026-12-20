@@ -108,7 +108,7 @@ impl Renderer {
         });
         let mut pipelines = HashMap::new();
         for entry in ["texture", "masked", "red_as_alpha", "premultiplied"] {
-            for blend in [Blend::Alpha, Blend::ReplaceAlpha, Blend::Screen] {
+            for blend in [Blend::Alpha, Blend::ReplaceAlpha, Blend::Screen, Blend::Add] {
                 pipelines.insert((entry, blend), pipeline(&device, &shader, entry, blend));
             }
         }
@@ -350,6 +350,15 @@ const SCREEN: wgpu::BlendState = wgpu::BlendState {
     alpha: wgpu::BlendComponent::OVER,
 };
 
+const ADD: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent::OVER,
+};
+
 fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -360,6 +369,7 @@ fn pipeline(
         Blend::Alpha => (wgpu::BlendState::ALPHA_BLENDING, wgpu::ColorWrites::ALL),
         Blend::ReplaceAlpha => (wgpu::BlendState::REPLACE, wgpu::ColorWrites::ALPHA),
         Blend::Screen => (SCREEN, wgpu::ColorWrites::COLOR),
+        Blend::Add => (ADD, wgpu::ColorWrites::COLOR),
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),

@@ -59,6 +59,8 @@ pub enum Blend {
     /// SVG's `feBlend mode='screen'`, the PC screens' `Add` filter: colour `src + dst * (1 - src)`, alpha kept, for a
     /// premultiplied source ([`Program::Premultiplied`]).
     Screen,
+    /// The PC's `<ef>` effect `Add` passes (D3D9 `SRCALPHA`, `ONE`): colour `src * src_alpha + dst`, alpha kept.
+    Add,
 }
 
 /// One textured quad. Textures are sampled bilinearly with clamped edges.
