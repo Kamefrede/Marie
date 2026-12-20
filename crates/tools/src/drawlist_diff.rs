@@ -16,8 +16,8 @@
 //! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
 //! since a coarse `--at-ms` step leaves tweens apart. `--times` prints those aligned times as an `--at-ms` list, so a
-//! second marie run can write exactly them, each as `ms@prev` with the PC's pass before it (the message window's elements land one
-//! pass late). Times are kept in us: the PC's clock ticks in whole ms, marie's records
+//! second marie run can write exactly them, each as `ms@prev@prevprev` with the PC's two passes before it (the message
+//! window's elements land two passes late). Times are kept in us: the PC's clock ticks in whole ms, marie's records
 //! and frames fall between (frame 226 is at 7,533.333 ms), and a marie call's time is its frame's exact time.
 //! A PC frame with a `tween_tick` (the recorder logs the PC's tween pass in draw-list runs) takes that pass's update
 //! time, base + now, instead of its `Present` ms: the PC evaluates every tween of the frame at that time.
@@ -1249,8 +1249,8 @@ pub fn main(args: &[String]) -> Result<(), String> {
 }
 
 /// Prints the marie times the PC frames align to, as one `--at-ms` list in ms with their fractions, each after `@`
-/// with the time of the PC's tween pass before it, kept at the PC's own gap: the message window's elements land one
-/// pass late.
+/// with the times of the PC's two tween passes before it, kept at the PC's own gaps: the message window's elements
+/// land two passes late.
 fn times(
     pc_path: &Path,
     marie_path: &Path,
@@ -1263,25 +1263,28 @@ fn times(
     Ok(())
 }
 
-/// Each aligned time once, ascending, as `ms@prev` when the PC frame has one before it, else `ms`.
+/// Each aligned time once, ascending, as `ms@prev@prevprev` with the PC's two frames before it, fewer where the PC
+/// has fewer.
 fn paired_times(pc: &[Frame], aligned: &[(usize, i64, String)]) -> Vec<String> {
-    let mut list: Vec<(i64, Option<i64>)> = aligned
+    let mut list: Vec<(i64, Vec<i64>)> = aligned
         .iter()
         .map(|&(index, us, _)| {
-            let gap = index
-                .checked_sub(1)
-                .map(|before| pc[index].us - pc[before].us);
-            (us, gap.map(|gap| (us - gap).max(0)))
+            let before = (1..=2)
+                .filter_map(|back| index.checked_sub(back))
+                .map(|earlier| (us - (pc[index].us - pc[earlier].us)).max(0))
+                .collect();
+            (us, before)
         })
         .collect();
     list.sort_unstable();
     list.dedup_by_key(|(us, _)| *us);
     list.into_iter()
-        .map(|(us, prev)| {
-            prev.map_or_else(
-                || ms_text(us),
-                |prev| format!("{}@{}", ms_text(us), ms_text(prev)),
-            )
+        .map(|(us, before)| {
+            std::iter::once(us)
+                .chain(before)
+                .map(ms_text)
+                .collect::<Vec<_>>()
+                .join("@")
         })
         .collect()
 }
@@ -1662,8 +1665,8 @@ mod tests {
         ];
         assert_eq!(
             paired_times(&frames, &aligned),
-            ["5", "16@5", "35@16"],
-            "each record names the PC's pass before it, at the PC's own gap"
+            ["5", "16@5", "35@16@5"],
+            "each record names the PC's two passes before it, at the PC's own gaps"
         );
     }
 

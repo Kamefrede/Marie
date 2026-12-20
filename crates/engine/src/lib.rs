@@ -1040,8 +1040,8 @@ impl<'a> Engine<'a> {
         self.staged = self.scene.layers.len();
         let framed = self.message_window.draw(
             self.frame,
-            time,
             frame_time(self.frame.saturating_sub(1)),
+            frame_time(self.frame.saturating_sub(2)),
             &self.window,
             self.title.is_none() && self.logo.is_none(),
             pictures,
@@ -1332,8 +1332,8 @@ impl<'a> Engine<'a> {
     #[must_use]
     pub fn text_alpha(&self) -> f32 {
         self.message_window.text_alpha(
-            frame_time(self.frame.saturating_sub(1)),
             frame_time(self.frame.saturating_sub(2)),
+            frame_time(self.frame.saturating_sub(3)),
         )
     }
 
@@ -1534,15 +1534,15 @@ impl<'a> Engine<'a> {
         layers
     }
 
-    /// The scene as it shows at `time`, a time the last [`Engine::step`]'s frame shows, with the tween pass before at
-    /// `prev`: that step's scene with the stage and the `<ef>` placed at `time` itself and the message window's frame art
-    /// faded on the pass pair, as the PC draws them at its own update times.
+    /// The scene as it shows at `time`, a time the last [`Engine::step`]'s frame shows, with the two tween passes
+    /// before at `prev` and `prevprev`: that step's scene with the stage and the `<ef>` placed at `time` itself and the
+    /// message window's frame art faded on the two passes before, as the PC draws them at its own update times.
     #[must_use]
-    pub fn scene_at(&self, time: Micros, prev: Micros) -> Scene {
+    pub fn scene_at(&self, time: Micros, prev: Micros, prevprev: Micros) -> Scene {
         let mut scene = self.scene.clone();
         for (layer, faded) in scene.layers[self.window_layers.clone()]
             .iter_mut()
-            .zip(self.message_window.faded_at(time, prev))
+            .zip(self.message_window.faded_at(prev, prevprev))
         {
             *layer = faded;
         }

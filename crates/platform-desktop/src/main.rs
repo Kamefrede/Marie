@@ -881,8 +881,8 @@ fn run(
                 list: &list,
                 scene_quads,
                 window_quads,
-                scene_at: |time, prev| engine.scene_at(time, prev),
-                window_at: |time, prev| text.window_quads(&engine, time, prev),
+                scene_at: |time, prev, prevprev| engine.scene_at(time, prev, prevprev),
+                window_at: |prev, prevprev| text.window_quads(&engine, prev, prevprev),
             };
             recorder.frame(frame, &shown, count, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
@@ -1236,10 +1236,10 @@ impl TextLog {
         Ok(window_quads)
     }
 
-    /// The page and name plate quads [`Self::draw`] last drew, with the page faded for engine time `time` and the tween
-    /// pass before at `prev`.
-    fn window_quads(&self, engine: &Engine<'_>, time: u64, prev: u64) -> Vec<gfx::Quad> {
-        let window_alpha = engine.message_window.text_alpha(time, prev);
+    /// The page and name plate quads [`Self::draw`] last drew, with the page faded for a record whose two tween passes
+    /// before ran at `prev` and `prevprev`.
+    fn window_quads(&self, engine: &Engine<'_>, prev: u64, prevprev: u64) -> Vec<gfx::Quad> {
+        let window_alpha = engine.message_window.text_alpha(prev, prevprev);
         let mut list = DrawList {
             passes: vec![gfx::Pass {
                 target: Target::Display,
@@ -1387,7 +1387,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev],...|from..to[:step]>] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev[@prevprev]],...|from..to[:step]>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1399,8 +1399,8 @@ struct Options {
     load: Option<PathBuf>,
     /// `--label`: the label the first boot's scenario start plays instead.
     label: Option<String>,
-    /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its pass before.
-    drawlist: Option<(PathBuf, Vec<(u64, u64)>)>,
+    /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
+    drawlist: Option<(PathBuf, Vec<[u64; 3]>)>,
 }
 
 fn g_pro(save: &Path) -> Result<bool, String> {

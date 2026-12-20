@@ -1,8 +1,8 @@
 //! `--drawlist <file> --at-ms <times>`: the draw list at exact engine times, in the PC recorder's record
 //! (research/drawlist.md). A time's list is the scene of the last frame at or before it, drawn at the time itself;
 //! the text the frame drew is laid over it, the message window's art and page text faded for the time. A time may
-//! name the tween pass before it, `ms@prev`, as `drawlist-diff --times` prints the PC's: the window's elements land
-//! one pass late. Without one the pass before is one engine frame earlier.
+//! name the two tween passes before it, `ms@prev@prevprev`, as `drawlist-diff --times` prints the PC's: the window's
+//! elements land two passes late. A pass not named is one engine frame before the time or pass after it.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -12,7 +12,7 @@ use std::path::Path;
 use gfx::{DrawList, Quad, Source, Target, TextureId};
 use scene::Scene;
 
-/// What a frame drew, and how to draw its scene and its page text at a record's time and pass before.
+/// What a frame drew, and how to draw its scene and its page text at a record's time and two passes before.
 pub struct Shown<'a, S, W> {
     pub list: &'a DrawList,
     /// The scene quads the display pass starts with.
@@ -25,39 +25,45 @@ pub struct Shown<'a, S, W> {
 
 pub struct Recorder {
     out: BufWriter<File>,
-    /// Requested engine times in us, ascending, each with the time of the tween pass before it.
-    times: Vec<(u64, u64)>,
+    /// Requested engine times in us, ascending, each followed by the times of the two tween passes before it.
+    times: Vec<[u64; 3]>,
     next: usize,
     lines: String,
 }
 
 /// Engine times in us from `ms,ms,...` (each ms may carry a fraction, as `drawlist-diff --times` prints frame times
-/// such as 7533.333, and the time of the pass before it after `@`) or `from..to` (every whole ms between, both ends
-/// included) or `from..to:step`, each with the time of its pass before.
-pub fn parse_times(spec: &str) -> Result<Vec<(u64, u64)>, String> {
-    let bad = || format!("--at-ms takes ms[@prev],... or from..to[:step], not {spec}");
-    let before = |time: u64| time.saturating_sub(engine::frame_time(1));
-    let Some((from, rest)) = spec.split_once("..") else {
-        let mut times = spec
-            .split(',')
-            .map(|pair| match pair.split_once('@') {
-                Some((time, prev)) => Some((micros(time)?, micros(prev)?)),
-                None => micros(pair).map(|time| (time, before(time))),
-            })
-            .collect::<Option<Vec<(u64, u64)>>>()
-            .ok_or_else(bad)?;
-        times.sort_unstable();
-        times.dedup_by_key(|(time, _)| *time);
-        return Ok(times);
+/// such as 7533.333, and the times of the two passes before it after `@`s) or `from..to` (every whole ms between,
+/// both ends included) or `from..to:step`, each with the times of its two passes before.
+pub fn parse_times(spec: &str) -> Result<Vec<[u64; 3]>, String> {
+    let bad = || format!("--at-ms takes ms[@prev[@prevprev]],... or from..to[:step], not {spec}");
+    let mut times = if let Some((from, rest)) = spec.split_once("..") {
+        let (to, step) = rest.split_once(':').unwrap_or((rest, "1"));
+        let [Ok(from), Ok(to), Ok(step @ 1..)] = [from, to, step].map(str::parse::<u64>) else {
+            return Err(bad());
+        };
+        (from..=to)
+            .step_by(usize::try_from(step).map_err(|_| bad())?)
+            .map(|ms| vec![ms * 1000])
+            .collect()
+    } else {
+        spec.split(',')
+            .map(|named| named.split('@').map(micros).collect::<Option<Vec<u64>>>())
+            .collect::<Option<Vec<Vec<u64>>>>()
+            .ok_or_else(bad)?
     };
-    let (to, step) = rest.split_once(':').unwrap_or((rest, "1"));
-    let [Ok(from), Ok(to), Ok(step @ 1..)] = [from, to, step].map(str::parse::<u64>) else {
-        return Err(bad());
-    };
-    Ok((from..=to)
-        .step_by(usize::try_from(step).map_err(|_| bad())?)
-        .map(|ms| (ms * 1000, before(ms * 1000)))
-        .collect())
+    let mut passes = Vec::with_capacity(times.len());
+    for named in &mut times {
+        if named.len() > 3 {
+            return Err(bad());
+        }
+        while let (Some(&last), 1..=2) = (named.last(), named.len()) {
+            named.push(last.saturating_sub(engine::frame_time(1)));
+        }
+        passes.push([named[0], named[1], named[2]]);
+    }
+    passes.sort_unstable();
+    passes.dedup_by_key(|[time, ..]| *time);
+    Ok(passes)
 }
 
 /// `ms` with up to three decimals, in us.
@@ -71,7 +77,7 @@ fn micros(ms: &str) -> Option<u64> {
 }
 
 impl Recorder {
-    pub fn new(path: &Path, times: Vec<(u64, u64)>) -> Result<Self, String> {
+    pub fn new(path: &Path, times: Vec<[u64; 3]>) -> Result<Self, String> {
         let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             out: BufWriter::new(file),
@@ -94,7 +100,7 @@ impl Recorder {
         name: impl Fn(&Quad) -> Option<String>,
     ) -> Result<(), String>
     where
-        S: Fn(u64, u64) -> Scene,
+        S: Fn(u64, u64, u64) -> Scene,
         W: Fn(u64, u64) -> Vec<Quad>,
     {
         let text = shown
@@ -104,7 +110,7 @@ impl Recorder {
             .rfind(|pass| pass.target == Target::Display)
             .map_or(&[][..], |pass| &pass.quads[shown.scene_quads..]);
         let labels = text.get(shown.window_quads..).unwrap_or_default();
-        while let Some(&(time, prev)) = self.times.get(self.next) {
+        while let Some(&[time, prev, prevprev]) = self.times.get(self.next) {
             if engine::frame_at(time) > frame {
                 break;
             }
@@ -112,14 +118,14 @@ impl Recorder {
             if engine::frame_at(time) < frame {
                 continue;
             }
-            let scene = (shown.scene_at)(time, prev);
+            let scene = (shown.scene_at)(time, prev, prevprev);
             let mut at = scene.frame(time);
             if let Some(display) = at
                 .passes
                 .iter_mut()
                 .rfind(|pass| pass.target == Target::Display)
             {
-                display.quads.extend((shown.window_at)(time, prev));
+                display.quads.extend((shown.window_at)(prev, prevprev));
                 display.quads.extend_from_slice(labels);
             }
             let mut movies = HashMap::new();
@@ -158,13 +164,19 @@ mod tests {
     #[test]
     fn times_keep_their_fraction_of_a_ms() {
         assert_eq!(
-            parse_times("7533.333@7525,100,7.5"),
-            Ok(vec![(7500, 0), (100_000, 66_667), (7_533_333, 7_525_000)])
+            parse_times("7533.333@7525@7509,100,7.5,50@40"),
+            Ok(vec![
+                [7500, 0, 0],
+                [50_000, 40_000, 6667],
+                [100_000, 66_667, 33_334],
+                [7_533_333, 7_525_000, 7_509_000]
+            ])
         );
         assert_eq!(
             parse_times("0..40:20"),
-            Ok(vec![(0, 0), (20_000, 0), (40_000, 6667)])
+            Ok(vec![[0, 0, 0], [20_000, 0, 0], [40_000, 6667, 0]])
         );
+        assert!(parse_times("1@2@3@4").is_err());
         assert!(parse_times("1.2345").is_err());
         assert!(parse_times("1.-5").is_err());
     }
