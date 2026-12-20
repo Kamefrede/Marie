@@ -124,7 +124,10 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   of the frames around it, plus that pass lag, and times a call after a Present at the last frame's clock plus the lag.
   The 8 show segments start at the `now` of the first frame whose tween pass reaches the fade's end (base + the window
   tween's `end`), 3-35 ms after it at Wine's frame rate (window-fade-12: all 8). Marie starts them at the fade's end, so
-  `drawlist-diff` times their reveal from the fade's end: fade end + `now` - start.
+  `drawlist-diff` times their reveal from the fade's end: fade end + `now` - start. Every other segment's reveal is
+  timed from its `_ms_out` call, the start frame's `clock` plus the pass lag, + `now` - start: a stall frame can latch
+  `now` off its `clock` (window-fade-12: frame 1797, a page's glyph uploads, 8 ms), and the PC's glyphs follow
+  `now` - start, not the clock.
 - `tween_tick` (recorder only): `frame`, `ms`, `base`, `now`, `pass`. The main loop's tween pass (`0x642390`, run
   once per loop pass before the draws) evaluates every tween at now = `timeGetTime()` - base, so base + now is the time
   the frame's tween values belong to; `drawlist-diff` times a PC frame by it. No event while no tween runs. In

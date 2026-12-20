@@ -608,12 +608,13 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
     let mut lags = Vec::new();
     let mut clocks = Vec::new();
-    let mut shows = Vec::new();
-    // Each frame's `now` and tween pass update, the window show fade being built, its end, the segment being revealed.
-    let mut passes: Vec<(Option<i64>, Option<i64>)> = Vec::new();
+    let mut segments = Vec::new();
+    // Each frame's `clock`, `now` and tween pass update, the window show fade being built, its end, the segment
+    // being revealed.
+    let mut passes: Vec<Pass> = Vec::new();
     let mut fade_length = None;
     let mut fade_end = None;
-    let mut segment: Option<(i64, Option<i64>)> = None;
+    let mut segment: Option<(i64, Option<SegmentStart>)> = None;
     for event in events {
         let frame = event["frame"].as_i64().unwrap_or(-1);
         match event["ev"].as_str() {
@@ -637,10 +638,7 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
                 if let Some(start) =
                     start.filter(|&start| segment.is_none_or(|(known, _)| known != start))
                 {
-                    segment = Some((
-                        start,
-                        fade_end.filter(|&end| ends_on_frame(&passes, start, end)),
-                    ));
+                    segment = Some((start, segment_start(&passes, start, fade_end)));
                 }
             }
             Some("dl_frame") => {
@@ -650,56 +648,80 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
                     lags.push(update - clock);
                 }
                 let now = micros(&event["now"]);
-                passes.push((now, update));
+                passes.push(Pass { clock, now, update });
                 clocks.push(clock.zip(now));
-                shows.push(segment.and_then(|(start, end)| end.map(|end| (start, end))));
+                segments.push(segment.and_then(|(now, start)| start.map(|start| (now, start))));
             }
             _ => {}
         }
     }
     lags.sort_unstable();
     let pass_lag = lags.get(lags.len() / 2).copied().unwrap_or(0);
-    (pass_lag, reveal_times(&clocks, &shows, pass_lag))
+    (pass_lag, reveal_times(&clocks, &segments, pass_lag))
 }
 
-/// Whether the segment starting at `now` = `start` started on the frame whose tween pass first reached the window show
-/// fade's `end`: the PC's script resumes from the show on the frame after it, and the segment starts at that frame's
-/// `now` (window-fade-12: 8 of 47 prologue segments, 3-35 ms after the fade's end).
-fn ends_on_frame(passes: &[(Option<i64>, Option<i64>)], start: i64, end: i64) -> bool {
-    let Some(index) = passes.iter().rposition(|(now, _)| *now == Some(start)) else {
-        return false;
+/// A PC frame's latched `clock` and reveal clock `now`, and its tween pass's update time.
+struct Pass {
+    clock: Option<i64>,
+    now: Option<i64>,
+    update: Option<i64>,
+}
+
+/// Where marie starts a segment the PC started at some `now`, on the PC's `clock`.
+#[derive(Clone, Copy)]
+enum SegmentStart {
+    /// At the window show fade's end: the PC's script resumes from the show on the frame after the tween pass that
+    /// reaches it, and starts the segment at that frame's `now` (window-fade-12: the 8 show segments of the prologue's
+    /// 47, 3-35 ms after the fade's end).
+    FadeEnd(i64),
+    /// At the `_ms_out` call, after the Present of the frame whose `now` starts the segment: the call is timed at that
+    /// frame's `clock` plus the pass lag ([`PcCalls::present`]).
+    Call(i64),
+}
+
+/// Where the segment the PC started at `now` = `start` starts in marie: the frame that latched `start`, the last one,
+/// and the window show fade's `end` if that frame's tween pass is the first to reach it.
+fn segment_start(passes: &[Pass], start: i64, fade_end: Option<i64>) -> Option<SegmentStart> {
+    let index = passes.iter().rposition(|pass| pass.now == Some(start))?;
+    let reached = |end| passes[index].update.is_some_and(|update| update >= end);
+    let before = |end| {
+        index
+            .checked_sub(1)
+            .and_then(|previous| passes[previous].update)
+            .is_none_or(|update| update < end)
     };
-    let reached = passes[index].1.is_some_and(|update| update >= end);
-    let before = index
-        .checked_sub(1)
-        .and_then(|previous| passes[previous].1)
-        .is_none_or(|update| update < end);
-    reached && before
+    match fade_end {
+        Some(end) if reached(end) && before(end) => Some(SegmentStart::FadeEnd(end)),
+        _ => passes[index].clock.map(SegmentStart::Call),
+    }
 }
 
-/// Each PC frame's reveal clock `now` in engine us, from each frame's (`clock`, `now`). `now` counts from its own
-/// origin, which moves when the reveal clock pauses (window-fade-11 run 1: +100 ms at frame 590), and a frame that
-/// latched `now` late or early leaves its own `clock - now` off the run's (window-fade-10: the stale clock after a
-/// stall). So a frame's origin is the median `clock - now` of the frames around it. The frame latches `now` with
-/// `clock`, and its tween pass runs `pass_lag` later (run 1: median 3 ms); script calls and frames are timed on the
-/// pass ([`PcCalls`]), so the reveal is too: a segment `_ms_out` starts at the pass's `now` keeps its elapsed time.
-/// A segment that waited out a window show fade (`shows`: its start and the fade's end) started on the PC's next frame
-/// after the fade, where marie starts it at the fade's end: its reveal is timed from the fade's end, so the PC's frame
-/// rate does not show as a lead.
+/// Each PC frame's reveal time in engine us. The PC's glyph alphas follow `now - start`, `now` being the reveal clock
+/// the frame latched and `start` the one its segment started at (`segments`), so a frame's reveal is where marie
+/// starts the segment ([`SegmentStart`]) plus `now - start`. `now` counts from its own origin and a frame can latch it
+/// off its `clock` (window-fade-12: frame 1797, a page's glyph upload stall, 8 ms late), so timing it on `clock`
+/// alone would show the PC's latch as a lead. A frame with no segment, or one whose start frame is not in the trace,
+/// is timed on its `now` at the median `clock - now` of the frames around it (the origin moves when the reveal clock
+/// pauses: window-fade-11 run 1, +100 ms at frame 590), plus `pass_lag`, the median time from a frame's `clock` to
+/// its tween pass (run 1: 3 ms), as script calls are timed on the pass ([`PcCalls`]).
 fn reveal_times(
     clocks: &[Option<(i64, i64)>],
-    shows: &[Option<(i64, i64)>],
+    segments: &[Option<(i64, SegmentStart)>],
     pass_lag: i64,
 ) -> Vec<Option<i64>> {
     const AROUND: usize = 8;
     clocks
         .iter()
-        .zip(shows)
+        .zip(segments)
         .enumerate()
-        .map(|(index, (clock, show))| {
+        .map(|(index, (clock, segment))| {
             let (_, now) = (*clock)?;
-            if let Some((start, end)) = show {
-                return Some(end + now - start);
+            match segment {
+                Some((start, SegmentStart::FadeEnd(end))) => return Some(end + now - start),
+                Some((start, SegmentStart::Call(clock))) => {
+                    return Some(clock + pass_lag + now - start);
+                }
+                None => {}
             }
             let mut origins: Vec<i64> = clocks
                 [index.saturating_sub(AROUND)..clocks.len().min(index + AROUND + 1)]
@@ -2289,6 +2311,27 @@ mod tests {
         let PcRun { frames, .. } = read_pc(&pc).unwrap_or_default();
         let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
         assert_eq!(reveals[2..], [Some(127_289_795_000), Some(127_289_796_000)]);
+    }
+
+    /// The page at 52.4 s (window-fade-11 run 1, frames 1796-1798): frame 1797 stalls on the page's glyph uploads and
+    /// latches `now` 8 ms off its `clock` (`clock - now` 127223087 against 127223095 around it). `_ms_out` runs after
+    /// its Present, timed at its clock, and the segment starts at its `now`, so frame 1798's reveal is that call plus
+    /// `now - start`, 74 ms, not frame 1798's `now` on the median origin (127296611).
+    #[test]
+    fn a_segment_reveals_from_its_call_plus_the_pcs_elapsed_now() {
+        let pc = write(
+            "pc-stall-latch.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":1796,"ms":127296531,"clock":127296452,"now":73357}"#,
+                r#"{"ev":"dl_frame","frame":1797,"ms":127296611,"clock":127296531,"now":73444}"#,
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"text_speed","frame":1798,"ms":127296616,"now":73518,"start":73444}"#,
+                r#"{"ev":"dl_frame","frame":1798,"ms":127296619,"clock":127296611,"now":73518}"#,
+            ],
+        );
+        let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
+        assert_eq!(calls[0].us, 127_296_531_000);
+        assert_eq!(frames[2].reveal_us, Some(127_296_605_000));
     }
 
     /// `250_a` at its first tag (ef-4 run 1, frame 500): the picture's raw 1600x2400 vertices go through its window's
