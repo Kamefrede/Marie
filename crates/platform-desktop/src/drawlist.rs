@@ -204,6 +204,7 @@ mod tests {
         let scene = Scene {
             white: TextureId(0),
             layers: Vec::new(),
+            window: Vec::new(),
             overlap: None,
             effect: None,
         };
