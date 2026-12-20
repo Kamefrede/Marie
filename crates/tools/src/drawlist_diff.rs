@@ -840,9 +840,11 @@ fn movie_frame(name: &str) -> Option<(&str, i64)> {
 /// What differs between a PC quad and marie's, as finding texts (marie minus PC).
 fn compare(pc: &Quad, marie: &Quad) -> Vec<String> {
     let mut out = Vec::new();
-    // Exact by design: any difference in the logged floats is a finding.
+    // Exact by design: any difference in the logged floats is a finding. Adding +0 turns -0 into 0: a projected edge
+    // at the origin comes out as -0 on the PC, the same pixel as marie's 0.
+    let bits = |dest: [f64; 4]| dest.map(|value| (value + 0.0).to_bits());
     if let (Some(a), Some(b)) = (pc.dest, marie.dest)
-        && a.map(f64::to_bits) != b.map(f64::to_bits)
+        && bits(a) != bits(b)
     {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2], b[3] - a[3]];
         out.push(format!(
@@ -1486,5 +1488,20 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A dest edge the PC projects to -0 is marie's 0: no finding.
+    #[test]
+    fn negative_zero_is_zero() {
+        let quad = |top: f64| Quad {
+            kind: Kind::Effect,
+            dest: Some([0.0, top, 1280.0, 720.0]),
+            fill: None,
+            edge: None,
+            blend: None,
+            texture: None,
+        };
+        assert_eq!(compare(&quad(-0.0), &quad(0.0)), Vec::<String>::new());
+        assert_eq!(compare(&quad(-0.5), &quad(0.0)).len(), 1);
     }
 }
