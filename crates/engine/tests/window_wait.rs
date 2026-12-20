@@ -155,15 +155,25 @@ fn a_cg_with_msg_hide_0_keeps_the_window_and_starts_at_once() {
 
 #[test]
 fn a_msgframe_hide_holds_the_next_command_until_its_fade_ends() {
-    let exec = exec("<msgframe visibility='false'>");
+    // The PC's own `<movie>` expansion writes `hidden` (recorder-19 seq 3392); the script writes `false`.
+    for tag in [
+        "<msgframe visibility='false'>",
+        "<msgframe visibility='hidden'>",
+    ] {
+        msgframe_hide_holds_the_next_command(tag);
+    }
+}
+
+fn msgframe_hide_holds_the_next_command(tag: &str) {
+    let exec = exec(tag);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
     run_to_first(&mut engine, &mut tags);
 
     // The hide runs from frame 10 (333 ms) to 633 ms: `<se>` and the script's end wait for frame 19.
     for frame in 11..19 {
-        assert!(engine.audio.is_empty(), "frame {frame}");
-        assert_eq!(engine.end, None, "frame {frame}");
+        assert!(engine.audio.is_empty(), "{tag} frame {frame}");
+        assert_eq!(engine.end, None, "{tag} frame {frame}");
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
     assert!(engine.audio.is_empty() && engine.end.is_none(), "frame 18");

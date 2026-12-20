@@ -338,7 +338,7 @@ impl<'a> Natives<'a> {
             }),
             "msgframe" => self.commands.push(Command::MessageFrame {
                 src: attr("src").map(str::to_owned),
-                visible: attr("visibility").map(|value| value != "false"),
+                visible: attr("visibility").map(|value| !matches!(value, "false" | "hidden")),
             }),
             "message" => match attr("color") {
                 Some(color) => self.commands.push(Command::MessageColor {
