@@ -16,6 +16,12 @@
 //! plate's `0x661920()` (P, the `alpha` slot of the table `[0x89130c]`), then sets frame elements through
 //! `0x637a20(frame, element, alpha)`: 4 gets W times `0x6201c0()`, 5 gets W, 6 and 7 get P (not multiplied by W).
 //! `frame_alpha` logs each `0x637a20` call to elements 4-7 whose alpha differs from that element's last one.
+//!
+//! The tween clock: the main loop runs the tween tick `0x641630` once per pass. It sets now = `timeGetTime()` - base
+//! (`[0x88f384]` float ms, base `[0x88f388]`, pass count `[0x88f38c]`; the base is taken when the first tween starts and
+//! all three go back to 0 once no tween is left), then `0x642390` evaluates every tween at that now. In draw-list runs,
+//! `tween_tick` logs each `0x642390` call with the base and now, so base + now is the update time on the same scaled
+//! clock as `dl_frame`'s `ms`, and `tween_build` logs every tween, not only the 0.3 s ones.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
@@ -23,7 +29,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use detour::{Transaction, TypedDetour};
 
-use crate::{clock, reveal, trace};
+use crate::{clock, drawlist, reveal, trace};
 
 const IMAGE_BASE: usize = 0x0040_0000;
 const BUILD: usize = 0x0063_c650;
@@ -32,20 +38,26 @@ const EASE_OUT_SINE: usize = 0x0064_0080;
 const SET_ELEMENT_ALPHA: usize = 0x0063_7a20;
 const WINDOW_TARGET: usize = 0x0089_1308;
 const PLATE_TARGET: usize = 0x0089_130c;
+const RUN_TWEENS: usize = 0x0064_2390;
+const TWEEN_NOW: usize = 0x0088_f384;
+const TWEEN_BASE: usize = 0x0088_f388;
+const TWEEN_PASS: usize = 0x0088_f38c;
 
 type Build = extern "thiscall" fn(usize, usize, f32, f32, usize) -> usize;
 type Ease = extern "C" fn(f32, f32, f32, f32) -> f32;
 type SetElementAlpha = extern "C" fn(usize, i32, f32);
+type RunTweens = extern "C" fn() -> u8;
 
 static AT: OnceLock<fn(usize) -> usize> = OnceLock::new();
 static BUILD_DETOUR: OnceLock<TypedDetour<Build>> = OnceLock::new();
 static EXPO_DETOUR: OnceLock<TypedDetour<Ease>> = OnceLock::new();
 static SINE_DETOUR: OnceLock<TypedDetour<Ease>> = OnceLock::new();
 static ELEMENT_DETOUR: OnceLock<TypedDetour<SetElementAlpha>> = OnceLock::new();
+static RUN_DETOUR: OnceLock<TypedDetour<RunTweens>> = OnceLock::new();
 /// The last alpha bits logged for elements 4-7; `u32::MAX` is no float `0x637a20` is handed.
 static LAST_ALPHA: [AtomicU32; 4] = [const { AtomicU32::new(u32::MAX) }; 4];
 
-/// Adds the four detours to `reference::install`'s transaction. `at` maps a VA to its address.
+/// Adds the four detours (five in draw-list runs) to `reference::install`'s transaction. `at` maps a VA to its address.
 ///
 /// # Safety
 /// `at` must map into the allow-listed exe, whose functions sit at these VAs with these signatures.
@@ -76,6 +88,13 @@ pub unsafe fn enable(
         .enable(BUILD_DETOUR.get_or_init(|| build))
         .enable(EXPO_DETOUR.get_or_init(|| expo))
         .enable(SINE_DETOUR.get_or_init(|| sine));
+    if drawlist::enabled() {
+        // SAFETY: cdecl, no arguments, returns in al; `push edi; mov edi,[abs]` relocates.
+        let run = unsafe { core::mem::transmute::<usize, RunTweens>(at(RUN_TWEENS)) };
+        // SAFETY: target and hook share the signature.
+        let run = unsafe { TypedDetour::new(run, run_hook as RunTweens) }?;
+        transaction.enable(RUN_DETOUR.get_or_init(|| run));
+    }
     Ok(())
 }
 
@@ -101,7 +120,7 @@ extern "thiscall" fn build_hook(
         .expect("the detour is stored before it is enabled")
         .original()
         .call(tween, target, start, end, curve);
-    if near_300(end - start) {
+    if near_300(end - start) || drawlist::enabled() {
         let image = AT.get().expect("enable sets AT before any hook runs")(IMAGE_BASE);
         let curve_va = curve.wrapping_sub(image) + IMAGE_BASE;
         trace::event(&format!(
@@ -113,6 +132,22 @@ extern "thiscall" fn build_hook(
         ));
     }
     result
+}
+
+extern "C" fn run_hook() -> u8 {
+    let now = f32::from_bits(global(TWEEN_NOW));
+    trace::event(&format!(
+        "\"ev\":\"tween_tick\",\"frame\":{},\"ms\":{},\"base\":{},\"now\":{now},\"pass\":{}",
+        reveal::frames(),
+        clock::engine_ms(),
+        global(TWEEN_BASE),
+        global(TWEEN_PASS)
+    ));
+    RUN_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled")
+        .original()
+        .call()
 }
 
 extern "C" fn expo_hook(t: f32, b: f32, c: f32, d: f32) -> f32 {
