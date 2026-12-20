@@ -89,7 +89,8 @@ impl Sound {
     }
 
     /// Writes one `underruns.csv` row per channel that starved since the last call: the frame, the channel, the
-    /// starved output frames, the ring's fill now, and the frame's step and submit times.
+    /// starved output frames, the ring's fill now, and the frame's step and submit times. Rows are flushed as they
+    /// come, so a run killed by its time limit keeps them.
     pub fn log_underruns(
         &mut self,
         out: &mut impl Write,
@@ -115,6 +116,7 @@ impl Sound {
                 starved - *logged
             )?;
             *logged = starved;
+            out.flush()?;
         }
         Ok(())
     }
