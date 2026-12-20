@@ -90,6 +90,8 @@ struct Quad {
 struct Frame {
     /// Engine time in us.
     us: i64,
+    /// The PC's page reveal clock for the frame in engine us: `dl_frame`'s `now`, which the PC's glyph fades read.
+    reveal_us: Option<i64>,
     quads: Vec<Quad>,
     /// Marie's DZI files whose tile quads do not tile one rect seamlessly, left per tile.
     unmerged: Vec<String>,
@@ -389,6 +391,9 @@ struct PcCalls {
     last_sweep: Option<i64>,
     /// Frames presented so far.
     frames: usize,
+    /// The time of the last presented frame's tween pass, from its `clock`: a script call after its `Present` reads
+    /// that clock.
+    last_pass_clock: Option<i64>,
 }
 
 impl PcCalls {
@@ -448,10 +453,14 @@ impl PcCalls {
         );
     }
 
-    fn present(&mut self, us: i64) {
+    /// A `Present` at `us`, of a frame whose tween pass ran (or would have) at `pass_clock`. A call before it with no
+    /// tween pass between ran on the last frame's clock (window-fade-10: a `_ms_out` after a stalled frame starts its
+    /// segment there), timed as that frame's pass.
+    fn present(&mut self, us: i64, pass_clock: Option<i64>) {
         self.calls.append(&mut self.built);
-        let timed = self.timed(us);
+        let timed = self.timed(self.last_pass_clock.unwrap_or(us));
         self.calls.extend(timed);
+        self.last_pass_clock = pass_clock;
         self.frames += 1;
     }
 }
@@ -489,6 +498,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     let mut draws: BTreeMap<i64, Vec<(Value, Option<u32>)>> = BTreeMap::new();
     let mut movies: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut frames = Vec::new();
+    let (pass_lag, reveal) = reveal_clock(&events);
     let mut calls = PcCalls::default();
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
     for event in events {
@@ -538,18 +548,14 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 calls.tween_build(event["ms"].as_i64().unwrap_or(0) * 1000);
             }
             Some("tween_tick") => {
-                let base = event["base"].as_i64().map(|base| base * 1000);
-                let update = base
-                    .zip(micros(&event["now"]))
-                    .map(|(base, now)| base + now);
-                if let Some(update) = update {
-                    updates.insert(frame, update);
-                }
+                let (base, update) = tween_update(&event);
+                updates.extend(update.map(|update| (frame, update)));
                 calls.tween_tick(event["ms"].as_i64().unwrap_or(0) * 1000, base, update);
             }
             Some("dl_frame") => {
                 let present = event["ms"].as_i64().unwrap_or(0) * 1000;
-                calls.present(present);
+                let pass_clock = micros(&event["clock"]).map(|clock| clock + pass_lag);
+                calls.present(present, pass_clock);
                 let us = updates.remove(&frame).unwrap_or(present);
                 frames.push((frame, us));
             }
@@ -558,7 +564,8 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     }
     let frames = frames
         .into_iter()
-        .map(|(frame, us)| {
+        .zip(reveal)
+        .map(|((frame, us), reveal_us)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
             let mut movie_names = movies.remove(&frame).unwrap_or_default().into_iter();
@@ -576,12 +583,76 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 .collect();
             Frame {
                 us,
+                reveal_us,
                 quads,
                 ..Frame::default()
             }
         })
         .collect();
     (frames, calls.calls)
+}
+
+/// A `tween_tick`'s tweener base and its update time, base + now, in us.
+fn tween_update(event: &Value) -> (Option<i64>, Option<i64>) {
+    let base = event["base"].as_i64().map(|base| base * 1000);
+    let update = base
+        .zip(micros(&event["now"]))
+        .map(|(base, now)| base + now);
+    (base, update)
+}
+
+/// How long after a frame latches its `clock` its tween pass runs, the median over the frames with both (run 1: 3 ms),
+/// and each frame's reveal time ([`reveal_times`]).
+fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
+    let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut lags = Vec::new();
+    let mut clocks = Vec::new();
+    for event in events {
+        let frame = event["frame"].as_i64().unwrap_or(-1);
+        match event["ev"].as_str() {
+            Some("tween_tick") => {
+                if let (_, Some(update)) = tween_update(event) {
+                    updates.insert(frame, update);
+                }
+            }
+            Some("dl_frame") => {
+                let clock = micros(&event["clock"]);
+                if let (Some(update), Some(clock)) = (updates.remove(&frame), clock) {
+                    lags.push(update - clock);
+                }
+                clocks.push(clock.zip(micros(&event["now"])));
+            }
+            _ => {}
+        }
+    }
+    lags.sort_unstable();
+    let pass_lag = lags.get(lags.len() / 2).copied().unwrap_or(0);
+    (pass_lag, reveal_times(&clocks, pass_lag))
+}
+
+/// Each PC frame's reveal clock `now` in engine us, from each frame's (`clock`, `now`). `now` counts from its own
+/// origin, which moves when the reveal clock pauses (window-fade-11 run 1: +100 ms at frame 590), and a frame that
+/// latched `now` late or early leaves its own `clock - now` off the run's (window-fade-10: the stale clock after a
+/// stall). So a frame's origin is the median `clock - now` of the frames around it. The frame latches `now` with
+/// `clock`, and its tween pass runs `pass_lag` later (run 1: median 3 ms); script calls and frames are timed on the
+/// pass ([`PcCalls`]), so the reveal is too: a segment `_ms_out` starts at the pass's `now` keeps its elapsed time.
+fn reveal_times(clocks: &[Option<(i64, i64)>], pass_lag: i64) -> Vec<Option<i64>> {
+    const AROUND: usize = 8;
+    clocks
+        .iter()
+        .enumerate()
+        .map(|(index, clock)| {
+            let (_, now) = (*clock)?;
+            let mut origins: Vec<i64> = clocks
+                [index.saturating_sub(AROUND)..clocks.len().min(index + AROUND + 1)]
+                .iter()
+                .flatten()
+                .map(|(clock, now)| clock - now)
+                .collect();
+            origins.sort_unstable();
+            Some(origins[origins.len() / 2] + now + pass_lag)
+        })
+        .collect()
 }
 
 /// One PC draw as a quad: `next_movie` names a movie draw, `glyph_quad` finds a glyph draw's `dl_quad` by its order.
@@ -669,6 +740,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
             Some("dl_frame") => {
                 let mut frame = Frame {
                     us: micros(&event["ms"]).unwrap_or(0),
+                    reveal_us: None,
                     quads: std::mem::take(&mut clears),
                     unmerged: Vec::new(),
                 };
@@ -1535,15 +1607,19 @@ fn times(
 }
 
 /// Each aligned time once, ascending, as `ms@prev@prevprev` with the PC's two frames before it, fewer where the PC
-/// has fewer.
+/// has fewer, then `@reveal`, the frame's reveal clock, when it has both and the trace logs the clock.
 fn paired_times(pc: &[Frame], aligned: &[(usize, i64, String)]) -> Vec<String> {
     let mut list: Vec<(i64, Vec<i64>)> = aligned
         .iter()
         .map(|&(index, us, _)| {
-            let before = (1..=2)
+            let frame = &pc[index];
+            let mut before: Vec<i64> = (1..=2)
                 .filter_map(|back| index.checked_sub(back))
-                .map(|earlier| (us - (pc[index].us - pc[earlier].us)).max(0))
+                .map(|earlier| (us - (frame.us - pc[earlier].us)).max(0))
                 .collect();
+            if let (2, Some(reveal_us)) = (before.len(), frame.reveal_us) {
+                before.push((us - (frame.us - reveal_us)).max(0));
+            }
             (us, before)
         })
         .collect();
@@ -2012,6 +2088,46 @@ mod tests {
         assert_eq!(calls, [call(119_824_329_000, 0), call(119_829_098_000, 2)]);
     }
 
+    /// A `_ms_out` after a frame, before a frame stalled 100 ms (window-fade-10, frames 2132-2134): the PC starts the
+    /// segment at the clock the last frame latched, so the call is at that frame's clock plus the pass lag (3 ms, from
+    /// frame 1). Each frame's reveal time is its `now` on the median origin around it, the lag added: frame 2's `now`
+    /// latched 2 ms late, and `--times` names it as the fourth value.
+    #[test]
+    fn calls_after_a_present_take_the_last_frames_clock() {
+        let pc = write(
+            "pc-stale-clock.jsonl",
+            &[
+                r#"{"ev":"tween_tick","frame":1,"ms":1003,"base":1000,"now":3}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1005,"clock":1000,"now":100}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":1025,"clock":1020,"now":122}"#,
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":1125,"clock":1120,"now":220}"#,
+            ],
+        );
+        let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
+        assert_eq!(
+            calls,
+            [PcCall {
+                name: "_ms_out".to_owned(),
+                us: 1_023_000,
+                frame: 2
+            }]
+        );
+        let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
+        assert_eq!(reveals, [Some(1_003_000), Some(1_025_000), Some(1_123_000)]);
+
+        let aligned = [
+            (0, 5_000, String::new()),
+            (1, 25_000, String::new()),
+            (2, 125_000, String::new()),
+        ];
+        assert_eq!(
+            paired_times(&frames, &aligned),
+            ["5", "25@3", "125@25@3@123"],
+            "a frame with its two passes before names its reveal time, at its gap from the frame"
+        );
+    }
+
     /// The prologue's cut01 page (mask-fix-6 run 2, frames 3409-3410): `_ms_out` runs after frame 3409's pass, whose
     /// update is 120057432, and before the next pass at 120057454. The script ran on the last pass's clock, as cut01's
     /// fade shows, so the call is at 120057432.
@@ -2202,6 +2318,7 @@ mod tests {
         let found = anchors(&pc_calls, &marie_calls);
         let at = |us| Frame {
             us,
+            reveal_us: None,
             quads: Vec::new(),
             unmerged: Vec::new(),
         };

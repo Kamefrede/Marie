@@ -116,7 +116,12 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   (draws attributed to a hooked quad), `sites` (other draws per return address). Written after the frame's draws.
   The recorder adds `clock` (`[0x88f6a0]`, the masks' clock) and `now` (`[0x7e56fc]`, the clock the frame's text
   reveal read, `text_speed`'s `now`; a script call after the Present still reads it, so a segment that `_ms_out` starts
-  there starts at it). `now` counts from another origin than `ms`: `text_speed`'s `ms - now` gives the offset.
+  there starts at it). `now` counts from another origin than `ms`, and the origin moves when the reveal clock pauses
+  (window-fade-11 run 1: `clock - now` 127222995 to frame 589, 127223095 from frame 591). `now` latches with `clock`
+  (`clock - now` steady to 1-3 ms, apart from single frames), and the frame's tween pass runs a median 3 ms later
+  (1,104 frames). Of 47 segment starts, 39 equal the `now` of the frame before their `_ms_out` call; the other 8 open
+  with the window's show fade, 303-335 ms after the call. `drawlist-diff` maps `now` to ms on the median `clock - now`
+  of the frames around it, plus that pass lag, and times a call after a Present at the last frame's clock plus the lag.
 - `tween_tick` (recorder only): `frame`, `ms`, `base`, `now`, `pass`. The main loop's tween pass (`0x642390`, run
   once per loop pass before the draws) evaluates every tween at now = `timeGetTime()` - base, so base + now is the time
   the frame's tween values belong to; `drawlist-diff` times a PC frame by it. No event while no tween runs. In
