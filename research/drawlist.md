@@ -85,6 +85,12 @@ Measured (drawlist-5, `identity.py` with the clear and movie rules above): full 
   5,302. Every movie draw has a `dl_movie`; one file, which holds the movie tag's `src`. `decoded` never decreases:
   0 on the first draw (the draw then waits for a frame), 1,437 at the end, 1,434 distinct values (the PC draws the
   same movie frame about six times at Wine's frame rate). Whether `decoded` restarts when a movie loops is not measured.
+- `decoded` against marie's `movie:<file>@<frame>` (drawlist-diff-3, `movie_map.py`: run `movie` against a marie run at
+  the `--times` of the PC's frames, anchored on `_ms_clear`): 9,196 pairs. Marie's frame minus `decoded` is +1 on 6,101
+  and +2 on 2,837; the PC decodes one frame per 33.3 ms, as marie counts. The first draw is `decoded` 0 against marie 3
+  (the PC's draw waits for the first frame). The last ~220 draws drift to -28 (the PC's frames came slower than its
+  decoder there; that run shared the machine with a second Wine run). So `decoded` is marie's frame minus 1 or 2, a read
+  that trails the shown frame by a decoder tick.
 
 ## The record
 
