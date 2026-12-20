@@ -8,13 +8,21 @@
 # after TIMEOUT_S seconds (default 120); the app's outputs, ux0:data/marie-bench/out/, are then copied to ROOT/out/.
 # MARIE_VITA3K_SEED: a folder holding pref/{os0,vs0,sa0} (default ~/.cache/marie/vita3k-seed).
 # VITA3K_APPRUN: the Vita3K binary (default the shared build).
+# MARIE_VITA3K_GALLIUM: Mesa's OpenGL driver, d3d12 (default: the host GPU through D3D12, needs Mesa 26.2.6 or newer) or llvmpipe
+# (Mesa's CPU rasteriser). The run fails when Vita3K's logged GPU is not the chosen driver, as Mesa falls back to llvmpipe silently.
 set -euo pipefail
-(($# >= 4)) || { sed -n 4,11p "$0" >&2; exit 2; }
+(($# >= 4)) || { sed -n 4,13p "$0" >&2; exit 2; }
 root="$(realpath -m "$1")" vpk="$(realpath "$2")" title_id="$3" data="$(realpath "$4")" timeout_s="${5:-120}"
 seed="${MARIE_VITA3K_SEED:-$HOME/.cache/marie/vita3k-seed}"
 vita3k="${VITA3K_APPRUN:-$HOME/.cache/vita-shared/vita3k/build/bin/Release/Vita3K}"
 # Xvfb -displayfd fails under WSLg, which owns /tmp/.X11-unix, so the display number is fixed.
 display=":${MARIE_DISPLAY:-77}"
+gallium="${MARIE_VITA3K_GALLIUM:-d3d12}"
+case "$gallium" in
+d3d12) gpu_pattern='^GPU = D3D12' ;;
+llvmpipe) gpu_pattern='^GPU = llvmpipe' ;;
+*) echo "MARIE_VITA3K_GALLIUM must be d3d12 or llvmpipe, not $gallium" >&2; exit 2 ;;
+esac
 
 [[ -e "$root" ]] && { echo "$root exists; give a fresh folder" >&2; exit 2; }
 pref="$root/pref"
@@ -44,7 +52,7 @@ EOF
 
 Xvfb "$display" -noreset -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 xvfb=$!
-env -u PULSE_SERVER DISPLAY="$display" SDL_AUDIODRIVER=dummy GALLIUM_DRIVER=llvmpipe \
+env -u PULSE_SERVER DISPLAY="$display" SDL_AUDIODRIVER=dummy GALLIUM_DRIVER="$gallium" \
     XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" XDG_DATA_HOME="$root/data" \
     "$vita3k" --frontend sdl -r "$title_id" >"$root/vita3k.log" 2>&1 &
 vita3k_pid=$!
@@ -61,5 +69,8 @@ kill -9 "$vita3k_pid" 2>/dev/null || true
 wait "$vita3k_pid" 2>/dev/null || true
 if [[ -d "$bench/out" ]]; then cp -a "$bench/out" "$root/out"; else mkdir -p "$root/out"; fi
 grep -a -E '\*\*\* TTY: |\[export_sceClibPrintf\]: ' "$root/vita3k.log" >"$root/tty.txt" || true
+gpu="$(grep -a -o -m1 'GPU = .*' "$root/vita3k.log" || true)"
+echo "${gpu:-GPU line missing}"
+grep -q -E "$gpu_pattern" <<<"$gpu" || { echo "Vita3K did not render on $gallium" >&2; outcome=wrong-gpu; }
 echo "outcome $outcome after $((SECONDS)) s; results in $root/out"
 [[ "$outcome" == done ]]
