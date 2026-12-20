@@ -52,7 +52,20 @@ impl Pictures for Fixed {
             3
         }))))
     }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path != "screen/messageframe/novel.svg" {
+            return Err(format!("no screen {path}"));
+        }
+        Ok(Some(FRAME.to_owned()))
+    }
 }
+
+/// The `novel` frame's text boxes alone, the PC's normal ones: a message box and a name box, so the plate shows.
+const FRAME: &str = "<svg width='1280px' height='720px'>
+    <ui:custom id='message' x='203' y='485' width='868' height='160'/>
+    <ui:custom id='name' x='203' y='444' width='290' height='27'/>
+    </svg>";
 
 #[derive(Default)]
 struct Log(Vec<String>);
@@ -67,6 +80,8 @@ const TAG: u8 = 0;
 const SEND_MESSAGE: u8 = 1;
 const GET_RESULT: u8 = 2;
 const ENABLED: u32 = 0x1_0000;
+/// The speaker message 172 names on the first page.
+const SPEAKER: &str = "s";
 
 fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     // The VM's stack grows down, so the last argument is pushed first.
@@ -78,8 +93,7 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
 }
 
 /// `main`: the window's frame, hidden then shown again in separate `<msgframe>`s, its colour, a `<cg>`, a character at the left changing expression, a story layer faded in over 300 ms, `<layerwait>`, message 173 centring the text
-/// block, message 0 (4 glyphs, a click
-/// pause, 6 glyphs) revealed by `_ms_out` and a key wait twice, message 1 (2 glyphs) the same once, a choice of two,
+/// block, message 172 naming speaker [`SPEAKER`], message 0 (4 glyphs, a click pause, 6 glyphs) revealed by `_ms_out` and a key wait twice, message 1 (2 glyphs) the same once, a choice of two,
 /// with texts, then the character's next expression, then the end.
 fn exec() -> Exec {
     let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
@@ -103,7 +117,7 @@ fn exec() -> Exec {
     ];
     let mut data = Vec::new();
     let mut labels = Vec::new();
-    for label in ["left", "right"] {
+    for label in ["left", "right", SPEAKER] {
         labels.push(u32::try_from(data.len()).unwrap() + vm::DATA_BASE);
         data.extend(label.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
     }
@@ -111,6 +125,7 @@ fn exec() -> Exec {
     for (at, tag) in tags.iter().enumerate() {
         if at + 1 == tags.len() {
             call(&mut code, SEND_MESSAGE, &[0, 173, 1, 0]);
+            call(&mut code, SEND_MESSAGE, &[0, 172, 0, labels[2]]);
             call(&mut code, SEND_MESSAGE, &[0, 224, 0, 0]);
             for message in [None, None, Some(1)] {
                 if let Some(message) = message {
@@ -363,18 +378,16 @@ fn a_save_refuses_other_bytes() {
     assert!(saves::Save::from_bytes(b"nope").is_err());
 }
 
-/// Loads the first save `exec` takes in `mode` and steps on: each frame's reveal until the page shows, the frame it
-/// shows on included. `tap` advances on every frame of the window's fade but its last.
-fn load_until_readable(mode: engine::Mode, tap: bool) -> Vec<scene::text::Reveal> {
-    let exec = exec();
-    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+/// A fresh engine in `mode` with the first save `exec` takes loaded.
+fn load_first_save(exec: &Exec, mode: engine::Mode) -> Engine<'_> {
+    let mut engine = Engine::new(exec, Vec::new(), WHITE).unwrap();
     let save = loop {
         if let Ok(save) = engine.save() {
             break save;
         }
         engine.step(&mut Log::default(), &mut Fixed).unwrap();
     };
-    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut loaded = Engine::new(exec, Vec::new(), WHITE).unwrap();
     loaded.mode = mode;
     loaded
         .load(
@@ -382,6 +395,14 @@ fn load_until_readable(mode: engine::Mode, tap: bool) -> Vec<scene::text::Reveal
             &mut Fixed,
         )
         .unwrap();
+    loaded
+}
+
+/// Loads the first save `exec` takes in `mode` and steps on: each frame's reveal until the page shows, the frame it
+/// shows on included. `tap` advances on every frame of the window's fade but its last.
+fn load_until_readable(mode: engine::Mode, tap: bool) -> Vec<scene::text::Reveal> {
+    let exec = exec();
+    let mut loaded = load_first_save(&exec, mode);
     let mut reveals = Vec::new();
     loop {
         let fading = u64::try_from(reveals.len()).unwrap() + 1 < LOAD_FADE_FRAMES;
@@ -419,4 +440,70 @@ fn a_load_shows_the_page_whole_once_the_window_has_faded_in() {
             "{mode:?}, tap {tap}: the page shows whole, not revealed again"
         );
     }
+}
+
+/// recorder-wine-16's plate alpha per ms from its show's start, at the 30 fps frames' times (load-resume run-1: on a
+/// quick load the plate's easeOutExpo starts as the window's 0.3 s show returns).
+const PC_PLATE_SHOW: [f32; 6] = [0.534, 0.788, 0.902, 0.955, 0.980, 0.991];
+
+#[test]
+fn a_load_fades_the_name_plate_in_after_the_window() {
+    let exec = exec();
+    let mut loaded = load_first_save(&exec, engine::Mode::Compare);
+    let mut plates = Vec::new();
+    while plates.len() < usize::try_from(LOAD_FADE_FRAMES).unwrap() + 1 + PC_PLATE_SHOW.len() {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+        plates.push(
+            loaded
+                .name_plate()
+                .map(|(name, alpha)| (name.to_owned(), alpha)),
+        );
+    }
+    let (fading, showing) = plates.split_at(usize::try_from(LOAD_FADE_FRAMES).unwrap() + 1);
+    assert!(
+        fading.iter().all(Option::is_none),
+        "no plate until the window's fade has run: {fading:?}"
+    );
+    for (frame, (plate, pc)) in showing.iter().zip(PC_PLATE_SHOW).enumerate() {
+        let (name, alpha) = plate.as_ref().expect("the plate shows after the window");
+        assert_eq!(name, SPEAKER);
+        assert!(
+            (alpha - pc).abs() < 0.01,
+            "frame {} after the window's fade: {alpha}, the PC {pc}",
+            frame + 1
+        );
+    }
+}
+
+/// load-click run 1 under Wine: a click inside the load's window fade is dropped, and the first click after it is
+/// taken. Ours: the page waits on, then the click after the fade shows the next segment.
+#[test]
+fn a_click_in_a_loads_window_fade_is_dropped() {
+    let exec = exec();
+    let mut loaded = load_first_save(&exec, engine::Mode::Play);
+    for _ in 0..LOAD_FADE_FRAMES {
+        loaded
+            .input(engine::Input::Confirm, &mut Log::default())
+            .unwrap();
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    for _ in 0..30 {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_eq!(
+        shown(loaded.reveal()),
+        [1.0; 4],
+        "the first segment still waits"
+    );
+    loaded
+        .input(engine::Input::Confirm, &mut Log::default())
+        .unwrap();
+    for _ in 0..30 {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_eq!(
+        loaded.reveal().to,
+        10,
+        "the click after the fade shows the next segment"
+    );
 }
