@@ -756,8 +756,16 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
     Ok(calls)
 }
 
-/// The calls both sides made, matched as their longest common subsequence by name.
+/// Calls whose time differs by design, so they anchor nothing: the PC's `_ms_pause` comes after the page's reveal,
+/// marie's in the frame of its `_ms_out` (text-offset). A page's frames keep anchoring on its `_ms_out`.
+const UNANCHORED: [&str; 1] = ["_ms_pause"];
+
+/// The calls both sides made, matched as their longest common subsequence by name, less [`UNANCHORED`].
 fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
+    let anchoring = |name: &String| !UNANCHORED.contains(&name.as_str());
+    let pc: Vec<&PcCall> = pc.iter().filter(|call| anchoring(&call.0)).collect();
+    let marie: Vec<&(String, i64, String)> =
+        marie.iter().filter(|call| anchoring(&call.0)).collect();
     let (n, m) = (pc.len(), marie.len());
     let mut table = vec![vec![0usize; m + 1]; n + 1];
     for i in (0..n).rev() {
@@ -874,7 +882,22 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<String> {
     // Exact by design: any difference in the logged floats is a finding. Adding +0 turns -0 into 0: a projected edge
     // at the origin comes out as -0 on the PC, the same pixel as marie's 0.
     let bits = |dest: [f64; 4]| dest.map(|value| (value + 0.0).to_bits());
-    if let (Some(a), Some(b)) = (pc.dest, marie.dest)
+    // A fill shows only inside the screen: two fills over the whole screen are the same however far past it they reach.
+    let shown = |dest: Option<[f64; 4]>| {
+        dest.map(|dest| {
+            if pc.kind == Kind::Fill {
+                [
+                    dest[0].clamp(VIEWPORT[0], VIEWPORT[2]),
+                    dest[1].clamp(VIEWPORT[1], VIEWPORT[3]),
+                    dest[2].clamp(VIEWPORT[0], VIEWPORT[2]),
+                    dest[3].clamp(VIEWPORT[1], VIEWPORT[3]),
+                ]
+            } else {
+                dest
+            }
+        })
+    };
+    if let (Some(a), Some(b)) = (shown(pc.dest), shown(marie.dest))
         && bits(a) != bits(b)
     {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2], b[3] - a[3]];
@@ -1642,5 +1665,44 @@ mod tests {
         };
         assert_eq!(compare(&quad(-0.0), &quad(0.0)), Vec::<String>::new());
         assert_eq!(compare(&quad(-0.5), &quad(0.0)).len(), 1);
+    }
+
+    /// A whole-screen fill the PC projects past the screen's edges is marie's fill over the screen.
+    #[test]
+    fn fills_compare_inside_the_screen() {
+        let quad = |dest: [f64; 4]| Quad {
+            kind: Kind::Fill,
+            dest: Some(dest),
+            fill: None,
+            edge: None,
+            blend: None,
+            texture: None,
+        };
+        let pc = quad([0.0, -120.0, 1280.0, 840.0]);
+        assert_eq!(
+            compare(&pc, &quad([0.0, -2.667, 1280.0, 722.667])),
+            Vec::<String>::new()
+        );
+        assert_eq!(compare(&pc, &quad([0.0, 10.0, 1280.0, 720.0])).len(), 1);
+    }
+
+    /// The PC calls `_ms_pause` after the page's reveal and marie in its `_ms_out` frame: the PC's frames after it keep
+    /// their distance from `_ms_out` (text-offset: re-anchoring on it set the PC's shown page against marie's fade).
+    #[test]
+    fn ms_pause_anchors_nothing() {
+        let call = |name: &str, us| (name.to_owned(), us);
+        let pc = [call("_ms_out", 1_000_000), call("_ms_pause", 2_140_000)];
+        let marie = [
+            ("_ms_out".to_owned(), 10_166_666, "page".to_owned()),
+            ("_ms_pause".to_owned(), 10_166_666, "page".to_owned()),
+        ];
+        assert_eq!(
+            anchors(&pc, &marie),
+            [Anchor {
+                pc_us: 1_000_000,
+                marie_us: 10_166_666,
+                label: "page".to_owned()
+            }]
+        );
     }
 }
