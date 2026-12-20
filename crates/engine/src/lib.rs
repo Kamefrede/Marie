@@ -54,6 +54,13 @@ pub const fn first_frame_at(time: Micros) -> u64 {
     (time * 30).div_ceil(1_000_000)
 }
 
+/// The frame a `ms` timed wait issued on `frame` resumes on: the first frame at or after the wait's end in engine time,
+/// so no wait gains the rounding of a whole 33 ms frame.
+#[must_use]
+pub fn timed_wait_end(frame: u64, ms: u32) -> u64 {
+    first_frame_at(frame_time(frame) + Micros::from(ms) * 1000).max(frame + 1)
+}
+
 /// Carries out a title button's `MalieSystem.setFlag("f", f)` then `MalieSystem.playLabel(label)`: `r_0` runs the
 /// prologue when `f` is 0 and the story otherwise.
 ///
@@ -876,10 +883,7 @@ impl<'a> Engine<'a> {
                 self.reader_wait = ReaderWait::Reveal;
                 self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
             }
-            Stop::Wait(Wait::Time(ms)) => {
-                let frames = u64::from(ms).div_ceil(1000 / 30).max(1);
-                self.resume_at = Some(self.frame + frames);
-            }
+            Stop::Wait(Wait::Time(ms)) => self.resume_at = Some(timed_wait_end(self.frame, ms)),
             Stop::Wait(Wait::Dialog(TITLE_DIALOG)) => match title::open(self.prologue_seen()) {
                 Some(title::Action::PlayLabel { label, f }) => {
                     play(&mut self.vm, self.exec, label, f)?;

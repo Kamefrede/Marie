@@ -11,7 +11,6 @@ use vm::{DATA_BASE, Natives, Outcome, Stop, Vm};
 
 /// Instructions per frame before the VM yields to the frame step.
 const STEP_BUDGET: u32 = 200_000;
-const FRAME_MS: u64 = 1000 / 30;
 /// Message codes the script's helpers send through `FrameLayer_SendMessage` (`_ms_page`, `_ms_pause`, `MALIE_WAIT`).
 const MESSAGE_PAGE: u32 = 220;
 const MESSAGE_PAUSE: u32 = 221;
@@ -240,7 +239,7 @@ pub fn run(data_dir: &Path, out: &Path, max_frames: u64, inputs: &Path) -> Resul
         if frame >= max_frames {
             break "frame limit".to_owned();
         }
-        writer.set_time(frame * FRAME_MS, frame);
+        writer.set_time(engine::frame_time(frame) / 1000, frame);
         if wait_frames > 0 {
             wait_frames -= 1;
             if wait_frames == 0 {
@@ -282,7 +281,7 @@ pub fn run(data_dir: &Path, out: &Path, max_frames: u64, inputs: &Path) -> Resul
                     kind: WaitKind::Time,
                     ms: Some(ms),
                 });
-                wait_frames = u64::from(ms).div_ceil(FRAME_MS).max(1);
+                wait_frames = engine::timed_wait_end(frame, ms) - frame;
             }
             Ok(Stop::Wait(Wait::ScenarioEnd)) => {
                 stubs.result = engine::return_to_title(&mut vm, &exec)?;

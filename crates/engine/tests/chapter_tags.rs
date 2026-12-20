@@ -77,15 +77,31 @@ fn wait_holds_the_script_for_its_time_in_seconds() {
         assert!(frames < 30, "the wait never ended");
     }
 
-    assert!(
-        frame_time(frames - 1) >= 200_000,
-        "resumed after {frames} frames, before 200 ms"
-    );
     assert_eq!(
-        frames, 8,
-        "200 ms is 7 frames of 33 ms, resumed on the next"
+        frame_time(frames - 1),
+        200_000,
+        "resumed on the frame shown at 200 ms"
     );
     assert!(engine.natives.unknown.is_empty());
+}
+
+#[test]
+fn a_one_second_wait_resumes_at_one_second_not_a_frame_late() {
+    let exec = exec(&["<wait time='1'>", "<se src='after'>"]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    let mut frames = 0;
+    while engine.audio.is_empty() {
+        engine.step(&mut Quiet, &mut NoPictures).unwrap();
+        frames += 1;
+        assert!(frames < 60, "the wait never ended");
+    }
+
+    assert_eq!(
+        frame_time(frames - 1),
+        1_000_000,
+        "30 frames, not 31 frames of a truncated 33 ms"
+    );
 }
 
 #[test]
@@ -162,7 +178,7 @@ fn shake_holds_the_script_for_its_time_as_a_wait_does() {
         assert!(frames < 30, "the shake never ended");
     }
 
-    assert_eq!(frames, 8, "the same 200 ms as <wait time='0.2'>");
+    assert_eq!(frames, 7, "the same 200 ms as <wait time='0.2'>");
     assert!(engine.natives.unknown.is_empty());
 }
 
