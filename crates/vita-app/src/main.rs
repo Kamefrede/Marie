@@ -1272,7 +1272,7 @@ mod vita {
         let mut times = spooled(spool, &format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -1410,6 +1410,40 @@ mod vita {
         let value =
             format::global::value(&bytes, "g_pro").map_err(|error| format!("{path}: {error}"))?;
         Ok(value.is_some_and(|value| value != 0))
+    }
+
+    /// Writes `frame`'s `frames.csv` row. `phases` holds the frame thread's step, text, typeset, upload and submit
+    /// microseconds, in column order.
+    fn write_times(
+        times: &mut Spooled,
+        frame: u64,
+        loader: &mut Loader,
+        engine: &Engine,
+        underrun_frames: u64,
+        phases: [u64; 5],
+    ) -> Result<(), String> {
+        let [step_us, text_us, typeset_us, upload_us, submit_us] = phases;
+        let updates = std::mem::take(&mut loader.renderer.updates);
+        let submits = loader.renderer.submits;
+        writeln!(
+            times,
+            "{frame},{step_us},{},{text_us},{typeset_us},{upload_us},{},{},{},{submit_us},{},{},{},{},{},\
+             {underrun_frames},{},{},{},{}",
+            loader.load_us,
+            updates.waited,
+            updates.wait_us,
+            updates.write_us,
+            submits.gpu_wait,
+            submits.display_wait,
+            submits.vertex,
+            submits.draw,
+            loader.residency.resident(),
+            engine.times.vm_us,
+            engine.times.apply_us,
+            engine.times.ahead_us,
+            engine.times.draw_us
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn underruns_csv(spool: &mut Spool) -> Result<Spooled, String> {
@@ -1596,27 +1630,22 @@ mod vita {
             let submitted = process_time_us();
             let step_us = stepped - started - loader.load_us;
             let submit_us = submitted - texted;
-            let updates = std::mem::take(&mut loader.renderer.updates);
-            writeln!(
-                times,
-                "{frame},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            let underrun_frames = sound.as_ref().map_or(0, crate::sound::Sound::underruns);
+            let phases = [
                 step_us,
-                loader.load_us,
                 texted - stepped,
                 typeset - stepped,
                 texted - typeset,
-                updates.waited,
-                updates.wait_us,
-                updates.write_us,
                 submit_us,
-                loader.residency.resident(),
-                sound.as_ref().map_or(0, crate::sound::Sound::underruns),
-                engine.times.vm_us,
-                engine.times.apply_us,
-                engine.times.ahead_us,
-                engine.times.draw_us
-            )
-            .map_err(|error| error.to_string())?;
+            ];
+            write_times(
+                &mut times,
+                frame,
+                &mut loader,
+                &engine,
+                underrun_frames,
+                phases,
+            )?;
             if shots.contains(&frame) {
                 write_shot(&mut loader, frame)?;
             }

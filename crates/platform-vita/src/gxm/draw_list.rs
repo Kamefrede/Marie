@@ -25,9 +25,9 @@ use vitasdk_sys::{
 };
 
 use super::{
-    BUFFERS, DisplayData, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, TexelFormat, TextureMemory,
-    UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture, resource_index,
-    set_sampler, swizzled_texture, to_words,
+    BUFFERS, DisplayData, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, Submits, TexelFormat,
+    TextureMemory, UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture,
+    resource_index, set_sampler, swizzled_texture, to_words, wait_display,
 };
 use crate::memory::{GpuBlock, Kind, Mapping};
 use crate::movie::VideoFrame;
@@ -534,7 +534,11 @@ impl gfx::Renderer for Renderer {
 
     fn submit(&mut self, list: &DrawList) -> Result<(), Error> {
         // The GPU may still read the last frame's vertices; this replay waits rather than keeping a ring.
-        self.wait_idle();
+        let started = crate::process_time_us();
+        self.wait_gpu();
+        let gpu_done = crate::process_time_us();
+        wait_display();
+        let display_done = crate::process_time_us();
         let state = self.draw_list_state()?;
         state.submits += 1;
         let quads: usize = list.passes.iter().map(|pass| pass.quads.len() + 1).sum();
@@ -551,11 +555,18 @@ impl gfx::Renderer for Renderer {
             .vertices
             .write(0, &state.staging)
             .map_err(|_| Error::Invalid("more quads than the vertex block holds"))?;
+        let built = crate::process_time_us();
         let mut first = 0;
         for pass in &list.passes {
             self.draw_pass(pass.target, &pass.quads, first)?;
             first += pass.quads.len() + 1;
         }
+        self.submits = Submits {
+            gpu_wait: gpu_done - started,
+            display_wait: display_done - gpu_done,
+            vertex: built - display_done,
+            draw: crate::process_time_us() - built,
+        };
         Ok(())
     }
 

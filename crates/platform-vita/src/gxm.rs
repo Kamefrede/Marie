@@ -202,6 +202,8 @@ pub struct Renderer {
     draw_list: Option<draw_list::DrawListState>,
     /// What [`gfx::Renderer::update`] cost since the caller last took it.
     pub updates: Updates,
+    /// What the last [`gfx::Renderer::submit`] cost, by part.
+    pub submits: Submits,
 }
 
 /// The cost of texture updates: how many waited for the GPU, and the microseconds spent waiting and writing.
@@ -210,6 +212,17 @@ pub struct Updates {
     pub waited: u32,
     pub wait_us: u64,
     pub write_us: u64,
+}
+
+/// The parts of a draw-list submit, in microseconds: waiting for the GPU to finish the last frame (`sceGxmFinish`),
+/// waiting for the display queue to flip it (`sceGxmDisplayQueueFinish`, paced by vblank), building and writing the
+/// vertices, and recording the scenes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Submits {
+    pub gpu_wait: u64,
+    pub display_wait: u64,
+    pub vertex: u64,
+    pub draw: u64,
 }
 
 /// GPU-mapped memory the CPU fills with texels before [`Renderer::textures_in`] takes it.
@@ -276,6 +289,7 @@ impl Renderer {
             drawables: Vec::new(),
             draw_list: None,
             updates: Updates::default(),
+            submits: Submits::default(),
         };
         renderer.create_display_buffers()?;
         renderer.create_depth_stencil()?;
@@ -801,12 +815,19 @@ impl Renderer {
     }
 
     fn wait_idle(&self) {
-        // SAFETY: the context is live; both calls only block until the GPU and display queue drain.
-        unsafe {
-            sceGxmFinish(self.context);
-            sceGxmDisplayQueueFinish();
-        }
+        self.wait_gpu();
+        wait_display();
     }
+
+    fn wait_gpu(&self) {
+        // SAFETY: the context is live; the call only blocks until the GPU drains.
+        unsafe { sceGxmFinish(self.context) };
+    }
+}
+
+fn wait_display() {
+    // SAFETY: the call only blocks until the display queue drains.
+    unsafe { sceGxmDisplayQueueFinish() };
 }
 
 impl Drop for Renderer {
