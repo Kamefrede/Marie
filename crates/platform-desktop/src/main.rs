@@ -280,8 +280,8 @@ impl Loader {
     }
 
     /// Writes each movie's frame from `frames` into its texture, when the texture holds another.
-    fn play_movies(&mut self, frames: Vec<(TextureId, u64)>) -> Result<(), String> {
-        for (texture, frame) in frames {
+    fn play_movies(&mut self, frames: Vec<(TextureId, u64, bool)>) -> Result<(), String> {
+        for (texture, frame, _) in frames {
             let Some(player) = self.movies.get_mut(&texture) else {
                 continue;
             };

@@ -121,7 +121,6 @@ mod vita {
         Text(String),
         /// A story picture's SVG directory and text when it is a story SVG, else `None`.
         Story(Option<(String, String)>),
-        /// A movie opened, looping, with its first frame not yet decoded, and its visible size.
         /// A movie, its visible size and its length in microseconds.
         Movie(Movie, (u32, u32), u64),
         /// A whole PNG picture decoded into texture memory, rows as [`gfx::Renderer::upload`] lays them out, or
@@ -361,14 +360,21 @@ mod vita {
 
         /// Shows each movie's frame from `frames` (layer-clock slots at [`MOVIE_FPS`]): the next decoded frame is taken
         /// once the slot's time is nearer it than the frame shown, at most one a frame, as the decoder hands a frame
-        /// back on each take while the GPU may still read the one before.
-        fn play_movies(&mut self, frames: Vec<(TextureId, u64)>) -> Result<(), String> {
+        /// back on each take while the GPU may still read the one before. A movie loops unless it plays once, set as
+        /// its clock starts: the engine marks a full-screen movie after the loader opened it.
+        fn play_movies(&mut self, frames: Vec<(TextureId, u64, bool)>) -> Result<(), String> {
             self.open_movies();
-            for (texture, slot) in frames {
+            for (texture, slot, once) in frames {
                 let Some(playing) = self.movies.get_mut(&texture) else {
                     continue;
                 };
                 if !playing.started {
+                    if !once {
+                        playing
+                            .movie
+                            .set_looping(true)
+                            .map_err(|error| error.to_string())?;
+                    }
                     playing.movie.resume().map_err(|error| error.to_string())?;
                     playing.started = true;
                 }
@@ -944,7 +950,7 @@ mod vita {
         }
     }
 
-    /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, looping. The frame thread waits for its first
+    /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, playing once. The frame thread waits for its first
     /// frame (`Loader::open_movies`), so this worker never blocks on the decoder.
     fn movie(path: &str) -> Result<Decoded, String> {
         let mp4 = format!("{DIR}/install/{}.mp4", path.trim_end_matches(".webm"));
@@ -960,8 +966,7 @@ mod vita {
         let length = format::mp4::video_length(&head)
             .ok_or_else(|| format!("{mp4}: no video media header"))?;
         let storage = Archives::open(&[mp4]).map_err(|error| error.to_string())?;
-        let mut movie = Movie::open(storage, 0, 0, len).map_err(|error| error.to_string())?;
-        movie.set_looping(true).map_err(|error| error.to_string())?;
+        let movie = Movie::open(storage, 0, 0, len).map_err(|error| error.to_string())?;
         Ok(Decoded::Movie(movie, size, length))
     }
 

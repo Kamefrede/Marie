@@ -87,7 +87,7 @@ fn exec() -> Exec {
 
 /// Steps until the script ends, giving `input` before frame `at`; returns the frame the script ended on and the movie
 /// frame shown after it.
-fn run(input: Option<(u64, Input)>, tags: &mut Tags) -> (u64, Vec<(TextureId, u64)>) {
+fn run(input: Option<(u64, Input)>, tags: &mut Tags) -> (u64, Vec<(TextureId, u64, bool)>) {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let mut shown = Vec::new();
@@ -124,7 +124,7 @@ fn the_script_waits_for_the_movie_to_end_and_the_window_shows_after() {
     );
     // The movie starts on frame 0 and its 333,333 us end on frame 10.
     assert_eq!(end, 10);
-    assert_eq!(shown, [(MOVIE, 9)], "the movie holds its last frame");
+    assert_eq!(shown, [(MOVIE, 9, true)], "the movie holds its last frame");
 
     let mut confirmed = Tags::default();
     let (confirm_end, _) = run(Some((3, Input::Confirm)), &mut confirmed);
@@ -135,7 +135,7 @@ fn the_script_waits_for_the_movie_to_end_and_the_window_shows_after() {
     assert_eq!(skip_end, 3, "a skip ends the movie on its frame");
     assert_eq!(
         held,
-        [(MOVIE, 2)],
+        [(MOVIE, 2, true)],
         "the movie holds the frame shown at the skip"
     );
     assert_eq!(skipped.0, tags.0);

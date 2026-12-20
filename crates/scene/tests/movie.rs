@@ -37,9 +37,9 @@ fn counts_frames_from_the_layer_start_and_draws_one_quad() {
         layers: vec![movie(100 * FRAME)],
         overlap: None,
     };
-    assert_eq!(scene.movie_frames(99 * FRAME), vec![(MOVIE, 0)]);
-    assert_eq!(scene.movie_frames(100 * FRAME), vec![(MOVIE, 0)]);
-    assert_eq!(scene.movie_frames(150 * FRAME), vec![(MOVIE, 50)]);
+    assert_eq!(scene.movie_frames(99 * FRAME), vec![(MOVIE, 0, false)]);
+    assert_eq!(scene.movie_frames(100 * FRAME), vec![(MOVIE, 0, false)]);
+    assert_eq!(scene.movie_frames(150 * FRAME), vec![(MOVIE, 50, false)]);
     let list = scene.frame(150 * FRAME);
     assert_eq!(list.passes[0].quads.len(), 1);
     assert_eq!(list.passes[0].quads[0].source, Source::Texture(MOVIE));
@@ -53,7 +53,7 @@ fn keeps_counting_while_an_overlap_replaces_it() {
         overlap: None,
     };
     scene.begin_overlap(30 * FRAME, 30 * FRAME, CaptureSlot(0), None);
-    assert_eq!(scene.movie_frames(40 * FRAME), vec![(MOVIE, 40)]);
+    assert_eq!(scene.movie_frames(40 * FRAME), vec![(MOVIE, 40, false)]);
 }
 
 #[test]
@@ -66,10 +66,10 @@ fn a_movie_played_once_holds_its_last_frame_from_its_end() {
         layers: vec![layer],
         overlap: None,
     };
-    assert_eq!(scene.movie_frames(159 * FRAME), vec![(MOVIE, 59)]);
-    assert_eq!(scene.movie_frames(200 * FRAME), vec![(MOVIE, 59)]);
+    assert_eq!(scene.movie_frames(159 * FRAME), vec![(MOVIE, 59, true)]);
+    assert_eq!(scene.movie_frames(200 * FRAME), vec![(MOVIE, 59, true)]);
 
     scene.layers[0].end_movie(120 * FRAME);
     assert_eq!(scene.layers[0].movie_end(), Some(120 * FRAME));
-    assert_eq!(scene.movie_frames(200 * FRAME), vec![(MOVIE, 19)]);
+    assert_eq!(scene.movie_frames(200 * FRAME), vec![(MOVIE, 19, true)]);
 }

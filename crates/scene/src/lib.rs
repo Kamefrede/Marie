@@ -193,9 +193,10 @@ impl Scene {
     }
 
     /// Each drawn movie's texture with the frame it shows at `time`, counted from its start without wrapping and
-    /// rounded, since frame times are whole microseconds. A movie that plays once holds its last frame from its end.
+    /// rounded, since frame times are whole microseconds, and whether it plays once. A movie that plays once holds its
+    /// last frame from its end.
     #[must_use]
-    pub fn movie_frames(&self, time: Micros) -> Vec<(TextureId, u64)> {
+    pub fn movie_frames(&self, time: Micros) -> Vec<(TextureId, u64, bool)> {
         let old = self.overlap.iter().flat_map(|overlap| &overlap.old);
         self.layers
             .iter()
@@ -210,7 +211,11 @@ impl Scene {
                     let elapsed = time.saturating_sub(start);
                     let last = length.saturating_sub(1_000_000 / MOVIE_FPS);
                     let shown = if once { elapsed.min(last) } else { elapsed };
-                    Some((tile.texture, (shown * MOVIE_FPS + 500_000) / 1_000_000))
+                    Some((
+                        tile.texture,
+                        (shown * MOVIE_FPS + 500_000) / 1_000_000,
+                        once,
+                    ))
                 }
                 Content::Fill { .. } | Content::Picture(_) => None,
             })
