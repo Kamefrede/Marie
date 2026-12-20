@@ -1006,10 +1006,15 @@ fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
                 continue;
             };
             let (pc_index, ours) = unmatched.remove(at);
+            let texture = dzi_file(theirs).or(theirs.texture.as_deref());
+            let quad = match (*kind, texture) {
+                (Kind::Picture, Some(texture)) => format!("{name} {pc_index} ({texture})"),
+                _ => format!("{name} {pc_index}"),
+            };
             out.extend(
                 compare(ours, theirs)
                     .into_iter()
-                    .map(|finding| format!("{name} {pc_index}: {finding}")),
+                    .map(|finding| format!("{quad}: {finding}")),
             );
         }
         for (pc_index, ours) in unmatched {
@@ -1477,6 +1482,36 @@ mod tests {
         assert_eq!(marie_frames[1].us, 7_533_333);
         assert_eq!(ms_text(7_533_333), "7533.333");
         assert_eq!(ms_text(-40_000), "-40");
+    }
+
+    /// A picture's difference names marie's texture, its DZI tiles merged to the file and level: an index alone does
+    /// not say which picture differs.
+    #[test]
+    fn picture_findings_name_the_texture() {
+        let pc = write(
+            "pc-texture.jsonl",
+            &[
+                r#"{"ev":"dl_window","frame":0,"window":"0x9","class":"Sprite3D","alpha":0.01,"color":"0xffffffff"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","window":"0x9","fvf":"0x102","blend":[1,5,6,1],"v":[[564,328,0,0,0],[716,392,0,1,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0}"#,
+            ],
+        );
+        let marie = write(
+            "marie-texture.jsonl",
+            &[
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[564,328,716,392],"src":[0,0,1,1],"texture":"dzi:a.dzi#0/0","fill":"0x04ffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+            ],
+        );
+        let Loaded {
+            pc: pc_frames,
+            marie: marie_frames,
+            ..
+        } = load(&pc, &marie, None).unwrap_or_default();
+        assert_eq!(
+            diff_frame(&pc_frames[0], &marie_frames[0]),
+            ["picture 0 (dzi:a.dzi#0): fill 0x04ffffff vs PC 0x03ffffff: a+1 r+0 g+0 b+0"]
+        );
     }
 
     /// The `<ef>` tag is an anchor of its own: the PC's frames after `<ef src='effect2'>` (logged twice, `native` and
