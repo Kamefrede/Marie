@@ -306,6 +306,8 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
     assert!(engine.title.is_none(), "a first boot plays the prologue");
+    // As the prologue's own `<msgframe src='novel'>` leaves it.
+    engine.window.frame = Some("novel".into());
     let mut pages = Vec::new();
     for _ in 0..(SCENARIO_FRAME + 60) {
         engine.step(&mut Ignore, &mut Title).unwrap();
@@ -325,6 +327,11 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
     assert!(engine.page.contains(&8), "New Game runs the story");
+    assert_eq!(
+        engine.window.frame.as_deref(),
+        Some("normal"),
+        "the return to the title runs the PC's clear, whose msgframe sets normal"
+    );
 }
 
 #[test]

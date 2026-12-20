@@ -688,12 +688,8 @@ impl<'a> Engine<'a> {
             missing_masks: Vec::new(),
             absent_masks: Vec::new(),
             end: None,
-            // The engine start's `clear` (`0x64e250`) ends with `<msgframe src='normal' visibility='hidden'>`: the
-            // frame's SVG is read before the first page, so a page never lays out in a box it has not read.
-            held: VecDeque::from([Command::MessageFrame {
-                src: Some(message_window::DEFAULT_FRAME.to_owned()),
-                visible: Some(false),
-            }]),
+            // The frame's SVG is read before the first page, so a page never lays out in a box it has not read.
+            held: VecDeque::from([clear_frame()]),
             held_since: None,
             hidden_at: 0,
             standing: Vec::new(),
@@ -980,6 +976,7 @@ impl<'a> Engine<'a> {
             }
             Stop::Wait(Wait::ScenarioEnd) => {
                 self.natives.result = return_to_title(&mut self.vm, self.exec)?;
+                self.held.push_back(clear_frame());
             }
             Stop::End => self.end = Some(End::Script),
             Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
@@ -1918,6 +1915,16 @@ struct Silent;
 
 impl Sink for Silent {
     fn event(&mut self, _: &Event<'_>) {}
+}
+
+/// The last tag of the PC's `clear` (`0x64e250`): `<msgframe src='normal' visibility='hidden'>`. The PC runs it at
+/// engine start, after each load and on the return to the title (load-click run 2: 11 runs, each after a save's
+/// `flag load`; title-start run 1 seq 70623, after the scenario end).
+fn clear_frame() -> Command {
+    Command::MessageFrame {
+        src: Some(message_window::DEFAULT_FRAME.to_owned()),
+        visible: Some(false),
+    }
 }
 
 #[allow(

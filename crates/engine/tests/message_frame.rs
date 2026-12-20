@@ -124,3 +124,21 @@ fn the_first_page_lays_out_in_the_normal_frame_on_its_first_frame() {
     assert_eq!(engine.page, [0]);
     assert_eq!(engine.text_boxes().message, Frame::from_box(NORMAL));
 }
+
+#[test]
+fn a_load_sets_the_normal_frame_before_the_saves_screen() {
+    let exec = exec(&[]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = (0..30)
+        .find_map(|_| {
+            engine.step(&mut Quiet, &mut Frames).unwrap();
+            engine.save().ok()
+        })
+        .unwrap();
+
+    // The session the player loads from shows another frame.
+    engine.window.frame = Some("novel".into());
+    engine.load(save, &mut Frames).unwrap();
+    engine.step(&mut Quiet, &mut Frames).unwrap();
+    assert_eq!(engine.text_boxes().message, Frame::from_box(NORMAL));
+}
