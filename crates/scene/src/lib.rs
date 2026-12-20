@@ -351,7 +351,12 @@ impl Scene {
         }
         let progress = overlap.progress.at(time);
         let (program, alpha) = match overlap.mask {
-            Some(_) => (Program::Mask { progress }, 1.0),
+            Some(_) => (
+                Program::Mask {
+                    sweep: sweep(progress),
+                },
+                1.0,
+            ),
             None => (Program::Texture, 1.0 - progress),
         };
         display.quads.push(full_screen(
@@ -472,6 +477,19 @@ fn pc_alpha(alpha: f32) -> f32 {
 
 const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> [[f32; 2]; 4] {
     [[left, top], [left, bottom], [right, top], [right, bottom]]
+}
+
+/// [`Program::Mask`]'s sweep byte at `progress`, as the PC's `0x512ec0` computes it: `2p - 1` in single precision,
+/// its magnitude times 255 in double precision cut toward zero (`cvttsd2si`), added while `2p - 1` is negative and
+/// subtracted after. Matched on 274 PC overlap draws (evidence/mask-fix-3).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "progress lies in 0..=1, so the byte lies in 0..=255; `as` cuts toward zero as cvttsd2si does"
+)]
+fn sweep(progress: f32) -> i16 {
+    let centred = progress.mul_add(2.0, -1.0);
+    let byte = (f64::from(centred.abs()) * 255.0) as i16;
+    if centred < 0.0 { byte } else { -byte }
 }
 
 #[allow(clippy::cast_precision_loss, reason = "values stay below 2^24")]

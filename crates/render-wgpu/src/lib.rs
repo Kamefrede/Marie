@@ -35,7 +35,8 @@ struct Varyings {
 }
 @fragment fn masked(in: Varyings) -> @location(0) vec4<f32> {
     let texel = textureSample(image, bilinear, in.uv);
-    let factor = clamp(2.0 - texel.a - 2.0 * in.parameter, 0.0, 1.0);
+    let mask = floor(texel.a * 255.0 + 0.5);
+    let factor = clamp(255.0 - mask + in.parameter, 0.0, 255.0) / 255.0;
     return vec4(texel.rgb * in.colour.rgb, in.colour.a * factor);
 }
 @fragment fn premultiplied(in: Varyings) -> @location(0) vec4<f32> {
@@ -413,7 +414,7 @@ fn vertex_bytes(quad: &Quad) -> Vec<u8> {
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
-        Program::Mask { progress } => progress,
+        Program::Mask { sweep } => f32::from(sweep),
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
     quad.corners

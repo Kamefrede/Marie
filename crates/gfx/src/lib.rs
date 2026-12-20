@@ -31,16 +31,18 @@ pub enum Source {
 
 /// How a quad's fragment colour is made. Every program samples one texture: the Vita's shader compiler,
 /// open-shacccg, refuses a fragment program with two samplers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Program {
     /// The sampled texel times the colour factor.
     Texture,
-    /// The sampled texel's colour times the colour factor, with its alpha read as a transition mask value `m`
-    /// (0 to 1): the output alpha is the factor's alpha times `clamp(2 - m - 2 * progress, 0, 1)`, the PC's
-    /// `EFFECT_overlap` weight `clamp(1 - m + s)` with `s` swept linearly from 1 to -1. That is 1 everywhere at
-    /// progress 0, 0 everywhere at 1, and in between a ramp the full mask range wide that uncovers high mask values
-    /// first. [`Program::RedAsAlpha`] puts the mask there.
-    Mask { progress: f32 },
+    /// The sampled texel's colour times the colour factor, with its alpha read as a transition mask byte `m`: the
+    /// output alpha is the factor's alpha times `clamp(255 - m + sweep, 0, 255) / 255`, the PC's `EFFECT_overlap`
+    /// weight, worked in whole bytes as its 8-bit texture stages do. `sweep` is the PC's signed TFACTOR byte for
+    /// the progress `p`: `trunc(|2p - 1| * 255)`, added while `2p - 1 < 0` and subtracted after (`0x512ec0`), so
+    /// 255 at the start and -255 at the end. That is 1 everywhere at the start, 0 everywhere at the end, and in
+    /// between a ramp the full mask range wide that uncovers high mask values first. [`Program::RedAsAlpha`] puts
+    /// the mask there.
+    Mask { sweep: i16 },
     /// The sampled texel's red channel as alpha, colour black: with [`Blend::ReplaceAlpha`] it writes a
     /// greyscale mask into the target's alpha.
     RedAsAlpha,

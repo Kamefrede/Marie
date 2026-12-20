@@ -86,14 +86,25 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
             256.0f32.mul_add(0.6, -88.0)
         ]
     );
-    assert_eq!(display.quads[2].program, Program::Mask { progress: 0.0 });
+    assert_eq!(display.quads[2].program, Program::Mask { sweep: 255 });
 
     let middle = scene.frame(FRAME + 21 * FRAME / 2);
     assert_eq!(middle.passes.len(), 1);
-    let Program::Mask { progress } = middle.passes[0].quads[2].program else {
-        panic!("no mask quad mid-transition");
-    };
-    assert!((progress - 0.5).abs() < 0.01);
+    assert_eq!(
+        middle.passes[0].quads[2].program,
+        Program::Mask { sweep: 0 }
+    );
+    // A quarter through, |2p - 1| x 255 = 127.5: the PC cuts the sweep byte to 127, not 128.
+    let quarter = scene.frame(FRAME + 21 * FRAME / 4);
+    assert_eq!(
+        quarter.passes[0].quads[2].program,
+        Program::Mask { sweep: 127 }
+    );
+    let three_quarters = scene.frame(FRAME + 21 * FRAME * 3 / 4);
+    assert_eq!(
+        three_quarters.passes[0].quads[2].program,
+        Program::Mask { sweep: -127 }
+    );
 
     let after = scene.frame(22 * FRAME);
     assert_eq!(after.passes.len(), 1);

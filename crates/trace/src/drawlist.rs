@@ -70,7 +70,7 @@ fn write_quad(
     let [enable, src, dest, op] = d3d_blend(quad.blend);
     let program = match quad.program {
         Program::Texture => "\"texture\"".to_owned(),
-        Program::Mask { progress } => format!("[\"mask\",{progress}]"),
+        Program::Mask { sweep } => format!("[\"mask\",{sweep}]"),
         Program::RedAsAlpha => "\"red_as_alpha\"".to_owned(),
         Program::Premultiplied => "\"premultiplied\"".to_owned(),
     };
@@ -138,7 +138,7 @@ mod tests {
         };
         let capture = Quad {
             source: Source::Capture(CaptureSlot(1)),
-            program: Program::Mask { progress: 0.25 },
+            program: Program::Mask { sweep: 127 },
             ..quad
         };
         let list = DrawList {
@@ -162,7 +162,7 @@ mod tests {
                  \"program\":\"texture\"}",
                 "{\"ev\":\"dl_quad\",\"frame\":3,\"order\":1,\"target\":\"display\",\"dest\":[0,0,1280,720],\
                  \"src\":[0,0,1,1],\"texture\":\"capture:1\",\"fill\":\"0x80ff0000\",\"blend\":[1,5,6,1],\
-                 \"program\":[\"mask\",0.25]}",
+                 \"program\":[\"mask\",127]}",
                 "{\"ev\":\"dl_frame\",\"frame\":3,\"ms\":100,\"quads\":2,\"passes\":1}",
             ]
         );

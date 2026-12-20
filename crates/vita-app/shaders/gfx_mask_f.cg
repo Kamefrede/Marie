@@ -1,8 +1,10 @@
-// gfx::Program::Mask: the texel's alpha holds the transition mask.
+// gfx::Program::Mask: the texel's alpha holds the transition mask byte, vParameter the PC's signed sweep byte; the
+// weight is worked in whole bytes as the PC's 8-bit texture stages do.
 float4 main(float2 vTexcoord : TEXCOORD0, float4 vColour : TEXCOORD1, float vParameter : TEXCOORD2,
     uniform sampler2D tex) : COLOR
 {
     float4 texel = tex2D(tex, vTexcoord);
-    float factor = saturate(2.0 - texel.a - 2.0 * vParameter);
+    float mask = floor(texel.a * 255.0 + 0.5);
+    float factor = clamp(255.0 - mask + vParameter, 0.0, 255.0) / 255.0;
     return float4(texel.rgb * vColour.rgb, vColour.a * factor);
 }

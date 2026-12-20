@@ -789,7 +789,7 @@ fn push_vertex_bytes(out: &mut Vec<u8>, quad: &Quad) {
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
-        Program::Mask { progress } => progress,
+        Program::Mask { sweep } => f32::from(sweep),
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
     for (&[x, y], [u, v]) in quad.corners.iter().zip(uvs) {
