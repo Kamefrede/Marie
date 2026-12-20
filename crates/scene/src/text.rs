@@ -794,6 +794,7 @@ impl Window {
         let Some(display) = display(list) else {
             return;
         };
+        display.reserve((self.name_quads.len() + self.quads.len()) * (EDGE.len() + 1));
         if name_alpha > 0.0 {
             let (fill, edge) = colours(self.colour, name_alpha);
             for quad in &self.name_quads {
@@ -885,11 +886,14 @@ fn push_edged(out: &mut Vec<Quad>, glyph: &Quad, fill: [f32; 4], edge: [f32; 4],
         .iter()
         .map(|&offset| (offset, edge))
         .chain([(FILL, fill)]);
+    // The Vita's VFPv3 has no fused multiply-add, so `mul_add` is a libm call per coordinate (text-gpu). The offsets
+    // are quarter units and `unit` is 0.75, so the product is exact and a plain add rounds as the fused one did.
     for (offset, colour) in copies {
+        let shift = [offset[0] * unit, offset[1] * unit];
         let mut quad = *glyph;
         for corner in &mut quad.corners {
-            corner[0] = offset[0].mul_add(unit, corner[0]);
-            corner[1] = offset[1].mul_add(unit, corner[1]);
+            corner[0] += shift[0];
+            corner[1] += shift[1];
         }
         quad.colour = colour;
         out.push(quad);
@@ -1088,6 +1092,33 @@ mod tests {
 
     fn chars(text: &str) -> Vec<Item> {
         text.chars().map(|c| Item::Char(u32::from(c))).collect()
+    }
+
+    #[test]
+    fn edge_copies_land_where_the_fused_offset_put_them() {
+        let corners = (0..20_000u16).map(|step| {
+            let x = f32::from(step) / 21.0;
+            [x, 543.9 - x / 40.0]
+        });
+        for corner in corners {
+            let glyph = Quad {
+                source: Source::Texture(TextureId(0)),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                corners: [corner; 4],
+                colour: [1.0; 4],
+                program: Program::Texture,
+                blend: Blend::Alpha,
+            };
+            let quads = edged(&[glyph], [1.0; 4], [0.0; 4], DISPLAY_SCALE);
+            let offsets = EDGE.iter().chain([&FILL]);
+            for (quad, offset) in quads.iter().zip(offsets) {
+                let fused = [
+                    offset[0].mul_add(DISPLAY_SCALE, corner[0]),
+                    offset[1].mul_add(DISPLAY_SCALE, corner[1]),
+                ];
+                assert_eq!(quad.corners[0].map(f32::to_bits), fused.map(f32::to_bits));
+            }
+        }
     }
 
     #[test]
