@@ -14,6 +14,9 @@
 //! thread sleeps until that timestamp (`0x576310`). `dl_movie_upload` logs each upload; `dl_movie.shown_ns` is the
 //! timestamp of the upload whose count `decoded` reads at the draw. The hook stores the timestamp before the upload
 //! runs, keyed by the count the upload would reach, so the draw never sees a count without its timestamp.
+//! `dl_movie_upload.clock_ms` is `[player+0x39c]`, the decoder's clock zero (`timeGetTime` at the first upload, which
+//! `0x5762b0` subtracts from now), read after the upload; `ms` beside it and on `dl_movie` is the engine's `timeGetTime`,
+//! so a draw's movie clock is its `ms` minus `clock_ms`, in the decoder's own whole milliseconds.
 #![allow(unsafe_code)]
 
 use std::fmt::Write as _;
@@ -21,7 +24,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::{Transaction, TypedDetour};
 
-use crate::{reference, reveal, trace};
+use crate::{clock, reference, reveal, trace};
 
 const LOAD: usize = 0x0053_7550;
 const RECORD_TEXTURE: usize = 8;
@@ -30,6 +33,7 @@ const MOVIE_DRAW: usize = 0x0057_7480;
 const PLAYER_DECODED: usize = 0x398;
 const MOVIE_UPLOAD: usize = 0x0057_6870;
 const PLAYER_PACKET_NS: usize = 0x390;
+const PLAYER_CLOCK_MS: usize = 0x39c;
 
 type Load = extern "C" fn(*const *const u16) -> usize;
 type MovieDraw = extern "C" fn(*const u16, usize, usize) -> usize;
@@ -135,10 +139,11 @@ extern "C" fn movie_draw_hook(player: *const u16, node_data: usize, local: usize
         })
         .map_or_else(|| "null".to_owned(), |(_, ns)| ns.to_string());
     trace::event(&format!(
-        "\"ev\":\"dl_movie\",\"frame\":{},\"player\":\"{:#x}\",\"file\":\"{}\",\"decoded\":{decoded},\"shown_ns\":{shown}",
+        "\"ev\":\"dl_movie\",\"frame\":{},\"player\":\"{:#x}\",\"file\":\"{}\",\"decoded\":{decoded},\"shown_ns\":{shown},\"ms\":{}",
         reveal::frames(),
         address,
-        json_escaped(&name)
+        json_escaped(&name),
+        clock::engine_ms()
     ));
     detour.original().call(player, node_data, local)
 }
@@ -172,6 +177,9 @@ extern "thiscall" fn movie_upload_hook(player: usize, data: usize, size: usize) 
     if after == before {
         return;
     }
+    // SAFETY: a u32 of the player the decode thread owns; the upload path writes it once, before this read.
+    let clock_ms =
+        unsafe { core::ptr::with_exposed_provenance::<u32>(player + PLAYER_CLOCK_MS).read() };
     if let Some(known) = UPLOADS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -181,7 +189,8 @@ extern "thiscall" fn movie_upload_hook(player: usize, data: usize, size: usize) 
         known.last = Some(running);
     }
     trace::event(&format!(
-        "\"ev\":\"dl_movie_upload\",\"frame\":{},\"player\":\"{player:#x}\",\"decoded\":{after},\"ns\":{packet_ns}",
-        reveal::frames()
+        "\"ev\":\"dl_movie_upload\",\"frame\":{},\"player\":\"{player:#x}\",\"decoded\":{after},\"ns\":{packet_ns},\"clock_ms\":{clock_ms},\"ms\":{}",
+        reveal::frames(),
+        clock::engine_ms()
     ));
 }
