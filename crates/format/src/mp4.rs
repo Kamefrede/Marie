@@ -16,6 +16,68 @@ pub fn video_size(head: &[u8]) -> Option<(u32, u32)> {
 /// The length in microseconds of the first track with a size, from its media header (`moov/trak/mdia/mdhd`).
 #[must_use]
 pub fn video_length(head: &[u8]) -> Option<u64> {
+    let mdia = video_media(head)?;
+    let mdhd = boxes(mdia).find(|(kind, _)| kind == b"mdhd")?.1;
+    let (timescale, duration) = match mdhd.first()? {
+        0 => (number(mdhd, 12, 4)?, number(mdhd, 16, 4)?),
+        1 => (number(mdhd, 20, 4)?, number(mdhd, 24, 8)?),
+        _ => return None,
+    };
+    (timescale > 0).then(|| duration * 1_000_000 / timescale)
+}
+
+/// Each video packet's presentation time in microseconds, ascending, from the first track with a size.
+///
+/// Decode times from its sample table's `stts`, shifted by `ctts` when the track has one, over the `mdhd` timescale,
+/// rounded to nearest.
+#[must_use]
+pub fn video_packet_times(head: &[u8]) -> Option<Vec<u64>> {
+    let mdia = video_media(head)?;
+    let mdhd = boxes(mdia).find(|(kind, _)| kind == b"mdhd")?.1;
+    let timescale = match mdhd.first()? {
+        0 => number(mdhd, 12, 4)?,
+        1 => number(mdhd, 20, 4)?,
+        _ => return None,
+    };
+    if timescale == 0 {
+        return None;
+    }
+    let minf = boxes(mdia).find(|(kind, _)| kind == b"minf")?.1;
+    let stbl = boxes(minf).find(|(kind, _)| kind == b"stbl")?.1;
+    let stts = boxes(stbl).find(|(kind, _)| kind == b"stts")?.1;
+    let mut ticks = Vec::new();
+    let mut decode = 0;
+    for (count, delta) in table(stts)? {
+        for _ in 0..count {
+            ticks.push(decode);
+            decode += delta;
+        }
+    }
+    if let Some((_, ctts)) = boxes(stbl).find(|(kind, _)| kind == b"ctts") {
+        let mut sample = 0;
+        for (count, offset) in table(ctts)? {
+            // Version 1 offsets are signed; a negative one only ever undoes a decode delay, so it is read as such.
+            let offset = i64::from(i32::from_be_bytes(
+                u32::try_from(offset).ok()?.to_be_bytes(),
+            ));
+            for _ in 0..count {
+                let tick = ticks.get_mut(sample)?;
+                *tick = tick.checked_add_signed(offset)?;
+                sample += 1;
+            }
+        }
+    }
+    ticks.sort_unstable();
+    Some(
+        ticks
+            .into_iter()
+            .map(|tick| (tick * 2_000_000 / timescale).div_ceil(2))
+            .collect(),
+    )
+}
+
+/// The `mdia` box of the first track with a size.
+fn video_media(head: &[u8]) -> Option<&[u8]> {
     let moov = boxes(head).find(|(kind, _)| kind == b"moov")?.1;
     let trak = boxes(moov)
         .filter(|(kind, _)| kind == b"trak")
@@ -25,22 +87,28 @@ pub fn video_length(head: &[u8]) -> Option<u64> {
                 .is_some_and(|(_, tkhd)| track_size(tkhd).is_some())
         })?
         .1;
-    let mdia = boxes(trak).find(|(kind, _)| kind == b"mdia")?.1;
-    let mdhd = boxes(mdia).find(|(kind, _)| kind == b"mdhd")?.1;
-    let number = |at: usize, len: usize| -> Option<u64> {
-        let bytes = mdhd.get(at..at + len)?;
-        Some(
-            bytes
-                .iter()
-                .fold(0, |value, &byte| value << 8 | u64::from(byte)),
-        )
-    };
-    let (timescale, duration) = match mdhd.first()? {
-        0 => (number(12, 4)?, number(16, 4)?),
-        1 => (number(20, 4)?, number(24, 8)?),
-        _ => return None,
-    };
-    (timescale > 0).then(|| duration * 1_000_000 / timescale)
+    Some(boxes(trak).find(|(kind, _)| kind == b"mdia")?.1)
+}
+
+/// The (count, value) entries of an `stts` or `ctts` body: version and flags, an entry count, then the pairs.
+fn table(body: &[u8]) -> Option<Vec<(u64, u64)>> {
+    let entries = usize::try_from(number(body, 4, 4)?).ok()?;
+    (0..entries)
+        .map(|entry| {
+            let at = 8 + entry * 8;
+            Some((number(body, at, 4)?, number(body, at + 4, 4)?))
+        })
+        .collect()
+}
+
+/// The big-endian unsigned number `len` bytes long at `at` in `bytes`.
+fn number(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
+    let bytes = bytes.get(at..at + len)?;
+    Some(
+        bytes
+            .iter()
+            .fold(0, |value, &byte| value << 8 | u64::from(byte)),
+    )
 }
 
 /// How many of the file's leading bytes hold its whole `moov` box.
@@ -88,7 +156,7 @@ fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use super::{moov_end, video_length, video_size};
+    use super::{moov_end, video_length, video_packet_times, video_size};
 
     fn mp4_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
         let len = u32::try_from(body.len() + 8).unwrap_or(u32::MAX);
@@ -139,5 +207,46 @@ mod tests {
         let video = mp4_box(*b"trak", &[tkhd(800, 600), media].concat());
         let head = mp4_box(*b"moov", &[audio, video].concat());
         assert_eq!(video_length(&head), Some(276_500_000));
+    }
+
+    /// The Vita's packet table (row 66): `mv_11`'s 67 ms step survives the trip through `stts`, and a `ctts` reorder
+    /// comes back in presentation order.
+    #[test]
+    fn the_sample_tables_give_each_packets_time() {
+        let mut mdhd = vec![0; 12];
+        mdhd.extend(15_360_u32.to_be_bytes());
+        mdhd.extend([0; 8]);
+        let entries = |pairs: &[(u32, u32)]| {
+            let mut body = vec![0; 4];
+            body.extend(u32::try_from(pairs.len()).unwrap().to_be_bytes());
+            for (count, value) in pairs {
+                body.extend(count.to_be_bytes());
+                body.extend(value.to_be_bytes());
+            }
+            body
+        };
+        // 33 ms is 506.88 ticks at 15,360 a second: the muxer rounds each time to a tick.
+        let stts = mp4_box(*b"stts", &entries(&[(2, 512), (1, 1_024), (1, 512)]));
+        let track = |stbl: Vec<u8>| {
+            let minf = mp4_box(*b"minf", &mp4_box(*b"stbl", &stbl));
+            let media = mp4_box(*b"mdia", &[mp4_box(*b"mdhd", &mdhd), minf].concat());
+            mp4_box(
+                *b"moov",
+                &mp4_box(*b"trak", &[tkhd(800, 600), media].concat()),
+            )
+        };
+        assert_eq!(
+            video_packet_times(&track(stts)),
+            Some(vec![0, 33_333, 66_667, 133_333])
+        );
+        let reordered = mp4_box(*b"stts", &entries(&[(4, 512)]));
+        let ctts = mp4_box(
+            *b"ctts",
+            &entries(&[(1, 512), (1, 512_u32.wrapping_neg()), (2, 0)]),
+        );
+        assert_eq!(
+            video_packet_times(&track([reordered, ctts].concat())),
+            Some(vec![0, 33_333, 66_667, 100_000])
+        );
     }
 }
