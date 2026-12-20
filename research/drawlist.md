@@ -79,7 +79,9 @@ draw state is the dispatcher's 0x54-byte entry copy: world matrix, then inherite
   recorder hooks `0x576870`: `dl_movie_upload` (`player`, `decoded`, `ns`) per upload, and `dl_movie.shown_ns`, the
   timestamp of the upload `decoded` counts. The movie frame a draw shows is `shown_ns` over the frame period.
   `dl_movie_upload.clock_ms` logs `[player+0x39c]` (the decoder's clock zero), and both events log `ms`, the engine's
-  `timeGetTime`: a draw's movie clock is its `ms` minus `clock_ms`, exact in the decoder's own whole ms.
+  `timeGetTime`. The zero is on another base: `clock_ms` equals the first upload's `ms` minus a constant per run
+  (movie-final, quiet traces: 118,579,691 ms in a, 118,671,554 ms on all 6 players of b). A draw's movie clock is its
+  `ms` minus its player's first upload `ms`, exact in the decoder's own whole ms.
   Measured (drawlist-diff-4 movie run 2, `mv_01e`, 60 s under Wine, 1,254 movie draws): the first timestamp is 3 ms,
   then one per 33.3 ms. 24 uploads skip frames (drops), so `decoded - 1` equals the shown frame index on 463 draws only
   and trails it by up to 78 frames by the end. `decoded` is not a frame index; the drawlist-diff-3 mapping

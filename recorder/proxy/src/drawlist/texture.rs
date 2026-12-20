@@ -14,9 +14,10 @@
 //! thread sleeps until that timestamp (`0x576310`). `dl_movie_upload` logs each upload; `dl_movie.shown_ns` is the
 //! timestamp of the upload whose count `decoded` reads at the draw. The hook stores the timestamp before the upload
 //! runs, keyed by the count the upload would reach, so the draw never sees a count without its timestamp.
-//! `dl_movie_upload.clock_ms` is `[player+0x39c]`, the decoder's clock zero (`timeGetTime` at the first upload, which
-//! `0x5762b0` subtracts from now), read after the upload; `ms` beside it and on `dl_movie` is the engine's `timeGetTime`,
-//! so a draw's movie clock is its `ms` minus `clock_ms`, in the decoder's own whole milliseconds.
+//! `dl_movie_upload.clock_ms` is `[player+0x39c]`, the decoder's clock zero (the first upload's time, which `0x5762b0`
+//! subtracts from now), read after the upload; `ms` beside it and on `dl_movie` is the engine's `timeGetTime`. The zero
+//! is not on `timeGetTime`'s base: it equals the first upload's `ms` minus a base fixed for the whole run (movie-final:
+//! exact on all 7 players of two traces). So a draw's movie clock is its `ms` minus its player's first upload `ms`.
 #![allow(unsafe_code)]
 
 use std::fmt::Write as _;
