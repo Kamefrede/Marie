@@ -1125,7 +1125,8 @@ fn window_anchors(
 /// (the first anchor for frames before any), but stays before the next anchor's marie time: a PC stall between two
 /// calls must not set a frame from before a call against marie after it (ef-16: the PC took 1,660 ms between the two
 /// calls before effect2's second tag, marie 800 ms). Without anchors, both sides are anchored at their first drawn quad
-/// or at `offset` (us).
+/// or at `offset` (us). PC frames in a row at one script time are a stall, not behaviour: only the last pairs, the frame
+/// that shows what the stall waited for (mask-fix-21: frames 659-665 hold the old scene while the cg loads, 666 shows it).
 fn aligned(
     pc: &[Frame],
     marie: &[Frame],
@@ -1179,7 +1180,13 @@ fn aligned(
             (index, us, label)
         })
         .filter(|(_, us, _)| *us >= start.us && *us <= end.us)
-        .collect())
+        .fold(Vec::new(), |mut pairs: Vec<(usize, i64, String)>, pair| {
+            match pairs.last_mut() {
+                Some(stalled) if stalled.1 == pair.1 => *stalled = pair,
+                _ => pairs.push(pair),
+            }
+            pairs
+        }))
 }
 
 const fn kind_name(kind: Kind) -> &'static str {
@@ -1865,6 +1872,53 @@ mod tests {
 
     /// A picture's difference names marie's texture, its DZI tiles merged to the file and level: an index alone does
     /// not say which picture differs.
+    /// PC frames in a row at one script time are a stall: the PC's clock runs on while the script waits (frames 1 and 2
+    /// both land just before `_ms_clear`'s marie time). Only the last pairs.
+    #[test]
+    fn stalled_frames_pair_once() {
+        let pc = write(
+            "pc-stall.jsonl",
+            &[
+                r#"{"ev":"script_call","name":"run"}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":6600}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":6700}"#,
+                r#"{"ev":"script_call","name":"_ms_clear"}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":6800}"#,
+            ],
+        );
+        let marie = write(
+            "marie-stall.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1000,"quads":0}"#,
+            ],
+        );
+        let trace = write(
+            "trace-stall.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":1000,"f":30,"k":"call","name":"_ms_clear"}"#,
+            ],
+        );
+        let Loaded {
+            pc: pc_frames,
+            marie: marie_frames,
+            anchors,
+        } = load(&pc, &marie, Some(&trace), false).unwrap_or_default();
+        let pairs = aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default();
+        assert_eq!(
+            pairs,
+            [
+                (0, 0, "main".to_owned()),
+                (2, 999_999, "main".to_owned()),
+                (3, 1_000_000, "main".to_owned())
+            ]
+        );
+    }
+
     #[test]
     fn picture_findings_name_the_texture() {
         let pc = write(
@@ -2334,7 +2388,7 @@ mod tests {
 
     /// A window hide the PC builds after loading the next pictures (window-fade-6: 118 ms after the anchor before it,
     /// a picture's tiles under Wine): its frames keep their time since the hide's `tween_build`, and the load's frames
-    /// stay at marie's hide start, which marie's call before shares.
+    /// stay at marie's hide start, which marie's call before shares: only the last of them pairs.
     #[test]
     fn window_fades_align_on_the_windows_tween_build() {
         let pc = write(
@@ -2374,13 +2428,13 @@ mod tests {
                 .iter()
                 .map(|(index, us, _)| (*index, *us))
                 .collect::<Vec<_>>(),
-            [(0, 33_333), (1, 33_333), (2, 48_333), (3, 65_333)]
+            [(1, 33_333), (2, 48_333), (3, 65_333)]
         );
     }
 
     /// effect2's second tag (ef-12 run 1): the PC frame drawn at the pass the tag's tweens start from came before the
-    /// tag, so it keeps its distance from the call before; a stalled PC frame still before the tag stays before
-    /// marie's tag frame.
+    /// tag, so it keeps its distance from the call before; stalled PC frames still before the tag stay before
+    /// marie's tag frame, and only the last of them pairs.
     #[test]
     fn frames_align_on_the_calls_before_them_in_the_trace() {
         let frame = |us| Frame {
@@ -2410,7 +2464,7 @@ mod tests {
             .into_iter()
             .map(|(_, us, _)| us)
             .collect();
-        assert_eq!(times, [5_000_000, 5_799_999, 5_799_999, 5_883_000]);
+        assert_eq!(times, [5_000_000, 5_799_999, 5_883_000]);
     }
 
     /// The PC calls `_ms_pause` and `_ms_page` after the segment's reveal and marie in its `_ms_out` frame: the PC's
