@@ -12,6 +12,7 @@ mod glyph;
 mod hooks;
 mod iat;
 mod input;
+mod label;
 mod lookups;
 mod message_color;
 mod modules;

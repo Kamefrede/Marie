@@ -26,7 +26,7 @@
 //! logged "enable cancel" at 2.7 s real, run 12 at 7.3 s). `on-log` matches a whole debug-log line exactly, `on-tag`
 //! a logged tag's kind (`layerwait` for `<layerwait ...>`), `on-call` a script function the VM calls, `on-message` a `FrameLayer_SendMessage` the script sends, by its code
 //! (the second argument: `117` shows a choice), `on-hook` an event the proxy's own hooks log, by its `ev` name
-//! (`wait_start`, `wait_cancel`, `wait_end`, `sestop_slot`, `sestop_kind`, `shake_build`, `message_color`, `msgframe_visible`, `msgframe_show`, `name_show`): in-story
+//! (`wait_start`, `wait_cancel`, `wait_end`, `sestop_slot`, `sestop_kind`, `shake_build`, `message_color`, `msgframe_visible`, `msgframe_show`, `name_show`, `play_label`): in-story
 //! `wait`, `shake` and `sestop` tags never reach the debug log (recorder-wine-8), so `on-tag` cannot see them. Options:
 //! - `after <real ms>`: the delay from the event to the input (default 0).
 //! - `max <n>`: fire only the first n times.

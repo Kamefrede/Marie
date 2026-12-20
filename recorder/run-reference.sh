@@ -15,6 +15,8 @@
 # loads it before its main loop starts (0x53eb70 -> loadgame 0x638610), as the load screen would.
 # MARIE_RECORDER_TEXT_TIMING=<names> installs only those text-timing hooks: a comma-separated subset of range, fade and
 # frame (unset: all three; empty: none). The trace's text_timing event names the pick.
+# MARIE_RECORDER_LABEL=<label> plays that script label where title.nut first plays `maliescenario` (after the logo, or
+# New Game), through the exe's own playLabel entry (recorder/proxy/src/label.rs).
 # MARIE_RECORDER_DRAWLIST=1 (Wine runs) logs the draw list: every Direct3D draw call, every sprite quad and a
 # per-Present summary (research/drawlist.md).
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl, and the
@@ -198,8 +200,15 @@ if [[ -n "${MARIE_RECORDER_TEXT_TIMING+set}" ]]; then
   echo "== text-timing hooks: ${MARIE_RECORDER_TEXT_TIMING:-none}"
 fi
 
-printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nset MARIE_RECORDER_ENGINE_LOG=%s\r\n%s%smalie_fabula.exe%s\r\n' \
-  "$dest_win" "$scale" "$hooks" "$engine_log" "$save_root_line" "$timing_line" "$boot_arg" > "$dest/run-reference.cmd"
+label_line=
+if [[ -n "${MARIE_RECORDER_LABEL:-}" ]]; then
+  [[ "$MARIE_RECORDER_LABEL" =~ ^[A-Za-z0-9_]+$ ]] || { echo "FAIL: MARIE_RECORDER_LABEL is a plain script label"; exit 1; }
+  label_line="set MARIE_RECORDER_LABEL=$MARIE_RECORDER_LABEL"$'\r\n'
+  echo "== starting the story at label $MARIE_RECORDER_LABEL"
+fi
+
+printf '@echo off\r\ncd /d %s\r\nset MARIE_RECORDER_GATE=1\r\nset MARIE_RECORDER_CLOCK_SCALE=%s\r\nset MARIE_RECORDER_HOOKS=%s\r\nset MARIE_RECORDER_ENGINE_LOG=%s\r\n%s%s%smalie_fabula.exe%s\r\n' \
+  "$dest_win" "$scale" "$hooks" "$engine_log" "$save_root_line" "$timing_line" "$label_line" "$boot_arg" > "$dest/run-reference.cmd"
 rm -f "$dest/trace.jsonl"
 rm -rf "$dest/glyphs"
 
@@ -214,6 +223,7 @@ if [[ "$wine" == 1 ]]; then
   [[ "${MARIE_RECORDER_DRAWLIST:-0}" == 1 ]] && run_env+=(MARIE_RECORDER_DRAWLIST=1)
   [[ -n "$saves" ]] && run_env+=(MARIE_RECORDER_SAVE_ROOT="$dest_win\\saves-$saves")
   [[ -n "${MARIE_RECORDER_TEXT_TIMING+set}" ]] && run_env+=(MARIE_RECORDER_TEXT_TIMING="${MARIE_RECORDER_TEXT_TIMING:-,}")
+  [[ -n "${MARIE_RECORDER_LABEL:-}" ]] && run_env+=(MARIE_RECORDER_LABEL="$MARIE_RECORDER_LABEL")
   boot=()
   [[ -n "${boot_name:-}" ]] && boot=("$dest_win\\boot\\$boot_name")
   (cd "$dest" && env "${run_env[@]}" WINEDLLOVERRIDES=version=n,b timeout "$seconds" \

@@ -14,7 +14,7 @@ use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
 use crate::{
-    drawlist, engine_log, glyph, iat, input, message_color, msgframe, place, reveal, sestop, shake,
+    drawlist, engine_log, glyph, iat, input, label, message_color, msgframe, place, reveal, sestop, shake,
     speed, startup, text, trace, tween, wait,
 };
 
@@ -308,6 +308,8 @@ pub fn install() -> Result<(), detour::Error> {
         // SAFETY: as above.
         unsafe { drawlist::enable_texture_names(at, &mut transaction) }?;
     }
+    // SAFETY: as above.
+    unsafe { label::enable(at, &mut transaction) }?;
     trace::event("\"ev\":\"hooks_commit\"");
     // SAFETY: the transaction suspends every other thread and moves any instruction pointer out of patched bytes.
     unsafe { transaction.commit(Threads::All) }?;
