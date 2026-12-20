@@ -40,8 +40,8 @@ const MESSAGE_CHOICE_SHOW: u32 = 117;
 const MESSAGE_TITLE_POINT: u32 = 157;
 const MESSAGE_SCENARIO_END: u32 = 1000;
 const OPTION_ENABLED: u32 = 0x1_0000;
-/// `MALIE_MOVIE`: a full-screen movie the script waits for. The message's tag is a `<movie src>` the PC expands into
-/// tags of its own (movies-fix report, recorder-19 seq 3390-3574).
+/// `MALIE_MOVIE`: a full-screen movie the script waits for. The message carries the bare movie name; the PC runs it as
+/// a `<movie src>` tag, which it expands into tags of its own (movies-fix report, recorder-19 seq 3390-3574).
 const MESSAGE_MOVIE: u32 = 240;
 
 fn align_flags(position: u32) -> Option<u8> {
@@ -578,8 +578,8 @@ impl<'a> Natives<'a> {
                     fade: seconds(rest.get(1).copied().unwrap_or(0)),
                 });
             }
-            MESSAGE_MOVIE => match rest.get(1).and_then(|&text| self.data(text)) {
-                Some(text) => return self.tag(&text, sink),
+            MESSAGE_MOVIE => match rest.get(1).and_then(|&name| self.data(name)) {
+                Some(name) => return self.tag(&format!("<movie src='{name}'>"), sink),
                 None => self.count(Unknown::Message(MESSAGE_MOVIE), sink),
             },
             MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
@@ -598,9 +598,9 @@ impl<'a> Natives<'a> {
 
 /// The full-screen movies the script can play: each `MALIE_MOVIE` call's name, sorted and without repeats.
 ///
-/// The script function sends them as message 240's `<movie src>`. Each call site pushes its name as a string
-/// constant just before the call (`push0; pstr <name>; callid MALIE_MOVIE`, research/feature-gaps.md). The
-/// `push0` tells the three `pstr` widths apart, as a byte inside a wider operand can read as a shorter `pstr`.
+/// The script function sends each name as message 240, which runs as a `<movie src>` tag. Each call site pushes its
+/// name as a string constant just before the call (`push0; pstr <name>; callid MALIE_MOVIE`,
+/// research/feature-gaps.md). The `push0` tells the three `pstr` widths apart, as a byte inside a wider operand can read as a shorter `pstr`.
 ///
 /// # Errors
 /// A call site with no string constant just before it, by its `VM_CODE` offset.

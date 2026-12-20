@@ -52,10 +52,11 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: `FrameLayer_SendMessage(0, 240, 0, "<movie src='m'>")`, then the end.
+/// `main`: `FrameLayer_SendMessage(0, 240, 0, "m")`, then the end. `MALIE_MOVIE` sends the bare movie name, as on
+/// the real `exec.dat` (movies-gate: message 240 at first boot carries `mv_01e`).
 fn exec() -> Exec {
-    let tag = "<movie src='m'>";
-    let data: Vec<u8> = tag
+    let name = "m";
+    let data: Vec<u8> = name
         .encode_utf16()
         .chain([0])
         .flat_map(u16::to_le_bytes)
