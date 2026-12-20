@@ -14,6 +14,7 @@ mod iat;
 mod input;
 mod label;
 mod lookups;
+mod mask;
 mod message_color;
 mod modules;
 mod msgframe;

@@ -18,7 +18,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::TypedDetour;
 
-use crate::{clock, reveal, trace};
+use crate::{clock, mask, reveal, trace};
 
 mod texture;
 mod window;
@@ -719,9 +719,10 @@ pub fn frame_end() {
         .map(|(site, count)| format!("\"{site:#x}\":{count}"))
         .collect();
     trace::event(&format!(
-        "\"ev\":\"dl_frame\",\"frame\":{},\"ms\":{},\"quads\":{},\"draws\":{{{}}},\"in_quad\":{},\"sites\":{{{}}}",
+        "\"ev\":\"dl_frame\",\"frame\":{},\"ms\":{},\"clock\":{},\"quads\":{},\"draws\":{{{}}},\"in_quad\":{},\"sites\":{{{}}}",
         reveal::frames(),
         clock::engine_ms(),
+        mask::engine_clock(),
         frame.quads,
         draws.join(","),
         frame.in_quad,
