@@ -88,13 +88,12 @@ pub enum Content {
     Fill { colour: Rgba, rect: [f32; 4] },
     /// Tiles of one DZI level, in picture pixels.
     Picture(Vec<Tile>),
-    /// A movie in one texture the platform rewrites each frame with the frame [`Scene::movie_frames`] names, counted
-    /// at [`MOVIE_FPS`] from `start`; `first` is the first frame's time in the file. A movie `length` long loops, or
-    /// plays `once` and holds its last frame.
+    /// A movie in one texture the platform rewrites each frame with the packet its clock ([`Scene::movie_clocks`])
+    /// names ([`movie_packet`]), counted from `start`. A movie `length` long loops, or plays `once` and holds its last
+    /// frame.
     Movie {
         tile: Tile,
         start: Micros,
-        first: Micros,
         length: Micros,
         once: bool,
     },
@@ -103,43 +102,27 @@ pub enum Content {
 /// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
 pub const MOVIE_FPS: u64 = 30;
 
-/// The movie frame the PC shows `elapsed` after a movie starts whose first frame is stamped `first`.
-///
-/// Its decode thread uploads frame k + 1 as soon as the clock reaches frame k's time, one period early (research/drawlist.md, "Movie
-/// upload"), so it shows as many frames as have times at or before `elapsed`. Frame times are whole milliseconds on the
-/// 30 a second grid from `first`, rounded to nearest (measured: 3, 36, 70, 103 ms for `mv_01e`).
-#[must_use]
-pub fn movie_frame(elapsed: Micros, first: Micros) -> u64 {
-    if elapsed < first {
-        return 0;
-    }
-    let since = elapsed - first;
-    let time = |frame: u64| (frame * 2000 / MOVIE_FPS).div_ceil(2) * 1000;
-    let mut frame = since * MOVIE_FPS / 1_000_000;
-    if time(frame + 1) <= since {
-        frame += 1;
-    } else if time(frame) > since {
-        frame -= 1;
-    }
-    frame + 1
-}
-
 /// The movie packet the PC shows `elapsed` after a movie starts, counted without restarting across loops.
 ///
 /// The count names packet `count % packets.len()` of the file's `packets` (each packet's time, ascending), which loop
-/// every `length`.
+/// every `length`. A movie that plays `once` holds its last packet once its end comes.
 /// The PC's decoder uploads packet k + 1 as soon as its clock reaches packet k's time, one packet early, and loops on
 /// the packets' own times, adding the file's duration per loop (research/drawlist.md, "Movie upload"; `mv_11` has a
 /// 67 ms step, so no 30 a second grid fits it). So it shows as many packets as have times at or before `elapsed`.
 #[must_use]
-pub fn movie_packet(packets: &[Micros], length: Micros, elapsed: Micros) -> u64 {
+pub fn movie_packet(packets: &[Micros], length: Micros, elapsed: Micros, once: bool) -> u64 {
     if length == 0 {
         return 0;
     }
     let loops = elapsed / length;
     let since = elapsed % length;
     let shown = packets.partition_point(|&time| time <= since);
-    loops * packets.len() as u64 + shown as u64
+    let count = loops * packets.len() as u64 + shown as u64;
+    if once {
+        count.min(packets.len().saturating_sub(1) as u64)
+    } else {
+        count
+    }
 }
 
 impl Layer {
@@ -257,11 +240,11 @@ impl Scene {
         });
     }
 
-    /// Each drawn movie's texture with the frame it shows at `time` ([`movie_frame`]), counted from its start without
-    /// wrapping, and whether it plays once. A movie that plays once holds the
-    /// frame shown just before one period before its end: the last frame, or for a skip the frame drawn a period earlier.
+    /// Each drawn movie's texture with its clock at `time`, the time since its start, and whether it plays once. A
+    /// movie that plays once stops its clock one period before its end: the last packet shows from there, or for a
+    /// skip the packet drawn a period earlier.
     #[must_use]
-    pub fn movie_frames(&self, time: Micros) -> Vec<(TextureId, u64, bool)> {
+    pub fn movie_clocks(&self, time: Micros) -> Vec<(TextureId, Micros, bool)> {
         let old = self.overlap.iter().flat_map(|overlap| &overlap.old);
         self.layers
             .iter()
@@ -270,14 +253,13 @@ impl Scene {
                 Content::Movie {
                     tile,
                     start,
-                    first,
                     length,
                     once,
                 } => {
-                    let shown = movie_frame(time.saturating_sub(start), first);
-                    let last = movie_frame(length.saturating_sub(1_000_000 / MOVIE_FPS + 1), first);
-                    let shown = if once { shown.min(last) } else { shown };
-                    Some((tile.texture, shown, once))
+                    let clock = time.saturating_sub(start);
+                    let end = length.saturating_sub(1_000_000 / MOVIE_FPS + 1);
+                    let clock = if once { clock.min(end) } else { clock };
+                    Some((tile.texture, clock, once))
                 }
                 Content::Fill { .. } | Content::Picture(_) => None,
             })

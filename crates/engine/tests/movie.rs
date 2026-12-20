@@ -13,6 +13,10 @@ const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 const MOVIE: TextureId = TextureId(1);
 /// Ten movie frames at 30 a second.
 const LENGTH: u64 = 333_333;
+/// Their packet times: whole ms on the 30 a second grid.
+const PACKETS: [u64; 10] = [
+    0, 33_000, 67_000, 100_000, 133_000, 167_000, 200_000, 233_000, 267_000, 300_000,
+];
 
 struct OneMovie;
 
@@ -35,7 +39,6 @@ impl Pictures for OneMovie {
                     shown: [800, 600],
                 },
                 start: 0,
-                first: 0,
                 length: LENGTH,
                 once: false,
             },
@@ -97,7 +100,7 @@ fn exec() -> Exec {
 }
 
 /// Steps until the script ends, giving `input` before frame `at`; returns the frame the script ended on and the movie
-/// frame shown after it.
+/// packet shown after it.
 fn run(input: Option<(u64, Input)>, tags: &mut Tags) -> (u64, Vec<(TextureId, u64, bool)>) {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
@@ -110,7 +113,15 @@ fn run(input: Option<(u64, Input)>, tags: &mut Tags) -> (u64, Vec<(TextureId, u6
             engine.input(input, tags).unwrap();
         }
         engine.step(tags, &mut OneMovie).unwrap();
-        shown = engine.scene.movie_frames(engine::frame_time(engine.frame));
+        shown = engine
+            .scene
+            .movie_clocks(engine::frame_time(engine.frame))
+            .into_iter()
+            .map(|(texture, clock, once)| {
+                let packet = scene::movie_packet(&PACKETS, LENGTH, clock, once);
+                (texture, packet, once)
+            })
+            .collect();
     }
     assert_eq!(engine.missing, []);
     assert!(engine.natives.unknown.is_empty());

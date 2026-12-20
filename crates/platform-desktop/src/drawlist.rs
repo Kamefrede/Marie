@@ -68,13 +68,14 @@ impl Recorder {
     }
 
     /// Writes every requested time that frame `frame` shows. `list` is the frame's list, whose display pass holds
-    /// `scene_quads` scene quads and then the text's.
+    /// `scene_quads` scene quads and then the text's. `count` gives a movie texture's packet count at a clock.
     pub fn frame(
         &mut self,
         frame: u64,
         scene: &Scene,
         list: &DrawList,
         scene_quads: usize,
+        count: impl Fn(TextureId, u64, bool) -> Result<Option<u64>, String>,
         name: impl Fn(&Quad) -> Option<String>,
     ) -> Result<(), String> {
         let text = list
@@ -98,11 +99,12 @@ impl Recorder {
             {
                 display.quads.extend_from_slice(text);
             }
-            let movies: HashMap<TextureId, u64> = scene
-                .movie_frames(time)
-                .into_iter()
-                .map(|(texture, shown, _)| (texture, shown))
-                .collect();
+            let mut movies = HashMap::new();
+            for (texture, clock, once) in scene.movie_clocks(time) {
+                if let Some(shown) = count(texture, clock, once)? {
+                    movies.insert(texture, shown);
+                }
+            }
             trace::drawlist::write(&mut self.lines, frame, time, &at, |quad| {
                 let named = name(quad)?;
                 let Source::Texture(texture) = quad.source else {

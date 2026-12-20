@@ -50,7 +50,7 @@ mod vita {
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
     use scene::text::{FONT, GLYPHS_AHEAD, Labels, Window};
-    use scene::{Content, Layer, MOVIE_FPS, Tile, Tween};
+    use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
     use crate::spool::{Spool, Spooled};
@@ -72,7 +72,6 @@ mod vita {
     const CHUNK: u32 = 256 * 1024;
     /// Hardware showed a movie's first frame 486-613 ms after the open (art-bench session 3).
     const FIRST_FRAME_US: u64 = 2_000_000;
-    const MOVIE_FRAME_US: u64 = 1_000_000 / MOVIE_FPS;
     /// Bytes of a movie read first for its box headers. A faststart MP4 puts `moov` first; a longer one is read on to
     /// its end (`mv_11`'s `moov` ends at 2,311, `mv_01e`'s at 278,420).
     const MOVIE_HEAD: u64 = 64 * 1024;
@@ -123,8 +122,8 @@ mod vita {
         Text(String),
         /// A story picture's SVG directory and text when it is a story SVG, else `None`.
         Story(Option<(String, String)>),
-        /// A movie, its visible size and its length in microseconds.
-        Movie(Movie, (u32, u32), u64),
+        /// A movie, its visible size, its length and its video packet times in microseconds.
+        Movie(Movie, (u32, u32), u64, Vec<u64>),
         /// A whole PNG picture decoded into texture memory, rows as [`gfx::Renderer::upload`] lays them out, or
         /// with no place a mask.
         Rgba {
@@ -204,14 +203,14 @@ mod vita {
     }
 
     /// A movie layer's player. Its clock waits paused on the first frame until the layer's clock starts, so the
-    /// player's clock says which frame is decoded by when, and the layer's clock which frame is shown.
+    /// player's clock says which frame is decoded by when, and the layer's clock which packet is shown.
     struct Playing {
         movie: Movie,
         started: bool,
-        /// The shown frame's time counted over the loops played so far.
-        shown_us: u64,
-        /// The shown frame's own timestamp, which may restart with each loop.
-        last_ms: u64,
+        length: u64,
+        packets: Vec<u64>,
+        /// The shown packet's count over the loops played so far ([`scene::movie_packet`]).
+        shown: u64,
     }
 
     /// A movie waiting for its first frame.
@@ -219,6 +218,7 @@ mod vita {
         movie: Movie,
         size: (u32, u32),
         length: u64,
+        packets: Vec<u64>,
         opened_us: u64,
     }
 
@@ -265,7 +265,7 @@ mod vita {
         fn poll(&mut self, job: Job) -> Option<&Slot> {
             let started = process_time_us();
             while let Ok((key, decoded)) = self.done.try_recv() {
-                if let Ok(Decoded::Movie(movie, size, length)) = decoded {
+                if let Ok(Decoded::Movie(movie, size, length, packets)) = decoded {
                     let opened_us = process_time_us();
                     self.opening.insert(
                         key,
@@ -273,6 +273,7 @@ mod vita {
                             movie,
                             size,
                             length,
+                            packets,
                             opened_us,
                         },
                     );
@@ -353,13 +354,13 @@ mod vita {
             Ok(())
         }
 
-        /// Shows each movie's frame from `frames` (layer-clock slots at [`MOVIE_FPS`]): the next decoded frame is taken
-        /// once the slot's time is nearer it than the frame shown, at most one a frame, as the decoder hands a frame
-        /// back on each take while the GPU may still read the one before. A movie loops unless it plays once, set as
-        /// its clock starts: the engine marks a full-screen movie after the loader opened it.
-        fn play_movies(&mut self, frames: Vec<(TextureId, u64, bool)>) -> Result<(), String> {
+        /// Shows the packet each movie's clock in `clocks` names ([`scene::movie_packet`] over the file's `stts`
+        /// times): the next decoded frame is taken while the shown count is behind, at most one a frame, as the decoder
+        /// hands a frame back on each take while the GPU may still read the one before. A movie loops unless it plays
+        /// once, set as its clock starts: the engine marks a full-screen movie after the loader opened it.
+        fn play_movies(&mut self, clocks: Vec<(TextureId, u64, bool)>) -> Result<(), String> {
             self.open_movies();
-            for (texture, slot, once) in frames {
+            for (texture, clock, once) in clocks {
                 let Some(playing) = self.movies.get_mut(&texture) else {
                     continue;
                 };
@@ -373,20 +374,14 @@ mod vita {
                     playing.movie.resume().map_err(|error| error.to_string())?;
                     playing.started = true;
                 }
-                let wanted_us = slot * 1_000_000 / MOVIE_FPS;
-                if wanted_us + MOVIE_FRAME_US / 2 < playing.shown_us + MOVIE_FRAME_US {
+                let count = scene::movie_packet(&playing.packets, playing.length, clock, once);
+                if count <= playing.shown {
                     continue;
                 }
                 let Some(frame) = playing.movie.take_video() else {
                     continue;
                 };
-                // Whether a loop restarts the timestamps is unknown on hardware (Vita3K does not loop), so a step
-                // back counts as one frame: right for both, and for a first frame stamped after 0.
-                playing.shown_us += frame
-                    .timestamp_ms
-                    .checked_sub(playing.last_ms)
-                    .map_or(MOVIE_FRAME_US, |ms| ms * 1000);
-                playing.last_ms = frame.timestamp_ms;
+                playing.shown += 1;
                 self.renderer
                     .point_movie(Some(texture), &frame)
                     .map_err(|error| error.to_string())?;
@@ -426,9 +421,7 @@ mod vita {
                     .movie
                     .pause()
                     .map_err(|error| error.to_string())
-                    .and_then(|()| {
-                        self.make_movie(opening.movie, &first, opening.size, opening.length)
-                    })
+                    .and_then(|()| self.make_movie(opening, &first))
                     .map(|(bytes, slot)| {
                         self.residency
                             .insert(&key, bytes, slot.textures(), self.frame);
@@ -453,11 +446,16 @@ mod vita {
         /// A movie layer over `first`, playing from the layer's clock.
         fn make_movie(
             &mut self,
-            movie: Movie,
+            opening: Opening,
             first: &VideoFrame,
-            (width, height): (u32, u32),
-            length: u64,
         ) -> Result<(usize, Slot), String> {
+            let Opening {
+                movie,
+                size: (width, height),
+                length,
+                packets,
+                ..
+            } = opening;
             let (scale, offset) = engine::place_movie(to_f32(width), to_f32(height));
             let texture = self
                 .renderer
@@ -468,8 +466,9 @@ mod vita {
                 Playing {
                     movie,
                     started: false,
-                    shown_us: first.timestamp_ms * 1000,
-                    last_ms: first.timestamp_ms,
+                    length,
+                    packets,
+                    shown: 0,
                 },
             );
             // The tile spans the padded frame, placed by the movie's own size so its padding rows fall below it; the
@@ -488,7 +487,6 @@ mod vita {
                     content: Content::Movie {
                         tile,
                         start: 0,
-                        first: first.timestamp_ms * 1000,
                         length,
                         once: false,
                     },
@@ -990,9 +988,12 @@ mod vita {
             .ok_or_else(|| format!("{mp4}: no video track header"))?;
         let length = format::mp4::video_length(&head)
             .ok_or_else(|| format!("{mp4}: no video media header"))?;
+        let packets = format::mp4::video_packet_times(&head)
+            .filter(|packets| !packets.is_empty())
+            .ok_or_else(|| format!("{mp4}: no video sample times"))?;
         let storage = Archives::open(&[mp4]).map_err(|error| error.to_string())?;
         let movie = Movie::open(storage, 0, 0, len).map_err(|error| error.to_string())?;
-        Ok(Decoded::Movie(movie, size, length))
+        Ok(Decoded::Movie(movie, size, length, packets))
     }
 
     fn placed(
@@ -1636,7 +1637,7 @@ mod vita {
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
             loader.end_frame(frame, engine.textures());
-            loader.play_movies(engine.scene.movie_frames(engine::frame_time(frame)))?;
+            loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
             let stepped = process_time_us();
             let audio = std::mem::take(&mut engine.audio);
             if let Some(sound) = &sound {

@@ -2,7 +2,7 @@
 //! movie (research/movie-backend.md, loop flag per caller).
 
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use format::libp::Entry;
@@ -18,6 +18,7 @@ const CHUNK: u64 = 256 * 1024;
 const TAIL_US: u64 = 2_000_000;
 
 /// An archive entry read on demand, one decrypted [`CHUNK`] at a time, so a movie streams instead of being read whole.
+#[derive(Clone)]
 pub struct EntryReader {
     vfs: Arc<Vfs<Archives>>,
     entry: Entry,
@@ -75,29 +76,82 @@ impl Seek for EntryReader {
     }
 }
 
+/// A movie's video packet times, demuxed on demand by a reader of its own. The decode thread and the draw list ask
+/// the same table, and each demuxes as far as its question needs before the answer, so a count never depends on how
+/// far the other got.
+pub struct Packets<R: Read + Seek = EntryReader> {
+    file: MatroskaFile<R>,
+    video: u64,
+    scale: u64,
+    /// The loop period in microseconds: the file's stated duration, as the PC adds per loop.
+    pub length: u64,
+    times: Vec<u64>,
+    complete: bool,
+}
+
+impl<R: Read + Seek> Packets<R> {
+    /// How many packets a movie shows at `clock` ([`scene::movie_packet`]), and which packet that is.
+    pub fn count(&mut self, clock: u64, once: bool) -> Result<(u64, usize), String> {
+        let since = clock % self.length;
+        while !self.complete
+            && (clock >= self.length || self.times.last().is_none_or(|&time| time <= since))
+        {
+            match next_video(&mut self.file, self.video, self.scale)? {
+                Some((time, _)) => self.times.push(time),
+                None => self.complete = true,
+            }
+        }
+        let count = scene::movie_packet(&self.times, self.length, clock, once);
+        let packets = self.times.len() as u64;
+        let packet = if self.complete {
+            count % packets
+        } else {
+            count
+        };
+        Ok((
+            count,
+            usize::try_from(packet).map_err(|error| error.to_string())?,
+        ))
+    }
+}
+
+/// The next packet of track `video` in file order with its time in microseconds, none at the end.
+fn next_video<R: Read + Seek>(
+    file: &mut MatroskaFile<R>,
+    video: u64,
+    scale: u64,
+) -> Result<Option<(u64, Vec<u8>)>, String> {
+    let mut frame = Frame::default();
+    while file
+        .next_frame(&mut frame)
+        .map_err(|error| error.to_string())?
+    {
+        if frame.track == video {
+            return Ok(Some((frame.timestamp * scale, frame.data)));
+        }
+    }
+    Ok(None)
+}
+
 pub struct Movie<R: Read + Seek = EntryReader> {
     file: MatroskaFile<R>,
     video: u64,
-    /// Nanoseconds per Matroska timestamp unit, over 1000: the factor to microseconds.
     scale: u64,
-    /// The movie's length and loop period in microseconds: the last packet's time plus one frame.
-    pub period: u64,
-    /// The first packet's time in microseconds.
-    pub first: u64,
+    pub packets: Arc<Mutex<Packets<R>>>,
     decoder: vp8_decoder::Decoder,
-    /// The next video packet and its presentation time in microseconds, demuxed but not decoded yet.
-    pending: Option<(u64, Vec<u8>)>,
-    /// The time of the packet decoded last.
-    decoded: Option<u64>,
+    /// The next video packet's index in the file and its data, demuxed but not decoded yet.
+    pending: Option<(usize, Vec<u8>)>,
+    /// The index of the packet decoded last.
+    decoded: Option<usize>,
     pub width: u32,
     pub height: u32,
 }
 
-impl<R: Read + Seek> Movie<R> {
-    /// Opens the video track of a `WebM` and decodes its first frame into `rgba`. Reads the headers, the cues, the
+impl<R: Read + Seek + Clone> Movie<R> {
+    /// Opens the video track of a `WebM` and decodes its first packet into `rgba`. Reads the headers, the cues, the
     /// last clusters (for the length) and the first packet: never the whole file.
     pub fn open(reader: R, rgba: &mut Vec<u8>) -> Result<Self, String> {
-        let mut file = MatroskaFile::open(reader).map_err(|error| error.to_string())?;
+        let mut file = MatroskaFile::open(reader.clone()).map_err(|error| error.to_string())?;
         let track = file
             .tracks()
             .iter()
@@ -111,87 +165,90 @@ impl<R: Read + Seek> Movie<R> {
         let duration = file.info().duration().unwrap_or(0.0);
         // A stated duration is a float of whole timestamp units; truncation only moves the scan's start.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let tail = (duration as u64).saturating_sub(TAIL_US / scale);
-        file.seek(tail).map_err(|error| error.to_string())?;
+        let stated = duration as u64;
+        file.seek(stated.saturating_sub(TAIL_US / scale))
+            .map_err(|error| error.to_string())?;
         let mut last = None;
-        let mut frame = Frame::default();
-        while file
-            .next_frame(&mut frame)
-            .map_err(|error| error.to_string())?
-        {
-            if frame.track == video {
-                last = Some(frame.timestamp * scale);
-            }
+        while let Some((time, _)) = next_video(&mut file, video, scale)? {
+            last = Some(time);
         }
-        let period = last.ok_or("no video frames")? + 1_000_000 / MOVIE_FPS;
+        let last = last.ok_or("no video frames")?;
+        let stated = stated * scale;
+        let length = if stated > last {
+            stated
+        } else {
+            last + 1_000_000 / MOVIE_FPS
+        };
+        let packets = Packets {
+            file: MatroskaFile::open(reader).map_err(|error| error.to_string())?,
+            video,
+            scale,
+            length,
+            times: Vec::new(),
+            complete: false,
+        };
         let mut movie = Self {
             file,
             video,
             scale,
-            period,
-            first: 0,
+            packets: Arc::new(Mutex::new(packets)),
             decoder: vp8_decoder::Decoder::new(),
             pending: None,
             decoded: None,
             width: 0,
             height: 0,
         };
-        movie.rewind()?;
-        movie.first = movie.pending.as_ref().map_or(0, |(at, _)| *at);
-        movie.show(0, rgba)?;
+        movie.decode(0, rgba)?;
         Ok(movie)
     }
+}
 
+impl<R: Read + Seek> Movie<R> {
     /// Starts again from the first packet with a fresh decoder.
     fn rewind(&mut self) -> Result<(), String> {
         self.file.seek(0).map_err(|error| error.to_string())?;
         self.decoder = vp8_decoder::Decoder::new();
         self.decoded = None;
-        self.pending = self.demux()?;
+        self.pending =
+            next_video(&mut self.file, self.video, self.scale)?.map(|(_, data)| (0, data));
         Ok(())
     }
 
-    /// The next video packet in file order, none at the end.
-    fn demux(&mut self) -> Result<Option<(u64, Vec<u8>)>, String> {
-        let mut frame = Frame::default();
-        while self
-            .file
-            .next_frame(&mut frame)
-            .map_err(|error| error.to_string())?
-        {
-            if frame.track == self.video {
-                return Ok(Some((frame.timestamp * self.scale, frame.data)));
-            }
-        }
-        Ok(None)
+    /// Decodes the packet the movie shows at `clock` into `rgba` and returns its count ([`Packets::count`]), and
+    /// whether `rgba` holds a new picture: false when that packet was the one decoded last.
+    pub fn show(
+        &mut self,
+        clock: u64,
+        once: bool,
+        rgba: &mut Vec<u8>,
+    ) -> Result<(u64, bool), String> {
+        let (count, packet) = self
+            .packets
+            .lock()
+            .map_err(|_| "a movie's packet table was poisoned")?
+            .count(clock, once)?;
+        Ok((count, self.decode(packet, rgba)?))
     }
 
-    /// Decodes the packet shown at movie frame `slot` ([`MOVIE_FPS`] a second, looping) into `rgba`. False when
-    /// that packet was the last one decoded, leaving `rgba` as it is. Steps forward from the last packet decoded, and
-    /// restarts from the first when the packet lies behind it.
-    pub fn show(&mut self, slot: u64, rgba: &mut Vec<u8>) -> Result<bool, String> {
-        let time = slot * 1_000_000 / MOVIE_FPS % self.period;
-        // Matroska stores milliseconds, so a frame's time is rounded either way; the packet nearest the slot wins.
-        let until = time + 1_000_000 / MOVIE_FPS / 2;
-        if self.decoded.is_some_and(|at| at > until) {
-            self.rewind()?;
-        }
-        if self.pending.as_ref().is_none_or(|(at, _)| *at > until) && self.decoded.is_some() {
+    /// Decodes packet `index` into `rgba`, stepping forward from the packet decoded last, or from the first when
+    /// `index` lies behind it. False when `index` was the packet decoded last.
+    fn decode(&mut self, index: usize, rgba: &mut Vec<u8>) -> Result<bool, String> {
+        if self.decoded == Some(index) {
             return Ok(false);
         }
+        if self.decoded.is_none_or(|decoded| decoded > index) {
+            self.rewind()?;
+        }
         loop {
-            let (at, packet) = self.pending.take().ok_or("no video frames")?;
+            let (at, packet) = self.pending.take().ok_or("past the last video packet")?;
             self.decoded = Some(at);
-            self.pending = self.demux()?;
+            self.pending =
+                next_video(&mut self.file, self.video, self.scale)?.map(|(_, data)| (at + 1, data));
             let picture = self
                 .decoder
                 .decode(&packet)
-                .map_err(|error| format!("packet at {at} us: {error:?}"))?;
-            if self
-                .pending
-                .as_ref()
-                .is_some_and(|(next, _)| *next <= until)
-            {
+                .map_err(|error| format!("packet {at}: {error:?}"))?;
+            if at < index {
                 continue;
             }
             let picture = picture.ok_or("a hidden frame")?;
@@ -226,26 +283,32 @@ fn to_rgba(picture: &vp8_decoder::Picture<'_>, rgba: &mut Vec<u8>) {
     }
 }
 
-/// A [`Movie`] decoded on its own thread, one movie frame ahead of the frame thread, which only uploads.
+/// A [`Movie`] decoded on its own thread, one draw ahead of the frame thread, which only uploads.
 pub struct Player {
-    requests: mpsc::Sender<(u64, Vec<u8>)>,
+    requests: mpsc::Sender<Request>,
     frames: mpsc::Receiver<Decoded>,
-    /// The slot the thread is decoding ahead.
-    ahead: Option<u64>,
+    packets: Arc<Mutex<Packets>>,
+    /// The clock the thread is decoding ahead.
+    ahead: Option<(u64, bool)>,
+    /// The clock shown last.
+    shown: Option<u64>,
     spare: Vec<u8>,
 }
 
-/// A slot's frame, the buffer it was decoded into, and whether the buffer holds a new picture.
-type Decoded = (u64, Result<bool, String>, Vec<u8>);
+/// A clock to decode, whether the movie plays once, and the buffer to decode into.
+type Request = (u64, bool, Vec<u8>);
+/// A clock's packet count, whether the buffer holds a new picture, and the buffer.
+type Decoded = (u64, Result<(u64, bool), String>, Vec<u8>);
 
 impl Player {
     pub fn start(mut movie: Movie) -> Self {
-        let (requests, queue) = mpsc::channel::<(u64, Vec<u8>)>();
+        let packets = Arc::clone(&movie.packets);
+        let (requests, queue) = mpsc::channel::<Request>();
         let (decoded, frames) = mpsc::channel();
         thread::spawn(move || {
-            while let Ok((slot, mut rgba)) = queue.recv() {
-                let shown = movie.show(slot, &mut rgba);
-                if decoded.send((slot, shown, rgba)).is_err() {
+            while let Ok((clock, once, mut rgba)) = queue.recv() {
+                let shown = movie.show(clock, once, &mut rgba);
+                if decoded.send((clock, shown, rgba)).is_err() {
                     return;
                 }
             }
@@ -253,44 +316,63 @@ impl Player {
         Self {
             requests,
             frames,
+            packets,
             ahead: None,
+            shown: None,
             spare: Vec::new(),
         }
     }
 
-    /// Hands `upload` movie frame `slot` when it differs from the frame shown last, then starts decoding the next
-    /// slot. Waits for the thread when the slot was not the one decoded ahead, so the shown frame never depends on
-    /// timing.
+    /// Hands `upload` the packet shown at `clock` when it differs from the packet shown last, then starts decoding
+    /// the clock one draw later. Waits for the thread when `clock` was not the one decoded ahead, so the shown
+    /// packet never depends on timing. Returns the packet count ([`Packets::count`]).
     pub fn show(
         &mut self,
-        slot: u64,
+        clock: u64,
+        once: bool,
         upload: impl FnOnce(&[u8]) -> Result<(), String>,
-    ) -> Result<(), String> {
-        if self.ahead != Some(slot) {
-            self.request(slot)?;
+    ) -> Result<u64, String> {
+        if self.ahead != Some((clock, once)) {
+            self.request(clock, once)?;
         }
-        let rgba = loop {
+        let (count, rgba) = loop {
             let (decoded, shown, rgba) =
                 self.frames.recv().map_err(|_| "the movie thread stopped")?;
-            if decoded == slot {
-                if shown? {
+            if decoded == clock {
+                let (count, new) = shown?;
+                if new {
                     upload(&rgba)?;
                 }
-                break rgba;
+                break (count, rgba);
             }
             self.spare = rgba;
         };
-        self.request(slot + 1)?;
         self.spare = rgba;
-        Ok(())
+        let step = self
+            .shown
+            .and_then(|shown| clock.checked_sub(shown))
+            .filter(|&step| step > 0)
+            .unwrap_or(1_000_000 / MOVIE_FPS);
+        self.shown = Some(clock);
+        self.request(clock + step, once)?;
+        Ok(count)
     }
 
-    fn request(&mut self, slot: u64) -> Result<(), String> {
+    /// The packet count at `clock` ([`Packets::count`]), demuxing here what the thread has not demuxed yet.
+    pub fn count(&self, clock: u64, once: bool) -> Result<u64, String> {
+        let mut packets = self
+            .packets
+            .lock()
+            .map_err(|_| "a movie's packet table was poisoned")?;
+        Ok(packets.count(clock, once)?.0)
+    }
+
+    fn request(&mut self, clock: u64, once: bool) -> Result<(), String> {
         let rgba = core::mem::take(&mut self.spare);
         self.requests
-            .send((slot, rgba))
+            .send((clock, once, rgba))
             .map_err(|_| "the movie thread stopped")?;
-        self.ahead = Some(slot);
+        self.ahead = Some((clock, once));
         Ok(())
     }
 }
@@ -304,11 +386,11 @@ mod tests {
 
     use matroska_demuxer::{Frame, MatroskaFile, TrackType};
     use res::Source as _;
-    use scene::MOVIE_FPS;
 
-    use super::{EntryReader, Movie, to_rgba};
+    use super::{EntryReader, Movie, TAIL_US, to_rgba};
 
     /// Counts the bytes the demuxer reads.
+    #[derive(Clone)]
     struct Counted(Cursor<Vec<u8>>, Arc<AtomicU64>);
 
     impl Read for Counted {
@@ -325,9 +407,9 @@ mod tests {
         }
     }
 
-    /// The movie as the desktop played it before streaming: every video packet demuxed, then decoded up to the packet
-    /// nearest each slot.
-    fn whole_file(webm: &[u8], slot: u64) -> Vec<u8> {
+    /// The movie as the whole-file demux plays it: every video packet demuxed, then the count at `clock`
+    /// ([`scene::movie_packet`] over the file's stated duration) and the packet it names, decoded from the first.
+    fn whole_file(webm: &[u8], clock: u64, once: bool) -> (u64, Vec<u8>) {
         let mut file = MatroskaFile::open(Cursor::new(webm)).unwrap();
         let track = file
             .tracks()
@@ -336,6 +418,8 @@ mod tests {
             .unwrap();
         let video = track.track_number().get();
         let scale = file.info().timestamp_scale().get() / 1000;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let length = file.info().duration().unwrap() as u64 * scale;
         let mut packets = Vec::new();
         let mut frame = Frame::default();
         while file.next_frame(&mut frame).unwrap() {
@@ -343,11 +427,9 @@ mod tests {
                 packets.push((frame.timestamp * scale, core::mem::take(&mut frame.data)));
             }
         }
-        let period = packets.last().unwrap().0 + 1_000_000 / MOVIE_FPS;
-        let time = slot * 1_000_000 / MOVIE_FPS % period;
-        let target = packets
-            .partition_point(|(at, _)| *at <= time + 1_000_000 / MOVIE_FPS / 2)
-            .saturating_sub(1);
+        let times: Vec<u64> = packets.iter().map(|(at, _)| *at).collect();
+        let count = scene::movie_packet(&times, length, clock, once);
+        let target = usize::try_from(count % times.len() as u64).unwrap();
         let mut decoder = vp8_decoder::Decoder::new();
         let mut rgba = Vec::new();
         for (index, (_, packet)) in packets.iter().enumerate().take(target + 1) {
@@ -356,20 +438,34 @@ mod tests {
                 to_rgba(&picture.unwrap(), &mut rgba);
             }
         }
-        rgba
+        (count, rgba)
     }
 
-    /// Movie start (row 60): opening a movie reads a sliver of the file, not all of it, and plays the frames the
-    /// whole-file demux played, across a restart and a loop. Needs the PC game folder:
+    /// Movie start (row 60) and movie packets (row 66): opening a movie reads a sliver of the file, not all of it;
+    /// each clock then shows the count and packet the whole-file table gives, across a restart and a loop, and the
+    /// draw list's count, demuxed on its own ahead of the decoder, agrees. Needs the PC game folder:
     /// `MARIE_PC=<folder with data1-4.dat> cargo test -p platform-desktop --release -- --ignored movie_streams`.
     #[test]
     #[ignore = "needs the game files"]
     fn movie_streams_and_plays_the_whole_file_frames() {
         let pc = PathBuf::from(std::env::var_os("MARIE_PC").expect("set MARIE_PC"));
         let vfs = Arc::new(crate::archives::mount(&pc.join("data4.dat"), Some(&pc)).unwrap());
-        for (name, slots) in [
-            ("mv_10", &[0, 1, 2, 45, 89, 3, 95][..]),
-            ("mv_01e", &[0, 1, 300, 2][..]),
+        for (name, once, clocks) in [
+            (
+                "mv_10",
+                false,
+                &[0, 33_333, 66_667, 1_500_000, 2_966_667, 100_000, 3_166_667][..],
+            ),
+            (
+                "mv_11",
+                false,
+                &[0, 66_999, 67_000, 6_000_000, 6_033_000, 6_100_000, 200_000][..],
+            ),
+            (
+                "mv_01e",
+                true,
+                &[0, 3_000, 10_000_000, 36_000, 275_970_666][..],
+            ),
         ] {
             let path = format!("data/picture/event/{name}.webm");
             let entry = vfs.lookup(&path).unwrap();
@@ -380,22 +476,35 @@ mod tests {
             let size = webm.len() as u64;
             let mut rgba = Vec::new();
             let read = Arc::new(AtomicU64::new(0));
-            Movie::open(
+            let opened = Movie::open(
                 Counted(Cursor::new(webm.clone()), Arc::clone(&read)),
                 &mut rgba,
             )
             .unwrap();
+            let length = opened.packets.lock().unwrap().length;
             let read = read.load(Ordering::Relaxed);
+            // The length comes from the last TAIL_US of packets, so a movie under 4 tails long reads a quarter by design.
             assert!(
-                read * 4 < size || size < 1_000_000,
+                read * 4 < size || size < 1_000_000 || length < 4 * TAIL_US,
                 "{name}: open read {read} of {size} bytes"
             );
             let mut movie =
                 Movie::open(EntryReader::new(Arc::clone(&vfs), entry), &mut rgba).unwrap();
-            assert_eq!(rgba, whole_file(&webm, 0), "{name} frame 0");
-            for &slot in slots {
-                movie.show(slot, &mut rgba).unwrap();
-                assert_eq!(rgba, whole_file(&webm, slot), "{name} slot {slot}");
+            let draw_list =
+                Movie::open(EntryReader::new(Arc::clone(&vfs), entry), &mut Vec::new()).unwrap();
+            for &clock in clocks {
+                let (expected, picture) = whole_file(&webm, clock, once);
+                let drawn = draw_list
+                    .packets
+                    .lock()
+                    .unwrap()
+                    .count(clock, once)
+                    .unwrap()
+                    .0;
+                assert_eq!(drawn, expected, "{name} draw list count at {clock} us");
+                let (count, _) = movie.show(clock, once, &mut rgba).unwrap();
+                assert_eq!(count, expected, "{name} count at {clock} us");
+                assert_eq!(rgba, picture, "{name} packet at {clock} us");
             }
         }
     }

@@ -1,5 +1,5 @@
-//! A `<cg>` movie: one texture drawn like a one-tile picture, its frame counted at 30 a second from the layer's start,
-//! and still counted while an overlap fades it out as the old picture.
+//! A `<cg>` movie: one texture drawn like a one-tile picture, its clock running from the layer's start, and still
+//! running while an overlap fades it out as the old picture.
 
 use gfx::{CaptureSlot, Source, TextureId};
 use scene::{Content, Layer, Scene, Tile, Tween};
@@ -19,7 +19,6 @@ const fn movie(start: u64) -> Layer {
                 shown: [800, 600],
             },
             start: 0,
-            first: 0,
             length: 60 * FRAME,
             once: false,
         },
@@ -33,15 +32,18 @@ const fn movie(start: u64) -> Layer {
 }
 
 #[test]
-fn counts_frames_from_the_layer_start_and_draws_one_quad() {
+fn runs_its_clock_from_the_layer_start_and_draws_one_quad() {
     let scene = Scene {
         white: TextureId(0),
         layers: vec![movie(100 * FRAME)],
         overlap: None,
     };
-    assert_eq!(scene.movie_frames(99 * FRAME), vec![(MOVIE, 1, false)]);
-    assert_eq!(scene.movie_frames(100 * FRAME), vec![(MOVIE, 1, false)]);
-    assert_eq!(scene.movie_frames(150 * FRAME), vec![(MOVIE, 50, false)]);
+    assert_eq!(scene.movie_clocks(99 * FRAME), vec![(MOVIE, 0, false)]);
+    assert_eq!(scene.movie_clocks(100 * FRAME), vec![(MOVIE, 0, false)]);
+    assert_eq!(
+        scene.movie_clocks(150 * FRAME),
+        vec![(MOVIE, 50 * FRAME, false)]
+    );
     let list = scene.frame(150 * FRAME);
     assert_eq!(list.passes[0].quads.len(), 1);
     assert_eq!(list.passes[0].quads[0].source, Source::Texture(MOVIE));
@@ -55,11 +57,14 @@ fn keeps_counting_while_an_overlap_replaces_it() {
         overlap: None,
     };
     scene.begin_overlap(30 * FRAME, 30 * FRAME, CaptureSlot(0), None);
-    assert_eq!(scene.movie_frames(40 * FRAME), vec![(MOVIE, 41, false)]);
+    assert_eq!(
+        scene.movie_clocks(40 * FRAME),
+        vec![(MOVIE, 40 * FRAME, false)]
+    );
 }
 
 #[test]
-fn a_movie_played_once_holds_its_last_frame_from_its_end() {
+fn a_movie_played_once_stops_its_clock_a_period_before_its_end() {
     let mut layer = movie(100 * FRAME);
     layer.play_once();
     assert_eq!(layer.movie_end(), Some(160 * FRAME));
@@ -68,30 +73,20 @@ fn a_movie_played_once_holds_its_last_frame_from_its_end() {
         layers: vec![layer],
         overlap: None,
     };
-    assert_eq!(scene.movie_frames(159 * FRAME), vec![(MOVIE, 59, true)]);
-    assert_eq!(scene.movie_frames(200 * FRAME), vec![(MOVIE, 59, true)]);
+    let held = 59 * FRAME - 1;
+    assert_eq!(
+        scene.movie_clocks(158 * FRAME),
+        vec![(MOVIE, 58 * FRAME, true)]
+    );
+    assert_eq!(scene.movie_clocks(159 * FRAME), vec![(MOVIE, held, true)]);
+    assert_eq!(scene.movie_clocks(200 * FRAME), vec![(MOVIE, held, true)]);
 
     scene.layers[0].end_movie(120 * FRAME);
     assert_eq!(scene.layers[0].movie_end(), Some(120 * FRAME));
-    assert_eq!(scene.movie_frames(200 * FRAME), vec![(MOVIE, 20, true)]);
-}
-
-/// The PC's frame at each draw (row 66): it uploads frame k + 1 when its clock reaches frame k's whole-millisecond
-/// time, so a frame shows one period early. `mv_01e`'s upload times are 3, 36, 70 and 103 ms; `mv_11`'s start at 0.
-#[test]
-fn shows_each_frame_from_the_time_of_the_frame_before_as_the_pc_does() {
-    let frames = |times: &[u64], first| -> Vec<u64> {
-        times
-            .iter()
-            .map(|&us| scene::movie_frame(us, first))
-            .collect()
-    };
-    let mv_01e = [
-        0, 2_900, 3_000, 35_900, 36_000, 69_900, 70_000, 102_900, 103_000, 136_000,
-    ];
-    assert_eq!(frames(&mv_01e, 3_000), [0, 0, 1, 1, 2, 2, 3, 3, 4, 5]);
-    let mv_11 = [0, 32_900, 33_000, 66_900, 67_000, 100_000];
-    assert_eq!(frames(&mv_11, 0), [1, 1, 2, 2, 3, 4]);
+    assert_eq!(
+        scene.movie_clocks(200 * FRAME),
+        vec![(MOVIE, 19 * FRAME - 1, true)]
+    );
 }
 
 /// A movie's packet table from `tests/packets`: its duration and its packet times, in us.
@@ -106,19 +101,19 @@ fn packets(name: &str) -> (u64, Vec<u64>) {
     (length, ms.collect())
 }
 
-/// Row 66: on `mv_01e` (8,280 packets on the rounded 30 a second grid from 3 ms) the packet rule shows what the grid
-/// rule showed at every millisecond, which matched the PC on every draw but its decode delay.
+/// Row 66: on `mv_01e` (8,280 packets on the rounded 30 a second grid from 3 ms) each packet shows from the time of
+/// the one before, as the PC's uploads at 3, 36, 70 and 103 ms showed; played once, it holds its last packet.
 #[test]
-fn mv_01e_packet_times_show_what_the_grid_showed() {
+fn mv_01e_shows_each_packet_from_the_time_of_the_one_before() {
     let (length, times) = packets("mv_01e");
     assert_eq!(times.len(), 8_280);
-    for us in (0..times[times.len() - 1]).step_by(1_000) {
-        assert_eq!(
-            scene::movie_packet(&times, length, us),
-            scene::movie_frame(us, 3_000),
-            "at {us} us"
-        );
-    }
+    let shown = |us| scene::movie_packet(&times, length, us, true);
+    let draws = [
+        0, 2_900, 3_000, 35_900, 36_000, 69_900, 70_000, 102_900, 103_000, 136_000,
+    ];
+    assert_eq!(draws.map(shown), [0, 0, 1, 1, 2, 2, 3, 3, 4, 5]);
+    assert_eq!(shown(length - 1_000_000 / 30 - 1), 8_279);
+    assert_eq!(shown(10 * length), 8_279);
 }
 
 /// Row 66: `mv_11` (180 packets, an empty 33 ms slot, 6,033 ms long) shows what the PC's never-restarting stream shows:
@@ -132,9 +127,13 @@ fn mv_11_loops_on_its_own_packet_times_as_the_pc_does() {
         .collect();
     for us in (0..2 * length).step_by(500) {
         let pc = stream.partition_point(|&time| time <= us) as u64;
-        assert_eq!(scene::movie_packet(&times, length, us), pc, "at {us} us");
+        assert_eq!(
+            scene::movie_packet(&times, length, us, false),
+            pc,
+            "at {us} us"
+        );
     }
-    let shown = |us| scene::movie_packet(&times, length, us);
+    let shown = |us| scene::movie_packet(&times, length, us, false);
     assert_eq!([shown(0), shown(66_999), shown(67_000)], [1, 1, 2]);
     assert_eq!(
         [shown(6_000_000), shown(6_033_000), shown(6_100_000)],

@@ -273,7 +273,11 @@ impl Loader {
                 .renderer
                 .upload(first.width, first.height, &first.rgba)?;
             self.names.insert(texture, first.name.clone());
-            let (first_us, length) = (movie.first, movie.period);
+            let length = movie
+                .packets
+                .lock()
+                .map_err(|_| "a movie's packet table was poisoned")?
+                .length;
             self.movies.insert(texture, Player::start(movie));
             Content::Movie {
                 tile: Tile {
@@ -285,7 +289,6 @@ impl Loader {
                     shown: [first.width, first.height],
                 },
                 start: 0,
-                first: first_us,
                 length,
                 once: false,
             }
@@ -318,14 +321,14 @@ impl Loader {
         Ok(Slot::Layer(layer))
     }
 
-    /// Writes each movie's frame from `frames` into its texture, when the texture holds another.
-    fn play_movies(&mut self, frames: Vec<(TextureId, u64, bool)>) -> Result<(), String> {
-        for (texture, frame, _) in frames {
+    /// Writes the packet each movie shows at its clock in `clocks` into its texture, when the texture holds another.
+    fn play_movies(&mut self, clocks: Vec<(TextureId, u64, bool)>) -> Result<(), String> {
+        for (texture, clock, once) in clocks {
             let Some(player) = self.movies.get_mut(&texture) else {
                 continue;
             };
             let renderer = &mut self.renderer;
-            player.show(frame, |rgba| renderer.update(texture, rgba))?;
+            player.show(clock, once, |rgba| renderer.update(texture, rgba))?;
         }
         Ok(())
     }
@@ -862,7 +865,7 @@ fn run(
         let mut list = engine.step(&mut writer, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
-        loader.play_movies(engine.scene.movie_frames(engine::frame_time(frame)))?;
+        loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
         sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
         let scene_quads = list
@@ -873,7 +876,14 @@ fn run(
         text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         if let Some(recorder) = &mut recorder {
             let glyphs = text.glyph_codes();
-            recorder.frame(frame, &engine.scene, &list, scene_quads, |quad| {
+            let movies = &loader.movies;
+            let count = |texture, clock, once| {
+                movies
+                    .get(&texture)
+                    .map(|player: &Player| player.count(clock, once))
+                    .transpose()
+            };
+            recorder.frame(frame, &engine.scene, &list, scene_quads, count, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
             })?;
         }
