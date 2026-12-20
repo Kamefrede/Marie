@@ -616,6 +616,49 @@ fn merge_tiles(frame: &mut Frame) {
     frame.quads = out;
 }
 
+/// Left, top, right, bottom with left <= right and top <= bottom: mirrored layers log right < left.
+const fn ordered(rect: [f64; 4]) -> [f64; 4] {
+    [
+        rect[0].min(rect[2]),
+        rect[1].min(rect[3]),
+        rect[0].max(rect[2]),
+        rect[1].max(rect[3]),
+    ]
+}
+
+/// Whether nothing drawn before `quad` shows through it: a clear, a draw with blending off, or an untextured fill at
+/// full alpha. A textured quad at full alpha does not count: its texels may be transparent.
+fn opaque(quad: &Quad) -> bool {
+    match quad.kind {
+        Kind::Clear => true,
+        _ if quad.blend.is_some_and(|blend| blend[0] == 0) => true,
+        Kind::Fill => quad.fill.is_some_and(|fill| fill >> 24 == 0xff),
+        _ => false,
+    }
+}
+
+/// Drops the quads a later opaque quad covers whole: they cannot show, so they are not differences. A frame's own
+/// clear is kept, since every frame starts with one.
+fn drop_hidden(frame: &mut Frame) {
+    let covers: Vec<Option<[f64; 4]>> = frame
+        .quads
+        .iter()
+        .map(|quad| quad.dest.filter(|_| opaque(quad)).map(ordered))
+        .collect();
+    let mut at = 0;
+    frame.quads.retain(|quad| {
+        let index = at;
+        at += 1;
+        let Some(dest) = quad.dest.map(ordered) else {
+            return true;
+        };
+        let hidden = covers[index + 1..].iter().flatten().any(|cover| {
+            cover[0] <= dest[0] && cover[1] <= dest[1] && cover[2] >= dest[2] && cover[3] >= dest[3]
+        });
+        quad.kind == Kind::Clear || !hidden
+    });
+}
+
 fn first_drawing_us(frames: &[Frame]) -> Option<i64> {
     frames
         .iter()
@@ -937,8 +980,9 @@ struct Loaded {
 }
 
 fn load(pc_path: &Path, marie_path: &Path, trace: Option<&Path>) -> Result<Loaded, String> {
-    let (pc, pc_calls) = read_pc(pc_path)?;
-    let marie = read_marie(marie_path)?;
+    let (mut pc, pc_calls) = read_pc(pc_path)?;
+    let mut marie = read_marie(marie_path)?;
+    pc.iter_mut().chain(&mut marie).for_each(drop_hidden);
     let anchors = match trace {
         Some(trace) => anchors(&pc_calls, &read_marie_calls(trace)?),
         None => Vec::new(),
@@ -1181,6 +1225,49 @@ mod tests {
         );
         let pairs = aligned(&pc_frames, &marie_frames, &[], None).unwrap_or_default();
         assert_eq!(pairs, [(1, 0, String::new())]);
+    }
+
+    /// A picture under a later opaque full-screen fill cannot show: marie drawing it where the PC does not is no
+    /// difference. A fill at partial alpha, or one that leaves an edge of the picture out, hides nothing.
+    #[test]
+    fn quads_a_later_opaque_quad_covers_are_not_differences() {
+        let pc = write(
+            "pc-hidden.jsonl",
+            &[
+                r#"{"ev":"dl_draw","frame":1,"order":1,"call":"clear","ret":"0x517106","color":"0xff000000","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_draw","frame":1,"order":2,"call":"dpup","ret":"0x5101d2","fvf":"0x44","blend":[1,5,6,1],"v":[[0,0,0,1,"0xff000000",0,0],[1280,0,0,1,"0xff000000",0,0],[1280,720,0,1,"0xff000000",0,0],[0,720,0,1,"0xff000000",0,0]]}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1000,"quads":0}"#,
+            ],
+        );
+        let marie = |name: &str, fill: &str, right: u32| {
+            let fill_quad = format!(
+                r#"{{"ev":"dl_quad","frame":0,"order":1,"target":"display","dest":[0,0,{right},720],"src":[0,0,1,1],"texture":"fill","fill":"{fill}","blend":[1,5,6,1]}}"#
+            );
+            write(
+                name,
+                &[
+                    r#"{"ev":"dl_clear","frame":0,"target":"display","color":"0xff000000","rect":null}"#,
+                    r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[264,12,1020,352],"src":[0,0,1,1],"texture":"png:title.png","fill":"0xffffffff","blend":[1,5,6,1]}"#,
+                    &fill_quad,
+                    r#"{"ev":"dl_frame","frame":0,"ms":1000,"quads":2}"#,
+                ],
+            )
+        };
+        let findings = |marie_path: &Path| {
+            let Loaded { pc, marie, .. } = load(&pc, marie_path, None).unwrap_or_default();
+            diff_frame(&pc[0], &marie[0])
+        };
+        assert_eq!(
+            findings(&marie("marie-hidden.jsonl", "0xff000000", 1280)),
+            Vec::<String>::new()
+        );
+        let only_in_marie =
+            "picture: only in marie, png:title.png at [264.0, 12.0, 1020.0, 352.0]".to_owned();
+        assert!(
+            findings(&marie("marie-translucent.jsonl", "0x80000000", 1280))
+                .contains(&only_in_marie)
+        );
+        assert!(findings(&marie("marie-short.jsonl", "0xff000000", 1000)).contains(&only_in_marie));
     }
 
     /// A frame of the PC's movie, with its frame clear and a capture clear, against marie's same movie one frame on.

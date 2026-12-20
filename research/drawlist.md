@@ -164,6 +164,10 @@ the key: frame counts differ by machine.
 - Colour and alpha: 1/255 steps of the ARGB words.
 - Order: the sequence of quads in a frame, compared as a list; an insertion or a swap is one finding.
 - Blend: the four blend states, compared exactly.
+- Hidden quads: a quad that a later quad in the same frame covers whole, where that later quad is opaque (a clear,
+  blending off, or an untextured fill at alpha 255), cannot show and is dropped on both sides before pairing. A
+  textured quad never hides: its texels may be transparent. On mask-fix-6 diff-2 this removed 13 PC quads and 8 spans
+  (title pictures under the PC's black fill at 7,044 ms; the window plate under a full-screen fill at 11,553 and 56,253).
 
 ## What marie writes (part 3)
 
