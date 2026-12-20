@@ -2,7 +2,9 @@
 //! (research/drawlist.md). A time's list is the scene of the last frame at or before it, drawn at the time itself;
 //! the text the frame drew is laid over it, the message window's art and page text faded for the time. A time may
 //! name the two tween passes before it, `ms@prev@prevprev`, as `drawlist-diff --times` prints the PC's: the window's
-//! elements land two passes late. A pass not named is one engine frame before the time or pass after it.
+//! elements land two passes late. A pass not named is one engine frame before the time or pass after it. A fourth
+//! value names the time the page's reveal is sampled at, the PC's reveal clock for that frame (`dl_frame`'s `now`); not
+//! named, the time of the frame the time shows, as the live engine samples it.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -25,17 +27,20 @@ pub struct Shown<'a, S, W> {
 
 pub struct Recorder {
     out: BufWriter<File>,
-    /// Requested engine times in us, ascending, each followed by the times of the two tween passes before it.
-    times: Vec<[u64; 3]>,
+    /// Requested engine times in us, ascending, each followed by the times of the two tween passes before it and the
+    /// page reveal's time.
+    times: Vec<[u64; 4]>,
     next: usize,
     lines: String,
 }
 
 /// Engine times in us from `ms,ms,...` (each ms may carry a fraction, as `drawlist-diff --times` prints frame times
 /// such as 7533.333, and the times of the two passes before it after `@`s) or `from..to` (every whole ms between,
-/// both ends included) or `from..to:step`, each with the times of its two passes before.
-pub fn parse_times(spec: &str) -> Result<Vec<[u64; 3]>, String> {
-    let bad = || format!("--at-ms takes ms[@prev[@prevprev]],... or from..to[:step], not {spec}");
+/// both ends included) or `from..to:step`, each with the times of its two passes before and its reveal time.
+pub fn parse_times(spec: &str) -> Result<Vec<[u64; 4]>, String> {
+    let bad = || {
+        format!("--at-ms takes ms[@prev[@prevprev[@reveal]]],... or from..to[:step], not {spec}")
+    };
     let mut times = if let Some((from, rest)) = spec.split_once("..") {
         let (to, step) = rest.split_once(':').unwrap_or((rest, "1"));
         let [Ok(from), Ok(to), Ok(step @ 1..)] = [from, to, step].map(str::parse::<u64>) else {
@@ -53,13 +58,17 @@ pub fn parse_times(spec: &str) -> Result<Vec<[u64; 3]>, String> {
     };
     let mut passes = Vec::with_capacity(times.len());
     for named in &mut times {
-        if named.len() > 3 {
+        if named.len() > 4 {
             return Err(bad());
         }
         while let (Some(&last), 1..=2) = (named.last(), named.len()) {
             named.push(last.saturating_sub(engine::frame_time(1)));
         }
-        passes.push([named[0], named[1], named[2]]);
+        let reveal = named
+            .get(3)
+            .copied()
+            .unwrap_or_else(|| engine::frame_time(engine::frame_at(named[0])));
+        passes.push([named[0], named[1], named[2], reveal]);
     }
     passes.sort_unstable();
     passes.dedup_by_key(|[time, ..]| *time);
@@ -77,7 +86,7 @@ fn micros(ms: &str) -> Option<u64> {
 }
 
 impl Recorder {
-    pub fn new(path: &Path, times: Vec<[u64; 3]>) -> Result<Self, String> {
+    pub fn new(path: &Path, times: Vec<[u64; 4]>) -> Result<Self, String> {
         let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             out: BufWriter::new(file),
@@ -102,7 +111,7 @@ impl Recorder {
     ) -> Result<Vec<(u64, DrawList)>, String>
     where
         S: Fn(u64, u64, u64) -> Scene,
-        W: Fn(u64, u64) -> Vec<Quad>,
+        W: Fn(u64, u64, u64) -> Vec<Quad>,
     {
         let text = shown
             .list
@@ -112,7 +121,7 @@ impl Recorder {
             .map_or(&[][..], |pass| &pass.quads[shown.scene_quads..]);
         let labels = text.get(shown.window_quads..).unwrap_or_default();
         let mut written = Vec::new();
-        while let Some(&[time, prev, prevprev]) = self.times.get(self.next) {
+        while let Some(&[time, prev, prevprev, reveal]) = self.times.get(self.next) {
             if engine::frame_at(time) > frame {
                 break;
             }
@@ -127,7 +136,9 @@ impl Recorder {
                 .iter_mut()
                 .rfind(|pass| pass.target == Target::Display)
             {
-                display.quads.extend((shown.window_at)(prev, prevprev));
+                display
+                    .quads
+                    .extend((shown.window_at)(reveal, prev, prevprev));
                 display.quads.extend_from_slice(labels);
             }
             let mut movies = HashMap::new();
@@ -167,19 +178,23 @@ mod tests {
     #[test]
     fn times_keep_their_fraction_of_a_ms() {
         assert_eq!(
-            parse_times("7533.333@7525@7509,100,7.5,50@40"),
+            parse_times("7533.333@7525@7509@7530,100,7.5,50@40"),
             Ok(vec![
-                [7500, 0, 0],
-                [50_000, 40_000, 6667],
-                [100_000, 66_667, 33_334],
-                [7_533_333, 7_525_000, 7_509_000]
+                [7500, 0, 0, 0],
+                [50_000, 40_000, 6667, 33_333],
+                [100_000, 66_667, 33_334, 100_000],
+                [7_533_333, 7_525_000, 7_509_000, 7_530_000]
             ])
         );
         assert_eq!(
             parse_times("0..40:20"),
-            Ok(vec![[0, 0, 0], [20_000, 0, 0], [40_000, 6667, 0]])
+            Ok(vec![
+                [0, 0, 0, 0],
+                [20_000, 0, 0, 0],
+                [40_000, 6667, 0, 33_333]
+            ])
         );
-        assert!(parse_times("1@2@3@4").is_err());
+        assert!(parse_times("1@2@3@4@5").is_err());
         assert!(parse_times("1.2345").is_err());
         assert!(parse_times("1.-5").is_err());
     }
@@ -190,7 +205,10 @@ mod tests {
             std::env::temp_dir().join(format!("marie-drawlist-{}.jsonl", std::process::id()));
         let mut recorder = Recorder::new(
             &path,
-            vec![[40_000, 30_000, 20_000], [50_000, 40_000, 30_000]],
+            vec![
+                [40_000, 30_000, 20_000, 36_000],
+                [50_000, 40_000, 30_000, 46_000],
+            ],
         )
         .unwrap();
         let window = Quad {
@@ -209,6 +227,7 @@ mod tests {
             effect: None,
         };
         let asked = std::cell::RefCell::new(Vec::new());
+        let revealed = std::cell::RefCell::new(Vec::new());
         let list = scene.frame(engine::frame_time(1));
         let shown = Shown {
             list: &list,
@@ -218,7 +237,10 @@ mod tests {
                 asked.borrow_mut().push([time, prev, prevprev]);
                 scene.clone()
             },
-            window_at: |_, _| vec![window],
+            window_at: |reveal, _, _| {
+                revealed.borrow_mut().push(reveal);
+                vec![window]
+            },
         };
 
         let written = recorder
@@ -237,5 +259,6 @@ mod tests {
             *asked.borrow(),
             vec![[40_000, 30_000, 20_000], [50_000, 40_000, 30_000]]
         );
+        assert_eq!(*revealed.borrow(), vec![36_000, 46_000]);
     }
 }

@@ -1227,9 +1227,16 @@ impl<'a> Engine<'a> {
     }
 
     /// How far the window's page shows on the frame [`Engine::step`] last drew.
-    /// Nothing shows while `<msgframe visibility=false>` hides the window.
     #[must_use]
     pub fn reveal(&self) -> scene::text::Reveal {
+        self.reveal_at(frame_time(self.frame.saturating_sub(1)))
+    }
+
+    /// How far the window's page shows at `time`, a time the frame [`Engine::step`] last drew shows: the PC fades each
+    /// glyph at its own draw time, not in whole frames. Nothing shows while `<msgframe visibility=false>` hides the
+    /// window.
+    #[must_use]
+    pub fn reveal_at(&self, time: Micros) -> scene::text::Reveal {
         if self.window.hidden && self.text_alpha() <= 0.0 {
             return scene::text::Reveal {
                 from: 0,
@@ -1237,7 +1244,6 @@ impl<'a> Engine<'a> {
                 progress: 1.0,
             };
         }
-        let time = frame_time(self.frame.saturating_sub(1));
         if time < self.reveal_start {
             return scene::text::Reveal {
                 from: self.reveal_from,

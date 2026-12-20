@@ -894,7 +894,7 @@ fn run(
                 scene_quads,
                 window_quads,
                 scene_at: |time, prev, prevprev| engine.scene_at(time, prev, prevprev),
-                window_at: |prev, prevprev| text.window_quads(&engine, prev, prevprev),
+                window_at: |at, prev, prevprev| text.window_quads(&engine, at, prev, prevprev),
             };
             recorder.frame(frame, &shown, count, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
@@ -1291,8 +1291,14 @@ impl TextLog {
     }
 
     /// The page and name plate quads [`Self::draw`] last drew, with the page faded for a record whose two tween passes
-    /// before ran at `prev` and `prevprev`.
-    fn window_quads(&self, engine: &Engine<'_>, prev: u64, prevprev: u64) -> Vec<gfx::Quad> {
+    /// before ran at `prev` and `prevprev`, and its glyphs revealed as at `reveal`.
+    fn window_quads(
+        &self,
+        engine: &Engine<'_>,
+        reveal: u64,
+        prev: u64,
+        prevprev: u64,
+    ) -> Vec<gfx::Quad> {
         let window_alpha = engine.message_window.text_alpha(prev, prevprev);
         let mut list = DrawList {
             passes: vec![gfx::Pass {
@@ -1302,8 +1308,12 @@ impl TextLog {
             }],
         };
         let name_alpha = engine.name_plate().map_or(0.0, |(_, alpha)| alpha);
-        self.window
-            .extend(&mut list, engine.reveal(), window_alpha, name_alpha);
+        self.window.extend(
+            &mut list,
+            engine.reveal_at(reveal),
+            window_alpha,
+            name_alpha,
+        );
         list.passes.pop().map_or_else(Vec::new, |pass| pass.quads)
     }
 }
@@ -1441,7 +1451,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev[@prevprev]],...|from..to[:step]> [--at-shots]] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]> [--at-shots]] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1456,7 +1466,7 @@ struct Options {
     /// `--label`: the label the first boot's scenario start plays instead.
     label: Option<String>,
     /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
-    drawlist: Option<(PathBuf, Vec<[u64; 3]>)>,
+    drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
 }
 
 impl Options {
