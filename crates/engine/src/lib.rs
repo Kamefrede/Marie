@@ -252,7 +252,7 @@ struct StorySvg {
 struct Story {
     base: Option<Layer>,
     svg: Option<StorySvg>,
-    center: [f32; 2],
+    center: [Tween; 2],
     position: [Tween; 2],
     scale: Tween,
     opacity: Tween,
@@ -261,6 +261,8 @@ struct Story {
 impl Story {
     fn end(&self) -> Micros {
         [
+            &self.center[0],
+            &self.center[1],
             &self.position[0],
             &self.position[1],
             &self.scale,
@@ -273,9 +275,9 @@ impl Story {
     }
 
     /// The page point `point` on the display at `scale`, the layer moved and scaled about its centre.
-    fn place(&self, point: [f32; 2], scale: f32, position: [f32; 2]) -> [f32; 2] {
+    fn place(point: [f32; 2], scale: f32, center: [f32; 2], position: [f32; 2]) -> [f32; 2] {
         [0, 1].map(|axis| {
-            let moved = scale.mul_add(point[axis] - self.center[axis], position[axis]);
+            let moved = scale.mul_add(point[axis] - center[axis], position[axis]);
             PAGE_SCALE.mul_add(moved, PAGE_OFFSET[axis])
         })
     }
@@ -285,6 +287,7 @@ impl Story {
             return self.layer(time).into_iter().collect();
         };
         let scale = self.scale.at(time);
+        let center = [self.center[0].at(time), self.center[1].at(time)];
         let position = [self.position[0].at(time), self.position[1].at(time)];
         let seconds = to_f32(time.saturating_sub(svg.start) / 1000) / 1000.0;
         let opacity = |own: f32| Tween {
@@ -308,7 +311,7 @@ impl Story {
                         rect: placed.rect,
                     },
                     scale: [page; 2],
-                    offset: self.place([0.0, 0.0], scale, position),
+                    offset: Self::place([0.0, 0.0], scale, center, position),
                     opacity: opacity(placed.opacity),
                     blend,
                 }),
@@ -317,7 +320,7 @@ impl Story {
                         continue;
                     };
                     let size = [right - left, bottom - top].map(|length| length * page);
-                    let [x, y] = self.place([left, top], scale, position);
+                    let [x, y] = Self::place([left, top], scale, center, position);
                     layers.push(Layer {
                         content: unit.content.clone(),
                         scale: [unit.scale[0] * size[0], unit.scale[1] * size[1]],
@@ -337,9 +340,10 @@ impl Story {
     fn layer(&self, time: Micros) -> Option<Layer> {
         let base = self.base.as_ref()?;
         let scale = self.scale.at(time);
+        let center = [self.center[0].at(time), self.center[1].at(time)];
         let position = [self.position[0].at(time), self.position[1].at(time)];
         let place = |axis: usize| {
-            let moved = scale.mul_add(-self.center[axis], position[axis]);
+            let moved = scale.mul_add(-center[axis], position[axis]);
             let page = PAGE_SCALE.mul_add(moved, PAGE_OFFSET[axis]);
             scale.mul_add(base.offset[axis] - PAGE_OFFSET[axis], page)
         };
@@ -1361,7 +1365,7 @@ impl<'a> Engine<'a> {
             Story {
                 base: None,
                 svg: None,
-                center: centre,
+                center: centre.map(Tween::constant),
                 position: centre.map(Tween::constant),
                 scale: Tween::constant(1.0),
                 opacity: Tween::constant(1.0),
@@ -1378,8 +1382,11 @@ impl<'a> Engine<'a> {
             }
             None => {}
         }
-        if let Some(center) = *center {
-            story.center = center;
+        if let Some([x, y]) = *center {
+            story.center = [
+                retarget(&story.center[0], x, time, *ms),
+                retarget(&story.center[1], y, time, *ms),
+            ];
         }
         if let Some([x, y]) = *position {
             story.position = [

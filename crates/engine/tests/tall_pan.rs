@@ -1,5 +1,6 @@
 //! A picture taller than 4:3 as a story layer, panned by `center` (chapter 1's `01_a`, 1600x2400): the PC places it
-//! top-first, so panning `center` 400,300 -> 400,900 ends with the picture covering the whole page (frame-cut-2).
+//! top-first and tweens `center` linearly, so panning it 400,300 -> 400,900 over 13 s moves at a flat speed and ends
+//! with the picture covering the whole page (frame-cut-2).
 
 use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -97,15 +98,37 @@ fn span(list: &gfx::DrawList) -> [f32; 2] {
 }
 
 #[test]
-fn a_tall_story_layer_panned_to_its_bottom_covers_the_page() {
+fn a_tall_story_layer_pans_linearly_and_ends_covering_the_page() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
 
-    let mut last = None;
-    while engine.end.is_none() {
-        last = Some(engine.step(&mut Quiet, &mut Tall).unwrap());
-    }
-    let [top, bottom] = span(&last.unwrap());
+    let frames: Vec<gfx::DrawList> = std::iter::from_fn(|| {
+        engine
+            .end
+            .is_none()
+            .then(|| engine.step(&mut Quiet, &mut Tall).unwrap())
+    })
+    .collect();
+
+    let [top, bottom] = span(&frames[0]);
+    assert!((top - PAGE_TOP).abs() < 1e-3, "starts top-first: top {top}");
+    assert!(
+        (bottom - (PAGE_TOP + 1440.0)).abs() < 1e-3,
+        "bottom {bottom}"
+    );
+
+    // Frame 195 is 6.5 s, half of 13 s: a linear pan has moved `center` 300 of its 600 page units.
+    let [top, _] = span(&frames[195]);
+    assert!(
+        (top - 1.2f32.mul_add(-300.0, PAGE_TOP)).abs() < 1e-2,
+        "halfway: top {top}"
+    );
+    assert!(
+        frames.len() > 13 * 30,
+        "<layerwait> holds the script for the pan"
+    );
+
+    let [top, bottom] = span(frames.last().unwrap());
     assert!(
         (bottom - PAGE_BOTTOM).abs() < 1e-3,
         "ends at the page's bottom: {bottom}"
