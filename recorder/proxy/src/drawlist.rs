@@ -733,10 +733,11 @@ pub fn frame_end() {
         .map(|(site, count)| format!("\"{site:#x}\":{count}"))
         .collect();
     trace::event(&format!(
-        "\"ev\":\"dl_frame\",\"frame\":{},\"ms\":{},\"clock\":{},\"quads\":{},\"draws\":{{{}}},\"in_quad\":{},\"sites\":{{{}}}",
+        "\"ev\":\"dl_frame\",\"frame\":{},\"ms\":{},\"clock\":{},\"now\":{},\"quads\":{},\"draws\":{{{}}},\"in_quad\":{},\"sites\":{{{}}}",
         reveal::frames(),
         clock::engine_ms(),
         mask::engine_clock(),
+        mask::reveal_clock(),
         frame.quads,
         draws.join(","),
         frame.in_quad,

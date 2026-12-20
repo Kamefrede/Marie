@@ -16,6 +16,7 @@ use crate::{clock, grab, reveal, trace};
 
 const UPDATE: usize = 0x0054_6b30;
 const ENGINE_CLOCK: usize = 0x0088_f6a0;
+const REVEAL_CLOCK: usize = 0x007e_56fc;
 
 type Update = extern "C" fn(usize, usize) -> u32;
 
@@ -43,6 +44,12 @@ pub unsafe fn enable(
 /// `[0x88f6a0]` now; 0 before `enable`.
 pub fn engine_clock() -> u32 {
     AT.get().map_or(0, |_| read(ENGINE_CLOCK))
+}
+
+/// `[0x7e56fc]` now, the clock a frame's text reveal reads (`0x650150`) and a script call after the `Present` still
+/// sees (window-fade-10: a segment's start is the frame before's value); 0 before `enable`.
+pub fn reveal_clock() -> u32 {
+    AT.get().map_or(0, |_| read(REVEAL_CLOCK))
 }
 
 const fn read(address: usize) -> u32 {

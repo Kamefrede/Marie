@@ -114,6 +114,9 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
 
 - `dl_frame`: `frame` (Present count), `ms` (engine clock at Present), `quads`, `draws` per call kind, `in_quad`
   (draws attributed to a hooked quad), `sites` (other draws per return address). Written after the frame's draws.
+  The recorder adds `clock` (`[0x88f6a0]`, the masks' clock) and `now` (`[0x7e56fc]`, the clock the frame's text
+  reveal read, `text_speed`'s `now`; a script call after the Present still reads it, so a segment that `_ms_out` starts
+  there starts at it). `now` counts from another origin than `ms`: `text_speed`'s `ms - now` gives the offset.
 - `tween_tick` (recorder only): `frame`, `ms`, `base`, `now`, `pass`. The main loop's tween pass (`0x642390`, run
   once per loop pass before the draws) evaluates every tween at now = `timeGetTime()` - base, so base + now is the time
   the frame's tween values belong to; `drawlist-diff` times a PC frame by it. No event while no tween runs. In
