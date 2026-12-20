@@ -123,7 +123,7 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
     let mut messages = Messages::default();
     let mut frames = Vec::new();
     let mut resumed = None;
-    for frame in 0..32 {
+    for frame in 0..34 {
         frames.push(engine.step(&mut messages, &mut Fixed).unwrap());
         if messages.0 > 0 {
             resumed.get_or_insert(frame);
@@ -132,8 +132,8 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
     assert_eq!(engine.missing, []);
     assert_eq!(
         resumed,
-        Some(30),
-        "the script waits for the effect's 1 s, as the PC's next native comes 1.015-1.03 s after the tag"
+        Some(32),
+        "the script waits for the effect's 1 s and its two tail frames, as the PC's next call comes on the frame after them"
     );
 
     let first = &frames[0];
@@ -220,5 +220,29 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
         2,
         "the effect runs until its 1 s timer ends"
     );
-    assert_eq!(passes(&frames[30]), [], "and draws nothing from then");
+}
+
+#[test]
+fn an_effects_first_pass_draws_two_frames_past_its_end() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let frames: Vec<DrawList> = (0..33)
+        .map(|_| engine.step(&mut Messages::default(), &mut Fixed).unwrap())
+        .collect();
+
+    for tail in [30, 31] {
+        let [shaken] = passes(&frames[tail])[..] else {
+            panic!("frame {tail}: pass A alone: {:?}", passes(&frames[tail]));
+        };
+        assert_eq!(
+            shaken.blend,
+            Blend::Alpha,
+            "frame {tail}: pass A draws two frames past the 1 s tween, as the PC's at elapsed 1005 and 1014 ms"
+        );
+    }
+    assert_eq!(
+        passes(&frames[32]),
+        [],
+        "and the frame the script resumes on draws no effect"
+    );
 }

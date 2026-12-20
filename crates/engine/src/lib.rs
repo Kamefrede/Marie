@@ -620,6 +620,10 @@ struct Pass {
 /// Every builder ends with a 1 s tween on its first pass (0x542190), which the effect's done flag waits for.
 const EFFECT_LENGTH: Micros = 1_000_000;
 
+/// The engine frames the PC draws pass A on after the last frame before the 1 s tween's end, the script resuming on the
+/// frame after them (ef-16, ef-12 run 1 frames 1407-1494: pass A at elapsed 1005 and 1014 ms, the next call at 1495).
+const EFFECT_TAIL: u64 = 2;
+
 impl Pass {
     fn new(alpha: f32, scale: f32, y: f32) -> Self {
         Self {
@@ -720,10 +724,15 @@ impl Effect {
         Some(Self { passes, start })
     }
 
-    /// The effect's layers at `time`, bottom first.
-    fn layers(&self, time: Micros) -> Vec<Layer> {
+    /// The effect's layers on a frame at `time` whose engine frame two before ran at `prevprev`, bottom first: pass B
+    /// until its 1 s tween ends, pass A until [`EFFECT_TAIL`] frames after that.
+    fn layers(&self, time: Micros, prevprev: Micros) -> Vec<Layer> {
         let elapsed = time.saturating_sub(self.start);
-        self.passes.iter().map(|pass| pass.layer(elapsed)).collect()
+        let [a, b] = &self.passes;
+        let end = self.start + EFFECT_LENGTH;
+        let a = (prevprev < end).then(|| a.layer(elapsed));
+        let b = (time < end).then(|| b.layer(elapsed));
+        a.into_iter().chain(b).collect()
     }
 }
 
@@ -1036,16 +1045,27 @@ impl<'a> Engine<'a> {
         self.end_finished(time);
         self.scene.layers = self.stage_layers(time);
         self.staged = self.scene.layers.len();
+        let prevprev = frame_time(self.frame.saturating_sub(2));
         let framed = self.message_window.draw(
             self.frame,
             frame_time(self.frame.saturating_sub(1)),
-            frame_time(self.frame.saturating_sub(2)),
+            prevprev,
             &self.window,
             self.title.is_none() && self.logo.is_none(),
             pictures,
             &mut self.missing,
         );
         self.scene.window = framed.to_vec();
+        self.draw_dialogs(time, sink, pictures);
+        self.scene.effect = self.effect_at(time, prevprev);
+        let list = self.scene.frame(time);
+        self.times.draw_us = micros(drawing.elapsed());
+        self.frame += 1;
+        Ok(list)
+    }
+
+    /// Lays the logo, title and choice dialogs over the scene's layers.
+    fn draw_dialogs(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         if let Some(logo) = &mut self.logo {
             if logo.opens() {
                 sink.event(&Event::DialogCall { name: "setFocus" });
@@ -1073,11 +1093,6 @@ impl<'a> Engine<'a> {
         } else {
             self.choice_screen.labels.clear();
         }
-        self.scene.effect = self.effect_at(time);
-        let list = self.scene.frame(time);
-        self.times.draw_us = micros(drawing.elapsed());
-        self.frame += 1;
-        Ok(list)
     }
 
     /// Sets when the script resumes after `stop`, once every command it issued is applied.
@@ -1099,7 +1114,8 @@ impl<'a> Engine<'a> {
                     .effect
                     .as_ref()
                     .map(|effect| effect.start + EFFECT_LENGTH);
-                self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
+                self.resume_at =
+                    Some(end.map_or(self.frame + 1, |end| first_frame_at(end) + EFFECT_TAIL));
             }
             // A missing movie ends its wait at once.
             Stop::Wait(Wait::Movie) => {
@@ -1495,7 +1511,8 @@ impl<'a> Engine<'a> {
         stories.chain(charas).max().unwrap_or(0)
     }
 
-    /// Drops the characters' leaving pictures, the `<shake>` and the `<ef>` whose time ended by `time`.
+    /// Drops the characters' leaving pictures and the `<shake>` whose time ended by `time`, and the `<ef>` whose tail
+    /// frames ended.
     fn end_finished(&mut self, time: Micros) {
         for chara in &mut self.charas {
             if chara.faded(time) {
@@ -1504,8 +1521,9 @@ impl<'a> Engine<'a> {
         }
         self.shake
             .take_if(|shake| time.saturating_sub(shake.start) >= shake.duration);
+        let tail_start = frame_time(self.frame.saturating_sub(EFFECT_TAIL));
         self.effect
-            .take_if(|effect| time >= effect.start + EFFECT_LENGTH);
+            .take_if(|effect| tail_start >= effect.start + EFFECT_LENGTH);
     }
 
     /// The stage's layers at `time`, bottom first: the `<cg>` picture, story layers by id, then characters, moved by
@@ -1539,7 +1557,7 @@ impl<'a> Engine<'a> {
         let mut scene = self.scene.clone();
         scene.window = self.message_window.faded_at(prev, prevprev).collect();
         scene.layers.splice(..self.staged, self.stage_layers(time));
-        scene.effect = self.effect_at(time);
+        scene.effect = self.effect_at(time, prevprev);
         scene
     }
 
@@ -1791,16 +1809,16 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// The running `<ef>`'s capture and layers at `time`, none once its timer has ended.
-    fn effect_at(&self, time: Micros) -> Option<scene::Effect> {
-        let running = self.effect.as_ref();
-        running
-            .filter(|effect| time < effect.start + EFFECT_LENGTH)
-            .map(|effect| scene::Effect {
-                slot: EFFECT_SLOT,
-                start: effect.start,
-                layers: effect.layers(time),
-            })
+    /// The running `<ef>`'s capture and layers on a frame at `time` whose engine frame two before ran at `prevprev`,
+    /// none once both passes have ended.
+    fn effect_at(&self, time: Micros, prevprev: Micros) -> Option<scene::Effect> {
+        let running = self.effect.as_ref()?;
+        let layers = running.layers(time, prevprev);
+        (!layers.is_empty()).then_some(scene::Effect {
+            slot: EFFECT_SLOT,
+            start: running.start,
+            layers,
+        })
     }
 
     /// Starts builder `src` over the display as this frame draws it.

@@ -73,18 +73,23 @@ fn records_at(time: u64) -> Vec<String> {
 
 /// The records at `time` of a script that runs `tag`, with `tag` applied on frame 0.
 fn tag_records_at(tag: &str, time: u64) -> Vec<String> {
+    let passes = [
+        time,
+        time.saturating_sub(engine::frame_time(1)),
+        time.saturating_sub(engine::frame_time(2)),
+    ];
+    tag_records_at_passes(tag, passes)
+}
+
+/// The records at `time` of a script that runs `tag` from frame 0, with the two tween passes before at `prev` and
+/// `prevprev`.
+fn tag_records_at_passes(tag: &str, [time, prev, prevprev]: [u64; 3]) -> Vec<String> {
     let exec = exec(tag);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     while engine.frame <= engine::frame_at(time) {
         engine.step(&mut Quiet, &mut Fixed).unwrap();
     }
-    let list = engine
-        .scene_at(
-            time,
-            time.saturating_sub(engine::frame_time(1)),
-            time.saturating_sub(engine::frame_time(2)),
-        )
-        .frame(time);
+    let list = engine.scene_at(time, prev, prevprev).frame(time);
     let mut out = String::new();
     trace::drawlist::write(
         &mut out,
@@ -178,4 +183,28 @@ fn an_effect_pass_between_frames_is_placed_at_the_time_itself() {
     assert!((on_frame - expected(100_000)).abs() < 0.01, "{on_frame}");
     assert!((between - expected(110_000)).abs() < 0.01, "{between}");
     assert!(between < on_frame - 0.5, "{between} {on_frame}");
+}
+
+#[test]
+fn an_effect_ends_on_the_pcs_passes() {
+    // ef-12 run 1 frames 1492-1495, ms from effect2's start: passes at 995, 1005 and 1014, then a frame with none.
+    let captures = |passes: [u64; 3]| {
+        tag_records_at_passes("<ef src='effect2'>", passes.map(|ms| ms * 1000))
+            .iter()
+            .filter(|record| record.contains("capture:"))
+            .count()
+    };
+
+    assert_eq!(captures([995, 986, 977]), 2, "both passes before 1 s");
+    assert_eq!(
+        captures([1005, 995, 986]),
+        1,
+        "pass A alone on the first pass past 1 s"
+    );
+    assert_eq!(
+        captures([1014, 1005, 995]),
+        1,
+        "and on the next, two passes after the last before 1 s"
+    );
+    assert_eq!(captures([1023, 1014, 1005]), 0, "then neither");
 }
