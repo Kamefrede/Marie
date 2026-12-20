@@ -20,6 +20,9 @@ use detour::TypedDetour;
 
 use crate::{clock, reveal, trace};
 
+mod window;
+
+const CREATE_TEXTURE_SLOT: usize = 23;
 const CLEAR_SLOT: usize = 43;
 const STRETCH_RECT_SLOT: usize = 34;
 const GET_RENDER_STATE_SLOT: usize = 58;
@@ -46,6 +49,8 @@ const FVF_TEXCOUNT_MASK: u32 = 0xf00;
 /// Vertices logged per `UP` draw: a quad is four (strip) or six (list).
 const MAX_VERTICES: usize = 6;
 const STACK_DEPTH: usize = 6;
+/// Texture creation sits deeper below the loaders that name it than a draw sits below its window callback.
+const CREATE_STACK_DEPTH: usize = 14;
 /// The walk stops at a frame pointer further than this above the entry's.
 const STACK_SPAN: usize = 0x10_0000;
 const EXE_START: usize = 0x0040_0000;
@@ -56,6 +61,17 @@ type DrawIndexedPrimitive = extern "system" fn(*mut c_void, u32, i32, u32, u32, 
 type DrawPrimitiveUp = extern "system" fn(*mut c_void, u32, u32, *const u8, u32) -> i32;
 type DrawIndexedPrimitiveUp =
     extern "system" fn(*mut c_void, u32, u32, u32, u32, *const c_void, u32, *const u8, u32) -> i32;
+type CreateTexture = extern "system" fn(
+    *mut c_void,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    *mut *mut c_void,
+    *mut c_void,
+) -> i32;
 type Clear = extern "system" fn(*mut c_void, u32, *const c_void, u32, u32, f32, u32) -> i32;
 type StretchRect = extern "system" fn(
     *mut c_void,
@@ -75,6 +91,7 @@ static DRAW_PRIMITIVE: OnceLock<TypedDetour<DrawPrimitive>> = OnceLock::new();
 static DRAW_INDEXED_PRIMITIVE: OnceLock<TypedDetour<DrawIndexedPrimitive>> = OnceLock::new();
 static DRAW_PRIMITIVE_UP: OnceLock<TypedDetour<DrawPrimitiveUp>> = OnceLock::new();
 static DRAW_INDEXED_PRIMITIVE_UP: OnceLock<TypedDetour<DrawIndexedPrimitiveUp>> = OnceLock::new();
+static CREATE_TEXTURE: OnceLock<TypedDetour<CreateTexture>> = OnceLock::new();
 static CLEAR: OnceLock<TypedDetour<Clear>> = OnceLock::new();
 static STRETCH_RECT: OnceLock<TypedDetour<StretchRect>> = OnceLock::new();
 static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -164,10 +181,16 @@ pub unsafe fn hook(device: *mut c_void) -> Result<(), String> {
         )?;
         enable(&CLEAR, method(device, CLEAR_SLOT), clear_entry as Clear)?;
         enable(
+            &CREATE_TEXTURE,
+            method(device, CREATE_TEXTURE_SLOT),
+            create_texture_entry as CreateTexture,
+        )?;
+        enable(
             &STRETCH_RECT,
             method(device, STRETCH_RECT_SLOT),
             stretch_rect_entry as StretchRect,
         )?;
+        window::hook()?;
     }
     Ok(())
 }
@@ -207,6 +230,11 @@ entry!(
     draw_indexed_primitive_up_hook,
     (a: *mut c_void, b: u32, c: u32, d: u32, e: u32, f: *const c_void, g: u32, h: *const u8, i: u32)
 );
+entry!(
+    create_texture_entry,
+    create_texture_hook,
+    (a: *mut c_void, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: *mut *mut c_void, i: *mut c_void)
+);
 entry!(clear_entry, clear_hook, (a: *mut c_void, b: u32, c: *const c_void, d: u32, e: u32, f: f32, g: u32));
 entry!(
     stretch_rect_entry,
@@ -215,11 +243,11 @@ entry!(
 );
 
 /// The return addresses above the entry's caller, read along its `ebp` chain.
-fn stack() -> Vec<usize> {
+fn stack(depth: usize) -> Vec<usize> {
     let esp = ENTRY_ESP.load(Ordering::Relaxed);
     let mut ebp = CALLER_EBP.load(Ordering::Relaxed);
     let mut addresses = Vec::new();
-    while addresses.len() < STACK_DEPTH && ebp > esp && ebp < esp + STACK_SPAN && ebp % 4 == 0 {
+    while addresses.len() < depth && ebp > esp && ebp < esp + STACK_SPAN && ebp % 4 == 0 {
         // SAFETY: `ebp` lies on this thread's stack above the entry's `esp`, within the span the walk allows.
         let (next, ret) = unsafe {
             (
@@ -337,7 +365,8 @@ fn vertices(device: *mut c_void, data: *const u8, stride: u32, count: u32) -> St
 /// Logs one draw call `kind` with its call site and the device state it draws with.
 fn record(kind: &'static str, device: *mut c_void, fields: &str) {
     let ret = RETURN.load(Ordering::Relaxed);
-    let stack = stack();
+    let stack = stack(STACK_DEPTH);
+    let window = window::owner();
     let quad = QUAD.with(Cell::get);
     let order = with_frame(|frame| {
         frame.order += 1;
@@ -359,7 +388,7 @@ fn record(kind: &'static str, device: *mut c_void, fields: &str) {
         .collect();
     let quad = quad.map_or_else(|| "null".to_owned(), |order| order.to_string());
     trace::event(&format!(
-        "\"ev\":\"dl_draw\",\"frame\":{},\"order\":{order},\"call\":\"{kind}\",\"ret\":\"{ret:#x}\",\"site\":\"{site:#x}\",\"stack\":[{}],\"quad\":{quad},{},{fields}",
+        "\"ev\":\"dl_draw\",\"frame\":{},\"order\":{order},\"call\":\"{kind}\",\"ret\":\"{ret:#x}\",\"site\":\"{site:#x}\",\"stack\":[{}],\"quad\":{quad},{window},{},{fields}",
         reveal::frames(),
         stack.join(","),
         state_fields(device)
@@ -457,6 +486,43 @@ extern "system" fn draw_indexed_primitive_up_hook(
         data,
         stride,
     )
+}
+
+extern "system" fn create_texture_hook(
+    device: *mut c_void,
+    width: u32,
+    height: u32,
+    levels: u32,
+    usage: u32,
+    format: u32,
+    pool: u32,
+    texture: *mut *mut c_void,
+    shared: *mut c_void,
+) -> i32 {
+    let ret = RETURN.load(Ordering::Relaxed);
+    let stack = stack(CREATE_STACK_DEPTH);
+    let detour = CREATE_TEXTURE
+        .get()
+        .expect("the detour is stored before it is enabled");
+    let result = detour.original().call(
+        device, width, height, levels, usage, format, pool, texture, shared,
+    );
+    let created = if result < 0 {
+        0
+    } else {
+        // SAFETY: CreateTexture's contract: `texture` points at the out pointer it fills on success.
+        unsafe { texture.as_ref() }.map_or(0, |texture| texture.expose_provenance())
+    };
+    let stack: Vec<String> = stack
+        .iter()
+        .map(|address| format!("\"{address:#x}\""))
+        .collect();
+    trace::event(&format!(
+        "\"ev\":\"dl_texture\",\"frame\":{},\"tex\":\"{created:#x}\",\"w\":{width},\"h\":{height},\"levels\":{levels},\"usage\":\"{usage:#x}\",\"format\":{format},\"pool\":{pool},\"hr\":{result},\"ret\":\"{ret:#x}\",\"stack\":[{}]",
+        reveal::frames(),
+        stack.join(",")
+    ));
+    result
 }
 
 extern "system" fn clear_hook(
