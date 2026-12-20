@@ -27,6 +27,7 @@ impl Pictures for Tall {
                 y: 0,
                 width: 1600,
                 height: 2400,
+                shown: [1600, 2400],
             }]),
             scale,
             offset,

@@ -71,6 +71,7 @@ impl Pictures for Title {
                 y: 0,
                 width: 256,
                 height: 256,
+                shown: [256, 256],
             }]),
             scale: [1.0 / 232.0; 2],
             offset: [0.0, 0.0],

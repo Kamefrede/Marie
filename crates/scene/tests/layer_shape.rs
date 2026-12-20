@@ -18,6 +18,7 @@ fn a_negative_x_scale_mirrors_a_picture_about_its_offset() {
         y: 0,
         width: 100,
         height: 50,
+        shown: [100, 50],
     };
     let corners = corners(Layer {
         content: Content::Picture(vec![tile]),
@@ -48,4 +49,34 @@ fn a_fill_covers_only_its_rect() {
         corners,
         [[9.0, 10.0], [9.0, 35.0], [59.0, 10.0], [59.0, 35.0]]
     );
+}
+
+#[test]
+fn a_padded_edge_tile_draws_only_over_its_picture() {
+    let at = [256, 0];
+    let tile = Tile {
+        texture: TextureId(1),
+        x: at[0],
+        y: at[1],
+        width: 256,
+        height: 256,
+        shown: scene::shown(at, [256, 256], [408, 64]),
+    };
+    let scene = Scene {
+        white: TextureId(0),
+        layers: vec![Layer {
+            content: Content::Picture(vec![tile]),
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+            opacity: Tween::constant(1.0),
+            blend: Blend::Alpha,
+        }],
+        overlap: None,
+    };
+    let quad = &scene.frame(0).passes[0].quads[0];
+    assert_eq!(
+        quad.corners,
+        [[256.0, 0.0], [256.0, 64.0], [408.0, 0.0], [408.0, 64.0]]
+    );
+    assert_eq!(quad.uv, [0.0, 0.0, 152.0 / 256.0, 0.25]);
 }

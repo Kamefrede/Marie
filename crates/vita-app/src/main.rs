@@ -113,6 +113,8 @@ mod vita {
             layouts: Vec<(usize, u32, u32, TexelFormat)>,
             grid: Vec<u16>,
             cols: u32,
+            /// The picture's width and height, which its edge tiles are clipped to.
+            picture: [u32; 2],
             scale: [f32; 2],
             offset: [f32; 2],
         },
@@ -478,6 +480,7 @@ mod vita {
                 y: 0,
                 width: first.padded_width(),
                 height: first.padded_height(),
+                shown: [first.padded_width(), first.padded_height()],
             };
             Ok((
                 0,
@@ -533,6 +536,7 @@ mod vita {
                         y: 0,
                         width,
                         height,
+                        shown: [width, height],
                     };
                     Ok((
                         bytes,
@@ -550,6 +554,7 @@ mod vita {
                     layouts,
                     grid,
                     cols,
+                    picture,
                     scale,
                     offset,
                 } => {
@@ -566,12 +571,14 @@ mod vita {
                         let slot = usize::from(slot);
                         let (_, width, height, format) = layouts[slot];
                         let (width, height) = format.stored_size(width, height);
+                        let at = [cell % cols * PITCH, cell / cols * PITCH];
                         tiles.push(Tile {
                             texture: textures[slot],
-                            x: cell % cols * PITCH,
-                            y: cell / cols * PITCH,
+                            x: at[0],
+                            y: at[1],
                             width,
                             height,
+                            shown: scene::shown(at, [width, height], picture),
                         });
                     }
                     Ok((
@@ -700,8 +707,12 @@ mod vita {
                     .map(Decoded::Text)
                     .map_err(|error| format!("{path}: {error}")),
                 Job::Screen(path) => {
-                    let (inflated, width, _) = self.dzi(path)?;
-                    Ok(placed(inflated, ([1.0 / to_f32(width); 2], [0.0, 0.0])))
+                    let (inflated, width, height) = self.dzi(path)?;
+                    Ok(placed(
+                        inflated,
+                        [width, height],
+                        ([1.0 / to_f32(width); 2], [0.0, 0.0]),
+                    ))
                 }
                 Job::Story(path) => self.unit(path),
                 Job::StorySvg(name) => self.story_svg(name),
@@ -734,8 +745,12 @@ mod vita {
                 Kind::Svg => self.svg(&path, false),
                 Kind::Png => self.png(&path, true),
                 Kind::Dzi => {
-                    let (inflated, width, _) = self.dzi(&path)?;
-                    Ok(placed(inflated, engine::place_picture(to_f32(width))))
+                    let (inflated, width, height) = self.dzi(&path)?;
+                    Ok(placed(
+                        inflated,
+                        [width, height],
+                        engine::place_picture(to_f32(width)),
+                    ))
                 }
                 Kind::Movie => movie(&path).map_err(|error| format!("{path}: {error}")),
             }
@@ -789,7 +804,7 @@ mod vita {
             };
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
-            let (inflated, _, _) = self.dzi(&image)?;
+            let (inflated, width, height) = self.dzi(&image)?;
             let ([page_x, page_y], origin) = if unit {
                 ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
             } else {
@@ -801,6 +816,7 @@ mod vita {
             ];
             Ok(placed(
                 inflated,
+                [width, height],
                 ([page_x * placement.0, page_y * placement.0], offset),
             ))
         }
@@ -838,7 +854,7 @@ mod vita {
                 _ => {
                     let (inflated, width, height) = self.dzi(&found)?;
                     let scale = [1.0 / to_f32(width), 1.0 / to_f32(height)];
-                    Ok(placed(inflated, (scale, [0.0; 2])))
+                    Ok(placed(inflated, [width, height], (scale, [0.0; 2])))
                 }
             }
         }
@@ -980,6 +996,7 @@ mod vita {
 
     fn placed(
         (memory, layouts, grid, cols): Inflated,
+        picture: [u32; 2],
         (scale, offset): ([f32; 2], [f32; 2]),
     ) -> Decoded {
         Decoded::Picture {
@@ -987,6 +1004,7 @@ mod vita {
             layouts,
             grid,
             cols,
+            picture,
             scale,
             offset,
         }

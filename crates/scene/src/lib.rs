@@ -48,14 +48,18 @@ impl Tween {
     }
 }
 
-/// One tile of a picture: its texture and where it lies in the picture's pixels.
+/// One tile of a picture: its texture, where it lies in the picture's pixels, and the part of it drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tile {
     pub texture: TextureId,
     pub x: u32,
     pub y: u32,
+    /// The texture's size.
     pub width: u32,
     pub height: u32,
+    /// The width and height drawn from the texture's top-left: less than its size where a tile padded to the DZI
+    /// grid crosses the picture's edge, so the quad covers the image alone, as the PC's does.
+    pub shown: [u32; 2],
 }
 
 /// What a layer draws.
@@ -286,6 +290,12 @@ impl Scene {
     }
 }
 
+/// [`Tile::shown`] for a `size` tile at `at` in a `picture`-sized picture: the tile clipped to the picture.
+#[must_use]
+pub fn shown(at: [u32; 2], size: [u32; 2], picture: [u32; 2]) -> [u32; 2] {
+    [0, 1].map(|axis| size[axis].min(picture[axis].saturating_sub(at[axis])))
+}
+
 /// The tiles of a DZI level as laid out on its `pitch`-pixel grid. `texture` gives a named tile's texture and its
 /// decoded width and height; an unnamed tile is transparent and has none.
 ///
@@ -308,6 +318,7 @@ pub fn picture<'a>(
             y: cell / level.cols * pitch,
             width,
             height,
+            shown: [width, height],
         });
     }
     Ok(tiles)
@@ -320,9 +331,9 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
         if opacity <= 0.0 {
             continue;
         }
-        let quad = |source, corners, colour: [f32; 4]| Quad {
+        let quad = |source, uv, corners, colour: [f32; 4]| Quad {
             source,
-            uv: [0.0, 0.0, 1.0, 1.0],
+            uv,
             corners,
             colour,
             program: match layer.blend {
@@ -346,6 +357,7 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
                 let [r, g, b, a] = colour.map(|channel| f32::from(channel) / 255.0);
                 quads.push(quad(
                     Source::Texture(white),
+                    [0.0, 0.0, 1.0, 1.0],
                     place(*rect),
                     [r, g, b, a * opacity],
                 ));
@@ -353,10 +365,12 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
             Content::Picture(_) | Content::Movie { .. } => {
                 quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
-                    let [width, height] =
-                        [tile.width, tile.height].map(|value| to_f32(value.into()));
+                    let [width, height] = tile.shown.map(|value| to_f32(value.into()));
+                    let [u, v] = [(width, tile.width), (height, tile.height)]
+                        .map(|(shown, size)| shown / to_f32(size.into()));
                     quad(
                         Source::Texture(tile.texture),
+                        [0.0, 0.0, u, v],
                         place([x, y, x + width, y + height]),
                         [1.0, 1.0, 1.0, opacity],
                     )

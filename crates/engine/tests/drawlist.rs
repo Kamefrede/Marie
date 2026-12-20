@@ -28,6 +28,7 @@ impl Pictures for Fixed {
                 y: 0,
                 width: 240,
                 height: 240,
+                shown: [240, 240],
             }]),
             scale: [2.0; 2],
             offset: [30.0, 62.0],

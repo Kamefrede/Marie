@@ -16,6 +16,7 @@ const fn movie(start: u64) -> Layer {
                 y: 0,
                 width: 800,
                 height: 600,
+                shown: [800, 600],
             },
             start: 0,
             length: 60 * FRAME,

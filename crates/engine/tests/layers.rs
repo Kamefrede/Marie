@@ -20,6 +20,7 @@ fn picture(texture: TextureId) -> Layer {
             y: 0,
             width: 100,
             height: 100,
+            shown: [100, 100],
         }]),
         scale: [1.0; 2],
         offset: [10.0, 20.0],

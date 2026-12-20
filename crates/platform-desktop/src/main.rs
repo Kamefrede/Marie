@@ -68,6 +68,8 @@ struct Pixels {
     y: u32,
     width: u32,
     height: u32,
+    /// [`Tile::shown`].
+    shown: [u32; 2],
 }
 
 /// A layer as a worker decodes it: tiles not yet uploaded.
@@ -278,6 +280,7 @@ impl Loader {
                     y: 0,
                     width: first.width,
                     height: first.height,
+                    shown: [first.width, first.height],
                 },
                 start: 0,
                 length,
@@ -294,6 +297,7 @@ impl Loader {
                     y: tile.y,
                     width: tile.width,
                     height: tile.height,
+                    shown: tile.shown,
                 });
             }
             Content::Picture(tiles)
@@ -407,6 +411,7 @@ fn whole(name: String, rgba: &[u8], width: u32, height: u32) -> Pixels {
         y: 0,
         width,
         height,
+        shown: [width, height],
     }
 }
 
@@ -589,6 +594,7 @@ fn decode_dzi(
         }
         None => (None, 0),
     };
+    let picture = [dzi.width, dzi.height];
     let mut pixels = Vec::new();
     for (cell, name) in (0..).zip(&level.tiles) {
         let Some(name) = *name else {
@@ -599,13 +605,15 @@ fn decode_dzi(
             let tile = packed
                 .next()
                 .ok_or_else(|| format!("{path}: pack ends before tile {name}"))?;
+            let (width, height) = (u32::from(tile.width), u32::from(tile.height));
             pixels.push(Pixels {
                 name: format!("dzi:{path}#{LEVEL}/{name}"),
                 rgba: tile.texels,
                 x,
                 y,
-                width: u32::from(tile.width),
-                height: u32::from(tile.height),
+                width,
+                height,
+                shown: scene::shown([x, y], [width, height], picture),
             });
             continue;
         }
@@ -623,6 +631,7 @@ fn decode_dzi(
             y,
             width: image.width,
             height: image.height,
+            shown: scene::shown([x, y], [image.width, image.height], picture),
         });
     }
     Ok((pixels, vita_bytes, dzi.width, dzi.height))

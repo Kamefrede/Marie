@@ -57,6 +57,7 @@ impl Pictures for Fixed {
                 y: 0,
                 width: 1,
                 height: 1,
+                shown: [1, 1],
             }]),
             scale: [1.0; 2],
             offset: [0.0; 2],
