@@ -126,7 +126,8 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
 - `dl_draw` also carries the device state that changes what a draw shows beyond its vertices: `stages`, one object per
   active texture stage from stage 0 up to the first whose `COLOROP` is 1 `DISABLE` (logo-fix-10), each `ops` (`COLOROP`,
   `COLORARG1`, `COLORARG2`, `ALPHAOP`, `ALPHAARG1`, `ALPHAARG2`, `TEXCOORDINDEX`, `COLORARG0`, `ALPHAARG0`, `RESULTARG` as
-  D3D9 values) and `tex` (that stage's texture pointer); traces from ef-4 to logo-fix-9 carry `stage0`, `stage1`, `tex1`
+  D3D9 values), `tex` (that stage's texture pointer) and `filter` (sampler `MAGFILTER`, `MINFILTER`, `MIPFILTER`:
+  0 none, 1 point, 2 linear; mask-fix-13); traces from ef-4 to logo-fix-9 carry `stage0`, `stage1`, `tex1`
   and `stage2_colorop` instead;
   `tfactor` (`D3DRS_TEXTUREFACTOR`, ARGB word) and `xform`, the id of the world, view and projection transforms it draws with.
 - `dl_transform`: `frame`, `xform`, `world`, `view`, `proj` (16 floats each, row-major `D3DMATRIX`). Logged when a draw's

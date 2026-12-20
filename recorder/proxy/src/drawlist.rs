@@ -32,6 +32,7 @@ const GET_TRANSFORM_SLOT: usize = 45;
 const GET_RENDER_STATE_SLOT: usize = 58;
 const GET_TEXTURE_SLOT: usize = 64;
 const GET_TEXTURE_STAGE_STATE_SLOT: usize = 66;
+const GET_SAMPLER_STATE_SLOT: usize = 68;
 const DRAW_PRIMITIVE_SLOT: usize = 81;
 const DRAW_INDEXED_PRIMITIVE_SLOT: usize = 82;
 const DRAW_PRIMITIVE_UP_SLOT: usize = 83;
@@ -47,6 +48,8 @@ const STAGE_STATES: [u32; 10] = [1, 2, 3, 4, 5, 6, 11, 26, 27, 28];
 const D3DTOP_DISABLE: u32 = 1;
 /// Fixed-function texture stages in D3D9.
 const MAX_STAGES: u32 = 8;
+/// `D3DSAMP_MAGFILTER`, `D3DSAMP_MINFILTER`, `D3DSAMP_MIPFILTER`.
+const SAMPLER_STATES: [u32; 3] = [5, 6, 7];
 const D3DRS_TEXTUREFACTOR: u32 = 60;
 /// `D3DTS_WORLD`, `D3DTS_VIEW`, `D3DTS_PROJECTION`.
 const TRANSFORMS: [(&str, u32); 3] = [("world", 256), ("view", 2), ("proj", 3)];
@@ -98,6 +101,7 @@ type StretchRect = extern "system" fn(
 type GetRenderState = extern "system" fn(*mut c_void, u32, *mut u32) -> i32;
 type GetTransform = extern "system" fn(*mut c_void, u32, *mut [f32; 16]) -> i32;
 type GetTextureStageState = extern "system" fn(*mut c_void, u32, u32, *mut u32) -> i32;
+type GetSamplerState = extern "system" fn(*mut c_void, u32, u32, *mut u32) -> i32;
 type GetTexture = extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
 type GetFvf = extern "system" fn(*mut c_void, *mut u32) -> i32;
 type GetPixelShader = extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
@@ -328,6 +332,13 @@ fn state_fields(device: *mut c_void) -> String {
         get_stage(device, stage, state, &raw mut value);
         value
     };
+    // SAFETY: slot 68 is `GetSamplerState(this, sampler, type, DWORD*)`.
+    let get_sampler = unsafe { method::<GetSamplerState>(device, GET_SAMPLER_STATE_SLOT) };
+    let sampler_state = |sampler, state| {
+        let mut value = u32::MAX;
+        get_sampler(device, sampler, state, &raw mut value);
+        value
+    };
     let stages: Vec<String> = (0..MAX_STAGES)
         .map_while(|stage| {
             let ops = STAGE_STATES.map(|state| stage_state(stage, state));
@@ -336,8 +347,11 @@ fn state_fields(device: *mut c_void) -> String {
             }
             let stage_texture = interface_address(|out| get_texture(device, stage, out));
             let ops = ops.map(|value| value.to_string()).join(",");
+            let filter = SAMPLER_STATES
+                .map(|state| sampler_state(stage, state).to_string())
+                .join(",");
             Some(format!(
-                "{{\"ops\":[{ops}],\"tex\":\"{stage_texture:#x}\"}}"
+                "{{\"ops\":[{ops}],\"tex\":\"{stage_texture:#x}\",\"filter\":[{filter}]}}"
             ))
         })
         .collect();
