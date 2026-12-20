@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! <scaled ms> click <window class> <x> <y>   x, y in the engine's 1024x600 logical screen
+//! <scaled ms> move <window class> <x> <y>    the pointer moves there, no button
 //! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
 //! <scaled ms> command <window class> <menu command id>
 //! every <period scaled ms> <first scaled ms> <last scaled ms> <click or key line without its time>
@@ -146,6 +147,11 @@ enum Action {
         x: i32,
         y: i32,
     },
+    /// The pointer moves there with no button pressed: the title's buttons show their hover state.
+    Move {
+        x: i32,
+        y: i32,
+    },
     Keys {
         name: String,
         keys: Vec<(u16, u16)>,
@@ -191,6 +197,14 @@ fn parse_line(line: &str) -> Result<Input, String> {
                 y: number(y)?,
             },
         ),
+        [time, "move", window, x, y] => (
+            time,
+            window,
+            Action::Move {
+                x: number(x)?,
+                y: number(y)?,
+            },
+        ),
         [time, "key", window, name, hold @ ..] if hold.len() <= 1 => {
             let keys = name
                 .split('+')
@@ -219,7 +233,7 @@ fn parse_line(line: &str) -> Result<Input, String> {
         ),
         _ => {
             return Err(
-                "expected `<ms> click <class> <x> <y>`, `<ms> key <class> <key>[+<key>...] [hold ms]` or `<ms> command <class> <id>`"
+                "expected `<ms> click <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> key <class> <key>[+<key>...] [hold ms]` or `<ms> command <class> <id>`"
                     .to_owned(),
             );
         }
@@ -900,6 +914,24 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
             let ok = pressed & released;
             trace::event(&format!(
                 "{head},\"action\":\"click\",\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"screen\":[{},{}],\"ok\":{ok}",
+                screen.x, screen.y
+            ));
+        }
+        Action::Move { x, y } => {
+            let (width, height) = client_size(window);
+            let px = x * width / LOGICAL_WIDTH;
+            let py = y * height / LOGICAL_HEIGHT;
+            let mut screen = POINT { x: px, y: py };
+            // SAFETY: `window` is a live window; `screen` holds a client point and receives the screen point.
+            unsafe { ClientToScreen(window, &raw mut screen) };
+            set_cursor(screen.x, screen.y);
+            let position = lparam(
+                u16::try_from(px).unwrap_or(0),
+                u16::try_from(py).unwrap_or(0),
+            );
+            let ok = send(window, WM_MOUSEMOVE, 0, position);
+            trace::event(&format!(
+                "{head},\"action\":\"move\",\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"screen\":[{},{}],\"ok\":{ok}",
                 screen.x, screen.y
             ));
         }
