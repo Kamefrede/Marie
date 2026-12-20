@@ -104,3 +104,28 @@ fn a_layer_under_one_alpha_step_draws_nothing() {
     assert_eq!(quads(0.00427), 1, "the logo's last alpha the PC draws");
     assert_eq!(quads(0.01), 1, "initItem's hidden alpha");
 }
+
+#[test]
+fn alpha_is_truncated_to_the_byte_the_pc_draws() {
+    let tile = Tile {
+        texture: TextureId(1),
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 50,
+        shown: [100, 50],
+    };
+    let scene = Scene {
+        white: TextureId(0),
+        layers: vec![Layer {
+            content: Content::Picture(vec![tile]),
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+            opacity: Tween::constant(0.01),
+            blend: Blend::Alpha,
+        }],
+        overlap: None,
+    };
+    let alpha = scene.frame(0).passes[0].quads[0].colour[3];
+    assert!(alpha.mul_add(255.0, -2.0).abs() < 1e-4, "{alpha}");
+}

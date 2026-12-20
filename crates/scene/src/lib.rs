@@ -401,7 +401,7 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
                     Source::Texture(white),
                     [0.0, 0.0, 1.0, 1.0],
                     place(*rect),
-                    [r, g, b, a * opacity],
+                    [r, g, b, pc_alpha(a * opacity)],
                 ));
             }
             Content::Picture(_) | Content::Movie { .. } => {
@@ -414,13 +414,19 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
                         Source::Texture(tile.texture),
                         [0.0, 0.0, u, v],
                         place([x, y, x + width, y + height]),
-                        [1.0, 1.0, 1.0, opacity],
+                        [1.0, 1.0, 1.0, pc_alpha(opacity)],
                     )
                 }));
             }
         }
     }
     quads
+}
+
+/// The PC hands alpha to Direct3D as a byte truncated from its float (0.01 x 255 = 2.55 draws as 2, ef-5's 1,308 picture
+/// draws), so the quad carries that byte's value.
+fn pc_alpha(alpha: f32) -> f32 {
+    (alpha * 255.0).floor() / 255.0
 }
 
 const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> [[f32; 2]; 4] {
