@@ -3,7 +3,7 @@
 
 use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
-use gfx::{Source, TextureId};
+use gfx::{Source, Target, TextureId};
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
@@ -145,13 +145,14 @@ fn frame_of_se(engine: &mut Engine<'_>, tags: &mut Tags) -> u64 {
 
 /// Steps to the frame the script runs `first`: the empty segment's reveal starts when the window's show ends at
 /// 300 ms (frame 9), and its key wait resumes a frame later.
-fn run_to_first(engine: &mut Engine<'_>, tags: &mut Tags) {
+fn run_to_first(engine: &mut Engine<'_>, tags: &mut Tags) -> gfx::DrawList {
     for frame in 0..10 {
         engine.step(tags, &mut Fixed).unwrap();
         assert!(tags.0.is_empty(), "frame {frame}");
     }
-    engine.step(tags, &mut Fixed).unwrap();
+    let list = engine.step(tags, &mut Fixed).unwrap();
     assert!(!tags.0.is_empty(), "the script runs on frame 10");
+    list
 }
 
 #[test]
@@ -161,21 +162,25 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
     let mut tags = Tags::default();
     run_to_first(&mut engine, &mut tags);
 
-    // The hide runs from frame 10 (333 ms) to 633 ms, frame 19: the old screen shows alone until then.
-    for frame in 11..19 {
+    // The hide runs from frame 10 (333 ms) to 633 ms, frame 19: the old screen's capture covers the screen whole
+    // until then, and the sweep moves from frame 20.
+    let old_alpha = |list: &gfx::DrawList| {
+        let old = list.passes.last().unwrap().quads.last().unwrap();
+        assert!(matches!(old.source, Source::Capture(_)));
+        old.colour[3]
+    };
+    for frame in 11..20 {
         let list = engine.step(&mut tags, &mut Fixed).unwrap();
         assert_eq!(list.passes.len(), 1, "frame {frame}");
-        let shows_new = list.passes[0]
-            .quads
-            .iter()
-            .any(|quad| quad.source == Source::Texture(TILE));
-        assert!(!shows_new, "frame {frame} draws the old screen");
+        assert!(
+            (old_alpha(&list) - 1.0).abs() < f32::EPSILON,
+            "frame {frame} shows the old screen whole"
+        );
     }
-    let captured = engine.step(&mut tags, &mut Fixed).unwrap();
-    assert_eq!(
-        captured.passes.len(),
-        2,
-        "the transition starts on frame 19"
+    let moved = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert!(
+        old_alpha(&moved) < 1.0,
+        "the transition moves from frame 20"
     );
 
     // The transition ends at 1,633 ms, 1,300 ms after the <cg>: the script resumes on frame 49.
@@ -183,40 +188,48 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
     assert_eq!(engine.changes[0].end, 1_633_333);
 }
 
-/// The window fades out over the old screen until the transition starts, drawn last (mask-fix-6 run 2: the PC's
-/// `novel_base` falls 0xaf to 0x01 over the hide before a `<cg>`, while the old screen holds).
+/// The old screen is captured with the window at the `<cg>`'s apply, and the window then fades out under that capture
+/// until the transition starts (mask-fix-13 run 1: capture at frame 659 with `novel_base` at 0xb2, then the hide's
+/// 0xac..0x03 drawn before both overlap draws).
 #[test]
-fn a_cg_fades_the_window_out_over_the_old_screen() {
+fn a_cg_captures_the_window_and_fades_it_under_the_old_screen() {
     let exec = exec("<cg src='pic' time='1000ms'>");
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
-    run_to_first(&mut engine, &mut tags);
+    let applied = run_to_first(&mut engine, &mut tags);
 
+    let art_alpha = |quads: &[gfx::Quad]| {
+        quads
+            .iter()
+            .find(|quad| quad.source == Source::Texture(ART))
+            .map(|quad| quad.colour[3])
+    };
+    let capture = applied
+        .passes
+        .iter()
+        .find(|pass| matches!(pass.target, Target::Capture(_)))
+        .expect("the <cg>'s frame captures the old screen");
+    let captured = art_alpha(&capture.quads).expect("the capture holds the window art");
     let mut alphas = Vec::new();
-    for frame in 11..20 {
+    for frame in 11..30 {
         let list = engine.step(&mut tags, &mut Fixed).unwrap();
         let display = list.passes.last().unwrap();
-        let art = display
-            .quads
-            .iter()
-            .position(|quad| quad.source == Source::Texture(ART));
-        let Some(art) = art else {
+        let Some(art) = art_alpha(&display.quads) else {
             break;
         };
-        assert_eq!(
-            art,
-            display.quads.len() - 1,
-            "frame {frame}: the art is drawn last"
+        assert!(
+            matches!(display.quads.last().unwrap().source, Source::Capture(_)),
+            "frame {frame}: the old screen's capture is drawn over the art"
         );
-        alphas.push(display.quads[art].colour[3]);
+        alphas.push(art);
     }
+    assert!((captured - 0.7).abs() < 0.01, "{captured}");
     assert!(
         alphas.len() >= 7,
-        "the art shows through the hide: {alphas:?}"
+        "the art fades under the capture: {alphas:?}"
     );
-    assert!(alphas[0] < 0.7, "the hide has begun: {alphas:?}");
     assert!(
-        alphas.windows(2).all(|pair| pair[1] < pair[0]),
+        alphas.windows(2).all(|pair| pair[1] <= pair[0]),
         "{alphas:?}"
     );
     assert!(*alphas.last().unwrap() < 0.01, "{alphas:?}");

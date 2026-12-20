@@ -1714,8 +1714,9 @@ impl<'a> Engine<'a> {
     /// the transition starts once both are (architecture §3.4). With `hide`, the window hides first and the transition
     /// starts when its fade ends: `0x64c390` calls `0x661df0(0)`, which blocks until then, before the transition
     /// (recorder-wine-11 to 16: 36 hides, `cg_apply` exits 8-80 ms after the hide's return plus the cg's `time`). The
-    /// old screen stays drawn until the transition starts. A movie's clock starts at `time`, before the hide: the PC
-    /// loads the new layer first and plays it under the old screen's capture (movie-frame-7, `mv_11`).
+    /// old screen and the window are captured at `time`, and the hiding window fades under that capture (mask-fix-13
+    /// run 1: capture at frame 659, hide 666-670, sweep from 676). A movie's clock starts at `time`, before the hide:
+    /// the PC loads the new layer first and plays it under the old screen's capture (movie-frame-7, `mv_11`).
     fn cg(
         &mut self,
         src: &str,
@@ -1768,7 +1769,7 @@ impl<'a> Engine<'a> {
         };
         let duration = Micros::from(ms) * 1000;
         self.scene
-            .begin_overlap(start, duration, OVERLAP_SLOT, mask);
+            .begin_overlap(time, start, duration, OVERLAP_SLOT, mask);
         layer.start_movie(time);
         self.back = Some(layer);
         self.charas.clear();

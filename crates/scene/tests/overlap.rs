@@ -21,7 +21,7 @@ fn change() -> Scene {
         overlap: None,
         effect: None,
     };
-    scene.begin_overlap(FRAME, 21 * FRAME, SLOT, Some(MASK));
+    scene.begin_overlap(FRAME, FRAME, 21 * FRAME, SLOT, Some(MASK));
     let tiles = vec![
         scene::Tile {
             texture: TextureId(1),

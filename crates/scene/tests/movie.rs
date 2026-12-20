@@ -60,7 +60,7 @@ fn keeps_counting_while_an_overlap_replaces_it() {
         overlap: None,
         effect: None,
     };
-    scene.begin_overlap(30 * FRAME, 30 * FRAME, CaptureSlot(0), None);
+    scene.begin_overlap(30 * FRAME, 30 * FRAME, 30 * FRAME, CaptureSlot(0), None);
     assert_eq!(
         scene.movie_clocks(40 * FRAME),
         vec![(MOVIE, 40 * FRAME, false)]

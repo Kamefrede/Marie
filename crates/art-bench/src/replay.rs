@@ -96,6 +96,7 @@ where
     };
     scene.begin_overlap(
         frame_time(START_FRAME),
+        frame_time(START_FRAME),
         DURATION,
         CaptureSlot(0),
         Some(mask),

@@ -215,13 +215,18 @@ pub struct Layer {
     pub blend: Blend,
 }
 
-/// The overlap transition: the layers shown before it, captured once into `slot` on its first frame, drawn over the
-/// new layers and faded out by `progress` through `mask`, or evenly without one.
+/// The overlap transition: the old screen, captured into `slot` at `captured`, faded out over the new one.
+///
+/// The capture holds the old layers and the window as it stands then. From `captured` it is drawn over the new layers
+/// and the window, faded by `progress` through `mask`, or evenly without one. Before the progress starts it covers
+/// the screen whole: the PC captures at the `<cg>`'s apply and fades the hiding window under it (mask-fix-13 run 1,
+/// frames 659-675).
 ///
 /// The capture keeps the mask's red channel in its alpha, so the fade samples one texture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlap {
     pub slot: CaptureSlot,
+    pub captured: Micros,
     pub mask: Option<TextureId>,
     pub progress: Tween,
     pub old: Vec<Layer>,
@@ -242,18 +247,18 @@ pub struct Scene {
     pub white: TextureId,
     /// Bottom first.
     pub layers: Vec<Layer>,
-    /// The message window's frame art, bottom first, drawn over `layers` and the overlap: the PC fades the window
-    /// out over the old screen before a `<cg>`'s transition starts (mask-fix-6 run 2, 11553..11831 ms).
+    /// The message window's frame art, bottom first, drawn over `layers` and under the overlap.
     pub window: Vec<Layer>,
     pub overlap: Option<Overlap>,
     pub effect: Option<Effect>,
 }
 
 impl Scene {
-    /// Schedules an overlap from `start` lasting `duration`: the current layers become the old picture, shown until
-    /// `start`. The caller then sets the new layers.
+    /// Schedules an overlap captured at `captured`, its progress running from `start` for `duration`: the current
+    /// layers become the old picture. The caller then sets the new layers.
     pub fn begin_overlap(
         &mut self,
+        captured: Micros,
         start: Micros,
         duration: Micros,
         slot: CaptureSlot,
@@ -261,6 +266,7 @@ impl Scene {
     ) {
         self.overlap = Some(Overlap {
             slot,
+            captured,
             mask,
             progress: Tween {
                 start,
@@ -325,14 +331,14 @@ impl Scene {
 
     /// The draw list for frame time `time` without the effect.
     fn layers_frame(&self, time: Micros) -> DrawList {
-        let window = layer_quads(&self.window, self.white, time, window_drawn);
         let shown = |layers| Pass {
             target: Target::Display,
             clear: [0, 0, 0, 255],
             quads: layer_quads(layers, self.white, time, window_drawn),
         };
         let with_window = |mut pass: Pass| {
-            pass.quads.extend(window.iter().copied());
+            pass.quads
+                .extend(layer_quads(&self.window, self.white, time, window_drawn));
             pass
         };
         let Some(overlap) = self
@@ -344,12 +350,12 @@ impl Scene {
                 passes: vec![with_window(shown(&self.layers))],
             };
         };
-        if time < overlap.progress.start {
+        if time < overlap.captured {
             return DrawList {
                 passes: vec![with_window(shown(&overlap.old))],
             };
         }
-        let mut display = shown(&self.layers);
+        let mut display = with_window(shown(&self.layers));
         let picture_area = |source, uv, program, blend, alpha| Quad {
             source,
             uv,
@@ -359,8 +365,8 @@ impl Scene {
             blend,
         };
         let mut passes = Vec::with_capacity(2);
-        if time == overlap.progress.start {
-            let mut quads = layer_quads(&overlap.old, self.white, time, window_drawn);
+        if time == overlap.captured {
+            let mut quads = with_window(shown(&overlap.old)).quads;
             quads.extend(overlap.mask.map(|mask| {
                 picture_area(
                     Source::Texture(mask),
@@ -398,7 +404,7 @@ impl Scene {
                 .quads
                 .push(old(Program::Texture, Blend::Alpha, 1.0 - progress)),
         }
-        passes.push(with_window(display));
+        passes.push(display);
         DrawList { passes }
     }
 }
