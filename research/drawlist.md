@@ -64,14 +64,27 @@ draw state is the dispatcher's 0x54-byte entry copy: world matrix, then inherite
 - Glyph: D3D glyph textures are shared (89 created for 323 `TextTex` objects, drawlist-3 run 2), so they name no
   glyph. A glyph draw's identity is its quad: `dl_draw.quad` -> `dl_quad.texture` (the `TextTex` object) ->
   `dl_glyph` (every `0x533c00` call in draw-list runs: `texture`, `code_point`, `size`, `font` pointer, `flags`).
-- Movie: not named yet. The `MOVIE3D` draw calls `0x577480(player, ...)`; `[player+0x398]` counts decoded frames,
-  `[player+0x3a0]` holds the Y, U and V plane textures `0x575d10` fills. The file name's place in the player is not
-  found.
-- `Clear` draws carry whatever texture stage 0 holds; they sample none, so they count as untextured.
+- Movie (drawlist-5): the `MOVIE3D` draw calls `0x577480(player, ...)` (`cdecl`, three arguments; called at
+  `0x51a1b9`, `0x51a218`, `0x51a279`). The player's decode thread `0x5769f0` opens its stream with `0x575ec0(player)`,
+  which hands the player pointer itself to the stream open `0x699620` as the UTF-16 path: the file name sits at
+  `[player+0]`. `[player+0x398]` counts decoded frames, `[player+0x3a0]` holds the Y, U and V plane textures
+  `0x575d10` fills. The recorder hooks `0x577480` and logs `dl_movie` before the draw; the draw that follows in the
+  same frame is `movie:<file>@<decoded>`.
+- `Clear` draws carry whatever texture stage 0 holds; they sample none. A clear is fully identified by its call site,
+  colour and rect (decided after drawlist-4): the record carries `color`, `flags`, `rects`, `rect`, `z`, `stencil`.
 
 Measured (drawlist-4 run 1, `identity.py`): 314,515 draws; texture named 314,513 (all but the 2 movie draws);
 window and texture named 307,669 (97.8%). The rest are the 6,844 clears outside any window callback, named by site
 (`0x517106` frame clear 6,831, `0x50fa94` 12, `0x515ff3` 1), and the 2 movie draws.
+
+Measured (drawlist-5, `identity.py` with the clear and movie rules above): full identity 100% in both runs.
+- Run `full` (drawlist-4's plan, 200 s, a second Wine run beside it): 214,383 draws: glyph 193,353, picture 13,896,
+  clear 5,459, untextured fill 1,513, capture 161, movie 1. Clears: 5,448 at `0x517106` and 11 at `0x50fa94`, all
+  colour `0xff000000`, flags `0x1` (target only), rect null (whole viewport).
+- Run `movie` (no input plan, the prologue movie not skipped, 60 s): 24,466 draws: clear 9,968, movie 9,196, picture
+  5,302. Every movie draw has a `dl_movie`; one file, which holds the movie tag's `src`. `decoded` never decreases:
+  0 on the first draw (the draw then waits for a frame), 1,437 at the end, 1,434 distinct values (the PC draws the
+  same movie frame about six times at Wine's frame rate). Whether `decoded` restarts when a movie loops is not measured.
 
 ## The record
 
@@ -84,7 +97,9 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   `order`, or null), `tex` (stage-0 texture pointer), `ps` (pixel shader pointer, 0 for fixed function), `fvf`,
   `blend` (`ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`, `BLENDOP` as D3D9 values), `prim`, `count`; `UP` draws add
   `stride` and `v`: up to six vertices, each position (3 floats, or 4 with `rhw`), diffuse word, first UV.
-- `dl_draw` also carries `window` (pointer) and `class` (null outside any window callback).
+- `dl_draw` also carries `window` (pointer) and `class` (null outside any window callback). A `clear` adds `rects`
+  (the count), `rect` (`[[x1,y1,x2,y2],...]`, or null for the whole viewport), `flags`, `color` (ARGB word), `z`,
+  `stencil`.
 - `dl_window`: `frame`, `window`, `class`, `group` (`[window+0x2c]`), `matrix` (16 floats), `alpha`; `Sprite3D` adds
   `node`, `picture`, `color`, `rect`, `mask`. Logged when any of these change for that window.
 - `dl_texture`: `frame`, `tex`, `w`, `h`, `levels`, `usage`, `format`, `pool`, `hr`, `ret`, `stack`.
@@ -94,6 +109,8 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
 Pointers identify a texture within one run only; `dl_picture` and `dl_glyph` give the stable names (above).
 - `dl_picture`: `frame`, `name` (the loader's UTF-16 name), `record`, `tex`. The latest one for a `tex` names it.
 - `dl_glyph`: `frame`, `texture` (the `TextTex` object a glyph quad draws), `code_point`, `size`, `font`, `flags`.
+- `dl_movie`: `frame`, `player`, `file` (the player's UTF-16 path), `decoded` (`[player+0x398]`). Logged just before
+  the `MOVIE3D` draw it names.
 
 ## How frames align
 
@@ -123,6 +140,8 @@ the key: frame counts differ by machine.
   bottom in the PC's 1280x720 pixels: display x and y-2 times 4/3; mirrored layers keep right < left), `src` (UV),
   `texture`, `fill` (the colour factor as an ARGB word), `blend` (D3D9 `ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`,
   `BLENDOP`), `program`. The mask capture's `ReplaceAlpha` has no D3D9 blend-state form; it is written `[1,1,2,1]`.
+- `dl_clear`: `frame`, `target`, `color` (ARGB word), `rect` (always null: a pass clears its whole target). One per
+  pass, before the pass's quads; it takes no `order`.
 - `dl_frame`: `frame` (marie's 30 fps frame), `ms` (the requested time), `quads`, `passes`. No `draws`, `in_quad` or
   `sites`: marie has no call sites.
 - Texture names: `dzi:<file>#<level>/<tile>` (the tile name from the DZI), `png:<file>`, `movie:<file>@<movie frame>`,
