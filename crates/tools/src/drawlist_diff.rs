@@ -19,6 +19,10 @@
 //! before the draw. Two frames of one file differ as one finding, marie's frame minus the PC's, so a steady offset
 //! reads as one span. The PC's frame clear (`0x517106`) pairs with marie's display `dl_clear` by colour and rect.
 //!
+//! Marie draws a DZI picture as one quad per tile; the PC draws one quad per picture. A run of one DZI file's tile
+//! quads that tiles one rect seamlessly (edge to edge, same colour and blend) is compared as one quad over that rect;
+//! a run that does not stays per tile and is a finding.
+//!
 //! A PC picture or fill draw's colour is its `Sprite3D` window's colour at the window's inherited alpha (`dl_window`).
 //!
 //! Differences are exact: no tolerance. Equal findings on consecutive frames merge into one span.
@@ -62,6 +66,8 @@ struct Quad {
 struct Frame {
     ms: i64,
     quads: Vec<Quad>,
+    /// Marie's DZI files whose tile quads do not tile one rect seamlessly, left per tile.
+    unmerged: Vec<String>,
 }
 
 fn hex(value: &Value) -> Option<u32> {
@@ -279,7 +285,11 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                     })
                 })
                 .collect();
-            Frame { ms, quads }
+            Frame {
+                ms,
+                quads,
+                unmerged: Vec::new(),
+            }
         })
         .collect();
     Ok((frames, calls))
@@ -321,6 +331,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                 let mut frame = Frame {
                     ms: event["ms"].as_i64().unwrap_or(0),
                     quads: std::mem::take(&mut clears),
+                    unmerged: Vec::new(),
                 };
                 let mut edge: Option<u32> = None;
                 let mut drawn: Vec<Value> = std::mem::take(&mut quads);
@@ -352,12 +363,87 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                         texture: Some(texture),
                     });
                 }
+                merge_tiles(&mut frame);
                 frames.push(frame);
             }
             _ => {}
         }
     }
     Ok(frames)
+}
+
+/// A DZI tile's file and level, `dzi:<file>#<level>`, from its texture name `dzi:<file>#<level>/<tile>`.
+fn dzi_file(quad: &Quad) -> Option<&str> {
+    let texture = quad.texture.as_deref()?;
+    if quad.kind != Kind::Picture || !texture.starts_with("dzi:") {
+        return None;
+    }
+    let (file, _) = texture.split_once('#')?;
+    let level = texture[file.len()..].split('/').next()?;
+    Some(&texture[..file.len() + level.len()])
+}
+
+/// The one rect that `quads` cover edge to edge with no gap or overlap, when they share colour and blend.
+fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
+    let first = quads.first()?;
+    let rects: Vec<[f64; 4]> = quads.iter().map(|quad| quad.dest).collect::<Option<_>>()?;
+    if quads
+        .iter()
+        .any(|quad| quad.fill != first.fill || quad.blend != first.blend)
+    {
+        return None;
+    }
+    let area = |r: &[f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    let union = rects.iter().copied().reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })?;
+    let overlap = |a: &[f64; 4], b: &[f64; 4]| {
+        a[0].max(b[0]) < a[2].min(b[2]) && a[1].max(b[1]) < a[3].min(b[3])
+    };
+    let disjoint = rects
+        .iter()
+        .enumerate()
+        .all(|(at, a)| rects[at + 1..].iter().all(|b| !overlap(a, b)));
+    let covered: f64 = rects.iter().map(area).sum();
+    // Exact: tile edges are whole PC pixels, so a gap or overlap shows in the sums.
+    (disjoint && covered.to_bits() == area(&union).to_bits()).then_some(union)
+}
+
+/// Folds each run of one DZI file's tile quads into one `dzi:<file>#<level>` quad over their union when they tile it
+/// seamlessly, since the PC draws one quad per picture; a run that does not stays per tile and is named in `unmerged`.
+fn merge_tiles(frame: &mut Frame) {
+    let mut out: Vec<Quad> = Vec::with_capacity(frame.quads.len());
+    let mut quads = std::mem::take(&mut frame.quads).into_iter().peekable();
+    while let Some(quad) = quads.next() {
+        let Some(file) = dzi_file(&quad).map(str::to_owned) else {
+            out.push(quad);
+            continue;
+        };
+        let mut run = vec![quad];
+        while let Some(next) = quads.next_if(|next| dzi_file(next) == Some(file.as_str())) {
+            run.push(next);
+        }
+        if run.len() == 1 {
+            out.extend(run);
+            continue;
+        }
+        let Some(union) = seamless(&run) else {
+            frame.unmerged.push(file);
+            out.extend(run);
+            continue;
+        };
+        out.push(Quad {
+            dest: Some(union),
+            texture: Some(file),
+            ..run.swap_remove(0)
+        });
+    }
+    frame.quads = out;
 }
 
 fn first_drawing_ms(frames: &[Frame]) -> Option<i64> {
@@ -601,6 +687,12 @@ fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
     for quad in &marie.quads {
         by_kind.entry(quad.kind).or_default().1.push(quad);
     }
+    out.extend(
+        marie
+            .unmerged
+            .iter()
+            .map(|file| format!("picture: tiles of {file} do not tile one rect seamlessly")),
+    );
     let mut counts_differ = false;
     for (kind, (pcs, maries)) in &by_kind {
         let name = kind_name(*kind);
@@ -949,6 +1041,54 @@ mod tests {
                 (0, 0, "main".to_owned()),
                 (1, 6500, "a0".to_owned()),
                 (2, 6540, "a0".to_owned())
+            ]
+        );
+    }
+
+    /// Two DZI files drawn as tiles: one tiles its rect edge to edge and is compared as the PC's single quad; the
+    /// other leaves a gap, so it stays per tile and is reported.
+    #[test]
+    fn seamless_dzi_tiles_merge_into_one_quad() {
+        let tile = |name: &str, dest: &str| {
+            format!(
+                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":{dest},"src":[0,0,1,1],"texture":"dzi:a/{name}.dzi#0/{name}\\0\\0","fill":"0xffffffff","blend":[1,5,6,1]}}"#
+            )
+        };
+        let lines = [
+            tile("frame", "[0,0,256,256]"),
+            tile("frame", "[256,0,512,256]"),
+            tile("frame", "[0,256,256,300]"),
+            tile("frame", "[256,256,512,300]"),
+            tile("gap", "[0,400,256,500]"),
+            tile("gap", "[300,400,512,500]"),
+            r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":6}"#.to_owned(),
+        ];
+        let marie = write(
+            "marie-tiles.jsonl",
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let pc = write(
+            "pc-tiles.jsonl",
+            &[
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","fvf":"0x142","blend":[1,5,6,1],"v":[[0,0,0,"0xffffffff",0,0],[512,0,0,"0xffffffff",1,0],[512,300,0,"0xffffffff",1,1],[0,300,0,"0xffffffff",0,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+        let textures: Vec<&str> = marie_frames[0]
+            .quads
+            .iter()
+            .filter_map(|quad| quad.texture.as_deref())
+            .collect();
+        assert_eq!(textures[0], "dzi:a/frame.dzi#0");
+        assert_eq!(textures.len(), 3);
+        assert_eq!(
+            diff_frame(&pc_frames[0], &marie_frames[0]),
+            [
+                "picture: tiles of dzi:a/gap.dzi#0 do not tile one rect seamlessly",
+                r"picture: only in marie, dzi:a/gap.dzi#0/gap\0\0 at [0.0, 400.0, 256.0, 500.0]",
+                r"picture: only in marie, dzi:a/gap.dzi#0/gap\0\0 at [300.0, 400.0, 512.0, 500.0]",
             ]
         );
     }
