@@ -18,7 +18,7 @@ use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
 use message_window::MessageWindow;
 use natives::{Command, Natives, Wait};
-use scene::{Content, Layer, Micros, Scene, Tween};
+use scene::{Content, Ease, Layer, Micros, Scene, Tween};
 use title_screen::{Logo, TitleScreen};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
@@ -367,12 +367,13 @@ struct Chara {
 }
 
 /// A tween from the value `from` holds at `time` to `to` over `ms`.
-fn retarget(from: &Tween, to: f32, time: Micros, ms: u32) -> Tween {
+fn retarget(from: &Tween, to: f32, time: Micros, ms: u32, ease: Ease) -> Tween {
     Tween {
         start: time,
         duration: Micros::from(ms) * 1000,
         from: from.at(time),
         to,
+        ease,
     }
 }
 
@@ -1355,9 +1356,15 @@ impl<'a> Engine<'a> {
             scale,
             opacity,
             ms,
+            ease_out,
         } = command
         else {
             return true;
+        };
+        let ease = if *ease_out {
+            Ease::OutSine
+        } else {
+            Ease::Linear
         };
         let shown = match src.as_deref().map(|src| story_source(src, time, pictures)) {
             Some(Ok(Some(shown))) => Some(shown),
@@ -1398,21 +1405,21 @@ impl<'a> Engine<'a> {
         }
         if let Some([x, y]) = *center {
             story.center = [
-                retarget(&story.center[0], x, time, *ms),
-                retarget(&story.center[1], y, time, *ms),
+                retarget(&story.center[0], x, time, *ms, ease),
+                retarget(&story.center[1], y, time, *ms, ease),
             ];
         }
         if let Some([x, y]) = *position {
             story.position = [
-                retarget(&story.position[0], x, time, *ms),
-                retarget(&story.position[1], y, time, *ms),
+                retarget(&story.position[0], x, time, *ms, ease),
+                retarget(&story.position[1], y, time, *ms, ease),
             ];
         }
         if let Some(scale) = *scale {
-            story.scale = retarget(&story.scale, scale, time, *ms);
+            story.scale = retarget(&story.scale, scale, time, *ms, ease);
         }
         if let Some(opacity) = *opacity {
-            story.opacity = retarget(&story.opacity, opacity, time, *ms);
+            story.opacity = retarget(&story.opacity, opacity, time, *ms, ease);
         }
         true
     }
@@ -1449,6 +1456,7 @@ impl<'a> Engine<'a> {
             duration: Micros::from(*ms) * 1000,
             from: 0.0,
             to: 1.0,
+            ease: Ease::Linear,
         };
         let x = place
             .or_else(|| at.map(|at| self.charas[at].x))

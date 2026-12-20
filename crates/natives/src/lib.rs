@@ -93,7 +93,7 @@ pub enum Command {
     Movie { src: String },
     /// `<layer>`: story layer `id` takes picture `src` if given, and tweens to the given values over `ms`.
     /// Positions are in the 800x600 picture page: page point `center` is drawn at `position`, scaled by `scale`
-    /// about it.
+    /// about it. `ease_out` is the tag's `accel='-1'`: the tweens slow towards their end instead of running linearly.
     Layer {
         id: String,
         src: Option<String>,
@@ -102,6 +102,7 @@ pub enum Command {
         scale: Option<f32>,
         opacity: Option<f32>,
         ms: u32,
+        ease_out: bool,
     },
     /// `<char>`: character `name` shows `expression` in `dress` (none: the dress it wears) at page x `place` (none:
     /// where it stands), cross-fading over `ms`. The script does not wait for it.
@@ -506,8 +507,8 @@ impl<'a> Natives<'a> {
     }
 
     fn layer(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
-        const TAKEN: [&str; 7] = [
-            "id", "src", "position", "center", "scale", "opacity", "time",
+        const TAKEN: [&str; 8] = [
+            "id", "src", "position", "center", "scale", "opacity", "time", "accel",
         ];
         if tag::attr(attrs, "parent") == Some("back") {
             self.movie_layer(attrs, sink);
@@ -523,6 +524,14 @@ impl<'a> Natives<'a> {
             }
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
+        let ease_out = match tag::attr(attrs, "accel").map(str::trim) {
+            None => false,
+            Some("-1") => true,
+            Some(other) => {
+                self.count(Unknown::Tag(format!("layer accel={other}")), sink);
+                false
+            }
+        };
         self.commands.push(Command::Layer {
             id: id.to_owned(),
             src: tag::attr(attrs, "src")
@@ -533,6 +542,7 @@ impl<'a> Natives<'a> {
             scale: number("scale"),
             opacity: number("opacity"),
             ms: tag::attr(attrs, "time").map_or(0, tag::millis),
+            ease_out,
         });
     }
 

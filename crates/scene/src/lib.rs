@@ -15,13 +15,23 @@ use gfx::{
 /// Frame time in microseconds.
 pub type Micros = u64;
 
-/// A linear tween: `from` until `start`, then a straight line to `to` over `duration`, then `to`.
+/// How a tween's progress runs from 0 to 1 over its duration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ease {
+    Linear,
+    /// A `<layer>`'s `accel='-1'`: `sin(progress * pi/2)`, fast then slowing. Measured on the PC's `250_a` pan
+    /// (tall-pc-2): within 2.4 page units of easeOutSine over 2 s, where linear misses by 68 and easeOutQuad by 19.
+    OutSine,
+}
+
+/// A tween: `from` until `start`, then `ease` to `to` over `duration`, then `to`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tween {
     pub start: Micros,
     pub duration: Micros,
     pub from: f32,
     pub to: f32,
+    pub ease: Ease,
 }
 
 impl Tween {
@@ -32,6 +42,7 @@ impl Tween {
             duration: 0,
             from: value,
             to: value,
+            ease: Ease::Linear,
         }
     }
 
@@ -43,7 +54,11 @@ impl Tween {
         if time <= self.start {
             return self.from;
         }
-        let progress = to_f32(time - self.start) / to_f32(self.duration);
+        let linear = to_f32(time - self.start) / to_f32(self.duration);
+        let progress = match self.ease {
+            Ease::Linear => linear,
+            Ease::OutSine => (linear * core::f32::consts::FRAC_PI_2).sin(),
+        };
         (self.to - self.from).mul_add(progress, self.from)
     }
 }
@@ -191,6 +206,7 @@ impl Scene {
                 duration,
                 from: 0.0,
                 to: 1.0,
+                ease: Ease::Linear,
             },
             old: core::mem::take(&mut self.layers),
         });

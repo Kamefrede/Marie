@@ -48,12 +48,21 @@ impl Sink for Quiet {
 }
 
 /// `main`: the tall picture as layer 01 centred on page point 400,300, then its `center` panned to 400,900 over 13 s.
-fn exec() -> Exec {
-    let tags = [
-        "<layer id='01' src='01_a' center='400,300'>",
-        "<layer id='01' center='400,900' time='13000ms'>",
-        "<layerwait>",
-    ];
+const CENTER_PAN: [&str; 3] = [
+    "<layer id='01' src='01_a' center='400,300'>",
+    "<layer id='01' center='400,900' time='13000ms'>",
+    "<layerwait>",
+];
+
+/// `main`: `re_13_13_e`'s pan of `250_a`, on the tall picture: its top-left at page 0,-600, then moved to 0,0 over 2 s
+/// with `accel='-1'`.
+const EASED_PAN: [&str; 3] = [
+    "<layer id='01' src='01_a' position='0,-600' scale='1'>",
+    "<layer id='01' position='0,0' accel='-1' time='2000ms'>",
+    "<layerwait>",
+];
+
+fn exec(tags: &[&str]) -> Exec {
     let mut data = Vec::new();
     let mut code = Vec::new();
     for tag in tags {
@@ -100,7 +109,7 @@ fn span(list: &gfx::DrawList) -> [f32; 2] {
 
 #[test]
 fn a_tall_story_layer_pans_linearly_and_ends_covering_the_page() {
-    let exec = exec();
+    let exec = exec(&CENTER_PAN);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
 
     let frames: Vec<gfx::DrawList> = std::iter::from_fn(|| {
@@ -135,4 +144,33 @@ fn a_tall_story_layer_pans_linearly_and_ends_covering_the_page() {
         "ends at the page's bottom: {bottom}"
     );
     assert!(top <= PAGE_TOP, "covers the page: top {top}");
+}
+
+#[test]
+fn an_accel_minus_one_pan_slows_towards_its_end_as_the_pc_does() {
+    let exec = exec(&EASED_PAN);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+
+    let frames: Vec<gfx::DrawList> = std::iter::from_fn(|| {
+        engine
+            .end
+            .is_none()
+            .then(|| engine.step(&mut Quiet, &mut Tall).unwrap())
+    })
+    .collect();
+
+    let [top, _] = span(&frames[0]);
+    assert!(
+        (top - 1.2f32.mul_add(-600.0, PAGE_TOP)).abs() < 1e-2,
+        "starts 600 page units up: top {top}"
+    );
+    // Frame 30 is 1 s, half of 2 s: easeOutSine has covered sin(pi/4) of the way, where linear covers half.
+    let left = 600.0 * (1.0 - core::f32::consts::FRAC_PI_4.sin());
+    let [top, _] = span(&frames[30]);
+    assert!(
+        (top - 1.2f32.mul_add(-left, PAGE_TOP)).abs() < 1e-2,
+        "halfway: top {top}"
+    );
+    let [top, _] = span(frames.last().unwrap());
+    assert!((top - PAGE_TOP).abs() < 1e-3, "ends top-first: top {top}");
 }

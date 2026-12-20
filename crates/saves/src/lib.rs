@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -180,6 +180,7 @@ impl Writer {
                 scale,
                 opacity,
                 ms,
+                ease_out,
             } => {
                 self.0.push(1);
                 self.str(id);
@@ -194,6 +195,7 @@ impl Writer {
                     self.option(value.as_ref(), |out, value| out.f32(*value));
                 }
                 self.u32(*ms);
+                self.0.push(u8::from(*ease_out));
             }
             Command::Char {
                 name,
@@ -338,6 +340,7 @@ impl<'a> Reader<'a> {
                 scale: self.option(Self::f32)?,
                 opacity: self.option(Self::f32)?,
                 ms: self.u32()?,
+                ease_out: self.flag()?,
             },
             2 => Command::Char {
                 name: self.str()?,
