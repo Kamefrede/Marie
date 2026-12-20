@@ -10,8 +10,8 @@
 //!
 //! Frames align by engine ms. The PC's clock starts at an arbitrary value, so with `--trace <marie trace.jsonl>` the
 //! two runs are anchored on the script calls both made (the PC recorder's `script_call` and its
-//! `svgScript_callFunction` log lines and its `setFocus <n> <layer>` log line as a dialog opens, marie's `call` and
-//! `dialog_call`, matched as a longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
+//! `svgScript_callFunction` log lines, its `setFocus <n> <layer>` log line as a dialog opens and its `<ef>` tags; marie's
+//! `call`, `dialog_call` and `ef` tags; matched as a longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
 //! findings are keyed by marie's label at that anchor. Without a trace both sides are anchored at their first frame
 //! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
@@ -130,6 +130,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
                 || line.contains("\"tween_build\"")
                 || line.contains(DIALOG_CALL)
                 || line.contains(DIALOG_OPEN)
+                || line.contains(EF_TAG)
         })
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect())
@@ -139,6 +140,8 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
 const DIALOG_CALL: &str = "svgScript_callFunction ";
 /// The PC's log line as a dialog opens and takes the focus (`setFocus NULL` is its close), followed by the focus.
 const DIALOG_OPEN: &str = "setFocus ";
+/// The start of the PC's `<ef>` tag text, followed by the effect's name.
+const EF_TAG: &str = "<ef src='";
 /// Marie's `dialog_call` name for [`DIALOG_OPEN`].
 const SET_FOCUS: &str = "setFocus";
 
@@ -321,6 +324,16 @@ fn dialog_call(event: &Value) -> Option<String> {
     (focus != "NULL").then(|| SET_FOCUS.to_owned())
 }
 
+/// A PC `<ef src='effectN'>` tag as the call name marie's `ef` tag reads as. The recorder logs each tag twice (its
+/// `native` and its `log` source); only the `log` one is taken.
+fn ef_tag(event: &Value) -> Option<String> {
+    let src = event["text"]
+        .as_str()?
+        .strip_prefix(EF_TAG)?
+        .strip_suffix("'>")?;
+    Some(format!("<ef {src}>"))
+}
+
 /// A PC script call's name and the engine time in us it ran at.
 type PcCall = (String, i64);
 
@@ -341,6 +354,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
         match event["ev"].as_str() {
             Some("script_call") => pending.push(event["name"].as_str().unwrap_or("").to_owned()),
             Some("log") => pending.extend(dialog_call(&event)),
+            Some("tag") if event["source"] == "log" => pending.extend(ef_tag(&event)),
             Some("dl_quad") => {
                 glyph_quads.insert((frame, event["order"].as_i64().unwrap_or(-1)), event);
             }
@@ -712,7 +726,7 @@ struct Anchor {
     label: String,
 }
 
-/// Marie's script calls from its `trace.jsonl`: name, engine time in us, and the last label entered before the call.
+/// Marie's script calls and `<ef>` tags from its `trace.jsonl`: name, engine time in us, and the last label entered before the call.
 /// The time is the call's frame's exact one: the trace's `t` is cut to a whole ms.
 fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
     let text =
@@ -724,15 +738,20 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
     {
         let name = event["name"].as_str().unwrap_or("").to_owned();
-        match event["k"].as_str() {
-            Some("label") => label = name,
-            Some("call" | "dialog_call") => {
-                let frame = event["f"].as_u64().unwrap_or(0);
-                let us = i64::try_from(engine::frame_time(frame)).unwrap_or(i64::MAX);
-                calls.push((name, us, label.clone()));
+        let call = match event["k"].as_str() {
+            Some("label") => {
+                label = name;
+                continue;
             }
-            _ => {}
-        }
+            Some("call" | "dialog_call") => name,
+            Some("tag") if name == "ef" => {
+                format!("<ef {}>", event["attrs"]["src"].as_str().unwrap_or(""))
+            }
+            _ => continue,
+        };
+        let frame = event["f"].as_u64().unwrap_or(0);
+        let us = i64::try_from(engine::frame_time(frame)).unwrap_or(i64::MAX);
+        calls.push((call, us, label.clone()));
     }
     Ok(calls)
 }
@@ -1415,6 +1434,57 @@ mod tests {
         assert_eq!(marie_frames[1].us, 7_533_333);
         assert_eq!(ms_text(7_533_333), "7533.333");
         assert_eq!(ms_text(-40_000), "-40");
+    }
+
+    /// The `<ef>` tag is an anchor of its own: the PC's frames after `<ef src='effect2'>` (logged twice, `native` and
+    /// `log`) keep their distance from marie's `ef` tag frame, not from the script call before it. A tag of another
+    /// effect does not pair with it.
+    #[test]
+    fn ef_tags_are_anchors() {
+        let pc = write(
+            "pc-ef.jsonl",
+            &[
+                r#"{"ev":"script_call","name":"run"}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                r#"{"ev":"tag","source":"native","text":"<ef src='effect2'>"}"#,
+                r#"{"ev":"tag","source":"log","text":"<ef src='effect2'>"}"#,
+                r#"{"ev":"tween_build","ms":6000}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":6000}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":6100}"#,
+            ],
+        );
+        let marie = write(
+            "marie-ef.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":2500,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":2600,"quads":0}"#,
+            ],
+        );
+        let trace = write(
+            "trace-ef.jsonl",
+            &[
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":1000,"f":30,"k":"tag","name":"ef","attrs":{"src":"effect1"}}"#,
+                r#"{"seq":3,"t":2500,"f":75,"k":"tag","name":"ef","attrs":{"src":"effect2"}}"#,
+            ],
+        );
+        let Loaded {
+            pc: pc_frames,
+            marie: marie_frames,
+            anchors,
+        } = load(&pc, &marie, Some(&trace)).unwrap_or_default();
+        assert_eq!(anchors.len(), 2);
+        let pairs = aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default();
+        assert_eq!(
+            pairs,
+            [
+                (0, 0, "main".to_owned()),
+                (1, 2_500_000, "main".to_owned()),
+                (2, 2_600_000, "main".to_owned())
+            ]
+        );
     }
 
     /// Two DZI files drawn as tiles: one tiles its rect edge to edge and is compared as the PC's single quad; the
