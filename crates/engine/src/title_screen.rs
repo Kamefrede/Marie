@@ -3,7 +3,7 @@
 
 use format::screen;
 use gfx::Blend;
-use scene::{Layer, Micros, Tween};
+use scene::{Ease, Layer, Micros, Tween};
 use title::{BUTTONS, Button};
 
 use crate::Pictures;
@@ -77,16 +77,13 @@ impl Logo {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        let ms = u32::try_from((time - self.start) / 1000).unwrap_or(u32::MAX);
-        let logo = ms
-            .checked_sub(title::OPEN_MS)
-            .map_or(title::HIDDEN, title::logo_opacity);
+        let logo = logo_tween(self.start + ms(title::OPEN_MS), time);
         self.layers.clear();
         for (name, rect) in title::LOGO_PHASE {
             let opacity = if name == title::LOGO {
                 logo
             } else {
-                title::HIDDEN
+                Tween::constant(title::HIDDEN)
             };
             let path = format!("{DIR}/{name}.dzi");
             let picture = match pictures.screen_picture(&path) {
@@ -104,12 +101,37 @@ impl Logo {
             self.layers.push(Layer {
                 scale: picture.scale.map(|scale| rect.width * to_display * scale),
                 offset: [rect.x * to_display, rect.y.mul_add(to_display, TOP)],
-                opacity: Tween::constant(opacity),
+                opacity,
                 blend: Blend::Alpha,
                 content: picture.content,
             });
         }
         &self.layers
+    }
+}
+
+fn ms(ms: u32) -> Micros {
+    Micros::from(ms) * 1000
+}
+
+/// `brand_logo`'s alpha as a tween of the time, so a draw between frames still gets its own alpha: the fade-in until
+/// it has ended, then the fade-out, which holds the fade-in's end until it starts.
+fn logo_tween(show_logo: Micros, time: Micros) -> Tween {
+    let fade_in = Tween {
+        start: show_logo + ms(title::LOGO_IN_MS),
+        duration: ms(title::LOGO_FADE_MS),
+        from: title::HIDDEN,
+        to: 1.0,
+        ease: Ease::OutExpo,
+    };
+    if time < fade_in.start + fade_in.duration {
+        return fade_in;
+    }
+    Tween {
+        start: show_logo + ms(title::LOGO_OUT_MS),
+        from: 1.0,
+        to: 0.0,
+        ..fade_in
     }
 }
 
@@ -260,4 +282,35 @@ impl TitleScreen {
 #[allow(clippy::cast_precision_loss, reason = "values stay below 2^24")]
 const fn to_f32(value: u64) -> f32 {
     value as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_logo_follows_the_pcs_logged_alphas_between_whole_ms() {
+        // PC drawlist-3 run-2 logo window alphas, at ms since each tween's start (2,633.9 and 5,633.3 ms after `run`).
+        let show_logo = 7_000_000;
+        let alpha = |us: Micros| logo_tween(show_logo, show_logo + us).at(show_logo + us);
+        let fade_in = [
+            (1, 0.0168),
+            (8, 0.0635),
+            (100, 0.5055),
+            (266, 0.8442),
+            (839, 0.9982),
+        ];
+        for (t, logged) in fade_in {
+            assert!((alpha(ms(1000 + t)) - logged).abs() < 5e-4, "in +{t}");
+        }
+        let fade_out = [(3, 0.9794), (75, 0.5942), (555, 0.0204), (843, 0.0019)];
+        for (t, logged) in fade_out {
+            assert!((alpha(ms(4000 + t)) - logged).abs() < 5e-4, "out +{t}");
+        }
+        assert!((alpha(0) - title::HIDDEN).abs() < 1e-6);
+        assert!((alpha(ms(3000)) - 1.0).abs() < 1e-6);
+        assert!(alpha(ms(5000)).abs() < 1e-6);
+        // A frame drawn a third of a ms on gets its own alpha, not its whole ms's.
+        assert!(alpha(ms(1100) + 333) > alpha(ms(1100)));
+    }
 }

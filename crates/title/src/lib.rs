@@ -151,31 +151,11 @@ pub const LOGO_CLOSE_MS: u32 = 508;
 /// The alpha `initItem` gives every picture: 0 would skip loading it.
 pub const HIDDEN: f32 = 0.01;
 
-/// Tweener's default transition, `easeOutExpo`, in the caurina form the PC runs: `t` ms of `d` move `b` by `c`. The
-/// 1.001 factor is the PC's (each logged logo alpha solves to a whole-ms `t` only with it).
-#[must_use]
-pub fn ease_out_expo(t: u32, b: f32, c: f32, d: u32) -> f32 {
-    if t >= d {
-        return b + c;
-    }
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "tween times are under a minute of ms"
-    )]
-    let progress = 1.0 - (-10.0 * t as f32 / d as f32).exp2();
-    (c * 1.001).mul_add(progress, b)
-}
-
-/// `brand_logo`'s alpha `ms` into `showLogo`: `initItem`'s [`HIDDEN`] until its tweens, to 1 over 1-2 s and to 0
-/// over 4-5 s, both `easeOutExpo`.
-#[must_use]
-pub fn logo_opacity(ms: u32) -> f32 {
-    match ms {
-        0..1000 => HIDDEN,
-        1000..4000 => ease_out_expo(ms - 1000, HIDDEN, 1.0 - HIDDEN, 1000),
-        _ => ease_out_expo(ms - 4000, 1.0, -1.0, 1000).max(0.0),
-    }
-}
+/// When `brand_logo`'s tweens start, in ms into `showLogo`: to 1, then to 0, each over [`LOGO_FADE_MS`] with
+/// Tweener's default `easeOutExpo`. Until the first it holds `initItem`'s [`HIDDEN`].
+pub const LOGO_IN_MS: u32 = 1000;
+pub const LOGO_OUT_MS: u32 = 4000;
+pub const LOGO_FADE_MS: u32 = 1000;
 
 /// The button `onComplete` focuses, which Return presses.
 pub const FOCUSED: Button = Button::NewGame;
@@ -218,28 +198,6 @@ mod tests {
             })
         );
         assert_eq!(open(true), None);
-    }
-
-    #[test]
-    fn the_logo_follows_the_pcs_logged_alphas() {
-        // PC drawlist-3 run-2 logo window alphas, at ms since each tween's start (2,633.9 and 5,633.3 ms after `run`).
-        let fade_in = [
-            (1, 0.0168),
-            (8, 0.0635),
-            (100, 0.5055),
-            (266, 0.8442),
-            (839, 0.9982),
-        ];
-        for (t, alpha) in fade_in {
-            assert!((logo_opacity(1000 + t) - alpha).abs() < 5e-4, "in +{t}");
-        }
-        let fade_out = [(3, 0.9794), (75, 0.5942), (555, 0.0204), (843, 0.0019)];
-        for (t, alpha) in fade_out {
-            assert!((logo_opacity(4000 + t) - alpha).abs() < 5e-4, "out +{t}");
-        }
-        assert!((logo_opacity(0) - HIDDEN).abs() < 1e-6);
-        assert!((logo_opacity(3000) - 1.0).abs() < 1e-6);
-        assert!(logo_opacity(5000).abs() < 1e-6);
     }
 
     #[test]

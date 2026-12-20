@@ -204,7 +204,7 @@ fn logo_opacity(engine: &Engine<'_>) -> Option<f32> {
         .find(|layer| {
             layer.tiles().first().map(|tile| tile.texture) == Some(TextureId(LOGO_TEXTURE))
         })
-        .map(|layer| layer.opacity.at(0))
+        .map(|layer| layer.opacity.at(engine::frame_time(engine.frame - 1)))
 }
 
 fn past_logo(engine: &mut Engine<'_>) {

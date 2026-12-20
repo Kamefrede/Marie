@@ -22,6 +22,9 @@ pub enum Ease {
     /// A `<layer>`'s `accel='-1'`: `sin(progress * pi/2)`, fast then slowing. Measured on the PC's `250_a` pan
     /// (tall-pc-2): within 2.4 page units of easeOutSine over 2 s, where linear misses by 68 and easeOutQuad by 19.
     OutSine,
+    /// Tweener's default transition, `easeOutExpo`, in the caurina form the PC runs: `1 - 2^(-10 progress)`, scaled by
+    /// 1.001 (each logged logo alpha solves to a whole-ms time only with it) until the end, which lands on `to`.
+    OutExpo,
 }
 
 /// A tween: `from` until `start`, then `ease` to `to` over `duration`, then `to`.
@@ -58,6 +61,7 @@ impl Tween {
         let progress = match self.ease {
             Ease::Linear => linear,
             Ease::OutSine => (linear * core::f32::consts::FRAC_PI_2).sin(),
+            Ease::OutExpo => 1.001 * (1.0 - (-10.0 * linear).exp2()),
         };
         (self.to - self.from).mul_add(progress, self.from)
     }
