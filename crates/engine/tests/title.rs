@@ -62,6 +62,12 @@ impl Pictures for Title {
             "screen/title/newgame_n.dzi" => 2,
             "screen/title/end_o.dzi" => 3,
             "screen/title/light.dzi" => LOGO_TEXTURE,
+            "screen/title/title.dzi" => 5,
+            "screen/title/prologue_n.dzi" => 6,
+            "screen/title/load_n.dzi" => 7,
+            "screen/title/config_n.dzi" => 8,
+            "screen/title/extra_n.dzi" => 9,
+            "screen/title/end_n.dzi" => 10,
             _ => return Err(format!("no screen picture {path}")),
         };
         Ok(Some(Layer {
@@ -316,7 +322,7 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     assert_eq!(engine.page, [7], "f stays 0, so r_0 runs the prologue");
     assert_eq!(engine.missing, []);
     // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it through the 1 s opening and showLogo's first
-    // second, half in 100 ms into its easeOutExpo fade from 2 s, whole, half out 100 ms after 5 s, gone from 6 s
+    // second, half in 100 ms into its easeOutExpo fade from 2 s, whole, half out 100 ms after 5 s, 0 from 6 s
     // through the close.
     let at = |frame: usize| opacities[frame].map(|opacity| (opacity * 1000.0).round() / 1000.0);
     assert_eq!(at(0), Some(0.01));
@@ -325,11 +331,21 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     assert_eq!(at(120), Some(1.0));
     assert_eq!(at(150), Some(1.0));
     assert_eq!(at(153), Some(0.499));
-    assert_eq!(at(180), None);
-    assert_eq!(at(225), None);
-    // The logo's layer: x 564, y 328 of 1280x720 under scale(0.8), times 960/1024, y 2 px down.
+    assert_eq!(at(180), Some(0.0));
+    assert_eq!(at(225), Some(0.0));
+    // The PC's draw order: frame, the logo, title, the six buttons' normal art top to bottom, every one but the logo
+    // at initItem's alpha.
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.step(&mut Ignore, &mut Title).unwrap();
-    let logo = engine.scene.layers.last().unwrap();
+    let drawn: Vec<(u32, f32)> = engine
+        .scene
+        .layers
+        .iter()
+        .map(|layer| (layer.tiles()[0].texture.0, layer.opacity.at(0)))
+        .collect();
+    let hidden = [1, LOGO_TEXTURE, 5, 6, 2, 7, 8, 9, 10].map(|texture| (texture, 0.01));
+    assert_eq!(drawn, hidden);
+    // The logo's layer: x 564, y 328 of 1280x720 under scale(0.8), times 960/1024, y 2 px down.
+    let logo = &engine.scene.layers[1];
     assert_eq!(logo.offset, [423.0, 248.0]);
 }

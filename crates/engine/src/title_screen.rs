@@ -9,8 +9,6 @@ use title::{BUTTONS, Button};
 use crate::Pictures;
 
 const SVG: &str = "screen/title/title.svg";
-/// `brand_logo`'s picture, `title.svg`'s `light` image.
-const LOGO: &str = "screen/title/light.dzi";
 const DIR: &str = "screen/title";
 /// The title lays out in 1024x576 units (its 1280x720 art under the root's `scale(0.8)`), drawn at 960x540 below a
 /// 2 px bar (architecture §2.5, an assumption until the reference's title frame is captured).
@@ -32,9 +30,10 @@ pub struct Logo {
     pub end: Micros,
     /// Whether the scenario follows (`g_pro` clear) rather than the title.
     pub scenario: bool,
-    reported: bool,
-    /// The layer last drawn, so its texture stays resident.
-    pub layer: Option<Layer>,
+    /// What failed to load, reported once each.
+    reported: Vec<String>,
+    /// The layers last drawn, so their textures stay resident.
+    pub layers: Vec<Layer>,
 }
 
 impl Logo {
@@ -45,45 +44,53 @@ impl Logo {
             start,
             end: start + Micros::from(title::OPEN_MS + title::LOGO_END_MS + close) * 1000,
             scenario,
-            reported: false,
-            layer: None,
+            reported: Vec::new(),
+            layers: Vec::new(),
         }
     }
 
-    /// The logo at `time`, once its picture is resident. A failed load joins `missing` once.
+    /// [`title::LOGO_PHASE`]'s pictures at `time`, bottom first, each once resident. A failed load joins `missing`
+    /// once.
     pub fn draw(
         &mut self,
         frame: u64,
         time: Micros,
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
-    ) -> Option<&Layer> {
+    ) -> &[Layer] {
         let ms = u32::try_from((time - self.start) / 1000).unwrap_or(u32::MAX);
-        let opacity = ms
+        let logo = ms
             .checked_sub(title::OPEN_MS)
             .map_or(title::HIDDEN, title::logo_opacity);
-        self.layer = match pictures.screen_picture(LOGO) {
-            Ok(Some(picture)) if opacity > 0.0 => {
-                let rect = title::LOGO_RECT;
-                let to_display = ART_SCALE * SCALE;
-                Some(Layer {
-                    scale: picture.scale.map(|scale| rect.width * to_display * scale),
-                    offset: [rect.x * to_display, rect.y.mul_add(to_display, TOP)],
-                    opacity: Tween::constant(opacity),
-                    blend: Blend::Alpha,
-                    content: picture.content,
-                })
-            }
-            Ok(_) => None,
-            Err(error) => {
-                if !self.reported {
-                    missing.push((frame, format!("title logo: {error}")));
-                    self.reported = true;
+        self.layers.clear();
+        for (name, rect) in title::LOGO_PHASE {
+            let opacity = if name == title::LOGO {
+                logo
+            } else {
+                title::HIDDEN
+            };
+            let path = format!("{DIR}/{name}.dzi");
+            let picture = match pictures.screen_picture(&path) {
+                Ok(Some(picture)) => picture,
+                Ok(None) => continue,
+                Err(error) => {
+                    if !self.reported.contains(&error) {
+                        missing.push((frame, format!("title logo: {error}")));
+                        self.reported.push(error);
+                    }
+                    continue;
                 }
-                None
-            }
-        };
-        self.layer.as_ref()
+            };
+            let to_display = ART_SCALE * SCALE;
+            self.layers.push(Layer {
+                scale: picture.scale.map(|scale| rect.width * to_display * scale),
+                offset: [rect.x * to_display, rect.y.mul_add(to_display, TOP)],
+                opacity: Tween::constant(opacity),
+                blend: Blend::Alpha,
+                content: picture.content,
+            });
+        }
+        &self.layers
     }
 }
 

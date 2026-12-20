@@ -105,13 +105,33 @@ pub const fn open(g_pro: bool) -> Option<Action> {
     }
 }
 
-/// `brand_logo`'s place: `title.svg`'s `light` image, in the 1280x720 art.
-pub const LOGO_RECT: Rect = Rect {
-    x: 564.0,
-    y: 328.0,
-    width: 152.0,
-    height: 64.0,
-};
+/// What the dialog draws while the logo shows, bottom first in the PC's draw order (drawlist-3 run 2 `dl_window`).
+///
+/// Each `title.svg` picture is a DZI name in `screen/title` with its place in the 1280x720 art. [`LOGO`] is
+/// `brand_logo`, `title.svg`'s `light` image; `initItem` and `initButton` hold every other picture at [`HIDDEN`].
+pub const LOGO_PHASE: [(&str, Rect); 9] = [
+    ("frame", rect(0.0, 0.0, 1280.0, 720.0)),
+    (LOGO, rect(564.0, 328.0, 152.0, 64.0)),
+    ("title", rect(264.0, 12.0, 756.0, 340.0)),
+    ("prologue_n", rect(524.0, 360.0, 232.0, 44.0)),
+    ("newgame_n", rect(524.0, 408.0, 232.0, 44.0)),
+    ("load_n", rect(524.0, 460.0, 232.0, 44.0)),
+    ("config_n", rect(524.0, 508.0, 232.0, 44.0)),
+    ("extra_n", rect(524.0, 560.0, 232.0, 44.0)),
+    ("end_n", rect(524.0, 608.0, 232.0, 44.0)),
+];
+
+/// `brand_logo`'s picture in [`LOGO_PHASE`].
+pub const LOGO: &str = "light";
+
+const fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
 
 /// From the dialog's opening to `showLogo`, in ms.
 ///

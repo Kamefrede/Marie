@@ -896,10 +896,9 @@ impl<'a> Engine<'a> {
             &mut self.missing,
         );
         self.scene.layers.extend_from_slice(framed);
-        if let Some(logo) = &mut self.logo
-            && let Some(shown) = logo.draw(self.frame, time, pictures, &mut self.missing)
-        {
-            self.scene.layers.push(shown.clone());
+        if let Some(logo) = &mut self.logo {
+            let shown = logo.draw(self.frame, time, pictures, &mut self.missing);
+            self.scene.layers.extend_from_slice(shown);
         }
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, pictures, &mut self.missing);
@@ -1259,7 +1258,7 @@ impl<'a> Engine<'a> {
             .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]));
         let old = self.scene.overlap.iter().flat_map(|overlap| &overlap.old);
         let title = self.title.iter().flat_map(|title| &title.layers);
-        let logo = self.logo.iter().flat_map(|logo| &logo.layer);
+        let logo = self.logo.iter().flat_map(|logo| &logo.layers);
         let mask = self.scene.overlap.iter().filter_map(|overlap| overlap.mask);
         let tiles = self
             .back
