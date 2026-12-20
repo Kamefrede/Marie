@@ -11,6 +11,7 @@ codec = { path = "../codec" }
 engine = { path = "../engine" }
 format = { path = "../format" }
 install = { path = "../install" }
+natives = { path = "../natives" }
 trace = { path = "../trace" }
 vm = { path = "../vm" }
 title = { path = "../title" }

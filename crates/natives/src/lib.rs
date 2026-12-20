@@ -4,7 +4,7 @@
 
 mod tag;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use format::exec::{Exec, Function};
 use trace::{Arg, Event, Sink};
@@ -594,6 +594,56 @@ impl<'a> Natives<'a> {
         }
         None
     }
+}
+
+/// The full-screen movies the script can play: each `MALIE_MOVIE` call's name, sorted and without repeats.
+///
+/// The script function sends them as message 240's `<movie src>`. Each call site pushes its name as a string
+/// constant just before the call (`push0; pstr <name>; callid MALIE_MOVIE`, research/feature-gaps.md). The
+/// `push0` tells the three `pstr` widths apart, as a byte inside a wider operand can read as a shorter `pstr`.
+///
+/// # Errors
+/// A call site with no string constant just before it, by its `VM_CODE` offset.
+pub fn movie_sources(exec: &Exec) -> Result<Vec<String>, String> {
+    const CALL_ID: u8 = 0x2D;
+    const PUSH_0: u8 = 0x0F;
+    let Some(movie) = exec.function("MALIE_MOVIE") else {
+        return Ok(Vec::new());
+    };
+    let call: Vec<u8> = std::iter::once(CALL_ID)
+        .chain(movie.id.to_le_bytes())
+        .collect();
+    let code = &exec.code;
+    let mut sources = BTreeSet::new();
+    for (at, _) in code
+        .windows(call.len())
+        .enumerate()
+        .filter(|(_, window)| *window == call)
+    {
+        let offset = |opcode: u8, len: usize| {
+            let site = code.get(at.checked_sub(len + 1)?..at)?;
+            let [PUSH_0, pstr, operand @ ..] = site else {
+                return None;
+            };
+            (*pstr == opcode).then(|| {
+                operand
+                    .iter()
+                    .rev()
+                    .fold(0, |value, &byte| value << 8 | u32::from(byte))
+            })
+        };
+        let name = offset(0x09, 2)
+            .or_else(|| offset(0x0A, 3))
+            .or_else(|| offset(0x0C, 5))
+            .and_then(|offset| exec.data_utf16(offset))
+            .map(|units| String::from_utf16_lossy(&units))
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                format!("MALIE_MOVIE call at code offset {at:#x} has no string constant before it")
+            })?;
+        sources.insert(name);
+    }
+    Ok(sources.into_iter().collect())
 }
 
 /// A message's fade in ms as the `fade-time` seconds [`Command::Sound`] carries.

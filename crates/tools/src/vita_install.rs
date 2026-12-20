@@ -1,9 +1,12 @@
 //! `vita-install` and `vita-install-check`: the install crate's picture conversion and its decode check, timed.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use format::exec::Exec;
+use res::picture::{self, Kind};
 use res::{Source, Storage, Vfs};
 
 use crate::bench_prep::{AAC_ARGS, H264_ARGS, ffmpeg, ffprobe};
@@ -13,7 +16,7 @@ pub struct Options {
     pub stride: usize,
     pub check: bool,
     /// Convert only these DZIs and movies (archive paths, from `--picture` or a `--pictures` file with one per line, as
-    /// `marie`'s `pictures.txt`); empty converts every DZI and no movie.
+    /// `marie`'s `pictures.txt`); empty converts every DZI. The full-screen movies are converted either way.
     pub pictures: Vec<String>,
 }
 
@@ -89,7 +92,7 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
         summary.failed.len(),
         started.elapsed().as_secs_f64()
     );
-    let movies = movies(&vfs, &options.pictures, out)?;
+    let movies = movies(&vfs, &movie_paths(&vfs, &options.pictures)?, out)?;
     for failure in &summary.failed {
         eprintln!("{failure}");
     }
@@ -101,17 +104,47 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
     }
 }
 
+/// The listed `.webm` paths and every full-screen movie the script can play (`natives::movie_sources`), sorted and
+/// without repeats.
+fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<String>, String> {
+    const EXEC: &str = "data/system/exec.dat";
+    let entry = vfs
+        .lookup(EXEC)
+        .ok_or_else(|| format!("{EXEC}: not in the archives"))?;
+    let len = usize::try_from(entry.read_len()).map_err(|_| format!("{EXEC}: too large"))?;
+    let exec =
+        Exec::parse(&vfs.read(entry, 0, len)?).map_err(|error| format!("{EXEC}: {error}"))?;
+    let mut paths = BTreeSet::new();
+    for src in natives::movie_sources(&exec)? {
+        match picture::find(&src, |path| vfs.lookup(path).is_some()) {
+            Some((path, Kind::Movie)) => paths.insert(path),
+            _ => {
+                return Err(format!(
+                    "full-screen movie {src} is not a movie in the archives"
+                ));
+            }
+        };
+    }
+    paths.extend(
+        pictures
+            .iter()
+            .filter(|path| {
+                Path::new(path)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("webm"))
+            })
+            .cloned(),
+    );
+    Ok(paths.into_iter().collect())
+}
+
 /// Converts each listed `.webm` to H.264 MP4 at `<out>/<archive path>.mp4`, which `SceAvPlayer` plays: the encode
 /// `tools bench-prep` measured on hardware (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent
 /// movie stays video only. Returns the summary line.
-fn movies(vfs: &Vfs<impl Storage>, pictures: &[String], out: &Path) -> Result<String, String> {
+fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<String, String> {
     let started = Instant::now();
     let (mut converted, mut skipped, mut bytes) = (0, 0, 0);
-    for path in pictures.iter().filter(|path| {
-        Path::new(path)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("webm"))
-    }) {
+    for path in paths {
         let mp4 = out.join(path).with_extension("mp4");
         if mp4.exists() {
             skipped += 1;

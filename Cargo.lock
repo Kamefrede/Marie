@@ -1287,6 +1287,7 @@ dependencies = [
  "format",
  "gfx",
  "install",
+ "natives",
  "render-wgpu",
  "res",
  "serde_json",
