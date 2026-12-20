@@ -441,6 +441,23 @@ mod tests {
         (count, rgba)
     }
 
+    /// The bytes of every packet [`Movie::open`] demuxes for the length: those in the last [`TAIL_US`] of the
+    /// file's stated duration.
+    fn tail_window(webm: &[u8]) -> u64 {
+        let mut file = MatroskaFile::open(Cursor::new(webm)).unwrap();
+        let scale = file.info().timestamp_scale().get() / 1000;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let from = (file.info().duration().unwrap() as u64 * scale).saturating_sub(TAIL_US);
+        let mut bytes = 0;
+        let mut frame = Frame::default();
+        while file.next_frame(&mut frame).unwrap() {
+            if frame.timestamp * scale >= from {
+                bytes += frame.data.len() as u64;
+            }
+        }
+        bytes
+    }
+
     /// Movie start (row 60) and movie packets (row 66): opening a movie reads a sliver of the file, not all of it;
     /// each clock then shows the count and packet the whole-file table gives, across a restart and a loop, and the
     /// draw list's count, demuxed on its own ahead of the decoder, agrees. Needs the PC game folder:
@@ -476,17 +493,17 @@ mod tests {
             let size = webm.len() as u64;
             let mut rgba = Vec::new();
             let read = Arc::new(AtomicU64::new(0));
-            let opened = Movie::open(
+            Movie::open(
                 Counted(Cursor::new(webm.clone()), Arc::clone(&read)),
                 &mut rgba,
             )
             .unwrap();
-            let length = opened.packets.lock().unwrap().length;
             let read = read.load(Ordering::Relaxed);
-            // The length comes from the last TAIL_US of packets, so a movie under 4 tails long reads a quarter by design.
+            // The length comes from the packets of the last TAIL_US, which a short movie spends much of its bytes on.
+            let tail = tail_window(&webm);
             assert!(
-                read * 4 < size || size < 1_000_000 || length < 4 * TAIL_US,
-                "{name}: open read {read} of {size} bytes"
+                read.saturating_sub(tail) * 4 < size,
+                "{name}: open read {read} of {size} bytes, {tail} of them the tail window"
             );
             let mut movie =
                 Movie::open(EntryReader::new(Arc::clone(&vfs), entry), &mut rgba).unwrap();
