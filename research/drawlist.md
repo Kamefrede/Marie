@@ -112,6 +112,10 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
 
 - `dl_frame`: `frame` (Present count), `ms` (engine clock at Present), `quads`, `draws` per call kind, `in_quad`
   (draws attributed to a hooked quad), `sites` (other draws per return address). Written after the frame's draws.
+- `tween_tick` (recorder only): `frame`, `ms`, `base`, `now`, `pass`. The main loop's tween pass (`0x642390`, run
+  once per loop pass before the draws) evaluates every tween at now = `timeGetTime()` - base, so base + now is the time
+  the frame's tween values belong to; `drawlist-diff` times a PC frame by it. No event while no tween runs. In
+  draw-list runs `tween_build` is logged for every tween, and its `ms` is the base when it starts the first one.
 - `dl_draw`: `frame`, `order` (draw order in the frame, shared with quads), `call` (`dp`, `dip`, `dpup`, `dipup`,
   `clear`, `stretch`), `ret`, `site` (first exe address: `ret` or up the stack), `stack`, `quad` (the owning quad's
   `order`, or null), `tex` (stage-0 texture pointer), `ps` (pixel shader pointer, 0 for fixed function), `fvf`,

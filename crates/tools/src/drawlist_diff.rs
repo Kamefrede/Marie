@@ -16,6 +16,8 @@
 //! since a coarse `--at-ms` step leaves tweens apart. `--times` prints those aligned times as an `--at-ms` list, so a
 //! second marie run can write exactly them. Times are kept in us: the PC's clock ticks in whole ms, marie's records
 //! and frames fall between (frame 226 is at 7,533.333 ms), and a marie call's time is its frame's exact time.
+//! A PC frame with a `tween_tick` (the recorder logs the PC's tween pass in draw-list runs) takes that pass's update
+//! time, base + now, instead of its `Present` ms: the PC evaluates every tween of the frame at that time.
 //! `--all` prints every difference span, not only the first [`SHOWN`].
 //!
 //! A movie draw is named `movie:<file>@<frame>` on both sides; the PC's frame is the `dl_movie` count logged just
@@ -110,6 +112,8 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
         .filter(|line| {
             line.contains("\"dl_")
                 || line.contains("\"script_call\"")
+                || line.contains("\"tween_tick\"")
+                || line.contains("\"tween_build\"")
                 || line.contains(DIALOG_CALL)
                 || line.contains(DIALOG_OPEN)
         })
@@ -221,7 +225,8 @@ fn dialog_call(event: &Value) -> Option<String> {
 /// A PC script call's name and the engine time in us it ran at.
 type PcCall = (String, i64);
 
-/// The PC's frames, and its script calls each at the engine ms of the first frame presented after it.
+/// The PC's frames, and its script calls each at the engine ms of the first event after it that reads the clock: a
+/// `tween_build` (a call that starts tweens: its ms is the tweens' base), a `tween_tick` or a `dl_frame`.
 fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
     let mut glyph_quads: BTreeMap<(i64, i64), Value> = BTreeMap::new();
     let mut windows: BTreeMap<String, Value> = BTreeMap::new();
@@ -230,6 +235,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
     let mut frames = Vec::new();
     let mut calls: Vec<PcCall> = Vec::new();
     let mut pending: Vec<String> = Vec::new();
+    let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
     for event in read_lines(path)? {
         let frame = event["frame"].as_i64().unwrap_or(-1);
         match event["ev"].as_str() {
@@ -252,13 +258,33 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                 let fill = window.and_then(window_fill);
                 draws.entry(frame).or_default().push((event, fill));
             }
-            Some("dl_frame") => {
+            Some("tween_build") => {
                 let us = event["ms"].as_i64().unwrap_or(0) * 1000;
                 calls.extend(
                     std::mem::take(&mut pending)
                         .into_iter()
                         .map(|name| (name, us)),
                 );
+            }
+            Some("tween_tick") => {
+                let us = event["ms"].as_i64().unwrap_or(0) * 1000;
+                calls.extend(
+                    std::mem::take(&mut pending)
+                        .into_iter()
+                        .map(|name| (name, us)),
+                );
+                if let (Some(base), Some(now)) = (event["base"].as_i64(), micros(&event["now"])) {
+                    updates.insert(frame, base * 1000 + now);
+                }
+            }
+            Some("dl_frame") => {
+                let present = event["ms"].as_i64().unwrap_or(0) * 1000;
+                calls.extend(
+                    std::mem::take(&mut pending)
+                        .into_iter()
+                        .map(|name| (name, present)),
+                );
+                let us = updates.remove(&frame).unwrap_or(present);
                 frames.push((frame, us));
             }
             _ => {}
@@ -273,43 +299,12 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
             let quads = list
                 .iter()
                 .filter_map(|(draw, window_fill)| {
-                    let kind = pc_kind(draw)?;
-                    if kind == Kind::Clear {
-                        return Some(Quad {
-                            kind,
-                            dest: clear_rect(&draw["rect"]),
-                            fill: hex(&draw["color"]),
-                            edge: None,
-                            blend: None,
-                            texture: None,
-                        });
-                    }
-                    let texture = if kind == Kind::Movie {
-                        movie_names.next()
-                    } else {
-                        draw["texture"].as_str().map(str::to_owned)
-                    };
-                    let blend = blend(&draw["blend"]);
-                    if kind == Kind::Glyph {
-                        let quad = glyph_quads.get(&(frame, draw["quad"].as_i64()?))?;
-                        return Some(Quad {
-                            kind,
-                            dest: floats::<4>(&quad["dest"]),
-                            fill: hex(&quad["fill"]),
-                            edge: hex(&quad["edge"]),
-                            blend,
-                            texture,
-                        });
-                    }
-                    let (dest, diffuse) = vertices(draw);
-                    Some(Quad {
-                        kind,
-                        dest,
-                        fill: diffuse.or(*window_fill),
-                        edge: None,
-                        blend,
-                        texture,
-                    })
+                    pc_quad(
+                        draw,
+                        *window_fill,
+                        || movie_names.next(),
+                        |order| glyph_quads.get(&(frame, order)),
+                    )
                 })
                 .collect();
             Frame {
@@ -320,6 +315,52 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
         })
         .collect();
     Ok((frames, calls))
+}
+
+/// One PC draw as a quad: `next_movie` names a movie draw, `glyph_quad` finds a glyph draw's `dl_quad` by its order.
+fn pc_quad<'a>(
+    draw: &Value,
+    window_fill: Option<u32>,
+    next_movie: impl FnOnce() -> Option<String>,
+    glyph_quad: impl FnOnce(i64) -> Option<&'a Value>,
+) -> Option<Quad> {
+    let kind = pc_kind(draw)?;
+    if kind == Kind::Clear {
+        return Some(Quad {
+            kind,
+            dest: clear_rect(&draw["rect"]),
+            fill: hex(&draw["color"]),
+            edge: None,
+            blend: None,
+            texture: None,
+        });
+    }
+    let texture = if kind == Kind::Movie {
+        next_movie()
+    } else {
+        draw["texture"].as_str().map(str::to_owned)
+    };
+    let blend = blend(&draw["blend"]);
+    if kind == Kind::Glyph {
+        let quad = glyph_quad(draw["quad"].as_i64()?)?;
+        return Some(Quad {
+            kind,
+            dest: floats::<4>(&quad["dest"]),
+            fill: hex(&quad["fill"]),
+            edge: hex(&quad["edge"]),
+            blend,
+            texture,
+        });
+    }
+    let (dest, diffuse) = vertices(draw);
+    Some(Quad {
+        kind,
+        dest,
+        fill: diffuse.or(window_fill),
+        edge: None,
+        blend,
+        texture,
+    })
 }
 
 fn marie_kind(texture: &str) -> Kind {
@@ -1184,5 +1225,26 @@ mod tests {
                 r"picture: only in marie, dzi:a/gap.dzi#0/gap\0\0 at [300.0, 400.0, 512.0, 500.0]",
             ]
         );
+    }
+
+    /// The PC's logo call starts its tweens, and its tween pass runs a few ms before each `Present`: the call is
+    /// anchored at the tweens' base, and each frame at its pass's update time.
+    #[test]
+    fn pc_frames_take_their_tween_update_time() {
+        let pc = write(
+            "pc-ticks.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":990}"#,
+                r#"{"ev":"log","text":"svgScript_callFunction showLogo"}"#,
+                r#"{"ev":"tween_build","frame":1,"ms":999,"start":1000,"end":2000}"#,
+                r#"{"ev":"tween_tick","frame":1,"ms":1001,"base":999,"now":2}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1010}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":1020}"#,
+            ],
+        );
+        let (frames, calls) = read_pc(&pc).unwrap_or_default();
+        let times: Vec<i64> = frames.iter().map(|frame| frame.us).collect();
+        assert_eq!(times, [990_000, 1_001_000, 1_020_000]);
+        assert_eq!(calls, [("showLogo".to_owned(), 999_000)]);
     }
 }
