@@ -44,12 +44,17 @@
 //! `tools sound-rates <game-dir>` counts the sample rates and channel counts of every BGM, SE and voice file in the
 //! archives found in that directory.
 //!
+//! `tools drawlist-diff [--times] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>` compares the PC recorder's draw list
+//! with marie's, quad by quad, per frame aligned by engine ms; `--times` prints the aligned times for marie's `--at-ms`
+//! (`drawlist_diff` module).
+//!
 //! `tools frame-compare <a.ppm> <b.ppm> [edges.pgm]` compares two frames per channel and fails over 1 outside the
 //! edge band.
 
 mod archives;
 mod bench_prep;
 mod chapter_sweep;
+mod drawlist_diff;
 mod frame_compare;
 mod global_save;
 mod replay;
@@ -139,7 +144,8 @@ fn main() -> ExitCode {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools sound-rates <game-dir>".to_owned()),
+        Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools sound-rates <game-dir> | tools drawlist-diff [--times] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
