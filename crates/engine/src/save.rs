@@ -7,9 +7,11 @@ use crate::{Engine, Mode, Pictures, ReaderWait, frame_time};
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps its last `<sound>`
-/// and the place its last message 173. The window keeps one `<msgframe>` folding every frame name and visibility so far,
-/// and its last `<message color>`. A `<shake>` or a `<sestop>` fade still running at the save is not kept: a load starts
-/// from a still screen, and no sound effect is restored to fade.
+/// and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
+/// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
+/// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. A `<shake>`
+/// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
+/// is restored to fade.
 pub fn stand(standing: &mut Vec<Command>, command: &Command) {
     let snapped = match command {
         Command::Cg { src, .. } => {
@@ -34,9 +36,16 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             standing.retain(|kept| !matches!(kept, Command::Char { .. }));
             return;
         }
-        Command::Layer { .. } | Command::Char { .. } => {
+        Command::Char {
+            name,
+            dress,
+            expression,
+            place,
+            ..
+        } => fold_char(standing, name, dress.as_deref(), expression, *place),
+        Command::Layer { .. } => {
             let mut snapped = command.clone();
-            if let Command::Layer { ms, .. } | Command::Char { ms, .. } = &mut snapped {
+            if let Command::Layer { ms, .. } = &mut snapped {
                 *ms = 0;
             }
             snapped
@@ -83,6 +92,43 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::Shake { .. } => return,
     };
     standing.push(snapped);
+}
+
+/// Drops character `name`'s standing `<char>` and returns one showing `expression`, wearing `dress` and standing at
+/// `place`, or, where those are unset, the dress and place the dropped one set.
+fn fold_char(
+    standing: &mut Vec<Command>,
+    name: &str,
+    dress: Option<&str>,
+    expression: &str,
+    place: Option<f32>,
+) -> Command {
+    let mut dress = dress.map(str::to_owned);
+    let mut place = place;
+    standing.retain(|kept| {
+        let Command::Char {
+            name: kept_name,
+            dress: kept_dress,
+            place: kept_place,
+            ..
+        } = kept
+        else {
+            return true;
+        };
+        if kept_name != name {
+            return true;
+        }
+        dress = dress.take().or_else(|| kept_dress.clone());
+        place = place.or(*kept_place);
+        false
+    });
+    Command::Char {
+        name: name.to_owned(),
+        dress,
+        expression: expression.to_owned(),
+        place,
+        ms: 0,
+    }
 }
 
 impl Engine<'_> {

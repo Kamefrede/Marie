@@ -77,7 +77,7 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
 }
 
-/// `main`: the window's frame, hidden then shown again in separate `<msgframe>`s, its colour, a `<cg>`, a character at the left, a story layer faded in over 300 ms, `<layerwait>`, message 173 centring the text
+/// `main`: the window's frame, hidden then shown again in separate `<msgframe>`s, its colour, a `<cg>`, a character at the left changing expression, a story layer faded in over 300 ms, `<layerwait>`, message 173 centring the text
 /// block, message 0 (4 glyphs, a click
 /// pause, 6 glyphs) revealed by `_ms_out` and a key wait twice, message 1 (2 glyphs) the same once, a choice of two,
 /// with texts, then the character's next expression, then the end.
@@ -95,6 +95,7 @@ fn exec() -> Exec {
         "<cg src='p'>",
         "<msgframe visibility='true'>",
         "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
+        "<char na='a' ex='frown'>",
         "<layer id='1' src='p' position='50,0' opacity='0'>",
         "<layer id='1' opacity='1' time='300ms'>",
         "<layerwait>",
@@ -273,6 +274,57 @@ fn a_choice_loaded_keeps_its_option_texts() {
         )
         .unwrap();
     assert_eq!(loaded.natives.unanswered_texts(), ["left", "right"]);
+}
+
+/// Records each character expression asked for.
+#[derive(Default)]
+struct Expressions(Vec<String>);
+
+impl Pictures for Expressions {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
+        Fixed.mask(name)
+    }
+
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
+        self.0.push(expression.to_owned());
+        Fixed.chara(name, dress, expression)
+    }
+}
+
+#[test]
+fn a_load_asks_only_for_a_characters_last_expression() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut asked = Expressions::default();
+    loaded
+        .load(
+            saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),
+            &mut asked,
+        )
+        .unwrap();
+    loaded.step(&mut Log::default(), &mut asked).unwrap();
+    assert!(asked.0.iter().any(|expression| expression == "frown"));
+    assert!(
+        !asked.0.iter().any(|expression| expression == "smile"),
+        "the restore skips the superseded expression"
+    );
 }
 
 #[test]
