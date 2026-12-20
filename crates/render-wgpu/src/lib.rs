@@ -38,6 +38,17 @@ impl Grid {
         let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
         [x / half(WIDTH) - 1.0, 1.0 - (y - top) / half(height)]
     }
+
+    /// A capture's `v` as the display's own grid gives it, on this grid's capture. The PC's capture holds display rows
+    /// 2-542 only, so the scene's display-row texture coordinates shift and stretch onto it.
+    fn capture_v(self, v: f32) -> f32 {
+        match self {
+            Self::Display => v,
+            Self::Pc => {
+                v.mul_add(f32::from(u16::try_from(HEIGHT).unwrap_or(u16::MAX)), -2.0) / 540.0
+            }
+        }
+    }
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -513,6 +524,10 @@ fn vertex_bytes(grid: Grid, quad: &Quad) -> Vec<u8> {
         .zip(uvs)
         .flat_map(|(&corner, [u, v])| {
             let position = grid.position(corner);
+            let v = match quad.source {
+                Source::Capture(_) => grid.capture_v(v),
+                Source::Texture(_) => v,
+            };
             let mut vertex = [0.0; VERTEX_FLOATS];
             vertex[..2].copy_from_slice(&position);
             vertex[2..4].copy_from_slice(&[u, v]);

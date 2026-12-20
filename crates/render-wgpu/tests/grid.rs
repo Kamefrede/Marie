@@ -32,8 +32,11 @@ fn main() {
     // Display corners on the PC's grid by (x, y - 2) * 4/3: top-left 3x3 at y 2 is the PC's 4x4 at the origin, and
     // the bottom-right 3x3 ending at y 542 is its last 4x4.
     let corners = [[0.0, 2.0, 3.0, 5.0], [957.0, 539.0, 960.0, 542.0]];
-    // Into a capture first, then the capture across the whole grid, display rows 2 to 542: the capture is the PC's
-    // size too, so its texels land 1:1 and the frame reads back exactly.
+    // Into a capture first, then the capture across the whole grid, display rows 2 to 542, sampled at those rows as
+    // the scene's overlap samples it: the capture is the PC's size too, so its texels land 1:1 and the frame reads
+    // back exactly.
+    let mut old = quad(Source::Capture(SLOT), [0.0, 2.0, 960.0, 542.0]);
+    old.uv = [0.0, 2.0 / 544.0, 1.0, 542.0 / 544.0];
     let list = DrawList {
         passes: vec![
             Pass {
@@ -46,7 +49,7 @@ fn main() {
             Pass {
                 target: Target::Display,
                 clear: [0, 0, 0, 255],
-                quads: vec![quad(Source::Capture(SLOT), [0.0, 2.0, 960.0, 542.0])],
+                quads: vec![old],
             },
         ],
     };
