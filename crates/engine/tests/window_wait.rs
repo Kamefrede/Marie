@@ -9,21 +9,32 @@ use trace::{Event, Sink};
 
 const WHITE: TextureId = TextureId(0);
 const TILE: TextureId = TextureId(1);
+const MOVIE: TextureId = TextureId(2);
 
 struct Fixed;
 
 impl Pictures for Fixed {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
-        assert_eq!(name, "pic");
+        let tile = |texture| Tile {
+            texture,
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 256,
+            shown: [256, 256],
+        };
+        let content = match name {
+            "pic" => Content::Picture(vec![tile(TILE)]),
+            "mv" => Content::Movie {
+                tile: tile(MOVIE),
+                start: 0,
+                length: 6_000_000,
+                once: false,
+            },
+            _ => panic!("no picture {name}"),
+        };
         Ok(Some(Layer {
-            content: Content::Picture(vec![Tile {
-                texture: TILE,
-                x: 0,
-                y: 0,
-                width: 256,
-                height: 256,
-                shown: [256, 256],
-            }]),
+            content,
             scale: [1.0; 2],
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
@@ -141,6 +152,24 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
     // The transition ends at 1,633 ms, 1,300 ms after the <cg>: the script resumes on frame 49.
     assert_eq!(frame_of_se(&mut engine, &mut tags), 49);
     assert_eq!(engine.changes[0].end, 1_633_333);
+}
+
+/// The PC loads a `<cg>` movie's layer before the window's hide, and its clock runs from there under the old screen's
+/// capture (movie-frame-7: `mv_11` shows 333 ms of movie 305 ms after its tag, as the transition starts).
+#[test]
+fn a_cg_movie_runs_from_its_tag_while_the_window_hides() {
+    let exec = exec("<cg src='mv' time='1000ms'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    run_to_first(&mut engine, &mut tags);
+
+    // The tag runs at frame 10 (333 ms); the hide ends and the transition starts at frame 19 (633 ms).
+    for _ in 11..=19 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+    }
+    let clocks = engine.scene.movie_clocks(engine::frame_time(19));
+    assert_eq!(clocks, [(MOVIE, 300_000, false)]);
+    assert_eq!(frame_of_se(&mut engine, &mut tags), 49);
 }
 
 #[test]
