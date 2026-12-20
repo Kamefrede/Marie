@@ -20,6 +20,8 @@
 
 #[cfg(target_os = "vita")]
 mod sound;
+#[cfg(any(target_os = "vita", test))]
+mod spool;
 
 #[cfg(target_os = "vita")]
 mod vita {
@@ -50,6 +52,8 @@ mod vita {
     use scene::{Content, Layer, MOVIE_FPS, Tile, Tween};
     use trace::Writer;
 
+    use crate::spool::{Spool, Spooled};
+
     const DIR: &str = "ux0:data/marie-bench";
     const OUT: &str = "ux0:data/marie-bench/out";
     const DEFAULT_FRAMES: u64 = 3000;
@@ -64,6 +68,7 @@ mod vita {
     const FRAME_PRIORITY: i32 = 96;
     const IO_PRIORITY: i32 = 140;
     const WORKER_PRIORITY: i32 = 160;
+    const SPOOL_PRIORITY: i32 = 180;
     const CHUNK: u32 = 256 * 1024;
     /// Hardware showed a movie's first frame 486-613 ms after the open (art-bench session 3).
     const FIRST_FRAME_US: u64 = 2_000_000;
@@ -80,9 +85,18 @@ mod vita {
             log(&line);
             drop(fs::write(format!("{OUT}/panic.txt"), line));
         }));
-        match run() {
+        let mut spool = Spool::start(|| {
+            if let Err(error) = place_current_thread(CORE_1, SPOOL_PRIORITY) {
+                log(&format!("marie: spool thread placement: {error}"));
+            }
+            site(c"spool");
+        });
+        match run(&mut spool) {
             Ok(summary) => log(&format!("marie: end ok, {summary}")),
             Err(error) => log(&format!("marie: end fatal {error}")),
+        }
+        if let Err(error) = spool.finish() {
+            log(&format!("marie: output files: {error}"));
         }
         if let Err(error) = fs::write(format!("{OUT}/done.txt"), "done\n") {
             log(&format!("marie: done.txt: {error}"));
@@ -972,6 +986,13 @@ mod vita {
             .map_err(|error| format!("{path}: {error}"))
     }
 
+    /// A per-frame log, written on the spool's thread.
+    fn spooled(spool: &mut Spool, path: &str) -> Result<Spooled, String> {
+        File::create(path)
+            .map(|file| spool.file(file))
+            .map_err(|error| format!("{path}: {error}"))
+    }
+
     /// Logs picture change `index` and writes the frame it ended on.
     fn write_change(
         log: &mut impl std::io::Write,
@@ -1177,33 +1198,29 @@ mod vita {
     }
 
     /// `memory.csv` with its header and the boot row.
-    fn memory_csv() -> Result<BufWriter<File>, String> {
-        let mut memory = create(&format!("{OUT}/memory.csv"))?;
+    fn memory_csv(spool: &mut Spool) -> Result<Spooled, String> {
+        let mut memory = spooled(spool, &format!("{OUT}/memory.csv"))?;
         writeln!(memory, "{MEMORY_HEADER}").map_err(|error| error.to_string())?;
         write_memory(&mut memory, "boot", None)?;
         Ok(memory)
     }
 
-    fn sample_memory(
-        memory: &mut BufWriter<File>,
-        frame: u64,
-        loader: &Loader,
-    ) -> Result<(), String> {
+    fn sample_memory(memory: &mut Spooled, frame: u64, loader: &Loader) -> Result<(), String> {
         if !frame.is_multiple_of(MEMORY_EVERY) {
             return Ok(());
         }
         write_memory(memory, &frame.to_string(), Some(loader))
     }
 
-    fn close_memory(mut memory: BufWriter<File>, frame: u64) -> Result<(), String> {
+    fn close_memory(mut memory: Spooled, frame: u64) -> Result<(), String> {
         write_memory(&mut memory, &frame.to_string(), None)?;
         memory.flush().map_err(|error| error.to_string())
     }
 
-    fn trace_writer(exec: &Exec) -> Result<Writer<BufWriter<File>>, String> {
+    fn trace_writer(spool: &mut Spool, exec: &Exec) -> Result<Writer<Spooled>, String> {
         let data_len = exec.data.len().to_string();
         Ok(Writer::new(
-            create(&format!("{OUT}/trace.jsonl"))?,
+            spooled(spool, &format!("{OUT}/trace.jsonl"))?,
             &[
                 ("producer", "marie-vita"),
                 ("mode", "compare"),
@@ -1216,8 +1233,8 @@ mod vita {
         ))
     }
 
-    fn frames_csv() -> Result<BufWriter<File>, String> {
-        let mut times = create(&format!("{OUT}/frames.csv"))?;
+    fn frames_csv(spool: &mut Spool) -> Result<Spooled, String> {
+        let mut times = spooled(spool, &format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
             "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us"
@@ -1235,7 +1252,7 @@ mod vita {
     /// Writes the picture changes that ended by `frame` from the frame just drawn, when the run compares; counts them
     /// in `written`.
     fn write_ended_changes(
-        changes: &mut BufWriter<File>,
+        changes: &mut Spooled,
         written: &mut Option<usize>,
         frame: u64,
         engine: &Engine,
@@ -1356,8 +1373,8 @@ mod vita {
         Ok(value.is_some_and(|value| value != 0))
     }
 
-    fn underruns_csv() -> Result<BufWriter<File>, String> {
-        let mut underruns = create(&format!("{OUT}/underruns.csv"))?;
+    fn underruns_csv(spool: &mut Spool) -> Result<Spooled, String> {
+        let mut underruns = spooled(spool, &format!("{OUT}/underruns.csv"))?;
         writeln!(
             underruns,
             "frame,channel,starved_frames,queued,step_us,submit_us"
@@ -1487,17 +1504,17 @@ mod vita {
         Exec::parse(&read(vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())
     }
 
-    fn run() -> Result<String, String> {
+    fn run(spool: &mut Spool) -> Result<String, String> {
         prepare()?;
-        let mut memory = memory_csv()?;
+        let mut memory = memory_csv(spool)?;
         let (mut loader, white, vfs) = new_loader()?;
         let exec = load_exec(&vfs)?;
         site(c"trace and text");
-        let mut writer = trace_writer(&exec)?;
-        let mut times = frames_csv()?;
+        let mut writer = trace_writer(spool, &exec)?;
+        let mut times = frames_csv(spool)?;
         let mut text = Text::new(&vfs, &mut loader.renderer)?;
-        let mut changes = create(&format!("{OUT}/changes.txt"))?;
-        let mut underruns = underruns_csv()?;
+        let mut changes = spooled(spool, &format!("{OUT}/changes.txt"))?;
+        let mut underruns = underruns_csv(spool)?;
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, &mut loader)?;
