@@ -36,6 +36,7 @@ fn runs_its_clock_from_the_layer_start_and_draws_one_quad() {
     let scene = Scene {
         white: TextureId(0),
         layers: vec![movie(100 * FRAME)],
+        window: Vec::new(),
         overlap: None,
         effect: None,
     };
@@ -55,6 +56,7 @@ fn keeps_counting_while_an_overlap_replaces_it() {
     let mut scene = Scene {
         white: TextureId(0),
         layers: vec![movie(0)],
+        window: Vec::new(),
         overlap: None,
         effect: None,
     };
@@ -73,6 +75,7 @@ fn a_movie_played_once_stops_its_clock_a_period_before_its_end() {
     let mut scene = Scene {
         white: TextureId(0),
         layers: vec![layer],
+        window: Vec::new(),
         overlap: None,
         effect: None,
     };

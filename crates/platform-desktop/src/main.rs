@@ -1003,7 +1003,7 @@ fn write_changes(
             .iter()
             .filter(|pass| pass.target == Target::Display);
         let quads: usize = display.map(|pass| pass.quads.len()).sum();
-        let layers = engine.scene.layers.len();
+        let layers = engine.scene.layers.len() + engine.scene.window.len();
         println!(
             "change {written} at frame {} ({}): shown frame {frame}, {layers} layers, {quads} display quads, \
              rgba fnv {:016x}",

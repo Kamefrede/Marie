@@ -1335,7 +1335,7 @@ mod vita {
             .filter(|pass| pass.target == Target::Display)
             .map(|pass| pass.quads.len())
             .sum();
-        let layers = engine.scene.layers.len();
+        let layers = engine.scene.layers.len() + engine.scene.window.len();
         for change in &engine.changes[*written..*written + ended] {
             write_change(changes, *written, change.frame, frame, layers, quads, &rgba)?;
             *written += 1;

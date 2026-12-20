@@ -90,6 +90,7 @@ where
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
         }],
+        window: Vec::new(),
         overlap: None,
         effect: None,
     };

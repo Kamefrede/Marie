@@ -5,6 +5,7 @@ fn corners(layer: Layer) -> [[f32; 2]; 4] {
     let scene = Scene {
         white: TextureId(0),
         layers: vec![layer],
+        window: Vec::new(),
         overlap: None,
         effect: None,
     };
@@ -72,6 +73,7 @@ fn a_padded_edge_tile_draws_only_over_its_picture() {
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
         }],
+        window: Vec::new(),
         overlap: None,
         effect: None,
     };
@@ -98,6 +100,7 @@ fn a_layer_under_one_alpha_step_draws_nothing() {
                 opacity: Tween::constant(opacity),
                 blend: Blend::Alpha,
             }],
+            window: Vec::new(),
             overlap: None,
             effect: None,
         };
@@ -127,6 +130,7 @@ fn alpha_is_truncated_to_the_byte_the_pc_draws() {
             opacity: Tween::constant(0.01),
             blend: Blend::Alpha,
         }],
+        window: Vec::new(),
         overlap: None,
         effect: None,
     };

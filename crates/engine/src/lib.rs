@@ -570,8 +570,6 @@ pub struct Engine<'a> {
     pub window: Window,
     /// The window's frame art as drawn.
     pub message_window: MessageWindow,
-    /// Where the window's frame art sits in the scene's layers.
-    window_layers: std::ops::Range<usize>,
     /// The running `<shake>`, if any.
     pub shake: Option<Shake>,
     /// The running `<ef>`, if any.
@@ -807,6 +805,7 @@ impl<'a> Engine<'a> {
             scene: Scene {
                 white,
                 layers: Vec::new(),
+                window: Vec::new(),
                 overlap: None,
                 effect: None,
             },
@@ -853,7 +852,6 @@ impl<'a> Engine<'a> {
             audio: Vec::new(),
             window: Window::default(),
             message_window: MessageWindow::default(),
-            window_layers: 0..0,
             shake: None,
             effect: None,
             staged: 0,
@@ -1047,8 +1045,7 @@ impl<'a> Engine<'a> {
             pictures,
             &mut self.missing,
         );
-        self.scene.layers.extend_from_slice(framed);
-        self.window_layers = self.staged..self.scene.layers.len();
+        self.scene.window = framed.to_vec();
         if let Some(logo) = &mut self.logo {
             if logo.opens() {
                 sink.event(&Event::DialogCall { name: "setFocus" });
@@ -1540,12 +1537,7 @@ impl<'a> Engine<'a> {
     #[must_use]
     pub fn scene_at(&self, time: Micros, prev: Micros, prevprev: Micros) -> Scene {
         let mut scene = self.scene.clone();
-        for (layer, faded) in scene.layers[self.window_layers.clone()]
-            .iter_mut()
-            .zip(self.message_window.faded_at(prev, prevprev))
-        {
-            *layer = faded;
-        }
+        scene.window = self.message_window.faded_at(prev, prevprev).collect();
         scene.layers.splice(..self.staged, self.stage_layers(time));
         scene.effect = self.effect_at(time);
         scene

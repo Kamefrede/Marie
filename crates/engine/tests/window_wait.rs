@@ -10,6 +10,7 @@ use trace::{Event, Sink};
 const WHITE: TextureId = TextureId(0);
 const TILE: TextureId = TextureId(1);
 const MOVIE: TextureId = TextureId(2);
+const ART: TextureId = TextureId(3);
 
 struct Fixed;
 
@@ -44,6 +45,34 @@ impl Pictures for Fixed {
 
     fn mask(&mut self, name: &str) -> Result<Option<TextureId>, MaskError> {
         Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        assert_eq!(path, "screen/messageframe/normal.svg");
+        Ok(Some(
+            "<svg width='1280px' height='720px'>
+            <image x='0' y='0' width='1280' height='720' xlink:href='./base.png'/>
+            </svg>"
+                .to_owned(),
+        ))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        assert_eq!(path, "screen/messageframe/base.dzi");
+        Ok(Some(Layer {
+            content: Content::Picture(vec![Tile {
+                texture: ART,
+                x: 0,
+                y: 0,
+                width: 256,
+                height: 256,
+                shown: [256, 256],
+            }]),
+            scale: [1.0 / 256.0; 2],
+            offset: [0.0, 0.0],
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+        }))
     }
 }
 
@@ -152,6 +181,45 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
     // The transition ends at 1,633 ms, 1,300 ms after the <cg>: the script resumes on frame 49.
     assert_eq!(frame_of_se(&mut engine, &mut tags), 49);
     assert_eq!(engine.changes[0].end, 1_633_333);
+}
+
+/// The window fades out over the old screen until the transition starts, drawn last (mask-fix-6 run 2: the PC's
+/// `novel_base` falls 0xaf to 0x01 over the hide before a `<cg>`, while the old screen holds).
+#[test]
+fn a_cg_fades_the_window_out_over_the_old_screen() {
+    let exec = exec("<cg src='pic' time='1000ms'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    run_to_first(&mut engine, &mut tags);
+
+    let mut alphas = Vec::new();
+    for frame in 11..20 {
+        let list = engine.step(&mut tags, &mut Fixed).unwrap();
+        let display = list.passes.last().unwrap();
+        let art = display
+            .quads
+            .iter()
+            .position(|quad| quad.source == Source::Texture(ART));
+        let Some(art) = art else {
+            break;
+        };
+        assert_eq!(
+            art,
+            display.quads.len() - 1,
+            "frame {frame}: the art is drawn last"
+        );
+        alphas.push(display.quads[art].colour[3]);
+    }
+    assert!(
+        alphas.len() >= 7,
+        "the art shows through the hide: {alphas:?}"
+    );
+    assert!(alphas[0] < 0.7, "the hide has begun: {alphas:?}");
+    assert!(
+        alphas.windows(2).all(|pair| pair[1] < pair[0]),
+        "{alphas:?}"
+    );
+    assert!(*alphas.last().unwrap() < 0.01, "{alphas:?}");
 }
 
 /// The PC loads a `<cg>` movie's layer before the window's hide, and its clock runs from there under the old screen's

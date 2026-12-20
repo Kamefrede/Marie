@@ -242,6 +242,9 @@ pub struct Scene {
     pub white: TextureId,
     /// Bottom first.
     pub layers: Vec<Layer>,
+    /// The message window's frame art, bottom first, drawn over `layers` and the overlap: the PC fades the window
+    /// out over the old screen before a `<cg>`'s transition starts (mask-fix-6 run 2, 11553..11831 ms).
+    pub window: Vec<Layer>,
     pub overlap: Option<Overlap>,
     pub effect: Option<Effect>,
 }
@@ -325,10 +328,15 @@ impl Scene {
 
     /// The draw list for frame time `time` without the effect.
     fn layers_frame(&self, time: Micros) -> DrawList {
+        let window = layer_quads(&self.window, self.white, time, WINDOW_FAINTEST);
         let shown = |layers| Pass {
             target: Target::Display,
             clear: [0, 0, 0, 255],
             quads: layer_quads(layers, self.white, time, WINDOW_FAINTEST),
+        };
+        let with_window = |mut pass: Pass| {
+            pass.quads.extend(window.iter().copied());
+            pass
         };
         let Some(overlap) = self
             .overlap
@@ -336,12 +344,12 @@ impl Scene {
             .filter(|overlap| time < overlap.progress.start + overlap.progress.duration)
         else {
             return DrawList {
-                passes: vec![shown(&self.layers)],
+                passes: vec![with_window(shown(&self.layers))],
             };
         };
         if time < overlap.progress.start {
             return DrawList {
-                passes: vec![shown(&overlap.old)],
+                passes: vec![with_window(shown(&overlap.old))],
             };
         }
         let mut display = shown(&self.layers);
@@ -393,7 +401,7 @@ impl Scene {
                 .quads
                 .push(old(Program::Texture, Blend::Alpha, 1.0 - progress)),
         }
-        passes.push(display);
+        passes.push(with_window(display));
         DrawList { passes }
     }
 }
