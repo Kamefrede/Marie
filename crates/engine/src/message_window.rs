@@ -17,11 +17,14 @@ pub const DEFAULT_FRAME: &str = "normal";
 /// The page's logical width and the display's scale and bar, as the choice screen's (architecture §2.5).
 const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;
-/// The `SYSTEM` config's `MessageOpacity` over 100, default 80 (`0x62ada5`). **Assumed** to apply to the frame art as
-/// it applies to the choice's options; the page text stays opaque.
-const OPACITY: f32 = 0.8;
+/// The frame art's opacity once shown: `0x6505c0` sets frame element 4 to the window's alpha times `0x6201c0()`, 0.7
+/// (drawlist-4 run-1 `frame_alpha`: element 4 over element 5 is 0.7 on every fade frame; the shown `novel_base` draws at
+/// `dl_window` alpha 0.7).
+const OPACITY: f32 = 0.7;
 /// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
 const FADE: Micros = 300_000;
+/// How late the frame elements' alphas land: one tween pass, one frame of a 60 Hz display.
+const PASS: Micros = 16_667;
 
 #[derive(Default)]
 pub struct MessageWindow {
@@ -133,6 +136,15 @@ impl MessageWindow {
         (alpha > 0.0).then_some((name, alpha))
     }
 
+    /// The frame art's alpha at engine time `time`, before [`OPACITY`]: the window's alpha now times element 4's, which
+    /// `0x6505c0` sets from the window's alpha a tween pass earlier and which inherits element 5's, set the same way
+    /// (drawlist-4 run-1: the drawn `novel_base` alpha is 0.7 `v[n-1]^2 v[n]` over the tween's values `v`). The fade
+    /// so starts slower than its easeOutSine.
+    fn art_alpha(&self, time: Micros) -> f32 {
+        let late = self.fade.alpha(time.saturating_sub(PASS), out_sine);
+        self.fade.alpha(time, out_sine) * late * late
+    }
+
     /// Whether the window is shown or showing.
     #[must_use]
     pub const fn shown(&self) -> bool {
@@ -151,7 +163,7 @@ impl MessageWindow {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        let alpha = self.fade.alpha(time, out_sine);
+        let alpha = self.art_alpha(time);
         if alpha <= 0.0 || !allowed {
             self.complete = None;
             self.layers.clear();
@@ -547,18 +559,33 @@ mod tests {
     }
 
     #[test]
-    fn a_fading_window_draws_its_frame_at_its_alpha() {
+    fn a_fading_window_draws_its_frame_slow_first_then_at_0_7() {
         let mut window = MessageWindow::default();
         let mut pictures = Loading { asks: 1 };
         let mut missing = Vec::new();
         let look = Window::default();
         window.show(true, 0);
 
-        let half = window.draw(0, 150_000, &look, true, &mut pictures, &mut missing);
-        assert!((half[0].opacity.to - 0.566).abs() < 1e-3, "0.8 x sin(pi/4)");
-        let whole = window.draw(1, 300_000, &look, true, &mut pictures, &mut missing);
-        assert!((whole[0].opacity.to - 0.8).abs() < 1e-6);
-        let refused = window.draw(2, 300_000, &look, false, &mut pictures, &mut missing);
+        let mut opacity = |window: &mut MessageWindow, frame, time, pictures: &mut Loading| {
+            window
+                .draw(frame, time, &look, true, pictures, &mut missing)
+                .first()
+                .map_or(0.0, |layer| layer.opacity.to)
+        };
+        // drawlist-4 run-1 frame 975: tween values 0.5793 then 0.6129 draw `novel_base` at 0.14397.
+        let pc = 0.7 * 0.5793_f32.powi(2) * 0.6129;
+        assert!((pc - 0.14397).abs() < 1e-4);
+        let half = opacity(&mut window, 0, 150_000, &mut pictures);
+        let (now, late) = (super::out_sine(0.5), super::out_sine(133_333.0 / 300_000.0));
+        let expected = 0.7 * late * late * now;
+        assert!((half - expected).abs() < 1e-6, "{half}");
+        assert!(half < 0.21, "well under easeOutSine's 0.7 x 0.707: {half}");
+        let whole = opacity(&mut window, 1, 316_667, &mut pictures);
+        assert!(
+            (whole - 0.7).abs() < 1e-6,
+            "drawlist-4 run-1 frame 994: 0.70000"
+        );
+        let refused = window.draw(2, 316_667, &look, false, &mut pictures, &mut missing);
         assert!(refused.is_empty(), "not at the title");
     }
 }
