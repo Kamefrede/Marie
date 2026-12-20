@@ -43,6 +43,26 @@ pub fn video_length(head: &[u8]) -> Option<u64> {
     (timescale > 0).then(|| duration * 1_000_000 / timescale)
 }
 
+/// How many of the file's leading bytes hold its whole `moov` box.
+///
+/// Read from the top-level box headers in `head` alone, so a reader can fetch what [`video_size`] and [`video_length`]
+/// need. None when `head` reaches no `moov` header.
+#[must_use]
+pub fn moov_end(head: &[u8]) -> Option<usize> {
+    let mut at = 0_usize;
+    loop {
+        let len =
+            usize::try_from(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?)).ok()?;
+        if head.get(at + 4..at + 8)? == b"moov" {
+            return at.checked_add(len);
+        }
+        if len < 8 {
+            return None;
+        }
+        at = at.checked_add(len)?;
+    }
+}
+
 /// A `tkhd` body's width and height, 16.16 fixed point after the version-sized times and the matrix.
 fn track_size(tkhd: &[u8]) -> Option<(u32, u32)> {
     let size_at = match tkhd.first()? {
@@ -68,7 +88,7 @@ fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use super::{video_length, video_size};
+    use super::{moov_end, video_length, video_size};
 
     fn mp4_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
         let len = u32::try_from(body.len() + 8).unwrap_or(u32::MAX);
@@ -93,6 +113,19 @@ mod tests {
         let head = [mp4_box(*b"ftyp", b"isom"), moov].concat();
         assert_eq!(video_size(&head), Some((800, 600)));
         assert_eq!(video_size(&head[..head.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_long_moov_ends_past_the_first_read() {
+        let moov = mp4_box(*b"moov", &vec![0; 300_000]);
+        let file = [
+            mp4_box(*b"ftyp", b"isom"),
+            moov,
+            mp4_box(*b"mdat", &[0; 16]),
+        ]
+        .concat();
+        assert_eq!(moov_end(&file[..64 * 1024]), Some(12 + 300_008));
+        assert_eq!(moov_end(&file[..14]), None);
     }
 
     #[test]

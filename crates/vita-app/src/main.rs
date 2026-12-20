@@ -74,7 +74,8 @@ mod vita {
     /// Hardware showed a movie's first frame 486-613 ms after the open (art-bench session 3).
     const FIRST_FRAME_US: u64 = 2_000_000;
     const MOVIE_FRAME_US: u64 = 1_000_000 / MOVIE_FPS;
-    /// Bytes of a movie read for its track header, which a faststart MP4 puts first (`mv_11`'s `moov` ends at 2,311).
+    /// Bytes of a movie read first for its box headers. A faststart MP4 puts `moov` first; a longer one is read on to
+    /// its end (`mv_11`'s `moov` ends at 2,311, `mv_01e`'s at 278,420).
     const MOVIE_HEAD: u64 = 64 * 1024;
 
     #[global_allocator]
@@ -964,9 +965,17 @@ mod vita {
         let len = fs::metadata(&mp4)
             .map_err(|error| format!("{mp4}: {error}"))?
             .len();
+        let mut file = File::open(&mp4).map_err(|error| format!("{mp4}: {error}"))?;
         let mut head = Vec::new();
-        File::open(&mp4)
-            .and_then(|file| file.take(MOVIE_HEAD).read_to_end(&mut head))
+        (&mut file)
+            .take(MOVIE_HEAD)
+            .read_to_end(&mut head)
+            .map_err(|error| format!("{mp4}: {error}"))?;
+        let moov_end =
+            format::mp4::moov_end(&head).ok_or_else(|| format!("{mp4}: no movie header"))?;
+        let rest = moov_end.saturating_sub(head.len()) as u64;
+        file.take(rest)
+            .read_to_end(&mut head)
             .map_err(|error| format!("{mp4}: {error}"))?;
         let size = format::mp4::video_size(&head)
             .ok_or_else(|| format!("{mp4}: no video track header"))?;
