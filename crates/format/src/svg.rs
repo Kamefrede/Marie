@@ -72,6 +72,36 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
     })
 }
 
+/// Story SVG `text` with `framing` as the `transform` of its element with id `image`.
+///
+/// The PC writes a picture's 16:9 `.tf` line there; without such an element it frames nothing. Written first, the
+/// attribute overrides any `transform` the element already has.
+#[must_use]
+pub fn framed(text: String, framing: Transform) -> String {
+    if framing == Transform::IDENTITY {
+        return text;
+    }
+    let mut from = 0;
+    while let Some(open) = text[from..].find('<') {
+        let start = from + open + 1;
+        let Some(len) = text[start..].find('>') else {
+            break;
+        };
+        let tag = &text[start..start + len];
+        if attribute(tag, "id") == Some("image") {
+            let at = start + tag.find(char::is_whitespace).unwrap_or(tag.len());
+            let Transform { scale, offset } = framing;
+            let list = format!(
+                "translate({} {}) scale({} {})",
+                offset[0], offset[1], scale[0], scale[1]
+            );
+            return format!("{} transform='{list}'{}", &text[..at], &text[at..]);
+        }
+        from = start + len;
+    }
+    text
+}
+
 /// The attribute text of the first `<name …>` element.
 fn element<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let mut rest = text;
@@ -126,7 +156,7 @@ pub(crate) fn colour(value: &str) -> Option<[u8; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Picture, Transform, picture};
+    use super::{Picture, Transform, framed, picture};
 
     #[test]
     fn reads_named_and_hex_fills() {
@@ -199,5 +229,23 @@ mod tests {
                 offset: [4.0, 30.0],
             })
         );
+    }
+
+    /// dead0.svg's shape: the PC moves the group with id `image`, not the page's `<rect>` before it.
+    #[test]
+    fn frames_the_story_group_with_id_image() {
+        let story =
+            "<svg width='800' height='600'><rect id='' fill=''/><g id='image'><animate/></g></svg>";
+        let framing = Transform {
+            scale: [0.9, 0.9],
+            offset: [40.0, 50.0],
+        };
+        assert_eq!(
+            framed(story.to_owned(), framing),
+            "<svg width='800' height='600'><rect id='' fill=''/><g transform='translate(40 50) scale(0.9 0.9)' \
+             id='image'><animate/></g></svg>"
+        );
+        let unframed = "<svg width='800' height='600'><g id='1'><image id='2'/></g></svg>";
+        assert_eq!(framed(unframed.to_owned(), framing), unframed);
     }
 }

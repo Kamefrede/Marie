@@ -106,6 +106,7 @@ its fix lands and the scoreboard row it moves says so. Code paths were checked a
 | 54 | Config | No Config screen: speeds, `readcolor`, `openface`, `aspect` (4:3), `autosave`, volumes, per-character voices | research/settings-toggle.md | waits on Config |
 | 55 | Vita | Hardware cost of the edged page and choice (Vita3K peak 3,917 quads in 49 draws), resume frames up to 58.5 ms and one lookahead frame of 36.4 ms in Vita3K, and late starts are unmeasured on a Vita | text-edge-3, midpoint-gate-2, midpoint-gate-3 | unmeasured: next hardware session |
 | 56 | Input | The desktop build reads no keyboard: Shift+Ctrl does not skip a movie there; a skip is the `skip` line of an input script | movies-fix-4; `crates/platform-desktop/src/main.rs` | waits on desktop keyboard input |
+| 57 | Pictures | Story SVGs ignored their own `.tf`: the PC writes the 16:9 line onto the element with id `image` (dead0, dead1: a `<g>`, scale 0.9 + (40, 50)); blood2 has none, so the PC leaves it unframed despite blood2.tf; noise1 is a picture SVG, framed since 16396a1 | tf-pc, tf-pc-2 (data4 id counts 0/1/1/1); picture-size A.4 (FUN_0051fd40); `crates/format/src/svg.rs` `framed` | landed (desktop and Vita story path; unit test; no PC frame of dead0/dead1 yet) |
 
 ### Deliberate adaptations
 

@@ -693,6 +693,12 @@ impl Pictures for Loader {
         if !svg::story(&text) {
             return Ok(Some(Found::Flat));
         }
+        let framing = picture::framing(
+            &path,
+            |path| self.vfs.lookup(path).is_some(),
+            |path| read(&self.vfs, path),
+        )?;
+        let text = svg::framed(text, framing);
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
         Ok(Some(Found::Svg { dir, text }))
     }
