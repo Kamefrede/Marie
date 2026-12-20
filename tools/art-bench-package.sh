@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the art benchmark and packages it as out/art-bench.vpk (title ARTB00001).
-# MARIE_FEATURES: art-bench cargo features, e.g. precise-mask (default none).
+# MARIE_FEATURES: art-bench cargo features, e.g. safe-decode (default none).
 # MARIE_NO_DEFAULT_FEATURES=1 drops the default features: lz4_flex then builds its unsafe decoder.
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -18,8 +18,6 @@ undocumented_unsafe_blocks = "deny"
 # Sony's runtime Cg compiler (`ShaderCompiler`) and its weak SceShaccCg import. Only the shader build tool needs it;
 # the product must not carry the import.
 shacccg = []
-# The mask fragment program compiled with fast math and fast precision off, for the mask precision test.
-precise-mask = []
 
 [target.'cfg(target_os = "vita")'.dependencies]
 gfx = { path = "../gfx" }

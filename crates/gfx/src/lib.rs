@@ -36,9 +36,10 @@ pub enum Program {
     /// The sampled texel times the colour factor.
     Texture,
     /// The sampled texel's colour times the colour factor, with its alpha read as a transition mask value `m`
-    /// (0 to 1): the output alpha is the factor's alpha times `clamp((m + R - progress * (1 + R)) / R, 0, 1)`, `R`
-    /// being [`MASK_RAMP`]. That is 1 everywhere at progress 0, 0 everywhere at 1, and in between a ramp `R` wide
-    /// that sweeps from low mask values to high. [`Program::RedAsAlpha`] puts the mask there.
+    /// (0 to 1): the output alpha is the factor's alpha times `clamp(2 - m - 2 * progress, 0, 1)`, the PC's
+    /// `EFFECT_overlap` weight `clamp(1 - m + s)` with `s` swept linearly from 1 to -1. That is 1 everywhere at
+    /// progress 0, 0 everywhere at 1, and in between a ramp the full mask range wide that uncovers high mask values
+    /// first. [`Program::RedAsAlpha`] puts the mask there.
     Mask { progress: f32 },
     /// The sampled texel's red channel as alpha, colour black: with [`Blend::ReplaceAlpha`] it writes a
     /// greyscale mask into the target's alpha.
@@ -123,6 +124,3 @@ pub trait Renderer {
     /// When the backend fails to read it back.
     fn read_frame(&mut self) -> Result<Vec<u8>, Self::Error>;
 }
-
-/// The width of [`Program::Mask`]'s ramp in mask units. The Vita's `gfx_mask_f.cg` repeats it.
-pub const MASK_RAMP: f32 = 0.25;

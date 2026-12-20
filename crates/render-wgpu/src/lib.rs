@@ -6,10 +6,7 @@
 use std::collections::HashMap;
 use std::task::{Context, Poll, Waker};
 
-use gfx::{
-    Blend, CaptureSlot, DrawList, HEIGHT, MASK_RAMP, Program, Quad, Source, Target, TextureId,
-    WIDTH,
-};
+use gfx::{Blend, CaptureSlot, DrawList, HEIGHT, Program, Quad, Source, Target, TextureId, WIDTH};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter.
@@ -38,7 +35,7 @@ struct Varyings {
 }
 @fragment fn masked(in: Varyings) -> @location(0) vec4<f32> {
     let texel = textureSample(image, bilinear, in.uv);
-    let factor = clamp((texel.a + RAMP - in.parameter * (1.0 + RAMP)) / RAMP, 0.0, 1.0);
+    let factor = clamp(2.0 - texel.a - 2.0 * in.parameter, 0.0, 1.0);
     return vec4(texel.rgb * in.colour.rgb, in.colour.a * factor);
 }
 @fragment fn premultiplied(in: Varyings) -> @location(0) vec4<f32> {
@@ -107,9 +104,7 @@ impl Renderer {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("quad"),
-            source: wgpu::ShaderSource::Wgsl(
-                SHADER.replace("RAMP", &format!("{MASK_RAMP:?}")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let mut pipelines = HashMap::new();
         for entry in ["texture", "masked", "red_as_alpha", "premultiplied"] {

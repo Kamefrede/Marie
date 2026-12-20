@@ -8,5 +8,9 @@ publish.workspace = true
 gfx = { path = "../gfx" }
 wgpu = { version = "31", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
 
+[[test]]
+name = "mask"
+harness = false
+
 [lints]
 workspace = true

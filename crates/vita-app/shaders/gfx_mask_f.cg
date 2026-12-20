@@ -1,9 +1,8 @@
-// RAMP is gfx::MASK_RAMP; the texel's alpha holds the transition mask.
+// gfx::Program::Mask: the texel's alpha holds the transition mask.
 float4 main(float2 vTexcoord : TEXCOORD0, float4 vColour : TEXCOORD1, float vParameter : TEXCOORD2,
     uniform sampler2D tex) : COLOR
 {
-    const float RAMP = 0.25;
     float4 texel = tex2D(tex, vTexcoord);
-    float factor = saturate((texel.a + RAMP - vParameter * (1.0 + RAMP)) / RAMP);
+    float factor = saturate(2.0 - texel.a - 2.0 * vParameter);
     return float4(texel.rgb * vColour.rgb, vColour.a * factor);
 }
