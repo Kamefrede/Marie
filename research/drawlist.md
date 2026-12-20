@@ -127,6 +127,10 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   `tfactor` (`D3DRS_TEXTUREFACTOR`, ARGB word) and `xform`, the id of the world, view and projection transforms it draws with.
 - `dl_transform`: `frame`, `xform`, `world`, `view`, `proj` (16 floats each, row-major `D3DMATRIX`). Logged when a draw's
   transforms differ from the last record's, before that draw; ids count up from 1 per run.
+  `drawlist-diff` projects an `XYZ` draw's vertices through them (row vector x world x view x proj, divide by w,
+  viewport 1280x720) and takes stage 0's factor as its colour (ef-5). Checked on ef-4 run 1: 250_a at its first tag
+  projects to -640,-2520,1920,1320, tall-pc-2's hand placement (page -400,-1500 at x1.6, y x1.6-120); the title
+  pictures (world 0.8 on a 1024x576 view) land on their raw vertices.
 - `dl_draw` also carries `window` (pointer) and `class` (null outside any window callback). A `clear` adds `rects`
   (the count), `rect` (`[[x1,y1,x2,y2],...]`, or null for the whole viewport), `flags`, `color` (ARGB word), `z`,
   `stencil`.

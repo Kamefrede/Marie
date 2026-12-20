@@ -28,7 +28,13 @@
 //! quads that tiles one rect seamlessly (edge to edge, same colour and blend) is compared as one quad over that rect;
 //! a run that does not stays per tile and is a finding.
 //!
-//! A PC picture or fill draw's colour is its `Sprite3D` window's colour at the window's inherited alpha (`dl_window`).
+//! A PC draw's colour is texture stage 0's factor: its colour and alpha ops over the vertex diffuse and `TFACTOR`, the
+//! texture counting as white. Traces from before the recorder logged `stage0` take the vertex diffuse, else the
+//! `Sprite3D` window's colour at the window's inherited alpha (`dl_window`).
+//!
+//! A PC draw with untransformed `XYZ` vertices (pictures, fills, `<ef>` passes) is projected through its
+//! `dl_transform` (world, view, projection, then the 1280x720 viewport); `EFFECT_ef` draws are the `effect` kind,
+//! against marie's `effect:` quads.
 //!
 //! Differences are exact: no tolerance. Equal findings on consecutive frames merge into one span.
 
@@ -46,6 +52,8 @@ enum Kind {
     Picture,
     Fill,
     Transition,
+    /// An `<ef>` effect pass over the captured screen (`EFFECT_ef` on the PC).
+    Effect,
     Movie,
     Mask,
     Glyph,
@@ -167,6 +175,9 @@ fn pc_kind(draw: &Value) -> Option<Kind> {
     if call == "dipup" {
         return Some(Kind::Glyph);
     }
+    if draw["class"].as_str() == Some("EFFECT_ef") {
+        return Some(Kind::Effect);
+    }
     Some(match draw["ret"].as_str()? {
         "0x510352" => Kind::Picture,
         "0x5101d2" => Kind::Fill,
@@ -176,16 +187,52 @@ fn pc_kind(draw: &Value) -> Option<Kind> {
     })
 }
 
-/// Bounding box and diffuse colour of an `UP` draw's logged vertices.
-fn vertices(draw: &Value) -> (Option<[f64; 4]>, Option<u32>) {
+/// A draw's world, view and projection matrices (`dl_transform`), each row-major as D3D9 applies them to a row vector.
+type Transform = [[f64; 16]; 3];
+
+fn transform(event: &Value) -> Option<Transform> {
+    Some([
+        floats::<16>(&event["world"])?,
+        floats::<16>(&event["view"])?,
+        floats::<16>(&event["proj"])?,
+    ])
+}
+
+/// D3D9's `D3DFVF_POSITION_MASK` and its untransformed `D3DFVF_XYZ`: such vertices go through the draw's transforms.
+const FVF_POSITION_MASK: u32 = 0x400e;
+const FVF_XYZ: u32 = 0x2;
+
+/// The logged matrices are f32 decimals, so their product carries noise far below a pixel. Projected positions are
+/// snapped to 1/256 px, finer than any D3D9 rasterizer's sub-pixel grid, so that noise is no finding.
+const SUBPIXEL: f64 = 256.0;
+
+/// An `XYZ` vertex in the PC's 1280x720 pixels: world, view and projection, the divide by w, then the viewport.
+fn project(transform: &Transform, x: f64, y: f64, z: f64) -> (f64, f64) {
+    let mut v = [x, y, z, 1.0];
+    for m in transform {
+        v = std::array::from_fn(|j| (0..4).map(|k| v[k] * m[k * 4 + j]).sum());
+    }
+    let screen_x = f64::midpoint(v[0] / v[3], 1.0) * VIEWPORT[2];
+    let screen_y = f64::midpoint(1.0, -v[1] / v[3]) * VIEWPORT[3];
+    let snap = |value: f64| (value * SUBPIXEL).round() / SUBPIXEL;
+    (snap(screen_x), snap(screen_y))
+}
+
+/// Bounding box and diffuse colour of an `UP` draw's logged vertices, projected through `transform` when the draw's
+/// vertices are untransformed `XYZ`.
+fn vertices(draw: &Value, transform: Option<&Transform>) -> (Option<[f64; 4]>, Option<u32>) {
     let Some(list) = draw["v"].as_array().filter(|list| !list.is_empty()) else {
         return (None, None);
     };
+    let xyz = hex(&draw["fvf"]).is_some_and(|fvf| fvf & FVF_POSITION_MASK == FVF_XYZ);
+    let transform = transform.filter(|_| xyz);
     let mut box_ = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for vertex in list {
         let (Some(x), Some(y)) = (vertex[0].as_f64(), vertex[1].as_f64()) else {
             return (None, None);
         };
+        let z = vertex[2].as_f64().unwrap_or(0.0);
+        let (x, y) = transform.map_or((x, y), |transform| project(transform, x, y, z));
         box_ = [
             box_[0].min(x),
             box_[1].min(y),
@@ -196,6 +243,46 @@ fn vertices(draw: &Value) -> (Option<[f64; 4]>, Option<u32>) {
     let diffuse = list[0].as_array().and_then(|v| v.iter().find_map(hex));
     (Some(box_), diffuse)
 }
+
+/// The colour factor texture stage 0 applies to the texture (research/drawlist.md "The record"): each of its colour
+/// and alpha ops over its args, the texture itself counting as white, as its name identifies it. `None` for an op
+/// other than `SELECTARG1`, `SELECTARG2` or `MODULATE`, or a trace from before the recorder logged `stage0`.
+fn stage0_factor(draw: &Value, diffuse: Option<u32>) -> Option<u32> {
+    let ops: [i64; 6] = std::array::from_fn(|index| draw["stage0"][index].as_i64().unwrap_or(-1));
+    let tfactor = hex(&draw["tfactor"]);
+    let diffuse = diffuse.unwrap_or(0xffff_ffff);
+    let arg = |code: i64| match code {
+        D3DTA_DIFFUSE | D3DTA_CURRENT => Some(diffuse),
+        D3DTA_TEXTURE => Some(0xffff_ffff),
+        D3DTA_TFACTOR => tfactor,
+        _ => None,
+    };
+    let combine = |op: i64, arg1: i64, arg2: i64, mask: u32| -> Option<u32> {
+        let (a, b) = (arg(arg1)?, arg(arg2)?);
+        let value = match op {
+            D3DTOP_SELECTARG1 => a,
+            D3DTOP_SELECTARG2 => b,
+            D3DTOP_MODULATE => (0..4).fold(0, |out, byte| {
+                let shift = byte * 8;
+                let product = ((a >> shift) & 0xff) * ((b >> shift) & 0xff);
+                out | ((product + 127) / 255) << shift
+            }),
+            _ => return None,
+        };
+        Some(value & mask)
+    };
+    let colour = combine(ops[0], ops[1], ops[2], 0x00ff_ffff)?;
+    let alpha = combine(ops[3], ops[4], ops[5], 0xff00_0000)?;
+    Some(alpha | colour)
+}
+
+const D3DTOP_SELECTARG1: i64 = 2;
+const D3DTOP_SELECTARG2: i64 = 3;
+const D3DTOP_MODULATE: i64 = 4;
+const D3DTA_DIFFUSE: i64 = 0;
+const D3DTA_CURRENT: i64 = 1;
+const D3DTA_TEXTURE: i64 = 2;
+const D3DTA_TFACTOR: i64 = 3;
 
 /// The colour factor a `Sprite3D` window draws with: its `color` with the alpha byte scaled by the window's inherited
 /// `alpha` (research/drawlist.md "Window and texture identity"). The picture draw's vertices carry no colour.
@@ -230,6 +317,7 @@ type PcCall = (String, i64);
 fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
     let mut glyph_quads: BTreeMap<(i64, i64), Value> = BTreeMap::new();
     let mut windows: BTreeMap<String, Value> = BTreeMap::new();
+    let mut transforms: BTreeMap<i64, Transform> = BTreeMap::new();
     let mut draws: BTreeMap<i64, Vec<(Value, Option<u32>)>> = BTreeMap::new();
     let mut movies: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut frames = Vec::new();
@@ -248,6 +336,11 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                 event["file"].as_str().unwrap_or(""),
                 event["decoded"].as_i64().unwrap_or(-1),
             )),
+            Some("dl_transform") => {
+                if let (Some(id), Some(matrices)) = (event["xform"].as_i64(), transform(&event)) {
+                    transforms.insert(id, matrices);
+                }
+            }
             Some("dl_window") => {
                 windows.insert(event["window"].as_str().unwrap_or("").to_owned(), event);
             }
@@ -302,6 +395,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                     pc_quad(
                         draw,
                         *window_fill,
+                        draw["xform"].as_i64().and_then(|id| transforms.get(&id)),
                         || movie_names.next(),
                         |order| glyph_quads.get(&(frame, order)),
                     )
@@ -321,6 +415,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
 fn pc_quad<'a>(
     draw: &Value,
     window_fill: Option<u32>,
+    transform: Option<&Transform>,
     next_movie: impl FnOnce() -> Option<String>,
     glyph_quad: impl FnOnce(i64) -> Option<&'a Value>,
 ) -> Option<Quad> {
@@ -352,11 +447,11 @@ fn pc_quad<'a>(
             texture,
         });
     }
-    let (dest, diffuse) = vertices(draw);
+    let (dest, diffuse) = vertices(draw, transform);
     Some(Quad {
         kind,
         dest,
-        fill: diffuse.or(window_fill),
+        fill: stage0_factor(draw, diffuse).or(diffuse).or(window_fill),
         edge: None,
         blend,
         texture,
@@ -371,6 +466,7 @@ fn marie_kind(texture: &str) -> Kind {
         "dzi" | "png" => Kind::Picture,
         "fill" => Kind::Fill,
         "capture" => Kind::Transition,
+        "effect" => Kind::Effect,
         "movie" => Kind::Movie,
         "mask" => Kind::Mask,
         "glyph" => Kind::Glyph,
@@ -661,6 +757,7 @@ const fn kind_name(kind: Kind) -> &'static str {
         Kind::Picture => "picture",
         Kind::Fill => "fill",
         Kind::Transition => "transition",
+        Kind::Effect => "effect",
         Kind::Movie => "movie",
         Kind::Mask => "mask",
         Kind::Glyph => "glyph",
@@ -1246,5 +1343,50 @@ mod tests {
         let times: Vec<i64> = frames.iter().map(|frame| frame.us).collect();
         assert_eq!(times, [990_000, 1_001_000, 1_020_000]);
         assert_eq!(calls, [("showLogo".to_owned(), 999_000)]);
+    }
+
+    /// `250_a` at its first tag (ef-4 run 1, frame 500): the picture's raw 1600x2400 vertices go through its window's
+    /// world matrix (page -400,-1500), the page view and the projection to page x1.6, y x1.6-120 in 1280x720, as
+    /// tall-pc-2 placed it by hand. Its colour is stage 0's texture times TFACTOR; a fill's is its black diffuse times
+    /// TFACTOR. An `EFFECT_ef` draw is an effect pass.
+    #[test]
+    fn xyz_draws_project_through_their_transforms() {
+        let pc = write(
+            "pc-xyz.jsonl",
+            &[
+                r#"{"ev":"dl_transform","frame":0,"xform":7,"world":[1,0,0,0,0,1,0,0,0,0,1,0,-399.99997,-1499.9999,0,1],"view":[0.99999994,0,0,0,0,0.9999999,0,0,0,0,0.99999994,0,-399.99994,-299.99994,299.99994,1],"proj":[0.0025,0,0,0,0,-0.0044444446,0,0,0,0,0.001001001,0,0,0,-0.001001001,1]}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","class":"Sprite3D","fvf":"0x102","blend":[1,5,6,1],"stage0":[4,2,3,4,2,3],"tfactor":"0x80ffffff","xform":7,"v":[[0,0,0,0,0],[1600,0,0,1,0],[1600,2400,0,1,1],[0,2400,0,0,1]]}"#,
+                r#"{"ev":"dl_transform","frame":0,"xform":8,"world":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"view":[0.99999994,0,0,0,0,0.9999999,0,0,0,0,0.99999994,0,-399.99994,-299.99994,299.99994,1],"proj":[0.0025,0,0,0,0,-0.0044444446,0,0,0,0,0.001001001,0,0,0,-0.001001001,1]}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":2,"call":"dpup","ret":"0x5101d2","class":"Sprite3D","fvf":"0x42","blend":[1,5,6,1],"stage0":[4,0,3,4,0,3],"tfactor":"0x80ffffff","xform":8,"v":[[0,0,0,"0xff000000"],[800,0,0,"0xff000000"],[800,600,0,"0xff000000"],[0,600,0,"0xff000000"]]}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":3,"call":"dpup","ret":"0x542d1a","class":"EFFECT_ef","fvf":"0x102","blend":[1,5,2,1],"stage0":[4,2,3,4,2,3],"tfactor":"0x40ffffff","xform":8,"v":[[0,0,0,0,0],[800,600,0,1,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let (frames, _) = read_pc(&pc).unwrap_or_default();
+        let quads: Vec<(Kind, Option<[f64; 4]>, Option<u32>)> = frames[0]
+            .quads
+            .iter()
+            .map(|quad| (quad.kind, quad.dest, quad.fill))
+            .collect();
+        assert_eq!(
+            quads,
+            [
+                (
+                    Kind::Picture,
+                    Some([-640.0, -2520.0, 1920.0, 1320.0]),
+                    Some(0x80ff_ffff)
+                ),
+                (
+                    Kind::Fill,
+                    Some([0.0, -120.0, 1280.0, 840.0]),
+                    Some(0x8000_0000)
+                ),
+                (
+                    Kind::Effect,
+                    Some([0.0, -120.0, 1280.0, 840.0]),
+                    Some(0x40ff_ffff)
+                ),
+            ]
+        );
     }
 }
