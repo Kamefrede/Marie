@@ -70,6 +70,18 @@ draw state is the dispatcher's 0x54-byte entry copy: world matrix, then inherite
   `[player+0]`. `[player+0x398]` counts decoded frames, `[player+0x3a0]` holds the Y, U and V plane textures
   `0x575d10` fills. The recorder hooks `0x577480` and logs `dl_movie` before the draw; the draw that follows in the
   same frame is `movie:<file>@<decoded>`.
+- Movie upload (drawlist-diff-4, static read): the decode thread stores each packet's timestamp (u64 ns) at
+  `[player+0x390]`, then calls `0x576870` (thiscall `(player, data, size)`). It decodes the packet and drops the frame
+  when it is over 330 ms late (`0x5762b0`: now minus the first upload's ms `[player+0x39c]`, against the timestamp);
+  otherwise it fills the three planes and increments `[player+0x398]`. Then the thread sleeps until that timestamp
+  (`0x576310`). So a frame is uploaded one frame period before its timestamp, `[player+0x398]` counts uploads (not
+  decoded frames, not the frame index), and only the constructor `0x574ee0` zeroes it and `[player+0x39c]`. The
+  recorder hooks `0x576870`: `dl_movie_upload` (`player`, `decoded`, `ns`) per upload, and `dl_movie.shown_ns`, the
+  timestamp of the upload `decoded` counts. The movie frame a draw shows is `shown_ns` over the frame period.
+  Measured (drawlist-diff-4 movie run 2, `mv_01e`, 60 s under Wine, 1,254 movie draws): the first timestamp is 3 ms,
+  then one per 33.3 ms. 24 uploads skip frames (drops), so `decoded - 1` equals the shown frame index on 463 draws only
+  and trails it by up to 78 frames by the end. `decoded` is not a frame index; the drawlist-diff-3 mapping
+  (marie +1/+2 against `decoded`) has to be redone against `shown_ns`.
 - `Clear` draws carry whatever texture stage 0 holds; they sample none. A clear is fully identified by its call site,
   colour and rect (decided after drawlist-4): the record carries `color`, `flags`, `rects`, `rect`, `z`, `stencil`.
 
@@ -115,8 +127,9 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
 Pointers identify a texture within one run only; `dl_picture` and `dl_glyph` give the stable names (above).
 - `dl_picture`: `frame`, `name` (the loader's UTF-16 name), `record`, `tex`. The latest one for a `tex` names it.
 - `dl_glyph`: `frame`, `texture` (the `TextTex` object a glyph quad draws), `code_point`, `size`, `font`, `flags`.
-- `dl_movie`: `frame`, `player`, `file` (the player's UTF-16 path), `decoded` (`[player+0x398]`). Logged just before
-  the `MOVIE3D` draw it names.
+- `dl_movie`: `frame`, `player`, `file` (the player's UTF-16 path), `decoded` (`[player+0x398]`), `shown_ns` (the
+  timestamp of the frame the planes hold, null before the first upload). Logged just before the `MOVIE3D` draw it names.
+- `dl_movie_upload`: `frame`, `player`, `decoded` (the count after it), `ns` (the frame's timestamp).
 
 ## How frames align
 

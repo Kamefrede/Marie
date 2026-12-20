@@ -12,8 +12,8 @@
 //! (thiscall `(player, data, size)`, `ret 8`): it decodes the packet, drops the frame when it is over 330 ms late
 //! (`0x5762b0`), else fills the Y, U and V plane textures (`0x575d10`) and counts it in `[player+0x398]`; then the
 //! thread sleeps until that timestamp (`0x576310`). `dl_movie_upload` logs each upload; `dl_movie.shown_ns` is the
-//! timestamp of the frame the planes hold at the draw. Our store follows the upload's device lock, so a draw in the
-//! microseconds between them reads the frame before.
+//! timestamp of the upload whose count `decoded` reads at the draw. The hook stores the timestamp before the upload
+//! runs, keyed by the count the upload would reach, so the draw never sees a count without its timestamp.
 #![allow(unsafe_code)]
 
 use std::fmt::Write as _;
@@ -38,8 +38,14 @@ type MovieUpload = extern "thiscall" fn(usize, usize, usize);
 static LOAD_DETOUR: OnceLock<TypedDetour<Load>> = OnceLock::new();
 static MOVIE_DRAW_DETOUR: OnceLock<TypedDetour<MovieDraw>> = OnceLock::new();
 static MOVIE_UPLOAD_DETOUR: OnceLock<TypedDetour<MovieUpload>> = OnceLock::new();
-/// Per player, the timestamp (ns) of the frame its plane textures hold.
-static SHOWN: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+/// Per player, the upload count and timestamp (ns) of its last upload and of the one running now.
+static UPLOADS: Mutex<Vec<PlayerUploads>> = Mutex::new(Vec::new());
+
+struct PlayerUploads {
+    player: usize,
+    last: Option<(u32, u64)>,
+    running: (u32, u64),
+}
 
 /// Adds the loader's and the movie draw's detours to `reference::install`'s transaction. `at` maps a VA to its address.
 ///
@@ -116,11 +122,17 @@ extern "C" fn movie_draw_hook(player: *const u16, node_data: usize, local: usize
     // SAFETY: the draw itself reads this u32 counter (`cmp dword [esi+0x398],0`).
     let decoded =
         unsafe { core::ptr::with_exposed_provenance::<u32>(address + PLAYER_DECODED).read() };
-    let shown = SHOWN
+    let shown = UPLOADS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .find(|(player, _)| *player == address)
+        .find(|uploads| uploads.player == address)
+        .and_then(|uploads| {
+            [Some(uploads.running), uploads.last]
+                .into_iter()
+                .flatten()
+                .find(|(count, _)| *count == decoded)
+        })
         .map_or_else(|| "null".to_owned(), |(_, ns)| ns.to_string());
     trace::event(&format!(
         "\"ev\":\"dl_movie\",\"frame\":{},\"player\":\"{:#x}\",\"file\":\"{}\",\"decoded\":{decoded},\"shown_ns\":{shown}",
@@ -142,18 +154,31 @@ extern "thiscall" fn movie_upload_hook(player: usize, data: usize, size: usize) 
     };
     // SAFETY: the upload itself increments this u32 counter (`inc dword [ebx+0x398]`); only this thread writes it.
     let before = unsafe { decoded_at.read() };
+    let running = (before + 1, packet_ns);
+    {
+        let mut uploads = UPLOADS.lock().unwrap_or_else(PoisonError::into_inner);
+        match uploads.iter_mut().find(|uploads| uploads.player == player) {
+            Some(known) => known.running = running,
+            None => uploads.push(PlayerUploads {
+                player,
+                last: None,
+                running,
+            }),
+        }
+    }
     detour.original().call(player, data, size);
     // SAFETY: as above.
     let after = unsafe { decoded_at.read() };
     if after == before {
         return;
     }
+    if let Some(known) = UPLOADS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter_mut()
+        .find(|uploads| uploads.player == player)
     {
-        let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
-        match shown.iter_mut().find(|(known, _)| *known == player) {
-            Some(entry) => entry.1 = packet_ns,
-            None => shown.push((player, packet_ns)),
-        }
+        known.last = Some(running);
     }
     trace::event(&format!(
         "\"ev\":\"dl_movie_upload\",\"frame\":{},\"player\":\"{player:#x}\",\"decoded\":{after},\"ns\":{packet_ns}",
