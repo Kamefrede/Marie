@@ -1,4 +1,4 @@
-//! `tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>`: compares the PC recorder's draw list with
+//! `tools drawlist-diff [--times] [--all] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>`: compares the PC recorder's draw list with
 //! marie's `--drawlist` records (research/drawlist.md), quad by quad.
 //!
 //! The PC's draws are typed by the path that issued them (research/drawlist.md "What the PC draws"): `picture`,
@@ -14,7 +14,9 @@
 //! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
 //! since a coarse `--at-ms` step leaves tweens apart. `--times` prints those aligned times as an `--at-ms` list, so a
-//! second marie run can write exactly them.
+//! second marie run can write exactly them. Times are kept in us: the PC's clock ticks in whole ms, marie's records
+//! and frames fall between (frame 226 is at 7,533.333 ms), and a marie call's time is its frame's exact time.
+//! `--all` prints every difference span, not only the first [`SHOWN`].
 //!
 //! A movie draw is named `movie:<file>@<frame>` on both sides; the PC's frame is the `dl_movie` count logged just
 //! before the draw. Two frames of one file differ as one finding, marie's frame minus the PC's, so a steady offset
@@ -65,7 +67,8 @@ struct Quad {
 
 #[derive(Debug, Default)]
 struct Frame {
-    ms: i64,
+    /// Engine time in us.
+    us: i64,
     quads: Vec<Quad>,
     /// Marie's DZI files whose tile quads do not tile one rect seamlessly, left per tile.
     unmerged: Vec<String>,
@@ -215,7 +218,7 @@ fn dialog_call(event: &Value) -> Option<String> {
     (focus != "NULL").then(|| SET_FOCUS.to_owned())
 }
 
-/// A PC script call's name and the engine ms it ran at.
+/// A PC script call's name and the engine time in us it ran at.
 type PcCall = (String, i64);
 
 /// The PC's frames, and its script calls each at the engine ms of the first frame presented after it.
@@ -250,20 +253,20 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                 draws.entry(frame).or_default().push((event, fill));
             }
             Some("dl_frame") => {
-                let ms = event["ms"].as_i64().unwrap_or(0);
+                let us = event["ms"].as_i64().unwrap_or(0) * 1000;
                 calls.extend(
                     std::mem::take(&mut pending)
                         .into_iter()
-                        .map(|name| (name, ms)),
+                        .map(|name| (name, us)),
                 );
-                frames.push((frame, ms));
+                frames.push((frame, us));
             }
             _ => {}
         }
     }
     let frames = frames
         .into_iter()
-        .map(|(frame, ms)| {
+        .map(|(frame, us)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
             let mut movie_names = movies.remove(&frame).unwrap_or_default().into_iter();
@@ -310,7 +313,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                 })
                 .collect();
             Frame {
-                ms,
+                us,
                 quads,
                 ..Frame::default()
             }
@@ -353,7 +356,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
             }),
             Some("dl_frame") => {
                 let mut frame = Frame {
-                    ms: event["ms"].as_i64().unwrap_or(0),
+                    us: micros(&event["ms"]).unwrap_or(0),
                     quads: std::mem::take(&mut clears),
                     unmerged: Vec::new(),
                 };
@@ -470,22 +473,44 @@ fn merge_tiles(frame: &mut Frame) {
     frame.quads = out;
 }
 
-fn first_drawing_ms(frames: &[Frame]) -> Option<i64> {
+fn first_drawing_us(frames: &[Frame]) -> Option<i64> {
     frames
         .iter()
         .find(|frame| !frame.quads.is_empty())
-        .map(|frame| frame.ms)
+        .map(|frame| frame.us)
 }
 
-/// A script call both runs made: the engine ms it ran at on each side and marie's label at that point.
+/// A record's `ms`, which marie writes with up to three decimals, in us.
+fn micros(ms: &Value) -> Option<i64> {
+    let text = ms.as_number()?.to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    if fraction.len() > 3 {
+        return None;
+    }
+    Some(whole.parse::<i64>().ok()? * 1000 + format!("{fraction:0<3}").parse::<i64>().ok()?)
+}
+
+/// `us` as ms, with the fraction where there is one.
+fn ms_text(us: i64) -> String {
+    let sign = if us < 0 { "-" } else { "" };
+    let (ms, fraction) = (us.abs() / 1000, us.abs() % 1000);
+    if fraction == 0 {
+        format!("{sign}{ms}")
+    } else {
+        format!("{sign}{ms}.{fraction:03}")
+    }
+}
+
+/// A script call both runs made: the engine time in us it ran at on each side and marie's label at that point.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Anchor {
-    pc_ms: i64,
-    marie_ms: i64,
+    pc_us: i64,
+    marie_us: i64,
     label: String,
 }
 
-/// Marie's script calls from its `trace.jsonl`: name, engine ms, and the last label entered before the call.
+/// Marie's script calls from its `trace.jsonl`: name, engine time in us, and the last label entered before the call.
+/// The time is the call's frame's exact one: the trace's `t` is cut to a whole ms.
 fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -499,7 +524,9 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
         match event["k"].as_str() {
             Some("label") => label = name,
             Some("call" | "dialog_call") => {
-                calls.push((name, event["t"].as_i64().unwrap_or(0), label.clone()));
+                let frame = event["f"].as_u64().unwrap_or(0);
+                let us = i64::try_from(engine::frame_time(frame)).unwrap_or(i64::MAX);
+                calls.push((name, us, label.clone()));
             }
             _ => {}
         }
@@ -525,8 +552,8 @@ fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
     while i < n && j < m {
         if pc[i].0 == marie[j].0 {
             out.push(Anchor {
-                pc_ms: pc[i].1,
-                marie_ms: marie[j].1,
+                pc_us: pc[i].1,
+                marie_us: marie[j].1,
                 label: marie[j].2.clone(),
             });
             i += 1;
@@ -540,9 +567,9 @@ fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
     out
 }
 
-/// For each PC frame inside marie's time range: its index, the marie time it aligns to, and the label of the anchor
+/// For each PC frame inside marie's time range: its index, the marie time in us it aligns to, and the label of the anchor
 /// it aligns on. With anchors, a frame keeps the time since the latest anchor at or before it (the first anchor for
-/// frames before any); without, both sides are anchored at their first drawn quad or at `offset`.
+/// frames before any); without, both sides are anchored at their first drawn quad or at `offset` (us).
 fn aligned(
     pc: &[Frame],
     marie: &[Frame],
@@ -550,10 +577,10 @@ fn aligned(
     offset: Option<i64>,
 ) -> Result<Vec<(usize, i64, String)>, String> {
     let shift = if let Some(offset) = offset {
-        offset - pc.first().map_or(0, |frame| frame.ms)
+        offset - pc.first().map_or(0, |frame| frame.us)
     } else if anchors.is_empty() {
-        let pc_first = first_drawing_ms(pc).ok_or("the PC list draws no quad")?;
-        let marie_first = first_drawing_ms(marie).ok_or("marie's list draws no quad")?;
+        let pc_first = first_drawing_us(pc).ok_or("the PC list draws no quad")?;
+        let marie_first = first_drawing_us(marie).ok_or("marie's list draws no quad")?;
         marie_first - pc_first
     } else {
         0
@@ -561,19 +588,19 @@ fn aligned(
     let (Some(start), Some(end)) = (marie.first(), marie.last()) else {
         return Err("marie's list has no frame".to_owned());
     };
-    let place = |ms: i64| -> (i64, String) {
+    let place = |us: i64| -> (i64, String) {
         if offset.is_some() {
-            return (ms + shift, String::new());
+            return (us + shift, String::new());
         }
-        let latest = anchors.partition_point(|anchor| anchor.pc_ms <= ms);
+        let latest = anchors.partition_point(|anchor| anchor.pc_us <= us);
         latest
             .checked_sub(1)
             .or_else(|| (!anchors.is_empty()).then_some(0))
             .map_or_else(
-                || (ms + shift, String::new()),
+                || (us + shift, String::new()),
                 |at| {
                     let anchor = &anchors[at];
-                    (ms - anchor.pc_ms + anchor.marie_ms, anchor.label.clone())
+                    (us - anchor.pc_us + anchor.marie_us, anchor.label.clone())
                 },
             )
     };
@@ -581,10 +608,10 @@ fn aligned(
         .iter()
         .enumerate()
         .map(|(index, frame)| {
-            let (ms, label) = place(frame.ms);
-            (index, ms, label)
+            let (us, label) = place(frame.us);
+            (index, us, label)
         })
-        .filter(|(_, ms, _)| *ms >= start.ms && *ms <= end.ms)
+        .filter(|(_, us, _)| *us >= start.us && *us <= end.us)
         .collect())
 }
 
@@ -750,8 +777,8 @@ fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
 }
 
 struct Span {
-    first_ms: i64,
-    last_ms: i64,
+    first_us: i64,
+    last_us: i64,
     frames: usize,
     /// The position in the compared pairs of the span's last frame.
     last: usize,
@@ -780,6 +807,7 @@ fn run(
     marie_path: &Path,
     trace: Option<&Path>,
     offset: Option<i64>,
+    all: bool,
 ) -> Result<(), String> {
     let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace)?;
     let pairs = aligned(&pc, &marie, &anchors, offset)?;
@@ -787,13 +815,13 @@ fn run(
     let mut gaps: Vec<i64> = Vec::new();
     let mut frames_differing = 0;
     let mut counts = [0usize; 2];
-    for (position, (index, ms, label)) in pairs.iter().enumerate() {
-        let (index, ms) = (*index, *ms);
-        let at = marie.partition_point(|frame| frame.ms <= ms);
+    for (position, (index, us, label)) in pairs.iter().enumerate() {
+        let (index, us) = (*index, *us);
+        let at = marie.partition_point(|frame| frame.us <= us);
         let Some(theirs) = at.checked_sub(1).and_then(|at| marie.get(at)) else {
             continue;
         };
-        gaps.push(ms - theirs.ms);
+        gaps.push(us - theirs.us);
         let ours = &pc[index];
         counts[0] += ours.quads.len();
         counts[1] += theirs.quads.len();
@@ -810,13 +838,13 @@ fn run(
             let list = spans.entry(finding).or_default();
             match list.last_mut() {
                 Some(span) if span.last + 1 == position => {
-                    span.last_ms = ms;
+                    span.last_us = us;
                     span.frames += 1;
                     span.last = position;
                 }
                 _ => list.push(Span {
-                    first_ms: ms,
-                    last_ms: ms,
+                    first_us: us,
+                    last_us: us,
                     frames: 1,
                     last: position,
                 }),
@@ -844,7 +872,9 @@ fn run(
             let _ = write!(
                 list,
                 " {}@{}/{}",
-                anchor.label, anchor.pc_ms, anchor.marie_ms
+                anchor.label,
+                ms_text(anchor.pc_us),
+                ms_text(anchor.marie_us)
             );
             list
         })
@@ -852,40 +882,54 @@ fn run(
     let _ = writeln!(
         report,
         "time gap to marie's record (ms): median {}, max {}",
-        gaps.get(gaps.len() / 2).copied().unwrap_or(0),
-        gaps.last().copied().unwrap_or(0)
+        ms_text(gaps.get(gaps.len() / 2).copied().unwrap_or(0)),
+        ms_text(gaps.last().copied().unwrap_or(0))
     );
+    let count = write_spans(&mut report, &spans, all);
+    print!("{report}");
+    if count == 0 {
+        Ok(())
+    } else {
+        Err(format!("{count} difference spans"))
+    }
+}
+
+/// Lists the difference spans by first time, every one with `all`, else the first [`SHOWN`]; returns how many there are.
+fn write_spans(report: &mut String, spans: &BTreeMap<String, Vec<Span>>, all: bool) -> usize {
     let mut rows: Vec<(&String, &Span)> = spans
         .iter()
         .flat_map(|(finding, list)| list.iter().map(move |span| (finding, span)))
         .collect();
-    rows.sort_by_key(|(finding, span)| (span.first_ms, (*finding).clone()));
+    rows.sort_by_key(|(finding, span)| (span.first_us, (*finding).clone()));
     let _ = writeln!(
         report,
         "difference spans {} (marie ms first..last, frames, finding):",
         rows.len()
     );
-    for (finding, span) in rows.iter().take(SHOWN) {
+    let shown = if all { rows.len() } else { SHOWN };
+    for (finding, span) in rows.iter().take(shown) {
         let _ = writeln!(
             report,
             "  {}..{} x{}: {finding}",
-            span.first_ms, span.last_ms, span.frames
+            ms_text(span.first_us),
+            ms_text(span.last_us),
+            span.frames
         );
     }
-    if rows.len() > SHOWN {
-        let _ = writeln!(report, "  ... {} more", rows.len() - SHOWN);
+    if rows.len() > shown {
+        let _ = writeln!(
+            report,
+            "  ... {} more (--all prints them)",
+            rows.len() - shown
+        );
     }
-    print!("{report}");
-    if rows.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("{} difference spans", rows.len()))
-    }
+    rows.len()
 }
 
 pub fn main(args: &[String]) -> Result<(), String> {
     let mut args = args;
     let mut times_only = false;
+    let mut all = false;
     let mut offset = None;
     let mut trace: Option<&str> = None;
     loop {
@@ -894,29 +938,40 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 times_only = true;
                 args = rest;
             }
+            [flag, rest @ ..] if flag == "--all" => {
+                all = true;
+                args = rest;
+            }
             [flag, path, rest @ ..] if flag == "--trace" => {
                 trace = Some(path);
                 args = rest;
             }
             [flag, ms, rest @ ..] if flag == "--offset-ms" => {
-                offset = Some(ms.parse().map_err(|_| format!("bad --offset-ms {ms}"))?);
+                let parsed: i64 = ms.parse().map_err(|_| format!("bad --offset-ms {ms}"))?;
+                offset = Some(parsed * 1000);
                 args = rest;
             }
             [pc, marie] if times_only => {
                 return times(Path::new(pc), Path::new(marie), trace.map(Path::new), offset);
             }
             [pc, marie] => {
-                return run(Path::new(pc), Path::new(marie), trace.map(Path::new), offset);
+                return run(
+                    Path::new(pc),
+                    Path::new(marie),
+                    trace.map(Path::new),
+                    offset,
+                    all,
+                );
             }
             _ => return Err(
-                "usage: tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>"
+                "usage: tools drawlist-diff [--times] [--all] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>"
                     .to_owned(),
             ),
         }
     }
 }
 
-/// Prints the marie times the PC frames align to, as one `--at-ms` list.
+/// Prints the marie times the PC frames align to, as one `--at-ms` list in ms with their fractions.
 fn times(
     pc_path: &Path,
     marie_path: &Path,
@@ -926,11 +981,11 @@ fn times(
     let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace)?;
     let mut list: Vec<i64> = aligned(&pc, &marie, &anchors, offset)?
         .into_iter()
-        .map(|(_, ms, _)| ms)
+        .map(|(_, us, _)| us)
         .collect();
     list.sort_unstable();
     list.dedup();
-    let text: Vec<String> = list.iter().map(i64::to_string).collect();
+    let text: Vec<String> = list.into_iter().map(ms_text).collect();
     println!("{}", text.join(","));
     Ok(())
 }
@@ -1019,7 +1074,8 @@ mod tests {
 
     /// A logo at window alpha 0.01 under the PC's later clock, anchored on the script calls both runs made: the
     /// picture's colour comes from its window, and the frames after the dialog's `setFocus`, `showLogo` and
-    /// `_ms_clear` keep their distance from those calls. The close's `setFocus NULL` is no anchor.
+    /// `_ms_clear` keep their distance from those calls, from the exact time of the call's frame (frame 226's
+    /// 7,533.333 ms, not the trace's whole 7533). The close's `setFocus NULL` is no anchor.
     #[test]
     fn window_alpha_and_script_call_anchors() {
         let pc = write(
@@ -1043,19 +1099,19 @@ mod tests {
             &[
                 r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[564,328,716,392],"src":[0,0,1,1],"texture":"dzi:a.dzi#0/0","fill":"0x03ffffff","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
-                r#"{"ev":"dl_frame","frame":1,"ms":6500,"quads":0}"#,
-                r#"{"ev":"dl_frame","frame":2,"ms":6540,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":7533.333,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":7573.333,"quads":0}"#,
             ],
         );
         let trace = write(
             "trace-anchor.jsonl",
             &[
-                r#"{"seq":0,"t":0,"k":"label","name":"main"}"#,
-                r#"{"seq":1,"t":0,"k":"call","name":"run"}"#,
-                r#"{"seq":2,"t":0,"k":"dialog_call","name":"setFocus"}"#,
-                r#"{"seq":2,"t":1000,"k":"dialog_call","name":"showLogo"}"#,
-                r#"{"seq":2,"t":6500,"k":"label","name":"a0"}"#,
-                r#"{"seq":3,"t":6500,"k":"call","name":"_ms_clear"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":0,"f":0,"k":"dialog_call","name":"setFocus"}"#,
+                r#"{"seq":2,"t":1000,"f":30,"k":"dialog_call","name":"showLogo"}"#,
+                r#"{"seq":2,"t":7533,"f":226,"k":"label","name":"a0"}"#,
+                r#"{"seq":3,"t":7533,"f":226,"k":"call","name":"_ms_clear"}"#,
             ],
         );
         let Loaded {
@@ -1072,11 +1128,14 @@ mod tests {
             pairs,
             [
                 (0, 0, "main".to_owned()),
-                (1, 1000, "main".to_owned()),
-                (2, 6500, "a0".to_owned()),
-                (3, 6540, "a0".to_owned())
+                (1, 1_000_000, "main".to_owned()),
+                (2, 7_533_333, "a0".to_owned()),
+                (3, 7_573_333, "a0".to_owned())
             ]
         );
+        assert_eq!(marie_frames[1].us, 7_533_333);
+        assert_eq!(ms_text(7_533_333), "7533.333");
+        assert_eq!(ms_text(-40_000), "-40");
     }
 
     /// Two DZI files drawn as tiles: one tiles its rect edge to edge and is compared as the PC's single quad; the
