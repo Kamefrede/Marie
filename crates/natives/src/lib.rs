@@ -28,6 +28,9 @@ const MESSAGE_MUSIC: u32 = 140;
 /// The speaker of the coming message, kept for the page's backlog entry (`0x652fa0` into `0x88fa10`).
 const MESSAGE_SPEAKER: u32 = 172;
 const MESSAGE_MUSIC_STOP: u32 = 141;
+/// A `<cg>`'s transition time without a `time`: the PC's `<cg>` handler (`0x64c390`) and the overlap's init (`0x5469d0`)
+/// read `time` through `0x64e610` with 1.0 s as its default.
+const CG_DEFAULT_MS: u32 = 1000;
 /// The text block's position in the window, a numpad-style argument the PC maps to a flags byte through the table at
 /// `0x65ffa0` (message-text-9).
 const MESSAGE_ALIGN: u32 = 173;
@@ -324,7 +327,7 @@ impl<'a> Natives<'a> {
                     mask: attr("mask")
                         .filter(|mask| !mask.is_empty())
                         .map(str::to_owned),
-                    ms: attr("time").map_or(0, tag::millis),
+                    ms: attr("time").map_or(CG_DEFAULT_MS, tag::millis),
                     hide: attr("msg-hide").is_none_or(|hide| hide.trim() != "0"),
                 });
                 return Some(Wait::Transition);

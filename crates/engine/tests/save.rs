@@ -107,7 +107,7 @@ fn exec() -> Exec {
         "<msgframe src='novel'>",
         "<msgframe visibility='false'>",
         "<message color='red'>",
-        "<cg src='p'>",
+        "<cg src='p' time='0'>",
         "<msgframe visibility='true'>",
         "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
         "<char na='a' ex='frown'>",

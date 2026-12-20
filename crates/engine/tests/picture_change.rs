@@ -66,13 +66,18 @@ impl Sink for Tags {
 
 /// `main`: `tag(<cg src='pic' mask='m' time='100ms'>)`, then `<msgframe>`, then the end.
 fn exec() -> Exec {
+    exec_with("<cg src='pic' mask='m' time='100ms'>")
+}
+
+/// `main`: `tag(cg)`, then `<msgframe>`, then the end.
+fn exec_with(cg: &str) -> Exec {
     let mut data = Vec::new();
     let mut string = |text: &str| {
         let offset = u8::try_from(data.len()).unwrap();
         data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
         offset
     };
-    let cg = string("<cg src='pic' mask='m' time='100ms'>");
+    let cg = string(cg);
     let layer = string("<msgframe id='01'>");
     Exec {
         variables: Vec::new(),
@@ -132,6 +137,20 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
         .map(|quad| quad.source)
         .collect();
     assert_eq!(sources, [Source::Texture(TILE)]);
+}
+
+#[test]
+fn a_cg_without_a_time_lasts_one_second_as_on_the_pc() {
+    let exec = exec_with("<cg src='pic' mask='m'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    for frame in 1..=30 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+        assert_eq!(tags.0.len() == 2, frame == 30, "frame {frame}");
+    }
+    assert_eq!(engine.changes[0].end, 1_000_000);
 }
 
 /// Pictures whose masks fail to read.
