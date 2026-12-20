@@ -9,6 +9,9 @@ use gfx::{Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
+/// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
+const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
+
 const WHITE: TextureId = TextureId(0);
 const STORY: TextureId = TextureId(1);
 
@@ -36,8 +39,8 @@ impl Pictures for Fixed {
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
-        assert!(path.starts_with("screen/messageframe/"), "no screen {path}");
-        Ok(None)
+        assert_eq!(path, "screen/messageframe/normal.svg");
+        Ok(Some(NORMAL_FRAME.to_owned()))
     }
 
     fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {

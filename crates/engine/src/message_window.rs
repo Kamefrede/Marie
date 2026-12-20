@@ -9,10 +9,11 @@ use scene::{Layer, Micros, Tween};
 use crate::{Pictures, Window};
 
 const DIR: &str = "screen/messageframe";
-/// The frame the window shows before any `<msgframe src>`: the PC's engine start runs its `clear` (`0x64e250`), whose
-/// last tag is `<msgframe src='normal' visibility='hidden'>` (tall-pc-2 run 1, seq 1956-1964). A story the prologue
+/// The frame the window shows before any `<msgframe src>`.
+///
+/// The PC's engine start runs its `clear` (`0x64e250`), whose last tag is `<msgframe src='normal' visibility='hidden'>` (tall-pc-2 run 1, seq 1956-1964). A story the prologue
 /// reaches sets `novel` itself.
-const DEFAULT_FRAME: &str = "normal";
+pub const DEFAULT_FRAME: &str = "normal";
 /// The page's logical width and the display's scale and bar, as the choice screen's (architecture §2.5).
 const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;

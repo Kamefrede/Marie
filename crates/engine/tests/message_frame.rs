@@ -110,3 +110,17 @@ fn a_msgframe_src_novel_moves_the_page_to_the_novel_frame() {
         Frame::from_box(NOVEL)
     );
 }
+
+#[test]
+fn the_first_page_lays_out_in_the_normal_frame_on_its_first_frame() {
+    let exec = exec(&[]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Quiet, &mut Frames).unwrap();
+        if !engine.page.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(engine.page, [0]);
+    assert_eq!(engine.text_boxes().message, Frame::from_box(NORMAL));
+}

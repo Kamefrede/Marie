@@ -688,7 +688,12 @@ impl<'a> Engine<'a> {
             missing_masks: Vec::new(),
             absent_masks: Vec::new(),
             end: None,
-            held: VecDeque::new(),
+            // The engine start's `clear` (`0x64e250`) ends with `<msgframe src='normal' visibility='hidden'>`: the
+            // frame's SVG is read before the first page, so a page never lays out in a box it has not read.
+            held: VecDeque::from([Command::MessageFrame {
+                src: Some(message_window::DEFAULT_FRAME.to_owned()),
+                visible: Some(false),
+            }]),
             held_since: None,
             hidden_at: 0,
             standing: Vec::new(),

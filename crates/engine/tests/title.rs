@@ -7,6 +7,9 @@ use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
+/// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
+const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
+
 const OPEN_DIALOG: u8 = 0;
 const SEND_MESSAGE: u8 = 1;
 const GET_RESULT: u8 = 2;
@@ -49,8 +52,8 @@ impl Pictures for Title {
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
-        if path.starts_with("screen/messageframe/") {
-            return Ok(None);
+        if path == "screen/messageframe/normal.svg" {
+            return Ok(Some(NORMAL_FRAME.to_owned()));
         }
         assert_eq!(path, "screen/title/title.svg");
         Ok(Some(SVG.to_owned()))

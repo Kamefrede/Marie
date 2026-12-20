@@ -8,6 +8,9 @@ use gfx::{Program, Source, Target, TextureId};
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
+/// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
+const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
+
 const WHITE: TextureId = TextureId(0);
 const TILE: TextureId = TextureId(1);
 const MASK: TextureId = TextureId(2);
@@ -15,6 +18,11 @@ const MASK: TextureId = TextureId(2);
 struct Fixed;
 
 impl Pictures for Fixed {
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        assert_eq!(path, "screen/messageframe/normal.svg");
+        Ok(Some(NORMAL_FRAME.to_owned()))
+    }
+
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         assert_eq!(name, "pic");
         Ok(Some(Layer {
@@ -130,6 +138,10 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
 struct NoMasks;
 
 impl Pictures for NoMasks {
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         Fixed.picture(name)
     }
@@ -159,6 +171,10 @@ fn a_missing_mask_fades_evenly_and_is_counted() {
 struct AbsentMasks;
 
 impl Pictures for AbsentMasks {
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         Fixed.picture(name)
     }
@@ -190,6 +206,10 @@ struct Slow {
 }
 
 impl Pictures for Slow {
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         self.polls += 1;
         if self.polls < self.ready {
@@ -259,6 +279,10 @@ struct SlowMissing {
 }
 
 impl Pictures for SlowMissing {
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         self.polls += 1;
         if self.polls < 2 {
@@ -310,6 +334,10 @@ impl NextFrame {
 }
 
 impl Pictures for NextFrame {
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         if !self.ready(format!("picture:{name}")) {
             return Ok(None);
