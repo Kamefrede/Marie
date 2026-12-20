@@ -336,7 +336,9 @@ fn state_fields(device: *mut c_void) -> String {
             }
             let stage_texture = interface_address(|out| get_texture(device, stage, out));
             let ops = ops.map(|value| value.to_string()).join(",");
-            Some(format!("{{\"ops\":[{ops}],\"tex\":\"{stage_texture:#x}\"}}"))
+            Some(format!(
+                "{{\"ops\":[{ops}],\"tex\":\"{stage_texture:#x}\"}}"
+            ))
         })
         .collect();
     let factor = render_state(device, D3DRS_TEXTUREFACTOR);

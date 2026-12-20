@@ -14,8 +14,8 @@ use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
 use crate::{
-    drawlist, engine_log, glyph, iat, input, label, message_color, msgframe, place, reveal, sestop, shake,
-    speed, startup, text, trace, tween, wait,
+    drawlist, engine_log, glyph, iat, input, label, message_color, msgframe, place, reveal, sestop,
+    shake, speed, startup, text, trace, tween, wait,
 };
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
