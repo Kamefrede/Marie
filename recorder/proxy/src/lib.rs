@@ -4,6 +4,7 @@
 mod clock;
 mod direct3d;
 mod display;
+mod drawlist;
 mod engine_log;
 mod exports;
 mod fault;

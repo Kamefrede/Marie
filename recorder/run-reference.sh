@@ -15,6 +15,8 @@
 # loads it before its main loop starts (0x53eb70 -> loadgame 0x638610), as the load screen would.
 # MARIE_RECORDER_TEXT_TIMING=<names> installs only those text-timing hooks: a comma-separated subset of range, fade and
 # frame (unset: all three; empty: none). The trace's text_timing event names the pick.
+# MARIE_RECORDER_DRAWLIST=1 (Wine runs) logs the draw list: every Direct3D draw call, every sprite quad and a
+# per-Present summary (research/drawlist.md).
 # Each run's trace is copied to $MARIE_EVIDENCE (default: this script's directory) as run-<n>-trace.jsonl, and the
 # proxy's glyph dumps (game folder glyphs/) as glyphs-<n>/.
 #
@@ -209,6 +211,7 @@ if [[ "$wine" == 1 ]]; then
   "$wineserver" -w
   echo "== launching under Wine on an Xvfb screen for $seconds s"
   run_env=(MARIE_RECORDER_GATE=1 MARIE_RECORDER_CLOCK_SCALE="$scale" MARIE_RECORDER_HOOKS="$hooks" MARIE_RECORDER_ENGINE_LOG="$engine_log")
+  [[ "${MARIE_RECORDER_DRAWLIST:-0}" == 1 ]] && run_env+=(MARIE_RECORDER_DRAWLIST=1)
   [[ -n "$saves" ]] && run_env+=(MARIE_RECORDER_SAVE_ROOT="$dest_win\\saves-$saves")
   [[ -n "${MARIE_RECORDER_TEXT_TIMING+set}" ]] && run_env+=(MARIE_RECORDER_TEXT_TIMING="${MARIE_RECORDER_TEXT_TIMING:-,}")
   boot=()

@@ -32,7 +32,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::TypedDetour;
 
-use crate::{reveal, trace};
+use crate::{drawlist, reveal, trace};
 
 const FORMAT: usize = 0x0062_dd30;
 const WRAP: usize = 0x0067_1290;
@@ -415,13 +415,23 @@ extern "C" fn quad_draw_hook(dest: *const f32, src: *const f32, texture: usize, 
         log_quad(record, dest, src);
         log_color(record, flags);
     }
+    if !drawlist::enabled() {
+        detour.original().call(dest, src, texture, flags);
+        return;
+    }
+    drawlist::quad_begin(dest, src, texture, flags, colors());
     detour.original().call(dest, src, texture, flags);
+    drawlist::quad_end();
+}
+
+/// The fill, second fill and edge colours `0x515720` hands on.
+fn colors() -> [u32; 3] {
+    // SAFETY: three colour words in the exe's `.data`, read on the drawing thread as `0x515720` reads them.
+    unsafe { [FILL_COLOR, FILL_COLOR_2, EDGE_COLOR].map(|va| read(at(va))) }
 }
 
 fn log_color(record: usize, flags: u32) {
-    // SAFETY: three colour words in the exe's `.data`, read on the drawing thread as `0x515720` reads them.
-    let colors: [u32; 3] = unsafe { [FILL_COLOR, FILL_COLOR_2, EDGE_COLOR].map(|va| read(at(va))) };
-    let [fill, fill_2, edge] = colors;
+    let [fill, fill_2, edge] = colors();
     let current = [fill, fill_2, edge, flags];
     let changed_page = with_state(|state| {
         let page = state.record_page.get(&record).map_or(0, |place| place.0);

@@ -29,7 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use detour::TypedDetour;
 
-use crate::{lookups, modules, reveal, trace};
+use crate::{drawlist, lookups, modules, reveal, trace};
 
 /// `IDirect3D9` has 17 methods; `CreateDevice` is the last.
 const D3D9_METHODS: usize = 17;
@@ -337,7 +337,7 @@ extern "system" fn create_device_hook(
     ));
     if created {
         CREATED.store(true, Ordering::Relaxed);
-        if reveal::timing().frame {
+        if reveal::timing().frame || drawlist::enabled() {
             // SAFETY: CreateDevice succeeded on this thread, so `*device` is a live IDirect3DDevice9 that has not
             // presented.
             let hooked = unsafe { hook_present(device.read().cast()) };
@@ -345,6 +345,14 @@ extern "system" fn create_device_hook(
                 .err()
                 .map_or_else(|| "null".to_owned(), |error| trace::string(&error));
             trace::event(&format!("\"ev\":\"d3d_present_hook\",\"error\":{error}"));
+        }
+        if drawlist::enabled() {
+            // SAFETY: as above; the device has not drawn either.
+            let hooked = unsafe { drawlist::hook(device.read()) };
+            let error = hooked
+                .err()
+                .map_or_else(|| "null".to_owned(), |error| trace::string(&error));
+            trace::event(&format!("\"ev\":\"dl_hook\",\"error\":{error}"));
         }
         modules::stop_watching();
     } else if attempt == GAME_ATTEMPTS && !CREATED.load(Ordering::Relaxed) {
@@ -391,6 +399,9 @@ extern "system" fn present_hook(
         .get()
         .expect("the detour is stored before it is enabled");
     let result = detour.original().call(this, source, dest, window, dirty);
+    if drawlist::enabled() {
+        drawlist::frame_end();
+    }
     reveal::frame_end(result);
     result
 }

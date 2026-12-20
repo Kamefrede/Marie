@@ -1,0 +1,567 @@
+//! The PC's draw list (research/drawlist.md): with `MARIE_RECORDER_DRAWLIST=1`, every `IDirect3DDevice9` draw call
+//! (`DrawPrimitive`, `DrawIndexedPrimitive`, their `UP` forms, plus `Clear` and `StretchRect`) is one `dl_draw` event,
+//! every call to the sprite draw `0x515720` one `dl_quad` event, and each `Present` one `dl_frame` event with the
+//! frame's counts. Draws and quads share one per-frame `order`, so a quad's draws follow it.
+//!
+//! A draw is attributed to the quad path when it runs inside `0x515720`; otherwise its call site names the path. The
+//! device methods are reached through naked entries that save the return address and the caller's `ebp` before
+//! jumping to the hook, since a Rust hook cannot read its own return address. `stack` walks the caller's `ebp` chain:
+//! every engine function seen so far starts `push ebp; mov ebp,esp`; a frame without one ends the walk early.
+#![allow(unsafe_code)]
+
+use core::ffi::c_void;
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use detour::TypedDetour;
+
+use crate::{clock, reveal, trace};
+
+const CLEAR_SLOT: usize = 43;
+const STRETCH_RECT_SLOT: usize = 34;
+const GET_RENDER_STATE_SLOT: usize = 58;
+const GET_TEXTURE_SLOT: usize = 64;
+const DRAW_PRIMITIVE_SLOT: usize = 81;
+const DRAW_INDEXED_PRIMITIVE_SLOT: usize = 82;
+const DRAW_PRIMITIVE_UP_SLOT: usize = 83;
+const DRAW_INDEXED_PRIMITIVE_UP_SLOT: usize = 84;
+const GET_FVF_SLOT: usize = 90;
+const GET_PIXEL_SHADER_SLOT: usize = 108;
+const RELEASE_SLOT: usize = 2;
+/// `D3DRS_ALPHABLENDENABLE`, `D3DRS_SRCBLEND`, `D3DRS_DESTBLEND`, `D3DRS_BLENDOP`.
+const BLEND_STATES: [u32; 4] = [27, 19, 20, 171];
+const D3DPT_TRIANGLELIST: u32 = 4;
+const D3DPT_TRIANGLESTRIP: u32 = 5;
+const D3DPT_TRIANGLEFAN: u32 = 6;
+const FVF_POSITION_MASK: u32 = 0xe;
+const FVF_XYZRHW: u32 = 0x4;
+const FVF_NORMAL: u32 = 0x10;
+const FVF_PSIZE: u32 = 0x20;
+const FVF_DIFFUSE: u32 = 0x40;
+const FVF_SPECULAR: u32 = 0x80;
+const FVF_TEXCOUNT_MASK: u32 = 0xf00;
+/// Vertices logged per `UP` draw: a quad is four (strip) or six (list).
+const MAX_VERTICES: usize = 6;
+const STACK_DEPTH: usize = 6;
+/// The walk stops at a frame pointer further than this above the entry's.
+const STACK_SPAN: usize = 0x10_0000;
+const EXE_START: usize = 0x0040_0000;
+const EXE_END: usize = 0x0100_0000;
+
+type DrawPrimitive = extern "system" fn(*mut c_void, u32, u32, u32) -> i32;
+type DrawIndexedPrimitive = extern "system" fn(*mut c_void, u32, i32, u32, u32, u32, u32) -> i32;
+type DrawPrimitiveUp = extern "system" fn(*mut c_void, u32, u32, *const u8, u32) -> i32;
+type DrawIndexedPrimitiveUp =
+    extern "system" fn(*mut c_void, u32, u32, u32, u32, *const c_void, u32, *const u8, u32) -> i32;
+type Clear = extern "system" fn(*mut c_void, u32, *const c_void, u32, u32, f32, u32) -> i32;
+type StretchRect = extern "system" fn(
+    *mut c_void,
+    *mut c_void,
+    *const c_void,
+    *mut c_void,
+    *const c_void,
+    u32,
+) -> i32;
+type GetRenderState = extern "system" fn(*mut c_void, u32, *mut u32) -> i32;
+type GetTexture = extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+type GetFvf = extern "system" fn(*mut c_void, *mut u32) -> i32;
+type GetPixelShader = extern "system" fn(*mut c_void, *mut *mut c_void) -> i32;
+type Release = extern "system" fn(*mut c_void) -> u32;
+
+static DRAW_PRIMITIVE: OnceLock<TypedDetour<DrawPrimitive>> = OnceLock::new();
+static DRAW_INDEXED_PRIMITIVE: OnceLock<TypedDetour<DrawIndexedPrimitive>> = OnceLock::new();
+static DRAW_PRIMITIVE_UP: OnceLock<TypedDetour<DrawPrimitiveUp>> = OnceLock::new();
+static DRAW_INDEXED_PRIMITIVE_UP: OnceLock<TypedDetour<DrawIndexedPrimitiveUp>> = OnceLock::new();
+static CLEAR: OnceLock<TypedDetour<Clear>> = OnceLock::new();
+static STRETCH_RECT: OnceLock<TypedDetour<StretchRect>> = OnceLock::new();
+static ENABLED: OnceLock<bool> = OnceLock::new();
+/// The return address and caller `ebp` the naked entry saw last. Drawing runs on one thread: a draw from a second
+/// thread between an entry and its hook would mix two calls' sites.
+static RETURN: AtomicUsize = AtomicUsize::new(0);
+static CALLER_EBP: AtomicUsize = AtomicUsize::new(0);
+static ENTRY_ESP: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Default)]
+struct Frame {
+    order: u32,
+    quads: u32,
+    draws: BTreeMap<&'static str, u32>,
+    in_quad: u32,
+    /// Draws outside a quad, per call site.
+    sites: BTreeMap<usize, u32>,
+}
+
+static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
+
+thread_local! {
+    /// Inside a `0x515720` call: its order in the frame.
+    static QUAD: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+fn with_frame<R>(f: impl FnOnce(&mut Frame) -> R) -> R {
+    let mut guard = FRAME.lock().unwrap_or_else(PoisonError::into_inner);
+    f(guard.get_or_insert_with(Frame::default))
+}
+
+pub fn enabled() -> bool {
+    *ENABLED
+        .get_or_init(|| std::env::var("MARIE_RECORDER_DRAWLIST").is_ok_and(|value| value == "1"))
+}
+
+/// The device's method at `slot`, typed as `F`.
+///
+/// # Safety
+/// `device` must be a live `IDirect3DDevice9` and `F` the signature of its method `slot`.
+const unsafe fn method<F: Copy>(device: *mut c_void, slot: usize) -> F {
+    // SAFETY: the caller's contract; a COM object starts with its vtable pointer.
+    unsafe {
+        let table = device.cast::<*const usize>().read();
+        core::mem::transmute_copy::<usize, F>(&table.add(slot).read())
+    }
+}
+
+/// Detours d3d9.dll's code for the six draw methods of `device`, as `direct3d` does for `Present`.
+///
+/// # Safety
+/// `device` must be a live `IDirect3DDevice9`, created on this thread, that has not drawn yet.
+pub unsafe fn hook(device: *mut c_void) -> Result<(), String> {
+    fn enable<F: detour::Function>(
+        lock: &'static OnceLock<TypedDetour<F>>,
+        target: F,
+        entry: F,
+    ) -> Result<(), String> {
+        // SAFETY: target and entry share the signature; the entry jumps to a hook of that signature.
+        let detour =
+            unsafe { TypedDetour::new(target, entry) }.map_err(|error| error.to_string())?;
+        let detour = lock.get_or_init(|| detour);
+        // SAFETY: the device has not drawn, so no thread runs these prologues.
+        unsafe { detour.enable() }.map_err(|error| error.to_string())
+    }
+    // SAFETY: the caller's contract; each slot has the signature named.
+    unsafe {
+        enable(
+            &DRAW_PRIMITIVE,
+            method(device, DRAW_PRIMITIVE_SLOT),
+            draw_primitive_entry as DrawPrimitive,
+        )?;
+        enable(
+            &DRAW_INDEXED_PRIMITIVE,
+            method(device, DRAW_INDEXED_PRIMITIVE_SLOT),
+            draw_indexed_primitive_entry as DrawIndexedPrimitive,
+        )?;
+        enable(
+            &DRAW_PRIMITIVE_UP,
+            method(device, DRAW_PRIMITIVE_UP_SLOT),
+            draw_primitive_up_entry as DrawPrimitiveUp,
+        )?;
+        enable(
+            &DRAW_INDEXED_PRIMITIVE_UP,
+            method(device, DRAW_INDEXED_PRIMITIVE_UP_SLOT),
+            draw_indexed_primitive_up_entry as DrawIndexedPrimitiveUp,
+        )?;
+        enable(&CLEAR, method(device, CLEAR_SLOT), clear_entry as Clear)?;
+        enable(
+            &STRETCH_RECT,
+            method(device, STRETCH_RECT_SLOT),
+            stretch_rect_entry as StretchRect,
+        )?;
+    }
+    Ok(())
+}
+
+macro_rules! entry {
+    ($entry:ident, $hook:ident, ($($arg:ident: $arg_type:ty),*)) => {
+        #[unsafe(naked)]
+        extern "system" fn $entry($($arg: $arg_type),*) -> i32 {
+            core::arch::naked_asm!(
+                "mov eax, [esp]",
+                "mov [{ret}], eax",
+                "mov [{ebp}], ebp",
+                "mov [{esp}], esp",
+                "jmp {hook}",
+                ret = sym RETURN,
+                ebp = sym CALLER_EBP,
+                esp = sym ENTRY_ESP,
+                hook = sym $hook,
+            )
+        }
+    };
+}
+
+entry!(draw_primitive_entry, draw_primitive_hook, (a: *mut c_void, b: u32, c: u32, d: u32));
+entry!(
+    draw_indexed_primitive_entry,
+    draw_indexed_primitive_hook,
+    (a: *mut c_void, b: u32, c: i32, d: u32, e: u32, f: u32, g: u32)
+);
+entry!(
+    draw_primitive_up_entry,
+    draw_primitive_up_hook,
+    (a: *mut c_void, b: u32, c: u32, d: *const u8, e: u32)
+);
+entry!(
+    draw_indexed_primitive_up_entry,
+    draw_indexed_primitive_up_hook,
+    (a: *mut c_void, b: u32, c: u32, d: u32, e: u32, f: *const c_void, g: u32, h: *const u8, i: u32)
+);
+entry!(clear_entry, clear_hook, (a: *mut c_void, b: u32, c: *const c_void, d: u32, e: u32, f: f32, g: u32));
+entry!(
+    stretch_rect_entry,
+    stretch_rect_hook,
+    (a: *mut c_void, b: *mut c_void, c: *const c_void, d: *mut c_void, e: *const c_void, f: u32)
+);
+
+/// The return addresses above the entry's caller, read along its `ebp` chain.
+fn stack() -> Vec<usize> {
+    let esp = ENTRY_ESP.load(Ordering::Relaxed);
+    let mut ebp = CALLER_EBP.load(Ordering::Relaxed);
+    let mut addresses = Vec::new();
+    while addresses.len() < STACK_DEPTH && ebp > esp && ebp < esp + STACK_SPAN && ebp % 4 == 0 {
+        // SAFETY: `ebp` lies on this thread's stack above the entry's `esp`, within the span the walk allows.
+        let (next, ret) = unsafe {
+            (
+                core::ptr::with_exposed_provenance::<usize>(ebp).read(),
+                core::ptr::with_exposed_provenance::<usize>(ebp + 4).read(),
+            )
+        };
+        addresses.push(ret);
+        if next <= ebp {
+            break;
+        }
+        ebp = next;
+    }
+    addresses
+}
+
+fn in_exe(address: usize) -> bool {
+    (EXE_START..EXE_END).contains(&address)
+}
+
+/// The device's render state `state`, or `u32::MAX` on failure.
+fn render_state(device: *mut c_void, state: u32) -> u32 {
+    let mut value = u32::MAX;
+    // SAFETY: slot 58 is `GetRenderState(this, state, DWORD*)`.
+    let get = unsafe { method::<GetRenderState>(device, GET_RENDER_STATE_SLOT) };
+    get(device, state, &raw mut value);
+    value
+}
+
+/// Calls a getter that hands back an `AddRef`ed interface and releases it at once: only its address is kept.
+fn interface_address(get: impl FnOnce(*mut *mut c_void) -> i32) -> usize {
+    let mut object = core::ptr::null_mut();
+    if get(&raw mut object) < 0 || object.is_null() {
+        return 0;
+    }
+    // SAFETY: the getter's own reference; every COM vtable has Release at slot 2.
+    let release = unsafe { method::<Release>(object, RELEASE_SLOT) };
+    release(object);
+    object.expose_provenance()
+}
+
+/// Texture at stage 0, pixel shader, FVF and blend states, as JSON members.
+fn state_fields(device: *mut c_void) -> String {
+    // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
+    let get_texture = unsafe { method::<GetTexture>(device, GET_TEXTURE_SLOT) };
+    let texture = interface_address(|out| get_texture(device, 0, out));
+    // SAFETY: slot 108 is `GetPixelShader(this, IDirect3DPixelShader9**)`.
+    let get_shader = unsafe { method::<GetPixelShader>(device, GET_PIXEL_SHADER_SLOT) };
+    let shader = interface_address(|out| get_shader(device, out));
+    let mut fvf = 0;
+    // SAFETY: slot 90 is `GetFVF(this, DWORD*)`.
+    let get_fvf = unsafe { method::<GetFvf>(device, GET_FVF_SLOT) };
+    get_fvf(device, &raw mut fvf);
+    let blend = BLEND_STATES.map(|state| render_state(device, state).to_string());
+    format!(
+        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}]",
+        blend.join(",")
+    )
+}
+
+const fn vertex_count(primitive: u32, count: u32) -> u32 {
+    match primitive {
+        D3DPT_TRIANGLELIST => count * 3,
+        D3DPT_TRIANGLESTRIP | D3DPT_TRIANGLEFAN => count + 2,
+        _ => 0,
+    }
+}
+
+/// Position, diffuse colour and first texture coordinate of the first vertices, decoded by `fvf`; `null` when the
+/// FVF has no position this decodes.
+fn vertices(device: *mut c_void, data: *const u8, stride: u32, count: u32) -> String {
+    let mut fvf = 0;
+    // SAFETY: slot 90 is `GetFVF(this, DWORD*)`.
+    let get_fvf = unsafe { method::<GetFvf>(device, GET_FVF_SLOT) };
+    get_fvf(device, &raw mut fvf);
+    let position = match fvf & FVF_POSITION_MASK {
+        0x2 => 3,
+        FVF_XYZRHW => 4,
+        _ => return "null".to_owned(),
+    };
+    let mut offset = position * 4;
+    offset += if fvf & FVF_NORMAL == 0 { 0 } else { 12 };
+    offset += if fvf & FVF_PSIZE == 0 { 0 } else { 4 };
+    let diffuse = (fvf & FVF_DIFFUSE != 0).then_some(offset);
+    offset += if fvf & FVF_DIFFUSE == 0 { 0 } else { 4 };
+    offset += if fvf & FVF_SPECULAR == 0 { 0 } else { 4 };
+    let uv = (fvf & FVF_TEXCOUNT_MASK != 0).then_some(offset);
+    let stride = stride as usize;
+    let shown = usize::try_from(count).unwrap_or(0).min(MAX_VERTICES);
+    let mut list = String::new();
+    for index in 0..shown {
+        let vertex = data.wrapping_add(index * stride);
+        // SAFETY: the caller's vertex data holds `count` vertices of `stride` bytes laid out by its FVF.
+        let float_at = |at: usize| unsafe { vertex.add(at).cast::<f32>().read_unaligned() };
+        // SAFETY: as above.
+        let word_at = |at: usize| unsafe { vertex.add(at).cast::<u32>().read_unaligned() };
+        let coords: Vec<String> = (0..position)
+            .map(|axis| float_at(axis * 4).to_string())
+            .collect();
+        if !list.is_empty() {
+            list.push(',');
+        }
+        let _ = write!(list, "[{}", coords.join(","));
+        if let Some(at) = diffuse {
+            let _ = write!(list, ",\"{:#010x}\"", word_at(at));
+        }
+        if let Some(at) = uv {
+            let _ = write!(list, ",{},{}", float_at(at), float_at(at + 4));
+        }
+        list.push(']');
+    }
+    format!("[{list}]")
+}
+
+/// Logs one draw call `kind` with its call site and the device state it draws with.
+fn record(kind: &'static str, device: *mut c_void, fields: &str) {
+    let ret = RETURN.load(Ordering::Relaxed);
+    let stack = stack();
+    let quad = QUAD.with(Cell::get);
+    let order = with_frame(|frame| {
+        frame.order += 1;
+        *frame.draws.entry(kind).or_default() += 1;
+        if quad.is_some() {
+            frame.in_quad += 1;
+        } else {
+            *frame.sites.entry(ret).or_default() += 1;
+        }
+        frame.order
+    });
+    let site = core::iter::once(ret)
+        .chain(stack.iter().copied())
+        .find(|&address| in_exe(address))
+        .unwrap_or(ret);
+    let stack: Vec<String> = stack
+        .iter()
+        .map(|address| format!("\"{address:#x}\""))
+        .collect();
+    let quad = quad.map_or_else(|| "null".to_owned(), |order| order.to_string());
+    trace::event(&format!(
+        "\"ev\":\"dl_draw\",\"frame\":{},\"order\":{order},\"call\":\"{kind}\",\"ret\":\"{ret:#x}\",\"site\":\"{site:#x}\",\"stack\":[{}],\"quad\":{quad},{},{fields}",
+        reveal::frames(),
+        stack.join(","),
+        state_fields(device)
+    ));
+}
+
+extern "system" fn draw_primitive_hook(
+    device: *mut c_void,
+    primitive: u32,
+    start: u32,
+    count: u32,
+) -> i32 {
+    record(
+        "dp",
+        device,
+        &format!("\"prim\":{primitive},\"count\":{count},\"start\":{start}"),
+    );
+    let detour = DRAW_PRIMITIVE
+        .get()
+        .expect("the detour is stored before it is enabled");
+    detour.original().call(device, primitive, start, count)
+}
+
+extern "system" fn draw_indexed_primitive_hook(
+    device: *mut c_void,
+    primitive: u32,
+    base: i32,
+    min: u32,
+    vertices: u32,
+    start: u32,
+    count: u32,
+) -> i32 {
+    record(
+        "dip",
+        device,
+        &format!("\"prim\":{primitive},\"count\":{count},\"vertices\":{vertices}"),
+    );
+    let detour = DRAW_INDEXED_PRIMITIVE
+        .get()
+        .expect("the detour is stored before it is enabled");
+    detour
+        .original()
+        .call(device, primitive, base, min, vertices, start, count)
+}
+
+extern "system" fn draw_primitive_up_hook(
+    device: *mut c_void,
+    primitive: u32,
+    count: u32,
+    data: *const u8,
+    stride: u32,
+) -> i32 {
+    let verts = vertices(device, data, stride, vertex_count(primitive, count));
+    record(
+        "dpup",
+        device,
+        &format!("\"prim\":{primitive},\"count\":{count},\"stride\":{stride},\"v\":{verts}"),
+    );
+    let detour = DRAW_PRIMITIVE_UP
+        .get()
+        .expect("the detour is stored before it is enabled");
+    detour
+        .original()
+        .call(device, primitive, count, data, stride)
+}
+
+extern "system" fn draw_indexed_primitive_up_hook(
+    device: *mut c_void,
+    primitive: u32,
+    min: u32,
+    vertices_count: u32,
+    count: u32,
+    indices: *const c_void,
+    format: u32,
+    data: *const u8,
+    stride: u32,
+) -> i32 {
+    let verts = vertices(device, data, stride, vertices_count);
+    record(
+        "dipup",
+        device,
+        &format!("\"prim\":{primitive},\"count\":{count},\"stride\":{stride},\"v\":{verts}"),
+    );
+    let detour = DRAW_INDEXED_PRIMITIVE_UP
+        .get()
+        .expect("the detour is stored before it is enabled");
+    detour.original().call(
+        device,
+        primitive,
+        min,
+        vertices_count,
+        count,
+        indices,
+        format,
+        data,
+        stride,
+    )
+}
+
+extern "system" fn clear_hook(
+    device: *mut c_void,
+    rects: u32,
+    rect: *const c_void,
+    flags: u32,
+    color: u32,
+    z: f32,
+    stencil: u32,
+) -> i32 {
+    record(
+        "clear",
+        device,
+        &format!("\"rects\":{rects},\"flags\":\"{flags:#x}\",\"color\":\"{color:#010x}\""),
+    );
+    let detour = CLEAR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    detour
+        .original()
+        .call(device, rects, rect, flags, color, z, stencil)
+}
+
+extern "system" fn stretch_rect_hook(
+    device: *mut c_void,
+    source: *mut c_void,
+    source_rect: *const c_void,
+    dest: *mut c_void,
+    dest_rect: *const c_void,
+    filter: u32,
+) -> i32 {
+    record(
+        "stretch",
+        device,
+        &format!(
+            "\"src\":\"{:#x}\",\"dst\":\"{:#x}\",\"filter\":{filter}",
+            source.expose_provenance(),
+            dest.expose_provenance()
+        ),
+    );
+    let detour = STRETCH_RECT
+        .get()
+        .expect("the detour is stored before it is enabled");
+    detour
+        .original()
+        .call(device, source, source_rect, dest, dest_rect, filter)
+}
+
+/// One call to the sprite draw `0x515720` begins: the draws until `quad_end` belong to it.
+pub fn quad_begin(dest: *const f32, src: *const f32, texture: usize, flags: u32, colors: [u32; 3]) {
+    let order = with_frame(|frame| {
+        frame.order += 1;
+        frame.quads += 1;
+        frame.order
+    });
+    QUAD.with(|quad| quad.set(Some(order)));
+    let rect = |pointer: *const f32| {
+        if pointer.is_null() {
+            return "null".to_owned();
+        }
+        // SAFETY: `0x515720` reads four floats at each of its rect arguments.
+        let values = unsafe { core::slice::from_raw_parts(pointer, 4) };
+        format!(
+            "[{}]",
+            values
+                .iter()
+                .map(f32::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    let [fill, fill_2, edge] = colors;
+    trace::event(&format!(
+        "\"ev\":\"dl_quad\",\"frame\":{},\"order\":{order},\"dest\":{},\"src\":{},\"texture\":\"{texture:#x}\",\"flags\":\"{flags:#x}\",\"fill\":\"{fill:#010x}\",\"fill_2\":\"{fill_2:#010x}\",\"edge\":\"{edge:#010x}\"",
+        reveal::frames(),
+        rect(dest),
+        rect(src)
+    ));
+}
+
+pub fn quad_end() {
+    QUAD.with(|quad| quad.set(None));
+}
+
+/// A `Present` returned: logs the frame's counts and starts the next frame.
+pub fn frame_end() {
+    let frame = with_frame(core::mem::take);
+    let draws: Vec<String> = frame
+        .draws
+        .iter()
+        .map(|(kind, count)| format!("\"{kind}\":{count}"))
+        .collect();
+    let sites: Vec<String> = frame
+        .sites
+        .iter()
+        .map(|(site, count)| format!("\"{site:#x}\":{count}"))
+        .collect();
+    trace::event(&format!(
+        "\"ev\":\"dl_frame\",\"frame\":{},\"ms\":{},\"quads\":{},\"draws\":{{{}}},\"in_quad\":{},\"sites\":{{{}}}",
+        reveal::frames(),
+        clock::engine_ms(),
+        frame.quads,
+        draws.join(","),
+        frame.in_quad,
+        sites.join(",")
+    ));
+}
