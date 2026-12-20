@@ -674,9 +674,9 @@ enum SegmentStart {
     /// reaches it, and starts the segment at that frame's `now` (window-fade-12: the 8 show segments of the prologue's
     /// 47, 3-35 ms after the fade's end).
     FadeEnd(i64),
-    /// At the `_ms_out` call, after the Present of the frame whose `now` starts the segment: the call is timed at that
-    /// frame's `clock` plus the pass lag ([`PcCalls::present`]).
-    Call(i64),
+    /// At the `_ms_out` call, after the Present of the frame whose `now` starts the segment, timed as [`PcCalls`] times
+    /// it: at that frame's tween pass, or with no pass at its `clock` plus the pass lag.
+    Call { pass: Option<i64>, clock: i64 },
 }
 
 /// Where the segment the PC started at `now` = `start` starts in marie: the frame that latched `start`, the last one,
@@ -692,7 +692,10 @@ fn segment_start(passes: &[Pass], start: i64, fade_end: Option<i64>) -> Option<S
     };
     match fade_end {
         Some(end) if reached(end) && before(end) => Some(SegmentStart::FadeEnd(end)),
-        _ => passes[index].clock.map(SegmentStart::Call),
+        _ => passes[index].clock.map(|clock| SegmentStart::Call {
+            pass: passes[index].update,
+            clock,
+        }),
     }
 }
 
@@ -718,8 +721,8 @@ fn reveal_times(
             let (_, now) = (*clock)?;
             match segment {
                 Some((start, SegmentStart::FadeEnd(end))) => return Some(end + now - start),
-                Some((start, SegmentStart::Call(clock))) => {
-                    return Some(clock + pass_lag + now - start);
+                Some((start, SegmentStart::Call { pass, clock })) => {
+                    return Some(pass.unwrap_or(clock + pass_lag) + now - start);
                 }
                 None => {}
             }
@@ -2332,6 +2335,31 @@ mod tests {
         let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
         assert_eq!(calls[0].us, 127_296_531_000);
         assert_eq!(frames[2].reveal_us, Some(127_296_605_000));
+    }
+
+    /// As the page at 47.63 s (window-fade-11 run 1, frames 1637-1638) has it: `_ms_out` runs after frame 3's Present,
+    /// before frame 4's pass on the same tweener, so it is timed at frame 3's pass, 1 ms after its clock where the
+    /// run's pass lag is 3 ms. Frame 4's reveal is that pass plus `now - start`, 10 ms.
+    #[test]
+    fn a_segment_after_a_tween_pass_reveals_from_that_pass() {
+        let pc = write(
+            "pc-pass-start.jsonl",
+            &[
+                r#"{"ev":"tween_tick","frame":1,"ms":1003,"base":1000,"now":3}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1005,"clock":1000,"now":100}"#,
+                r#"{"ev":"tween_tick","frame":2,"ms":1013,"base":1000,"now":13}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":1015,"clock":1010,"now":110}"#,
+                r#"{"ev":"tween_tick","frame":3,"ms":1021,"base":1000,"now":21}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":1025,"clock":1020,"now":120}"#,
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"text_speed","frame":4,"ms":1032,"now":130,"start":120}"#,
+                r#"{"ev":"tween_tick","frame":4,"ms":1033,"base":1000,"now":33}"#,
+                r#"{"ev":"dl_frame","frame":4,"ms":1035,"clock":1030,"now":130}"#,
+            ],
+        );
+        let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
+        assert_eq!(calls[0].us, 1_021_000);
+        assert_eq!(frames[3].reveal_us, Some(1_031_000));
     }
 
     /// `250_a` at its first tag (ef-4 run 1, frame 500): the picture's raw 1600x2400 vertices go through its window's
