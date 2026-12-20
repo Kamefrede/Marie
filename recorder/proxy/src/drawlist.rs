@@ -20,7 +20,10 @@ use detour::TypedDetour;
 
 use crate::{clock, reveal, trace};
 
+mod texture;
 mod window;
+
+pub use texture::enable as enable_texture_names;
 
 const CREATE_TEXTURE_SLOT: usize = 23;
 const CLEAR_SLOT: usize = 43;
