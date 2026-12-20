@@ -15,6 +15,10 @@
 //! since a coarse `--at-ms` step leaves tweens apart. `--times` prints those aligned times as an `--at-ms` list, so a
 //! second marie run can write exactly them.
 //!
+//! A movie draw is named `movie:<file>@<frame>` on both sides; the PC's frame is the `dl_movie` count logged just
+//! before the draw. Two frames of one file differ as one finding, marie's frame minus the PC's, so a steady offset
+//! reads as one span. The PC's frame clear (`0x517106`) pairs with marie's display `dl_clear` by colour and rect.
+//!
 //! A PC picture or fill draw's colour is its `Sprite3D` window's colour at the window's inherited alpha (`dl_window`).
 //!
 //! Differences are exact: no tolerance. Equal findings on consecutive frames merge into one span.
@@ -36,6 +40,7 @@ enum Kind {
     Movie,
     Mask,
     Glyph,
+    Clear,
     Other,
 }
 
@@ -97,10 +102,40 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+/// The PC's once-per-Present clear of the back buffer. Its other clear site, `0x50fa94`, clears a capture target or
+/// the startup screen; marie's capture passes are left out of the diff too.
+const FRAME_CLEAR: &str = "0x517106";
+
+/// The whole 1280x720 back buffer, which a clear with no rect covers.
+const VIEWPORT: [f64; 4] = [0.0, 0.0, 1280.0, 720.0];
+
+/// The box a clear covers: the bounds of its rects, or the whole viewport when it has none.
+fn clear_rect(rect: &Value) -> Option<[f64; 4]> {
+    let Some(list) = rect.as_array() else {
+        return Some(VIEWPORT);
+    };
+    list.iter().filter_map(floats::<4>).reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })
+}
+
+/// A movie texture's stable name: `movie:<file>@<frame>`, the file as marie names it (`/` separators).
+fn movie_name(file: &str, frame: i64) -> String {
+    format!("movie:{}@{frame}", file.replace('\\', "/"))
+}
+
 /// The PC's draw path, by the return address of its D3D9 call.
 fn pc_kind(draw: &Value) -> Option<Kind> {
     let call = draw["call"].as_str()?;
-    if call == "clear" || call == "stretch" {
+    if call == "clear" {
+        return (draw["ret"].as_str()? == FRAME_CLEAR).then_some(Kind::Clear);
+    }
+    if call == "stretch" {
         return None;
     }
     if call == "dipup" {
@@ -159,6 +194,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
     let mut glyph_quads: BTreeMap<(i64, i64), Value> = BTreeMap::new();
     let mut windows: BTreeMap<String, Value> = BTreeMap::new();
     let mut draws: BTreeMap<i64, Vec<(Value, Option<u32>)>> = BTreeMap::new();
+    let mut movies: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut frames = Vec::new();
     let mut calls: Vec<PcCall> = Vec::new();
     let mut pending: Vec<String> = Vec::new();
@@ -169,6 +205,10 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
             Some("dl_quad") => {
                 glyph_quads.insert((frame, event["order"].as_i64().unwrap_or(-1)), event);
             }
+            Some("dl_movie") => movies.entry(frame).or_default().push(movie_name(
+                event["file"].as_str().unwrap_or(""),
+                event["decoded"].as_i64().unwrap_or(-1),
+            )),
             Some("dl_window") => {
                 windows.insert(event["window"].as_str().unwrap_or("").to_owned(), event);
             }
@@ -196,11 +236,26 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
         .map(|(frame, ms)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
+            let mut movie_names = movies.remove(&frame).unwrap_or_default().into_iter();
             let quads = list
                 .iter()
                 .filter_map(|(draw, window_fill)| {
                     let kind = pc_kind(draw)?;
-                    let texture = draw["texture"].as_str().map(str::to_owned);
+                    if kind == Kind::Clear {
+                        return Some(Quad {
+                            kind,
+                            dest: clear_rect(&draw["rect"]),
+                            fill: hex(&draw["color"]),
+                            edge: None,
+                            blend: None,
+                            texture: None,
+                        });
+                    }
+                    let texture = if kind == Kind::Movie {
+                        movie_names.next()
+                    } else {
+                        draw["texture"].as_str().map(str::to_owned)
+                    };
                     let blend = blend(&draw["blend"]);
                     if kind == Kind::Glyph {
                         let quad = glyph_quads.get(&(frame, draw["quad"].as_i64()?))?;
@@ -250,13 +305,22 @@ fn marie_kind(texture: &str) -> Kind {
 fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
     let mut frames = Vec::new();
     let mut quads: Vec<Value> = Vec::new();
+    let mut clears: Vec<Quad> = Vec::new();
     for event in read_lines(path)? {
         match event["ev"].as_str() {
             Some("dl_quad") => quads.push(event),
+            Some("dl_clear") if event["target"].as_str() == Some("display") => clears.push(Quad {
+                kind: Kind::Clear,
+                dest: clear_rect(&event["rect"]),
+                fill: hex(&event["color"]),
+                edge: None,
+                blend: None,
+                texture: None,
+            }),
             Some("dl_frame") => {
                 let mut frame = Frame {
                     ms: event["ms"].as_i64().unwrap_or(0),
-                    quads: Vec::new(),
+                    quads: std::mem::take(&mut clears),
                 };
                 let mut edge: Option<u32> = None;
                 let mut drawn: Vec<Value> = std::mem::take(&mut quads);
@@ -420,6 +484,7 @@ const fn kind_name(kind: Kind) -> &'static str {
         Kind::Movie => "movie",
         Kind::Mask => "mask",
         Kind::Glyph => "glyph",
+        Kind::Clear => "clear",
         Kind::Other => "other",
     }
 }
@@ -433,6 +498,12 @@ fn channels(a: u32, b: u32) -> String {
         delta(8),
         delta(0)
     )
+}
+
+/// A `movie:<file>@<frame>` name's file and frame.
+fn movie_frame(name: &str) -> Option<(&str, i64)> {
+    let (file, frame) = name.strip_prefix("movie:")?.rsplit_once('@')?;
+    Some((file, frame.parse().ok()?))
 }
 
 /// What differs between a PC quad and marie's, as finding texts (marie minus PC).
@@ -472,7 +543,12 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<String> {
     if let (Some(a), Some(b)) = (&pc.texture, &marie.texture)
         && a != b
     {
-        out.push(format!("texture {b} vs PC {a}"));
+        match (movie_frame(a), movie_frame(b)) {
+            (Some((pc_file, pc_frame)), Some((file, frame))) if pc_file == file => {
+                out.push(format!("movie frame marie minus PC {:+}", frame - pc_frame));
+            }
+            _ => out.push(format!("texture {b} vs PC {a}")),
+        }
     }
     out
 }
@@ -759,7 +835,7 @@ mod tests {
             "pc.jsonl",
             &[
                 r#"{"ev":"dl_frame","frame":0,"ms":1000,"quads":0}"#,
-                r#"{"ev":"dl_draw","frame":1,"order":1,"call":"clear","ret":"0x517106","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_draw","frame":1,"order":1,"call":"clear","ret":"0x517106","color":"0xff000000","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_draw","frame":1,"order":2,"call":"dpup","ret":"0x510352","fvf":"0x102","blend":[1,5,6,1],"v":[[0,0,0,0,0],[1280,0,0,1,0],[1280,720,0,1,1],[0,720,0,0,1]]}"#,
                 r#"{"ev":"dl_quad","frame":1,"order":3,"dest":[10,20,28,39],"src":[0,0,18,19],"texture":"0x1","flags":"0x0","fill":"0xffffffff","fill_2":"0xffffffff","edge":"0xff000000"}"#,
                 r#"{"ev":"dl_draw","frame":1,"order":4,"call":"dipup","ret":"0x5172a3","quad":3,"blend":[1,5,6,1]}"#,
@@ -769,6 +845,7 @@ mod tests {
         let marie = write(
             "marie.jsonl",
             &[
+                r#"{"ev":"dl_clear","frame":0,"target":"display","color":"0xff000000","rect":null}"#,
                 r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"dzi:a.dzi#0/0","fill":"0xffffffff","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_quad","frame":0,"order":1,"target":"display","dest":[11,48,29,67],"src":[0,0,1,1],"texture":"glyph:65","fill":"0xff000000","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_quad","frame":0,"order":2,"target":"display","dest":[10,48,28,67],"src":[0,0,1,1],"texture":"glyph:65","fill":"0xfffefefe","blend":[1,5,6,1]}"#,
@@ -787,6 +864,39 @@ mod tests {
         );
         let pairs = aligned(&pc_frames, &marie_frames, &[], None).unwrap_or_default();
         assert_eq!(pairs, [(1, 0, String::new())]);
+    }
+
+    /// A frame of the PC's movie, with its frame clear and a capture clear, against marie's same movie one frame on.
+    #[test]
+    fn movie_frames_and_clears() {
+        let pc = write(
+            "pc-movie.jsonl",
+            &[
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"clear","ret":"0x50fa94","rect":null,"color":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":2,"call":"clear","ret":"0x517106","rect":null,"color":"0xff000000","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_movie","frame":0,"player":"0x5","file":"data\\picture\\event\\a.webm","decoded":5}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":3,"call":"dp","ret":"0x508c9d","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let marie = write(
+            "marie-movie.jsonl",
+            &[
+                r#"{"ev":"dl_clear","frame":0,"target":"capture:0","color":"0x00000000","rect":null}"#,
+                r#"{"ev":"dl_clear","frame":0,"target":"display","color":"0xff000000","rect":null}"#,
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"movie:data/picture/event/a.webm@6","fill":"0xffffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+            ],
+        );
+        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+        let kinds = |frame: &Frame| frame.quads.iter().map(|quad| quad.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&pc_frames[0]), [Kind::Clear, Kind::Movie]);
+        assert_eq!(kinds(&marie_frames[0]), [Kind::Clear, Kind::Movie]);
+        assert_eq!(
+            diff_frame(&pc_frames[0], &marie_frames[0]),
+            ["movie 0: movie frame marie minus PC +1"]
+        );
     }
 
     /// A logo at window alpha 0.01 under the PC's later clock, anchored on the script calls both runs made: the
