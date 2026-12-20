@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::libp::{Entry, Header, IndexBuilder, MergedIndex};
-use format::tf::{Frame, Framing};
+use format::tf::{Framing, Transform};
 
 const KEYS: [RotateKey; 4] = [
     RotateKey::AMANTES_AMENTES,
@@ -240,9 +240,9 @@ fn every_screen_and_patch_descriptor_parses() {
 }
 
 /// Groups frames by kind and scale, leaving out per-picture offsets.
-fn frame_shape(frame: Frame) -> String {
-    match frame {
-        Frame::Affine(transform) => format!("affine scale {:?}", transform.scale),
-        Frame::Position(_) => "position".to_owned(),
+fn frame_shape(transform: Transform) -> String {
+    if transform == Transform::IDENTITY {
+        return "identity".to_owned();
     }
+    format!("affine scale {:?}", transform.scale)
 }

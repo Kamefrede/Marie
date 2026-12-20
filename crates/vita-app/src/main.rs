@@ -781,6 +781,7 @@ mod vita {
                     |path| self.vfs.lookup(path).is_some(),
                     |path| read(&self.vfs, path),
                 )?
+                .unwrap_or(Transform::IDENTITY)
             };
             let shape = svg::picture(&bytes, framing)
                 .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;

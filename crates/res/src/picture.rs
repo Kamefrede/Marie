@@ -34,7 +34,7 @@ pub fn find(name: &str, exists: impl Fn(&str) -> bool) -> Option<(String, Kind)>
 }
 
 /// The transform the PC writes onto picture SVG `path`'s image in its 16:9 mode: the 16:9 line of the picture's `.tf`
-/// sidecar, read through `read` when `exists` holds for it, else none.
+/// sidecar, read through `read` when `exists` holds for it, else `None`.
 ///
 /// # Errors
 /// When the sidecar cannot be read or parsed.
@@ -42,14 +42,14 @@ pub fn framing(
     path: &str,
     exists: impl Fn(&str) -> bool,
     read: impl FnOnce(&str) -> Result<Vec<u8>, String>,
-) -> Result<Transform, String> {
+) -> Result<Option<Transform>, String> {
     let sidecar = tf::sidecar(path);
     if !exists(&sidecar) {
-        return Ok(Transform::IDENTITY);
+        return Ok(None);
     }
     let framing =
         Framing::parse(&read(&sidecar)?).map_err(|error| format!("{sidecar}: {error}"))?;
-    Ok(framing.wide_transform())
+    Ok(Some(framing.wide))
 }
 
 #[cfg(test)]
@@ -110,7 +110,7 @@ mod tests {
         let wrapper = "<svg width='800' height='600'><g transform='scale(0.5) translate(0 0)'><image id='image' \
                        x='0' y='0' width='1600' height='1200' xlink:href='./a.dzi'/></g></svg>";
         assert_eq!(
-            svg::picture(wrapper.as_bytes(), framed),
+            svg::picture(wrapper.as_bytes(), framed.unwrap()),
             Some(Picture::Image {
                 canvas: [800.0, 600.0],
                 href: "./a.dzi",
@@ -120,11 +120,8 @@ mod tests {
         );
         assert_eq!(
             framing("data/picture/event/p.svg", exists, read),
-            Ok(Transform::IDENTITY)
+            Ok(Some(Transform::IDENTITY))
         );
-        assert_eq!(
-            framing("data/picture/bg/none.svg", exists, read),
-            Ok(Transform::IDENTITY)
-        );
+        assert_eq!(framing("data/picture/bg/none.svg", exists, read), Ok(None));
     }
 }

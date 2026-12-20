@@ -40,60 +40,54 @@ impl Transform {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Frame {
-    Affine(Transform),
-    /// `position(x y z)`, alone on its line. One `data4` picture uses it; what it does is not traced yet.
-    Position([f32; 3]),
-}
+/// The operations the PC's SVG `transform` lexer names (0x665880 in the r18 `malie_fabula.exe`); any other name
+/// lexes as token 0, and its parser (0x664fc0) then drops the whole list, which the PC applies as identity.
+const PC_OPERATIONS: [&str; 6] = ["matrix", "translate", "scale", "rotate", "skewX", "skewY"];
 
-impl Frame {
-    /// Reads an SVG `transform` list (`scale`, `translate`) or a lone `position(x y z)`; `line` labels the error.
-    ///
-    /// # Errors
-    /// An operation not read or a malformed argument list.
-    pub fn parse(line: usize, text: &str) -> Result<Self, TextError> {
-        let bad = TextError {
-            line,
-            what: "bad transform",
-        };
-        let mut transform = Transform::IDENTITY;
-        let mut rest = text.trim();
-        while !rest.is_empty() {
-            let (op, tail) = rest.split_once('(').ok_or(bad)?;
-            let (args, tail) = tail.split_once(')').ok_or(bad)?;
-            let args: Vec<f32> = args
-                .split(|c: char| c == ',' || c.is_whitespace())
-                .filter(|arg| !arg.is_empty())
-                .map(str::parse)
-                .collect::<Result<_, _>>()
-                .map_err(|_| bad)?;
-            rest = tail.trim_start();
-            if let ("position", &[x, y, z]) = (op.trim(), args.as_slice()) {
-                return if rest.is_empty() && transform == Transform::IDENTITY {
-                    Ok(Self::Position([x, y, z]))
-                } else {
-                    Err(TextError {
-                        line,
-                        what: "position mixed with other transforms",
-                    })
-                };
-            }
-            transform = transform.then(op.trim(), &args).ok_or(TextError {
-                line,
-                what: "unknown transform",
-            })?;
-        }
-        Ok(Self::Affine(transform))
+/// Reads an SVG `transform` list as the PC does; `line` labels the error. A list naming any operation outside
+/// [`PC_OPERATIONS`], `position(x y z)` included, is identity, whatever else it holds.
+///
+/// # Errors
+/// A malformed argument list, or an operation the PC knows that is not read yet (`matrix`, `rotate`, skews).
+pub fn parse(line: usize, text: &str) -> Result<Transform, TextError> {
+    let bad = TextError {
+        line,
+        what: "bad transform",
+    };
+    let mut operations = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        let (op, tail) = rest.split_once('(').ok_or(bad)?;
+        let (args, tail) = tail.split_once(')').ok_or(bad)?;
+        let args: Vec<f32> = args
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|arg| !arg.is_empty())
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map_err(|_| bad)?;
+        operations.push((op.trim(), args));
+        rest = tail.trim_start();
     }
+    if operations.iter().any(|(op, _)| !PC_OPERATIONS.contains(op)) {
+        return Ok(Transform::IDENTITY);
+    }
+    operations
+        .iter()
+        .try_fold(Transform::IDENTITY, |transform, (op, args)| {
+            transform.then(op, args)
+        })
+        .ok_or(TextError {
+            line,
+            what: "unread transform",
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Framing {
-    /// The `16:9` line.
-    pub wide: Frame,
+    /// The `16:9` line, the one the Vita shows.
+    pub wide: Transform,
     /// The `4:3` line.
-    pub standard: Frame,
+    pub standard: Transform,
 }
 
 /// Picture `path`'s sidecar, its extension swapped for `tf`, as the PC's loader names it.
@@ -104,16 +98,6 @@ pub fn sidecar(path: &str) -> String {
 }
 
 impl Framing {
-    /// The transform the PC writes onto the picture in its 16:9 mode, the one the Vita shows. A lone
-    /// `position(x y z)` is untraced, so it frames nothing.
-    #[must_use]
-    pub const fn wide_transform(&self) -> Transform {
-        match self.wide {
-            Frame::Affine(transform) => transform,
-            Frame::Position(_) => Transform::IDENTITY,
-        }
-    }
-
     /// # Errors
     /// When a line is malformed, or the 16:9 or 4:3 line is missing or repeated.
     pub fn parse(bytes: &[u8]) -> Result<Self, TextError> {
@@ -137,7 +121,7 @@ impl Framing {
                     });
                 }
             };
-            if slot.replace(Frame::parse(line, transform)?).is_some() {
+            if slot.replace(parse(line, transform)?).is_some() {
                 return Err(TextError {
                     line,
                     what: "repeated aspect",

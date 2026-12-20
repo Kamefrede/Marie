@@ -3,7 +3,7 @@
 //! `data4`'s picture SVGs seen so far are one solid rectangle (`white`, `black`) or a wrapper that places one sibling
 //! `.dzi` under a group transform.
 
-use crate::tf::{Frame, Transform};
+use crate::tf::{self, Transform};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Picture<'a> {
@@ -48,10 +48,7 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
         return None;
     }
     let group = match element(text, "g").and_then(|group| attribute(group, "transform")) {
-        Some(list) => match Frame::parse(0, list).ok()? {
-            Frame::Affine(transform) => transform,
-            Frame::Position(_) => return None,
-        },
+        Some(list) => tf::parse(0, list).ok()?,
         None => Transform::IDENTITY,
     };
     let at = |name| attribute(image, name).map_or(Some(0.0), |value| value.parse::<f32>().ok());
@@ -74,13 +71,14 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
 
 /// Story SVG `text` with `framing` as the `transform` of its element with id `image`.
 ///
-/// The PC writes a picture's 16:9 `.tf` line there; without such an element it frames nothing. Written first, the
-/// attribute overrides any `transform` the element already has.
+/// The PC writes a picture's 16:9 `.tf` line there verbatim, so a line it reads as identity, a rejected one included,
+/// still replaces the element's own `transform`; without a sidecar (`None`) or such an element it frames nothing.
+/// Written first, the attribute overrides any `transform` the element already has.
 #[must_use]
-pub fn framed(text: String, framing: Transform) -> String {
-    if framing == Transform::IDENTITY {
+pub fn framed(text: String, framing: Option<Transform>) -> String {
+    let Some(framing) = framing else {
         return text;
-    }
+    };
     let mut from = 0;
     while let Some(open) = text[from..].find('<') {
         let start = from + open + 1;
@@ -241,11 +239,26 @@ mod tests {
             offset: [40.0, 50.0],
         };
         assert_eq!(
-            framed(story.to_owned(), framing),
+            framed(story.to_owned(), Some(framing)),
             "<svg width='800' height='600'><rect id='' fill=''/><g transform='translate(40 50) scale(0.9 0.9)' \
              id='image'><animate/></g></svg>"
         );
         let unframed = "<svg width='800' height='600'><g id='1'><image id='2'/></g></svg>";
-        assert_eq!(framed(unframed.to_owned(), framing), unframed);
+        assert_eq!(framed(unframed.to_owned(), Some(framing)), unframed);
+        assert_eq!(framed(story.to_owned(), None), story);
+    }
+
+    /// A rejected `.tf` line reads as identity, and the PC still writes it over the element's own `transform`.
+    #[test]
+    fn a_rejected_line_resets_the_story_element() {
+        let story =
+            "<svg width='800' height='600'><g id='image' transform='translate(5 7)'/></svg>";
+        let framing = crate::tf::parse(0, "translate(0 42) position(1 2 3)").ok();
+        let reset = framed(story.to_owned(), framing);
+        let element = reset.split_once("<g").map(|(_, element)| element).unwrap();
+        assert_eq!(
+            super::attribute(element, "transform"),
+            Some("translate(0 0) scale(1 1)")
+        );
     }
 }

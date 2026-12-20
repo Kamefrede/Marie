@@ -2,7 +2,7 @@
 
 use format::dzi::{self, Dzi};
 use format::libp::{Entry, Error, Header, IndexBuilder};
-use format::tf::{Frame, Framing, Transform};
+use format::tf::{self, Framing, Transform};
 
 enum Node {
     Dir(&'static str, u32, u32),
@@ -171,7 +171,7 @@ fn dzi_grids_keep_repeats_and_gaps() {
 
 #[test]
 fn framing_composes_transforms_in_svg_order() {
-    let affine = |scale, offset| Frame::Affine(Transform { scale, offset });
+    let affine = |scale, offset| Transform { scale, offset };
     let framing =
         Framing::parse(b"16:9,translate(0 48)\r\n4:3,scale(0.5) translate(10 -4)\r\n").unwrap();
     assert_eq!(framing.wide, affine([1.0, 1.0], [0.0, 48.0]));
@@ -180,10 +180,23 @@ fn framing_composes_transforms_in_svg_order() {
         Framing::parse(b"16:9,translate(8 6) scale(1 2) translate(-8 -6)\n4:3,\n").unwrap();
     assert_eq!(zoomed.wide, affine([1.0, 2.0], [0.0, -6.0]));
     assert_eq!(zoomed.standard, affine([1.0, 1.0], [0.0, 0.0]));
-    let placed = Framing::parse(b"16:9,position(-4 -3 3)\n4:3,translate(0 -1)\n").unwrap();
-    assert_eq!(placed.wide, Frame::Position([-4.0, -3.0, 3.0]));
 
     assert!(Framing::parse(b"16:9,translate(0 48)\n").is_err());
     assert!(Framing::parse(b"16:9,rotate(4)\n4:3,\n").is_err());
-    assert!(Framing::parse(b"16:9,scale(2) position(1 2 3)\n4:3,\n").is_err());
+}
+
+/// The PC's parser (0x664fc0) drops the whole list on any operation name outside its six, so it applies identity.
+#[test]
+fn framing_rejects_a_list_naming_an_operation_the_pc_lacks() {
+    let placed = Framing::parse(b"16:9,position(1 2 3)\n4:3,translate(0 -1)\n").unwrap();
+    assert_eq!(placed.wide, Transform::IDENTITY);
+    assert_eq!(placed.standard.offset, [0.0, -1.0]);
+    assert_eq!(
+        tf::parse(0, "translate(0 42) position(1 2 3)"),
+        Ok(Transform::IDENTITY)
+    );
+    assert_eq!(
+        tf::parse(0, "rotate(4) position(1 2 3)"),
+        Ok(Transform::IDENTITY)
+    );
 }

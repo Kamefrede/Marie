@@ -11,7 +11,7 @@
 //! own (its transform and opacity on the group) holding the bare element, so every animation lives in a group.
 
 use crate::svg::{attribute, colour};
-use crate::tf::{Frame, Transform};
+use crate::tf::{self, Transform};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
@@ -497,10 +497,7 @@ fn transform(body: &str) -> Result<Transform, String> {
     let Some(list) = attribute(body, "transform") else {
         return Ok(Transform::IDENTITY);
     };
-    match Frame::parse(0, list) {
-        Ok(Frame::Affine(transform)) => Ok(transform),
-        _ => Err(format!("transform {list:?} not read")),
-    }
+    tf::parse(0, list).map_err(|_| format!("transform {list:?} not read"))
 }
 
 fn number_or(body: &str, name: &str, default: f32) -> Result<f32, String> {

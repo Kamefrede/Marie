@@ -443,6 +443,7 @@ fn decode_svg_in(
             |path| vfs.lookup(path).is_some(),
             |path| read(vfs, path),
         )?
+        .unwrap_or(Transform::IDENTITY)
     };
     let shape = svg::picture(&bytes, framing)
         .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
