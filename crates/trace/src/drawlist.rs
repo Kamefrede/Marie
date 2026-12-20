@@ -11,14 +11,15 @@ const PC_SCALE: f32 = 4.0 / 3.0;
 /// The picture area's top on the display (architecture §2.5): the PC's row 0.
 const AREA_TOP: f32 = 2.0;
 
-/// Appends frame `frame`'s records at engine time `ms` to `out`.
+/// Appends frame `frame`'s records at engine time `time` in us to `out`; the record carries it as ms, with the
+/// fraction where there is one.
 ///
 /// `name` gives each textured quad's stable name (picture
 /// file, DZI level and tile; glyph; movie and its frame; mask); a texture it does not know is written as `tex:<id>`.
 pub fn write(
     out: &mut String,
     frame: u64,
-    ms: u64,
+    time: u64,
     list: &DrawList,
     mut name: impl FnMut(&Quad) -> Option<String>,
 ) {
@@ -43,6 +44,10 @@ pub fn write(
             order += 1;
         }
     }
+    let ms = match time % 1000 {
+        0 => format!("{}", time / 1000),
+        us => format!("{}.{us:03}", time / 1000),
+    };
     let _ = writeln!(
         out,
         "{{\"ev\":\"dl_frame\",\"frame\":{frame},\"ms\":{ms},\"quads\":{order},\"passes\":{}}}",
@@ -143,7 +148,7 @@ mod tests {
             }],
         };
         let mut out = String::new();
-        write(&mut out, 3, 100, &list, |quad| {
+        write(&mut out, 3, 100_000, &list, |quad| {
             (quad.source == Source::Texture(TextureId(7))).then(|| "fill".to_owned())
         });
         let lines: Vec<&str> = out.lines().collect();

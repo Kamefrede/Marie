@@ -12,21 +12,22 @@ use scene::Scene;
 
 pub struct Recorder {
     out: BufWriter<File>,
-    /// Requested engine times in ms, ascending.
+    /// Requested engine times in us, ascending.
     times: Vec<u64>,
     next: usize,
     lines: String,
 }
 
-/// Engine times from `ms,ms,...` or `from..to` (every ms between, both ends included) or `from..to:step`.
+/// Engine times in us from `ms,ms,...` (each ms may carry a fraction, as `drawlist-diff --times` prints frame times
+/// such as 7533.333) or `from..to` (every whole ms between, both ends included) or `from..to:step`.
 pub fn parse_times(spec: &str) -> Result<Vec<u64>, String> {
     let bad = || format!("--at-ms takes ms,ms,... or from..to[:step], not {spec}");
     let Some((from, rest)) = spec.split_once("..") else {
         let mut times = spec
             .split(',')
-            .map(str::parse)
-            .collect::<Result<Vec<u64>, _>>()
-            .map_err(|_| bad())?;
+            .map(micros)
+            .collect::<Option<Vec<u64>>>()
+            .ok_or_else(bad)?;
         times.sort_unstable();
         times.dedup();
         return Ok(times);
@@ -37,7 +38,18 @@ pub fn parse_times(spec: &str) -> Result<Vec<u64>, String> {
     };
     Ok((from..=to)
         .step_by(usize::try_from(step).map_err(|_| bad())?)
+        .map(|ms| ms * 1000)
         .collect())
+}
+
+/// `ms` with up to three decimals, in us.
+fn micros(ms: &str) -> Option<u64> {
+    let (whole, fraction) = ms.split_once('.').unwrap_or((ms, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let fraction = format!("{fraction:0<3}").parse::<u64>().ok()?;
+    Some(whole.parse::<u64>().ok()? * 1000 + fraction)
 }
 
 impl Recorder {
@@ -70,8 +82,7 @@ impl Recorder {
             .iter()
             .rfind(|pass| pass.target == Target::Display)
             .map_or(&[][..], |pass| &pass.quads[scene_quads..]);
-        while let Some(&ms) = self.times.get(self.next) {
-            let time = ms * 1000;
+        while let Some(&time) = self.times.get(self.next) {
             if engine::frame_at(time) > frame {
                 break;
             }
@@ -92,7 +103,7 @@ impl Recorder {
                 .into_iter()
                 .map(|(texture, shown, _)| (texture, shown))
                 .collect();
-            trace::drawlist::write(&mut self.lines, frame, ms, &at, |quad| {
+            trace::drawlist::write(&mut self.lines, frame, time, &at, |quad| {
                 let named = name(quad)?;
                 let Source::Texture(texture) = quad.source else {
                     return Some(named);
@@ -112,5 +123,21 @@ impl Recorder {
 
     pub fn finish(mut self) -> Result<(), String> {
         self.out.flush().map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_keep_their_fraction_of_a_ms() {
+        assert_eq!(
+            parse_times("7533.333,100,7.5"),
+            Ok(vec![7500, 100_000, 7_533_333])
+        );
+        assert_eq!(parse_times("0..20:10"), Ok(vec![0, 10_000, 20_000]));
+        assert!(parse_times("1.2345").is_err());
+        assert!(parse_times("1.-5").is_err());
     }
 }

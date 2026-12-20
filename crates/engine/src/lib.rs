@@ -75,7 +75,8 @@ pub const fn frame_time(frame: u64) -> Micros {
 /// The last frame whose time is `time` or earlier: the frame whose state the display shows at `time`.
 #[must_use]
 pub const fn frame_at(time: Micros) -> u64 {
-    time * 30 / 1_000_000
+    // [`frame_time`] rounds down, so frame 226 starts at 7,533,333 us, not 7,533,333.3: count up to `time`'s last us.
+    ((time + 1) * 30 - 1) / 1_000_000
 }
 
 /// The first frame whose time is `time` or later.

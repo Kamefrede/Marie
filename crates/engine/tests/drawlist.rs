@@ -70,10 +70,9 @@ fn exec() -> Exec {
     }
 }
 
-fn records_at(ms: u64) -> Vec<String> {
+fn records_at(time: u64) -> Vec<String> {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
-    let time = ms * 1000;
     while engine.frame <= engine::frame_at(time) {
         engine.step(&mut Quiet, &mut Fixed).unwrap();
     }
@@ -82,7 +81,7 @@ fn records_at(ms: u64) -> Vec<String> {
     trace::drawlist::write(
         &mut out,
         engine::frame_at(time),
-        ms,
+        time,
         &list,
         |quad| match quad.source {
             gfx::Source::Texture(TILE) => Some("dzi:pic.dzi#0/0_0".to_owned()),
@@ -94,7 +93,7 @@ fn records_at(ms: u64) -> Vec<String> {
 
 #[test]
 fn mid_fade_the_old_screen_is_half_transparent_over_the_placed_picture() {
-    let records = records_at(150);
+    let records = records_at(150_000);
 
     assert_eq!(
         records,
@@ -115,12 +114,31 @@ fn mid_fade_the_old_screen_is_half_transparent_over_the_placed_picture() {
 fn the_time_not_the_frame_sets_the_fade() {
     let fill = |records: &[String]| records[2].split("\"fill\":").nth(1).unwrap()[..12].to_owned();
 
-    let (on_frame, between) = (records_at(100), records_at(110));
+    let (on_frame, between) = (records_at(100_000), records_at(110_000));
 
     assert_eq!(fill(&on_frame), "\"0xaaffffff\"", "a third through");
     assert_eq!(
         fill(&between),
         "\"0xa2ffffff\"",
         "ten ms on, between frames 3 and 4"
+    );
+}
+
+#[test]
+fn a_frames_own_time_shows_that_frame() {
+    // Frame 226 starts at 7,533,333 us: a record there is frame 226's, one us earlier frame 225's.
+    for frame in 1..1000 {
+        let time = engine::frame_time(frame);
+        assert_eq!(engine::frame_at(time), frame, "frame {frame}");
+        assert_eq!(
+            engine::frame_at(time - 1),
+            frame - 1,
+            "before frame {frame}"
+        );
+    }
+    let records = records_at(engine::frame_time(5));
+    assert_eq!(
+        records.last().unwrap(),
+        "{\"ev\":\"dl_frame\",\"frame\":5,\"ms\":166.666,\"quads\":2,\"passes\":1}"
     );
 }

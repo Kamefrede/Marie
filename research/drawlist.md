@@ -161,7 +161,8 @@ the key: frame counts differ by machine.
   `BLENDOP`), `program`. The mask capture's `ReplaceAlpha` has no D3D9 blend-state form; it is written `[1,1,2,1]`.
 - `dl_clear`: `frame`, `target`, `color` (ARGB word), `rect` (always null: a pass clears its whole target). One per
   pass, before the pass's quads; it takes no `order`.
-- `dl_frame`: `frame` (marie's 30 fps frame), `ms` (the requested time), `quads`, `passes`. No `draws`, `in_quad` or
+- `dl_frame`: `frame` (marie's 30 fps frame), `ms` (the requested time, with up to three decimals: `--at-ms` takes
+  `7533.333`, frame 226's own time, so a record lands on the frame it names), `quads`, `passes`. No `draws`, `in_quad` or
   `sites`: marie has no call sites.
 - Texture names: `dzi:<file>#<level>/<tile>` (the tile name from the DZI), `png:<file>`, `movie:<file>@<movie frame>`,
   `mask:<file>`, `glyph:<code point>`, `fill` (the white texture fills tint), `capture:<slot>`. Part 2 names the
