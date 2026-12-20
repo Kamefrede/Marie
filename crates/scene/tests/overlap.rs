@@ -1,6 +1,6 @@
 //! A picture change through the overlap transition, as the replay drives it: black, then a tiled picture over 700 ms.
 
-use gfx::{Blend, CaptureSlot, Program, Source, Target, TextureId};
+use gfx::{Blend, CaptureSlot, Program, Quad, Source, Target, TextureId};
 use scene::{Content, Layer, Scene, Tween};
 
 const FRAME: u64 = 1_000_000 / 30;
@@ -78,7 +78,7 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
     );
     let display = &first.passes[1];
     assert_eq!(display.target, Target::Display);
-    assert_eq!(display.quads.len(), 3);
+    assert_eq!(display.quads.len(), 4);
     assert_eq!(
         display.quads[1].corners[3],
         [
@@ -86,34 +86,49 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
             256.0f32.mul_add(0.6, -88.0)
         ]
     );
-    assert_eq!(display.quads[2].program, Program::Mask { sweep: 255 });
+    let steps = |quads: &[Quad]| {
+        [
+            (quads[2].program, quads[2].blend),
+            (quads[3].program, quads[3].blend),
+        ]
+    };
+    assert_eq!(
+        steps(&display.quads),
+        [
+            (Program::MaskWeight { sweep: 255 }, Blend::Fade),
+            (Program::Mask { sweep: 255 }, Blend::Sum)
+        ],
+        "the PC's two EFFECT_overlap draws: the new picture faded, then the old one added"
+    );
     let area = [[0.0, 2.0], [0.0, 542.0], [960.0, 2.0], [960.0, 542.0]];
     assert_eq!(
         (mask.corners, mask.uv),
         (area, [0.0, 0.0, 1.0, 1.0]),
         "the whole mask over the picture area, the PC's back buffer"
     );
-    assert_eq!(
-        (display.quads[2].corners, display.quads[2].uv),
-        (area, [0.0, 2.0 / 544.0, 1.0, 542.0 / 544.0]),
-        "the capture's picture area over the picture area"
-    );
+    for step in &display.quads[2..] {
+        assert_eq!(
+            (step.corners, step.uv),
+            (area, [0.0, 2.0 / 544.0, 1.0, 542.0 / 544.0]),
+            "the capture's picture area over the picture area"
+        );
+    }
 
     let middle = scene.frame(FRAME + 21 * FRAME / 2);
     assert_eq!(middle.passes.len(), 1);
     assert_eq!(
-        middle.passes[0].quads[2].program,
+        middle.passes[0].quads[3].program,
         Program::Mask { sweep: 0 }
     );
     // A quarter through, |2p - 1| x 255 = 127.5: the PC cuts the sweep byte to 127, not 128.
     let quarter = scene.frame(FRAME + 21 * FRAME / 4);
     assert_eq!(
-        quarter.passes[0].quads[2].program,
+        quarter.passes[0].quads[3].program,
         Program::Mask { sweep: 127 }
     );
     let three_quarters = scene.frame(FRAME + 21 * FRAME * 3 / 4);
     assert_eq!(
-        three_quarters.passes[0].quads[2].program,
+        three_quarters.passes[0].quads[3].program,
         Program::Mask { sweep: -127 }
     );
 

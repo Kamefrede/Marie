@@ -33,11 +33,17 @@ struct Varyings {
 @fragment fn texture(in: Varyings) -> @location(0) vec4<f32> {
     return textureSample(image, bilinear, in.uv) * in.colour;
 }
+fn mask_weight(in: Varyings, texel: vec4<f32>) -> f32 {
+    let mask = floor(texel.a * 255.0 + 0.5);
+    return in.colour.a * clamp(255.0 - mask + in.parameter, 0.0, 255.0) / 255.0;
+}
+@fragment fn mask_weight_only(in: Varyings) -> @location(0) vec4<f32> {
+    return vec4(mask_weight(in, textureSample(image, bilinear, in.uv)));
+}
 @fragment fn masked(in: Varyings) -> @location(0) vec4<f32> {
     let texel = textureSample(image, bilinear, in.uv);
-    let mask = floor(texel.a * 255.0 + 0.5);
-    let factor = clamp(255.0 - mask + in.parameter, 0.0, 255.0) / 255.0;
-    return vec4(texel.rgb * in.colour.rgb, in.colour.a * factor);
+    let weight = mask_weight(in, texel);
+    return vec4(texel.rgb * in.colour.rgb * weight, weight);
 }
 @fragment fn premultiplied(in: Varyings) -> @location(0) vec4<f32> {
     let texel = textureSample(image, bilinear, in.uv) * in.colour;
@@ -108,8 +114,21 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let mut pipelines = HashMap::new();
-        for entry in ["texture", "masked", "red_as_alpha", "premultiplied"] {
-            for blend in [Blend::Alpha, Blend::ReplaceAlpha, Blend::Screen, Blend::Add] {
+        for entry in [
+            "texture",
+            "mask_weight_only",
+            "masked",
+            "red_as_alpha",
+            "premultiplied",
+        ] {
+            for blend in [
+                Blend::Alpha,
+                Blend::ReplaceAlpha,
+                Blend::Screen,
+                Blend::Add,
+                Blend::Fade,
+                Blend::Sum,
+            ] {
                 pipelines.insert((entry, blend), pipeline(&device, &shader, entry, blend));
             }
         }
@@ -153,6 +172,7 @@ impl Renderer {
         ];
         let entry = match quad.program {
             Program::Texture => "texture",
+            Program::MaskWeight { .. } => "mask_weight_only",
             Program::Mask { .. } => "masked",
             Program::RedAsAlpha => "red_as_alpha",
             Program::Premultiplied => "premultiplied",
@@ -360,6 +380,24 @@ const ADD: wgpu::BlendState = wgpu::BlendState {
     alpha: wgpu::BlendComponent::OVER,
 };
 
+const FADE: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::OneMinusSrc,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent::OVER,
+};
+
+const SUM: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent::OVER,
+};
+
 fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -371,6 +409,8 @@ fn pipeline(
         Blend::ReplaceAlpha => (wgpu::BlendState::REPLACE, wgpu::ColorWrites::ALPHA),
         Blend::Screen => (SCREEN, wgpu::ColorWrites::COLOR),
         Blend::Add => (ADD, wgpu::ColorWrites::COLOR),
+        Blend::Fade => (FADE, wgpu::ColorWrites::COLOR),
+        Blend::Sum => (SUM, wgpu::ColorWrites::COLOR),
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),
@@ -414,7 +454,7 @@ fn vertex_bytes(quad: &Quad) -> Vec<u8> {
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
-        Program::Mask { sweep } => f32::from(sweep),
+        Program::MaskWeight { sweep } | Program::Mask { sweep } => f32::from(sweep),
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
     quad.corners

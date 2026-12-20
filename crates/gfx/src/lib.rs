@@ -35,13 +35,17 @@ pub enum Source {
 pub enum Program {
     /// The sampled texel times the colour factor.
     Texture,
-    /// The sampled texel's colour times the colour factor, with its alpha read as a transition mask byte `m`: the
-    /// output alpha is the factor's alpha times `clamp(255 - m + sweep, 0, 255) / 255`, the PC's `EFFECT_overlap`
-    /// weight, worked in whole bytes as its 8-bit texture stages do. `sweep` is the PC's signed TFACTOR byte for
-    /// the progress `p`: `trunc(|2p - 1| * 255)`, added while `2p - 1 < 0` and subtracted after (`0x512ec0`), so
-    /// 255 at the start and -255 at the end. That is 1 everywhere at the start, 0 everywhere at the end, and in
-    /// between a ramp the full mask range wide that uncovers high mask values first. [`Program::RedAsAlpha`] puts
-    /// the mask there.
+    /// The transition mask weight `w` in every channel: the sampled texel's alpha read as a transition mask byte `m`,
+    /// `w` the factor's alpha times `clamp(255 - m + sweep, 0, 255) / 255`, the PC's `EFFECT_overlap` weight,
+    /// worked in whole bytes as its 8-bit texture stages do. `sweep` is the PC's signed TFACTOR byte for the
+    /// progress `p`: `trunc(|2p - 1| * 255)`, added while `2p - 1 < 0` and subtracted after (`0x512ec0`), so 255 at
+    /// the start and -255 at the end. That is 1 everywhere at the start, 0 everywhere at the end, and in between a
+    /// ramp the full mask range wide that uncovers high mask values first. [`Program::RedAsAlpha`] puts the mask
+    /// there. The PC draws a mask in two steps, each written to the 8-bit target: this program with [`Blend::Fade`]
+    /// scales the new picture by `1 - w`, then [`Program::Mask`] with [`Blend::Sum`] adds `w` times the old one.
+    MaskWeight { sweep: i16 },
+    /// The sampled texel's colour times the colour factor times the [`Program::MaskWeight`] weight `w` of its
+    /// alpha, alpha `w`: the PC's second `EFFECT_overlap` draw.
     Mask { sweep: i16 },
     /// The sampled texel's red channel as alpha, colour black: with [`Blend::ReplaceAlpha`] it writes a
     /// greyscale mask into the target's alpha.
@@ -63,6 +67,10 @@ pub enum Blend {
     Screen,
     /// The PC's `<ef>` effect `Add` passes (D3D9 `SRCALPHA`, `ONE`): colour `src * src_alpha + dst`, alpha kept.
     Add,
+    /// The PC's first `EFFECT_overlap` draw (D3D9 `ZERO`, `INVSRCCOLOR`): colour `dst * (1 - src)`, alpha kept.
+    Fade,
+    /// The PC's second `EFFECT_overlap` draw (D3D9 `ONE`, `ONE`): colour `src + dst`, alpha kept.
+    Sum,
 }
 
 /// One textured quad. Textures are sampled bilinearly with clamped edges.

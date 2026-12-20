@@ -118,7 +118,11 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
     assert_eq!(first.passes[0].target, Target::Capture(gfx::CaptureSlot(0)));
     let shown = &first.passes[1].quads;
     assert_eq!(shown[0].source, Source::Texture(TILE));
-    assert!(matches!(shown[1].program, Program::Mask { sweep: 255 }));
+    assert!(matches!(
+        shown[1].program,
+        Program::MaskWeight { sweep: 255 }
+    ));
+    assert!(matches!(shown[2].program, Program::Mask { sweep: 255 }));
 
     // 100 ms is three frames at 30 per second: frame 3 shows the picture alone.
     let mut last = first;

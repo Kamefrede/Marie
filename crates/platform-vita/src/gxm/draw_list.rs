@@ -38,6 +38,8 @@ use gfx::{Blend, CaptureSlot, DrawList, Program, Quad, Source, Target, TextureId
 const VERTEX_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_v.gxp");
 const TEXTURE_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_texture_f.gxp");
 const MASK_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_mask_f.gxp");
+const MASK_WEIGHT_GXP: &[u8] =
+    include_bytes!("../../../vita-app/shaders/shacccg/gfx_mask_weight_f.gxp");
 const RED_ALPHA_GXP: &[u8] =
     include_bytes!("../../../vita-app/shaders/shacccg/gfx_red_alpha_f.gxp");
 const PREMULTIPLIED_GXP: &[u8] =
@@ -58,6 +60,7 @@ enum Fragment {
     Mask,
     RedAsAlpha,
     Premultiplied,
+    MaskWeight,
 }
 
 /// How a patched fragment program blends: one of [`Blend`], or the opaque write that clears a target.
@@ -139,6 +142,7 @@ impl Renderer {
                 MASK_GXP,
                 RED_ALPHA_GXP,
                 PREMULTIPLIED_GXP,
+                MASK_WEIGHT_GXP,
             ]
             .map(to_words)
             .into(),
@@ -203,6 +207,7 @@ impl Renderer {
             (Fragment::Mask, 2),
             (Fragment::RedAsAlpha, 3),
             (Fragment::Premultiplied, 4),
+            (Fragment::MaskWeight, 5),
         ] {
             let header = state.gxp[index].as_ptr().cast::<SceGxmProgram>();
             state
@@ -239,6 +244,7 @@ impl Renderer {
             Fragment::Mask => 2,
             Fragment::RedAsAlpha => 3,
             Fragment::Premultiplied => 4,
+            Fragment::MaskWeight => 5,
         };
         let blend = blend_info(write);
         let mut program = core::ptr::null_mut();
@@ -426,6 +432,7 @@ impl Renderer {
 const fn fragment(program: Program) -> Fragment {
     match program {
         Program::Texture => Fragment::Texture,
+        Program::MaskWeight { .. } => Fragment::MaskWeight,
         Program::Mask { .. } => Fragment::Mask,
         Program::RedAsAlpha => Fragment::RedAsAlpha,
         Program::Premultiplied => Fragment::Premultiplied,
@@ -789,7 +796,7 @@ fn push_vertex_bytes(out: &mut Vec<u8>, quad: &Quad) {
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let parameter = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
-        Program::Mask { sweep } => f32::from(sweep),
+        Program::MaskWeight { sweep } | Program::Mask { sweep } => f32::from(sweep),
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
     for (&[x, y], [u, v]) in quad.corners.iter().zip(uvs) {
@@ -816,6 +823,18 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
             nibble(SCE_GXM_BLEND_FACTOR_ZERO),
             nibble(SCE_GXM_BLEND_FACTOR_ONE),
             nibble(SCE_GXM_BLEND_FACTOR_ZERO),
+        ),
+    };
+    let colour_only = |src: u32, dst: u32| SceGxmBlendInfo {
+        colorMask: nibble(SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B),
+        _bitfield_align_1: [],
+        _bitfield_1: SceGxmBlendInfo::new_bitfield_1(
+            nibble(SCE_GXM_BLEND_FUNC_ADD),
+            nibble(SCE_GXM_BLEND_FUNC_ADD),
+            nibble(src),
+            nibble(dst),
+            nibble(SCE_GXM_BLEND_FACTOR_ZERO),
+            nibble(SCE_GXM_BLEND_FACTOR_ONE),
         ),
     };
     match write {
@@ -845,6 +864,11 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
                 nibble(SCE_GXM_BLEND_FACTOR_ONE),
             ),
         },
+        Write::Blend(Blend::Fade) => colour_only(
+            SCE_GXM_BLEND_FACTOR_ZERO,
+            SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+        ),
+        Write::Blend(Blend::Sum) => colour_only(SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE),
         Write::Opaque => replace(vitasdk_sys::SCE_GXM_COLOR_MASK_ALL),
     }
 }

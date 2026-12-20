@@ -372,22 +372,27 @@ impl Scene {
             });
         }
         let progress = overlap.progress.at(time);
-        let (program, alpha) = match overlap.mask {
-            Some(_) => (
-                Program::Mask {
-                    sweep: sweep(progress),
-                },
-                1.0,
-            ),
-            None => (Program::Texture, 1.0 - progress),
+        let old = |program, blend, alpha| {
+            picture_area(
+                Source::Capture(overlap.slot),
+                AREA_UV,
+                program,
+                blend,
+                alpha,
+            )
         };
-        display.quads.push(picture_area(
-            Source::Capture(overlap.slot),
-            AREA_UV,
-            program,
-            Blend::Alpha,
-            alpha,
-        ));
+        match overlap.mask {
+            Some(_) => {
+                let sweep = sweep(progress);
+                display.quads.extend([
+                    old(Program::MaskWeight { sweep }, Blend::Fade, 1.0),
+                    old(Program::Mask { sweep }, Blend::Sum, 1.0),
+                ]);
+            }
+            None => display
+                .quads
+                .push(old(Program::Texture, Blend::Alpha, 1.0 - progress)),
+        }
         passes.push(display);
         DrawList { passes }
     }
@@ -448,7 +453,9 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros, faintest: f32) 
             colour,
             program: match layer.blend {
                 Blend::Screen => Program::Premultiplied,
-                Blend::Alpha | Blend::ReplaceAlpha | Blend::Add => Program::Texture,
+                Blend::Alpha | Blend::ReplaceAlpha | Blend::Add | Blend::Fade | Blend::Sum => {
+                    Program::Texture
+                }
             },
             blend: layer.blend,
         };
@@ -507,7 +514,7 @@ const fn rect(left: f32, top: f32, right: f32, bottom: f32) -> [[f32; 2]; 4] {
     [[left, top], [left, bottom], [right, top], [right, bottom]]
 }
 
-/// [`Program::Mask`]'s sweep byte at `progress`, as the PC's `0x512ec0` computes it: `2p - 1` in single precision,
+/// [`Program::MaskWeight`]'s sweep byte at `progress`, as the PC's `0x512ec0` computes it: `2p - 1` in single precision,
 /// its magnitude times 255 in double precision cut toward zero (`cvttsd2si`), added while `2p - 1` is negative and
 /// subtracted after. Matched on 274 PC overlap draws (evidence/mask-fix-3).
 #[allow(

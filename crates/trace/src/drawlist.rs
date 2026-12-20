@@ -75,6 +75,7 @@ fn write_quad(
     let [enable, src, dest, op] = d3d_blend(quad.blend);
     let program = match quad.program {
         Program::Texture => "\"texture\"".to_owned(),
+        Program::MaskWeight { sweep } => format!("[\"mask_weight\",{sweep}]"),
         Program::Mask { sweep } => format!("[\"mask\",{sweep}]"),
         Program::RedAsAlpha => "\"red_as_alpha\"".to_owned(),
         Program::Premultiplied => "\"premultiplied\"".to_owned(),
@@ -113,6 +114,8 @@ const fn d3d_blend(blend: Blend) -> [u8; 4] {
         Blend::ReplaceAlpha => [1, ZERO, ONE, ADD],
         Blend::Screen => [1, ONE, INV_SRC_COLOR, ADD],
         Blend::Add => [1, SRC_ALPHA, ONE, ADD],
+        Blend::Fade => [1, ZERO, INV_SRC_COLOR, ADD],
+        Blend::Sum => [1, ONE, ONE, ADD],
     }
 }
 
