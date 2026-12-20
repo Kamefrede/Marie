@@ -6,11 +6,18 @@
 //!
 //! Movie: the `MOVIE3D` draw calls `0x577480` (`cdecl (player, ...)`) for each movie frame it draws. The player opens
 //! its file through `0x575ec0`, which passes the player itself to the stream open `0x699620` as the UTF-16 path: the
-//! name sits at `[player+0]`. `[player+0x398]` counts the frames decoded so far. `dl_movie` names the draw that follows.
+//! name sits at `[player+0]`. `[player+0x398]` counts the frames uploaded so far. `dl_movie` names the draw that follows.
+//!
+//! Upload: the decode thread stores each packet's timestamp (ns, u64) at `[player+0x390]`, then calls `0x576870`
+//! (thiscall `(player, data, size)`, `ret 8`): it decodes the packet, drops the frame when it is over 330 ms late
+//! (`0x5762b0`), else fills the Y, U and V plane textures (`0x575d10`) and counts it in `[player+0x398]`; then the
+//! thread sleeps until that timestamp (`0x576310`). `dl_movie_upload` logs each upload; `dl_movie.shown_ns` is the
+//! timestamp of the frame the planes hold at the draw. Our store follows the upload's device lock, so a draw in the
+//! microseconds between them reads the frame before.
 #![allow(unsafe_code)]
 
 use std::fmt::Write as _;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use detour::{Transaction, TypedDetour};
 
@@ -21,12 +28,18 @@ const RECORD_TEXTURE: usize = 8;
 
 const MOVIE_DRAW: usize = 0x0057_7480;
 const PLAYER_DECODED: usize = 0x398;
+const MOVIE_UPLOAD: usize = 0x0057_6870;
+const PLAYER_PACKET_NS: usize = 0x390;
 
 type Load = extern "C" fn(*const *const u16) -> usize;
 type MovieDraw = extern "C" fn(*const u16, usize, usize) -> usize;
+type MovieUpload = extern "thiscall" fn(usize, usize, usize);
 
 static LOAD_DETOUR: OnceLock<TypedDetour<Load>> = OnceLock::new();
 static MOVIE_DRAW_DETOUR: OnceLock<TypedDetour<MovieDraw>> = OnceLock::new();
+static MOVIE_UPLOAD_DETOUR: OnceLock<TypedDetour<MovieUpload>> = OnceLock::new();
+/// Per player, the timestamp (ns) of the frame its plane textures hold.
+static SHOWN: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
 /// Adds the loader's and the movie draw's detours to `reference::install`'s transaction. `at` maps a VA to its address.
 ///
@@ -47,6 +60,12 @@ pub unsafe fn enable(
     // SAFETY: target and hook share the signature.
     let detour = unsafe { TypedDetour::new(target, movie_draw_hook as MovieDraw) }?;
     transaction.enable(MOVIE_DRAW_DETOUR.get_or_init(|| detour));
+    // SAFETY: thiscall with two stack arguments (`ret 8`); the prologue `push ebp; mov ebp,esp; push ebx; push esi`
+    // relocates.
+    let target = unsafe { core::mem::transmute::<usize, MovieUpload>(at(MOVIE_UPLOAD)) };
+    // SAFETY: target and hook share the signature.
+    let detour = unsafe { TypedDetour::new(target, movie_upload_hook as MovieUpload) }?;
+    transaction.enable(MOVIE_UPLOAD_DETOUR.get_or_init(|| detour));
     Ok(())
 }
 
@@ -95,12 +114,49 @@ extern "C" fn movie_draw_hook(player: *const u16, node_data: usize, local: usize
     // SAFETY: the player opened its file with this NUL-terminated UTF-16 path (`0x575ec0`).
     let name = unsafe { reference::wide(player) };
     // SAFETY: the draw itself reads this u32 counter (`cmp dword [esi+0x398],0`).
-    let decoded = unsafe { core::ptr::with_exposed_provenance::<u32>(address + PLAYER_DECODED).read() };
+    let decoded =
+        unsafe { core::ptr::with_exposed_provenance::<u32>(address + PLAYER_DECODED).read() };
+    let shown = SHOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|(player, _)| *player == address)
+        .map_or_else(|| "null".to_owned(), |(_, ns)| ns.to_string());
     trace::event(&format!(
-        "\"ev\":\"dl_movie\",\"frame\":{},\"player\":\"{:#x}\",\"file\":\"{}\",\"decoded\":{decoded}",
+        "\"ev\":\"dl_movie\",\"frame\":{},\"player\":\"{:#x}\",\"file\":\"{}\",\"decoded\":{decoded},\"shown_ns\":{shown}",
         reveal::frames(),
         address,
         json_escaped(&name)
     ));
     detour.original().call(player, node_data, local)
+}
+
+extern "thiscall" fn movie_upload_hook(player: usize, data: usize, size: usize) {
+    let detour = MOVIE_UPLOAD_DETOUR
+        .get()
+        .expect("the detour is stored before it is enabled");
+    let decoded_at = core::ptr::with_exposed_provenance::<u32>(player + PLAYER_DECODED);
+    // SAFETY: the decode thread wrote this packet's u64 timestamp before the call (`0x5764fd`), and only it writes it.
+    let packet_ns = unsafe {
+        core::ptr::with_exposed_provenance::<u64>(player + PLAYER_PACKET_NS).read_unaligned()
+    };
+    // SAFETY: the upload itself increments this u32 counter (`inc dword [ebx+0x398]`); only this thread writes it.
+    let before = unsafe { decoded_at.read() };
+    detour.original().call(player, data, size);
+    // SAFETY: as above.
+    let after = unsafe { decoded_at.read() };
+    if after == before {
+        return;
+    }
+    {
+        let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+        match shown.iter_mut().find(|(known, _)| *known == player) {
+            Some(entry) => entry.1 = packet_ns,
+            None => shown.push((player, packet_ns)),
+        }
+    }
+    trace::event(&format!(
+        "\"ev\":\"dl_movie_upload\",\"frame\":{},\"player\":\"{player:#x}\",\"decoded\":{after},\"ns\":{packet_ns}",
+        reveal::frames()
+    ));
 }
