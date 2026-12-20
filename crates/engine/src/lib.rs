@@ -19,7 +19,7 @@ use gfx::{CaptureSlot, DrawList, TextureId};
 use message_window::MessageWindow;
 use natives::{Command, Natives, Wait};
 use scene::{Content, Layer, Micros, Scene, Tween};
-use title_screen::TitleScreen;
+use title_screen::{Logo, TitleScreen};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
 
@@ -448,6 +448,8 @@ pub struct Engine<'a> {
     /// The global save's `g_pro` (the prologue seen): the title waits for a press instead of playing the prologue.
     /// Read before the first step.
     pub g_pro: bool,
+    /// The title dialog's `showLogo` while it runs.
+    pub logo: Option<Logo>,
     /// The title dialog while it waits for a press.
     pub title: Option<TitleScreen>,
     /// Chosen by the platform before the first step.
@@ -632,6 +634,7 @@ impl<'a> Engine<'a> {
             frame: 0,
             resume_at: None,
             g_pro: false,
+            logo: None,
             title: None,
             mode: Mode::Compare,
             reader_wait: ReaderWait::None,
@@ -795,7 +798,13 @@ impl<'a> Engine<'a> {
         self.times = StepTimes::default();
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
+        if let Some(logo) = self.logo.take_if(|logo| time >= logo.end)
+            && !logo.scenario
+        {
+            self.title = Some(TitleScreen::new(self.frame));
+        }
         let waiting = self.choice().is_some()
+            || self.logo.is_some()
             || self.title.is_some()
             || self.reader_wait == ReaderWait::Advance;
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
@@ -830,8 +839,9 @@ impl<'a> Engine<'a> {
             if let Stop::Wait(wait) = stop {
                 self.rest = Some(wait);
             }
-            // The title dialog restarts the script at the scenario, whose first page no message wait precedes.
-            let waits_for_title = self.title.is_some();
+            // The title dialog restarts the script at the scenario, whose first page no message wait precedes. The
+            // lookahead runs as the logo starts, so the scenario's first pictures load during it.
+            let waits_for_title = self.logo.as_ref().is_some_and(|logo| !logo.scenario);
             if matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
                 && !waits_for_title
             {
@@ -847,11 +857,16 @@ impl<'a> Engine<'a> {
             self.frame,
             time,
             &self.window,
-            self.title.is_none(),
+            self.title.is_none() && self.logo.is_none(),
             pictures,
             &mut self.missing,
         );
         self.scene.layers.extend_from_slice(framed);
+        if let Some(logo) = &mut self.logo
+            && let Some(shown) = logo.draw(self.frame, time, pictures, &mut self.missing)
+        {
+            self.scene.layers.push(shown.clone());
+        }
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
@@ -902,14 +917,17 @@ impl<'a> Engine<'a> {
                 self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
             }
             Stop::Wait(Wait::Time(ms)) => self.resume_at = Some(timed_wait_end(self.frame, ms)),
-            Stop::Wait(Wait::Dialog(TITLE_DIALOG)) => match title::open(self.prologue_seen()) {
-                Some(title::Action::PlayLabel { label, f }) => {
-                    play(&mut self.vm, self.exec, label, f)?;
-                }
-                Some(title::Action::NotYet(_)) | None => {
-                    self.title = Some(TitleScreen::new(self.frame));
-                }
-            },
+            // The label starts now and waits out the logo, so the lookahead can run the scenario ahead during it.
+            Stop::Wait(Wait::Dialog(TITLE_DIALOG)) => {
+                let scenario = match title::open(self.prologue_seen()) {
+                    Some(title::Action::PlayLabel { label, f }) => {
+                        play(&mut self.vm, self.exec, label, f)?;
+                        true
+                    }
+                    Some(title::Action::NotYet(_)) | None => false,
+                };
+                self.logo = Some(Logo::new(frame_time(self.frame), scenario));
+            }
             Stop::Wait(Wait::ScenarioEnd) => {
                 self.natives.result = return_to_title(&mut self.vm, self.exec)?;
             }
@@ -1207,6 +1225,7 @@ impl<'a> Engine<'a> {
             .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]));
         let old = self.scene.overlap.iter().flat_map(|overlap| &overlap.old);
         let title = self.title.iter().flat_map(|title| &title.layers);
+        let logo = self.logo.iter().flat_map(|logo| &logo.layer);
         let mask = self.scene.overlap.iter().filter_map(|overlap| overlap.mask);
         let tiles = self
             .back
@@ -1215,6 +1234,7 @@ impl<'a> Engine<'a> {
             .chain(charas)
             .chain(old)
             .chain(title)
+            .chain(logo)
             .flat_map(Layer::tiles)
             .map(|tile| tile.texture);
         tiles.chain(mask)

@@ -3,12 +3,14 @@
 
 use format::screen;
 use gfx::Blend;
-use scene::{Layer, Tween};
+use scene::{Layer, Micros, Tween};
 use title::{BUTTONS, Button};
 
 use crate::Pictures;
 
 const SVG: &str = "screen/title/title.svg";
+/// `brand_logo`'s picture, `title.svg`'s `light` image.
+const LOGO: &str = "screen/title/light.dzi";
 const DIR: &str = "screen/title";
 /// The title lays out in 1024x576 units (its 1280x720 art under the root's `scale(0.8)`), drawn at 960x540 below a
 /// 2 px bar (architecture §2.5, an assumption until the reference's title frame is captured).
@@ -20,6 +22,66 @@ const ART_SCALE: f32 = 0.8;
 const G_EX: bool = false;
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
+
+/// `showLogo` while it runs: `title.nut` shows it each time the title dialog opens, on a black screen.
+pub struct Logo {
+    start: Micros,
+    /// When the script resumes, or the title shows.
+    pub end: Micros,
+    /// Whether the scenario follows (`g_pro` clear) rather than the title.
+    pub scenario: bool,
+    reported: bool,
+    /// The layer last drawn, so its texture stays resident.
+    pub layer: Option<Layer>,
+}
+
+impl Logo {
+    #[must_use]
+    pub fn new(start: Micros, scenario: bool) -> Self {
+        let close = if scenario { title::LOGO_CLOSE_MS } else { 0 };
+        Self {
+            start,
+            end: start + Micros::from(title::LOGO_END_MS + close) * 1000,
+            scenario,
+            reported: false,
+            layer: None,
+        }
+    }
+
+    /// The logo at `time`, once its picture is resident. A failed load joins `missing` once.
+    pub fn draw(
+        &mut self,
+        frame: u64,
+        time: Micros,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> Option<&Layer> {
+        let ms = u32::try_from((time - self.start) / 1000).unwrap_or(u32::MAX);
+        let opacity = title::logo_opacity(ms);
+        self.layer = match pictures.screen_picture(LOGO) {
+            Ok(Some(picture)) if opacity > 0.0 => {
+                let rect = title::LOGO_RECT;
+                let to_display = ART_SCALE * SCALE;
+                Some(Layer {
+                    scale: picture.scale.map(|scale| rect.width * to_display * scale),
+                    offset: [rect.x * to_display, rect.y.mul_add(to_display, TOP)],
+                    opacity: Tween::constant(opacity),
+                    blend: Blend::Alpha,
+                    content: picture.content,
+                })
+            }
+            Ok(_) => None,
+            Err(error) => {
+                if !self.reported {
+                    missing.push((frame, format!("title logo: {error}")));
+                    self.reported = true;
+                }
+                None
+            }
+        };
+        self.layer.as_ref()
+    }
+}
 
 pub struct TitleScreen {
     /// `title.svg`, parsed once: in `Vita3K` a parse took 544 us against 89 us for a frame's resolve.

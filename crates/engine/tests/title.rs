@@ -1,4 +1,5 @@
-//! With the prologue seen (`g_pro`), the title dialog waits and draws `title.svg` instead of starting the scenario.
+//! The title dialog first shows the brand logo for 6 s, every time it opens. Then, with the prologue seen (`g_pro`), it
+//! waits and draws `title.svg`; on a first boot the scenario starts once the dialog closes.
 
 use engine::{Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Function, Label, Variable};
@@ -32,6 +33,12 @@ const SVG: &str = "<svg width='640px' height='360px'>
 
 struct Title;
 
+const LOGO_TEXTURE: u32 = 4;
+/// `showLogo` ends 6 s after the dialog opens on frame 0.
+const LOGO_END_FRAME: u64 = 180;
+/// The first frame at or after 6.508 s: the logo's end and the dialog's 508 ms close.
+const SCENARIO_FRAME: u64 = 196;
+
 impl Pictures for Title {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         Err(format!("no picture {name}"))
@@ -54,6 +61,7 @@ impl Pictures for Title {
             "screen/title/frame.dzi" => 1,
             "screen/title/newgame_n.dzi" => 2,
             "screen/title/end_o.dzi" => 3,
+            "screen/title/light.dzi" => LOGO_TEXTURE,
             _ => return Err(format!("no screen picture {path}")),
         };
         Ok(Some(Layer {
@@ -155,11 +163,34 @@ fn exec() -> Exec {
     }
 }
 
+fn logo_opacity(engine: &Engine<'_>) -> Option<f32> {
+    engine
+        .scene
+        .layers
+        .iter()
+        .find(|layer| {
+            layer.tiles().first().map(|tile| tile.texture) == Some(TextureId(LOGO_TEXTURE))
+        })
+        .map(|layer| layer.opacity.at(0))
+}
+
+fn past_logo(engine: &mut Engine<'_>) {
+    while engine.frame < LOGO_END_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        assert!(
+            engine.title.is_none(),
+            "frame {}: the logo still shows",
+            engine.frame
+        );
+    }
+}
+
 #[test]
 fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.g_pro = true;
+    past_logo(&mut engine);
 
     // Frame 15 is half the 1 s blink: the glow is out.
     let mut glows = Vec::new();
@@ -195,6 +226,7 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.g_pro = true;
+    past_logo(&mut engine);
     engine.step(&mut Ignore, &mut Title).unwrap();
 
     // Data Load's hit box centre (640, 480.5 of 1280x720) on the display.
@@ -209,7 +241,10 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
         .unwrap();
     engine.step(&mut Ignore, &mut Title).unwrap();
     assert!(engine.title.is_some());
-    assert_eq!(engine.missing, [(1, "title: load not yet".to_owned())]);
+    assert_eq!(
+        engine.missing,
+        [(LOGO_END_FRAME + 1, "title: load not yet".to_owned())]
+    );
 
     engine.input(Input::Forward, &mut Ignore).unwrap();
     engine.input(Input::Back, &mut Ignore).unwrap();
@@ -234,10 +269,12 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
-    engine.step(&mut Ignore, &mut Title).unwrap();
+    while engine.frame < SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
     assert!(engine.title.is_none(), "a first boot plays the prologue");
     let mut pages = Vec::new();
-    for _ in 0..60 {
+    for _ in 0..(SCENARIO_FRAME + 60) {
         engine.step(&mut Ignore, &mut Title).unwrap();
         pages.push(engine.page.clone());
         if engine.title.is_some() {
@@ -247,7 +284,7 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     assert!(pages.contains(&vec![7]), "the prologue's message");
     assert!(
         engine.title.is_some(),
-        "MALIE_END returns to main@title, whose title waits now that g_pro is set"
+        "MALIE_END returns to main@title, whose logo shows again, then the title waits now that g_pro is set"
     );
 
     engine.input(Input::Confirm, &mut Ignore).unwrap();
@@ -255,4 +292,40 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
     assert!(engine.page.contains(&8), "New Game runs the story");
+}
+
+#[test]
+fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    let mut opacities = Vec::new();
+    while engine.frame < SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        assert_eq!(
+            engine.page,
+            [],
+            "frame {}: the scenario waits out the logo",
+            engine.frame
+        );
+        opacities.push(logo_opacity(&engine));
+    }
+    engine.step(&mut Ignore, &mut Title).unwrap();
+
+    assert_eq!(engine.page, [7], "f stays 0, so r_0 runs the prologue");
+    assert_eq!(engine.missing, []);
+    // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it, half in at 1.5 s, whole, half out at 4.5 s,
+    // gone from 5 s through the close.
+    let at = |frame: usize| opacities[frame].map(|opacity| (opacity * 1000.0).round() / 1000.0);
+    assert_eq!(at(0), Some(0.01));
+    assert_eq!(at(45), Some(0.505));
+    assert_eq!(at(90), Some(1.0));
+    assert_eq!(at(135), Some(0.5));
+    assert_eq!(at(150), None);
+    assert_eq!(at(195), None);
+    // The logo's layer: x 564, y 328 of 1280x720 under scale(0.8), times 960/1024, y 2 px down.
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    let logo = engine.scene.layers.last().unwrap();
+    assert_eq!(logo.offset, [423.0, 248.0]);
 }
