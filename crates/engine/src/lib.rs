@@ -528,6 +528,8 @@ pub struct Engine<'a> {
     /// returns when the window's fade ends (`0x661df0` blocks in `0x662650`; recorder-wine-11 to 16, 6 hides, the
     /// native returns 0 ms after the fade).
     hidden_at: Micros,
+    /// The start and direction of the last window show or hide traced: none at first, the window starting hidden.
+    traced_fade: (Micros, bool),
     /// The commands that rebuild the screen and the music, for a save.
     standing: Vec<Command>,
     /// How many of the first held commands come from a loaded save: applied without trace events or lateness.
@@ -840,6 +842,7 @@ impl<'a> Engine<'a> {
             held: VecDeque::from([clear_frame()]),
             held_since: None,
             hidden_at: 0,
+            traced_fade: (0, false),
             standing: Vec::new(),
             restoring: 0,
             stopped: None,
@@ -1020,6 +1023,7 @@ impl<'a> Engine<'a> {
         let ran = Instant::now();
         self.times.vm_us = micros(ran - started);
         self.apply(time, sink, pictures);
+        self.trace_window(sink);
         let applied = Instant::now();
         self.times.apply_us = micros(applied - ran);
         if self.held.is_empty()
@@ -1319,6 +1323,8 @@ impl<'a> Engine<'a> {
         // A save is taken at a key wait, after the `_ms_out` that showed the window.
         self.window.hidden = false;
         let shown = self.message_window.show(true, time);
+        // The restore's show is no script's: the unbroken run traced its own show before the save.
+        self.traced_fade = (self.message_window.fade_start(), true);
         let plate = self.plate().map(str::to_owned);
         self.message_window.show_name(plate.as_deref(), shown);
         self.reveal_start = shown;
@@ -2027,6 +2033,20 @@ impl<'a> Engine<'a> {
         }
         self.record_late(&command, self.frame - since, sink);
         true
+    }
+
+    /// Traces a window show or hide started since the last one traced.
+    fn trace_window(&mut self, sink: &mut impl Sink) {
+        let fade = (
+            self.message_window.fade_start(),
+            self.message_window.shown(),
+        );
+        if self.traced_fade == fade {
+            return;
+        }
+        self.traced_fade = fade;
+        let (start, shown) = fade;
+        sink.event(&Event::Window { start, shown });
     }
 
     /// Traces the sweep start of a masked change recorded since the count `changes`.

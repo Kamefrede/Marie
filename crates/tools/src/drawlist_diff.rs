@@ -358,6 +358,11 @@ struct PcCall {
 /// between the script call and the sweep (a window hide, pictures loading).
 const SWEEP: &str = "<sweep>";
 
+/// The anchor a message window show or hide makes on both sides: the PC's `tween_build` whose target is its window,
+/// marie's `window` event. The PC builds a hide's tween after loading the next pictures, and load time under Wine is
+/// not behaviour: the fade's frames keep their time since its start.
+const WINDOW: &str = "<window>";
+
 /// The PC's script calls each at the engine time of the first event after it that reads the clock: a `tween_build`, a
 /// `tween_tick` or a `dl_frame`. A call that builds tweens is at the tweener's time, which its tweens start from: the
 /// last pass's update time while the tweener runs, or, when the next pass shows a new base (an idle tweener takes the
@@ -490,7 +495,15 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
                 draws.entry(frame).or_default().push((event, fill));
             }
             Some("mask_tick") => calls.mask_tick(event["start"].as_i64().unwrap_or(0) * 1000),
-            Some("tween_build") => calls.tween_build(event["ms"].as_i64().unwrap_or(0) * 1000),
+            Some("tween_build") => {
+                if event["window"]
+                    .as_str()
+                    .is_some_and(|window| event["target"] == window)
+                {
+                    calls.call(WINDOW.to_owned());
+                }
+                calls.tween_build(event["ms"].as_i64().unwrap_or(0) * 1000);
+            }
             Some("tween_tick") => {
                 let base = event["base"].as_i64().map(|base| base * 1000);
                 let update = base
@@ -827,6 +840,8 @@ struct Anchor {
     pc_frame: usize,
     marie_us: i64,
     label: String,
+    /// A window show or hide ([`WINDOW`]): the PC's frames before it pair with marie's at its start, not before it.
+    window: bool,
 }
 
 /// Marie's script calls and `<ef>` tags from its `trace.jsonl`: name, engine time in us, and the last label entered before the call.
@@ -850,9 +865,10 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
             Some("tag") if name == "ef" => {
                 format!("<ef {}>", event["attrs"]["src"].as_str().unwrap_or(""))
             }
-            Some("sweep") => {
+            Some(kind @ ("sweep" | "window")) => {
                 let us = event["start_us"].as_i64().unwrap_or(0);
-                calls.push((SWEEP.to_owned(), us, label.clone()));
+                let name = if kind == "sweep" { SWEEP } else { WINDOW };
+                calls.push((name.to_owned(), us, label.clone()));
                 continue;
             }
             _ => continue,
@@ -869,17 +885,24 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
 /// marie's in the frame of its `_ms_out` (text-offset). A page's frames keep anchoring on its `_ms_out`.
 const UNANCHORED: [&str; 1] = ["_ms_pause"];
 
-/// The calls both sides made, matched as their longest common subsequence by name, less [`UNANCHORED`].
-fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
-    let anchoring = |name: &String| !UNANCHORED.contains(&name.as_str());
-    let pc: Vec<&PcCall> = pc.iter().filter(|call| anchoring(&call.name)).collect();
-    let marie: Vec<&(String, i64, String)> =
-        marie.iter().filter(|call| anchoring(&call.0)).collect();
+/// The calls both sides made, matched as their longest common subsequence by name, less [`UNANCHORED`], with the window
+/// fades between them ([`window_anchors`]).
+fn anchors(pc_calls: &[PcCall], marie_calls: &[(String, i64, String)]) -> Vec<Anchor> {
+    let anchoring = |name: &String| !UNANCHORED.contains(&name.as_str()) && name != WINDOW;
+    let pc: Vec<(usize, &PcCall)> = pc_calls
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| anchoring(&call.name))
+        .collect();
+    let marie: Vec<&(String, i64, String)> = marie_calls
+        .iter()
+        .filter(|call| anchoring(&call.0))
+        .collect();
     let (n, m) = (pc.len(), marie.len());
     let mut table = vec![vec![0usize; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            table[i][j] = if pc[i].name == marie[j].0 {
+            table[i][j] = if pc[i].1.name == marie[j].0 {
                 table[i + 1][j + 1] + 1
             } else {
                 table[i + 1][j].max(table[i][j + 1])
@@ -889,13 +912,18 @@ fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
     let (mut i, mut j) = (0, 0);
     let mut out = Vec::new();
     while i < n && j < m {
-        if pc[i].name == marie[j].0 {
-            out.push(Anchor {
-                pc_us: pc[i].us,
-                pc_frame: pc[i].frame,
-                marie_us: marie[j].1,
-                label: marie[j].2.clone(),
-            });
+        let (index, call) = pc[i];
+        if call.name == marie[j].0 {
+            out.push((
+                index,
+                Anchor {
+                    pc_us: call.us,
+                    pc_frame: call.frame,
+                    marie_us: marie[j].1,
+                    label: marie[j].2.clone(),
+                    window: false,
+                },
+            ));
             i += 1;
             j += 1;
         } else if table[i + 1][j] >= table[i][j + 1] {
@@ -904,6 +932,54 @@ fn anchors(pc: &[PcCall], marie: &[(String, i64, String)]) -> Vec<Anchor> {
             j += 1;
         }
     }
+    window_anchors(pc_calls, marie_calls, out)
+}
+
+/// `calls`, the PC's call indices with their anchors, with the window fades added between them. A PC window fade pairs
+/// with marie's between the same two call anchors, the one nearest the time the anchor before gives it. Window fades
+/// stay out of the name match: marie traces a show after the frame's later calls (`_ms_page`), the PC before them,
+/// and the shifted match moved every later anchor (window-fade-7: 6,010 spans to 13,165).
+fn window_anchors(
+    pc: &[PcCall],
+    marie: &[(String, i64, String)],
+    calls: Vec<(usize, Anchor)>,
+) -> Vec<Anchor> {
+    let marie_windows: Vec<&(String, i64, String)> =
+        marie.iter().filter(|call| call.0 == WINDOW).collect();
+    let mut taken = 0;
+    let mut out: Vec<Anchor> = Vec::new();
+    let mut calls = calls.into_iter().peekable();
+    for (index, call) in pc.iter().enumerate() {
+        while let Some((_, anchor)) = calls.next_if(|(at, _)| *at < index) {
+            out.push(anchor);
+        }
+        if call.name != WINDOW {
+            continue;
+        }
+        let Some(latest) = out.last() else {
+            continue;
+        };
+        let until = calls.peek().map_or(i64::MAX, |(_, next)| next.marie_us);
+        let estimate = call.us - latest.pc_us + latest.marie_us;
+        let nearest = marie_windows
+            .iter()
+            .enumerate()
+            .skip(taken)
+            .filter(|(_, window)| (latest.marie_us..=until).contains(&window.1))
+            .min_by_key(|(_, window)| (window.1 - estimate).abs());
+        let Some((at, window)) = nearest else {
+            continue;
+        };
+        taken = at + 1;
+        out.push(Anchor {
+            pc_us: call.us,
+            pc_frame: call.frame,
+            marie_us: window.1,
+            label: window.2.clone(),
+            window: true,
+        });
+    }
+    out.extend(calls.map(|(_, anchor)| anchor));
     out
 }
 
@@ -946,8 +1022,16 @@ fn aligned(
         let kept = us - anchor.pc_us + anchor.marie_us;
         let before_next = anchors
             .get(latest)
-            .filter(|next| latest > 0 && next.marie_us > anchor.marie_us)
-            .map_or(kept, |next| kept.min(next.marie_us - 1));
+            .filter(|_| latest > 0)
+            .map_or(kept, |next| {
+                if next.window {
+                    kept.min(next.marie_us)
+                } else if next.marie_us > anchor.marie_us {
+                    kept.min(next.marie_us - 1)
+                } else {
+                    kept
+                }
+            });
         (before_next, anchor.label.clone())
     };
     Ok(pc
@@ -1996,6 +2080,47 @@ mod tests {
         );
     }
 
+    /// A window hide the PC builds after loading the next pictures (window-fade-6: 118 ms after the anchor before it,
+    /// a picture's tiles under Wine): its frames keep their time since the hide's `tween_build`, and the load's frames
+    /// stay at marie's hide start, which marie's call before shares.
+    #[test]
+    fn window_fades_align_on_the_windows_tween_build() {
+        let pc = write(
+            "window-pc.jsonl",
+            &[
+                r#"{"ev":"script_call","name":"_ms_clear"}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1000}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":1100}"#,
+                r#"{"ev":"tween_build","frame":3,"ms":1118,"target":"0x41273e0","start":0,"end":300,"window":"0x41273e0"}"#,
+                r#"{"ev":"tween_build","frame":3,"ms":1118,"target":"0x4127e60","start":0,"end":0,"window":"0x41273e0"}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":1133}"#,
+                r#"{"ev":"dl_frame","frame":4,"ms":1150}"#,
+            ],
+        );
+        let marie = write(
+            "window-marie.jsonl",
+            &[
+                r#"{"seq":0,"t":33,"f":1,"k":"label","name":"scene"}"#,
+                r#"{"seq":1,"t":33,"f":1,"k":"call","name":"_ms_clear"}"#,
+                r#"{"seq":2,"t":33,"f":1,"k":"window","start_us":33333,"shown":false}"#,
+            ],
+        );
+        let (frames, pc_calls) = read_pc(&pc).unwrap_or_default();
+        let found = anchors(&pc_calls, &read_marie_calls(&marie).unwrap_or_default());
+        let at = |us| Frame {
+            us,
+            ..Frame::default()
+        };
+        let placed = aligned(&frames, &[at(0), at(1_000_000)], &found, None).unwrap_or_default();
+        assert_eq!(
+            placed
+                .iter()
+                .map(|(index, us, _)| (*index, *us))
+                .collect::<Vec<_>>(),
+            [(0, 33_333), (1, 33_333), (2, 48_333), (3, 65_333)]
+        );
+    }
+
     /// effect2's second tag (ef-12 run 1): the PC frame drawn at the pass the tag's tweens start from came before the
     /// tag, so it keeps its distance from the call before; a stalled PC frame still before the tag stays before
     /// marie's tag frame.
@@ -2017,6 +2142,7 @@ mod tests {
             pc_frame,
             marie_us,
             label: "page".to_owned(),
+            window: false,
         };
         let anchors = [
             anchor(1_000_000, 0, 5_000_000),
@@ -2053,7 +2179,8 @@ mod tests {
                 pc_us: 1_000_000,
                 pc_frame: 4,
                 marie_us: 10_166_666,
-                label: "page".to_owned()
+                label: "page".to_owned(),
+                window: false,
             }]
         );
     }

@@ -66,6 +66,12 @@ pub enum Event<'a> {
     Sweep {
         start: u64,
     },
+    /// The message window starts showing (`shown`) or hiding at engine time `start` us, as the PC builds the tween
+    /// whose target is its window.
+    Window {
+        start: u64,
+        shown: bool,
+    },
     /// An audio command the engine gave the platform: `channel` `se`, `music` or `voice`, the file it names, and the
     /// volume and fade it asks for.
     Audio {
@@ -219,6 +225,9 @@ impl<W: io::Write> Sink for Writer<W> {
             }
             Event::Sweep { start } => {
                 let _ = write!(line, "\"sweep\",\"start_us\":{start}");
+            }
+            Event::Window { start, shown } => {
+                let _ = write!(line, "\"window\",\"start_us\":{start},\"shown\":{shown}");
             }
             Event::Audio {
                 channel,

@@ -163,6 +163,12 @@ impl MessageWindow {
         })
     }
 
+    /// When the window's latest show or hide started.
+    #[must_use]
+    pub const fn fade_start(&self) -> Micros {
+        self.fade.start
+    }
+
     /// Whether the window is shown or showing.
     #[must_use]
     pub const fn shown(&self) -> bool {
