@@ -46,7 +46,7 @@ use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
 use crate::archives::Archives;
-use crate::movie::{Movie, Player};
+use crate::movie::{EntryReader, Movie, Player};
 
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
@@ -325,7 +325,7 @@ fn read(vfs: &Vfs<Archives>, path: &str) -> Result<Vec<u8>, String> {
 /// With `packs`, DZI tiles come from that Vita install folder's packs instead of the lossless tiles. Every DZI read
 /// joins `dzis`.
 fn decode(
-    vfs: &Vfs<Archives>,
+    vfs: &Arc<Vfs<Archives>>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     job: &Job,
@@ -373,7 +373,7 @@ fn whole(rgba: &[u8], width: u32, height: u32) -> Pixels {
 }
 
 fn decode_picture(
-    vfs: &Vfs<Archives>,
+    vfs: &Arc<Vfs<Archives>>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     name: &str,
@@ -403,8 +403,11 @@ fn decode_picture(
             dzis.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(path.clone());
-            let movie =
-                Movie::open(read(vfs, &path)?, rgba).map_err(|error| format!("{path}: {error}"))?;
+            let entry = vfs
+                .lookup(&path)
+                .ok_or_else(|| format!("{path} is not in data4"))?;
+            let movie = Movie::open(EntryReader::new(Arc::clone(vfs), entry), rgba)
+                .map_err(|error| format!("{path}: {error}"))?;
             let tile = whole(rgba, movie.width, movie.height);
             let bytes = vita_rgba_bytes(movie.width, movie.height);
             let [width, height] = [movie.width, movie.height].map(to_f32);
