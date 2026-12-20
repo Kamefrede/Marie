@@ -246,9 +246,15 @@ fn vertices(draw: &Value, transform: Option<&Transform>) -> (Option<[f64; 4]>, O
 
 /// The colour factor texture stage 0 applies to the texture (research/drawlist.md "The record"): each of its colour
 /// and alpha ops over its args, the texture itself counting as white, as its name identifies it. `None` for an op
-/// other than `SELECTARG1`, `SELECTARG2` or `MODULATE`, or a trace from before the recorder logged `stage0`.
+/// other than `SELECTARG1`, `SELECTARG2` or `MODULATE`, or a trace from before the recorder logged stage 0. Traces from
+/// ef-4 to logo-fix-9 carry stage 0 as `stage0`, later ones as `stages[0].ops`.
 fn stage0_factor(draw: &Value, diffuse: Option<u32>) -> Option<u32> {
-    let ops: [i64; 6] = std::array::from_fn(|index| draw["stage0"][index].as_i64().unwrap_or(-1));
+    let stage0 = if draw["stages"].is_array() {
+        &draw["stages"][0]["ops"]
+    } else {
+        &draw["stage0"]
+    };
+    let ops: [i64; 6] = std::array::from_fn(|index| stage0[index].as_i64().unwrap_or(-1));
     let tfactor = hex(&draw["tfactor"]);
     let diffuse = diffuse.unwrap_or(0xffff_ffff);
     let arg = |code: i64| match code {
@@ -1355,7 +1361,7 @@ mod tests {
             "pc-xyz.jsonl",
             &[
                 r#"{"ev":"dl_transform","frame":0,"xform":7,"world":[1,0,0,0,0,1,0,0,0,0,1,0,-399.99997,-1499.9999,0,1],"view":[0.99999994,0,0,0,0,0.9999999,0,0,0,0,0.99999994,0,-399.99994,-299.99994,299.99994,1],"proj":[0.0025,0,0,0,0,-0.0044444446,0,0,0,0,0.001001001,0,0,0,-0.001001001,1]}"#,
-                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","class":"Sprite3D","fvf":"0x102","blend":[1,5,6,1],"stage0":[4,2,3,4,2,3],"tfactor":"0x80ffffff","xform":7,"v":[[0,0,0,0,0],[1600,0,0,1,0],[1600,2400,0,1,1],[0,2400,0,0,1]]}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","class":"Sprite3D","fvf":"0x102","blend":[1,5,6,1],"stages":[{"ops":[4,2,3,4,2,3,0,1,1,1],"tex":"0x1"}],"tfactor":"0x80ffffff","xform":7,"v":[[0,0,0,0,0],[1600,0,0,1,0],[1600,2400,0,1,1],[0,2400,0,0,1]]}"#,
                 r#"{"ev":"dl_transform","frame":0,"xform":8,"world":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"view":[0.99999994,0,0,0,0,0.9999999,0,0,0,0,0.99999994,0,-399.99994,-299.99994,299.99994,1],"proj":[0.0025,0,0,0,0,-0.0044444446,0,0,0,0,0.001001001,0,0,0,-0.001001001,1]}"#,
                 r#"{"ev":"dl_draw","frame":0,"order":2,"call":"dpup","ret":"0x5101d2","class":"Sprite3D","fvf":"0x42","blend":[1,5,6,1],"stage0":[4,0,3,4,0,3],"tfactor":"0x80ffffff","xform":8,"v":[[0,0,0,"0xff000000"],[800,0,0,"0xff000000"],[800,600,0,"0xff000000"],[0,600,0,"0xff000000"]]}"#,
                 r#"{"ev":"dl_draw","frame":0,"order":3,"call":"dpup","ret":"0x542d1a","class":"EFFECT_ef","fvf":"0x102","blend":[1,5,2,1],"stage0":[4,2,3,4,2,3],"tfactor":"0x40ffffff","xform":8,"v":[[0,0,0,0,0],[800,600,0,1,1]]}"#,

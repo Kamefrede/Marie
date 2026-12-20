@@ -121,9 +121,11 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   `order`, or null), `tex` (stage-0 texture pointer), `ps` (pixel shader pointer, 0 for fixed function), `fvf`,
   `blend` (`ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`, `BLENDOP` as D3D9 values), `prim`, `count`; `UP` draws add
   `stride` and `v`: up to six vertices, each position (3 floats, or 4 with `rhw`), diffuse word, first UV.
-- `dl_draw` also carries the device state that changes what a draw shows beyond its vertices (ef-4): `stage0` (texture
-  stage 0's `COLOROP`, `COLORARG1`, `COLORARG2`, `ALPHAOP`, `ALPHAARG1`, `ALPHAARG2` as D3D9 values), `stage1` (the same six
-  for stage 1), `tex1` (stage 1's texture), `stage2_colorop` (stage 2's `COLOROP`: 1 `DISABLE` ends the cascade),
+- `dl_draw` also carries the device state that changes what a draw shows beyond its vertices: `stages`, one object per
+  active texture stage from stage 0 up to the first whose `COLOROP` is 1 `DISABLE` (logo-fix-10), each `ops` (`COLOROP`,
+  `COLORARG1`, `COLORARG2`, `ALPHAOP`, `ALPHAARG1`, `ALPHAARG2`, `TEXCOORDINDEX`, `COLORARG0`, `ALPHAARG0`, `RESULTARG` as
+  D3D9 values) and `tex` (that stage's texture pointer); traces from ef-4 to logo-fix-9 carry `stage0`, `stage1`, `tex1`
+  and `stage2_colorop` instead;
   `tfactor` (`D3DRS_TEXTUREFACTOR`, ARGB word) and `xform`, the id of the world, view and projection transforms it draws with.
 - `dl_transform`: `frame`, `xform`, `world`, `view`, `proj` (16 floats each, row-major `D3DMATRIX`). Logged when a draw's
   transforms differ from the last record's, before that draw; ids count up from 1 per run.

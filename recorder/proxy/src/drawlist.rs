@@ -41,8 +41,12 @@ const GET_PIXEL_SHADER_SLOT: usize = 108;
 const RELEASE_SLOT: usize = 2;
 /// `D3DRS_ALPHABLENDENABLE`, `D3DRS_SRCBLEND`, `D3DRS_DESTBLEND`, `D3DRS_BLENDOP`.
 const BLEND_STATES: [u32; 4] = [27, 19, 20, 171];
-/// `D3DTSS_COLOROP`, `COLORARG1`, `COLORARG2`, `ALPHAOP`, `ALPHAARG1`, `ALPHAARG2`.
-const STAGE_STATES: [u32; 6] = [1, 2, 3, 4, 5, 6];
+/// `D3DTSS_COLOROP`, `COLORARG1`, `COLORARG2`, `ALPHAOP`, `ALPHAARG1`, `ALPHAARG2`, `TEXCOORDINDEX`, `COLORARG0`,
+/// `ALPHAARG0`, `RESULTARG`.
+const STAGE_STATES: [u32; 10] = [1, 2, 3, 4, 5, 6, 11, 26, 27, 28];
+const D3DTOP_DISABLE: u32 = 1;
+/// Fixed-function texture stages in D3D9.
+const MAX_STAGES: u32 = 8;
 const D3DRS_TEXTUREFACTOR: u32 = 60;
 /// `D3DTS_WORLD`, `D3DTS_VIEW`, `D3DTS_PROJECTION`.
 const TRANSFORMS: [(&str, u32); 3] = [("world", 256), ("view", 2), ("proj", 3)];
@@ -304,7 +308,7 @@ fn interface_address(get: impl FnOnce(*mut *mut c_void) -> i32) -> usize {
     object.expose_provenance()
 }
 
-/// Textures at stages 0 and 1, pixel shader, FVF, blend states and texture-stage states, as JSON members.
+/// Stage-0 texture, pixel shader, FVF, blend states and every active texture stage (up to the first `DISABLE`), as JSON members.
 fn state_fields(device: *mut c_void) -> String {
     // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
     let get_texture = unsafe { method::<GetTexture>(device, GET_TEXTURE_SLOT) };
@@ -322,18 +326,24 @@ fn state_fields(device: *mut c_void) -> String {
     let stage_state = |stage, state| {
         let mut value = u32::MAX;
         get_stage(device, stage, state, &raw mut value);
-        value.to_string()
+        value
     };
-    let stage0 = STAGE_STATES.map(|state| stage_state(0, state));
-    let stage1 = STAGE_STATES.map(|state| stage_state(1, state));
-    let texture1 = interface_address(|out| get_texture(device, 1, out));
-    let stage2_colour = stage_state(2, STAGE_STATES[0]);
+    let stages: Vec<String> = (0..MAX_STAGES)
+        .map_while(|stage| {
+            let ops = STAGE_STATES.map(|state| stage_state(stage, state));
+            if ops[0] == D3DTOP_DISABLE {
+                return None;
+            }
+            let stage_texture = interface_address(|out| get_texture(device, stage, out));
+            let ops = ops.map(|value| value.to_string()).join(",");
+            Some(format!("{{\"ops\":[{ops}],\"tex\":\"{stage_texture:#x}\"}}"))
+        })
+        .collect();
     let factor = render_state(device, D3DRS_TEXTUREFACTOR);
     format!(
-        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stage0\":[{}],\"stage1\":[{}],\"tex1\":\"{texture1:#x}\",\"stage2_colorop\":{stage2_colour},\"tfactor\":\"{factor:#010x}\",\"xform\":{}",
+        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stages\":[{}],\"tfactor\":\"{factor:#010x}\",\"xform\":{}",
         blend.join(","),
-        stage0.join(","),
-        stage1.join(","),
+        stages.join(","),
         transform_id(device)
     )
 }
