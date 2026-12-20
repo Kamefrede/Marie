@@ -1125,8 +1125,9 @@ fn window_anchors(
 /// (the first anchor for frames before any), but stays before the next anchor's marie time: a PC stall between two
 /// calls must not set a frame from before a call against marie after it (ef-16: the PC took 1,660 ms between the two
 /// calls before effect2's second tag, marie 800 ms). Without anchors, both sides are anchored at their first drawn quad
-/// or at `offset` (us). PC frames in a row at one script time are a stall, not behaviour: only the last pairs, the frame
-/// that shows what the stall waited for (mask-fix-21: frames 659-665 hold the old scene while the cg loads, 666 shows it).
+/// or at `offset` (us). PC frames in a row at one script time are a stall, not behaviour: only the last pairs. A stall
+/// clamped onto the next anchor is a load: the PC holds the old scene while script time waits, so none of it pairs
+/// (mask-fix-22: frames 659-665 clamp onto the window hide's 11,533.333 while the cg loads; 666 shows it at 11,539.333).
 fn aligned(
     pc: &[Frame],
     marie: &[Frame],
@@ -1145,16 +1146,16 @@ fn aligned(
     let (Some(start), Some(end)) = (marie.first(), marie.last()) else {
         return Err("marie's list has no frame".to_owned());
     };
-    let place = |index: usize, us: i64| -> (i64, String) {
+    let place = |index: usize, us: i64| -> (i64, String, bool) {
         if offset.is_some() {
-            return (us + shift, String::new());
+            return (us + shift, String::new(), false);
         }
         let latest = anchors.partition_point(|anchor| anchor.pc_frame <= index);
         let Some(at) = latest
             .checked_sub(1)
             .or_else(|| (!anchors.is_empty()).then_some(0))
         else {
-            return (us + shift, String::new());
+            return (us + shift, String::new(), false);
         };
         let anchor = &anchors[at];
         let kept = us - anchor.pc_us + anchor.marie_us;
@@ -1170,23 +1171,25 @@ fn aligned(
                     kept
                 }
             });
-        (before_next, anchor.label.clone())
+        (before_next, anchor.label.clone(), before_next < kept)
     };
-    Ok(pc
+    let placed: Vec<(usize, i64, String, bool)> = pc
         .iter()
         .enumerate()
         .map(|(index, frame)| {
-            let (us, label) = place(index, frame.us);
-            (index, us, label)
+            let (us, label, clamped) = place(index, frame.us);
+            (index, us, label, clamped)
         })
-        .filter(|(_, us, _)| *us >= start.us && *us <= end.us)
-        .fold(Vec::new(), |mut pairs: Vec<(usize, i64, String)>, pair| {
-            match pairs.last_mut() {
-                Some(stalled) if stalled.1 == pair.1 => *stalled = pair,
-                _ => pairs.push(pair),
-            }
-            pairs
-        }))
+        .filter(|(_, us, _, _)| *us >= start.us && *us <= end.us)
+        .collect();
+    Ok(placed
+        .chunk_by(|a, b| a.1 == b.1)
+        .filter_map(|run| {
+            let (index, us, label, clamped) = run.last()?.clone();
+            let load_stall = run.len() > 1 && clamped;
+            (!load_stall).then_some((index, us, label))
+        })
+        .collect())
 }
 
 const fn kind_name(kind: Kind) -> &'static str {
@@ -1873,9 +1876,9 @@ mod tests {
     /// A picture's difference names marie's texture, its DZI tiles merged to the file and level: an index alone does
     /// not say which picture differs.
     /// PC frames in a row at one script time are a stall: the PC's clock runs on while the script waits (frames 1 and 2
-    /// both land just before `_ms_clear`'s marie time). Only the last pairs.
+    /// both clamp just before `_ms_clear`'s marie time). A stall clamped onto an anchor is a load: none of it pairs.
     #[test]
-    fn stalled_frames_pair_once() {
+    fn stalls_clamped_onto_an_anchor_do_not_pair() {
         let pc = write(
             "pc-stall.jsonl",
             &[
@@ -1911,11 +1914,7 @@ mod tests {
         let pairs = aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default();
         assert_eq!(
             pairs,
-            [
-                (0, 0, "main".to_owned()),
-                (2, 999_999, "main".to_owned()),
-                (3, 1_000_000, "main".to_owned())
-            ]
+            [(0, 0, "main".to_owned()), (3, 1_000_000, "main".to_owned())]
         );
     }
 
@@ -2388,7 +2387,7 @@ mod tests {
 
     /// A window hide the PC builds after loading the next pictures (window-fade-6: 118 ms after the anchor before it,
     /// a picture's tiles under Wine): its frames keep their time since the hide's `tween_build`, and the load's frames
-    /// stay at marie's hide start, which marie's call before shares: only the last of them pairs.
+    /// clamp onto marie's hide start, which marie's call before shares: a load stall, so none of them pairs.
     #[test]
     fn window_fades_align_on_the_windows_tween_build() {
         let pc = write(
@@ -2428,13 +2427,13 @@ mod tests {
                 .iter()
                 .map(|(index, us, _)| (*index, *us))
                 .collect::<Vec<_>>(),
-            [(1, 33_333), (2, 48_333), (3, 65_333)]
+            [(2, 48_333), (3, 65_333)]
         );
     }
 
     /// effect2's second tag (ef-12 run 1): the PC frame drawn at the pass the tag's tweens start from came before the
-    /// tag, so it keeps its distance from the call before; stalled PC frames still before the tag stay before
-    /// marie's tag frame, and only the last of them pairs.
+    /// tag, so it keeps its distance from the call before; stalled PC frames still before the tag clamp just before
+    /// marie's tag frame, a load stall, so none of them pairs.
     #[test]
     fn frames_align_on_the_calls_before_them_in_the_trace() {
         let frame = |us| Frame {
@@ -2464,7 +2463,7 @@ mod tests {
             .into_iter()
             .map(|(_, us, _)| us)
             .collect();
-        assert_eq!(times, [5_000_000, 5_799_999, 5_883_000]);
+        assert_eq!(times, [5_000_000, 5_883_000]);
     }
 
     /// The PC calls `_ms_pause` and `_ms_page` after the segment's reveal and marie in its `_ms_out` frame: the PC's
