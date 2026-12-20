@@ -83,7 +83,7 @@ fn out_sine(progress: f32) -> f32 {
 
 /// easeOutExpo (`0x63f860`) in Caurina's form, `1.001 (1 - 2^(-10 t/d))`: the 1.001 overshoots just before the end,
 /// which [`Fade::alpha`]'s clamp cuts as the PC's alpha does.
-fn out_expo(progress: f32) -> f32 {
+pub(crate) fn out_expo(progress: f32) -> f32 {
     1.001 * (1.0 - (-10.0 * progress).exp2())
 }
 

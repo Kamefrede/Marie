@@ -28,9 +28,10 @@ const BOX: [f32; 4] = [2.0, 10.0, 931.0, 69.0];
 /// `text` and `text_focus`'s `color`: SVG white and red.
 const WHITE: [f32; 4] = [1.0; 4];
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-/// `?opacity=` over 100: the `SYSTEM` config's `MessageOpacity`, read with default 80 at `0x62ada5` and clamped to
-/// 0-100 by `0x6295a0`. How the include applies it is **assumed**: to the whole option, pictures and text.
-const OPACITY: f32 = 0.8;
+/// The options' fade in, easeOutExpo over 0.5 s from the tween pass before their first drawn frame (choice-opacity
+/// run 2: the option windows' alpha 0.987, 0.999, 1 at 308, 448 and 608 ms of a 500 ms `0x63f860` tween). Shown, the
+/// option pictures and text draw at alpha 1: `MessageOpacity` does not reach them.
+const FADE_SECONDS: f32 = 0.5;
 
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
@@ -43,6 +44,8 @@ pub struct ChoiceScreen {
     pub over: Option<usize>,
     /// Each option's focus and over flags and the frame it entered them on; its animates run from there.
     entered: Vec<((bool, bool), u64)>,
+    /// The frame the options were first drawn on; their fade in runs from the frame before.
+    shown: Option<u64>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
@@ -90,6 +93,8 @@ impl ChoiceScreen {
         let Some(parsed) = &self.screen else {
             return &self.layers;
         };
+        let shown = self.shown.unwrap_or(frame);
+        let opacity = fade_in(to_f32(frame + 1 - shown) / FPS);
         for (index, (&text, &((focused, over), since))) in
             texts.iter().zip(&self.entered).enumerate()
         {
@@ -119,7 +124,7 @@ impl ChoiceScreen {
                 self.layers.push(Layer {
                     scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
                     offset: [(x + left) * SCALE, (y + top).mul_add(SCALE, TOP)],
-                    opacity: Tween::constant(placed.opacity * OPACITY),
+                    opacity: Tween::constant(placed.opacity * opacity),
                     blend: if placed.add {
                         Blend::Screen
                     } else {
@@ -128,14 +133,21 @@ impl ChoiceScreen {
                     content: picture.content,
                 });
             }
+            self.shown.get_or_insert(frame);
             self.labels.push(Label {
                 text: text.to_owned(),
                 rect: display_box(x, y),
                 colour: if focused { RED } else { WHITE },
-                opacity: OPACITY,
+                opacity,
             });
         }
         &self.layers
+    }
+
+    /// Forgets the drawn choice, so the next one fades in from its own first frame.
+    pub fn close(&mut self) {
+        self.shown = None;
+        self.labels.clear();
     }
 
     /// The option of a choice of `count` whose button holds display point `x`, `y`.
@@ -147,6 +159,11 @@ impl ChoiceScreen {
             (left..right).contains(&x) && (top..bottom).contains(&y)
         })
     }
+}
+
+/// The options' alpha `seconds` into their fade in.
+fn fade_in(seconds: f32) -> f32 {
+    crate::message_window::out_expo(seconds / FADE_SECONDS).min(1.0)
 }
 
 /// Option `index`'s top-left on the page in a stack of `count`, truncated as the PC's `0x571140` does.
@@ -182,7 +199,18 @@ const fn to_f32_usize(value: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChoiceScreen, place};
+    use super::{ChoiceScreen, fade_in, place};
+
+    #[test]
+    fn options_fade_in_on_the_pcs_out_expo() {
+        for (seconds, pc) in [(0.308, 0.987_001_3), (0.448, 0.998_99), (0.608, 1.0)] {
+            let got = fade_in(seconds);
+            assert!(
+                (got - pc).abs() < 1e-5,
+                "{seconds} s: {got} vs the PC's {pc}"
+            );
+        }
+    }
 
     #[test]
     fn two_options_stack_to_end_at_400_and_hit_their_own_boxes() {

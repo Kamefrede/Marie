@@ -1095,7 +1095,7 @@ impl<'a> Engine<'a> {
             );
             self.scene.layers.extend_from_slice(shown);
         } else {
-            self.choice_screen.labels.clear();
+            self.choice_screen.close();
         }
     }
 
