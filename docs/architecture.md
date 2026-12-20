@@ -473,7 +473,7 @@ The trace is JSON Lines, one event per line. A hand-rolled writer writes it on b
 DLL takes a dependency for it. The header line names the producer, inputs and mode. Every other line is one event.
 
 ```
-{"v":1,"producer":"marie|pc-ref","mode":"normal|compare","title":"dies-irae","edition":"data4","exec_sha":"a2f352d3…","build":"<git or exe sha>","start":"save:<hash>"}
+{"v":1,"producer":"marie|pc-ref","mode":"normal|compare","title":"dies-irae","edition":"data4","exec_sha":"a2f352d3…","build":"<git or exe sha>","start":"label:<name>|save:<file>"}
 {"seq":812,"t":51233,"rt":12808,"f":1537,"k":"tag","name":"effect","attrs":{"time":"500","type":"overlap"}}
 ```
 

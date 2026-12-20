@@ -846,7 +846,7 @@ fn run(
         .as_ref()
         .map(|(path, times)| drawlist::Recorder::new(path, times.clone()))
         .transpose()?;
-    let mut writer = trace_writer(&exec, out)?;
+    let mut writer = trace_writer(&exec, out, &start_point(options))?;
     let mut engine = start(&exec, white, options, &mut loader)?;
     let mut save_at = options.save_at.clone();
     let mut frames = frames_csv(out)?;
@@ -1069,7 +1069,17 @@ fn start<'a>(
     Ok(engine)
 }
 
-fn trace_writer(exec: &Exec, out: &Path) -> Result<Writer<BufWriter<File>>, String> {
+/// Where the run starts, as the trace header's `start`: `save:<file name>` with `--load`, `label:<name>` with `--label`,
+/// else first boot's `label:main`. `tools drawlist-diff` anchors only traces that start at the same point.
+fn start_point(options: &Options) -> String {
+    if let Some(save) = &options.load {
+        let name = save.file_name().unwrap_or(save.as_os_str());
+        return format!("save:{}", name.to_string_lossy());
+    }
+    format!("label:{}", options.label.as_deref().unwrap_or("main"))
+}
+
+fn trace_writer(exec: &Exec, out: &Path, start: &str) -> Result<Writer<BufWriter<File>>, String> {
     let path = out.join("trace.jsonl");
     let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let data_len = exec.data.len().to_string();
@@ -1082,7 +1092,7 @@ fn trace_writer(exec: &Exec, out: &Path) -> Result<Writer<BufWriter<File>>, Stri
             ("edition", "data4"),
             ("archives", "data4.dat"),
             ("vm_data_len", &data_len),
-            ("start", "label:main"),
+            ("start", start),
         ],
     ))
 }

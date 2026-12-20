@@ -1,4 +1,4 @@
-//! `tools drawlist-diff [--times] [--all] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>`: compares the PC recorder's draw list with
+//! `tools drawlist-diff [--times] [--all] [--trace <marie trace.jsonl> [--partial]] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>`: compares the PC recorder's draw list with
 //! marie's `--drawlist` records (research/drawlist.md), quad by quad.
 //!
 //! The PC's draws are typed by the path that issued them (research/drawlist.md "What the PC draws"): `picture`,
@@ -22,6 +22,12 @@
 //! A PC frame with a `tween_tick` (the recorder logs the PC's tween pass in draw-list runs) takes that pass's update
 //! time, base + now, instead of its `Present` ms: the PC evaluates every tween of the frame at that time.
 //! `--all` prints every difference span, not only the first [`SHOWN`].
+//!
+//! Anchoring needs both runs to start at the same point ([`same_start`]): the PC at its `label_jump` label, else
+//! `main`; marie at its trace header's `start`. A slice from the middle of a run embeds its common calls anywhere in a
+//! whole run, and the longest common subsequence picks the embedding with most matches, not the true one (ef-19:
+//! a trace from a save paired its tags with the PC's tags of another scene). The diff refuses such a pair; `--partial`
+//! compares it anyway, for a deliberate partial comparison.
 //!
 //! A movie draw is named `movie:<file>@<frame>` on both sides; the PC's frame is the `dl_movie` count logged just
 //! before the draw. Two frames of one file differ as one finding, marie's frame minus the PC's, so a steady offset
@@ -135,6 +141,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
                 || line.contains(DIALOG_OPEN)
                 || line.contains(EF_TAG)
                 || line.contains("\"mask_tick\"")
+                || line.contains("\"label_jump\"")
         })
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect())
@@ -448,8 +455,33 @@ impl PcCalls {
     }
 }
 
-/// The PC's frames, and its script calls ([`PcCalls`]).
-fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
+/// The PC run's frames, its script calls ([`PcCalls`]) and where it starts: `label:` the label the recorder plays at the
+/// scenario start (`label_jump`), else first boot's `main`.
+#[derive(Default)]
+struct PcRun {
+    frames: Vec<Frame>,
+    calls: Vec<PcCall>,
+    start: String,
+}
+
+fn read_pc(path: &Path) -> Result<PcRun, String> {
+    let events = read_lines(path)?;
+    let start = events
+        .iter()
+        .find(|event| event["ev"] == "label_jump")
+        .map_or_else(
+            || "label:main".to_owned(),
+            |jump| format!("label:{}", jump["label"].as_str().unwrap_or("")),
+        );
+    let (frames, calls) = pc_frames(events);
+    Ok(PcRun {
+        frames,
+        calls,
+        start,
+    })
+}
+
+fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     let mut glyph_quads: BTreeMap<(i64, i64), Value> = BTreeMap::new();
     let mut windows: BTreeMap<String, Value> = BTreeMap::new();
     let mut transforms: BTreeMap<i64, Transform> = BTreeMap::new();
@@ -458,7 +490,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
     let mut frames = Vec::new();
     let mut calls = PcCalls::default();
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
-    for event in read_lines(path)? {
+    for event in events {
         let frame = event["frame"].as_i64().unwrap_or(-1);
         match event["ev"].as_str() {
             Some("script_call") => calls.call(event["name"].as_str().unwrap_or("").to_owned()),
@@ -548,7 +580,7 @@ fn read_pc(path: &Path) -> Result<(Vec<Frame>, Vec<PcCall>), String> {
             }
         })
         .collect();
-    Ok((frames, calls.calls))
+    (frames, calls.calls)
 }
 
 /// One PC draw as a quad: `next_movie` names a movie draw, `glyph_quad` finds a glyph draw's `dl_quad` by its order.
@@ -844,11 +876,21 @@ struct Anchor {
     window: bool,
 }
 
-/// Marie's script calls and `<ef>` tags from its `trace.jsonl`: name, engine time in us, and the last label entered before the call.
-/// The time is the call's frame's exact one: the trace's `t` is cut to a whole ms.
-fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
+/// One of marie's calls: name, engine time in us, the label entered last before it.
+type MarieCall = (String, i64, String);
+
+/// Marie's run from its `trace.jsonl`: where it starts (the header's `start`), and its script calls and `<ef>` tags:
+/// name, engine time in us, and the last label entered before the call. The time is the call's frame's exact one: the
+/// trace's `t` is cut to a whole ms.
+fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let start = text
+        .lines()
+        .next()
+        .and_then(|line| serde_json::from_str::<Value>(line).ok())
+        .and_then(|header| header["start"].as_str().map(str::to_owned))
+        .ok_or_else(|| format!("{}: its header names no start", path.display()))?;
     let mut label = String::new();
     let mut calls = Vec::new();
     for event in text
@@ -878,7 +920,27 @@ fn read_marie_calls(path: &Path) -> Result<Vec<(String, i64, String)>, String> {
         calls.push((call, us, label.clone()));
     }
     calls.sort_by_key(|call| call.1);
-    Ok(calls)
+    Ok((start, calls))
+}
+
+/// Refuses to anchor two runs that start at different points, unless `partial` asks for it.
+fn same_start(pc: (&str, &Path), marie: (&str, &Path), partial: bool) -> Result<(), String> {
+    if pc.0 == marie.0 {
+        return Ok(());
+    }
+    let message = format!(
+        "the runs start at different points: PC {} ({}), marie {} ({}); their anchors would pair calls of unrelated \
+         parts. Run marie from the PC's start (--label), or pass --partial to compare a deliberate part",
+        pc.0,
+        pc.1.display(),
+        marie.0,
+        marie.1.display()
+    );
+    if !partial {
+        return Err(message);
+    }
+    eprintln!("--partial: {message}");
+    Ok(())
 }
 
 /// Calls whose time differs by design, so they anchor nothing: the PC's `_ms_out` blocks until the segment's reveal
@@ -1249,12 +1311,25 @@ struct Loaded {
     anchors: Vec<Anchor>,
 }
 
-fn load(pc_path: &Path, marie_path: &Path, trace: Option<&Path>) -> Result<Loaded, String> {
-    let (mut pc, pc_calls) = read_pc(pc_path)?;
+fn load(
+    pc_path: &Path,
+    marie_path: &Path,
+    trace: Option<&Path>,
+    partial: bool,
+) -> Result<Loaded, String> {
+    let PcRun {
+        frames: mut pc,
+        calls: pc_calls,
+        start: pc_start,
+    } = read_pc(pc_path)?;
     let mut marie = read_marie(marie_path)?;
     pc.iter_mut().chain(&mut marie).for_each(drop_hidden);
     let anchors = match trace {
-        Some(trace) => anchors(&pc_calls, &read_marie_calls(trace)?),
+        Some(trace) => {
+            let (marie_start, marie_calls) = read_marie_calls(trace)?;
+            same_start((&pc_start, pc_path), (&marie_start, trace), partial)?;
+            anchors(&pc_calls, &marie_calls)
+        }
         None => Vec::new(),
     };
     Ok(Loaded { pc, marie, anchors })
@@ -1266,8 +1341,9 @@ fn run(
     trace: Option<&Path>,
     offset: Option<i64>,
     all: bool,
+    partial: bool,
 ) -> Result<(), String> {
-    let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace)?;
+    let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace, partial)?;
     let pairs = aligned(&pc, &marie, &anchors, offset)?;
     let mut spans: BTreeMap<String, Vec<Span>> = BTreeMap::new();
     let mut gaps: Vec<i64> = Vec::new();
@@ -1388,6 +1464,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let mut args = args;
     let mut times_only = false;
     let mut all = false;
+    let mut partial = false;
     let mut offset = None;
     let mut trace: Option<&str> = None;
     loop {
@@ -1400,6 +1477,10 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 all = true;
                 args = rest;
             }
+            [flag, rest @ ..] if flag == "--partial" => {
+                partial = true;
+                args = rest;
+            }
             [flag, path, rest @ ..] if flag == "--trace" => {
                 trace = Some(path);
                 args = rest;
@@ -1410,7 +1491,13 @@ pub fn main(args: &[String]) -> Result<(), String> {
                 args = rest;
             }
             [pc, marie] if times_only => {
-                return times(Path::new(pc), Path::new(marie), trace.map(Path::new), offset);
+                return times(
+                    Path::new(pc),
+                    Path::new(marie),
+                    trace.map(Path::new),
+                    offset,
+                    partial,
+                );
             }
             [pc, marie] => {
                 return run(
@@ -1419,10 +1506,11 @@ pub fn main(args: &[String]) -> Result<(), String> {
                     trace.map(Path::new),
                     offset,
                     all,
+                    partial,
                 );
             }
             _ => return Err(
-                "usage: tools drawlist-diff [--times] [--all] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>"
+                "usage: tools drawlist-diff [--times] [--all] [--trace <marie trace.jsonl> [--partial]] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>"
                     .to_owned(),
             ),
         }
@@ -1437,8 +1525,9 @@ fn times(
     marie_path: &Path,
     trace: Option<&Path>,
     offset: Option<i64>,
+    partial: bool,
 ) -> Result<(), String> {
-    let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace)?;
+    let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace, partial)?;
     let list = paired_times(&pc, &aligned(&pc, &marie, &anchors, offset)?);
     println!("{}", list.join(","));
     Ok(())
@@ -1505,7 +1594,9 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":3}"#,
             ],
         );
-        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
         let marie_frames = read_marie(&marie).unwrap_or_default();
         let findings = diff_frame(&pc_frames[1], &marie_frames[0]);
         assert_eq!(
@@ -1540,7 +1631,9 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":2}"#,
             ],
         );
-        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
         let marie_frames = read_marie(&marie).unwrap_or_default();
         assert_eq!(
             diff_frame(&pc_frames[1], &marie_frames[0]),
@@ -1575,7 +1668,7 @@ mod tests {
             )
         };
         let findings = |marie_path: &Path| {
-            let Loaded { pc, marie, .. } = load(&pc, marie_path, None).unwrap_or_default();
+            let Loaded { pc, marie, .. } = load(&pc, marie_path, None, false).unwrap_or_default();
             diff_frame(&pc[0], &marie[0])
         };
         assert_eq!(
@@ -1613,7 +1706,9 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
             ],
         );
-        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
         let marie_frames = read_marie(&marie).unwrap_or_default();
         let kinds = |frame: &Frame| frame.quads.iter().map(|quad| quad.kind).collect::<Vec<_>>();
         assert_eq!(kinds(&pc_frames[0]), [Kind::Clear, Kind::Movie]);
@@ -1658,6 +1753,7 @@ mod tests {
         let trace = write(
             "trace-anchor.jsonl",
             &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
                 r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
                 r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
                 r#"{"seq":2,"t":0,"f":0,"k":"dialog_call","name":"setFocus"}"#,
@@ -1670,7 +1766,7 @@ mod tests {
             pc: pc_frames,
             marie: marie_frames,
             anchors,
-        } = load(&pc, &marie, Some(&trace)).unwrap_or_default();
+        } = load(&pc, &marie, Some(&trace), false).unwrap_or_default();
         assert_eq!(
             diff_frame(&pc_frames[0], &marie_frames[0]),
             Vec::<String>::new()
@@ -1713,7 +1809,7 @@ mod tests {
             pc: pc_frames,
             marie: marie_frames,
             ..
-        } = load(&pc, &marie, None).unwrap_or_default();
+        } = load(&pc, &marie, None, false).unwrap_or_default();
         assert_eq!(
             diff_frame(&pc_frames[0], &marie_frames[0]),
             ["picture 0 (dzi:a.dzi#0): fill 0x04ffffff vs PC 0x03ffffff: a+1 r+0 g+0 b+0"]
@@ -1748,6 +1844,7 @@ mod tests {
         let trace = write(
             "trace-ef.jsonl",
             &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
                 r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
                 r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
                 r#"{"seq":2,"t":1000,"f":30,"k":"tag","name":"ef","attrs":{"src":"effect1"}}"#,
@@ -1758,7 +1855,7 @@ mod tests {
             pc: pc_frames,
             marie: marie_frames,
             anchors,
-        } = load(&pc, &marie, Some(&trace)).unwrap_or_default();
+        } = load(&pc, &marie, Some(&trace), false).unwrap_or_default();
         assert_eq!(anchors.len(), 2);
         let pairs = aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default();
         assert_eq!(
@@ -1800,7 +1897,9 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
             ],
         );
-        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
         let marie_frames = read_marie(&marie).unwrap_or_default();
         let textures: Vec<&str> = marie_frames[0]
             .quads
@@ -1834,7 +1933,7 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":2,"ms":1020}"#,
             ],
         );
-        let (frames, calls) = read_pc(&pc).unwrap_or_default();
+        let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
         let times: Vec<i64> = frames.iter().map(|frame| frame.us).collect();
         assert_eq!(times, [990_000, 1_001_000, 1_020_000]);
         assert_eq!(
@@ -1875,7 +1974,7 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":3,"ms":1517}"#,
             ],
         );
-        let (_, calls) = read_pc(&pc).unwrap_or_default();
+        let PcRun { calls, .. } = read_pc(&pc).unwrap_or_default();
         let names: Vec<(&str, usize)> = calls
             .iter()
             .map(|call| (call.name.as_str(), call.frame))
@@ -1903,7 +2002,7 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":1807,"ms":119829185}"#,
             ],
         );
-        let (_, calls) = read_pc(&pc).unwrap_or_default();
+        let PcRun { calls, .. } = read_pc(&pc).unwrap_or_default();
         let call = |us, frame| PcCall {
             name: "<ef effect2>".to_owned(),
             us,
@@ -1929,7 +2028,7 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
             ],
         );
-        let (frames, _) = read_pc(&pc).unwrap_or_default();
+        let PcRun { frames, .. } = read_pc(&pc).unwrap_or_default();
         let quads: Vec<(Kind, Option<[f64; 4]>, Option<u32>)> = frames[0]
             .quads
             .iter()
@@ -1975,7 +2074,9 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
             ],
         );
-        let (pc_frames, _) = read_pc(&pc).unwrap_or_default();
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
         let marie_frames = read_marie(&marie).unwrap_or_default();
         assert_eq!(marie_frames[0].quads[0].kind, Kind::Effect);
         assert_eq!(
@@ -2059,13 +2160,18 @@ mod tests {
         let marie = write(
             "sweep-marie.jsonl",
             &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
                 r#"{"seq":0,"t":33,"f":1,"k":"label","name":"scene"}"#,
                 r#"{"seq":1,"t":33,"f":1,"k":"call","name":"_cg"}"#,
                 r#"{"seq":2,"t":33,"f":1,"k":"sweep","start_us":333333}"#,
             ],
         );
-        let (frames, pc_calls) = read_pc(&pc).unwrap_or_default();
-        let marie_calls = read_marie_calls(&marie).unwrap_or_default();
+        let PcRun {
+            frames,
+            calls: pc_calls,
+            ..
+        } = read_pc(&pc).unwrap_or_default();
+        let marie_calls = read_marie_calls(&marie).unwrap_or_default().1;
         let found = anchors(&pc_calls, &marie_calls);
         let at = |us| Frame {
             us,
@@ -2102,13 +2208,18 @@ mod tests {
         let marie = write(
             "window-marie.jsonl",
             &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
                 r#"{"seq":0,"t":33,"f":1,"k":"label","name":"scene"}"#,
                 r#"{"seq":1,"t":33,"f":1,"k":"call","name":"_ms_clear"}"#,
                 r#"{"seq":2,"t":33,"f":1,"k":"window","start_us":33333,"shown":false}"#,
             ],
         );
-        let (frames, pc_calls) = read_pc(&pc).unwrap_or_default();
-        let found = anchors(&pc_calls, &read_marie_calls(&marie).unwrap_or_default());
+        let PcRun {
+            frames,
+            calls: pc_calls,
+            ..
+        } = read_pc(&pc).unwrap_or_default();
+        let found = anchors(&pc_calls, &read_marie_calls(&marie).unwrap_or_default().1);
         let at = |us| Frame {
             us,
             ..Frame::default()
@@ -2194,5 +2305,59 @@ mod tests {
                 anchor(3_000_000, 14, 12_000_000)
             ]
         );
+    }
+
+    /// A marie trace from a save against a PC run from a label (ef-19's late diff), or from another label, is refused
+    /// with both start points named; `--partial` compares it anyway, and runs from one label anchor as before.
+    #[test]
+    fn runs_from_different_start_points_are_refused() {
+        let pc = write(
+            "start-pc.jsonl",
+            &[
+                r#"{"ev":"label_jump","label":"scene"}"#,
+                r#"{"ev":"script_call","name":"_cg"}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let pc_boot = write(
+            "start-pc-boot.jsonl",
+            &[
+                r#"{"ev":"script_call","name":"_cg"}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let marie = write(
+            "start-marie.jsonl",
+            &[r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":0}"#],
+        );
+        let trace = |name: &str, start: &str| {
+            write(
+                name,
+                &[
+                    &format!(r#"{{"v":1,"producer":"marie","start":"{start}"}}"#),
+                    r#"{"seq":0,"t":0,"f":0,"k":"call","name":"_cg"}"#,
+                ],
+            )
+        };
+        let from_save = trace("start-save.jsonl", "save:late.sav");
+        let from_label = trace("start-label.jsonl", "label:scene");
+        let from_boot = trace("start-boot.jsonl", "label:main");
+        let headerless = write(
+            "start-headerless.jsonl",
+            &[r#"{"seq":0,"t":0,"f":0,"k":"call","name":"_cg"}"#],
+        );
+        let refused = |pc: &Path, trace: &Path| load(pc, &marie, Some(trace), false).err();
+
+        let error = refused(&pc, &from_save).unwrap_or_default();
+        assert!(error.contains("PC label:scene"), "{error}");
+        assert!(error.contains("marie save:late.sav"), "{error}");
+        assert!(refused(&pc, &from_boot).is_some());
+        assert!(refused(&pc_boot, &from_label).is_some());
+        assert!(refused(&pc, &headerless).is_some());
+
+        assert_eq!(refused(&pc, &from_label), None);
+        assert_eq!(refused(&pc_boot, &from_boot), None);
+        let partial = load(&pc, &marie, Some(&from_save), true).unwrap_or_default();
+        assert_eq!(partial.anchors.len(), 1);
     }
 }
