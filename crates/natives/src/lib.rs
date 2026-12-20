@@ -161,6 +161,9 @@ pub enum Command {
         ms: u32,
         vertical: bool,
     },
+    /// `<ef src=…>`: the screen is captured and effect SVG `src` (`$` in it names the capture) plays over it once.
+    /// **Assumed**: the script does not wait for it (the PC's wait is not read).
+    Effect { src: String },
 }
 
 /// Something the natives saw and the scene does not take yet.
@@ -364,6 +367,12 @@ impl<'a> Natives<'a> {
                 None => self.count(Unknown::Tag("message without color".to_owned()), sink),
             },
             "shake" => return self.shake(attr("src").unwrap_or_default(), sink),
+            "ef" => match attr("src").filter(|src| !src.is_empty()) {
+                Some(src) => self.commands.push(Command::Effect {
+                    src: src.to_owned(),
+                }),
+                None => self.count(Unknown::Tag("ef without src".to_owned()), sink),
+            },
             "layercamera" => self.layer_camera(&attrs, sink),
             _ => self.count(Unknown::Tag(name.to_owned()), sink),
         }

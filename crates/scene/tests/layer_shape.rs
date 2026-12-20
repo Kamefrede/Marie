@@ -6,6 +6,7 @@ fn corners(layer: Layer) -> [[f32; 2]; 4] {
         white: TextureId(0),
         layers: vec![layer],
         overlap: None,
+        effect: None,
     };
     scene.frame(0).passes[0].quads[0].corners
 }
@@ -72,6 +73,7 @@ fn a_padded_edge_tile_draws_only_over_its_picture() {
             blend: Blend::Alpha,
         }],
         overlap: None,
+        effect: None,
     };
     let quad = &scene.frame(0).passes[0].quads[0];
     assert_eq!(
@@ -97,6 +99,7 @@ fn a_layer_under_one_alpha_step_draws_nothing() {
                 blend: Blend::Alpha,
             }],
             overlap: None,
+            effect: None,
         };
         scene.frame(0).passes[0].quads.len()
     };
@@ -125,6 +128,7 @@ fn alpha_is_truncated_to_the_byte_the_pc_draws() {
             blend: Blend::Alpha,
         }],
         overlap: None,
+        effect: None,
     };
     let alpha = scene.frame(0).passes[0].quads[0].colour[3];
     assert!(alpha.mul_add(255.0, -2.0).abs() < 1e-4, "{alpha}");

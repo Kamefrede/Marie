@@ -89,7 +89,8 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::Voice { .. }
         | Command::Se { .. }
         | Command::SeStop { .. }
-        | Command::Shake { .. } => return,
+        | Command::Shake { .. }
+        | Command::Effect { .. } => return,
     };
     standing.push(snapped);
 }

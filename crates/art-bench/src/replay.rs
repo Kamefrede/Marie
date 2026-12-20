@@ -91,6 +91,7 @@ where
             blend: gfx::Blend::Alpha,
         }],
         overlap: None,
+        effect: None,
     };
     scene.begin_overlap(
         frame_time(START_FRAME),

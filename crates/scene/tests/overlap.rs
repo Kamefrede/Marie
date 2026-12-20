@@ -18,6 +18,7 @@ fn change() -> Scene {
             blend: gfx::Blend::Alpha,
         }],
         overlap: None,
+        effect: None,
     };
     scene.begin_overlap(FRAME, 21 * FRAME, SLOT, Some(MASK));
     let tiles = vec![

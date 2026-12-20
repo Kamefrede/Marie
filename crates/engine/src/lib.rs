@@ -35,6 +35,8 @@ const LOOKAHEAD_PICTURES: usize = 16;
 /// `maliescenario` afresh (step 4's report: its trace shows none of `main@adv`'s natives after the dialog).
 const TITLE_DIALOG: u32 = 441;
 const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
+/// Its own slot, as an `<ef>` can still run when a `<cg>` captures the old picture.
+const EFFECT_SLOT: CaptureSlot = CaptureSlot(1);
 /// The display's picture area: 540 px tall, 2 px below the top (architecture §2.5, an assumption).
 const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
@@ -566,6 +568,8 @@ pub struct Engine<'a> {
     pub message_window: MessageWindow,
     /// The running `<shake>`, if any.
     pub shake: Option<Shake>,
+    /// The running `<ef>`, if any.
+    effect: Option<Effect>,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
 }
@@ -590,6 +594,44 @@ pub struct Window {
     pub hidden: bool,
     pub color: Option<String>,
 }
+
+/// An `<ef>` effect SVG playing over the display captured at `start`, until its last animation ends at `end`.
+struct Effect {
+    screen: Screen,
+    start: Micros,
+    end: Micros,
+}
+
+impl Effect {
+    /// The effect's layers at `time`: the SVG's root fills the display, and each `$` image is the capture.
+    fn layers(&self, time: Micros) -> Vec<Layer> {
+        let seconds = to_f32(time.saturating_sub(self.start) / 1000) / 1000.0;
+        let display = [gfx::WIDTH, gfx::HEIGHT].map(|length| to_f32(u64::from(length)));
+        let unit = [0, 1].map(|axis| display[axis] / self.screen.size[axis]);
+        scene::screen::play(&self.screen, seconds)
+            .into_iter()
+            .filter(|placed| placed.paint == scene::screen::Paint::Picture(EFFECT_CAPTURE))
+            .map(|placed| {
+                let [left, top, right, bottom] = placed.rect;
+                Layer {
+                    content: Content::Capture(EFFECT_SLOT),
+                    scale: [(right - left) * unit[0], (bottom - top) * unit[1]],
+                    offset: [left * unit[0], top * unit[1]],
+                    opacity: Tween::constant(placed.opacity),
+                    // The PC draws the effect's `Add` additively ([1,5,2,1], ef-8), not as the title's screen.
+                    blend: if placed.add {
+                        gfx::Blend::Add
+                    } else {
+                        gfx::Blend::Alpha
+                    },
+                }
+            })
+            .collect()
+    }
+}
+
+/// The href an effect SVG names the captured display by.
+const EFFECT_CAPTURE: &str = "$";
 
 /// A screen shake of `amplitude` PC pixels from engine time `start` for `duration`, on y when `vertical`, else on x.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -670,6 +712,7 @@ impl<'a> Engine<'a> {
                 white,
                 layers: Vec::new(),
                 overlap: None,
+                effect: None,
             },
             frame: 0,
             resume_at: None,
@@ -715,6 +758,7 @@ impl<'a> Engine<'a> {
             window: Window::default(),
             message_window: MessageWindow::default(),
             shake: None,
+            effect: None,
             times: StepTimes::default(),
         })
     }
@@ -931,6 +975,7 @@ impl<'a> Engine<'a> {
         } else {
             self.choice_screen.labels.clear();
         }
+        self.scene.effect = self.running_effect(time);
         let list = self.scene.frame(time);
         self.times.draw_us = micros(drawing.elapsed());
         self.frame += 1;
@@ -1242,6 +1287,9 @@ impl<'a> Engine<'a> {
                 Command::MessageFrame { src: Some(src), .. } => {
                     let _ = pictures.screen(&message_window::svg_path(src));
                     continue;
+                }
+                Command::Effect { src } => {
+                    pictures.story_svg(screen::split_query(src).0).map(|_| None)
                 }
                 Command::Layer { src: None, .. }
                 | Command::LayerClear
@@ -1601,6 +1649,60 @@ impl<'a> Engine<'a> {
         true
     }
 
+    /// The running `<ef>`'s capture and layers at `time`, dropping it once its last animation has ended.
+    fn running_effect(&mut self, time: Micros) -> Option<scene::Effect> {
+        self.effect.take_if(|effect| time >= effect.end);
+        self.effect.as_ref().map(|effect| scene::Effect {
+            slot: EFFECT_SLOT,
+            start: effect.start,
+            layers: effect.layers(time),
+        })
+    }
+
+    /// Starts effect SVG `src` over the display as this frame draws it, once the SVG is read.
+    fn effect(&mut self, src: &str, time: Micros, pictures: &mut impl Pictures) -> bool {
+        let (name, query) = screen::split_query(src);
+        let text = match pictures.story_svg(name) {
+            Ok(None) => return false,
+            Ok(Some(Found::Svg { text, .. })) => text,
+            Ok(Some(Found::Flat)) => {
+                self.missing
+                    .push((self.frame, format!("effect {name}: not an animated SVG")));
+                return true;
+            }
+            Err(error) => {
+                self.missing
+                    .push((self.frame, format!("effect {name}: {error}")));
+                return true;
+            }
+        };
+        let bound = match query {
+            Some(query) => screen::bind(&text, query),
+            None => text,
+        };
+        let parsed = match screen::parse(&bound) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.missing
+                    .push((self.frame, format!("effect {name}: {error}")));
+                return true;
+            }
+        };
+        let seconds = animations_end(&parsed.nodes);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "an effect lasts seconds"
+        )]
+        let length = (seconds * 1_000_000.0).round() as Micros;
+        self.effect = Some(Effect {
+            screen: parsed,
+            start: time,
+            end: time + length,
+        });
+        true
+    }
+
     /// Applies a window or screen command: the message window's look or a screen shake.
     fn stage(&mut self, command: &Command, time: Micros) -> bool {
         match command.clone() {
@@ -1741,6 +1843,7 @@ impl<'a> Engine<'a> {
                 true
             }
             Command::Layer { .. } => self.layer(&command, time, pictures, sink),
+            Command::Effect { src } => self.effect(src, time, pictures),
             Command::Char { .. } => self.chara(&command, time, pictures),
             Command::Cg {
                 src,
@@ -1822,6 +1925,7 @@ impl<'a> Engine<'a> {
             | Command::MessageFrame { .. }
             | Command::MessageColor { .. }
             | Command::Shake { .. }
+            | Command::Effect { .. }
             | Command::Se { .. }
             | Command::Sound { .. }
             | Command::MusicStop { .. }
@@ -1913,6 +2017,27 @@ fn images(nodes: &[screen::Node], hrefs: &mut Vec<String>) {
             _ => {}
         }
     }
+}
+
+/// When the last animation in `nodes` that does not repeat ends, in seconds from the start.
+fn animations_end(nodes: &[screen::Node]) -> f32 {
+    let end = |animate: &screen::Animate| {
+        if animate.repeat {
+            0.0
+        } else {
+            animate.begin + animate.dur
+        }
+    };
+    nodes
+        .iter()
+        .map(|node| match &node.kind {
+            screen::Kind::Group { children, .. } => animations_end(children),
+            screen::Kind::Use { animations, .. } => animations_end(animations),
+            screen::Kind::Opacity(animate) | screen::Kind::Scale(animate) => end(animate),
+            screen::Kind::Translate { x, y, .. } => end(x).max(end(y)),
+            _ => 0.0,
+        })
+        .fold(0.0, f32::max)
 }
 
 /// Drops the trace events of a lookahead run: the script has not reached them yet.

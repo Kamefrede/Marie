@@ -97,6 +97,8 @@ pub enum Content {
         length: Micros,
         once: bool,
     },
+    /// The display as a capture slot holds it, over the unit square.
+    Capture(CaptureSlot),
 }
 
 /// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
@@ -132,7 +134,7 @@ impl Layer {
         match &self.content {
             Content::Picture(tiles) => tiles,
             Content::Movie { tile, .. } => core::slice::from_ref(tile),
-            Content::Fill { .. } => &[],
+            Content::Fill { .. } | Content::Capture(_) => &[],
         }
     }
 
@@ -207,6 +209,15 @@ pub struct Overlap {
     pub old: Vec<Layer>,
 }
 
+/// An `<ef>` effect: the display, captured into `slot` on the frame at `start`, drawn by `layers` over everything else.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Effect {
+    pub slot: CaptureSlot,
+    pub start: Micros,
+    /// Bottom first; [`Content::Capture`] layers sample the capture.
+    pub layers: Vec<Layer>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     /// A white texture, tinted to draw [`Content::Fill`].
@@ -214,6 +225,7 @@ pub struct Scene {
     /// Bottom first.
     pub layers: Vec<Layer>,
     pub overlap: Option<Overlap>,
+    pub effect: Option<Effect>,
 }
 
 impl Scene {
@@ -261,7 +273,7 @@ impl Scene {
                     let clock = if once { clock.min(end) } else { clock };
                     Some((tile.texture, clock, once))
                 }
-                Content::Fill { .. } | Content::Picture(_) => None,
+                Content::Fill { .. } | Content::Picture(_) | Content::Capture(_) => None,
             })
             .collect()
     }
@@ -269,6 +281,29 @@ impl Scene {
     /// The draw list for frame time `time`.
     #[must_use]
     pub fn frame(&self, time: Micros) -> DrawList {
+        let mut list = self.layers_frame(time);
+        let Some(effect) = self.effect.as_ref().filter(|effect| time >= effect.start) else {
+            return list;
+        };
+        let Some(display) = list.passes.pop() else {
+            return list;
+        };
+        if time == effect.start {
+            list.passes.push(Pass {
+                target: Target::Capture(effect.slot),
+                ..display.clone()
+            });
+        }
+        let mut display = display;
+        display
+            .quads
+            .extend(layer_quads(&effect.layers, self.white, time));
+        list.passes.push(display);
+        list
+    }
+
+    /// The draw list for frame time `time` without the effect.
+    fn layers_frame(&self, time: Micros) -> DrawList {
         let shown = |layers| Pass {
             target: Target::Display,
             clear: [0, 0, 0, 255],
@@ -404,6 +439,12 @@ fn layer_quads(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Quad> {
                     [r, g, b, pc_alpha(a * opacity)],
                 ));
             }
+            Content::Capture(slot) => quads.push(quad(
+                Source::Capture(*slot),
+                [0.0, 0.0, 1.0, 1.0],
+                place([0.0, 0.0, 1.0, 1.0]),
+                [1.0, 1.0, 1.0, pc_alpha(opacity)],
+            )),
             Content::Picture(_) | Content::Movie { .. } => {
                 quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));

@@ -37,6 +37,7 @@ fn runs_its_clock_from_the_layer_start_and_draws_one_quad() {
         white: TextureId(0),
         layers: vec![movie(100 * FRAME)],
         overlap: None,
+        effect: None,
     };
     assert_eq!(scene.movie_clocks(99 * FRAME), vec![(MOVIE, 0, false)]);
     assert_eq!(scene.movie_clocks(100 * FRAME), vec![(MOVIE, 0, false)]);
@@ -55,6 +56,7 @@ fn keeps_counting_while_an_overlap_replaces_it() {
         white: TextureId(0),
         layers: vec![movie(0)],
         overlap: None,
+        effect: None,
     };
     scene.begin_overlap(30 * FRAME, 30 * FRAME, CaptureSlot(0), None);
     assert_eq!(
@@ -72,6 +74,7 @@ fn a_movie_played_once_stops_its_clock_a_period_before_its_end() {
         white: TextureId(0),
         layers: vec![layer],
         overlap: None,
+        effect: None,
     };
     let held = 59 * FRAME - 1;
     assert_eq!(
