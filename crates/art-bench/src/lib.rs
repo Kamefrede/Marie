@@ -1,6 +1,7 @@
 //! The platform-free parts of the art benchmark, so the desktop tests run the same steps as the Vita.
 
 pub mod glyphs;
+pub mod mips;
 pub mod movie;
 pub mod pack;
 pub mod replay;

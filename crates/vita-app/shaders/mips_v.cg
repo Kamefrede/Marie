@@ -1,0 +1,8 @@
+void main(float2 aPosition, float2 aTexcoord,
+    out float4 vPosition : POSITION, out float2 vTexcoord : TEXCOORD0, out float vLevel : TEXCOORD1)
+{
+    vPosition = float4(aPosition, 0.0, 1.0);
+    vTexcoord = aTexcoord;
+    // art-bench's mips step draws 1600 px across 960: LOD log2(1600 / 960). The product would carry it per quad.
+    vLevel = 0.7369656;
+}

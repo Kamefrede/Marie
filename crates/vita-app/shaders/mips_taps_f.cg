@@ -1,0 +1,20 @@
+// Design C: level 1 is not stored. Each level-1 texel is the 2x2 box of level 0, which one bilinear tap at the
+// shared corner of the four texels returns; four of them rounded to 8 bits, as a stored level would be, then
+// filtered bilinearly and blended with level 0 by the LOD's fraction. Tiles are 256 texels, so level 1 is 128.
+float4 tap(sampler2D tex, float2 corner)
+{
+    return floor(tex2D(tex, corner / 128.0) * 255.0 + 0.5) / 255.0;
+}
+
+float4 main(float2 vTexcoord : TEXCOORD0, float vLevel : TEXCOORD1, uniform sampler2D tex) : COLOR
+{
+    float4 level0 = tex2D(tex, vTexcoord);
+    float2 cell = vTexcoord * 128.0 - 0.5;
+    float2 base = floor(cell);
+    float2 weight = cell - base;
+    float2 centre = base + 0.5;
+    float4 top = lerp(tap(tex, centre), tap(tex, centre + float2(1.0, 0.0)), weight.x);
+    float4 bottom = lerp(tap(tex, centre + float2(0.0, 1.0)), tap(tex, centre + float2(1.0, 1.0)), weight.x);
+    float4 level1 = lerp(top, bottom, weight.y);
+    return lerp(level0, level1, frac(vLevel));
+}

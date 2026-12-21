@@ -58,6 +58,13 @@
 //! - `inflate VARIANT SET CHUNK_BYTES BGM FILE...`: the `pack` step with the tiles inflated as `VARIANT` says
 //!   (`art_bench::pack::Inflate`): `tile` (as `pack`), `direct` (in place, the old product path), `staged`, `cached`, `direct-N` or `staged-N` (N workers).
 //!
+//! - `mips VARIANT LAYERS FRAMES`: the PC's picture softening at minification under each design (row 74): a
+//!   generated 1600x1200 picture in 256-texel BC1 tiles (`art_bench::mips`) drawn `LAYERS` deep, alpha-blended, at
+//!   960/1600 for `FRAMES` frames from an idle GPU each. `VARIANT` is `bilinear` (today), `trilinear` (design B,
+//!   the stored box level), `taps` (design C, five taps in the shader) or `levels` (B over a red level 0 and a
+//!   green level 1). Reports the p50 and p99 of recording a frame and of then waiting for the GPU to finish it, and
+//!   saves the last frame as `frame-STEP.ppm`.
+//!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
 #[cfg(target_os = "vita")]
@@ -68,6 +75,7 @@ mod vita {
 
     use std::sync::OnceLock;
 
+    use art_bench::mips;
     use art_bench::movie::{Playback, letterbox};
     use art_bench::pack::Inflate;
     use art_bench::scene::{
@@ -90,6 +98,9 @@ mod vita {
     const OUT: &str = "ux0:data/marie-bench/out";
     const VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_v.gxp");
     const FRAGMENT_GXP: &[u8] = include_bytes!("../../vita-app/shaders/open-shacccg/quad_f.gxp");
+    const MIPS_VERTEX_GXP: &[u8] = include_bytes!("../../vita-app/shaders/shacccg/mips_v.gxp");
+    const MIPS_GXP: &[u8] = include_bytes!("../../vita-app/shaders/shacccg/mips_f.gxp");
+    const MIPS_TAPS_GXP: &[u8] = include_bytes!("../../vita-app/shaders/shacccg/mips_taps_f.gxp");
     /// Texture memory for this many tile files per scene step; a 1600x2400 event picture has 70 at level 0.
     const MAX_TILE_FILES: usize = 80;
     /// Bench-prep files take archive numbers from here up, after the mounted archives.
@@ -175,6 +186,13 @@ mod vita {
                         files,
                     )
                 }
+                ["mips", variant, layers, frames] => mips_step(
+                    &mut renderer,
+                    &format!("frame-{index}.ppm"),
+                    mips::Variant::parse(variant)?,
+                    number(layers)?,
+                    number(frames)?,
+                ),
                 ["movie", file, seconds] => movie(&mut renderer, file, number(seconds)?),
                 ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
                 ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
@@ -279,6 +297,57 @@ mod vita {
             ms(t1 - t0),
             ms(percentile(&submit_us, 50)),
             ms(submit_us.last().copied().unwrap_or(0)),
+        ))
+    }
+
+    fn mips_step(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        frame_ppm: &str,
+        variant: mips::Variant,
+        layers: usize,
+        frames: u32,
+    ) -> Result<String, String> {
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let (renderer, _) = gpu(renderer).map_err(gxm)?;
+        let fragment = if variant == mips::Variant::Taps {
+            MIPS_TAPS_GXP
+        } else {
+            MIPS_GXP
+        };
+        let programs = renderer.programs(MIPS_VERTEX_GXP, fragment).map_err(gxm)?;
+        let mut memory = TextureMemory::new(mips::TILES * mips::TILE_BYTES).map_err(gxm)?;
+        let tiles = mips::build(variant, memory.bytes())?;
+        let layouts: Vec<(usize, u32, u32, TexelFormat)> = tiles
+            .iter()
+            .map(|tile| (tile.offset, mips::TILE, mips::TILE, TexelFormat::Bc1))
+            .collect();
+        let textures = renderer.textures_in(memory, &layouts).map_err(gxm)?;
+        let mut layer = Vec::with_capacity(tiles.len());
+        for (tile, &texture) in tiles.iter().zip(&textures) {
+            renderer
+                .sample(texture, Filter::Linear, variant.levels())
+                .map_err(gxm)?;
+            layer.push((renderer.quad(&tile.vertices).map_err(gxm)?, texture));
+        }
+        let draws = layer.repeat(layers);
+        let mut record_us = Vec::new();
+        let mut gpu_us = Vec::new();
+        for _ in 0..frames {
+            let (record, gpu) = renderer.timed_frame(programs, &draws).map_err(gxm)?;
+            record_us.push(record);
+            gpu_us.push(gpu);
+        }
+        let frame = renderer.finish();
+        renderer.release();
+        write_ppm(frame_ppm, &frame)?;
+        record_us.sort_unstable();
+        gpu_us.sort_unstable();
+        Ok(format!(
+            "\"kind\":\"mips\",\"layers\":{layers},\"quads\":{},\"frames\":{frames},\"record_p50_ms\":{},\"gpu_p50_ms\":{},\"gpu_p99_ms\":{},\"frame\":\"{frame_ppm}\"",
+            draws.len(),
+            ms(percentile(&record_us, 50)),
+            ms(percentile(&gpu_us, 50)),
+            ms(percentile(&gpu_us, 99)),
         ))
     }
 

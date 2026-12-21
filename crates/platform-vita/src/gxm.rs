@@ -14,7 +14,8 @@ use vitasdk_sys::{
     SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_TEXTURE_ADDR_CLAMP, SCE_GXM_TEXTURE_FILTER_LINEAR,
     SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
     SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
-    SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, SceDisplayFrameBuf, SceGxmBlendInfo, SceGxmColorSurface,
+    SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED,
+    SCE_GXM_TEXTURE_MIP_FILTER_ENABLED, SceDisplayFrameBuf, SceGxmBlendInfo, SceGxmColorSurface,
     SceGxmContext, SceGxmContextParams, SceGxmDepthStencilSurface, SceGxmFragmentProgram,
     SceGxmInitializeParams, SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams,
     SceGxmShaderPatcher, SceGxmShaderPatcherId, SceGxmShaderPatcherParams, SceGxmSyncObject,
@@ -32,7 +33,8 @@ use vitasdk_sys::{
     sceGxmShaderPatcherReleaseFragmentProgram, sceGxmShaderPatcherReleaseVertexProgram,
     sceGxmShaderPatcherUnregisterProgram, sceGxmSyncObjectCreate, sceGxmSyncObjectDestroy,
     sceGxmTerminate, sceGxmTextureInitLinear, sceGxmTextureInitSwizzled, sceGxmTextureSetMagFilter,
-    sceGxmTextureSetMinFilter, sceGxmTextureSetUAddrMode, sceGxmTextureSetVAddrMode,
+    sceGxmTextureSetMinFilter, sceGxmTextureSetMipFilter, sceGxmTextureSetMipmapCount,
+    sceGxmTextureSetUAddrMode, sceGxmTextureSetVAddrMode,
 };
 
 mod draw_list;
@@ -580,6 +582,56 @@ impl Renderer {
         }
         self.drawables.push(memory.block);
         Ok(ids)
+    }
+
+    /// Samples `texture` with `filter` both ways and between its first `levels` mip levels, which follow level 0 in
+    /// its memory, each half the last's size; one level turns mip filtering off.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an id from another renderer, or the failing SCE call.
+    pub fn sample(&mut self, texture: TextureId, filter: Filter, levels: u32) -> Result<(), Error> {
+        let texture = self
+            .textures
+            .get_mut(texture.0)
+            .ok_or(Error::Invalid("unknown texture"))?;
+        set_sampler(texture, filter)?;
+        let mip_filter = if levels > 1 {
+            SCE_GXM_TEXTURE_MIP_FILTER_ENABLED
+        } else {
+            SCE_GXM_TEXTURE_MIP_FILTER_DISABLED
+        };
+        let texture: *mut SceGxmTexture = texture;
+        // SAFETY: `texture` is an initialised texture borrowed mutably for the calls.
+        unsafe {
+            check(
+                "sceGxmTextureSetMipmapCount",
+                sceGxmTextureSetMipmapCount(texture, levels),
+            )?;
+            check(
+                "sceGxmTextureSetMipFilter",
+                sceGxmTextureSetMipFilter(texture, mip_filter),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Draws a frame like [`Renderer::frame`] from an idle GPU and display queue, and returns the microseconds spent
+    /// recording it and then waiting for the GPU to finish it: the second is the frame's GPU time plus the
+    /// submission latency.
+    ///
+    /// # Errors
+    /// As [`Renderer::frame`].
+    pub fn timed_frame(
+        &mut self,
+        programs: ProgramsId,
+        draws: &[(QuadId, TextureId)],
+    ) -> Result<(u64, u64), Error> {
+        self.wait_idle();
+        let started = crate::process_time_us();
+        self.scene(programs, draws, true)?;
+        let recorded = crate::process_time_us();
+        self.wait_gpu();
+        Ok((recorded - started, crate::process_time_us() - recorded))
     }
 
     /// Waits for the GPU, then frees every texture and quad; their ids become invalid.
