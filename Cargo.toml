@@ -29,11 +29,7 @@ debug = false
 [profile.release]
 panic = "abort"
 
-# For Vita3K runs only (`PROFILE=vita3k tools/vita-package.sh`); the product builds `release`. At opt-level 2 and up,
-# LLVM turns two saturating u64 adds in the Ogg demuxer into NEON `vqadd.u64`, which the Vita's Cortex-A9 runs but
-# Vita3K's CPU recompiler does not implement. The demuxer only walks page headers, so opt-level 1 costs nothing there.
+# For Vita3K runs only: `PROFILE=vita3k tools/vita-package.sh` adds the flags its CPU recompiler needs. The product builds
+# `release`.
 [profile.vita3k]
 inherits = "release"
-
-[profile.vita3k.package.symphonia-format-ogg]
-opt-level = 1
