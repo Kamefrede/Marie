@@ -105,6 +105,10 @@ fn hex(value: &Value) -> Option<u32> {
 /// (research/system-screens.md, "Text edge").
 const GLYPH_FILL_SHIFT: f64 = 1.0;
 
+/// How far apart, in each axis, two of one glyph's quads can sit in marie's list: its edge copies sit up to one unit
+/// either side of the fill, one 1280x720 pixel (scene `text::edged`). The next glyph starts further along.
+const GLYPH_EDGE_SPREAD: f64 = 2.0;
+
 fn floats<const N: usize>(value: &Value) -> Option<[f64; N]> {
     let list = value.as_array()?;
     let mut out = [0.0; N];
@@ -837,14 +841,20 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                     let texture = quad["texture"].as_str().unwrap_or("").to_owned();
                     let kind = marie_kind(&texture);
                     let fill = hex(&quad["fill"]);
-                    let next_same = drawn
-                        .get(index + 1)
-                        .is_some_and(|next| next["texture"].as_str() == Some(texture.as_str()));
-                    if kind == Kind::Glyph && next_same {
+                    let mut dest = floats::<4>(&quad["dest"]);
+                    let same_glyph_next = drawn.get(index + 1).is_some_and(|next| {
+                        let near =
+                            dest.zip(floats::<4>(&next["dest"]))
+                                .is_some_and(|(this, next)| {
+                                    (this[0] - next[0]).abs() <= GLYPH_EDGE_SPREAD
+                                        && (this[1] - next[1]).abs() <= GLYPH_EDGE_SPREAD
+                                });
+                        next["texture"].as_str() == Some(texture.as_str()) && near
+                    });
+                    if kind == Kind::Glyph && same_glyph_next {
                         edge = edge.or(fill);
                         continue;
                     }
-                    let mut dest = floats::<4>(&quad["dest"]);
                     if kind == Kind::Glyph {
                         dest = dest.map(|rect| rect.map(|edge| edge - GLYPH_FILL_SHIFT));
                     }
@@ -1778,6 +1788,58 @@ mod tests {
         );
         let pairs = aligned(&pc_frames, &marie_frames, &[], None).unwrap_or_default();
         assert_eq!(pairs, [(1, 0, String::new())]);
+    }
+
+    /// A letter drawn twice in a row ("ee") is two glyphs on one texture: marie's fill of the first is followed by the
+    /// second's edge copies, 13 px on, and is a glyph of its own (window-fade-13: 87 lines "only on the PC" were the
+    /// second letter folded away). With the second letter really missing, the PC's is still reported.
+    #[test]
+    fn a_doubled_letter_is_two_glyphs() {
+        let pc = write(
+            "pc-doubled.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":1000,"quads":0}"#,
+                r#"{"ev":"dl_quad","frame":1,"order":1,"dest":[488,115,501,130],"src":[0,0,13,15],"texture":"0x1","flags":"0x0","fill":"0xffffffff","fill_2":"0xffffffff","edge":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":1,"order":2,"call":"dipup","ret":"0x5172a3","quad":1,"blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_quad","frame":1,"order":3,"dest":[502,115,515,130],"src":[0,0,13,15],"texture":"0x1","flags":"0x0","fill":"0xffffffff","fill_2":"0xffffffff","edge":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":1,"order":4,"call":"dipup","ret":"0x5172a3","quad":3,"blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1100,"quads":2}"#,
+            ],
+        );
+        let letter = |x: f64, order: usize| {
+            [
+                format!(
+                    r#"{{"ev":"dl_quad","frame":0,"order":{order},"target":"display","dest":[{x},116,{},131],"src":[0,0,1,1],"texture":"glyph:101","fill":"0xff000000","blend":[1,5,6,1]}}"#,
+                    x + 13.0
+                ),
+                format!(
+                    r#"{{"ev":"dl_quad","frame":0,"order":{},"target":"display","dest":[{},116,{},131],"src":[0,0,1,1],"texture":"glyph:101","fill":"0xffffffff","blend":[1,5,6,1]}}"#,
+                    order + 1,
+                    x + 1.0,
+                    x + 14.0
+                ),
+            ]
+        };
+        let frame = r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":4}"#.to_owned();
+        let both: Vec<String> = letter(488.0, 0)
+            .into_iter()
+            .chain(letter(502.0, 2))
+            .chain([frame.clone()])
+            .collect();
+        let one: Vec<String> = letter(488.0, 0).into_iter().chain([frame]).collect();
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
+        let findings = |lines: &[String]| {
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let marie = read_marie(&write("marie-doubled.jsonl", &lines)).unwrap_or_default();
+            diff_frame(&pc_frames[1], &marie[0])
+        };
+        assert_eq!(findings(&both), Vec::<String>::new());
+        assert_eq!(
+            findings(&one),
+            ["glyph 1: only on the PC, at [502.0, 115.0, 515.0, 130.0]"]
+        );
     }
 
     /// The PC logs a glyph's rect before `0x513c20` moves the fill one pixel right and down; marie logs the moved
