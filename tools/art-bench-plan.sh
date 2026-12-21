@@ -38,6 +38,19 @@ for picture in "${pictures[@]}"; do
 	done
 done
 
+echo "# Row 74, the PC's picture softening: today's bilinear, design B (stored box level, trilinear) and design C (five"
+echo "# taps in the shader), a full-screen 1600x1200 BC1 picture 1, 2 and 4 layers deep at 960/1600, 120 frames each."
+echo "# levels: B's sampler over a red level 0 and a green level 1. Pass: frame-STEP.ppm green near 188 (LOD 0.737)"
+echo "# and no other colour, so the hardware reads level 1 where the pack stores it; all red = no level 1 read."
+echo "# B passes when its 4-layer gpu_p99_ms stays within 33.3 ms and adds at most 1 ms per layer over bilinear's."
+echo "# C passes on the same bound for its taps; between two passing designs, the lower 4-layer gpu_p50_ms wins."
+echo "mips levels 1 30"
+for variant in bilinear trilinear taps; do
+	for layers in 1 2 4; do
+		echo "mips $variant $layers 120"
+	done
+done
+
 echo "# Movies through SceAvPlayer: with AAC, silent with a silent AAC track, then video only, the likeliest to crash."
 echo "movie movies/title1.mp4 10"
 echo "movie movies/mv_07.silent-aac.mp4 11"
