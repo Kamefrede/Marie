@@ -95,6 +95,8 @@ struct Frame {
     quads: Vec<Quad>,
     /// Marie's DZI files whose tile quads do not tile one rect seamlessly, left per tile.
     unmerged: Vec<String>,
+    /// A PC frame presented while a script call waits for the resource cache ([`RESOURCE_WAIT`]): load, never paired.
+    loading: bool,
 }
 
 fn hex(value: &Value) -> Option<u32> {
@@ -147,6 +149,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
                 || line.contains(DIALOG_CALL)
                 || line.contains(DIALOG_OPEN)
                 || line.contains(EF_TAG)
+                || line.contains(RESOURCE_WAIT)
                 || line.contains("\"mask_tick\"")
                 || line.contains("\"label_jump\"")
         })
@@ -160,6 +163,11 @@ const DIALOG_CALL: &str = "svgScript_callFunction ";
 const DIALOG_OPEN: &str = "setFocus ";
 /// The start of the PC's `<ef>` tag text, followed by the effect's name.
 const EF_TAG: &str = "<ef src='";
+/// The PC's log line as a script call waits for its resource cache: `_ms_message` waits for the page's text textures,
+/// made on a loader thread while frames go on. Load time under Wine is not behaviour: marie makes them at once, so its
+/// `_ms_message` and `_ms_out` are at one time (window-fade-14: the PC's 10 frames of `ResourceCache_wait 21` at
+/// 127234767-127234914 ms set its empty screen against marie's window fading in at 10,528-10,675 ms).
+const RESOURCE_WAIT: &str = "ResourceCache_wait ";
 /// Marie's `dialog_call` name for [`DIALOG_OPEN`].
 const SET_FOCUS: &str = "setFocus";
 
@@ -347,6 +355,13 @@ fn dialog_call(event: &Value) -> Option<String> {
     (focus != "NULL").then(|| SET_FOCUS.to_owned())
 }
 
+/// Whether a PC `log` event starts a resource cache wait ([`RESOURCE_WAIT`]).
+fn resource_wait(event: &Value) -> bool {
+    event["text"]
+        .as_str()
+        .is_some_and(|text| text.starts_with(RESOURCE_WAIT))
+}
+
 /// A PC `<ef src='effectN'>` tag as the call name marie's `ef` tag reads as. The recorder logs each tag twice (its
 /// `native` and its `log` source); only the `log` one is taken.
 fn ef_tag(event: &Value) -> Option<String> {
@@ -399,10 +414,13 @@ struct PcCalls {
     /// The time of the last presented frame's tween pass, from its `clock`: a script call after its `Present` reads
     /// that clock.
     last_pass_clock: Option<i64>,
+    /// Inside a resource cache wait ([`RESOURCE_WAIT`]), which the next call ends.
+    loading: bool,
 }
 
 impl PcCalls {
     fn call(&mut self, name: String) {
+        self.loading = false;
         self.pending.push((name, self.frames));
     }
 
@@ -511,6 +529,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
         match event["ev"].as_str() {
             Some("script_call") => calls.call(event["name"].as_str().unwrap_or("").to_owned()),
             Some("log") => {
+                calls.loading |= resource_wait(&event);
                 if let Some(name) = dialog_call(&event) {
                     calls.call(name);
                 }
@@ -562,7 +581,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 let pass_clock = micros(&event["clock"]).map(|clock| clock + pass_lag);
                 calls.present(present, pass_clock);
                 let us = updates.remove(&frame).unwrap_or(present);
-                frames.push((frame, us));
+                frames.push((frame, us, calls.loading));
             }
             _ => {}
         }
@@ -570,7 +589,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     let frames = frames
         .into_iter()
         .zip(reveal)
-        .map(|((frame, us), reveal_us)| {
+        .map(|((frame, us, loading), reveal_us)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
             let mut movie_names = movies.remove(&frame).unwrap_or_default().into_iter();
@@ -590,6 +609,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 us,
                 reveal_us,
                 quads,
+                loading,
                 ..Frame::default()
             }
         })
@@ -829,7 +849,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                     us: micros(&event["ms"]).unwrap_or(0),
                     reveal_us: None,
                     quads: std::mem::take(&mut clears),
-                    unmerged: Vec::new(),
+                    ..Frame::default()
                 };
                 let mut edge: Option<u32> = None;
                 let mut drawn: Vec<Value> = std::mem::take(&mut quads);
@@ -1221,6 +1241,7 @@ fn window_anchors(
 /// or at `offset` (us). PC frames in a row at one script time are a stall, not behaviour: only the last pairs. A stall
 /// clamped onto the next anchor is a load: the PC holds the old scene while script time waits, so none of it pairs
 /// (mask-fix-22: frames 659-665 clamp onto the window hide's 11,533.333 while the cg loads; 666 shows it at 11,539.333).
+/// Frames presented during a resource cache wait are load too ([`RESOURCE_WAIT`]) and none of them pairs.
 fn aligned(
     pc: &[Frame],
     marie: &[Frame],
@@ -1273,7 +1294,7 @@ fn aligned(
             let (us, label, clamped) = place(index, frame.us);
             (index, us, label, clamped)
         })
-        .filter(|(_, us, _, _)| *us >= start.us && *us <= end.us)
+        .filter(|(index, us, _, _)| !pc[*index].loading && *us >= start.us && *us <= end.us)
         .collect();
     Ok(placed
         .chunk_by(|a, b| a.1 == b.1)
@@ -2063,6 +2084,75 @@ mod tests {
         );
     }
 
+    /// Frames the PC presents while `_ms_message` waits for its text textures are load: marie runs `_ms_message` and
+    /// `_ms_out` at one time, and the waiting frames, set after `_ms_message`, would lie over marie's window fading in.
+    /// A wait the PC does not log as a resource wait is behaviour: marie missing it still pairs those frames.
+    #[test]
+    fn frames_during_a_resource_wait_do_not_pair() {
+        let pc_lines = |wait: &'static str| {
+            [
+                r#"{"ev":"script_call","name":"run"}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                r#"{"ev":"script_call","name":"_ms_message"}"#,
+                wait,
+                r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":5200}"#,
+                r#"{"ev":"log","text":"5201[3] : ResourceCache_setEvent"}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":5210}"#,
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"dl_frame","frame":4,"ms":5300}"#,
+            ]
+        };
+        let marie = write(
+            "marie-resource-wait.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1000,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":2000,"quads":0}"#,
+            ],
+        );
+        let trace = write(
+            "trace-resource-wait.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":1000,"f":30,"k":"call","name":"_ms_message"}"#,
+                r#"{"seq":3,"t":1000,"f":30,"k":"call","name":"_ms_out"}"#,
+            ],
+        );
+        let pairs = |name: &str, wait: &'static str| {
+            let pc = write(name, &pc_lines(wait));
+            let Loaded {
+                pc: pc_frames,
+                marie: marie_frames,
+                anchors,
+            } = load(&pc, &marie, Some(&trace), false).unwrap_or_default();
+            aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default()
+        };
+        let main = |index, us| (index, us, "main".to_owned());
+        assert_eq!(
+            pairs(
+                "pc-resource-wait.jsonl",
+                r#"{"ev":"log","text":"ResourceCache_wait 2"}"#
+            ),
+            [main(0, 0), main(4, 1_000_000)]
+        );
+        assert_eq!(
+            pairs(
+                "pc-script-wait.jsonl",
+                r#"{"ev":"log","text":"processCount = 1 (35)"}"#
+            ),
+            [
+                main(0, 0),
+                main(1, 1_000_000),
+                main(2, 1_100_000),
+                main(3, 1_110_000),
+                main(4, 1_000_000)
+            ]
+        );
+    }
+
     #[test]
     fn picture_findings_name_the_texture() {
         let pc = write(
@@ -2589,8 +2679,7 @@ mod tests {
         let at = |us| Frame {
             us,
             reveal_us: None,
-            quads: Vec::new(),
-            unmerged: Vec::new(),
+            ..Frame::default()
         };
         let placed = aligned(&frames, &[at(0), at(1_000_000)], &found, None).unwrap_or_default();
         assert_eq!(
