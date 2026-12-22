@@ -382,11 +382,19 @@ impl Renderer {
 
     /// Draws the clear quad (the pass's clear colour is in its vertices), then `quads`, whose vertices sit in the vertex
     /// block from quad `first_quad + 1` on. Consecutive quads with the same program, blend and source share one draw.
+    /// The clear is skipped when the first quad replaces the whole target, as a shade step's does: it would only be
+    /// overwritten, and it costs a full-screen pass (scoreboard row 85).
     fn draw_quads(&mut self, quads: &[Quad], first_quad: usize) -> Result<(), Error> {
         self.set_viewport();
-        let clear_program = self.fragment_program(Fragment::Texture, Write::Opaque)?;
-        let white = self.draw_list_state()?.white;
-        self.draw_run(clear_program, Fragment::Texture, &white, first_quad, 1)?;
+        let full = full_screen([0; 4]).corners;
+        let covered = quads
+            .first()
+            .is_some_and(|quad| quad.blend == Blend::Opaque && quad.corners == full);
+        if !covered {
+            let clear_program = self.fragment_program(Fragment::Texture, Write::Opaque)?;
+            let white = self.draw_list_state()?.white;
+            self.draw_run(clear_program, Fragment::Texture, &white, first_quad, 1)?;
+        }
         let mut first = first_quad + 1;
         for run in quads.chunk_by(|a, b| {
             a.source == b.source && a.blend == b.blend && fragment(a.program) == fragment(b.program)

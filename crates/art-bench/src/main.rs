@@ -46,6 +46,8 @@
 //!   precision off when `precise` is given, writes the GXP to `out/OUTPUT`, and unloads the compiler. Reports the program size and the load and compile times. `tools/build-shaders-vita3k.sh`
 //!   runs these steps in `Vita3K` for the shaders open-shacccg cannot compile.
 //!
+//! - `shade FRAME...`: draws `art_bench::shade`'s shade over made-up pictures, frames 0 to the last `FRAME`, and
+//!   writes each `FRAME` as `out/shade-FRAME.ppm`, with the submit times.
 //! - `replay DIR FRAME...`: builds build step 3's scene change (`art_bench::replay`) from the archive files under
 //!   `DIR`, by archive path, as `tools replay` writes them, draws frames 0 to the last `FRAME` through the
 //!   `gfx::Renderer` draw list, and saves each listed frame as `frame-FRAME.ppm` for `tools frame-compare`.
@@ -272,6 +274,7 @@ mod vita {
             ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
             ["jpeg-probe", file] => jpeg_probe(file),
             ["replay", dir, frames @ ..] if !frames.is_empty() => replay(renderer, dir, frames),
+            ["shade", frames @ ..] if !frames.is_empty() => shade(renderer, frames),
             ["shacccg", module, source, stage, output] => {
                 shacccg(module, source, stage, output, false)
             }
@@ -356,6 +359,38 @@ mod vita {
             "\"kind\":\"replay\",\"frames\":{},\"setup_ms\":{},\"submit_p50_ms\":{},\"submit_max_ms\":{}",
             last_frame + 1,
             ms(t1 - t0),
+            ms(percentile(&submit_us, 50)),
+            ms(submit_us.last().copied().unwrap_or(0)),
+        ))
+    }
+
+    fn shade(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        frames: &[&str],
+    ) -> Result<String, String> {
+        let frames = frames
+            .iter()
+            .map(|frame| number(frame))
+            .collect::<Result<Vec<u32>, String>>()?;
+        let last_frame = frames.iter().copied().max().unwrap_or(0);
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let (renderer, _) = gpu(renderer).map_err(gxm)?;
+        let scene = art_bench::shade::scene(renderer).map_err(gxm)?;
+        let mut submit_us = Vec::new();
+        for frame in 0..=last_frame {
+            let list = scene.frame(art_bench::shade::frame_time(frame));
+            let t0 = process_time_us();
+            gfx::Renderer::submit(renderer, &list).map_err(gxm)?;
+            submit_us.push(process_time_us() - t0);
+            if frames.contains(&frame) {
+                let rgba = gfx::Renderer::read_frame(renderer).map_err(gxm)?;
+                write_ppm(&format!("shade-{frame}.ppm"), &rgba)?;
+            }
+        }
+        submit_us.sort_unstable();
+        Ok(format!(
+            "\"kind\":\"shade\",\"frames\":{},\"submit_p50_ms\":{},\"submit_max_ms\":{}",
+            last_frame + 1,
             ms(percentile(&submit_us, 50)),
             ms(submit_us.last().copied().unwrap_or(0)),
         ))

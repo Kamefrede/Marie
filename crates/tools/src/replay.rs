@@ -100,6 +100,42 @@ pub fn run(data4: &Path, out: &Path, frames: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
+/// `tools shade`: draws `art_bench::shade` through wgpu, writes each asked frame as `desktop/shade-N.ppm`, and the art
+/// benchmark's `vita/plan.txt` for the same frames.
+pub fn run_shade(out: &Path, frames: &[u32]) -> Result<(), String> {
+    let last_frame = *frames.iter().max().ok_or("no frames asked for")?;
+    let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display)?;
+    let scene = art_bench::shade::scene(&mut renderer)?;
+    let desktop = out.join("desktop");
+    let bench = out.join("vita");
+    for dir in [&desktop, &bench] {
+        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    for frame in 0..=last_frame {
+        renderer.submit(&scene.frame(art_bench::shade::frame_time(frame)))?;
+        if !frames.contains(&frame) {
+            continue;
+        }
+        let rgb: Vec<u8> = renderer
+            .read_frame()?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|pixel| &pixel[..3])
+            .copied()
+            .collect();
+        write(
+            &desktop.join(format!("shade-{frame}.ppm")),
+            &image("P6", &rgb),
+        )?;
+    }
+    let frames: Vec<String> = frames.iter().map(u32::to_string).collect();
+    write(
+        &bench.join("plan.txt"),
+        format!("shade {}\n", frames.join(" ")).as_bytes(),
+    )
+}
+
 /// 255 for each pixel whose centre lies within one pixel of a display-pass quad's edge, 0 elsewhere: where two
 /// rasterisers may disagree about coverage.
 fn edge_band(list: &gfx::DrawList) -> Vec<u8> {

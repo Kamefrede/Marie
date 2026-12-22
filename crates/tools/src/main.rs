@@ -43,6 +43,9 @@
 //! draws it through wgpu and writes the asked frames, their edge bands and the art benchmark's data folder for the
 //! same replay on the Vita (`replay` module).
 //!
+//! `tools shade <out-dir> <frame>...` draws `art_bench::shade` through wgpu and writes the asked frames and the art
+//! benchmark's plan for the same frames on the Vita (`replay` module).
+//!
 //! `tools chapter-sweep <trace.jsonl> --from <label> --to <label>` counts what a `marie` run met between two script
 //! labels: frames, messages, picture changes, choices, gaps not taken yet, missing pictures, late starts and the peak
 //! Vita picture bytes (`chapter_sweep` module).
@@ -136,6 +139,11 @@ fn main() -> ExitCode {
             .map(|frame| frame.parse().map_err(|_| format!("bad frame {frame}")))
             .collect::<Result<Vec<u32>, String>>()
             .and_then(|frames| replay::run(&PathBuf::from(data4), &PathBuf::from(out), &frames)),
+        Some((command, [out, frames @ ..])) if command == "shade" => frames
+            .iter()
+            .map(|frame| frame.parse().map_err(|_| format!("bad frame {frame}")))
+            .collect::<Result<Vec<u32>, String>>()
+            .and_then(|frames| replay::run_shade(&PathBuf::from(out), &frames)),
         Some((command, [a, b, edges @ ..])) if command == "frame-compare" && edges.len() <= 1 => {
             frame_compare::run(
                 &PathBuf::from(a),
@@ -163,7 +171,7 @@ fn main() -> ExitCode {
         }
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools sound-rates <game-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools sound-rates <game-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
