@@ -577,9 +577,9 @@ fn a_page_after_a_voice_cut_by_a_click_waits_the_letters_time() {
 }
 
 /// Quick load with no quick slot does nothing; quick save writes `Quick Save 1` and shows a notice a click closes;
-/// quick load then gives the page back as it stood at the save.
+/// quick load then asks, No keeps the page, and Yes gives the page back as it stood at the save.
 #[test]
-fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_reads_it() {
+fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads_it() {
     let exec = exec();
     let mut engine = at_page_wait(&exec);
     let mut pictures = WithFile::default();
@@ -596,21 +596,24 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_reads_it() {
     };
     let qsave = Input::Tap { x: 280.0, y: 30.0 };
     let qload = Input::Tap { x: 480.0, y: 30.0 };
-    let mut quick = |engine: &mut Engine<'_>, store: &mut saves::slot::Memory, tap: Input| {
+    let quick = |engine: &mut Engine<'_>,
+                 store: &mut saves::slot::Memory,
+                 pictures: &mut WithFile,
+                 tap: Input| {
         input(engine, Input::Menu);
         steps(engine, 1);
         input(engine, tap);
         for _ in 0..CLOSE_FRAMES {
-            engine.step(&mut Ignore, &mut pictures).unwrap();
-            engine.file_io(store, &mut pictures).unwrap();
+            engine.step(&mut Ignore, pictures).unwrap();
+            engine.file_io(store, pictures).unwrap();
         }
         assert!(engine.menu.is_none());
     };
-    quick(&mut engine, &mut store, qload);
+    quick(&mut engine, &mut store, &mut pictures, qload);
     assert!(engine.yes_no.is_none(), "no quick slot: nothing opens");
     assert_eq!(slots(&store), 0);
 
-    quick(&mut engine, &mut store, qsave);
+    quick(&mut engine, &mut store, &mut pictures, qsave);
     let quick_slot = saves::slot::Slot {
         kind: saves::slot::Kind::Quick,
         number: 1,
@@ -633,7 +636,20 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_reads_it() {
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
     assert_eq!(engine.page, [7, 8]);
-    quick(&mut engine, &mut store, qload);
+    quick(&mut engine, &mut store, &mut pictures, qload);
+    assert!(engine.yes_no.is_some(), "quick load asks first");
+    steps(&mut engine, 16);
+    assert_eq!(input(&mut engine, Input::Cancel), system(SystemSe::Cancel));
+    steps(&mut engine, 16);
+    engine.file_io(&mut store, &mut pictures).unwrap();
+    assert!(engine.yes_no.is_none());
+    assert_eq!(engine.page, [7, 8], "No keeps the page");
+
+    quick(&mut engine, &mut store, &mut pictures, qload);
+    steps(&mut engine, 16);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 16);
+    engine.file_io(&mut store, &mut pictures).unwrap();
     steps(&mut engine, 15);
-    assert_eq!(engine.page, [7], "the quick slot's page");
+    assert_eq!(engine.page, [7], "Yes loads the quick slot's page");
 }
