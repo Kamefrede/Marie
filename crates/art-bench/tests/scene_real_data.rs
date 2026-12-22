@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use std::time::Instant;
 
 use art_bench::scene::{self, Platform, Scene, TILE_BYTES, Texels};
-use res::{DEFAULT_CHUNK, Storage, Vfs};
+use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
 
 struct Files(Vec<File>);
 
@@ -75,5 +75,42 @@ fn scene_change_reads_every_tile_with_and_without_music() {
                 assert!(report.bgm_chunks >= 1);
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "needs the r18 data4.dat in MARIE_DATA4"]
+fn dzi_source_tiles_are_whole_256_texel_cells() {
+    let path = std::env::var_os("MARIE_DATA4").expect("set MARIE_DATA4; see the file comment");
+    let set = scene::archive_set("r18-patch").unwrap();
+    let vfs = Vfs::mount(Files(vec![File::open(path).unwrap()]), vec![set[0].1]).unwrap();
+    for picture in ["data/picture/bg/bg_13a.dzi", "data/picture/event/01_a.dzi"] {
+        let entry = vfs.lookup(picture).unwrap();
+        let text = vfs
+            .read(entry, 0, usize::try_from(entry.read_len()).unwrap())
+            .unwrap();
+        let dzi = format::dzi::Dzi::parse(&text).unwrap();
+        let level = &dzi.levels[0];
+        let mut sizes = std::collections::BTreeMap::new();
+        for name in level.tiles.iter().flatten() {
+            let stem = format::dzi::tile_stem(picture, name);
+            let tile = vfs.lookup(&format!("{stem}.webp")).unwrap();
+            let file = vfs
+                .read(tile, 0, usize::try_from(tile.read_len()).unwrap())
+                .unwrap();
+            let mut rgba = Vec::new();
+            let image = codec::decode_webp(&file, &mut rgba).unwrap();
+            *sizes.entry((image.width, image.height)).or_insert(0) += 1;
+        }
+        println!(
+            "{picture}: {}x{}, level 0 grid {}x{} ({} cells, {} files); decoded (w, h): count {sizes:?}",
+            dzi.width,
+            dzi.height,
+            level.cols,
+            level.rows,
+            level.tiles.len(),
+            level.tiles.iter().flatten().count()
+        );
+        assert_eq!(sizes.keys().collect::<Vec<_>>(), [&(256, 256)]);
     }
 }
