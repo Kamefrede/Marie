@@ -163,7 +163,7 @@ fn load(dialog: &mut Option<Dialog>, pictures: &mut impl Pictures, report: impl 
 }
 
 /// Placed picture `placed` drawn at page rect `rect` with `opacity`.
-fn layer(
+pub(crate) fn layer(
     placed: &Placed<'_>,
     [left, top, right, _]: [f32; 4],
     opacity: Tween,

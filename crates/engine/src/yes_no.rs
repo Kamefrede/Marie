@@ -1,0 +1,413 @@
+//! The yes/no box, `messagebox/mb_yesno.svg`, as the PC's End opens it (research/screens.md, "The yes/no box from the
+//! title's End"): it answers yes or no, and what an answer does is the caller's.
+
+use scene::screen::Paint;
+use scene::{Ease, Layer, Micros, Tween};
+
+use crate::dialog::Dialog;
+use crate::title_screen::layer;
+use crate::{Input, Pictures, SystemSe};
+
+pub const SVG: &str = "data/screen/messagebox/mb_yesno.svg";
+/// Both fades, open and close (screens-6, frames 1726-1742 and 1946-1961).
+const FADE: Micros = 500_000;
+/// The box sits at the page's origin, as the title does.
+const ORIGIN: [f32; 2] = [0.0, 0.0];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// `App_EndModal 6`, IDYES.
+    Yes,
+    /// `App_EndModal 7`, IDNO: No, Escape or Circle.
+    No,
+}
+
+impl Answer {
+    fn of(id: &str) -> Option<Self> {
+        match id {
+            "yes_btn" => Some(Self::Yes),
+            "no_btn" => Some(Self::No),
+            _ => None,
+        }
+    }
+}
+
+pub struct YesNo {
+    dialog: Option<Dialog>,
+    /// The id of the focused button; `None` until the file has loaded, then its first tab stop.
+    focus: Option<String>,
+    over: Option<String>,
+    /// When each button last changed state, by id: its animates run from there.
+    entered: Vec<(String, Micros)>,
+    /// When the open fade started: on the first frame every picture of the box was loaded.
+    opened: Option<Micros>,
+    /// The answer and when its close fade started.
+    answer: Option<(Answer, Micros)>,
+    resident: Vec<(String, Layer)>,
+    /// What failed to load, reported once each.
+    reported: Vec<String>,
+}
+
+impl Default for YesNo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl YesNo {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            dialog: None,
+            focus: None,
+            over: None,
+            entered: Vec::new(),
+            opened: None,
+            answer: None,
+            resident: Vec::new(),
+            reported: Vec::new(),
+        }
+    }
+
+    /// The answer, from the frame it was given.
+    #[must_use]
+    pub fn answer(&self) -> Option<Answer> {
+        self.answer.map(|(answer, _)| answer)
+    }
+
+    /// Whether the close fade has ended by `time`.
+    #[must_use]
+    pub fn closed(&self, time: Micros) -> bool {
+        self.answer.is_some_and(|(_, at)| time >= at + FADE)
+    }
+
+    /// The one alpha every layer of the box shares at `time`: ease-out cubic in over 500 ms from the open, then
+    /// `2^(-10 t / 500 ms)` out from the answer.
+    #[must_use]
+    pub fn alpha(&self, time: Micros) -> f32 {
+        let Some(opened) = self.opened else {
+            return 0.0;
+        };
+        if let Some((_, at)) = self.answer {
+            let from = open_alpha(opened, at);
+            return Tween {
+                start: at,
+                duration: FADE,
+                from,
+                to: 0.0,
+                ease: Ease::OutExpo,
+            }
+            .at(time);
+        }
+        open_alpha(opened, time)
+    }
+
+    /// Takes one input at `time`; returns the sound it plays. Input before the file has loaded or after the answer
+    /// is dropped.
+    pub fn input(&mut self, time: Micros, input: Input) -> Option<SystemSe> {
+        if self.answer.is_some() {
+            return None;
+        }
+        let dialog = self.dialog.as_ref()?;
+        let focus = self.focus.clone()?;
+        let answered = match input {
+            Input::Hover { x, y } => {
+                let over = dialog.hits(ORIGIN, x, y).next().map(str::to_owned);
+                let enters = over.is_some() && over != self.over;
+                self.set(time, focus, over);
+                return enters.then_some(SystemSe::Mouseover);
+            }
+            Input::Back | Input::Forward => {
+                let stops: Vec<&str> = dialog.tab_stops().collect();
+                let at = stops.iter().position(|id| *id == focus).unwrap_or(0);
+                let step = if input == Input::Forward {
+                    1
+                } else {
+                    stops.len() - 1
+                };
+                let next = stops[(at + step) % stops.len()].to_owned();
+                let moves = next != focus;
+                let over = self.over.clone();
+                self.set(time, next, over);
+                return moves.then_some(SystemSe::Focus);
+            }
+            Input::Tap { x, y } => dialog.hits(ORIGIN, x, y).find_map(Answer::of)?,
+            Input::Confirm => Answer::of(&focus)?,
+            Input::Cancel => Answer::No,
+            Input::Skip => return None,
+        };
+        self.answer = Some((answered, time));
+        Some(match answered {
+            Answer::Yes => SystemSe::Ok,
+            Answer::No => SystemSe::Cancel,
+        })
+    }
+
+    fn set(&mut self, time: Micros, focus: String, over: Option<String>) {
+        let ids: Vec<String> = self.entered.iter().map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            let was = (
+                self.focus.as_deref() == Some(&id),
+                self.over.as_deref() == Some(&id),
+            );
+            let now = (focus == id, over.as_deref() == Some(&id));
+            if was != now
+                && let Some(at) = self.entered_mut(&id)
+            {
+                *at = time;
+            }
+        }
+        self.focus = Some(focus);
+        self.over = over;
+    }
+
+    fn entered_mut(&mut self, id: &str) -> Option<&mut Micros> {
+        self.entered
+            .iter_mut()
+            .find(|(each, _)| each == id)
+            .map(|(_, at)| at)
+    }
+
+    /// Button `id`'s state at `time`, with the seconds since it entered it.
+    fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
+        let name = match (
+            self.focus.as_deref() == Some(id),
+            self.over.as_deref() == Some(id),
+        ) {
+            (false, false) => "off",
+            (true, false) => "off_focus",
+            (false, true) => "off_over",
+            (true, true) => "off_focusover",
+        };
+        let since = self
+            .entered
+            .iter()
+            .find(|(each, _)| each == id)
+            .map_or(0, |(_, at)| time.saturating_sub(*at));
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an animate's seconds, far below 2^24 us"
+        )]
+        let seconds = since as f32 / 1_000_000.0;
+        (name, seconds)
+    }
+
+    /// Loads what `time` shows and returns its layers on top of whatever is under the box. Failures join `missing`
+    /// once.
+    pub fn draw(
+        &mut self,
+        frame: u64,
+        time: Micros,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> Vec<Layer> {
+        let mut report = |reported: &mut Vec<String>, error: String| {
+            if !reported.contains(&error) {
+                missing.push((frame, format!("yes/no box: {error}")));
+                reported.push(error);
+            }
+        };
+        if self.dialog.is_none() {
+            match Dialog::load(pictures, SVG) {
+                Ok(Some(dialog)) => {
+                    self.focus = dialog.tab_stops().next().map(str::to_owned);
+                    self.entered = dialog.tab_stops().map(|id| (id.to_owned(), time)).collect();
+                    self.dialog = Some(dialog);
+                    // screens-8: the PC looks the prompt up by the key `end1`; where its text lives is unread.
+                    report(
+                        &mut self.reported,
+                        "prompt `end1`: its source is unread, the box shows none".to_owned(),
+                    );
+                }
+                Ok(None) => return Vec::new(),
+                Err(error) => {
+                    report(&mut self.reported, error);
+                    return Vec::new();
+                }
+            }
+        }
+        let Some(dialog) = &self.dialog else {
+            return Vec::new();
+        };
+        let placed = dialog.resolve(|id| self.state(id, time));
+        let mut waiting = false;
+        let mut resident = Vec::new();
+        for placed in &placed {
+            let Paint::Picture(href) = placed.paint else {
+                continue;
+            };
+            let path = dialog.picture(href);
+            if resident.iter().any(|(loaded, _)| *loaded == path) {
+                continue;
+            }
+            match pictures.screen_picture(&path) {
+                Ok(Some(picture)) => resident.push((path, picture)),
+                Ok(None) => waiting = true,
+                Err(error) => report(&mut self.reported, error),
+            }
+        }
+        if !waiting && self.opened.is_none() {
+            self.opened = Some(time);
+        }
+        self.resident = resident;
+        let alpha = self.alpha(time);
+        placed
+            .iter()
+            .filter_map(|placed| {
+                let Paint::Picture(href) = placed.paint else {
+                    return None;
+                };
+                let path = dialog.picture(href);
+                let (_, picture) = self.resident.iter().find(|(loaded, _)| *loaded == path)?;
+                Some(layer(
+                    placed,
+                    placed.rect,
+                    Tween::constant(placed.opacity * alpha),
+                    picture.clone(),
+                ))
+            })
+            .collect()
+    }
+}
+
+fn open_alpha(opened: Micros, time: Micros) -> f32 {
+    Tween {
+        start: opened,
+        duration: FADE,
+        from: 0.0,
+        to: 1.0,
+        ease: Ease::OutCubic,
+    }
+    .at(time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dialog::to_display;
+
+    /// `mb_yesno.svg`'s two buttons, their hit boxes under its root scale.
+    const BUTTONS_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+        <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69' off='#y'/>
+        <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69' off='#n'/>
+        </g></svg>";
+
+    struct Svg;
+
+    impl Pictures for Svg {
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            Err(format!("no picture {name}"))
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
+            Err(crate::MaskError::Failed(format!("no mask {name}")))
+        }
+
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            assert_eq!(path, SVG);
+            Ok(Some(BUTTONS_SVG.to_owned()))
+        }
+    }
+
+    fn opened() -> YesNo {
+        let mut yes_no = YesNo::new();
+        yes_no.draw(0, 0, &mut Svg, &mut Vec::new());
+        yes_no
+    }
+
+    /// The centre of the button at 1280x720 point `x`, `y`, on the display.
+    fn centre(x: f32) -> [f32; 2] {
+        to_display([(x + 155.0) * 0.8, (295.0 + 34.5) * 0.8])
+    }
+
+    const YES: f32 = 325.0;
+    const NO: f32 = 647.0;
+
+    #[test]
+    fn return_at_open_answers_yes() {
+        let mut yes_no = opened();
+        assert_eq!(yes_no.input(1, Input::Confirm), Some(SystemSe::Ok));
+        assert_eq!(yes_no.answer(), Some(Answer::Yes));
+    }
+
+    #[test]
+    fn the_arrows_move_the_focus_and_wrap() {
+        let mut yes_no = opened();
+        assert_eq!(yes_no.input(1, Input::Forward), Some(SystemSe::Focus));
+        assert_eq!(yes_no.input(2, Input::Forward), Some(SystemSe::Focus));
+        assert_eq!(yes_no.input(3, Input::Back), Some(SystemSe::Focus));
+        assert_eq!(yes_no.input(4, Input::Confirm), Some(SystemSe::Cancel));
+        assert_eq!(yes_no.answer(), Some(Answer::No));
+    }
+
+    #[test]
+    fn escape_is_no() {
+        let mut yes_no = opened();
+        assert_eq!(yes_no.input(1, Input::Cancel), Some(SystemSe::Cancel));
+        assert_eq!(yes_no.answer(), Some(Answer::No));
+    }
+
+    #[test]
+    fn the_pointer_lights_a_button_without_moving_the_focus() {
+        let mut yes_no = opened();
+        let [x, y] = centre(NO);
+        assert_eq!(
+            yes_no.input(1, Input::Hover { x, y }),
+            Some(SystemSe::Mouseover)
+        );
+        assert_eq!(yes_no.input(2, Input::Hover { x, y: y + 1.0 }), None);
+        assert_eq!(yes_no.state("no_btn", 2).0, "off_over");
+        assert_eq!(yes_no.input(3, Input::Confirm), Some(SystemSe::Ok));
+        assert_eq!(yes_no.answer(), Some(Answer::Yes));
+    }
+
+    #[test]
+    fn a_tap_answers_the_button_under_it() {
+        for (x, answer, sound) in [
+            (YES, Answer::Yes, SystemSe::Ok),
+            (NO, Answer::No, SystemSe::Cancel),
+        ] {
+            let mut yes_no = opened();
+            let [x, y] = centre(x);
+            assert_eq!(yes_no.input(1, Input::Tap { x, y: y - 100.0 }), None);
+            assert_eq!(yes_no.input(2, Input::Tap { x, y }), Some(sound));
+            assert_eq!(yes_no.answer(), Some(answer));
+        }
+    }
+
+    #[test]
+    fn nothing_is_taken_after_the_answer() {
+        let mut yes_no = opened();
+        yes_no.input(1, Input::Cancel);
+        assert_eq!(yes_no.input(2, Input::Confirm), None);
+        assert_eq!(yes_no.answer(), Some(Answer::No));
+        assert!(!yes_no.closed(1 + FADE - 1));
+        assert!(yes_no.closed(1 + FADE));
+    }
+
+    /// The fits to the PC's alphas (screens-6): `1 - (1 - t/500)^3` in, `2^(-10 t/500)` out, at every 30 fps frame,
+    /// within 2 of 255.
+    #[test]
+    fn the_fades_follow_the_pcs_fits() {
+        let mut yes_no = opened();
+        let answered = 2 * FADE;
+        for frame in 0..=15_u32 {
+            let us = frame * 1_000_000 / 30;
+            let ms = f64::from(us) / 1000.0;
+            let time = Micros::from(us);
+            let fit = 1.0 - (1.0 - ms / 500.0).powi(3);
+            let off = (f64::from(yes_no.alpha(time)) - fit).abs() * 255.0;
+            assert!(off <= 2.0, "open frame {frame}: {off}");
+        }
+        yes_no.input(answered, Input::Cancel);
+        for frame in 0..=15_u32 {
+            let us = frame * 1_000_000 / 30;
+            let ms = f64::from(us) / 1000.0;
+            let time = answered + Micros::from(us);
+            let fit = (-10.0 * ms / 500.0).exp2();
+            let off = (f64::from(yes_no.alpha(time)) - fit).abs() * 255.0;
+            assert!(off <= 2.0, "close frame {frame}: {off}");
+        }
+        assert_eq!(yes_no.alpha(answered + FADE), 0.0);
+    }
+}

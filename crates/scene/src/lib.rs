@@ -42,6 +42,8 @@ pub enum Ease {
     InSine,
     /// Tweener's `easeInOutSine`: `(1 - cos(progress * pi)) / 2`.
     InOutSine,
+    /// Tweener's `easeOutCubic`: `1 - (1 - progress)^3`, the yes/no box's opening (screens-6).
+    OutCubic,
 }
 
 /// A tween: `from` until `start`, then `ease` to `to` over `duration`, then `to`.
@@ -81,6 +83,7 @@ impl Tween {
             Ease::OutExpo => 1.001 * (1.0 - (-10.0 * linear).exp2()),
             Ease::InSine => 1.0 - (linear * core::f32::consts::FRAC_PI_2).cos(),
             Ease::InOutSine => (1.0 - (linear * core::f32::consts::PI).cos()) / 2.0,
+            Ease::OutCubic => 1.0 - (1.0 - linear).powi(3),
         };
         (self.to - self.from).mul_add(progress, self.from)
     }

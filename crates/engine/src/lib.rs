@@ -10,6 +10,7 @@ pub mod message_window;
 pub mod residency;
 mod save;
 pub mod title_screen;
+pub mod yes_no;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -657,6 +658,8 @@ pub enum Input {
     Forward,
     /// Return, Space, Z; Cross on a Western Vita.
     Confirm,
+    /// Escape; Circle on a Western Vita.
+    Cancel,
     /// Skips a full-screen movie: Shift+Ctrl on the PC, as its skip keys; never a click, Return or Escape
     /// (research/pc-reference-hooks.md "What ends the movie wait").
     Skip,
@@ -671,6 +674,7 @@ impl Input {
         let point = |x: &str, y: &str| Some((x.parse().ok()?, y.parse().ok()?));
         let input = match words.get(1..)? {
             ["confirm"] => Self::Confirm,
+            ["cancel"] => Self::Cancel,
             ["back"] => Self::Back,
             ["forward"] => Self::Forward,
             ["skip"] => Self::Skip,
@@ -1083,18 +1087,20 @@ pub enum Audio {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemSe {
     Ok,
+    Cancel,
     Focus,
     Mouseover,
 }
 
 impl SystemSe {
-    pub const ALL: [Self; 3] = [Self::Ok, Self::Focus, Self::Mouseover];
+    pub const ALL: [Self; 4] = [Self::Ok, Self::Cancel, Self::Focus, Self::Mouseover];
 
     /// The `[SYSTEMSE]` key, upper case as in the ini.
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
             Self::Ok => "OK",
+            Self::Cancel => "CANCEL",
             Self::Focus => "FOCUS",
             Self::Mouseover => "MOUSEOVER",
         }
@@ -1105,6 +1111,7 @@ impl SystemSe {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Ok => "ok",
+            Self::Cancel => "cancel",
             Self::Focus => "focus",
             Self::Mouseover => "mouseover",
         }
@@ -1300,7 +1307,7 @@ impl<'a> Engine<'a> {
                 None
             }
             Input::Confirm => Some(title.focus),
-            Input::Skip => None,
+            Input::Skip | Input::Cancel => None,
         };
         if let Some(sound) = sound {
             self.play(Audio::System(sound), sink);
@@ -1377,7 +1384,7 @@ impl<'a> Engine<'a> {
                     self.answer(picked, sink)?;
                 }
             }
-            Input::Skip => {}
+            Input::Skip | Input::Cancel => {}
         }
         Ok(())
     }

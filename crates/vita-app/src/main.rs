@@ -1548,6 +1548,9 @@ mod vita {
             if pressed.has(Buttons::CROSS) {
                 inputs.push(Input::Confirm);
             }
+            if pressed.has(Buttons::CIRCLE) {
+                inputs.push(Input::Cancel);
+            }
             if pressed.has(Buttons::UP) || pressed.has(Buttons::LEFT) {
                 inputs.push(Input::Back);
             }
