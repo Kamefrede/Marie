@@ -22,7 +22,7 @@ const TOP: f32 = 2.0;
 /// `dl_window` alpha 0.7).
 const OPACITY: f32 = 0.7;
 /// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
-const FADE: Micros = 300_000;
+pub const FADE: Micros = 300_000;
 
 #[derive(Default)]
 pub struct MessageWindow {

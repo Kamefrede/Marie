@@ -1389,10 +1389,10 @@ fn marie_cell(quad: &Value) -> Option<Cell> {
     })
 }
 
-/// The cells of `run`'s picture grid that marie draws no tile for and that are not empty in the source, row-major: an
-/// opaque part of the picture marie failed to draw. The PC's one quad covers them, so the joined quad alone would hide
-/// the hole.
-fn missing_cells(run: &[Quad]) -> Vec<u32> {
+/// The cells of `run`'s picture grid that marie draws no tile for, that are not empty in the source and that reach the
+/// display, row-major: an opaque part of the picture marie failed to draw. The PC's one quad covers them, so the joined
+/// quad alone would hide the hole. `corners` are the whole picture's; marie draws no tile wholly past one display edge.
+fn missing_cells(run: &[Quad], corners: [[f64; 2]; 4]) -> Vec<u32> {
     let Some(first) = run.first().and_then(|tile| tile.cell.as_ref()) else {
         return Vec::new();
     };
@@ -1405,8 +1405,33 @@ fn missing_cells(run: &[Quad]) -> Vec<u32> {
             row * columns + column
         })
         .collect();
+    let [width, height] = first.size.map(f64::from);
+    let [top_left, bottom_left, top_right, _] = corners;
+    let at = |x: u32, y: u32| -> [f64; 2] {
+        let [x, y] = [
+            f64::from(x.min(first.size[0])) / width,
+            f64::from(y.min(first.size[1])) / height,
+        ];
+        [0, 1].map(|axis| {
+            y.mul_add(
+                bottom_left[axis] - top_left[axis],
+                x.mul_add(top_right[axis] - top_left[axis], top_left[axis]),
+            )
+        })
+    };
+    let [left, top, right, bottom] = trace::drawlist::display();
+    let on_display = |cell: u32| {
+        let [x, y] = [cell % columns, cell / columns].map(|at| at * first.pitch);
+        let [x1, y1] = [x + first.pitch, y + first.pitch];
+        let corners = [at(x, y), at(x, y1), at(x1, y), at(x1, y1)];
+        let all = |test: &dyn Fn([f64; 2]) -> bool| corners.iter().all(|corner| test(*corner));
+        !(all(&|[x, _]| x <= left)
+            || all(&|[_, y]| y <= top)
+            || all(&|[x, _]| x >= right)
+            || all(&|[_, y]| y >= bottom))
+    };
     (0..columns * rows)
-        .filter(|cell| !drawn.contains(cell) && !first.empty.contains(cell))
+        .filter(|cell| !drawn.contains(cell) && !first.empty.contains(cell) && on_display(*cell))
         .collect()
 }
 
@@ -1612,10 +1637,6 @@ fn merge_tiles(frame: &mut Frame) {
             run.push(next);
         }
         if run.iter().all(|tile| tile.cell.is_some()) {
-            let missing = missing_cells(&run);
-            if !missing.is_empty() && !frame.missing.iter().any(|(known, _)| *known == file) {
-                frame.missing.push((file.clone(), missing));
-            }
             let Some(corners) = picture_corners(&run) else {
                 if !frame.unmerged.contains(&file) {
                     frame.unmerged.push(file);
@@ -1623,6 +1644,10 @@ fn merge_tiles(frame: &mut Frame) {
                 out.extend(run);
                 continue;
             };
+            let missing = missing_cells(&run, corners);
+            if !missing.is_empty() && !frame.missing.iter().any(|(known, _)| *known == file) {
+                frame.missing.push((file.clone(), missing));
+            }
             out.push(Quad {
                 dest: Some(bounds(corners)),
                 texture: Some(file),
@@ -1741,6 +1766,10 @@ type MarieCall = (String, i64, String);
 /// Marie's run from its `trace.jsonl`: where it starts (the header's `start`), and its script calls and `<ef>` tags:
 /// name, engine time in us, and the last label entered before the call. The time is the call's `start_us`, the PC step
 /// it models, else its frame's exact time: the trace's `t` is cut to a whole ms.
+///
+/// A call traced after `<msgframe visibility=false>` takes effect when the hide's fade ends: marie's VM runs on in the
+/// hide's frame and holds the commands until then, where the PC's tag blocks the script (layer-camera-6: the turn after
+/// a hide sat 300 ms early). Such calls are anchored at the end of the `window` hide traced after them.
 fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1751,7 +1780,8 @@ fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
         .and_then(|header| header["start"].as_str().map(str::to_owned))
         .ok_or_else(|| format!("{}: its header names no start", path.display()))?;
     let mut label = String::new();
-    let mut calls = Vec::new();
+    let mut calls: Vec<MarieCall> = Vec::new();
+    let mut held_from: Option<usize> = None;
     for event in text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -1766,8 +1796,24 @@ fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
             Some("tag") if name == "ef" => {
                 format!("<ef {}>", event["attrs"]["src"].as_str().unwrap_or(""))
             }
+            Some("tag") if name == "msgframe" => {
+                if matches!(
+                    event["attrs"]["visibility"].as_str(),
+                    Some("false" | "hidden")
+                ) {
+                    held_from = Some(calls.len());
+                }
+                continue;
+            }
             Some(kind @ ("sweep" | "window")) => {
                 let us = event["start_us"].as_i64().unwrap_or(0);
+                let hide = kind == "window" && event["shown"].as_bool() == Some(false);
+                if let Some(from) = held_from.take_if(|_| hide) {
+                    let applied = us + i64::try_from(engine::message_window::FADE).unwrap_or(0);
+                    for call in &mut calls[from..] {
+                        call.1 = call.1.max(applied);
+                    }
+                }
                 let name = if kind == "sweep" { SWEEP } else { WINDOW };
                 calls.push((name.to_owned(), us, label.clone()));
                 continue;
@@ -3740,16 +3786,18 @@ mod tests {
 
     /// A 2x2-cell picture whose bottom-right cell is empty in the source: marie drawing the other three cells matches the
     /// PC's one quad; marie leaving out the bottom-left cell too, which is not empty, is a finding though the joined
-    /// quad still spans the whole picture.
+    /// quad still spans the whole picture. Moved down so that cell lies below the display, marie culls it: no finding.
     #[test]
     fn a_missing_cell_that_is_not_empty_is_a_finding() {
-        let tile = |column: u32, row: u32| {
+        let tile_at = |column: u32, row: u32, down: u32| {
             let [left, top] = [column, row].map(|at| at * 256);
             let [right, bottom] = [left + 256, top + 256];
+            let [y0, y1] = [top + down, bottom + down];
             format!(
-                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[{left},{top},{right},{bottom}],"corners":[[{left},{top}],[{left},{bottom}],[{right},{top}],[{right},{bottom}]],"picture":{{"texels":[{left},{top},{right},{bottom}],"size":[512,512],"pitch":256,"empty":[3]}},"src":[0,0,1,1],"texture":"dzi:a/h.dzi#0/cut-{column}_{row}","fill":"0xffffffff","blend":[1,5,6,1]}}"#
+                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[{left},{y0},{right},{y1}],"corners":[[{left},{y0}],[{left},{y1}],[{right},{y0}],[{right},{y1}]],"picture":{{"texels":[{left},{top},{right},{bottom}],"size":[512,512],"pitch":256,"empty":[3]}},"src":[0,0,1,1],"texture":"dzi:a/h.dzi#0/cut-{column}_{row}","fill":"0xffffffff","blend":[1,5,6,1]}}"#
             )
         };
+        let tile = |column: u32, row: u32| tile_at(column, row, 0);
         let frame =
             |quads: usize| format!(r#"{{"ev":"dl_frame","frame":0,"ms":0,"quads":{quads}}}"#);
         let lines = [
@@ -3759,6 +3807,9 @@ mod tests {
             frame(3),
             tile(0, 0),
             tile(1, 0),
+            frame(2),
+            tile_at(0, 0, 500),
+            tile_at(1, 0, 500),
             frame(2),
         ];
         let marie = write(
@@ -3782,6 +3833,7 @@ mod tests {
                 "picture: dzi:a/h.dzi#0 draws no tile for cells [2], which are not empty in the source"
             ]
         );
+        assert_eq!(marie[2].missing, []);
     }
 
     /// A character's base and expression tiles with its transparent cells missing, then one file's two pictures
@@ -4573,6 +4625,40 @@ mod tests {
                 .map(|(index, us, _)| (*index, *us))
                 .collect::<Vec<_>>(),
             [(0, 33_333), (1, 353_333), (2, 370_333)]
+        );
+    }
+
+    /// marie's VM runs on past `<msgframe visibility=false>` in the hide's frame; the calls after the tag take effect,
+    /// and anchor, where the hide's fade ends, as the PC's script resumes there. A call before the tag and one in a later
+    /// frame keep their times.
+    #[test]
+    fn calls_held_through_a_window_hide_anchor_where_they_apply() {
+        let marie = write(
+            "held-marie.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":100,"f":3,"k":"label","name":"scene"}"#,
+                r#"{"seq":1,"t":100,"f":3,"k":"call","name":"_ms_clear"}"#,
+                r#"{"seq":2,"t":100,"f":3,"k":"tag","name":"msgframe","attrs":{"visibility":"false"}}"#,
+                r#"{"seq":3,"t":100,"f":3,"k":"tag","name":"ef","attrs":{"src":"shake"}}"#,
+                r#"{"seq":4,"t":100,"f":3,"k":"call","name":"MALIE_WAIT"}"#,
+                r#"{"seq":5,"t":100,"f":3,"k":"window","start_us":100000,"shown":false}"#,
+                r#"{"seq":6,"t":1400,"f":42,"k":"call","name":"_ms_page"}"#,
+            ],
+        );
+        let calls = read_marie_calls(&marie).unwrap_or_default().1;
+        assert_eq!(
+            calls
+                .iter()
+                .map(|(name, us, _)| (name.as_str(), *us))
+                .collect::<Vec<_>>(),
+            [
+                ("_ms_clear", 100_000),
+                (WINDOW, 100_000),
+                ("<ef shake>", 400_000),
+                ("MALIE_WAIT", 400_000),
+                ("_ms_page", 1_400_000),
+            ]
         );
     }
 

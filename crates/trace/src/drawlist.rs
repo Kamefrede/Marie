@@ -13,6 +13,19 @@ const PC_SCALE: f32 = 4.0 / 3.0;
 const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
 
+/// The display's left, top, right and bottom edges in the record's pixels: marie draws no quad wholly past one of them.
+#[must_use]
+pub fn display() -> [f64; 4] {
+    let scale = f64::from(PC_SCALE);
+    let top = f64::from(AREA_TOP);
+    [
+        0.0,
+        -top * scale,
+        f64::from(gfx::WIDTH) * scale,
+        (f64::from(gfx::HEIGHT) - top) * scale,
+    ]
+}
+
 /// Where a picture tile sits in its picture.
 ///
 /// The texels it shows, left, top, right, bottom, and the picture's width and height. The PC draws a picture as one quad, so the diff joins the tiles into the whole picture's quad, including the
