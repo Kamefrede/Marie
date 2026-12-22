@@ -184,3 +184,20 @@ close. The story's pictures stay resident under it, so the worst case adds Load/
 | 12-13 | Extra | gallery tables |
 
 Yes/no comes before the menu because Save, Load and the title's End all need it, and it is the whole `Dialog` in its smallest form.
+
+## Who opens a screen in the story (screens-3, static read of `malie_fabula.exe`)
+
+Evidence: `~/.cache/marie/evidence/screens-3/` (`report.md`, `switch-53c892.txt`, `scripts/`). Addresses are VAs.
+
+| Fact | Value | Source |
+|---|---|---|
+| Text screen's command callback | `GAME_SCREEN` (class name `0x720770`) registers `0x53c810`; it switches on ids `0x3e9`-`0x44e` (32 handled) | `0x53d4de`, `0x53c892` |
+| `0x404` / `0x405` / `0x406` | openDialog `load` / `save` / `config` (`0x620350`); each needs notify word 0 (a button or menu, not an accelerator's 1: **unproven** that the callback gets the raw HIWORD), a gate and bit `0x10000000` of the screen's `+0x20`; each leaves auto first (`0x61e100`) | `0x53cac5`, `0x53ca7d`, `0x53cb44` |
+| Gates | load `0x64ebc0`, save `0x64ec00`, config `0x64ebb0`; all need `0x64eb80` (three global flags, meanings unread) | `0x64eb80`-`0x64ec20` |
+| `0x3f2` and `IDCANCEL` | `0x53c5f0`, first match wins: a lock flag set: nothing; skip on: sound 6, leave skip; a timed wait running (`0x7e5708`): end it; auto on: sound 6, leave auto; else sound 6 and openDialog `menu` | `0x53c5f0`, `0x53d510` |
+| Menu buttons | store the text-screen command to run on close in `0x84a1f4`: save `0x405`, load `0x404`, config `0x406`, qsave `0x3fc`, qload `0x3fb`, auto `0x41b`, voice `0x41a`, skip `0x3ec`?, backlog `0x3ea`, title `0x409` | `0x578870` |
+| Message window buttons | `save_btn 0x405`, `load_btn 0x404`, `config_btn 0x406`, `qsave_btn 0x3fc`, `qload_btn 0x3fb`, `auto_chk 0x41b`, `voice_btn 0x41a`, `prevselect_btn 0x44c` | `0x651010` |
+
+**What it changes in the design:** Escape (Circle on the Vita) is "cancel the mode": it leaves skip, then a timed wait,
+then auto, and only with none of them running opens the menu. That explains screens-2's Escape at a page wait. Load, Save
+and Config open from the menu's buttons (run after the menu closes) and from the message window's own buttons.
