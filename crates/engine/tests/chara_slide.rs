@@ -35,8 +35,11 @@ impl Pictures for Fixed {
         &mut self,
         name: &str,
         _dress: &str,
-        _expression: &str,
+        expression: &str,
     ) -> Result<Option<Layer>, String> {
+        if expression == "missing" {
+            return Err(format!("no picture for {name} {expression}"));
+        }
         let texture = if name == "a" { A } else { B };
         Ok(Some(Layer {
             content: Content::Picture(vec![Tile {
@@ -406,6 +409,28 @@ fn a_character_without_a_dress_wears_its_last_after_a_clear() {
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let shown = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
     assert_eq!(drawn(&shown), [(A, edge(600.0))]);
+}
+
+/// A standing character whose new picture has no file stops being drawn at once and keeps its place: the PC's lookup
+/// (`0x65ce40`) finds nothing, its layer gets no picture, and the next `<char>` of it shows it again where it stood
+/// (script-fixes-18 PC run, `ma_8_8_d`: the character is gone from the frame of the tag to its next `<char>`).
+#[test]
+fn a_character_whose_picture_has_no_file_draws_nobody_until_its_next_char() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<char na='a' ex='missing' tm='350'>"),
+        Step::Tag("<wait time='1'>"),
+        Step::Tag("<char na='a' ex='f' tm='0'>"),
+        Step::Tag("<wait time='1'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let missing = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(drawn(&missing), []);
+    let mut shown = Vec::new();
+    while engine.frame < 90 && shown.is_empty() {
+        shown = drawn(&engine.step(&mut Tags::default(), &mut Fixed).unwrap());
+    }
+    assert_eq!(shown, [(A, edge(600.0))]);
 }
 
 /// A save keeps each character's dress, as the PC's saves keep the character records (`0x65d570`).

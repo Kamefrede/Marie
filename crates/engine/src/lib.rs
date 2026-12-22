@@ -2323,6 +2323,13 @@ impl<'a> Engine<'a> {
             Ok(None) => return false,
             Err(error) => {
                 self.missing.push((self.frame, error));
+                // The PC's lookup (`0x65ce40`) finds no file, so the character's layer gets no picture: it vanishes
+                // at once and keeps its place until its next `<char>` (script-fixes-18, PC run of `ma_8_8_d`).
+                if let Some(at) = at {
+                    let chara = &mut self.charas[at];
+                    chara.shown.content = Content::Picture(Vec::new());
+                    chara.leaving = None;
+                }
                 return true;
             }
         };
