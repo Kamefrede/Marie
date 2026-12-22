@@ -85,6 +85,12 @@ pub fn place_movie(width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
 const CHARA_CENTRE: f32 = 400.0;
 /// Message 162 moves the slot's other character out with `<layer time='0.35'>` (`0x65ddcb`).
 const SLOT_LEAVE_MS: u32 = 350;
+/// Config's `VoiceCut` (default on, research/screens.md): a key wait's end fades the voice out over
+/// [`VOICE_CUT_MS`]. A constant until the Config screen is built.
+const VOICE_CUT: bool = true;
+/// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
+/// (script-fixes-34 run 1, `voice-1.txt`: 4 of 4 clicks over a voice).
+const VOICE_CUT_MS: u32 = 300;
 
 /// The time of frame `frame`.
 #[must_use]
@@ -1166,8 +1172,10 @@ pub enum Audio {
     MusicStop { fade: f32 },
     /// The sound effect fades to silence over `ms`, then stops.
     SeStop { ms: u32 },
-    /// Voice line `name` (`voice/`) plays.
+    /// Voice line `name` (`voice/`) plays at play volume 1.
     Voice { name: String },
+    /// The voice fades to silence over `ms`, then stops.
+    VoiceStop { ms: u32 },
     /// A story SVG's `<a:audio>` at archive path `path` plays once when the picture shows, on the effect channel
     /// (**assumed**: the PC's channel for it is not read).
     Picture { path: String },
@@ -1645,6 +1653,9 @@ impl<'a> Engine<'a> {
             self.reader_wait = ReaderWait::None;
             if self.rest == Some(Wait::Movie) {
                 self.natives.end_movie(sink);
+            }
+            if VOICE_CUT && self.rest == Some(Wait::Key) {
+                self.play(Audio::VoiceStop { ms: VOICE_CUT_MS }, sink);
             }
             self.natives.standing = self.standing();
             let mut stop = Stop::Wait(Wait::TitlePoint);
@@ -3335,6 +3346,11 @@ impl<'a> Engine<'a> {
             )]
             Audio::SeStop { ms } => ("se", None, Some(0.0), Some(*ms as f32 / 1000.0)),
             Audio::Voice { name } => ("voice", Some(name.as_str()), None, None),
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a voice cut is far below 2^24 ms"
+            )]
+            Audio::VoiceStop { ms } => ("voice", None, Some(0.0), Some(*ms as f32 / 1000.0)),
             Audio::Picture { path } => ("se", Some(path.as_str()), None, None),
             Audio::System(sound) => ("system", Some(sound.name()), None, None),
         };

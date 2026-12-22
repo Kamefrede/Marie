@@ -290,11 +290,12 @@ impl Decoder {
                 Some(volume),
                 audio::millis_frames(rise_ms, RATE),
             ),
+            // A voice plays at full volume after a key wait's cut faded the channel to 0.
             Audio::Voice { name } => (
                 Channel::Voice,
                 name.get(2..4)
                     .map(|folder| format!("data/voice/{folder}/{name}.ogg")),
-                None,
+                Some(1.0),
                 0,
             ),
             Audio::Music {
@@ -318,6 +319,10 @@ impl Decoder {
             }
             Audio::SeStop { ms } => {
                 self.fade_stop(Channel::Se, audio::millis_frames(ms, RATE));
+                return Ok(());
+            }
+            Audio::VoiceStop { ms } => {
+                self.fade_stop(Channel::Voice, audio::millis_frames(ms, RATE));
                 return Ok(());
             }
         };

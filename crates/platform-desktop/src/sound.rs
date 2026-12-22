@@ -120,7 +120,10 @@ impl Sound {
     }
 
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
-        let stop = matches!(command, Audio::MusicStop { .. } | Audio::SeStop { .. });
+        let stop = matches!(
+            command,
+            Audio::MusicStop { .. } | Audio::SeStop { .. } | Audio::VoiceStop { .. }
+        );
         let looping = matches!(command, Audio::Se { looping: true, .. });
         let rises = matches!(
             command,
@@ -156,7 +159,14 @@ impl Sound {
                 Some(volume),
                 audio::millis_frames(rise_ms, RATE),
             ),
-            Audio::Voice { name } => (Channel::Voice, voice_path(&name), None, 0),
+            // A voice plays at full volume after a key wait's cut faded the channel to 0.
+            Audio::Voice { name } => (Channel::Voice, voice_path(&name), Some(1.0), 0),
+            Audio::VoiceStop { ms } => (
+                Channel::Voice,
+                None,
+                Some(0.0),
+                audio::millis_frames(ms, RATE),
+            ),
             Audio::Music {
                 src,
                 volume,
