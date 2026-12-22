@@ -852,14 +852,13 @@ mod tests {
         assert!(screen.load(&mut Svg(false)).unwrap());
         let mut system = System::default();
         let [x, y] = crate::dialog::to_display([592.0 * 0.8, 367.0 * 0.8]);
-        let mut slid =
-            |screen: &mut ConfigScreen, system: &mut System, command: Option<Command>| {
-                let Some(Command::Slide { key, value }) = command else {
-                    return None;
-                };
-                config::set(system, key, value.clone());
-                Some(value)
+        let slid = |system: &mut System, command: Option<Command>| {
+            let Some(Command::Slide { key, value }) = command else {
+                return None;
             };
+            config::set(system, key, value.clone());
+            Some(value)
+        };
         let press = screen.input(0, Input::Press { x, y }, &system).1;
         assert_eq!(slid(&mut system, press).as_deref(), Some("60"));
         let mut steps = Vec::new();

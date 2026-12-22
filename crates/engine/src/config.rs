@@ -65,8 +65,10 @@ pub const CHARAS: [&str; 22] = [
     "Voice/CHARA22",
 ];
 
-/// A character's own voice volume: data4's `malie.ini [SOUNDDEFAULTVOLUME] CHARA<nn>`, 80 for each, with no slider in
-/// this Config. With the voice's 90 it gives the measured fresh-install voice of 72 (row 47).
+/// A character's own voice volume, 80 for each.
+///
+/// data4's `malie.ini [SOUNDDEFAULTVOLUME] CHARA<nn>`, with no slider in this Config. With the voice's 90 it gives the
+/// measured fresh-install voice of 72 (row 47).
 pub const CHARACTER_VOLUME: f32 = 80.0;
 
 /// The mixer's kind volumes from the sound page, for a voice of `character` (an index into [`characters`]).
@@ -125,8 +127,10 @@ pub fn characters(ini: &str) -> Vec<String> {
     codes
 }
 
-/// The character voice `name` belongs to, as the PC's `0x627170` and `0x629350` find it: the letters after a leading
-/// `v_`, matched against `codes` without case (`_wcsicmp`), else the last code, `others`. `None` when `codes` is empty.
+/// The character voice `name` belongs to, an index into `codes`; `None` when `codes` is empty.
+///
+/// As the PC's `0x627170` and `0x629350` find it: the letters after a leading `v_`, matched against `codes` without case
+/// (`_wcsicmp`), else the last code, `others`.
 #[must_use]
 pub fn character(codes: &[String], name: &str) -> Option<usize> {
     let code = name.strip_prefix("v_").map_or("", |rest| {

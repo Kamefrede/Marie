@@ -1902,6 +1902,13 @@ impl<'a> Engine<'a> {
         self.scene.layers.push(text_layer(Content::Window));
         let prevprev = frame_time(self.frame.saturating_sub(2));
         self.draw_window(prevprev, pictures);
+        let held = self
+            .config
+            .as_mut()
+            .and_then(|screen| screen.repeat(time, &self.run.system));
+        if let Some(config_screen::Command::Slide { key, value }) = held {
+            self.set_config(key, value);
+        }
         self.draw_dialogs(time, sink, pictures);
         self.scene.effect = self.effect_at(time, prevprev);
         let (list, marks) = self.scene.marked_frame(time);
@@ -2408,13 +2415,6 @@ impl<'a> Engine<'a> {
         if let Some((file, _)) = &mut self.file {
             let shown = file.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend(shown);
-        }
-        let held = self
-            .config
-            .as_mut()
-            .and_then(|screen| screen.repeat(time, &self.run.system));
-        if let Some(config_screen::Command::Slide { key, value }) = held {
-            self.set_config(key, value);
         }
         if let Some(screen) = &mut self.config {
             let shown = screen.draw(
