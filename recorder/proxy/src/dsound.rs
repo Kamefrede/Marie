@@ -28,7 +28,7 @@ const PLAY_SLOT: usize = 12;
 const SET_VOLUME_SLOT: usize = 15;
 const STOP_SLOT: usize = 18;
 const UNLOCK_SLOT: usize = 19;
-const DUMP_BYTES: u64 = 24 << 20;
+const DUMP_BYTES: u64 = 48 << 20;
 
 type Create = extern "system" fn(*const c_void, *mut *mut *const usize, *mut c_void) -> i32;
 type CreateBuffer =
