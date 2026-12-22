@@ -118,7 +118,7 @@ fn a_blur_step_weighs_its_four_taps_to_one() {
         .map(|quad| [quad.uv[0], quad.uv[1]])
         .collect();
     for [u, v] in &offsets {
-        assert!((u.abs() - 0.5625 / 960.0).abs() < 1e-7 && (v.abs() - 0.5625 / 544.0).abs() < 1e-7);
+        assert!((u.abs() - 1.125 / 960.0).abs() < 1e-7 && (v.abs() - 1.125 / 544.0).abs() < 1e-7);
     }
     assert_eq!(
         offsets[0],

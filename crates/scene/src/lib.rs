@@ -698,8 +698,8 @@ impl Scene {
 
 /// A shade's blur step period: the PC steps once a frame, and at 60 Hz that is this.
 const SHADE_STEP: Micros = 1_000_000 / 60;
-/// Half the distance between a blur step's two taps on a diagonal, in PC pixels along each axis.
-const SHADE_TAP: f32 = 0.75;
+/// How far each of a blur step's taps sits from its pixel, in PC pixels along each axis (`0x721048`).
+const SHADE_TAP: f32 = 1.5;
 
 /// The blur steps a shade takes since `captured` by `time`, rounded to whole steps.
 const fn shade_steps(captured: Micros, time: Micros) -> u64 {
