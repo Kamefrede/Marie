@@ -546,8 +546,8 @@ impl FileScreen {
         .collect()
     }
 
-    /// The page's slot texts at `time`, in display pixels: each slot's number, and a filled slot's date or an
-    /// unreadable slot's mark.
+    /// The page's slot texts at `time`, in display pixels: each slot's number, unpadded as the PC's `No.1` (files-7
+    /// run 1, frame 2736: 4 glyphs), and a filled slot's date or an unreadable slot's mark.
     #[must_use]
     pub fn texts(&self) -> Vec<Label> {
         let Some(dialog) = &self.dialog else {
@@ -580,7 +580,7 @@ impl FileScreen {
                     _ => None,
                 };
                 [
-                    label("item_num", index, format!("No. {number:03}"), NUM_SIZE),
+                    label("item_num", index, format!("No.{number}"), NUM_SIZE),
                     second,
                 ]
             })
@@ -658,7 +658,8 @@ fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4]) -> Layer 
     }
 }
 
-/// `time`, seconds since the epoch in the player's local time, as the PC's `%04d/%02d/%02d %02d:%02d:%02d`.
+/// `time`, seconds since the epoch in the player's local time, as the PC's slot draws it: month, day, year, hour and
+/// minute (files-7 run 1, frame 3076: 16 glyphs). The zero padding of a month, day or hour under 10 is unseen.
 fn date(time: u64) -> String {
     let days = time / 86_400;
     let seconds = time % 86_400;
@@ -673,10 +674,9 @@ fn date(time: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + u64::from(month <= 2);
     format!(
-        "{year:04}/{month:02}/{day:02} {:02}:{:02}:{:02}",
+        "{month:02}/{day:02}/{year:04} {:02}:{:02}",
         seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
+        seconds / 60 % 60
     )
 }
 
@@ -932,10 +932,10 @@ mod tests {
         let file = screen(Mode::Load);
         let texts: Vec<String> = file.texts().into_iter().map(|label| label.text).collect();
         assert_eq!(texts.len(), 8);
-        assert_eq!(texts[0], "No. 001");
-        assert_eq!(texts[2], "1970/01/01 00:00:01");
+        assert_eq!(texts[0], "No.1");
+        assert_eq!(texts[2], "01/01/1970 00:00");
         assert_eq!(texts[4], UNREADABLE);
-        assert_eq!(date(1_766_403_000), "2025/12/22 11:30:00");
+        assert_eq!(date(1_766_403_000), "12/22/2025 11:30");
     }
 
     /// The hover's expo in, with no sound: the PC plays none on entering a slot (screens-9, 57358.7).
