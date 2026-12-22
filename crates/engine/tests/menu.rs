@@ -145,10 +145,12 @@ fn shows(engine: &Engine<'_>, texture: u32) -> bool {
     })
 }
 
+const NONE: Vec<Audio> = Vec::new();
+
 /// The 300 ms close and the frame that acts on it.
 const CLOSE_FRAMES: u32 = 10;
 
-fn at_page_wait<'a>(exec: &'a Exec) -> Engine<'a> {
+fn at_page_wait(exec: &Exec) -> Engine<'_> {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
     engine.mode = Mode::Play;
     steps(&mut engine, 10);
@@ -181,11 +183,11 @@ fn the_menu_refuses_before_the_page_wait_and_while_the_script_disables_it() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.mode = Mode::Play;
-    assert!(input(&mut engine, Input::Menu).is_empty());
+    assert_eq!(input(&mut engine, Input::Menu), NONE);
     assert!(engine.menu.is_none(), "no page wait yet");
     steps(&mut engine, 10);
     engine.natives.menu_disabled = true;
-    assert!(input(&mut engine, Input::Menu).is_empty());
+    assert_eq!(input(&mut engine, Input::Menu), NONE);
     assert!(engine.menu.is_none(), "the script's lock refuses it");
     engine.natives.menu_disabled = false;
     steps(&mut engine, 5);
@@ -221,7 +223,7 @@ fn a_click_under_the_bar_closes_and_a_click_on_the_bar_between_buttons_does_noth
     let mut engine = at_page_wait(&exec);
     input(&mut engine, Input::Menu);
     steps(&mut engine, 1);
-    assert!(input(&mut engine, Input::Tap { x: 10.0, y: 20.0 }).is_empty());
+    assert_eq!(input(&mut engine, Input::Tap { x: 10.0, y: 20.0 }), NONE);
     assert_eq!(
         input(&mut engine, Input::Tap { x: 400.0, y: 300.0 }),
         system(SystemSe::Check)

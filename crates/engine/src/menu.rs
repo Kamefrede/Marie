@@ -57,11 +57,11 @@ impl Command {
             .map_or("", |(_, id)| id)
     }
 
-    /// The sound its click plays as the close starts: `ok.ogg` for a button that runs an action; auto and the
-    /// backlog are silent (screens-7, screens-8, screens-11).
+    /// The sound its click plays as the close starts (screens-8, screens-10, screens-11): the PC's Load, Auto, Skip and
+    /// Backlog are silent. Voice and quick load were not seen: `ok` is assumed.
     const fn sound(self) -> Option<SystemSe> {
         match self {
-            Self::Auto | Self::Backlog => None,
+            Self::Load | Self::Auto | Self::Skip | Self::Backlog => None,
             _ => Some(SystemSe::Ok),
         }
     }
@@ -151,10 +151,10 @@ impl Menu {
             Input::Tap { x, y } => {
                 let mut hits = dialog.hits(ORIGIN, x, y);
                 let hit = hits.next()?;
-                if hit != "close_btn" {
-                    Command::of(hit)
-                } else {
+                if hit == "close_btn" {
                     None
+                } else {
+                    Command::of(hit)
                 }
             }
             Input::Confirm => self.buttons.focus(),
