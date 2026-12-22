@@ -979,6 +979,19 @@ entry is one segment, drawn whole. Still **not measured**: scrolling by key, pag
 view holds: about 10 segments), the voice buttons (no picture was drawn for them here), and the close button's click. Between inputs the exe
 logs six "identifier not found" lines (`hp0`, `sp0`, `na0`, `sa0`, `sb0`, `am`) about once a second: a template lookup, harmless here.
 
+## The page under a screen's sweep (sweep-window-1, screens-15's and backlog-1's kept traces, no new run)
+
+| Question | The PC | Evidence |
+|---|---|---|
+| The open: what the sweep takes away | the `EFFECT$` texture, a copy of the whole back buffer the last frame presented (1280×1024, as the save's capture), so the story's message window, name and page text go away whole, under the same crossfade or mask as the pictures | `EFFECT$` made on the sweep's first frame (backlog-1 frame 3189, screens-15 frame 2505); the capture's size, "The Save screen" above |
+| The open: what lies under it | only the screen's windows: frame 3189 draws the backlog's windows (group `0x6`) and one `Sprite3D` in group `0x0`, then `EFFECT_overlap`; no `RICHTEXT3D` of the page and no message frame live under the sweep | `sweep-window-1/backlog1-sweeps.txt` |
+| The close: what comes in | the story with its window and text whole from the first frame: Escape re-typesets the story's message window before `App_EndModal`, then the 300 ms crossfade starts over it | "The backlog, drawn and driven", Escape row (screens-15, 72710.6-73172.5) |
+| The close: the old picture | the screen as the last frame showed it, in the capture | as the open |
+
+A builder can take: one rule for every screen that sweeps. The old picture is the last frame as shown, the new one the story as it stands,
+message window, name and page text included on whichever side the story is, all under the one mask or alpha. **Not measured**: the
+message window's own alpha on the close's first frame (the traces list no window draws there); taken as whole, since its text was set before.
+
 ## The title from the menu, Yes clicked (screens-15, one Wine run, r_6_6_i, clock 1, draw list on)
 
 Evidence: `~/.cache/marie/evidence/screens-15/` (`title-events.txt`, `scripts/plan-title.txt`, `scripts/run.sh`). The menu opened at the first
