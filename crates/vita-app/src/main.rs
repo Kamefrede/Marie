@@ -1551,6 +1551,9 @@ mod vita {
             if pressed.has(Buttons::CIRCLE) {
                 inputs.push(Input::Cancel);
             }
+            if pressed.has(Buttons::TRIANGLE) {
+                inputs.push(Input::Menu);
+            }
             if pressed.has(Buttons::UP) || pressed.has(Buttons::LEFT) {
                 inputs.push(Input::Back);
             }

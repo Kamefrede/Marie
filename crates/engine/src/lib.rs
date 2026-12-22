@@ -7,6 +7,7 @@ mod camera;
 pub mod choice_screen;
 pub mod dialog;
 pub mod file_screen;
+pub mod menu;
 pub mod message_window;
 pub mod residency;
 mod save;
@@ -22,6 +23,7 @@ use choice_screen::ChoiceScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
+use menu::Menu;
 use message_window::MessageWindow;
 use natives::{Command, LayerSource, Natives, Wait};
 use scene::{AREA_HEIGHT, AREA_TOP, Content, Crossfade, Ease, Layer, Mask, Micros, Scene, Tween};
@@ -663,13 +665,15 @@ pub enum Input {
     Confirm,
     /// Escape; Circle on a Western Vita.
     Cancel,
+    /// Opens or closes the menu: the right click; Triangle on the Vita.
+    Menu,
     /// Skips a full-screen movie: Shift+Ctrl on the PC, as its skip keys; never a click, Return or Escape
     /// (research/pc-reference-hooks.md "What ends the movie wait").
     Skip,
 }
 
 impl Input {
-    /// A scripted input line, `<frame> <input>`: `confirm`, `back`, `forward`, `skip`, `hover <x> <y>` or `tap <x> <y>` in
+    /// A scripted input line, `<frame> <input>`: `confirm`, `cancel`, `back`, `forward`, `skip`, `menu`, `hover <x> <y>` or `tap <x> <y>` in
     /// display pixels.
     #[must_use]
     pub fn parse_line(line: &str) -> Option<(u64, Self)> {
@@ -681,6 +685,7 @@ impl Input {
             ["back"] => Self::Back,
             ["forward"] => Self::Forward,
             ["skip"] => Self::Skip,
+            ["menu"] => Self::Menu,
             ["hover", x, y] => {
                 let (x, y) = point(x, y)?;
                 Self::Hover { x, y }
@@ -733,6 +738,18 @@ pub enum End {
     Quit,
 }
 
+/// What a yes/no box's Yes does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// The title's End: the player leaves the game.
+    Quit,
+    /// The menu's Title: the story returns to the title as a scenario's end does.
+    Title,
+}
+
+/// The menu's Title prompt: `translation.csv` row 12 (screens-11, matched by length).
+const TITLE_PROMPT: u64 = 0x6ae4_28f9_9475_eedc;
+
 /// The screen's fade to black after End's yes (screens-6 run 1: `begin fade out 500` 519 ms after `App_EndModal 6`, the
 /// box's 500 ms close and a frame, then `App_EndModal 0` 495 ms on).
 const QUIT_FADE: Micros = 500_000;
@@ -752,6 +769,10 @@ pub struct Engine<'a> {
     pub title: Option<TitleScreen>,
     /// End's yes/no box over the title: the title draws on under it and takes no input.
     pub yes_no: Option<YesNo>,
+    /// What the open yes/no box asks.
+    asking: Ask,
+    /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
+    pub menu: Option<Menu>,
     /// [`translation::PATH`]'s bytes, the boxes' prompts: set by the platform before the first step.
     pub translation: Vec<u8>,
     /// When the screen's fade to black after End's yes started.
@@ -1105,10 +1126,17 @@ pub enum SystemSe {
     Cancel,
     Focus,
     Mouseover,
+    Check,
 }
 
 impl SystemSe {
-    pub const ALL: [Self; 4] = [Self::Ok, Self::Cancel, Self::Focus, Self::Mouseover];
+    pub const ALL: [Self; 5] = [
+        Self::Ok,
+        Self::Cancel,
+        Self::Focus,
+        Self::Mouseover,
+        Self::Check,
+    ];
 
     /// The `[SYSTEMSE]` key, upper case as in the ini.
     #[must_use]
@@ -1118,6 +1146,7 @@ impl SystemSe {
             Self::Cancel => "CANCEL",
             Self::Focus => "FOCUS",
             Self::Mouseover => "MOUSEOVER",
+            Self::Check => "CHECK",
         }
     }
 
@@ -1129,6 +1158,7 @@ impl SystemSe {
             Self::Cancel => "cancel",
             Self::Focus => "focus",
             Self::Mouseover => "mouseover",
+            Self::Check => "check",
         }
     }
 }
@@ -1159,6 +1189,8 @@ impl<'a> Engine<'a> {
             dialog_sweep: None,
             title: None,
             yes_no: None,
+            asking: Ask::Quit,
+            menu: None,
             translation: Vec::new(),
             quitting: None,
             mode: Mode::Compare,
@@ -1292,6 +1324,19 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        if let Some(menu) = &mut self.menu {
+            if let Some(sound) = menu.input(frame_time(self.frame), input) {
+                self.play(Audio::System(sound), sink);
+            }
+            return Ok(());
+        }
+        if matches!(input, Input::Menu | Input::Cancel) {
+            if self.at_page_wait() {
+                self.play(Audio::System(SystemSe::Check), sink);
+                self.menu = Some(Menu::default());
+            }
+            return Ok(());
+        }
         if let Some(enabled) = self.choice() {
             return self.choose(input, enabled.len(), sink);
         }
@@ -1325,7 +1370,7 @@ impl<'a> Engine<'a> {
                 None
             }
             Input::Confirm => Some(title.focus()),
-            Input::Skip | Input::Cancel => None,
+            Input::Skip | Input::Cancel | Input::Menu => None,
         };
         if let Some(sound) = sound {
             self.play(Audio::System(sound), sink);
@@ -1350,6 +1395,7 @@ impl<'a> Engine<'a> {
                 self.play(Audio::System(SystemSe::Ok), sink);
                 let prompt = self.prompt(translation::END);
                 self.yes_no = Some(YesNo::new(prompt));
+                self.asking = Ask::Quit;
             }
             title::Action::NotYet(button) => self
                 .missing
@@ -1407,7 +1453,7 @@ impl<'a> Engine<'a> {
                     self.answer(picked, sink)?;
                 }
             }
-            Input::Skip | Input::Cancel => {}
+            Input::Skip | Input::Cancel | Input::Menu => {}
         }
         Ok(())
     }
@@ -1426,7 +1472,8 @@ impl<'a> Engine<'a> {
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
         self.end_logo(time, sink);
-        self.answer_yes_no(time, sink);
+        self.answer_yes_no(time, sink)?;
+        self.close_menu(time);
         let resumed = match self.dialog_sweep {
             Some(Sweep::Running { end }) if time >= end => Some(end),
             _ => None,
@@ -1439,6 +1486,7 @@ impl<'a> Engine<'a> {
             || self.logo.is_some()
             || self.dialog_sweep.is_some()
             || self.title.is_some()
+            || self.menu.is_some()
             || self.reader_wait == ReaderWait::Advance;
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
             self.resume_at = None;
@@ -1563,26 +1611,72 @@ impl<'a> Engine<'a> {
 
     /// Acts on End's yes/no box once its close fade has ended: No gives the title back with End still focused; Yes
     /// fades the screen and the title's music out, then ends the run.
-    fn answer_yes_no(&mut self, time: Micros, sink: &mut impl Sink) {
+    fn answer_yes_no(&mut self, time: Micros, sink: &mut impl Sink) -> Result<(), String> {
         if let Some(start) = self.quitting {
             if time >= start + QUIT_FADE {
                 self.end = Some(End::Quit);
             }
-            return;
+            return Ok(());
         }
         let Some(yes_no) = self.yes_no.as_ref().filter(|yes_no| yes_no.closed(time)) else {
-            return;
+            return Ok(());
         };
         let answer = yes_no.answer();
         self.yes_no = None;
-        if answer == Some(yes_no::Answer::Yes) {
-            self.quitting = Some(time);
-            self.play(
-                Audio::MusicStop {
-                    fade: title::MUSIC_OUT_S,
-                },
-                sink,
-            );
+        if answer != Some(yes_no::Answer::Yes) {
+            return Ok(());
+        }
+        match self.asking {
+            Ask::Quit => {
+                self.quitting = Some(time);
+                self.play(
+                    Audio::MusicStop {
+                        fade: title::MUSIC_OUT_S,
+                    },
+                    sink,
+                );
+            }
+            Ask::Title => {
+                self.reader_wait = ReaderWait::None;
+                self.rest = None;
+                self.end_scenario()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the menu may open: at a page wait whose segment shows whole, with no screen over it and the script's
+    /// menu lock off (research/screens.md, "What moves under the menu"). A timed wait, a typing page, a movie and a
+    /// choice refuse it.
+    fn at_page_wait(&self) -> bool {
+        self.reader_wait == ReaderWait::Advance
+            && self.rest == Some(Wait::Key)
+            && self.stopped.is_none()
+            && self.choice().is_none()
+            && self.title.is_none()
+            && self.logo.is_none()
+            && self.restoring == 0
+            && !self.natives.menu_disabled
+            && frame_time(self.frame) >= self.reveal_end()
+    }
+
+    /// Acts on the menu's command once its close fade has ended: Title asks yes or no first; the rest are not yet
+    /// built, as the title's are not.
+    fn close_menu(&mut self, time: Micros) {
+        let Some(command) = self.menu.as_ref().and_then(|menu| menu.done(time)) else {
+            return;
+        };
+        self.menu = None;
+        match command {
+            None => {}
+            Some(menu::Command::Title) => {
+                let prompt = self.prompt(TITLE_PROMPT);
+                self.yes_no = Some(YesNo::new(prompt));
+                self.asking = Ask::Title;
+            }
+            Some(command) => self
+                .missing
+                .push((self.frame, format!("menu: {} not yet", command.id()))),
         }
     }
 
@@ -1608,6 +1702,13 @@ impl<'a> Engine<'a> {
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, time, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
+        }
+        if let Some(menu) = &mut self.menu {
+            let (shown, opens) = menu.draw(self.frame, time, pictures, &mut self.missing);
+            self.scene.layers.extend(shown);
+            if opens {
+                self.play(Audio::System(SystemSe::Focus), sink);
+            }
         }
         if let Some(yes_no) = &mut self.yes_no {
             let shown = yes_no.draw(self.frame, time, pictures, &mut self.missing);
@@ -1717,26 +1818,31 @@ impl<'a> Engine<'a> {
                 self.logo = Some(Logo::new(frame_time(self.frame), scenario, logo));
                 self.dialog_sweep = Some(Sweep::OPEN);
             }
-            Stop::Wait(Wait::ScenarioEnd) => {
-                self.returned = true;
-                self.natives.result = return_to_title(&mut self.vm, self.exec)?;
-                self.natives.restore(natives::State {
-                    track: 0,
-                    effect_loop: false,
-                    // Assumed: the title's next start runs the PC's game reset (`0x61ea00`), which drops every
-                    // character record (`0x65c230`): each one's slot and dress.
-                    records: Vec::new(),
-                    ..self.natives.state()
-                });
-                // The PC's message 1000 (`0x61e3c0`) fades the music (`0x6269d0(0x1f4)`) and the `<se>` channel
-                // (`0x626d80(0x1f4)`), a looping effect with it, out over 500 ms before the title.
-                self.held.push_back(Command::MusicStop { fade: 0.5 });
-                self.held.push_back(Command::SeStop { ms: 500 });
-                self.held.extend(clear());
-            }
+            Stop::Wait(Wait::ScenarioEnd) => self.end_scenario()?,
             Stop::End => self.end = Some(End::Script),
             Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
         }
+        Ok(())
+    }
+
+    /// Takes a scenario's end: the script goes back to `main@title`, and the music and the `<se>` channel fade out
+    /// before the title.
+    fn end_scenario(&mut self) -> Result<(), String> {
+        self.returned = true;
+        self.natives.result = return_to_title(&mut self.vm, self.exec)?;
+        self.natives.restore(natives::State {
+            track: 0,
+            effect_loop: false,
+            // Assumed: the title's next start runs the PC's game reset (`0x61ea00`), which drops every
+            // character record (`0x65c230`): each one's slot and dress.
+            records: Vec::new(),
+            ..self.natives.state()
+        });
+        // The PC's message 1000 (`0x61e3c0`) fades the music (`0x6269d0(0x1f4)`) and the `<se>` channel
+        // (`0x626d80(0x1f4)`), a looping effect with it, out over 500 ms before the title.
+        self.held.push_back(Command::MusicStop { fade: 0.5 });
+        self.held.push_back(Command::SeStop { ms: 500 });
+        self.held.extend(clear());
         Ok(())
     }
 
@@ -2088,7 +2194,8 @@ impl<'a> Engine<'a> {
             .title
             .iter()
             .flat_map(|title| &title.layers)
-            .chain(self.yes_no.iter().flat_map(YesNo::layers));
+            .chain(self.yes_no.iter().flat_map(YesNo::layers))
+            .chain(self.menu.iter().flat_map(Menu::layers));
         let logo = self.logo.iter().flat_map(|logo| &logo.layers);
         let mask = self
             .scene

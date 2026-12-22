@@ -445,6 +445,9 @@ pub struct Natives<'a> {
     /// Each character's record. A `<charclear>` or a `<cg>` keeps it; only the game reset (`0x61ea00` ->
     /// `0x65c230`) forgets it, and a save keeps the records (`0x65d570`).
     records: Vec<Record>,
+    /// Set by `MalieSystem_Menu_disable`, cleared by `MalieSystem_Menu_enable`: the menu stays closed while it is set
+    /// (`malie_fabula.exe` `0x88f978`, research/screens.md, "When a screen may not open").
+    pub menu_disabled: bool,
 }
 
 impl<'a> Natives<'a> {
@@ -467,6 +470,7 @@ impl<'a> Natives<'a> {
             standing: Standing::default(),
             result: 0,
             records: Vec::new(),
+            menu_disabled: false,
         }
     }
 
@@ -1300,6 +1304,8 @@ impl<S: Sink> vm::Natives<S> for Natives<'_> {
             ("qj_flag", _) => outcome.value = first,
             ("System_GetScreen", _) => outcome.value = 0x5000_0000 | first,
             ("MalieSystem_OpenDialog", _) => outcome.wait = Some(Wait::Dialog(first)),
+            ("MalieSystem_Menu_disable", _) => self.menu_disabled = true,
+            ("MalieSystem_Menu_enable", _) => self.menu_disabled = false,
             ("System_GetResult", _) => {
                 outcome.value = std::mem::take(&mut self.result);
                 let Some(options) = self.shown.take() else {
