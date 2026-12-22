@@ -28,11 +28,14 @@ pub fn video_length(head: &[u8]) -> Option<u64> {
 
 /// Each video packet's presentation time in microseconds, ascending, from the first track with a size.
 ///
-/// Decode times from its sample table's `stts`, shifted by `ctts` when the track has one, over the `mdhd` timescale,
-/// rounded to nearest.
+/// Decode times from its sample table's `stts`, shifted by `ctts` when the track has one and back by the edit list's
+/// media start (`edts/elst`), over the `mdhd` timescale, rounded to nearest. An encoder with B-frames delays every
+/// composition time by its reorder depth and writes an edit list that takes the delay back, so the first packet
+/// shows at 0 as it does for every player that reads the edit list.
 #[must_use]
 pub fn video_packet_times(head: &[u8]) -> Option<Vec<u64>> {
-    let mdia = video_media(head)?;
+    let trak = video_track(head)?;
+    let mdia = boxes(trak).find(|(kind, _)| kind == b"mdia")?.1;
     let mdhd = boxes(mdia).find(|(kind, _)| kind == b"mdhd")?.1;
     let timescale = match mdhd.first()? {
         0 => number(mdhd, 12, 4)?,
@@ -67,27 +70,65 @@ pub fn video_packet_times(head: &[u8]) -> Option<Vec<u64>> {
             }
         }
     }
+    let skipped = media_start(trak)?;
     ticks.sort_unstable();
     Some(
         ticks
             .into_iter()
-            .map(|tick| (tick * 2_000_000 / timescale).div_ceil(2))
+            .map(|tick| (tick.saturating_sub(skipped) * 2_000_000 / timescale).div_ceil(2))
             .collect(),
     )
 }
 
 /// The `mdia` box of the first track with a size.
 fn video_media(head: &[u8]) -> Option<&[u8]> {
+    Some(
+        boxes(video_track(head)?)
+            .find(|(kind, _)| kind == b"mdia")?
+            .1,
+    )
+}
+
+/// The first `trak` box with a size.
+fn video_track(head: &[u8]) -> Option<&[u8]> {
     let moov = boxes(head).find(|(kind, _)| kind == b"moov")?.1;
-    let trak = boxes(moov)
-        .filter(|(kind, _)| kind == b"trak")
-        .find(|(_, trak)| {
-            boxes(trak)
-                .find(|(kind, _)| kind == b"tkhd")
-                .is_some_and(|(_, tkhd)| track_size(tkhd).is_some())
-        })?
-        .1;
-    Some(boxes(trak).find(|(kind, _)| kind == b"mdia")?.1)
+    Some(
+        boxes(moov)
+            .filter(|(kind, _)| kind == b"trak")
+            .find(|(_, trak)| {
+                boxes(trak)
+                    .find(|(kind, _)| kind == b"tkhd")
+                    .is_some_and(|(_, tkhd)| track_size(tkhd).is_some())
+            })?
+            .1,
+    )
+}
+
+/// The media time, in `mdhd` ticks, the track's edit list starts presenting from: its first edit that is not empty
+/// (an empty edit's media time is -1). 0 without an edit list; None when one is cut short.
+fn media_start(trak: &[u8]) -> Option<u64> {
+    let Some((_, edts)) = boxes(trak).find(|(kind, _)| kind == b"edts") else {
+        return Some(0);
+    };
+    let Some((_, elst)) = boxes(edts).find(|(kind, _)| kind == b"elst") else {
+        return Some(0);
+    };
+    // Version 1 edits hold 8-byte durations and media times, version 0 4-byte ones, each followed by a 4-byte rate.
+    let wide = match elst.first()? {
+        0 => 4,
+        1 => 8,
+        _ => return None,
+    };
+    let entries = usize::try_from(number(elst, 4, 4)?).ok()?;
+    for entry in 0..entries {
+        let at = 8 + entry * (2 * wide + 4) + wide;
+        let media_time = number(elst, at, wide)?;
+        let empty = if wide == 4 { u32::MAX.into() } else { u64::MAX };
+        if media_time != empty {
+            return Some(media_time);
+        }
+    }
+    Some(0)
 }
 
 /// The (count, value) entries of an `stts` or `ctts` body: version and flags, an entry count, then the pairs.
@@ -247,6 +288,58 @@ mod tests {
         assert_eq!(
             video_packet_times(&track([reordered, ctts].concat())),
             Some(vec![0, 33_333, 66_667, 100_000])
+        );
+    }
+
+    /// Row 98: `tools vita-install`'s encoder delays every composition time by two frames (`ctts` 1,024 ticks) and writes
+    /// an edit list starting at 1,024, so `mv_03`'s first packet shows at 0, not at 67 ms.
+    #[test]
+    fn the_edit_list_takes_back_the_reorder_delay() {
+        let mut mdhd = vec![0; 12];
+        mdhd.extend(15_360_u32.to_be_bytes());
+        mdhd.extend([0; 8]);
+        let entries = |pairs: &[(u32, u32)]| {
+            let mut body = vec![0; 4];
+            body.extend(u32::try_from(pairs.len()).unwrap().to_be_bytes());
+            for (count, value) in pairs {
+                body.extend(count.to_be_bytes());
+                body.extend(value.to_be_bytes());
+            }
+            body
+        };
+        let stbl = [
+            mp4_box(*b"stts", &entries(&[(4, 512)])),
+            mp4_box(*b"ctts", &entries(&[(4, 1_024)])),
+        ]
+        .concat();
+        let minf = mp4_box(*b"minf", &mp4_box(*b"stbl", &stbl));
+        let media = mp4_box(*b"mdia", &[mp4_box(*b"mdhd", &mdhd), minf].concat());
+        let edit = |media_time: u32| {
+            let mut elst = vec![0; 4];
+            elst.extend(2_u32.to_be_bytes());
+            for (duration, time) in [(512, u32::MAX), (6_000, media_time)] {
+                elst.extend(u32::to_be_bytes(duration));
+                elst.extend(time.to_be_bytes());
+                elst.extend(0x0001_0000_u32.to_be_bytes());
+            }
+            mp4_box(*b"edts", &mp4_box(*b"elst", &elst))
+        };
+        let track = |edts: &[u8]| {
+            mp4_box(
+                *b"moov",
+                &mp4_box(
+                    *b"trak",
+                    &[tkhd(800, 600), edts.to_vec(), media.clone()].concat(),
+                ),
+            )
+        };
+        assert_eq!(
+            video_packet_times(&track(&edit(1_024))),
+            Some(vec![0, 33_333, 66_667, 100_000])
+        );
+        assert_eq!(
+            video_packet_times(&track(&[])),
+            Some(vec![66_667, 100_000, 133_333, 166_667])
         );
     }
 }

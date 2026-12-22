@@ -220,6 +220,27 @@ mod vita {
         packets: Vec<u64>,
         /// The shown packet's count over the loops played so far ([`scene::movie_packet`]).
         shown: u64,
+        /// The player's timestamp of packet 0: the first frame, which the movie opens on. The player stamps frames with
+        /// their composition time, which `tools vita-install`'s edit list puts 67 ms past the packet times.
+        first_ms: u64,
+    }
+
+    impl Playing {
+        /// Counts `video` as shown: the packet nearest its timestamp, a loop further on when that packet comes before
+        /// the one shown. A player may hand the shown frame back again (the emulator does until its own clock moves
+        /// on), so takes are not counted.
+        fn show(&mut self, video: &VideoFrame) {
+            let since_us = video.timestamp_ms.saturating_sub(self.first_ms) * 1000;
+            let half = 1_000_000 / scene::MOVIE_FPS / 2;
+            let after = self.packets.partition_point(|&time| time < since_us + half);
+            let index = after.saturating_sub(1) as u64;
+            let packets = self.packets.len() as u64;
+            let (mut loops, shown_index) = (self.shown / packets, self.shown % packets);
+            if index < shown_index {
+                loops += 1;
+            }
+            self.shown = loops * packets + index;
+        }
     }
 
     /// A movie waiting for its first frame.
@@ -401,7 +422,7 @@ mod vita {
             Ok(())
         }
 
-        /// Shows the packet each movie's clock in `clocks` names ([`scene::movie_packet`] over the file's `stts`
+        /// Shows the packet each movie's clock in `clocks` names ([`scene::movie_packet`] over the file's presentation
         /// times): the next decoded frame is taken while the shown count is behind, at most one a frame, as the decoder
         /// hands a frame back on each take while the GPU may still read the one before. A movie loops unless it plays
         /// once, set as its clock starts: the engine marks a full-screen movie after the loader opened it.
@@ -437,7 +458,7 @@ mod vita {
                 };
                 let video_ms = taken.as_ref().map(|video| video.timestamp_ms);
                 if let Some(video) = taken {
-                    playing.shown += 1;
+                    playing.show(&video);
                     self.renderer
                         .point_movie(Some(texture), &video)
                         .map_err(|error| error.to_string())?;
@@ -538,6 +559,7 @@ mod vita {
                     length,
                     packets,
                     shown: 0,
+                    first_ms: first.timestamp_ms,
                 },
             );
             // The tile spans the padded frame, placed by the movie's own size so its padding rows fall below it; the
