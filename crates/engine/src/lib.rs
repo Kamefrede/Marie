@@ -1876,6 +1876,14 @@ impl<'a> Engine<'a> {
                     at: None,
                 });
             }
+            Some(extra_screen::Command::Play) => {
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: Some(extra_screen::MOVIE_IN_MASK),
+                    ms: extra_screen::MASK_MS,
+                    at: None,
+                });
+            }
+            Some(extra_screen::Command::Unplay) => self.end_extra_movie(),
             Some(extra_screen::Command::Stepped) => {
                 self.dialog_sweep = Some(Sweep::Due {
                     mask: None,
@@ -1897,6 +1905,15 @@ impl<'a> Engine<'a> {
             }
             None => {}
         }
+    }
+
+    /// Extra's movie ends back to its grid, silent.
+    const fn end_extra_movie(&mut self) {
+        self.dialog_sweep = Some(Sweep::Due {
+            mask: Some(extra_screen::MOVIE_OUT_MASK),
+            ms: extra_screen::MASK_MS,
+            at: None,
+        });
     }
 
     /// The title screen's own input, once it is ready: hover, taps, the focus's moves and its buttons.
@@ -2851,9 +2868,14 @@ impl<'a> Engine<'a> {
             let shown = title.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend_from_slice(shown);
         }
-        if let Some(screen) = &mut self.extra {
-            let shown = screen.draw(self.frame, time, pictures, &mut self.run.missing);
-            self.scene.layers.extend(shown);
+        let Some(screen) = &mut self.extra else {
+            return;
+        };
+        let ended = screen.tick(time) == Some(extra_screen::Command::Unplay);
+        let shown = screen.draw(self.frame, time, pictures, &mut self.run.missing);
+        self.scene.layers.extend(shown);
+        if ended {
+            self.end_extra_movie();
         }
     }
 

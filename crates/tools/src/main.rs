@@ -71,6 +71,7 @@ mod backlog_atlas;
 mod bench_prep;
 mod chapter_sweep;
 mod drawlist_diff;
+mod extra_lists;
 mod extra_save;
 mod frame_compare;
 mod global_save;
@@ -90,6 +91,13 @@ mod vm_run;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+fn frame_numbers(frames: &[String]) -> Result<Vec<u32>, String> {
+    frames
+        .iter()
+        .map(|frame| frame.parse().map_err(|_| format!("bad frame {frame}")))
+        .collect()
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -117,6 +125,7 @@ fn main() -> ExitCode {
             }
         }
         Some((command, [tree])) if command == "extra-save" => extra_save::run(&PathBuf::from(tree)),
+        Some((command, [dir])) if command == "extra-lists" => extra_lists::run(&PathBuf::from(dir)),
         Some((command, [dir, out, frames, inputs])) if command == "vm-run" => frames
             .parse()
             .map_err(|_| format!("bad frame count {frames}"))
@@ -144,15 +153,9 @@ fn main() -> ExitCode {
                 )
             })
         }
-        Some((command, [data4, out, frames @ ..])) if command == "replay" => frames
-            .iter()
-            .map(|frame| frame.parse().map_err(|_| format!("bad frame {frame}")))
-            .collect::<Result<Vec<u32>, String>>()
+        Some((command, [data4, out, frames @ ..])) if command == "replay" => frame_numbers(frames)
             .and_then(|frames| replay::run(&PathBuf::from(data4), &PathBuf::from(out), &frames)),
-        Some((command, [out, frames @ ..])) if command == "shade" => frames
-            .iter()
-            .map(|frame| frame.parse().map_err(|_| format!("bad frame {frame}")))
-            .collect::<Result<Vec<u32>, String>>()
+        Some((command, [out, frames @ ..])) if command == "shade" => frame_numbers(frames)
             .and_then(|frames| replay::run_shade(&PathBuf::from(out), &frames)),
         Some((command, [a, b, edges @ ..])) if command == "frame-compare" && edges.len() <= 1 => {
             frame_compare::run(

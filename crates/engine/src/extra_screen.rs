@@ -33,6 +33,9 @@ const HOVER: Micros = 300_000;
 /// The cursor's pulse, 0x7f to 0xfe: each half a 1 s sine in-out, sampled a frame late, and running on across a tab's
 /// change (extra-2, frames 1150 to 1227: evidence/extra-10/pulse.txt).
 const PULSE_HALF: Micros = 1_000_000;
+/// A click's move of the focus: its cursor rises `expo` from where it was to 0xfe over 500 ms, then pulses on from
+/// that peak (extra-3 locked, frames 840 to 851).
+const RISE: Micros = 500_000;
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 const CLOSE: &str = "close_btn";
 const PREV: &str = "pageprev_btn";
@@ -104,6 +107,21 @@ pub enum Command {
     Stepped,
     /// The viewer closes back to the grid through [`VIEWER_MASK`] over [`MASK_MS`].
     Unview,
+    /// A movie opens over Extra: the caller sweeps it in through [`MOVIE_IN_MASK`] over [`MASK_MS`].
+    Play,
+    /// The movie ends back to the grid through [`MOVIE_OUT_MASK`] over [`MASK_MS`].
+    Unplay,
+}
+
+/// A movie's open and close masks (extra-3 unlocked-2: `center1` in, `center2` out, 0.5 s each).
+pub const MOVIE_IN_MASK: &str = "center1";
+pub const MOVIE_OUT_MASK: &str = "center2";
+
+/// A movie of the movie tab playing full screen: its name, when it opened, and when it ends once its layer has told.
+struct Playing {
+    name: String,
+    since: Micros,
+    end: Option<Micros>,
 }
 
 /// The CG viewer's open and close mask (extra-3 unlocked-1 and unlocked-2: `lrp`, 0.5 s each).
@@ -138,6 +156,8 @@ pub struct ExtraScreen {
     percents: [u32; 2],
     /// When the cursor's pulse starts, `None` while a button holds the focus.
     cursor: Option<Micros>,
+    /// A click's rise of the focus's cursor: when it began and the alpha it began from.
+    rise: Option<(Micros, f32)>,
     /// The tile the pointer last entered on the shown page and when: its cursor stays as the pointer leaves for a
     /// button (extra-3 locked, 43.8 s; unlocked-2, 39.9 s) and goes with the tab or the page.
     hover: Option<(usize, Micros)>,
@@ -150,6 +170,9 @@ pub struct ExtraScreen {
     /// Each CG row's seen variants, the viewer's steps.
     seen_variants: Vec<Vec<String>>,
     viewer: Option<Viewer>,
+    /// The movie tab's names, in its tiles' order.
+    movies: Vec<String>,
+    playing: Option<Playing>,
 }
 
 impl ExtraScreen {
@@ -195,6 +218,7 @@ impl ExtraScreen {
             // The PC's pulse at the grid's focus is at its peak, falling: its trough comes 0.8 to 1.0 s after
             // `setFocus 0 CGLIST` (extra-2 and extra-3 locked; evidence/extra-10/report.md).
             cursor: Some(time.saturating_sub(PULSE_HALF)),
+            rise: None,
             hover: None,
             turn: None,
             drawn: Vec::new(),
@@ -202,6 +226,8 @@ impl ExtraScreen {
             reported: Vec::new(),
             seen_variants,
             viewer: None,
+            movies: gallery.movies.clone(),
+            playing: None,
         }
     }
 
@@ -271,6 +297,9 @@ impl ExtraScreen {
         if self.viewer.is_some() {
             return self.view_input(time, input);
         }
+        if self.playing.is_some() {
+            return (None, self.play_input(input));
+        }
         let id = match input {
             Input::Hover { x, y } => {
                 if let Some(tile) = self.tile(x, y) {
@@ -334,19 +363,41 @@ impl ExtraScreen {
         self.hover = Some((at, time));
         if self.cursor.is_some() && self.grid_cursor() != Some(at) {
             self.cursor = Some(time);
+            self.rise = None;
         }
     }
 
-    /// Puts the focus on tile `at`, its pulse from `time` when it moved there.
+    /// Puts the focus on tile `at` from a click at `time`: when it moved there, its cursor rises from its alpha then to
+    /// the pulse's peak over [`RISE`] and pulses on from there.
     fn focus_tile(&mut self, time: Micros, at: usize) {
         let moved = self.grid_cursor() != Some(at) || self.cursor.is_none();
+        let from = self.cursor_alpha(time).unwrap_or(0.0);
         if let Some(grid) = self.grid_mut() {
             grid.cursor = at;
         }
         self.buttons.set(time, None, None);
         if moved {
-            self.cursor = Some(time);
+            self.rise = Some((time, from));
+            self.cursor = Some((time + RISE).saturating_sub(PULSE_HALF));
         }
+    }
+
+    /// The focus's cursor's alpha at `time`, `None` while a button holds the focus or before its pulse starts.
+    fn cursor_alpha(&self, time: Micros) -> Option<f32> {
+        let from = self.cursor?;
+        if let Some((start, alpha)) = self.rise
+            && time < start + RISE
+        {
+            let tween = Tween {
+                start,
+                duration: RISE,
+                from: alpha,
+                to: 1.0,
+                ease: Ease::OutExpo,
+            };
+            return Some(tween.at(time).min(1.0));
+        }
+        (time >= from).then(|| pulse(time - from))
     }
 
     /// A pick on the cursor's tile: a locked one plays `error.ogg` and an unlocked one `ok.ogg` (extra-3).
@@ -354,6 +405,16 @@ impl ExtraScreen {
     /// other pick sounds as [`Self::pick`] does.
     fn open_viewer(&mut self, time: Micros) -> (Option<SystemSe>, Option<Command>) {
         let sound = self.pick();
+        if let (Tab::Movie, Some(Pick::Unlocked(row))) = (self.tab, self.grid().map(Grid::pick))
+            && let Some(name) = self.movies.get(row)
+        {
+            self.playing = Some(Playing {
+                name: name.clone(),
+                since: time,
+                end: None,
+            });
+            return (Some(SystemSe::Ok), Some(Command::Play));
+        }
         let (Tab::Cg, Some(Pick::Unlocked(row))) = (self.tab, self.grid().map(Grid::pick)) else {
             return (Some(sound), None);
         };
@@ -369,15 +430,16 @@ impl ExtraScreen {
         (Some(SystemSe::Ok), Some(Command::View))
     }
 
-    /// The viewer's input: a click or Confirm steps to the next variant with `ok` and closes after the last (assumed,
-    /// unread); a right click or Circle closes with `cancel`. Inside a running mask or fade a click is dropped.
+    /// The viewer's input, as the exe's handler `0x66f5b0` takes it: a click or Confirm steps to the next seen variant
+    /// with `ok` (code 11, `0x66f4a0`); past the last one it posts code 10, which closes with `cancel` as the right
+    /// click's code 2 does (`0x66f5e0`); Circle closes the same. Inside a running mask or fade a click is dropped.
     fn view_input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         let Some(viewer) = &mut self.viewer else {
             return (None, None);
         };
         let running = time < viewer.since + Micros::from(MASK_MS) * 1_000;
         match input {
-            Input::Cancel if !running => {
+            Input::Cancel | Input::Menu if !running => {
                 self.viewer = None;
                 (Some(SystemSe::Cancel), Some(Command::Unview))
             }
@@ -392,6 +454,28 @@ impl ExtraScreen {
             }
             _ => (None, None),
         }
+    }
+
+    /// A movie's input: a click, Confirm or Circle ends it, silent (`App_EndModal 1`, extra-3 unlocked-2); the pointer's
+    /// move does not.
+    fn play_input(&mut self, input: Input) -> Option<Command> {
+        match input {
+            Input::Tap { .. } | Input::Confirm | Input::Cancel | Input::Menu => {
+                self.playing = None;
+                Some(Command::Unplay)
+            }
+            _ => None,
+        }
+    }
+
+    /// The movie's own end, once `time` passes it: it closes as a click does.
+    pub fn tick(&mut self, time: Micros) -> Option<Command> {
+        let end = self.playing.as_ref()?.end?;
+        if time < end {
+            return None;
+        }
+        self.playing = None;
+        Some(Command::Unplay)
     }
 
     fn pick(&self) -> SystemSe {
@@ -418,6 +502,7 @@ impl ExtraScreen {
             }
             if self.grid_mut().is_some_and(|grid| grid.step(columns, rows)) {
                 self.cursor = Some(time);
+                self.rise = None;
                 return true;
             }
             let out = match rows {
@@ -426,6 +511,7 @@ impl ExtraScreen {
                 _ => return false,
             };
             self.cursor = None;
+            self.rise = None;
             let key = self.key(out);
             self.buttons.set(time, key, self.buttons.over());
             return key.is_some();
@@ -439,6 +525,7 @@ impl ExtraScreen {
         if back_to_grid && self.grid().is_some() {
             self.buttons.set(time, None, self.buttons.over());
             self.cursor = Some(time);
+            self.rise = None;
             return true;
         }
         let stops = self.stops();
@@ -465,6 +552,7 @@ impl ExtraScreen {
         });
         self.buttons.set(time, None, self.buttons.over());
         self.cursor = Some(time + SLIDE);
+        self.rise = None;
     }
 
     fn press(&mut self, time: Micros, id: &str) -> (Option<SystemSe>, Option<Command>) {
@@ -537,10 +625,7 @@ impl ExtraScreen {
                 }
                 .at(time),
             });
-        let cursor = self
-            .cursor
-            .filter(|&from| slide.is_none() && time >= from)
-            .map(|from| pulse(time - from));
+        let cursor = self.cursor_alpha(time).filter(|_| slide.is_none());
         let hover = self.hover.filter(|_| slide.is_none()).map(|(tile, from)| {
             let alpha = Tween {
                 start: from,
@@ -566,18 +651,11 @@ impl ExtraScreen {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> Vec<Layer> {
+        if self.playing.is_some() {
+            return self.draw_movie(frame, pictures, missing);
+        }
         if let Some(viewer) = &self.viewer {
-            let next = viewer
-                .variants
-                .get(viewer.shown + 1)
-                .map(|name| variant(name));
             let shown = viewer.variants[viewer.shown].clone();
-            // At most the shown variant and the next one resident: the next is asked for ahead, as the story's
-            // pictures are.
-            self.ahead = next
-                .and_then(|path| pictures.story_picture(&path).ok().flatten())
-                .into_iter()
-                .collect();
             return self.draw_viewer(frame, shown, pictures, missing);
         }
         let mut failed = Vec::new();
@@ -720,6 +798,18 @@ impl ExtraScreen {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> Vec<Layer> {
+        // At most the shown variant and the next one resident: the next is asked for ahead, as the story's pictures
+        // are.
+        let next = self.viewer.as_ref().and_then(|viewer| {
+            viewer
+                .variants
+                .get(viewer.shown + 1)
+                .map(|name| variant(name))
+        });
+        self.ahead = next
+            .and_then(|path| pictures.story_picture(&path).ok().flatten())
+            .into_iter()
+            .collect();
         match pictures.story_picture(&variant(&name)) {
             Ok(Some(picture)) => {
                 let quad = Quad {
@@ -733,6 +823,40 @@ impl ExtraScreen {
             }
             Ok(None) => self.drawn.clone(),
             Err(error) => {
+                if !self.reported.contains(&error) {
+                    self.reported.push(error.clone());
+                    missing.push((frame, error));
+                }
+                vec![black()]
+            }
+        }
+    }
+}
+
+impl ExtraScreen {
+    /// The playing movie full screen over black, through the story's own movie layer: its clock starts at the open,
+    /// it plays once. A movie that fails to open joins `missing` and closes at once (the caller's next tick).
+    fn draw_movie(
+        &mut self,
+        frame: u64,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> Vec<Layer> {
+        let Some(playing) = &mut self.playing else {
+            return Vec::new();
+        };
+        match pictures.picture(&playing.name) {
+            Ok(Some(mut layer)) => {
+                layer.start_movie(playing.since);
+                layer.play_once();
+                playing.end = layer.movie_end();
+                let layers = vec![black(), layer];
+                self.drawn.clone_from(&layers);
+                layers
+            }
+            Ok(None) => self.drawn.clone(),
+            Err(error) => {
+                playing.end = Some(playing.since);
                 if !self.reported.contains(&error) {
                     self.reported.push(error.clone());
                     missing.push((frame, error));
@@ -1021,7 +1145,11 @@ mod tests {
         );
         assert_eq!((screen.tab, screen.grids[1].page), (Tab::Movie, 0));
         assert!(screen.cursor.is_some());
-        assert_eq!(screen.input(SLIDE, tile(1)), (Some(SystemSe::Ok), None));
+        assert_eq!(
+            screen.input(SLIDE, tile(1)),
+            (Some(SystemSe::Ok), Some(Command::Play))
+        );
+        assert_eq!(screen.input(SLIDE, tile(2)), (None, Some(Command::Unplay)));
         assert_eq!(screen.input(SLIDE, tile(2)), (Some(SystemSe::Error), None));
 
         assert_eq!(
@@ -1088,7 +1216,28 @@ mod tests {
             (Some(SystemSe::Error), None)
         );
         let clicked = cursors(&screen, 2_000_000);
-        assert_eq!(clicked[0], ([333.0, 168.0], 0.5));
+        assert_eq!(
+            clicked[0],
+            ([333.0, 168.0], 1.0),
+            "the rise starts where the pulse was"
+        );
+
+        let mut fresh = self::screen();
+        fresh.input(0, Input::Hover { x, y });
+        let click = PULSE_HALF * 3 / 2;
+        fresh.input(click, tile(1));
+        let before = pulse(click);
+        let risen = |time| cursors(&fresh, time)[0].1;
+        assert!((risen(click) - before).abs() < 1e-6);
+        assert!(risen(click + 100_000) > before);
+        assert!(
+            (risen(click + RISE) - 1.0).abs() < 1e-6,
+            "the peak after the rise"
+        );
+        assert!(
+            (risen(click + RISE + 300_000) - pulse(PULSE_HALF + 300_000)).abs() < 1e-6,
+            "the pulse falls on from its peak"
+        );
     }
 
     /// The cursor opens at its pulse's peak whatever the engine's clock reads.
@@ -1108,7 +1257,7 @@ mod tests {
 
     /// An unlocked CG tile opens the viewer on its row's first seen variant with `ok`; a click inside the 0.5 s mask
     /// is dropped; a click after it steps with `ok`; a click after the last seen variant closes with `cancel`, as
-    /// Circle does; the cursor stays on its tile (extra-3 unlocked-1 and unlocked-2).
+    /// Circle and the right click do; the cursor stays on its tile (extra-3 unlocked-1 and unlocked-2).
     #[test]
     fn the_viewer_opens_steps_and_closes() {
         let gallery = Gallery {
@@ -1161,5 +1310,67 @@ mod tests {
             (Some(SystemSe::Cancel), Some(Command::Unview))
         );
         assert!(screen.viewer.is_none());
+
+        screen.input(3_000_000, Input::Confirm);
+        assert_eq!(
+            screen.input(3_600_000, Input::Menu),
+            (Some(SystemSe::Cancel), Some(Command::Unview)),
+            "the right click"
+        );
+        assert!(screen.viewer.is_none());
+    }
+
+    /// A pick on a seen movie plays `ok` and opens it; the pointer's move leaves it playing; a click ends it, silent;
+    /// its own end does the same; a movie that fails to open says so and ends at once.
+    #[test]
+    fn a_seen_movie_plays_and_a_click_or_its_end_closes_it() {
+        let mut screen = screen();
+        screen.tab = Tab::Movie;
+        screen.grids[1].cursor = 0;
+        assert_eq!(
+            screen.input(0, Input::Confirm),
+            (Some(SystemSe::Error), None)
+        );
+        screen.grids[1].cursor = 1;
+        assert_eq!(
+            screen.input(0, Input::Confirm),
+            (Some(SystemSe::Ok), Some(Command::Play))
+        );
+        assert_eq!(
+            screen.input(100_000, Input::Hover { x: 9.0, y: 9.0 }),
+            (None, None)
+        );
+        assert_eq!(screen.tick(200_000), None);
+        assert_eq!(
+            screen.input(1_000_000, Input::Tap { x: 9.0, y: 9.0 }),
+            (None, Some(Command::Unplay))
+        );
+        assert!(screen.playing.is_none());
+
+        screen.input(2_000_000, Input::Confirm);
+        if let Some(playing) = &mut screen.playing {
+            playing.end = Some(5_000_000);
+        }
+        assert_eq!(screen.tick(4_900_000), None);
+        assert_eq!(screen.tick(5_000_000), Some(Command::Unplay));
+        assert!(screen.playing.is_none());
+
+        screen.input(6_000_000, Input::Confirm);
+        let mut missing = Vec::new();
+        screen.draw(9, 6_000_000, &mut Failing, &mut missing);
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert_eq!(screen.tick(6_000_000), Some(Command::Unplay));
+    }
+
+    struct Failing;
+
+    impl Pictures for Failing {
+        fn picture(&mut self, name: &str) -> Result<Option<scene::Layer>, String> {
+            Err(format!("{name} does not open"))
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
+            Svg.mask(name)
+        }
     }
 }

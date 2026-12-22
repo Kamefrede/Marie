@@ -216,6 +216,32 @@ starts the next row's track at once. `stop` fades out in 0.3 s and stops. No vol
 volume is **not seen**. On a locked scene tab a click on a frame plays `error.ogg`. `close` plays `cancel.ogg`,
 `App_EndModal 2`, and the title's track starts again.
 
+**The CG viewer, read in `exe.dis` (extra-11).** The grid's pick (`0x568d20`): a row with no seen variant plays sound 5
+(`error`); else sound 0 (`ok`), then `0x66fcf0(row, start, parent)`, where `start` is the row's entry of the vector
+`0x849d30`. That entry is the tile's chosen variant: `0x569180` sets each to -1 and then `0x5691d0` moves it to the next
+seen one, so it starts on the first seen variant; tile commands `0x19a + i` (`0x56ac10`, the previous seen variant) and
+`0x1fe + i` (`0x5691d0`, the next) move it (`0x568246`-`0x5682a6`; no PC run has pressed them, their buttons are unread).
+`0x66fcf0` adds each seen variant (`0x647ed0`, empty names skipped) by code `0x259` and sets the index `0x891f0c` to
+`start`'s place among them: **the viewer opens on the tile's variant**. Then, between a transition's begin and end
+(`0x51b6a0`, `0x51b890`), it loads the picture at once (`0x66f3a0`): the PC's 0.34 s from the click to the `lrp` sweep
+is that load (one 1280x960 decode), not a rule; ours loads ahead and sweeps at once. The second `ok` within 3 ms of the
+first is not in this path (the step's `ok` is `0x66f4fb`); one sound is heard. Its handler `0x66f5b0` takes code 11 as the
+step (`0x66f4a0`: dropped while `0x891f4c` is set, index + 1, `ok`, load); **past the last seen variant the step posts code
+10**, and codes 10 and 2 (the right click, `WM_RBUTTONUP` as code 2) both close with sound 1 (`cancel`, `0x66f5e0`):
+nothing wraps. **A drag pans the picture**: `0x66fec0` keeps the press point, `0x66ff20` moves the offset (`0x891f2c`,
+`0x891f30`) by the pointer's travel and clamps it to 0 .. the picture's size less the view's, truncated into `0x891f20`,
+`0x891f24`, which the draw (`0x66fa40`) uses. How that offset meets the drawn y of -76.8 is **unread**, as are the
+wheel and keys (no other codes reach `0x66f5b0`'s switch: 2, 10, 11, `0x259`, `0x25b` the next load ahead, `0x25c`).
+
+**The grid's leftovers (extra-11).** A click that moves the focus (extra-3 locked, frames 840 to 851,
+`evidence/extra-11/locked-cursor-836-860.txt`): the focus's cursor rises `expo` from its alpha at the click to 0xfe over
+500 ms, then falls on as the pulse does from its peak (0xed and 0xe5 at 0.24 and 0.30 s past it, the sine's own values).
+The later jumps (0x7f at 42.88 s) follow a 1.7 s gap in the frames and are not this rule. `cg.csv` has no empty variant
+before a later one and no repeated variant (`tools extra-lists`, `evidence/extra-11/extra-lists.txt`): the two `diff_1`
+ours drew more on page 2 (extra-10) were tiles of the lower rows the PC had not drawn yet; on the tiles both drew, the dots
+match one for one. The PC draws a tile's thumbnail and dots as its file loads; ours asks the neighbours' thumbnails ahead,
+so its page is whole at the slide's start: kept, a load is not a rule.
+
 ## Backlog (`config/backlog.svg`)
 
 | Fact | Value | Source |

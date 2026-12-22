@@ -263,7 +263,7 @@ fn cg_names(text: &str) -> Vec<String> {
 }
 
 /// The listed `.webm` paths, sorted and without repeats; with no list, every full-screen movie the script can play
-/// (`natives::movie_sources`).
+/// (`natives::movie_sources`) and every movie of Extra's movie tab (`movie.csv`), found as the story finds its own.
 fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<String>, String> {
     if !pictures.is_empty() {
         let listed: BTreeSet<String> = pictures
@@ -279,7 +279,17 @@ fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Strin
     }
     let exec = exec(vfs)?;
     let mut paths = BTreeSet::new();
-    for src in natives::movie_sources(&exec)? {
+    let list = engine::extra::MOVIE_LIST;
+    let entry = vfs
+        .lookup(list)
+        .ok_or_else(|| format!("{list}: not in the archives"))?;
+    let len = usize::try_from(entry.read_len()).map_err(|_| format!("{list}: too large"))?;
+    let gallery =
+        engine::extra::Gallery::new("", &String::from_utf8_lossy(&vfs.read(entry, 0, len)?));
+    for src in natives::movie_sources(&exec)?
+        .into_iter()
+        .chain(gallery.movies)
+    {
         match picture::find(&src, |path| vfs.lookup(path).is_some()) {
             Some((path, Kind::Movie)) => paths.insert(path),
             _ => {

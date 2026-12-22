@@ -995,6 +995,62 @@ fn an_unlocked_cg_tile_opens_the_viewer_and_escape_closes_it() {
     assert!(engine.extra.is_some());
 }
 
+/// A seen movie's tile plays it with `ok`; its own end closes it silent, back to the grid, where Circle closes Extra.
+#[test]
+fn a_seen_movie_tile_plays_it_and_its_end_returns_to_the_grid() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&ROUTE_CLEARED).unwrap();
+    engine.run.gallery = engine::extra::Gallery {
+        cgs: Vec::new(),
+        movies: vec![MOVIE.to_owned()],
+    };
+    assert!(engine.mark_gallery_seen(MOVIE));
+    until_ready(&mut engine, &mut Title);
+    let extra = Input::Tap {
+        x: 640.0 * 0.75,
+        y: 580.5f32.mul_add(0.75, 2.0),
+    };
+    engine.input(extra, &mut Ignore).unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.extra.as_mut().unwrap().tab = engine::extra_screen::Tab::Movie;
+    engine.audio.clear();
+    let tile = Input::Tap {
+        x: 223.5 * 0.75,
+        y: 226.5f32.mul_add(0.75, 2.0),
+    };
+    engine.input(tile, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Ok)]);
+    engine.audio.clear();
+    engine
+        .input(Input::Hover { x: 10.0, y: 10.0 }, &mut Ignore)
+        .unwrap();
+    let movie_drawn = |engine: &Engine| {
+        engine
+            .scene
+            .layers
+            .iter()
+            .any(|layer| matches!(layer.content, Content::Movie { .. }))
+    };
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(movie_drawn(&engine), "the pointer's move leaves it playing");
+    for _ in 0..70 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(!movie_drawn(&engine), "its end closes it");
+    assert_eq!(engine.audio, [], "the movie's end is silent");
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    assert_eq!(
+        engine.audio.first(),
+        Some(&Audio::System(SystemSe::Cancel)),
+        "Extra closes"
+    );
+}
+
 #[test]
 fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     let exec = exec();

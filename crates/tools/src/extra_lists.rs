@@ -1,0 +1,95 @@
+//! `tools extra-lists <data dir>` counts what Extra's lists hold, no names printed: `cg.csv`'s rows with an empty
+//! variant before a later one and their repeated variants (the PC's `0x647e00` skips empty names), and where each of
+//! `movie.csv`'s movies resolves in the archives.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use crate::archives::Archives;
+
+pub fn run(dir: &Path) -> Result<(), String> {
+    let archives = Archives::open(dir)?;
+    let text = |path: &str| {
+        archives.read(path).map(|bytes| {
+            String::from_utf8_lossy(&bytes)
+                .trim_start_matches('\u{feff}')
+                .to_owned()
+        })
+    };
+    let cgs = text(engine::extra::CG_LIST)?;
+    let (mut rows, mut gapped, mut repeated, mut long) = (0, Vec::new(), Vec::new(), Vec::new());
+    for line in cgs.lines().filter(|line| !line.trim().is_empty()) {
+        let fields: Vec<&str> = line.split(',').map(str::trim).skip(1).collect();
+        let last = fields.iter().rposition(|field| !field.is_empty());
+        let gaps = last.map_or(0, |last| {
+            fields[..last]
+                .iter()
+                .filter(|field| field.is_empty())
+                .count()
+        });
+        let names: Vec<&&str> = fields.iter().filter(|field| !field.is_empty()).collect();
+        let unique: BTreeSet<&&str> = names.iter().copied().collect();
+        if names.len() > 8 {
+            long.push((rows, names.len()));
+        }
+        if gaps > 0 {
+            gapped.push((rows, gaps));
+        }
+        if unique.len() < names.len() {
+            repeated.push((rows, names.len() - unique.len()));
+        }
+        rows += 1;
+    }
+    println!("cg rows {rows}");
+    println!("rows with an empty variant before a later one (row, empties): {gapped:?}");
+    println!("rows with a repeated variant (row, repeats): {repeated:?}");
+    println!("rows with more than 8 variants (row, variants): {long:?}");
+
+    let movies = text(engine::extra::MOVIE_LIST)?;
+    let names: Vec<&str> = movies
+        .lines()
+        .filter_map(|line| line.split(',').next().map(str::trim))
+        .filter(|name| !name.is_empty())
+        .collect();
+    let paths: Vec<&str> = archives.paths().collect();
+    let mut dirs: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unresolved = Vec::new();
+    for (at, name) in names.iter().enumerate() {
+        let found: Vec<&&str> = paths
+            .iter()
+            .filter(|path| {
+                Path::new(path)
+                    .file_stem()
+                    .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+            })
+            .collect();
+        if found.is_empty() {
+            unresolved.push(at);
+        }
+        for path in found {
+            let place = Path::new(path);
+            let key = format!(
+                "{}/*.{}",
+                place
+                    .parent()
+                    .map_or(String::new(), |parent| parent.display().to_string()),
+                place
+                    .extension()
+                    .map_or(String::new(), |ext| ext.to_string_lossy().into_owned())
+            );
+            *dirs.entry(key).or_default() += 1;
+        }
+        let story = res::picture::find(name, |path| paths.contains(&path));
+        if story.is_some() {
+            *dirs
+                .entry("story lookup (picture/bg, picture/event)".to_owned())
+                .or_default() += 1;
+        }
+    }
+    println!("movies {}", names.len());
+    for (dir, count) in dirs {
+        println!("  {dir}: {count}");
+    }
+    println!("movies with no file (row): {unresolved:?}");
+    Ok(())
+}
