@@ -1090,14 +1090,12 @@ impl Labels {
         Ok(())
     }
 
-    /// Lays each label out on one line and centres its pen boxes in its box, as the PC's richtext with no `align`
-    /// or `valign` (**assumed** centred both ways: not traced).
+    /// Lays each label out on one line, its pen boxes where [`label_pen`] puts them in its box.
     fn typeset(&mut self, placed: &[(String, u32, [f32; 4])]) -> Result<(), String> {
         // A screen's labels share the atlas, so a later label must not evict an earlier one's glyphs.
         self.typesetter.atlas.clear();
         self.glyphs.clear();
         for (text, size, [left, top, right, bottom]) in placed {
-            let line = to_f32(*size);
             let frame = Frame {
                 left: 0,
                 top: 0,
@@ -1110,16 +1108,12 @@ impl Labels {
                 .typesetter
                 .page_at(&items, frame, Align::Top, label_sizes(*size))
                 .map_err(|error| format!("label {text:?}: {error:?}"))?;
-            let width = to_f32_signed(
-                records
-                    .iter()
-                    .map(|record| record.pen[2])
-                    .max()
-                    .unwrap_or(0),
-            );
+            let width = records.iter().map(|record| record.pen[2]).max();
+            let widget = [right - left, bottom - top].map(|side| side / DISPLAY_SCALE);
+            let [x, y] = label_pen(widget, to_f32_signed(width.unwrap_or(0)), to_f32(*size));
             let offset = [
-                width.mul_add(-DISPLAY_SCALE, left + right) / 2.0,
-                line.mul_add(-DISPLAY_SCALE, top + bottom) / 2.0,
+                x.mul_add(DISPLAY_SCALE, *left),
+                y.mul_add(DISPLAY_SCALE, *top),
             ];
             let glyphs = self
                 .typesetter
@@ -1129,6 +1123,20 @@ impl Labels {
         }
         Ok(())
     }
+}
+
+/// The top-left of a line `width` wide at font size `size`, centred in a richtext `widget`, in the widget's pixels.
+///
+/// The PC centres a block half a size taller than the line, the room for ruby above it, in the widget less 2 px a side,
+/// each half truncated (`text_place` and `text_page` in screens-6 and choice-4 run 1).
+fn label_pen(widget: [f32; 2], width: f32, size: f32) -> [f32; 2] {
+    let ruby = (size / 2.0).trunc();
+    let [x, y] = [
+        (widget[0].round() - 2.0 - width) / 2.0,
+        (widget[1].round() - 2.0 - size - ruby) / 2.0,
+    ]
+    .map(f32::trunc);
+    [x, y + ruby]
 }
 
 /// A label's sizes at `size`: its bitmaps at the display's scale, and the baseline [`BASELINE`] scaled from
@@ -1212,6 +1220,19 @@ mod tests {
 
     fn chars(text: &str) -> Vec<Item> {
         text.chars().map(|c| Item::Char(u32::from(c))).collect()
+    }
+
+    #[test]
+    fn a_label_stands_where_the_pc_placed_its_richtexts() {
+        // `text_place` and `text_page`: two options of choice-4 run 1, then screens-6's title and prompt.
+        for (widget, width, pen) in [
+            ([931.0, 69.0], 43.0, [443.0, 27.0]),
+            ([931.0, 69.0], 115.0, [407.0, 27.0]),
+            ([632.0, 176.0], 96.0, [267.0, 81.0]),
+            ([632.0, 176.0], 374.0, [128.0, 81.0]),
+        ] {
+            assert_eq!(label_pen(widget, width, 24.0), pen);
+        }
     }
 
     /// Needs the game's font, game data kept out of git: `MARIE_GLYPH_FONT` names its `.otf`; skips when unset.
