@@ -84,6 +84,7 @@ mod vita {
     use std::os::unix::fs::FileExt;
 
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use art_bench::movie::{Playback, letterbox};
     use art_bench::pack::Inflate;
@@ -91,14 +92,14 @@ mod vita {
         Platform, Role, Scene, TILE, TILE_BYTES, Texels, TileStore, archive_set, ms, percentile,
         run as run_scene,
     };
-    use art_bench::{bc1, fade, grain, mips};
+    use art_bench::{bc1, exact, fade, grain, mips};
     use format::libp::Entry;
     use format::pack::BlockFormat;
     use platform_vita::{
-        Archives, AudioCodec, AudioDecoder, DrawProbe, Filter, Mjpeg, Movie, ProbeMemory,
-        ProgramsId, Renderer, ShaderCompiler, Stage, TexelFormat, TextureMemory, decode_webp_into,
-        exit_process, log, place_current_thread, probe_jpeg, probe_thread, process_time_us,
-        wait_vblank,
+        Archives, AudioCodec, AudioDecoder, AudioOut, DrawProbe, Filter, Mjpeg, Movie, ProbeMemory,
+        ProgramsId, QuadId, Renderer, ShaderCompiler, Stage, TexelFormat, TextureId, TextureMemory,
+        decode_webp_into, exit_process, log, place_current_thread, probe_jpeg, probe_thread,
+        process_time_us, wait_vblank,
     };
     use res::pack::Plain;
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
@@ -116,10 +117,13 @@ mod vita {
     const MAX_TILE_FILES: usize = 80;
     /// Bench-prep files take archive numbers from here up, after the mounted archives.
     const BENCH_ARCHIVE: u8 = 128;
+    const CORE_0: i32 = 0x10000;
     const CORE_1: i32 = 0x20000;
     const CORE_2: i32 = 0x40000;
     const IO_PRIORITY: i32 = 140;
     const DECODER_PRIORITY: i32 = 160;
+    /// Above the decoders and I/O: the lane must answer the port every grain.
+    const AUDIO_PRIORITY: i32 = 64;
     const MAX_JPEG_BYTES: usize = 256 * 1024;
 
     pub fn main() {
@@ -237,6 +241,7 @@ mod vita {
                 )?),
                 number(frames)?,
             ),
+            ["exact", ..] => exact_step(renderer, mounted, &fields[1..]),
             ["crossfade", characters, fading, frames] => match *fading {
                 "fading" | "still" => fade_step(
                     renderer,
@@ -1250,6 +1255,250 @@ mod vita {
         Ok(process_time_us() - t0)
     }
 
+    /// Row 102's background decode. Draws `quads` (a frame's picture tile quads, RGBA8 trilinear) at the display's
+    /// pace `frames` times alone, then again while `picture`'s level-0 tile files are read from the archives, decoded
+    /// with libwebp on cores 1 and 2 into cached memory and cut into exact RGBA8 tiles in texture memory; `bgm` plays
+    /// on a music lane through both. Reports each part's ms, start to last tile ready, both runs' frame intervals and
+    /// the lane's underruns.
+    fn exact_step(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        mounted: &mut Option<(String, Vfs<Archives>)>,
+        fields: &[&str],
+    ) -> Result<String, String> {
+        let [set, picture, file, bgm, frames] = fields else {
+            return Err("exact takes SET PICTURE QUADS BGM FRAMES".to_owned());
+        };
+        let frames: usize = number(frames)?;
+        let gxm = |error: platform_vita::Error| error.to_string();
+        mount(mounted, set)?;
+        let (_, vfs) = mounted.as_ref().ok_or("no archive mounted")?;
+        let ogg = archive_file(vfs, bgm)?;
+        let (renderer, _) = gpu(renderer).map_err(gxm)?;
+        let (programs, draws) = rgba8_frame(renderer, file)?;
+
+        let mut exact_memory =
+            TextureMemory::new(MAX_TILE_FILES * exact::TILE_BYTES).map_err(gxm)?;
+        let mut decoded = vec![0; MAX_TILE_FILES * TILE_BYTES];
+        let scene = Scene {
+            picture,
+            level: 0,
+            bgm: None,
+            chunk: DEFAULT_CHUNK,
+            decoders: 2,
+        };
+        let playing = AtomicBool::new(true);
+        let (measured, lane) = std::thread::scope(|scope| {
+            let playing = &playing;
+            let lane = scope.spawn(move || music_lane(&ogg, playing));
+            let mut draw = || -> Result<Vec<u64>, String> {
+                let mut intervals = Vec::with_capacity(frames);
+                let mut last = process_time_us();
+                for _ in 0..frames {
+                    renderer.frame(programs, &draws).map_err(gxm)?;
+                    let now = process_time_us();
+                    intervals.push(now - last);
+                    last = now;
+                }
+                Ok(intervals)
+            };
+            let measured = draw().and_then(|alone| {
+                let job =
+                    scope.spawn(|| exact_job(vfs, &scene, &mut decoded, exact_memory.bytes()));
+                let beside = draw();
+                let job = job
+                    .join()
+                    .map_err(|_| "the exact job panicked".to_owned())
+                    .and_then(|job| job);
+                Ok((alone, beside?, job?))
+            });
+            playing.store(false, Ordering::Relaxed);
+            let lane = lane
+                .join()
+                .map_err(|_| "the music lane panicked".to_owned())
+                .and_then(|lane| lane);
+            (measured, lane)
+        });
+        renderer.release();
+        let (mut alone, mut beside, job) = measured?;
+        let lane = lane?;
+        alone.sort_unstable();
+        beside.sort_unstable();
+        let sum = |values: &[u64]| ms(values.iter().sum());
+        let mut decode = job.scene.decode_us.clone();
+        decode.sort_unstable();
+        Ok(format!(
+            "\"kind\":\"exact\",\"picture\":\"{picture}\",\"files\":{},\"tiles\":{},\"read_ms\":{},\"decode_sum_ms\":{},\"decode_p50_ms\":{},\"cut_sum_ms\":{},\"cut_max_ms\":{},\"copy_sum_ms\":{},\"copy_max_ms\":{},\"decoded_ms\":{},\"last_tile_ms\":{},\"frames\":{frames},\"alone_p50_ms\":{},\"alone_p99_ms\":{},\"beside_p50_ms\":{},\"beside_p99_ms\":{},\"grains\":{},\"late_grains\":{},\"underruns\":{}",
+            job.scene.files,
+            job.cut_us.len(),
+            ms(job.scene.all_read_us),
+            sum(&job.scene.decode_us),
+            ms(percentile(&decode, 50)),
+            sum(&job.cut_us),
+            ms(job.cut_us.iter().copied().max().unwrap_or(0)),
+            sum(&job.copy_us),
+            ms(job.copy_us.iter().copied().max().unwrap_or(0)),
+            ms(job.scene.all_decoded_us),
+            ms(job.last_tile_us),
+            ms(percentile(&alone, 50)),
+            ms(percentile(&alone, 99)),
+            ms(percentile(&beside, 50)),
+            ms(percentile(&beside, 99)),
+            lane.grains,
+            lane.late,
+            lane.underruns,
+        ))
+    }
+
+    /// `file`'s bytes from the mounted archives.
+    fn archive_file(vfs: &Vfs<Archives>, file: &str) -> Result<Vec<u8>, String> {
+        let entry = vfs
+            .lookup(file)
+            .ok_or_else(|| format!("{file} is not in the archives"))?;
+        let mut bytes = vfs.read(
+            entry,
+            0,
+            usize::try_from(entry.read_len()).map_err(|_| "file too large")?,
+        )?;
+        bytes.truncate(usize::try_from(entry.size).map_err(|_| "file too large")?);
+        Ok(bytes)
+    }
+
+    /// The draws of a frame's picture tile quads read from `file`, over `mips`' tiles in swizzled RGBA8 with both
+    /// levels, sampled trilinear.
+    fn rgba8_frame(
+        renderer: &mut Renderer,
+        file: &str,
+    ) -> Result<(ProgramsId, Vec<(QuadId, TextureId)>), String> {
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let quads = mips::parse_quads(
+            &std::fs::read_to_string(path(file)).map_err(|error| format!("{file}: {error}"))?,
+        )?;
+        let format = mips::Format::Rgba8;
+        let programs = renderer.programs(MIPS_VERTEX_GXP, MIPS_GXP).map_err(gxm)?;
+        let mut memory = TextureMemory::new(mips::TILES * format.tile_bytes()).map_err(gxm)?;
+        let tiles = mips::build(mips::Variant::Trilinear, format, memory.bytes())?;
+        let layouts: Vec<(usize, u32, u32, TexelFormat)> = tiles
+            .iter()
+            .map(|tile| {
+                (
+                    tile.offset,
+                    mips::TILE,
+                    mips::TILE,
+                    TexelFormat::A8B8G8R8Swizzled,
+                )
+            })
+            .collect();
+        let textures = renderer.textures_in(memory, &layouts).map_err(gxm)?;
+        for &texture in &textures {
+            renderer
+                .sample(texture, Filter::Linear, mips::Variant::Trilinear.levels())
+                .map_err(gxm)?;
+        }
+        let mut draws = Vec::with_capacity(quads.len());
+        for (quad, &texture) in quads.iter().zip(textures.iter().cycle()) {
+            draws.push((renderer.quad(quad).map_err(gxm)?, texture));
+        }
+        Ok((programs, draws))
+    }
+
+    struct Job {
+        scene: art_bench::scene::Report,
+        cut_us: Vec<u64>,
+        copy_us: Vec<u64>,
+        /// From the start to the last tile copied.
+        last_tile_us: u64,
+    }
+
+    /// Reads and decodes `scene`'s tile files into `decoded`, then cuts each exact tile and copies it into `texture`.
+    /// The cut runs on this thread, placed on core 2 beside a decoder.
+    fn exact_job(
+        vfs: &Vfs<Archives>,
+        scene: &Scene,
+        decoded: &mut [u8],
+        texture: &mut [u8],
+    ) -> Result<Job, String> {
+        place_current_thread(CORE_2, DECODER_PRIORITY).map_err(|error| error.to_string())?;
+        let started = process_time_us();
+        let report = run_scene(vfs, scene, &platform(&|| Ok(c_webp)), decoded)?;
+        let mut tiles = Vec::with_capacity(report.cells.len());
+        for cell in &report.cells {
+            let Some(file) = cell.map(|file| &report.decoded[file]) else {
+                tiles.push(None);
+                continue;
+            };
+            if (file.width, file.height) != (exact::SOURCE, exact::SOURCE) {
+                return Err(format!(
+                    "a tile file is {}x{}, not 256x256",
+                    file.width, file.height
+                ));
+            }
+            tiles.push(Some(
+                &decoded[file.offset..file.offset + exact::SOURCE_BYTES],
+            ));
+        }
+        let sources = exact::Sources {
+            width: report.width,
+            height: report.height,
+            cols: report.cols,
+            tiles,
+        };
+        let origins = exact::origins(report.width, report.height);
+        let (slots, _) = texture.as_chunks_mut::<{ exact::TILE_BYTES }>();
+        if origins.len() > slots.len() {
+            return Err(format!(
+                "{} exact tiles, room for {}",
+                origins.len(),
+                slots.len()
+            ));
+        }
+        let mut scratch = exact::Scratch::default();
+        let (mut cut_us, mut copy_us) = (Vec::new(), Vec::new());
+        for (&(x, y), slot) in origins.iter().zip(slots.iter_mut()) {
+            let t0 = process_time_us();
+            let tile = exact::cut_tile(&sources, x, y, &mut scratch);
+            let t1 = process_time_us();
+            slot.copy_from_slice(tile);
+            cut_us.push(t1 - t0);
+            copy_us.push(process_time_us() - t1);
+        }
+        Ok(Job {
+            scene: report,
+            cut_us,
+            copy_us,
+            last_tile_us: process_time_us() - started,
+        })
+    }
+
+    struct Lane {
+        grains: u64,
+        /// Grains whose decoding and mixing took longer than the grain plays.
+        late: u64,
+        underruns: u64,
+    }
+
+    /// Plays `ogg` on one music lane through the BGM port on core 0 until `playing` clears.
+    fn music_lane(ogg: &[u8], playing: &AtomicBool) -> Result<Lane, String> {
+        place_current_thread(CORE_0, AUDIO_PRIORITY).map_err(|error| error.to_string())?;
+        let port = AudioOut::open(grain::GRAIN, grain::RATE).map_err(|error| error.to_string())?;
+        let mut lanes = grain::Grains::new(ogg, grain::Load::Music)?;
+        let grain_us = grain::GRAIN as u64 * 1_000_000 / u64::from(grain::RATE);
+        let (mut grains, mut late) = (0, 0);
+        while playing.load(Ordering::Relaxed) {
+            let cost = lanes.grain(process_time_us)?;
+            grains += 1;
+            if cost.decode_us + cost.mix_us > grain_us {
+                late += 1;
+            }
+            port.output(lanes.samples())
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(Lane {
+            grains,
+            late,
+            underruns: lanes.underruns(),
+        })
+    }
+
     /// Times `grains` mixer grains of `load` with their decoding, each lane playing `file` from archive set `set`.
     fn grain_step(
         mounted: &mut Option<(String, Vfs<Archives>)>,
@@ -1260,18 +1509,8 @@ mod vita {
     ) -> Result<String, String> {
         mount(mounted, set)?;
         let (_, vfs) = mounted.as_ref().ok_or("no archive mounted")?;
-        let entry = vfs
-            .lookup(file)
-            .ok_or_else(|| format!("{file} is not in the archives"))?;
-        let ogg = vfs.read(
-            entry,
-            0,
-            usize::try_from(entry.read_len()).map_err(|_| "file too large")?,
-        )?;
-        let ogg = ogg
-            .get(..usize::try_from(entry.size).map_err(|_| "file too large")?)
-            .ok_or("short read")?;
-        let mut lanes = grain::Grains::new(ogg, load)?;
+        let ogg = archive_file(vfs, file)?;
+        let mut lanes = grain::Grains::new(&ogg, load)?;
         let mut decode = Vec::with_capacity(grains);
         let mut mix = Vec::with_capacity(grains);
         let mut whole = Vec::with_capacity(grains);

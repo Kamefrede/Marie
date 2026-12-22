@@ -129,6 +129,12 @@ impl<'a> Grains<'a> {
         })
     }
 
+    /// The last grain's mixed stereo frames.
+    #[must_use]
+    pub fn samples(&self) -> &[i16] {
+        &self.out
+    }
+
     /// Output frames where an open lane had nothing ready.
     #[must_use]
     pub fn underruns(&self) -> u64 {

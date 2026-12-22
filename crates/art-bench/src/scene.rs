@@ -140,6 +140,9 @@ pub struct Report {
     /// Row-major per grid cell, the index into `decoded` of the file it shows.
     pub cells: Vec<Option<usize>>,
     pub cols: u32,
+    /// The level's size in texels.
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Report {
@@ -379,6 +382,8 @@ impl Measure<'_> {
             .into_iter()
             .collect();
         self.report.cols = level.cols;
+        self.report.width = (dzi.width >> scene.level).max(1);
+        self.report.height = (dzi.height >> scene.level).max(1);
         self.report.tiles = level.tiles.iter().flatten().count();
         self.report.cells = level
             .tiles

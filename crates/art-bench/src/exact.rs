@@ -67,14 +67,14 @@ impl Sources<'_> {
         }
         let (head, rest) = row.split_at_mut(before * 4);
         let edge: [u8; 4] = rest[..4].try_into().unwrap_or([0; 4]);
-        for texel in head.chunks_exact_mut(4) {
-            texel.copy_from_slice(&edge);
+        for texel in head.as_chunks_mut::<4>().0 {
+            *texel = edge;
         }
         let filled = at;
         let (done, tail) = row.split_at_mut(filled);
         let edge: [u8; 4] = done[filled - 4..].try_into().unwrap_or([0; 4]);
-        for texel in tail.chunks_exact_mut(4) {
-            texel.copy_from_slice(&edge);
+        for texel in tail.as_chunks_mut::<4>().0 {
+            *texel = edge;
         }
     }
 }
@@ -122,18 +122,18 @@ pub fn needs(sources: &Sources, x: u32, y: u32) -> Vec<usize> {
         .collect()
 }
 
-/// Writes the tile at content top-left (`x`, `y`) into `out`, [`TILE_BYTES`] long: both levels in GXM's swizzled
-/// texel order (Morton, y in the lowest bit), A8B8G8R8 bytes.
+/// The tile at content top-left (`x`, `y`), [`TILE_BYTES`] long: both levels in GXM's swizzled texel order (Morton,
+/// y in the lowest bit), A8B8G8R8 bytes.
 ///
-/// Rows are gathered and both levels swizzled in `scratch`, then `out` is written front to back in one copy: `out` may
-/// be uncached texture memory, where scattered writes are slow.
-pub fn write_tile(sources: &Sources, x: u32, y: u32, scratch: &mut Scratch, out: &mut [u8]) {
+/// Rows are gathered and both levels swizzled in cached `scratch`; the caller copies the result into texture memory
+/// front to back in one pass, as that memory may be uncached, where scattered writes are slow.
+pub fn cut_tile<'s>(sources: &Sources, x: u32, y: u32, scratch: &'s mut Scratch) -> &'s [u8] {
     let origin = [
         i64::from(x) - i64::from(BORDER),
         i64::from(y) - i64::from(BORDER),
     ];
     let last_row = i64::from(sources.height) - 1;
-    for (v, row) in (0..).zip(scratch.level0.chunks_exact_mut((TILE * 4) as usize)) {
+    for (v, row) in (0..).zip(scratch.level0.as_chunks_mut::<{ (TILE * 4) as usize }>().0) {
         let picture_row = u32::try_from((origin[1] + v).clamp(0, last_row)).unwrap_or(0);
         sources.copy_row(origin[0], picture_row, row);
     }
@@ -141,7 +141,7 @@ pub fn write_tile(sources: &Sources, x: u32, y: u32, scratch: &mut Scratch, out:
     let (level0, level1) = scratch.tile.split_at_mut((TILE * TILE * 4) as usize);
     swizzle(&scratch.level0, TILE, level0);
     swizzle(&scratch.level1, TILE / 2, level1);
-    out.copy_from_slice(&scratch.tile);
+    &scratch.tile
 }
 
 /// The tile's 2x2 box level from its level 0 rows, as `codec::tiles::cut` takes it from the whole picture's box level.
@@ -180,12 +180,12 @@ fn box_rows(sources: &Sources, origin: [i64; 2], level0: &[u8], level1: &mut [u8
         let first: [u8; 4] = row[4 * u_first..4 * u_first + 4]
             .try_into()
             .unwrap_or([0; 4]);
-        for texel in row[..4 * u_first].chunks_exact_mut(4) {
-            texel.copy_from_slice(&first);
+        for texel in row[..4 * u_first].as_chunks_mut::<4>().0 {
+            *texel = first;
         }
         let last: [u8; 4] = row[4 * u_end - 4..4 * u_end].try_into().unwrap_or([0; 4]);
-        for texel in row[4 * u_end..].chunks_exact_mut(4) {
-            texel.copy_from_slice(&last);
+        for texel in row[4 * u_end..].as_chunks_mut::<4>().0 {
+            *texel = last;
         }
     }
     let (above, rest) = level1.split_at_mut(v_first * pitch1);
@@ -283,11 +283,10 @@ mod tests {
             origins(width, height),
             cut.iter().map(|tile| (tile.x, tile.y)).collect::<Vec<_>>()
         );
-        let mut out = vec![0; TILE_BYTES];
         let mut scratch = Scratch::default();
         for tile in &cut {
             assert!(needs(&sources, tile.x, tile.y).len() <= 4);
-            write_tile(&sources, tile.x, tile.y, &mut scratch, &mut out);
+            let out = cut_tile(&sources, tile.x, tile.y, &mut scratch);
             let (level0, level1) = out.split_at((TILE * TILE * 4) as usize);
             for (stored, side, want) in [
                 (level0, TILE, &tile.levels[0]),
