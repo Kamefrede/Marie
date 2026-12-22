@@ -1334,7 +1334,7 @@ fn pc_quad<'a>(
         let quad = glyph_quad(draw["quad"].as_i64()?)?;
         return Some(Quad {
             kind,
-            dest: floats::<4>(&quad["dest"]),
+            dest: floats::<4>(&quad["dest"]).map(|dest| glyph_dest(draw, dest, transform)),
             fill: hex(&quad["fill"]),
             edge: hex(&quad["edge"]),
             blend,
@@ -1359,6 +1359,19 @@ fn pc_quad<'a>(
         cell: None,
         mask: None,
     })
+}
+
+/// A glyph's rect on screen. `0x513c20` logs it in its window's units: a window that is moved or scaled
+/// (the backlog's entries: world 0.8 and a translation, in 1024x576 logical units) places it through the draw's
+/// transform, as its untransformed `XYZ` vertices are.
+fn glyph_dest(draw: &Value, dest: [f64; 4], transform: Option<&Transform>) -> [f64; 4] {
+    let xyz = hex(&draw["fvf"]).is_some_and(|fvf| fvf & FVF_POSITION_MASK == FVF_XYZ);
+    let Some(transform) = transform.filter(|_| xyz) else {
+        return dest;
+    };
+    let (left, top) = project(transform, dest[0], dest[1], 0.0);
+    let (right, bottom) = project(transform, dest[2], dest[3], 0.0);
+    [left, top, right, bottom]
 }
 
 /// One side of a character's crossfade: the picture and the weight, a byte, it reaches the screen with.
@@ -3482,6 +3495,38 @@ mod tests {
             &[
                 r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[204,340,222,359],"src":[0,0,1,1],"texture":"glyph:77","fill":"0xff000000","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_quad","frame":0,"order":1,"target":"display","dest":[205,340,223,359],"src":[0,0,1,1],"texture":"glyph:77","fill":"0xffffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":2}"#,
+            ],
+        );
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+        assert_eq!(
+            diff_frame(&pc_frames[1], &marie_frames[0]),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A backlog entry's glyph: the PC logs its rect in the entry window's units, and the draw's transform (world
+    /// 0.8 and the entry's place, 1024x576 logical) puts it on screen (backlog-12, run4 f3112 xform 8650).
+    #[test]
+    fn glyph_rect_goes_through_its_window_transform() {
+        let pc = write(
+            "pc-glyph-moved.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":1000,"quads":0}"#,
+                r#"{"ev":"dl_transform","frame":1,"xform":8650,"world":[0.8,0,0,0,0,0.8,0,0,0,0,1,0,94.4,71.99997,0,1],"view":[1,0,0,0,0,-1,0,0,0,0,1,0,-512,288,288,1],"proj":[0.001953125,0,0,0,0,0.0034722222,0,0,0,0,0.001001001,0,0,0,-0.001001001,1]}"#,
+                r#"{"ev":"dl_quad","frame":1,"order":3,"dest":[1,11,13,27],"src":[0,0,12,16],"texture":"0x1","flags":"0x0","fill":"0xffffffff","fill_2":"0xffffffff","edge":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":1,"order":4,"call":"dipup","ret":"0x5172a3","quad":3,"fvf":"0x142","xform":8650,"blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1100,"quads":1}"#,
+            ],
+        );
+        let marie = write(
+            "marie-glyph-moved.jsonl",
+            &[
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[119,101,131,117],"src":[0,0,1,1],"texture":"glyph:77","fill":"0xff000000","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_quad","frame":0,"order":1,"target":"display","dest":[120,102,132,118],"src":[0,0,1,1],"texture":"glyph:77","fill":"0xffffffff","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":2}"#,
             ],
         );
