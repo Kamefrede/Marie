@@ -67,13 +67,17 @@ const MESSAGE_TAG_RUN: u32 = 232;
 /// The text speed override (`0x660090`): a first argument above 0 types the text at the second's ms per glyph, 0
 /// goes back to the player's speed (`0x65f8a0`).
 const MESSAGE_TEXT_SPEED: u32 = 104;
+/// The text's font size (`0x660050`): above 0 that `FontSize`, 0 the configured one.
+const MESSAGE_FONT_SIZE: u32 = 105;
 
-fn text_speed(rest: &[u32]) -> Command {
+/// Messages 104 and 105: an argument of 0 or none hands the text back to the player's speed or the configured size.
+fn text_style(code: u32, rest: &[u32]) -> Command {
+    let first = rest.first().copied().filter(|&first| first != 0);
+    if code == MESSAGE_FONT_SIZE {
+        return Command::FontSize { size: first };
+    }
     Command::TextSpeed {
-        ms: rest
-            .first()
-            .filter(|&&on| on != 0)
-            .map(|_| rest.get(1).copied().unwrap_or(0)),
+        ms: first.map(|_| rest.get(1).copied().unwrap_or(0)),
     }
 }
 
@@ -171,6 +175,9 @@ pub enum Command {
     /// Message 104: the next segments type at `ms` per glyph, or at the player's speed when `None`. The PC reads the
     /// speed as a segment starts (`0x650150`); a saved field (`0x65fe75`).
     TextSpeed { ms: Option<u32> },
+    /// Message 105: the window's text lays out at the PC's `FontSize` `size`, or the configured one when `None`
+    /// (`0x660050`, read by `0x65f890`); a saved field (`0x65fe17`).
+    FontSize { size: Option<u32> },
     /// Message 173: the window places its text block by `flags`, the PC's `0x65ffa0` byte (high nibble vertical, low
     /// nibble horizontal), until the next message 173.
     MessageAlign { flags: u8 },
@@ -811,7 +818,7 @@ impl<'a> Natives<'a> {
                 }),
                 _ => self.count(Unknown::Message(MESSAGE_EFFECT), sink),
             },
-            MESSAGE_TEXT_SPEED => self.commands.push(text_speed(rest)),
+            MESSAGE_TEXT_SPEED | MESSAGE_FONT_SIZE => self.commands.push(text_style(code, rest)),
             MESSAGE_MUSIC_STOP => {
                 self.track = 0;
                 self.commands.push(Command::MusicStop {

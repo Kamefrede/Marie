@@ -1522,6 +1522,7 @@ mod vita {
 
         /// Lays out the shown page and rasterises glyphs of the pages ahead.
         fn typeset(&mut self, exec: &Exec, engine: &Engine<'_>) -> Result<(), String> {
+            self.window.set_font_size(engine.font_size);
             self.window.typeset(
                 exec,
                 &engine.page,

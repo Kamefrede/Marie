@@ -173,6 +173,14 @@ impl Face {
         Ok(i16::from_be_bytes([bytes[0], bytes[1]]))
     }
 
+    /// The face's ascender in font units, and its units per em.
+    #[allow(unsafe_code)]
+    #[must_use]
+    pub fn ascender(&self) -> (i16, u16) {
+        // SAFETY: the face is live for as long as `self`, and FreeType fills these fields when it opens the face.
+        unsafe { ((*self.handle).ascender, (*self.handle).units_per_EM) }
+    }
+
     /// Sets the em size in whole pixels, as `FT_Set_Char_Size` at 72 dpi does.
     ///
     /// # Errors

@@ -651,6 +651,8 @@ pub struct Engine<'a> {
     reveal_start: Micros,
     /// When a click completed the segment before its reveal ran out, as the PC's click does.
     reveal_cut: Option<Micros>,
+    /// The PC's `FontSize` the window's text lays out at: the last message 105's, or the configured one.
+    pub font_size: u32,
     /// The last message 104's ms per glyph, `None` for the player's speed.
     text_speed: Option<u32>,
     /// The ms per glyph the segment being revealed took as it started (`0x650150`).
@@ -1008,6 +1010,7 @@ impl<'a> Engine<'a> {
             reveal_to: 0,
             reveal_start: 0,
             reveal_cut: None,
+            font_size: scene::text::FONT_SIZE,
             text_speed: None,
             reveal_speed: scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED],
             speaker: None,
@@ -1756,6 +1759,7 @@ impl<'a> Engine<'a> {
                 | Command::MessageOut
                 | Command::MessageAlign { .. }
                 | Command::TextSpeed { .. }
+                | Command::FontSize { .. }
                 | Command::Filter { .. }
                 | Command::SeStop { .. }
                 | Command::MessageFrame { .. }
@@ -2510,6 +2514,18 @@ impl<'a> Engine<'a> {
         applied
     }
 
+    /// Messages 173, 104 and 105: where the text block sits, how fast segments type and the text's size.
+    fn text_style(&mut self, command: &Command) {
+        match command {
+            Command::MessageAlign { flags } => self.align = scene::text::Align::from_flags(*flags),
+            Command::TextSpeed { ms } => self.text_speed = *ms,
+            Command::FontSize { size } => {
+                self.font_size = size.unwrap_or(scene::text::FONT_SIZE);
+            }
+            _ => {}
+        }
+    }
+
     /// Applies the first held command; false while it waits for its pictures or none is held.
     fn apply_one(
         &mut self,
@@ -2547,12 +2563,8 @@ impl<'a> Engine<'a> {
                 self.next_segment(time);
                 true
             }
-            Command::MessageAlign { flags } => {
-                self.align = scene::text::Align::from_flags(*flags);
-                true
-            }
-            Command::TextSpeed { ms } => {
-                self.text_speed = *ms;
+            Command::MessageAlign { .. } | Command::TextSpeed { .. } | Command::FontSize { .. } => {
+                self.text_style(&command);
                 true
             }
             Command::Speaker { name } => {
@@ -2669,6 +2681,7 @@ impl<'a> Engine<'a> {
             | Command::MessageOut
             | Command::MessageAlign { .. }
             | Command::TextSpeed { .. }
+            | Command::FontSize { .. }
             | Command::Filter { .. }
             | Command::SeStop { .. }
             | Command::MessageFrame { .. }

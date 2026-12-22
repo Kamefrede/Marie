@@ -20,7 +20,7 @@ pub struct Save {
     /// The page's records before the shown segment and at its end: the segment shows whole.
     pub reveal: [u32; 2],
     pub speaker: Option<String>,
-    /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, messages 104 and 173, `<msgframe>` and `<message color>` commands that rebuild the
+    /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, messages 104, 105 and 173, `<msgframe>` and `<message color>` commands that rebuild the
     /// screen, the music, the text block's place and the window's look, in order, with their durations at 0.
     pub scene: Vec<Command>,
 }
@@ -242,6 +242,10 @@ impl Writer {
                 self.0.push(10);
                 self.option(ms.as_ref(), |out, ms| out.u32(*ms));
             }
+            Command::FontSize { size } => {
+                self.0.push(11);
+                self.option(size.as_ref(), |out, size| out.u32(*size));
+            }
             Command::Camera { .. } => self.camera(command),
             Command::Se { .. } => self.effect(command),
             other => return Err(format!("not a screen command: {other:?}")),
@@ -448,6 +452,9 @@ impl<'a> Reader<'a> {
             },
             10 => Command::TextSpeed {
                 ms: self.option(Self::u32)?,
+            },
+            11 => Command::FontSize {
+                size: self.option(Self::u32)?,
             },
             other => return Err(format!("command tag {other}")),
         })

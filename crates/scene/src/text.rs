@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use gfx::{Blend, Program, Quad, Source, TextureId};
 
+/// The PC's configured `FontSize` (`0x65f840`'s default), which message 105 overrides.
+pub const FONT_SIZE: u32 = 20;
 /// The PC's layout font size, its pixel size before any back-buffer scale (architecture, Text).
 pub const LAYOUT_PPEM: u32 = 25;
 /// The message font.
@@ -367,6 +369,8 @@ pub struct Typesetter {
     face: glyph::Face,
     layout_ppem: u32,
     draw_ppem: u32,
+    /// The baseline below a pen box's top.
+    baseline: i32,
     /// Pen width and ink box `[left, top, right, bottom]` from the pen origin on the baseline, per code point.
     metrics: HashMap<u32, (i32, [i32; 4])>,
     pub atlas: glyph::Atlas,
@@ -385,6 +389,7 @@ impl Typesetter {
             face: glyph::Face::new(font).map_err(Error::Glyph)?,
             layout_ppem,
             draw_ppem,
+            baseline: BASELINE,
             metrics: HashMap::new(),
             atlas: glyph::Atlas::new(atlas_size),
         })
@@ -413,6 +418,25 @@ impl Typesetter {
         Ok(metrics)
     }
 
+    /// Sets the sizes for the PC's `FontSize` `size`, the window's text size (`0x65f890`): the layout font at
+    /// trunc(size x 1.25) px (`0x671030`), its glyphs drawn at ceil(size x 1.25 x [`DISPLAY_SCALE`]) px, a line as
+    /// high as the layout font and the baseline the font's ascender below the pen box's top (`0x50cd40`). A change
+    /// empties the atlas. Returns whether the size changed.
+    pub fn set_font_size(&mut self, size: u32) -> bool {
+        let layout_ppem = size * 5 / 4;
+        if layout_ppem == self.layout_ppem {
+            return false;
+        }
+        let (ascender, units_per_em) = self.face.ascender();
+        self.layout_ppem = layout_ppem;
+        self.draw_ppem = (size * 15).div_ceil(16);
+        self.baseline =
+            i32::from(ascender) * layout_ppem.cast_signed() / i32::from(units_per_em.max(1));
+        self.metrics.clear();
+        self.atlas.clear();
+        true
+    }
+
     /// Lays `items` into `frame`, placed by `align`, as the PC's records.
     ///
     /// # Errors
@@ -428,6 +452,10 @@ impl Typesetter {
                 self.metrics(code)?;
             }
         }
+        let frame = Frame {
+            line_height: self.layout_ppem.cast_signed(),
+            ..frame
+        };
         let placed = layout(items, frame, align, |code| {
             self.metrics.get(&code).map_or(0, |metrics| metrics.0)
         });
@@ -439,7 +467,7 @@ impl Typesetter {
                     .get(&place.code)
                     .map_or([0, -1, 0, 0], |metrics| metrics.1);
                 let [left, top, ..] = place.pen;
-                let baseline = top + BASELINE;
+                let baseline = top + self.baseline;
                 Record {
                     code: place.code,
                     pen: place.pen,
@@ -631,6 +659,16 @@ impl Window {
             name_quads: Vec::new(),
             colour: [1.0; 3],
         })
+    }
+
+    /// Lays the text out at the PC's `FontSize` `size` from the next [`Window::typeset`] on, as message 105 sets it
+    /// ([`Typesetter::set_font_size`]): the shown page and name are laid out again and glyphs prepared ahead go.
+    pub fn set_font_size(&mut self, size: u32) {
+        if self.typesetter.set_font_size(size) {
+            self.shown.clear();
+            self.shown_name = None;
+            self.prepared.clear();
+        }
     }
 
     /// Lays out the page of `messages` in `frame`, placed by `align`.
@@ -1108,6 +1146,38 @@ mod tests {
 
     fn chars(text: &str) -> Vec<Item> {
         text.chars().map(|c| Item::Char(u32::from(c))).collect()
+    }
+
+    /// Needs the game's font, game data kept out of git: `MARIE_GLYPH_FONT` names its `.otf`; skips when unset.
+    #[test]
+    fn font_size_15_lays_out_18_px_lines_27_apart_on_a_baseline_15_down() {
+        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
+            eprintln!("skipped: set MARIE_GLYPH_FONT to lay text out at message 105's size");
+            return;
+        };
+        let font = std::fs::read(font).expect("the font reads");
+        let mut typesetter = Typesetter::new(font.into(), LAYOUT_PPEM, DRAW_PPEM, ATLAS_SIZE)
+            .expect("the font opens");
+        let mut two_lines = chars("a");
+        two_lines.push(Item::Newline);
+        two_lines.extend(chars("a"));
+        let lines = |typesetter: &mut Typesetter| {
+            let records = typesetter
+                .page(&two_lines, MESSAGE, Align::Top)
+                .expect("a page");
+            let (first, last) = (records[0].pen, records[records.len() - 1].pen);
+            (
+                last[1] - first[1],
+                first[3] - first[1],
+                typesetter.baseline,
+                typesetter.draw_ppem,
+            )
+        };
+        assert_eq!(lines(&mut typesetter), (37, 25, BASELINE, DRAW_PPEM));
+        assert!(typesetter.set_font_size(15));
+        assert_eq!(lines(&mut typesetter), (27, 18, 15, 15));
+        assert!(typesetter.set_font_size(FONT_SIZE));
+        assert_eq!(lines(&mut typesetter), (37, 25, BASELINE, DRAW_PPEM));
     }
 
     #[test]

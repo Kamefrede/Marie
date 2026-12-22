@@ -224,7 +224,8 @@ fn a_click_during_the_window_show_fade_shows_the_segment_whole_when_the_fade_end
 }
 
 /// `main`: message 0 (segments of 4, 6 and 6 glyphs) twice. Message 104 types the first segment at once and the next
-/// two at 20 ms per glyph; after `104(0)` the second page types at the player's speed.
+/// two at 20 ms per glyph; after `104(0)` the second page types at the player's speed. Message 105 sets the first
+/// page's font size to 15 and `105(0)` the second's back to the configured one.
 fn speed_exec() -> Exec {
     let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
     text.extend([0x07, 0x06]);
@@ -235,6 +236,7 @@ fn speed_exec() -> Exec {
     let mut code = Vec::new();
     for speed in [[1, 0], [0, 0]] {
         send(&mut code, &[0, 104, speed[0], speed[1]]);
+        send(&mut code, &[0, 105, 15 * speed[0], 0]);
         send(&mut code, &[0, 224, 0, 0]);
         for segment in 0..3 {
             if speed[0] == 1 && segment == 1 {
@@ -299,7 +301,7 @@ fn message_104_types_at_its_ms_per_glyph_until_104_0_restores_the_players_speed(
 }
 
 #[test]
-fn a_load_keeps_message_104s_speed() {
+fn a_load_keeps_message_104s_speed_and_105s_size() {
     let exec = speed_exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let save = loop {
@@ -319,10 +321,27 @@ fn a_load_keeps_message_104s_speed() {
             &mut NoPictures,
         )
         .unwrap();
+    loaded.step(&mut Ignore, &mut NoPictures).unwrap();
+    assert_eq!(loaded.font_size, 15, "the load keeps message 105's size");
     let typed = typing_frames(&mut loaded);
     assert_eq!(
         typed.iter().find(|&&(span, _)| span == (10, 16)),
         Some(&((10, 16), 2)),
         "the third segment types at 20 ms per glyph: {typed:?}"
     );
+}
+
+#[test]
+fn message_105_sets_the_font_size_until_105_0_restores_the_configured_one() {
+    let exec = speed_exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let mut sizes = Vec::new();
+    while engine.pages.len() < 2 {
+        assert!(engine.frame < 200, "the pages never clear");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        if sizes.last() != Some(&engine.font_size) {
+            sizes.push(engine.font_size);
+        }
+    }
+    assert_eq!(sizes, [15, scene::text::FONT_SIZE]);
 }

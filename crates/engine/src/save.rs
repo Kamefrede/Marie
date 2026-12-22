@@ -83,7 +83,10 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
             return;
         }
-        Command::MessageAlign { .. } | Command::MessageColor { .. } | Command::TextSpeed { .. } => {
+        Command::MessageAlign { .. }
+        | Command::MessageColor { .. }
+        | Command::TextSpeed { .. }
+        | Command::FontSize { .. } => {
             let kind = std::mem::discriminant(command);
             standing.retain(|kept| std::mem::discriminant(kept) != kind);
             command.clone()

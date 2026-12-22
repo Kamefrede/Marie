@@ -59,8 +59,6 @@ use crate::movie::{EntryReader, Movie, Player};
 
 const LEVEL: usize = 0;
 const PITCH: u32 = 256;
-/// The unscaled size the PC records carry (`malie.ini` `FontSize`).
-const FONT_SIZE: i32 = 20;
 /// A decoded tile in CPU memory, waiting for the frame thread to upload it.
 struct Pixels {
     /// What the texture holds, as the draw list names it: `dzi:<file>#<level>/<tile>`, `png:<file>`,
@@ -1223,6 +1221,8 @@ struct TextLog {
     pages: u32,
     logged_name: Option<String>,
     reveal: reveal::RevealLog,
+    /// The PC's `FontSize` the window lays out at, as the PC's records carry it.
+    font_size: u32,
 }
 
 impl TextLog {
@@ -1242,6 +1242,7 @@ impl TextLog {
             out: BufWriter::new(file),
             pages: 0,
             logged_name: None,
+            font_size: scene::text::FONT_SIZE,
             reveal: reveal::RevealLog::default(),
         })
     }
@@ -1307,8 +1308,8 @@ impl TextLog {
                 let [left, top, right, bottom] = record.pen;
                 let [ink_left, ink_top, ink_right, ink_bottom] = record.ink;
                 format!(
-                    "[{},{left},{top},{right},{bottom},{ink_left},{ink_top},{ink_right},{ink_bottom},{FONT_SIZE}]",
-                    record.code
+                    "[{},{left},{top},{right},{bottom},{ink_left},{ink_top},{ink_right},{ink_bottom},{}]",
+                    record.code, self.font_size
                 )
             })
             .collect();
@@ -1342,6 +1343,8 @@ impl TextLog {
         self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
         let name = engine.name();
         self.plate(name, engine.text_boxes().name)?;
+        self.font_size = engine.font_size;
+        self.window.set_font_size(self.font_size);
         let changed = self
             .window
             .typeset(exec, page, engine.align, engine.text_boxes(), name)?;
