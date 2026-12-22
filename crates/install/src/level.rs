@@ -109,9 +109,8 @@ pub fn tile_blocks(tile: &Rgba) -> (BlockFormat, Vec<u8>) {
 /// Decoders round the two interpolated colours differently: texpresso truncates (2a+b)/3, an exact decoder rounds it,
 /// and NVIDIA and AMD GPUs use their own approximations (bc7enc's rgbcx, `interp_5_nv`, `interp_6_nv`,
 /// `interp_5_6_amd`). texpresso's choice for one colour can be far-apart endpoints, which NVIDIA decodes up to 4 off.
-/// So per channel this picks the endpoint pair whose worst decode is closest, among one repeated endpoint and the
-/// pairs whose third texpresso and an exact decoder agree on; a tie keeps the repeated endpoint, then the nearer
-/// pair.
+/// So per channel this picks the endpoint pair whose worst decode is closest to the source; a tie keeps the pair the
+/// decoders agree on most, then the repeated endpoint, then the nearer pair.
 #[must_use]
 pub fn flat_colour(rgb: [u8; 3]) -> [u8; 8] {
     let [five, six] = &*FLAT_CHANNELS;
@@ -153,21 +152,23 @@ fn flat_channel(value: u8, bits: u32) -> (u16, u16) {
         .clone()
         .flat_map(|near| codes.clone().map(move |far| (near, far)))
         .filter_map(|(near, far)| {
-            let decoded = third(near, far, bits)?;
-            let error = decoded
-                .iter()
-                .map(|&got| got.abs_diff(i32::from(value)))
-                .max()?;
-            Some(((error, near != far, near.abs_diff(far)), (near, far)))
+            let decoded = third(near, far, bits);
+            let low = decoded.into_iter().min()?;
+            let high = decoded.into_iter().max()?;
+            let error = low
+                .abs_diff(i32::from(value))
+                .max(high.abs_diff(i32::from(value)));
+            let spread = high - low;
+            let order = (error, spread, near != far, near.abs_diff(far));
+            Some((order, (near, far)))
         })
         .min()
         .map_or((0, 0), |(_, pair)| pair)
 }
 
-/// The colour a third of the way from code `near` to code `far` as texpresso truncates it, which equals the rounded
-/// colour here, then NVIDIA's and AMD's; `None` when truncating and rounding disagree. Equal codes give the endpoint
-/// itself, as index 0 decodes it.
-fn third(near: u16, far: u16, bits: u32) -> Option<[i32; 3]> {
+/// The colour a third of the way from code `near` to code `far` as texpresso truncates it, as an exact decoder rounds
+/// it, then NVIDIA's and AMD's. Equal codes give the endpoint itself, as index 0 decodes it.
+fn third(near: u16, far: u16, bits: u32) -> [i32; 4] {
     let expand = |code: u16| {
         let code = i32::from(code);
         if bits == 5 {
@@ -178,10 +179,7 @@ fn third(near: u16, far: u16, bits: u32) -> Option<[i32; 3]> {
     };
     let (a, b) = (expand(near), expand(far));
     if near == far {
-        return Some([a; 3]);
-    }
-    if (2 * a + b) % 3 == 2 {
-        return None;
+        return [a; 4];
     }
     let nvidia = if bits == 5 {
         (2 * i32::from(near) + i32::from(far)) * 22 / 8
@@ -190,7 +188,7 @@ fn third(near: u16, far: u16, bits: u32) -> Option<[i32; 3]> {
         (256 * a + difference / 4 + 128 + difference * 80) / 256
     };
     let amd = (a * 43 + b * 21 + 32) >> 6;
-    Some([(2 * a + b) / 3, nvidia, amd])
+    [(2 * a + b) / 3, (2 * a + b + 1) / 3, nvidia, amd]
 }
 
 /// What the GPU will sample from a pack: each grid slot's tile, BC-decoded to RGBA8, or `None` for an empty slot.
@@ -307,7 +305,10 @@ const fn swizzled_index(x: usize, y: usize, columns: usize, rows: usize) -> usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{Rgba, decode, encode, reference, swizzle_blocks, tile_blocks, unswizzle_blocks};
+    use super::{
+        Rgba, decode, encode, flat_channel, reference, swizzle_blocks, third, tile_blocks,
+        unswizzle_blocks,
+    };
     use format::pack::EMPTY;
 
     fn byte(value: usize) -> u8 {
@@ -370,8 +371,10 @@ mod tests {
         })
     }
 
+    /// Every one-colour block is within 1 of its source in every decoder; 251 in 5 bits, which no pair gets closer to,
+    /// is 2 off in one.
     #[test]
-    fn flat_block_decodes_alike_with_either_rounding() {
+    fn flat_block_decodes_close_to_its_source_in_every_decoder() {
         for value in 0..=255 {
             let other = 255 - value;
             for rgb in [
@@ -386,14 +389,21 @@ mod tests {
                         texels: [rgb[0], rgb[1], rgb[2], alpha].repeat(16),
                     };
                     let (_, block) = tile_blocks(&tile);
-                    let colour = &block[block.len() - 8..];
                     let truncated = reference(&tile);
-                    let rounded = rounded_first_texel(colour);
-                    assert_eq!(truncated[..3], rounded, "{rgb:?} alpha {alpha}");
-                    for (n, (&got, &want)) in rounded.iter().zip(&rgb).enumerate() {
-                        let quantum = if n == 1 { 2 } else { 4 };
-                        assert!(got.abs_diff(want) <= quantum, "{rgb:?}: {rounded:?}");
+                    let rounded = rounded_first_texel(&block[block.len() - 8..]);
+                    for ((&low, &high), &want) in truncated.iter().zip(&rounded).zip(&rgb) {
+                        let error = low.abs_diff(want).max(high.abs_diff(want));
+                        let limit = if want == 251 { 2 } else { 1 };
+                        assert!(error <= limit, "{rgb:?}: {low} or {high}");
                     }
+                }
+            }
+            for bits in [5, 6] {
+                let (near, far) = flat_channel(value, bits);
+                for got in third(near, far, bits) {
+                    let error = got.abs_diff(i32::from(value));
+                    let limit = if value == 251 { 2 } else { 1 };
+                    assert!(error <= limit, "{value} in {bits} bits: {got}");
                 }
             }
         }
