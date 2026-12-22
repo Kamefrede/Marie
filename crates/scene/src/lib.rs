@@ -117,6 +117,21 @@ pub enum Content {
     },
     /// The picture area of a capture slot's display, over the unit square.
     Capture(CaptureSlot),
+    /// A character's picture change: see [`Crossfade`]. Drawn over the display, moved by the layer's offset.
+    Crossfade(Crossfade),
+}
+
+/// The PC's `OL3D` change of one character's pictures (research/layers-and-characters.md).
+///
+/// The screen shows (1 - p) x (under + `old`) + p x (under + `new`) for p at `progress`. That equals `under` with, over it, the sum of
+/// the premultiplied `old` weighted 1 - p and `new` weighted p, so both are summed into `slot`, cleared to transparent,
+/// before the display's pass, and the slot is drawn over the display as one premultiplied quad.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crossfade {
+    pub slot: CaptureSlot,
+    pub progress: Tween,
+    pub old: Vec<Layer>,
+    pub new: Vec<Layer>,
 }
 
 /// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
@@ -152,7 +167,7 @@ impl Layer {
         match &self.content {
             Content::Picture(tiles) => tiles,
             Content::Movie { tile, .. } => core::slice::from_ref(tile),
-            Content::Fill { .. } | Content::Capture(_) => &[],
+            Content::Fill { .. } | Content::Capture(_) | Content::Crossfade(_) => &[],
         }
     }
 
@@ -339,7 +354,10 @@ impl Scene {
                     let clock = if once { clock.min(end) } else { clock };
                     Some((tile.texture, clock, once))
                 }
-                Content::Fill { .. } | Content::Picture(_) | Content::Capture(_) => None,
+                Content::Fill { .. }
+                | Content::Picture(_)
+                | Content::Capture(_)
+                | Content::Crossfade(_) => None,
             })
             .collect()
     }
@@ -385,14 +403,14 @@ impl Scene {
             .as_ref()
             .filter(|overlap| time < overlap.progress.start + overlap.progress.duration)
         else {
-            return DrawList {
-                passes: vec![with_window(shown(&self.layers))],
-            };
+            let mut passes = crossfade_passes(&self.layers, self.white, time);
+            passes.push(with_window(shown(&self.layers)));
+            return DrawList { passes };
         };
         if time < overlap.captured {
-            return DrawList {
-                passes: vec![with_window(shown(&overlap.old))],
-            };
+            let mut passes = crossfade_passes(&overlap.old, self.white, time);
+            passes.push(with_window(shown(&overlap.old)));
+            return DrawList { passes };
         }
         let mut display = with_window(shown(&self.layers));
         let picture_area = |source, uv, program, blend, alpha| Quad {
@@ -403,8 +421,9 @@ impl Scene {
             program,
             blend,
         };
-        let mut passes = Vec::with_capacity(2);
+        let mut passes = crossfade_passes(&self.layers, self.white, time);
         if time == overlap.captured {
+            passes.extend(crossfade_passes(&overlap.old, self.white, time));
             let mut quads = with_window(shown(&overlap.old)).quads;
             quads.extend(overlap.mask.map(|mask| {
                 picture_area(
@@ -515,9 +534,13 @@ fn layer_quads(
             colour,
             program: match layer.blend {
                 Blend::Screen => Program::Premultiplied,
-                Blend::Alpha | Blend::ReplaceAlpha | Blend::Add | Blend::Fade | Blend::Sum => {
-                    Program::Texture
-                }
+                Blend::Alpha
+                | Blend::ReplaceAlpha
+                | Blend::Add
+                | Blend::Fade
+                | Blend::Sum
+                | Blend::Accumulate
+                | Blend::Over => Program::Texture,
             },
             blend: layer.blend,
         };
@@ -547,6 +570,19 @@ fn layer_quads(
                 place([0.0, 0.0, 1.0, 1.0]),
                 [1.0, 1.0, 1.0, pc_alpha(opacity)],
             )),
+            Content::Crossfade(crossfade) => quads.push(Quad {
+                source: Source::Capture(crossfade.slot),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                corners: rect(
+                    left,
+                    top,
+                    left + to_f32(WIDTH.into()),
+                    top + to_f32(HEIGHT.into()),
+                ),
+                colour: [1.0; 4],
+                program: Program::Texture,
+                blend: Blend::Over,
+            }),
             Content::Picture(_) | Content::Movie { .. } => {
                 quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
@@ -564,6 +600,45 @@ fn layer_quads(
         }
     }
     quads
+}
+
+/// The passes that fill the slots of the crossfades among `layers` at `time`, each its old and new pictures summed,
+/// premultiplied and weighted, into a transparent target.
+fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pass> {
+    let weighted = |pictures: &[Layer], weight: f32| -> Vec<Quad> {
+        let pictures: Vec<Layer> = pictures
+            .iter()
+            .map(|picture| Layer {
+                opacity: Tween::constant(weight * picture.opacity.at(time)),
+                ..picture.clone()
+            })
+            .collect();
+        layer_quads(&pictures, white, time, window_drawn)
+            .into_iter()
+            .map(|quad| Quad {
+                program: Program::Premultiplied,
+                blend: Blend::Accumulate,
+                ..quad
+            })
+            .collect()
+    };
+    layers
+        .iter()
+        .filter_map(|layer| match &layer.content {
+            Content::Crossfade(crossfade) => Some(crossfade),
+            _ => None,
+        })
+        .map(|crossfade| {
+            let progress = crossfade.progress.at(time);
+            let mut quads = weighted(&crossfade.old, 1.0 - progress);
+            quads.extend(weighted(&crossfade.new, progress));
+            Pass {
+                target: Target::Capture(crossfade.slot),
+                clear: [0, 0, 0, 0],
+                quads,
+            }
+        })
+        .collect()
 }
 
 /// The PC hands alpha to Direct3D as a byte truncated from its float (0.01 x 255 = 2.55 draws as 2, ef-5's 1,308 picture

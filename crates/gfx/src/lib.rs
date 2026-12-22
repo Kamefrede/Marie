@@ -71,6 +71,10 @@ pub enum Blend {
     Fade,
     /// The PC's second `EFFECT_overlap` draw (D3D9 `ONE`, `ONE`): colour `src + dst`, alpha kept.
     Sum,
+    /// Colour `src + dst` and alpha `src_alpha + dst_alpha`: sums premultiplied quads into a transparent target.
+    Accumulate,
+    /// A premultiplied source over the target: colour `src + dst * (1 - src_alpha)`, alpha likewise.
+    Over,
 }
 
 /// One textured quad. Textures are sampled bilinearly with clamped edges.

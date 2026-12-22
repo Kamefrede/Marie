@@ -1,9 +1,10 @@
 //! Story layers and characters end to end: `<layer>` and `<char>` tags reach the scene without blocking the script,
-//! `<layerwait>` holds the script until their tweens end, and a character's new expression cross-fades over the old.
+//! `<layerwait>` holds the script until their tweens end, and a character's new expression crossfades from the old
+//! in its own capture slot, drawn over the display.
 
 use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
-use gfx::{Source, TextureId};
+use gfx::{CaptureSlot, Source, Target, TextureId};
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
@@ -114,9 +115,13 @@ fn exec() -> Exec {
     }
 }
 
+/// The display pass's textures with their left edge and alpha.
 fn textures(list: &gfx::DrawList) -> Vec<(TextureId, f32, f32)> {
-    list.passes[0]
-        .quads
+    pass_textures(list.passes.last().unwrap())
+}
+
+fn pass_textures(pass: &gfx::Pass) -> Vec<(TextureId, f32, f32)> {
+    pass.quads
         .iter()
         .filter_map(|quad| match quad.source {
             Source::Texture(texture) => Some((texture, quad.corners[0][0].round(), quad.colour[3])),
@@ -136,6 +141,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(engine.missing, []);
     // The story layer is drawn under the character and starts transparent, so only the character shows, at
     // opacity 0 on its first frame: page x 200 is 1.2 * (200 - 400) display pixels left of its picture's own place.
+    assert_eq!(first.passes.len(), 1, "an entrance needs no crossfade");
     assert_eq!(textures(&first), []);
     assert_eq!(engine.scene.layers.len(), 2);
     let character = &engine.scene.layers[1];
@@ -149,18 +155,33 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     let resumed = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0.len(), 5);
     assert_eq!(engine.end, Some(engine::End::Script));
-    // The story layer moved by position 50 (1.2 * 50 display pixels), fully shown; the new expression starts its
-    // fade over the old one.
+    // The story layer moved by position 50 (1.2 * 50 display pixels), fully shown; the expression change fills
+    // slot 2 before the display, at p 0 the old expression alone, and the slot is drawn over the story layer.
+    let crossfade = &resumed.passes[0];
+    assert_eq!(crossfade.target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(crossfade.clear, [0, 0, 0, 0]);
+    assert_eq!(pass_textures(crossfade), [(SMILE, 10.0 - 240.0, 1.0)]);
+    assert_eq!(textures(&resumed), [(STORY, 70.0, 1.0)]);
+    let over = resumed.passes[1].quads.last().unwrap();
     assert_eq!(
-        textures(&resumed),
-        [(STORY, 70.0, 1.0), (SMILE, 10.0 - 240.0, 1.0)]
+        (over.source, over.blend),
+        (Source::Capture(CaptureSlot(2)), gfx::Blend::Over)
     );
 
-    // 100 ms later the old expression is gone.
-    for _ in 0..3 {
+    // One frame in, p is a third of 100 ms: old at 1 - p and new at p, both summed.
+    let midway = engine.step(&mut tags, &mut Fixed).unwrap();
+    let weights: Vec<(TextureId, f32)> = pass_textures(&midway.passes[0])
+        .into_iter()
+        .map(|(texture, _, alpha)| (texture, (alpha * 255.0).round()))
+        .collect();
+    assert_eq!(weights, [(SMILE, 170.0), (FROWN, 84.0)]);
+
+    // 100 ms later the old expression is gone, and with it the slot.
+    for _ in 0..2 {
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
     let settled = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(settled.passes.len(), 1);
     assert_eq!(
         textures(&settled),
         [(STORY, 70.0, 1.0), (FROWN, 10.0 - 240.0, 1.0)]

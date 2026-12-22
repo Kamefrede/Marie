@@ -115,7 +115,8 @@ const fn d3d_blend(blend: Blend) -> [u8; 4] {
         Blend::Screen => [1, ONE, INV_SRC_COLOR, ADD],
         Blend::Add => [1, SRC_ALPHA, ONE, ADD],
         Blend::Fade => [1, ZERO, INV_SRC_COLOR, ADD],
-        Blend::Sum => [1, ONE, ONE, ADD],
+        Blend::Sum | Blend::Accumulate => [1, ONE, ONE, ADD],
+        Blend::Over => [1, ONE, INV_SRC_ALPHA, ADD],
     }
 }
 

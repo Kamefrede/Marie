@@ -18,7 +18,7 @@ use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
 use message_window::MessageWindow;
 use natives::{Command, Natives, Wait};
-use scene::{AREA_HEIGHT, AREA_TOP, Content, Ease, Layer, Mask, Micros, Scene, Tween};
+use scene::{AREA_HEIGHT, AREA_TOP, Content, Crossfade, Ease, Layer, Mask, Micros, Scene, Tween};
 use title_screen::{Logo, Sweep, TitleScreen};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
@@ -39,6 +39,8 @@ const GLOBAL: u32 = 3;
 const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
 /// Its own slot, as an `<ef>` can still run when a `<cg>` captures the old picture.
 const EFFECT_SLOT: CaptureSlot = CaptureSlot(1);
+/// The first of the characters' crossfade slots, one per character changing at once.
+const CROSSFADE_SLOTS: u8 = 2;
 /// The 800x600 page every picture SVG lays out in: fit to the display's width and centred in the picture area.
 const PAGE_SCALE: f32 = 960.0 / 800.0;
 const PAGE_OFFSET: [f32; 2] = [
@@ -368,13 +370,14 @@ impl Story {
     }
 }
 
-/// A character on screen; `leaving` holds its previous pictures, drawn under the new one until `shown`'s fade ends.
+/// A character on screen; `leaving` holds its previous picture, crossfaded into `shown` by `shown`'s opacity tween.
+/// Without one, `shown` fades in by it.
 struct Chara {
     name: String,
     dress: String,
     x: f32,
     shown: Layer,
-    leaving: Vec<Layer>,
+    leaving: Option<Layer>,
 }
 
 impl Chara {
@@ -1691,7 +1694,7 @@ impl<'a> Engine<'a> {
     fn end_finished(&mut self, time: Micros) {
         for chara in &mut self.charas {
             if chara.faded(time) {
-                chara.leaving.clear();
+                chara.leaving = None;
             }
         }
         self.shake
@@ -1705,13 +1708,27 @@ impl<'a> Engine<'a> {
     /// the running `<shake>`.
     fn stage_layers(&self, time: Micros) -> Vec<Layer> {
         let stories = self.stories.values().flat_map(|story| story.layers(time));
-        let charas = self.charas.iter().flat_map(|chara| {
-            let leaving = if chara.faded(time) {
-                &[][..]
-            } else {
-                &chara.leaving[..]
+        let mut slots = CROSSFADE_SLOTS..;
+        let charas = self.charas.iter().map(|chara| {
+            let leaving = chara.leaving.as_ref().filter(|_| !chara.faded(time));
+            let (Some(old), Some(slot)) = (leaving, leaving.and_then(|_| slots.next())) else {
+                return chara.shown.clone();
             };
-            leaving.iter().chain([&chara.shown]).cloned()
+            Layer {
+                content: Content::Crossfade(Crossfade {
+                    slot: CaptureSlot(slot),
+                    progress: chara.shown.opacity,
+                    old: vec![old.clone()],
+                    new: vec![Layer {
+                        opacity: Tween::constant(1.0),
+                        ..chara.shown.clone()
+                    }],
+                }),
+                scale: [1.0; 2],
+                offset: [0.0; 2],
+                opacity: Tween::constant(1.0),
+                blend: gfx::Blend::Over,
+            }
         });
         let mut layers: Vec<Layer> = self
             .back
@@ -1864,17 +1881,18 @@ impl<'a> Engine<'a> {
             .or_else(|| at.map(|at| self.charas[at].x))
             .unwrap_or(CHARA_CENTRE);
         shown.offset[0] = PAGE_SCALE.mul_add(x - CHARA_CENTRE, shown.offset[0]);
-        let mut leaving = Vec::new();
-        if let Some(at) = at {
+        let leaving = at.map(|at| {
             let old = self.charas.remove(at);
             let mut last = old.shown;
-            last.opacity = Tween::constant(last.opacity.at(time));
-            leaving.extend(old.leaving);
-            leaving.push(last);
-            for layer in &mut leaving {
-                layer.offset[0] = PAGE_SCALE.mul_add(x - old.x, layer.offset[0]);
-            }
-        }
+            let held = if old.leaving.is_some() {
+                1.0
+            } else {
+                last.opacity.at(time)
+            };
+            last.opacity = Tween::constant(held);
+            last.offset[0] = PAGE_SCALE.mul_add(x - old.x, last.offset[0]);
+            last
+        });
         self.charas.push(Chara {
             name: name.clone(),
             dress,

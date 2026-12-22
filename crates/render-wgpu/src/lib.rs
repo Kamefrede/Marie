@@ -178,6 +178,8 @@ impl Renderer {
                 Blend::Add,
                 Blend::Fade,
                 Blend::Sum,
+                Blend::Accumulate,
+                Blend::Over,
             ] {
                 pipelines.insert((entry, blend), pipeline(&device, &shader, entry, blend));
             }
@@ -461,6 +463,11 @@ const SUM: wgpu::BlendState = wgpu::BlendState {
     alpha: wgpu::BlendComponent::OVER,
 };
 
+const ACCUMULATE: wgpu::BlendState = wgpu::BlendState {
+    color: SUM.color,
+    alpha: SUM.color,
+};
+
 fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -474,6 +481,11 @@ fn pipeline(
         Blend::Add => (ADD, wgpu::ColorWrites::COLOR),
         Blend::Fade => (FADE, wgpu::ColorWrites::COLOR),
         Blend::Sum => (SUM, wgpu::ColorWrites::COLOR),
+        Blend::Accumulate => (ACCUMULATE, wgpu::ColorWrites::ALL),
+        Blend::Over => (
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            wgpu::ColorWrites::ALL,
+        ),
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),

@@ -8,6 +8,13 @@ publish.workspace = true
 gfx = { path = "../gfx" }
 wgpu = { version = "31", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
 
+[dev-dependencies]
+scene = { path = "../scene" }
+
+[[test]]
+name = "crossfade"
+harness = false
+
 [[test]]
 name = "mask"
 harness = false

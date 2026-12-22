@@ -6,23 +6,23 @@
 use std::collections::HashMap;
 
 use vitasdk_sys::{
-    SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
-    SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FUNC_ADD,
-    SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_MASK_A, SCE_GXM_COLOR_MASK_B,
-    SCE_GXM_COLOR_MASK_G, SCE_GXM_COLOR_MASK_R, SCE_GXM_COLOR_SURFACE_LINEAR,
-    SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_INDEX_FORMAT_U16, SCE_GXM_INDEX_SOURCE_INDEX_16BIT,
-    SCE_GXM_MULTISAMPLE_NONE, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLES, SceGxmBlendInfo,
-    SceGxmColorSurface, SceGxmFragmentProgram, SceGxmProgram, SceGxmRenderTarget,
-    SceGxmRenderTargetParams, SceGxmShaderPatcherId, SceGxmSyncObject, SceGxmTexture,
-    SceGxmVertexAttribute, SceGxmVertexProgram, SceGxmVertexStream, sceGxmBeginScene,
-    sceGxmColorSurfaceInit, sceGxmCreateRenderTarget, sceGxmDestroyRenderTarget,
-    sceGxmDisplayQueueAddEntry, sceGxmDraw, sceGxmEndScene, sceGxmSetFragmentProgram,
-    sceGxmSetFragmentTexture, sceGxmSetVertexProgram, sceGxmSetVertexStream,
-    sceGxmShaderPatcherCreateFragmentProgram, sceGxmShaderPatcherCreateVertexProgram,
-    sceGxmShaderPatcherRegisterProgram, sceGxmShaderPatcherReleaseFragmentProgram,
-    sceGxmShaderPatcherReleaseVertexProgram, sceGxmShaderPatcherUnregisterProgram,
-    sceGxmTextureGetHeight, sceGxmTextureGetWidth,
+    SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, SCE_GXM_BLEND_FACTOR_SRC_ALPHA,
+    SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+    SCE_GXM_COLOR_MASK_A, SCE_GXM_COLOR_MASK_B, SCE_GXM_COLOR_MASK_G, SCE_GXM_COLOR_MASK_R,
+    SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_INDEX_FORMAT_U16,
+    SCE_GXM_INDEX_SOURCE_INDEX_16BIT, SCE_GXM_MULTISAMPLE_NONE,
+    SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+    SCE_GXM_PRIMITIVE_TRIANGLES, SceGxmBlendInfo, SceGxmColorSurface, SceGxmFragmentProgram,
+    SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams, SceGxmShaderPatcherId,
+    SceGxmSyncObject, SceGxmTexture, SceGxmVertexAttribute, SceGxmVertexProgram,
+    SceGxmVertexStream, sceGxmBeginScene, sceGxmColorSurfaceInit, sceGxmCreateRenderTarget,
+    sceGxmDestroyRenderTarget, sceGxmDisplayQueueAddEntry, sceGxmDraw, sceGxmEndScene,
+    sceGxmSetFragmentProgram, sceGxmSetFragmentTexture, sceGxmSetVertexProgram,
+    sceGxmSetVertexStream, sceGxmShaderPatcherCreateFragmentProgram,
+    sceGxmShaderPatcherCreateVertexProgram, sceGxmShaderPatcherRegisterProgram,
+    sceGxmShaderPatcherReleaseFragmentProgram, sceGxmShaderPatcherReleaseVertexProgram,
+    sceGxmShaderPatcherUnregisterProgram, sceGxmTextureGetHeight, sceGxmTextureGetWidth,
 };
 
 use super::{
@@ -837,6 +837,18 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
             nibble(SCE_GXM_BLEND_FACTOR_ONE),
         ),
     };
+    let all_channels = |src: u32, dst: u32| SceGxmBlendInfo {
+        colorMask: nibble(vitasdk_sys::SCE_GXM_COLOR_MASK_ALL),
+        _bitfield_align_1: [],
+        _bitfield_1: SceGxmBlendInfo::new_bitfield_1(
+            nibble(SCE_GXM_BLEND_FUNC_ADD),
+            nibble(SCE_GXM_BLEND_FUNC_ADD),
+            nibble(src),
+            nibble(dst),
+            nibble(src),
+            nibble(dst),
+        ),
+    };
     match write {
         Write::Blend(Blend::Alpha) => alpha_over(),
         Write::Blend(Blend::ReplaceAlpha) => replace(SCE_GXM_COLOR_MASK_A),
@@ -869,6 +881,13 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
             SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
         ),
         Write::Blend(Blend::Sum) => colour_only(SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE),
+        Write::Blend(Blend::Accumulate) => {
+            all_channels(SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ONE)
+        }
+        Write::Blend(Blend::Over) => all_channels(
+            SCE_GXM_BLEND_FACTOR_ONE,
+            SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        ),
         Write::Opaque => replace(vitasdk_sys::SCE_GXM_COLOR_MASK_ALL),
     }
 }
