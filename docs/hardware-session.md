@@ -1,0 +1,54 @@
+# Next hardware session: the sheet
+
+The art-bench steps `tools/art-bench-plan.sh` writes, what each asks, what passes, and how long it runs, in the order that
+settles most if the session is cut short. Then what a play segment needs and what must be rebuilt for it. The midpoint session's
+sheet (`~/.cache/marie/evidence/midpoint-gate-3/session.md`) is the model; its VPKs, saves and install folder are out of date.
+
+Sessions so far: hw1 (2026-12-18/19) ran the plan's first 75 steps, draw-probe to audio, in 6.5 min (hw1 job
+20261219-010418, armed 01:04:24, done 01:10:57). The prototype session and the midpoint session (2026-12-20) ran vita-app and
+plan-art/plan-inflate. Every step below marked "new" has never run on a Vita.
+
+## Run order: what settles most first
+
+The plan runs as one ARTB00001 run (`tools/hw-session.sh run ARTB00001 600`), and `tools/art-bench-plan.sh` writes the steps in
+this order. When the session is cut short, the steps already run keep their results. A crash ends the run, so steps likely to
+crash go last.
+
+| # | Step | Row | Question | Pass mark | Frames | Est. |
+|---|---|---|---|---|---|---|
+| 1 | `draw-probe` | - | Does each GXM draw variant draw? | every variant `ok` | - | 5 s |
+| 2 | `crossfade 1\|3 still\|fading 120` (4 steps), new | 17 | What does a character crossfade cost the GPU on a full scene? | 3 fading `gpu_p99_ms` + the text page's cost <= 33.3 ms; the fade's cost = fading - still | 480 | 20 s |
+| 3 | `picture plain\|inv\|col 120` (3 steps), new | 82 | What does a filtered picture cost? | each filter's `gpu_p99_ms` <= plain's + 1 ms | 360 | 15 s |
+| 4 | `mips levels 1 30`, new | 74 | Does the sampler read level 1 where design B's pack stores it? | `frame-STEP.ppm` green near 188, no other colour | 30 | 3 s |
+| 5 | `mips bilinear\|trilinear\|taps 1\|2\|4 120` (9 steps), new | 74 | What does design B (trilinear) or C (taps) cost per layer? | 4-layer `gpu_p99_ms` <= 33.3 ms and <= 1 ms per layer over bilinear; lower 4-layer p50 wins | 1,080 | 45 s |
+| 6 | `bc1 2`, new | 74 | Which BC1 rounding does the Vita's GPU use? | one of install::level's four decoders matches every texel, else the Vita's rule is read from the texels that differ | 2 | 2 s |
+| 7 | `read data4.dat 64K\|256K\|1M` (3 steps) | - | Card read rate per chunk size (hw1: 10.7-10.9 MB/s) | records, no pass mark | - | 10 s |
+| 8 | `thread MASK 160` (6 steps) | - | Which cores a thread lands on | records, no pass mark | 960 | 35 s |
+| 9 | `jpeg-probe` | - | sceJpeg memory placements | records which placements decode | - | 2 s |
+| 10 | `scene ...` (56 steps) | - | Picture-change cost per decoder, alone and behind music | records; hw1 settled the decoder (BC) | - | 4 min |
+| 11 | `movie ...` (3 steps) | 60 | SceAvPlayer with AAC, silent AAC, video only | each plays to its end without a crash | - | 35 s |
+| 12 | `audio ...` (3 steps) | - | Decoder speed: sceAudiodec AAC, MP3, symphonia | records x realtime | - | 20 s |
+
+Steps 7-12 repeat hw1 on today's code. They guard against regressions and settle nothing new: when time is short, skip them.
+Steps 2-6 (about 1.5 min of frames, 2 min with setup) are the session's reason to run art-bench at all.
+
+Durations: frames at 30 fps plus about 1 s setup per step; step 10's from hw1's total less the other steps. Vita3K ran
+steps 2-3 in 18 s (vita-checks-2 keep/v3k-fade.log).
+
+## A play segment: what is gone or stale
+
+Checked on 2026-12-22 against main 7733ef76:
+
+| Need | State | Rebuild |
+|---|---|---|
+| data1-4.dat on the Vita | on the Vita since the midpoint session (`ux0:data/marie-bench/`), unless deleted since | `tools/hw-session.sh check` lists them with sizes; re-copy over VitaShell FTP only if a size differs |
+| data1-4.dat links on the PC | present: `evidence/midpoint-prep-2/device/common/` (4.6 GB of links into the game folder) | none |
+| install folder (packs, movies) | GONE: `midpoint-gate-3/device/` has no `packs` link and `midpoint-prep-2/device/` no `install/`; `midpoint-hw/stage` deleted | `tools/device-folder.sh GAME_DIR RUNS_DIR OUT_DIR` (needs `cargo build --release -p tools`); rebuild after design B (row 74) lands, which changes the packs |
+| saves (`load.dat`) | STALE: every run's `load.dat` and `midpoint-gate-3/saves/*.sav` is save version 5; crates/saves reads only version 9 (`VERSION`) | the chained segment script `midpoint-gate-3/saves/chain.sh` (`seg.sh K`, then `mid.sh` for mid saves) with `M=` pointed at today's release `marie`; then `midpoint-gate-3/device-runs.sh` copies them into the runs |
+| `global.dat` for the title run | GONE: neither `device/runs/01-title-play` nor `midpoint-hw/runs/01-title-scripted` holds one | a desktop `marie` boot to the title writes it; copy into the run folder |
+| title run inputs | present: `midpoint-hw/runs/01-title-scripted` (inputs.txt, play.txt, frames.txt) | none |
+| VPKs | STALE: built from 11335df | `PROFILE=release tools/vita-package.sh --vpk` (vita-app), `tools/art-bench-package.sh` (art-bench) |
+| art-bench inputs (`tools bench-prep` pictures/, audio/, movies/) | on the Vita since hw1, unless deleted | `tools/hw-session.sh check` lists the bench folder |
+
+Saves first: a version-5 `load.dat` fails to load (`save version 5, this build reads 9`), so no segment past the first runs
+until the chain is remade. Segment 1 and the title run start from a first boot and need no save.
