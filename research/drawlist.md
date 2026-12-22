@@ -283,6 +283,12 @@ A `<layer>` tag with a `time` is a tween on the reveal clock `now`: the PC start
 presented before the tag (8 of 8 `<layerwait>`s after one wait from it), so the diff times the tag there, on the median
 `clock - now` plus the pass lag. A frame the PC presents inside a `<layer src>` load latches `now` 16-18 ms after its
 `clock`; the tag's `clock` would put marie's tween that far ahead (re_9_9_f's 150 ms turn: 28 corner spans, layer-camera-12).
+A `<cg>` with no mask is the same `EFFECT_overlap` (layer-camera-13, r_6_6_i at 111,633 ms): its create clears the
+capture (`0x50fa94`, called from `0x546acf`) and paints the old screen into it with the ordinary draws up to the next
+frame clear; then each frame draws the new scene and the capture over it through the sprite path (`0x510352`, class
+`EFFECT_overlap`, the alpha in `TFACTOR`). The diff leaves the capture's draws out and types that quad a transition, as
+marie's `capture:0`; marie traces this change's sweep start too, and the PC logs `mask_tick` for it. Its alpha is
+`floor(255 x (1 - (clock - start) / time))` on the mask's `clock`, 119 of 119 frames (`overlap-clock.py`).
 Then two lists, each line `marie ms first..last xN: [label] finding`:
 
 - "difference spans": ordinary differences. `only in marie` or `only on the PC` is a quad on one side; `fill A vs PC B:

@@ -238,6 +238,27 @@ const SET_FOCUS: &str = "setFocus";
 /// the startup screen; marie's capture passes are left out of the diff too.
 const FRAME_CLEAR: &str = "0x517106";
 
+/// The return address inside `EFFECT_overlap`'s create (`0x546810`) of its `0x50fa94` clear: a transition's capture
+/// starts, and the draws up to the next [`FRAME_CLEAR`] paint the old screen into it, not onto the display.
+const CAPTURE_CLEAR_CALLER: &str = "0x546acf";
+
+/// `list` (one frame's draws in order) without the draws of a transition's capture pass ([`CAPTURE_CLEAR_CALLER`]),
+/// as marie leaves out the quads it draws into a capture target.
+fn display_draws(list: Vec<(Value, Option<u32>)>) -> Vec<(Value, Option<u32>)> {
+    let mut capturing = false;
+    list.into_iter()
+        .filter(|(draw, _)| {
+            let ret = draw["ret"].as_str();
+            if draw["call"] == "clear" && ret == Some(FRAME_CLEAR) {
+                capturing = false;
+            } else if draw["call"] == "clear" && draw["stack"][0] == CAPTURE_CLEAR_CALLER {
+                capturing = true;
+            }
+            !capturing
+        })
+        .collect()
+}
+
 /// The whole 1280x720 back buffer, which a clear with no rect covers.
 const VIEWPORT: [f64; 4] = [0.0, 0.0, 1280.0, 720.0];
 
@@ -273,8 +294,10 @@ fn pc_kind(draw: &Value) -> Option<Kind> {
     if call == "dipup" {
         return Some(Kind::Glyph);
     }
-    if draw["class"].as_str() == Some("EFFECT_ef") {
-        return Some(Kind::Effect);
+    match draw["class"].as_str() {
+        Some("EFFECT_ef") => return Some(Kind::Effect),
+        Some("EFFECT_overlap") => return Some(Kind::Transition),
+        _ => {}
     }
     Some(match draw["ret"].as_str()? {
         "0x510352" => Kind::Picture,
@@ -868,6 +891,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
         .map(|((frame, shell), reveal_us)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
+            let list = display_draws(list);
             let mut movie_names = movies.remove(&frame).unwrap_or_default().into_iter();
             let quads = list.iter().filter_map(|(draw, window_fill)| {
                 let quad = pc_quad(
@@ -3303,6 +3327,41 @@ mod tests {
         assert_eq!(
             diff_frame(&pc_frames[0], &marie_frames[0]),
             ["movie 0: movie frame marie minus PC +1"]
+        );
+    }
+
+    /// A `<cg>` with no mask (`r_6_6_i` at 111,633 ms): `EFFECT_overlap`'s create clears its capture and paints the old
+    /// screen into it, then the frame draws the new scene and the capture over it through the sprite path. The capture's
+    /// draws are left out, and the capture's quad is a transition, as marie's `capture:0`.
+    #[test]
+    fn an_unmasked_change_pairs_its_capture_with_marie_s_transition() {
+        let pc = write(
+            "pc-overlap.jsonl",
+            &[
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"clear","ret":"0x50fa94","stack":["0x546acf"],"rect":null,"color":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":2,"call":"dpup","ret":"0x510352","class":"Sprite3D","fvf":"0x102","blend":[1,5,6,1],"v":[[0,0,0,0,0],[1280,720,0,1,1]]}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":3,"call":"clear","ret":"0x517106","stack":["0x62bb4d"],"rect":null,"color":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":4,"call":"dpup","ret":"0x510352","class":"EFFECT_overlap","fvf":"0x102","blend":[1,5,6,1],"stage0":[4,2,3,4,2,3],"tfactor":"0xfaffffff","v":[[0,0,0,0,0],[1280,720,0,1,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let marie = write(
+            "marie-overlap.jsonl",
+            &[
+                r#"{"ev":"dl_clear","frame":0,"target":"display","color":"0xff000000","rect":null}"#,
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"capture:0","fill":"0xfaffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+            ],
+        );
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+        let kinds = |frame: &Frame| frame.quads.iter().map(|quad| quad.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&pc_frames[0]), [Kind::Clear, Kind::Transition]);
+        assert_eq!(
+            diff_frame(&pc_frames[0], &marie_frames[0]),
+            Vec::<String>::new()
         );
     }
 

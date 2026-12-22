@@ -2777,11 +2777,11 @@ impl<'a> Engine<'a> {
         sink.event(&Event::Window { start, shown });
     }
 
-    /// Traces the sweep start of a masked change recorded since the count `changes`.
+    /// Traces the sweep start of a change recorded since the count `changes`, masked or not: the PC's `EFFECT_overlap`
+    /// logs a `mask_tick` for both (layer-camera-13: `r_6_6_i`'s 1 s `<cg>` with `mask=''`).
     fn trace_sweep(&self, changes: usize, sink: &mut impl Sink) {
         if self.changes.len() > changes
             && let Some(overlap) = &self.scene.overlap
-            && overlap.mask.is_some()
         {
             sink.event(&Event::Sweep {
                 start: overlap.progress.start,
