@@ -370,3 +370,35 @@ run 2 moved the pointer there 300 ms before each click.
 
 Button sounds so far: a button that runs an action (qsave, config) plays `ok.ogg` after the close starts; closing without one
 (Escape, `close_btn`) plays `check.ogg`; backlog plays nothing (screens-7).
+
+## Where a box's prompt comes from (screens-8, static read of `malie_fabula.exe`)
+
+Evidence: `~/.cache/marie/evidence/screens-8/exe.dis` (`objdump -d`; deleted at the end, remade by the command). Addresses are
+VAs; `.rdata` maps VA `0x718000` to file offset `0x317000`, so the strings screens-6 gave as `exe+0x3181d8` etc. are **file
+offsets**: `mb_yesno` is VA `0x7191d8`, `mb_yes` `0x7194fc`, `mb_input` `0x71919c`.
+
+- **The box call.** `0x53d6d0(owner, svg name, prompt)` opens a box and returns its `App_EndModal` code (callers test 6 or 7).
+  21 calls in the exe; `0x53d7c0` and `0x53d8c0` are siblings (1 and 2 of the 24 sites that push a box SVG name).
+- **The prompt is a UTF-16 literal in the exe**, passed through `0x4fe840`: it hashes the string (`0x4fe880`), looks it up in
+  the table at `[0x7c2fc4]` (`0x698370`), and returns the literal itself when the table has no entry. So the prompt is the
+  exe's own string unless a translation table replaces it. What fills `[0x7c2fc4]`: **unread**.
+- **Count.** 24 sites push a box SVG: `mb_yesno` 13, `mb_yes` 9, `mb_input` 2. 18 of them push a constant prompt (16
+  distinct literals, all non-ASCII, 4 to 43 UTF-16 units); the rest build it at run time (one formats a slot number through
+  `0x7191b0` before the load box at `0x4efe06`). Two literals are ASCII keys (`end1` at `0x765dac`, `jump` at `0x769930`),
+  so some prompts are looked up by key.
+
+| Site | Box | Prompt literal (VA) |
+|---|---|---|
+| `0x4efa08`, `0x57e71c` | `mb_input` | `0x719180` |
+| `0x4efe06` | `mb_yesno` | formatted (slot number, `0x7191b0`) |
+| `0x4f08ad`, `0x4f1d83` | `mb_yes` | `0x7194d8` |
+| `0x4f62ef` | `mb_yes` | `0x719ba0` |
+| `0x53baf3` | `mb_yesno` | `0x720268` (no `0x4fe840`); answer 6 goes on |
+| `0x53d348` | `mb_yes` | `0x720710` (in `0x53d2e0`; the quick save's capture ran from `0x53d510`, a different function) |
+| `0x565b0f`, `0x571a6d` | `mb_yes` | `0x721a28`, `0x7225f0` |
+| `0x5829ee`, `0x61f3e0` | `mb_yesno` | `0x725500`, `0x765dac` (`end1`) |
+| `0x628138`, `0x64ef94` | `mb_yes` | `0x7665e4`, `0x7698a8` |
+| `0x64ef5c`-`0x64f50c` (6 sites) | `mb_yesno` | `0x76988c`, `0x7698d0`, `0x769900`, `0x7699a8`, `0x76996c`, `0x76993c` |
+| `0x53d9ef`, `0x57e7f2`, `0x61f50e`, `0x64ce77` | both | from a register: **unread** |
+
+Which site the title's End, the quick save notice and the menu's buttons reach: **unread**.
