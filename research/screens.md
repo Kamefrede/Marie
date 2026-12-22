@@ -242,6 +242,60 @@ ours drew more on page 2 (extra-10) were tiles of the lower rows the PC had not 
 match one for one. The PC draws a tile's thumbnail and dots as its file loads; ours asks the neighbours' thumbnails ahead,
 so its page is whole at the slide's start: kept, a load is not a rule.
 
+**The music tab on the PC (extra-13, one run on `saves-e13m`, a copy of extra-2's unlocked tree).** Evidence:
+`~/.cache/marie/evidence/extra-13/` (`music/run-1-trace.jsonl`, `music-events.txt` and `music-condensed.txt` by
+`scripts/events.py`, the plan `scripts/plan-music.txt`). Times are the trace's seconds.
+- `play` with nothing played (33.79) starts the focused row (row 1) at once, no click sound.
+- `prev` on row 1 playing (41.79) fades it 0.29 s and starts row 40; `next` on row 40 playing (58.82) starts row 1:
+  both wrap, both silent.
+- With the track stopped, `prev` (47.79) and `next` (64.82) play `focus.ogg`, log `cursor : <row> / <n>` and start
+  nothing: they move the focus only.
+- The page arrows (52.80, 69.82) play no sound and log nothing; their look is in the draw list, not read yet.
+- A track's end (row 21 from 72.93): no loop. At its end the focus moves to the next row (`cursor : 21 / 0`, `focus.ogg`)
+  and row 22 starts at once, then row 23 after row 22. Tracks play with the sound call's last argument 0, the title's
+  track with 1 (191.86): that argument is the loop. Under Wine's silent sound device a track ends about 3.6 times
+  early (18.8 s of 67.2 s, 37.0 of 133.7): a run's clock cannot time an end.
+- Another tab (150.83) leaves the track playing; a CG's open (156.84, the `ok` click) stops it at once, no fade, and
+  the CG's close does not start it again. A movie's close (181.90) starts the last played track again from its place
+  (`a3` 82562 ms) with a 300 ms rise (`a5`); whether that is the movie player's own rule is **unread**.
+- Close (191.83) starts the title's track, looping.
+
+**The scene tab and its replay, read in `exe.dis` (extra-13, static).** Evidence: `~/.cache/marie/evidence/extra-13/`
+(`extra-lists.txt`). `scene.csv`'s 14 rows: a first field the same in every row, the label to replay, an `hNN` id (13
+distinct, two rows share one), the tile's picture (`event/<id>_a`), and a number 1 to 13 (two rows share 8) that is the
+caption: run A's record for row 1's label holds the caption `1` (`tools extra-lists`, ids only).
+- **`scene.dat`'s record.** An `ENTR` record (`0x648730`) is `ENTR`, a u32 byte count, the caption as a length-prefixed
+  UTF-16 string (`0x699000`: u32 byte length | `0x80000000`, then the bytes), then `0x628660`'s write: a second such
+  string (`0x61fb30`) and a record by `0x627aa0` (unread); run A's one record is 4,430 bytes. Run B (below) shows the
+  Extra scene tab never opens `scene.dat`: the tab's lock is not this file.
+- **The pick** (`0x4f62b0`, called from the scene list's handler `0x4f5d60`, `SCENEMODE`; Extra's code calls that
+  handler `0x4f5bc0` at `0x57b4e1`): only while `*0x61e910() == 0`; hides the dialog (`0x621b50(d, 0)`), `0x627130`,
+  `0x4f94d0`, then `0x648610(index)`: field 1 of row `index` of `scene.csv`'s table `0x88f3fc` (`0x698400`, filled by
+  the csv's loader `0x6484c0`), the label, is looked up (`0x6811a0`) and the script jumps to it (`0x683dc0` at state +
+  `0x28`); the replay flag `0x88f3f4` is set and the script variable `s_scene` set to 1 (`0x6486c0`, `0x63b140`), then
+  `0x627130` and `0x648930` start it. When the label is not found: sound 5 (`error`), an `mb_yes` box (message
+  `0x719ba0`), the list again. A replay is a label start, as Android's `ExtraStory_play`.
+- **Inside a replay** (`0x6486f0` read at 10 sites): the menu's Title (`0x61fbd0`) skips its 500 ms fade and the jump to
+  `title2`; its confirm (`0x61f4bd`) asks with the second message of `0x7bd2d8`, not the first. When the title dialog
+  opens with the flag set (`0x571f91`) it clears the flag and `s_scene` (`0x648700`), runs
+  `<effect class='overlap' mask='center1' time='1.0'>`, and calls title.nut's `restoreScene` in place of `showLogo` or
+  `showTitle`: a replay's end goes back through the title to the scene list (`openDialog` takes `scenerestore`). Four
+  more sites (`0x61ebb9`, `0x6202a6`, `0x64ed29`, `0x64f379`) refuse something while replaying: which features is
+  **unread**, as is whether a tile's index is its csv row or its order number.
+
+**The scene tab on the PC (extra-13, runs A, B, C; no draw list).** Evidence: `~/.cache/marie/evidence/extra-13/`
+(`scene-a/`, `scene-b/`, `scene-c/` traces; `scene-b-events.txt`; plans `scripts/plan-scene-a.txt`, `plan-scene-b.txt`).
+- Run A (`LABEL=r_3v2_h01`, a new tree `saves-e13s`): the label's `<scene caption>` ran 0.5 s after its start and wrote
+  `scene.dat` with one record, caption `1`; the run also wrote `read.dat`.
+- Run B (`saves-e13r`: extra-2's unlocked tree plus run A's `scene.dat` only): tile 1's click plays `error.ogg`, and
+  `scene.dat` is never opened. The lock is not `scene.dat`.
+- Run C (the same tree plus run A's `read.dat`): tile 1's click plays `ok.ogg` (34.88 s) and 1.1 s later the row's
+  label starts (`[MALIE_LABEL]`). In the replay `scene.dat` is opened again at its start (the caption, already held).
+  At the label's end its track stops, `openDialog: title` (42.78), title.nut's `restoreScene` (42.83),
+  `openDialog: extra2` (42.84), the focus on `SCENELIST` (43.74): back on the scene tab. Written in the replay: `read.dat`
+  and `global.dat` at its end (42.74); not written: `cgmode.dat`, any save slot or auto save. **A tile unlocks when its
+  label is read** (`read.dat`), most likely; which test, and the replay's menu, backlog, skip and auto, are **unread**.
+
 ## Backlog (`config/backlog.svg`)
 
 | Fact | Value | Source |

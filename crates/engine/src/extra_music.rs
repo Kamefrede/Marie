@@ -30,6 +30,8 @@ const BAR_DROP: f32 = 21.0;
 const CURSOR: [f32; 2] = [200.0, 116.0];
 /// The root's units per 1280x720 frame unit: `music.svg`'s `scale(0.8)`.
 const TO_ROOT: f32 = 0.8;
+/// The glow sits 5 page px above its title: PC y 155 for 160 (extra-12), 579 for 584 (extra-13, frame 2310).
+const GLOW_RISE: f32 = 5.0 * TO_ROOT;
 /// The buttons the pad's focus reaches below the rows, left to right.
 const BUTTONS: [&str; 4] = ["prev_btn", "stop_btn", "play_chk", "next_btn"];
 const PREV_PAGE: &str = "pageprev_btn";
@@ -272,25 +274,26 @@ impl Music {
 
     fn press(&mut self, time: Micros, id: &str) -> Option<SystemSe> {
         match id {
-            "play_chk" => return Some(self.pause_or_resume(time)),
+            "play_chk" => return self.pause_or_resume(time),
             "stop_btn" => {
                 if self.playing.take().is_some() {
                     self.due = None;
                     self.audio.push(Audio::MusicStop { fade: STOP_S });
                 }
             }
-            "prev_btn" | "next_btn" => self.skip(time, id == "next_btn"),
+            "prev_btn" | "next_btn" => return self.skip(time, id == "next_btn"),
             PREV_PAGE | NEXT_PAGE => self.turn(id == NEXT_PAGE),
             _ => {}
         }
         None
     }
 
-    /// `play`: pauses a sounding track, resumes a paused one, and starts the focused row when none plays.
-    fn pause_or_resume(&mut self, time: Micros) -> SystemSe {
+    /// `play`: pauses a sounding track, resumes a paused one, and starts the focused row, silent, when none plays
+    /// (extra-13's PC run).
+    fn pause_or_resume(&mut self, time: Micros) -> Option<SystemSe> {
         let Some(playing) = &mut self.playing else {
             self.play(self.row);
-            return SystemSe::Check;
+            return None;
         };
         if playing.paused {
             playing.paused = false;
@@ -307,15 +310,15 @@ impl Music {
             self.audio.push(fade_out());
             self.due = Some((time + OUT, Audio::MusicHold { held: true }));
         }
-        SystemSe::Check
+        Some(SystemSe::Check)
     }
 
-    /// `next` or `prev`: the row beside the playing one (or the focused one), wrapping; a sounding track fades out
-    /// first.
-    fn skip(&mut self, time: Micros, next: bool) {
+    /// `next` or `prev`: the row beside the playing one (or the focused one), wrapping, silent; a sounding track
+    /// fades out first. With no track playing or paused it only moves the focus, with `focus` (extra-13's PC run).
+    fn skip(&mut self, time: Micros, next: bool) -> Option<SystemSe> {
         let count = self.tracks.len();
         if count == 0 {
-            return;
+            return None;
         }
         let from = self.playing().unwrap_or(self.row);
         let row = if next {
@@ -323,15 +326,29 @@ impl Music {
         } else {
             (from + count - 1) % count
         };
+        if self.playing.is_none() {
+            self.row = row;
+            self.page = row / PAGE;
+            return Some(SystemSe::Focus);
+        }
         if !self.sounds() {
             self.play(row);
-            return;
+            return None;
         }
         self.row = row;
         self.page = row / PAGE;
         self.playing = Some(Playing { row, paused: false });
         self.audio.push(fade_out());
         self.due = Some((time + OUT, start(&self.tracks[row])));
+        None
+    }
+
+    /// Stops the track at once, no fade: the PC does so when a CG opens (extra-13's PC run).
+    pub fn stop_now(&mut self) {
+        if self.playing.take().is_some() {
+            self.due = None;
+            self.audio.push(Audio::MusicStop { fade: 0.0 });
+        }
     }
 
     /// The tab's layers at `time` in the PC's order: the bar, each title (the playing one's and the pointer's glowing
@@ -382,7 +399,13 @@ impl Music {
             };
             picture(&name, rect, 1.0, false);
             if self.playing() == Some(row) || self.hover == Some(row) {
-                picture(&name, rect, 0.5, true);
+                let [left, top, right, bottom] = rect;
+                picture(
+                    &name,
+                    [left, top - GLOW_RISE, right, bottom - GLOW_RISE],
+                    0.5,
+                    true,
+                );
             }
         }
         if let Some(rect) = dialog.rect("music_frame") {
@@ -649,6 +672,28 @@ mod tests {
         assert_eq!(music.audio(2 * OUT), [fade_out(), started("03")]);
         music.input(2 * OUT, button(1));
         assert_eq!(music.audio(2 * OUT), [Audio::MusicStop { fade: 0.3 }]);
+        assert_eq!(music.playing(), None);
+    }
+
+    /// As the PC (extra-13): `play` with nothing played starts the focused row, silent; with the track stopped,
+    /// `prev` and `next` only move the focus, with `focus`, wrapping; a CG's open stops the track at once.
+    #[test]
+    fn stopped_play_starts_the_focused_row_and_stopped_steps_only_move_the_focus() {
+        let mut music = music();
+        assert_eq!(music.input(0, button(2)), Some(None));
+        assert_eq!(music.audio(0), [started("01")]);
+        music.input(0, button(1));
+        music.audio(0);
+        assert_eq!(music.input(0, button(0)), Some(Some(SystemSe::Focus)));
+        assert_eq!(music.audio(0), []);
+        assert_eq!((music.row, music.playing()), (music.tracks.len() - 1, None));
+        assert_eq!(music.input(0, button(3)), Some(Some(SystemSe::Focus)));
+        assert_eq!((music.row, music.audio(0)), (0, vec![]));
+        music.input(0, button(3));
+        music.input(0, button(2));
+        assert_eq!(music.audio(0), [started("02")]);
+        music.stop_now();
+        assert_eq!(music.audio(0), [Audio::MusicStop { fade: 0.0 }]);
         assert_eq!(music.playing(), None);
     }
 

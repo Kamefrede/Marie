@@ -1,6 +1,7 @@
 //! `tools extra-lists <data dir>` counts what Extra's lists hold, no names printed: `cg.csv`'s rows with an empty
 //! variant before a later one and their repeated variants (the PC's `0x647e00` skips empty names), and where each of
 //! `movie.csv`'s movies resolves in the archives, and how many of `music.csv`'s tracks resolve as `bgm/<nn>.ogg`.
+//! `scene.csv`'s rows are printed past their first field (a word the same in every row, counted): ids and the order.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -107,5 +108,25 @@ pub fn run(dir: &Path) -> Result<(), String> {
         tracks.len(),
         tracks.len() - missing.len()
     );
+
+    let scenes = text(engine::extra::SCENE_LIST)?;
+    let rows: Vec<Vec<&str>> = scenes
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.split(',').map(str::trim).collect())
+        .collect();
+    let words: BTreeSet<&str> = rows.iter().filter_map(|row| row.first().copied()).collect();
+    println!(
+        "scene rows {}, distinct first fields {}",
+        rows.len(),
+        words.len()
+    );
+    for (at, row) in rows.iter().enumerate() {
+        println!(
+            "  scene row {}: {:?}",
+            at + 1,
+            row.get(1..).unwrap_or_default()
+        );
+    }
     Ok(())
 }

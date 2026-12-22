@@ -450,6 +450,7 @@ impl ExtraScreen {
         if variants.is_empty() {
             return (Some(sound), None);
         }
+        self.music.stop_now();
         self.viewer = Some(Viewer {
             variants,
             shown: 0,
