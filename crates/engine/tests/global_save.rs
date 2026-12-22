@@ -278,6 +278,7 @@ fn a_slot_load_keeps_the_system_files_unknown_sections() {
     let kept = saves::system::System {
         globals: vec![("g_ex".to_owned(), 1u32.to_le_bytes().to_vec())],
         read: Vec::new(),
+        config: Vec::new(),
         unknown: vec![("later".to_owned(), b"kept".to_vec())],
     };
     saves::system::store(&mut store, &kept).unwrap();
@@ -324,6 +325,7 @@ fn an_unreadable_system_file_starts_the_game_as_new_and_stands() {
     let kept = saves::system::System {
         globals: vec![("g_ex".to_owned(), 1u32.to_le_bytes().to_vec())],
         read: Vec::new(),
+        config: Vec::new(),
         unknown: Vec::new(),
     };
     let mut memory = saves::slot::Memory::default();

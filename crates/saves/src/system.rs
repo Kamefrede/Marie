@@ -14,6 +14,9 @@ pub const VERSION: u32 = 1;
 const GLOBALS: &str = "globals";
 /// The section of the read marks: a `u32` count, then each label's name and its mark.
 const READ: &str = "read";
+/// The section of the Config items: a `u32` count, then each key, by the PC's registry name, and its value as the PC's
+/// registry holds it, a string.
+const CONFIG: &str = "config";
 /// The most a system file may hold: far past what a script's globals take.
 const MAX_LEN: usize = 16 << 20;
 
@@ -23,6 +26,8 @@ pub struct System {
     pub globals: Vec<(String, Vec<u8>)>,
     /// Per label name, the highest message index the reader passed shown whole: the label's text up to it is read.
     pub read: Vec<(String, u32)>,
+    /// Each Config item the player set, by the PC's key name, with its value as the PC's registry string.
+    pub config: Vec<(String, String)>,
     /// Sections this build does not know, in their order, written back as read.
     pub unknown: Vec<(String, Vec<u8>)>,
 }
@@ -55,9 +60,19 @@ impl System {
             put_name(&mut read, name);
             read.extend(mark.to_le_bytes());
         }
+        let mut config = Vec::new();
+        put_len(&mut config, self.config.len());
+        for (key, value) in &self.config {
+            put_name(&mut config, key);
+            put_name(&mut config, value);
+        }
         let mut out = MAGIC.to_vec();
         out.extend(VERSION.to_le_bytes());
-        let known = [(GLOBALS, globals.as_slice()), (READ, read.as_slice())];
+        let known = [
+            (GLOBALS, globals.as_slice()),
+            (READ, read.as_slice()),
+            (CONFIG, config.as_slice()),
+        ];
         let sections = known.into_iter().chain(
             self.unknown
                 .iter()
@@ -94,6 +109,14 @@ impl System {
                 for _ in 0..marks.len()? {
                     let label = marks.name()?;
                     system.read.push((label, marks.u32()?));
+                }
+                continue;
+            }
+            if name == CONFIG {
+                let mut items = Reader(body);
+                for _ in 0..items.len()? {
+                    let key = items.name()?;
+                    system.config.push((key, items.name()?));
                 }
                 continue;
             }
@@ -193,6 +216,7 @@ mod tests {
                 ("g_cv01".into(), vec![0; 8]),
             ],
             read: vec![("start".into(), 12)],
+            config: vec![("MessageSpeed".into(), "7".into())],
             unknown: vec![("later".into(), vec![9, 9])],
         }
     }

@@ -670,3 +670,25 @@ fn a_click_that_ends_a_key_wait_fades_the_voice_out_over_300_ms() {
         Some("voice None Some(0.0) Some(0.3)")
     );
 }
+
+/// Config's `VoiceCut` set off in the system file: the click ends the key wait and the voice plays on.
+#[test]
+fn with_voice_cut_off_the_click_leaves_the_voice_playing() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.set_config("VoiceCut", "FALSE".to_owned());
+    let mut sounds = Sounds::default();
+    for _ in 0..10 {
+        engine.step(&mut sounds, &mut NoPictures).unwrap();
+    }
+    engine.input(Input::Confirm, &mut sounds).unwrap();
+    engine.step(&mut sounds, &mut NoPictures).unwrap();
+
+    assert!(
+        !engine
+            .audio
+            .iter()
+            .any(|audio| matches!(audio, Audio::VoiceStop { .. }))
+    );
+}

@@ -5,6 +5,7 @@
 
 mod camera;
 pub mod choice_screen;
+pub mod config;
 pub mod dialog;
 pub mod file_screen;
 pub mod menu;
@@ -85,9 +86,6 @@ pub fn place_movie(width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
 const CHARA_CENTRE: f32 = 400.0;
 /// Message 162 moves the slot's other character out with `<layer time='0.35'>` (`0x65ddcb`).
 const SLOT_LEAVE_MS: u32 = 350;
-/// Config's `VoiceCut` (default on, research/screens.md): a key wait's end fades the voice out over
-/// [`VOICE_CUT_MS`]. A constant until the Config screen is built.
-const VOICE_CUT: bool = true;
 /// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
 /// (script-fixes-34 run 1, `voice-1.txt`: 4 fades, each on a click, none without one).
 const VOICE_CUT_MS: u32 = 300;
@@ -1446,6 +1444,13 @@ impl<'a> Engine<'a> {
         Ok(false)
     }
 
+    /// Sets Config item `key` to `value` as the Config screen's click does: it applies at once and the system file
+    /// carries it from the next write.
+    pub fn set_config(&mut self, key: &str, value: String) {
+        config::set(&mut self.run.system, key, value);
+        self.run.system_due = true;
+    }
+
     /// Writes the script's globals to `store`'s system file, as the PC writes its own at a save, a scenario's end, the
     /// title's opening and the end of the run. Writes nothing when the boot could not read the file.
     ///
@@ -1733,7 +1738,10 @@ impl<'a> Engine<'a> {
             if self.rest == Some(Wait::Movie) {
                 self.natives.end_movie(sink);
             }
-            if VOICE_CUT && self.rest == Some(Wait::Key) && std::mem::take(&mut self.voice_uncut) {
+            if config::flag(&self.run.system, "VoiceCut")
+                && self.rest == Some(Wait::Key)
+                && std::mem::take(&mut self.voice_uncut)
+            {
                 self.play(Audio::VoiceStop { ms: VOICE_CUT_MS }, sink);
             }
             self.natives.standing = self.standing();
@@ -1947,7 +1955,8 @@ impl<'a> Engine<'a> {
             return;
         }
         let letters = Micros::try_from(self.reveal_to - self.reveal_from).unwrap_or(Micros::MAX);
-        let wait_ms = (15 * letters).saturating_add(10 * (3 * (100 - AUTO_SPEED) + 100));
+        let speed = Micros::from(config::int(&self.run.system, "AutoSpeed").min(100));
+        let wait_ms = (15 * letters).saturating_add(10 * (3 * (100 - speed) + 100));
         if time >= self.auto.page_wait_at.saturating_add(wait_ms * 1000) {
             self.advance();
         }
@@ -2628,9 +2637,10 @@ impl<'a> Engine<'a> {
         self.reveal_to = to;
         self.reveal_start = shown;
         self.reveal_cut = None;
-        self.reveal_speed = self
-            .text_speed
-            .unwrap_or(scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED]);
+        let configured =
+            usize::try_from(config::int(&self.run.system, "MessageSpeed")).unwrap_or(0);
+        let configured = scene::text::MESSAGE_SPEEDS[configured.clamp(1, 9)];
+        self.reveal_speed = self.text_speed.unwrap_or(configured);
     }
 
     /// The end of a load's restore at `time`: the window shows with its fade, the saved speaker's name with it, and the saved
@@ -4110,9 +4120,6 @@ pub(crate) const fn text_layer(content: Content) -> Layer {
 /// From a return's wipe end to the title's open: the window's 300 ms hide, the 0.5 s effect over it and 1 s of black
 /// (screens-15: 32464 to 34339 ms under Wine, 1875 ms).
 const RETURN_HOLD: Micros = 1_800_000;
-
-/// Auto's speed, Config's `AutoSpeed` default (screens-12), until Config is built.
-const AUTO_SPEED: Micros = 50;
 
 /// The PC's whole `clear` (`0x64e250`) but its `<msgframe>`, which the return runs once its wipe ends, as the return to the title runs it, but for its `<soundstop>`: message
 /// 1000's music fade has already handed the channel's handle to the player and zeroed it (`0x627850`), so that
