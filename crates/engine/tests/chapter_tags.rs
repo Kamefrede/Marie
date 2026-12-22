@@ -2,6 +2,8 @@
 //! `<sestop>` fades the sound effect out, `<msgframe visibility>` hides the page, `<message color>` and `<shake>` set
 //! the window's colour and the screen's shake (blocking the script for its time), and a centred `<layercamera>` is taken. None is counted as unknown.
 
+mod common;
+
 use engine::{Audio, Engine, MaskError, Pictures, Shake, frame_time};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
@@ -257,4 +259,68 @@ fn the_next_segment_shows_a_window_hidden_by_msgframe_with_a_fade() {
     );
     assert!(engine.message_window.shown());
     assert!(engine.natives.unknown.is_empty());
+}
+
+/// A page and its key wait before [`exec`]'s tags, the save point a later load returns to.
+fn paged(tags: &[&str]) -> Exec {
+    let mut exec = exec(tags);
+    let page_end = exec.code.len() - 1;
+    let page_start = page_end - 16;
+    let page = exec.code[page_start..page_end].to_vec();
+    exec.code.splice(0..0, page);
+    exec
+}
+
+/// A single full-screen picture for `<cg src='p'>`, so a shake moves something drawn.
+struct OnePicture;
+
+impl Pictures for OnePicture {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        assert_eq!(name, "p");
+        Ok(Some(Layer {
+            content: scene::Content::Picture(vec![scene::Tile {
+                texture: TextureId(1),
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+                shown: [100, 100],
+            }]),
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+            opacity: scene::Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+        }))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        NoPictures.mask(name)
+    }
+}
+
+/// The first page's save loaded into an engine that went on into a shake.
+#[test]
+fn a_load_mid_shake_starts_as_in_a_fresh_engine() {
+    let exec = paged(&[
+        "<cg src='p' time='0'>",
+        "<wait time='1'>",
+        "<shake src='shake?amp=20&time=3'>",
+        "<se src='after'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save.to_bytes().unwrap();
+        }
+        assert!(engine.frame < 60, "a save point comes");
+        engine.step(&mut Quiet, &mut OnePicture).unwrap();
+    };
+    while engine.shake.is_none() {
+        assert!(engine.frame < 120, "the shake starts");
+        engine.step(&mut Quiet, &mut OnePicture).unwrap();
+    }
+    for _ in 0..5 {
+        engine.step(&mut Quiet, &mut OnePicture).unwrap();
+    }
+    common::a_load_starts_clean(&exec, engine, &save, 150, &mut OnePicture);
 }

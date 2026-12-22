@@ -166,17 +166,30 @@ impl Engine<'_> {
         })
     }
 
-    /// Continues from `save` in place of the fresh start, in [`Engine::mode`] as set: the script where it was, the
+    /// Continues from `save` as a fresh engine would, in [`Engine::mode`] as set: the script where it was, the
     /// screen and music rebuilt by name over the next steps without trace events or lateness, the page's segment whole
     /// (as after a click at its start) with its records and click pauses counted again, and the lookahead run again
     /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
     /// does a frame after the segment shows whole. Global (class 3) variables keep their current values, as the PC's
     /// slot load skips them (`malie_fabula.exe` `0x638610` -> `0x6278b0` -> `0x681910` -> `0x6829b0` with 0).
+    /// Nothing else outlives the game left: only the run's mode, jump, unused picks and logs carry over.
     ///
     /// # Errors
     /// When the save was made with another script.
     pub fn load(&mut self, mut save: Save, pictures: &mut impl Pictures) -> Result<(), String> {
+        let mut fresh = Engine::new(self.exec, Vec::new(), self.scene.white)?;
+        fresh.mode = self.mode;
+        fresh.jump = self.jump.take();
+        fresh.natives = self.natives.fresh();
+        fresh.changes = std::mem::take(&mut self.changes);
+        fresh.run_changes = fresh.changes.len();
+        fresh.missing = std::mem::take(&mut self.missing);
+        fresh.missing_masks = std::mem::take(&mut self.missing_masks);
+        fresh.absent_masks = std::mem::take(&mut self.absent_masks);
+        fresh.late_starts = std::mem::take(&mut self.late_starts);
+        fresh.late_layers = std::mem::take(&mut self.late_layers);
         let memory = self.vm.state().memory;
+        *self = fresh;
         let globals = self
             .exec
             .variables
@@ -216,7 +229,6 @@ impl Engine<'_> {
         self.reveal_start = frame_time(self.frame);
         self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;
-        self.title = None;
         self.restoring = save.scene.len();
         self.held = save.scene.into();
         if self.restoring == 0 {

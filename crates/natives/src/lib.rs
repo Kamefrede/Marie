@@ -246,6 +246,16 @@ impl<'a> Natives<'a> {
         self.track = state.track;
     }
 
+    /// The natives of a fresh start, keeping the run's own: the picks not used yet and the unknown counts.
+    #[must_use]
+    pub fn fresh(&self) -> Self {
+        Self {
+            picks: self.picks.clone(),
+            unknown: self.unknown.clone(),
+            ..Self::new(self.exec, Vec::new())
+        }
+    }
+
     /// A copy that issues no earlier commands and answers choices from `picks`, for running the script ahead.
     #[must_use]
     pub fn speculative(&self, picks: Vec<u32>) -> Self {

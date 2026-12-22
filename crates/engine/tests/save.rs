@@ -1,6 +1,8 @@
 //! A save round trip: run some frames, save, load the bytes into a fresh engine and run on; the trace equals an
 //! unbroken run's, and the screen is rebuilt from the save.
 
+mod common;
+
 use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
@@ -308,6 +310,38 @@ fn a_choice_loaded_keeps_its_option_texts() {
     assert_eq!(loaded.natives.unanswered_texts(), ["left", "right"]);
 }
 
+/// A save loaded while an answered choice still fades out: the fade goes with the scene it belonged to. Its end is a
+/// frame of the game left behind, which an earlier save would wait hundreds of frames for.
+#[test]
+fn a_load_during_a_choices_fade_out_runs_on_as_in_a_fresh_engine() {
+    let exec = exec();
+    let to_choice = |engine: &mut Engine<'_>| {
+        while engine.choice().is_none() {
+            assert!(engine.frame < FRAMES, "the choice opens");
+            engine.step(&mut Log::default(), &mut Fixed).unwrap();
+        }
+        engine.frame
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    while engine.save().is_err() {
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    let early = engine.save().unwrap().to_bytes().unwrap();
+    let load = |engine: &mut Engine<'_>| {
+        let save = saves::Save::from_bytes(&early).unwrap();
+        engine.load(save, &mut Fixed).unwrap();
+    };
+    let mut fresh = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    load(&mut fresh);
+
+    to_choice(&mut engine);
+    engine.answer(PICK, &mut Log::default()).unwrap();
+    engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    load(&mut engine);
+
+    assert_eq!(to_choice(&mut engine), to_choice(&mut fresh));
+}
+
 /// Records each character expression asked for.
 #[derive(Default)]
 struct Expressions(Vec<String>);
@@ -508,4 +542,24 @@ fn a_click_in_a_loads_window_fade_is_dropped() {
         10,
         "the click after the fade shows the next segment"
     );
+}
+
+/// The first save loaded into an engine that ran on to each later frame: through the pages, the choice and its
+/// answer fade, and the character's last fade.
+#[test]
+fn a_load_from_any_later_frame_starts_as_in_a_fresh_engine() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    let bytes = save.to_bytes().unwrap();
+    for dirty in save.frame + 1..FRAMES {
+        let mut played = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        run(&mut played, &mut Log::default(), dirty);
+        common::a_load_starts_clean(&exec, played, &bytes, 20, &mut Fixed);
+    }
 }

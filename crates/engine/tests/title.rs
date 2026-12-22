@@ -1,6 +1,8 @@
 //! The title dialog first shows the brand logo for 6 s, every time it opens. Then, with the prologue seen (`g_pro`), it
 //! waits and draws `title.svg`; on a first boot the scenario starts once the dialog closes.
 
+mod common;
+
 use engine::{Audio, Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::{Blend, TextureId};
@@ -568,4 +570,41 @@ fn new_game_closes_the_dialog_through_center2_before_the_story() {
         [8],
         "New Game's story starts on the close's end"
     );
+}
+
+/// The prologue's save loaded into engines that went on from it, back to the title: one showing the logo again, one
+/// waiting at the title. Each runs on from the save as a fresh engine does.
+#[test]
+fn a_load_with_the_logo_or_the_title_open_starts_as_in_a_fresh_engine() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save.to_bytes().unwrap();
+        }
+        assert!(engine.frame < SCENARIO_FRAME + 60, "a save point comes");
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    };
+    let shows = |engine: &mut Engine<'_>, open: fn(&Engine<'_>) -> bool| {
+        while !open(engine) {
+            assert!(
+                engine.frame < SCENARIO_FRAME + 600,
+                "the title dialog opens again"
+            );
+            engine.step(&mut Ignore, &mut Title).unwrap();
+        }
+        for _ in 0..10 {
+            engine.step(&mut Ignore, &mut Title).unwrap();
+        }
+    };
+    let mut logo = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    shows(&mut logo, |engine| {
+        engine.logo.is_some() && engine.frame > SCENARIO_FRAME
+    });
+    assert!(logo.logo.is_some());
+    common::a_load_starts_clean(&exec, logo, &save, 40, &mut Title);
+    let mut title = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    shows(&mut title, |engine| engine.title.is_some());
+    assert!(title.title.is_some());
+    common::a_load_starts_clean(&exec, title, &save, 40, &mut Title);
 }

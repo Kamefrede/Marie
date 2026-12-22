@@ -1,6 +1,8 @@
 //! `<ef src=…>`: the display is captured on the tag's frame, and the PC's hard-coded builder for `src` draws two passes
 //! of that capture over the scene as tweens, its `Add` pass additively, until its 1 s timer ends (ef-12).
 
+mod common;
+
 use engine::{Engine, Found, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::{Blend, CaptureSlot, DrawList, Quad, Source, Target, TextureId};
@@ -245,4 +247,29 @@ fn an_effects_first_pass_draws_two_frames_past_its_end() {
         [],
         "and the frame the script resumes on draws no effect"
     );
+}
+
+/// The page's save loaded into an engine that went on into an `<ef>`: [`exec`] with its page and key wait also before
+/// the effect.
+#[test]
+fn a_load_mid_effect_starts_as_in_a_fresh_engine() {
+    let mut exec = exec();
+    let page = exec.code[7..exec.code.len() - 1].to_vec();
+    exec.code.splice(0..0, page);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save.to_bytes().unwrap();
+        }
+        assert!(engine.frame < 60, "a save point comes");
+        engine.step(&mut Messages::default(), &mut Fixed).unwrap();
+    };
+    while engine.scene.effect.is_none() {
+        assert!(engine.frame < 120, "the effect starts");
+        engine.step(&mut Messages::default(), &mut Fixed).unwrap();
+    }
+    for _ in 0..5 {
+        engine.step(&mut Messages::default(), &mut Fixed).unwrap();
+    }
+    common::a_load_starts_clean(&exec, engine, &save, 40, &mut Fixed);
 }
