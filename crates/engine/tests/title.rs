@@ -639,14 +639,14 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     assert_eq!(
         played,
         [
+            Audio::MusicStop { fade: 0.5 },
             Audio::SeStop { ms: 500 },
-            Audio::MusicStop { fade: 0.0 },
             title_music(),
             Audio::System(SystemSe::Focus),
             Audio::System(SystemSe::Ok),
             Audio::MusicStop { fade: 0.3 },
         ],
-        "MALIE_END fades a looping effect out over 500 ms; the clear's <soundstop> stops the music at once; showTitle starts the title's music; the title's first \
+        "MALIE_END fades the music and a looping effect out over 500 ms, which the clear's <soundstop> does not cut; showTitle starts the title's music; the title's first \
          focus plays focus, Return on New Game ok; New Game fades the music out over 300 ms"
     );
     assert_eq!(

@@ -1463,8 +1463,9 @@ impl<'a> Engine<'a> {
                     effect_loop: false,
                     ..self.natives.state()
                 });
-                // The PC's message 1000 (`0x61e3c0`) fades the `<se>` channel out over 500 ms (`0x626d80(0x1f4)`),
-                // a looping effect with it, before the title.
+                // The PC's message 1000 (`0x61e3c0`) fades the music (`0x6269d0(0x1f4)`) and the `<se>` channel
+                // (`0x626d80(0x1f4)`), a looping effect with it, out over 500 ms before the title.
+                self.held.push_back(Command::MusicStop { fade: 0.5 });
                 self.held.push_back(Command::SeStop { ms: 500 });
                 self.held.extend(clear());
             }
@@ -2789,18 +2790,18 @@ fn clear_frame() -> Command {
     }
 }
 
-/// The PC's whole `clear` (`0x64e250`), as the return to the title runs it. `<soundstop>` stops the music at once
-/// and forgets its track (`0x627710` hands `0x6269d0` 0 ms, which zeroes `0x88bbb4`). Its five `<layerclear>`s
+/// The PC's whole `clear` (`0x64e250`), as the return to the title runs it, but for its `<soundstop>`: message
+/// 1000's music fade has already handed the channel's handle to the player and zeroed it (`0x627850`), so that
+/// `<soundstop>` finds no handle and the fade runs its 500 ms. Its five `<layerclear>`s
 /// (`back`, `chara`, bare, `cutin`, `front`) leave no story layer or character, which the clears here cover but for
 /// `back`: marie keeps the `<cg>` picture (scoreboard, known differences). Marie shows no `front` layer.
-fn clear() -> [Command; 5] {
+fn clear() -> [Command; 4] {
     let layers = |parent: Option<&str>| Command::LayerClear {
         parent: parent.map(str::to_owned),
         id: None,
         ms: 0,
     };
     [
-        Command::MusicStop { fade: 0.0 },
         Command::CharClear { name: None, ms: 0 },
         layers(None),
         layers(Some("cutin")),
