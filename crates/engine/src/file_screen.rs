@@ -647,13 +647,14 @@ impl FileScreen {
     }
 }
 
-/// A slot's number as its page shows it: the quick slots carry their kind's word before it (files-10's
-/// `quick-page-glyphs.txt`, files-11's glyph test).
+/// A slot's number as its page shows it: the quick and the auto slots carry their kind's word before it, the exe's
+/// `Quick No.%s` and `Auto No.%s` (files-13; files-10's `quick-page-glyphs.txt`, files-11 run 1's auto page).
 fn number_text(slot: Slot) -> String {
     let number = slot.number;
     match slot.kind {
         Kind::Quick => format!("Quick No.{number}"),
-        Kind::Auto | Kind::Save => format!("No.{number}"),
+        Kind::Auto => format!("Auto No.{number}"),
+        Kind::Save => format!("No.{number}"),
     }
 }
 
@@ -1213,6 +1214,32 @@ mod glyph_boxes {
                 [330.0, 36.0, 345.0, 52.0],
                 [347.0, 46.0, 351.0, 51.0],
                 [357.0, 30.0, 364.0, 51.0],
+            ]
+        );
+    }
+
+    /// The auto page's first label against the PC's inked glyph boxes (files-11 run 1, 32257 ms, text page 48;
+    /// files-13's `auto-label-glyphs.txt`); the PC's zero-ink box for the space is not drawn by ours.
+    #[test]
+    fn the_auto_slot_label_stands_on_the_pcs_glyph_boxes() {
+        let auto = number_text(Slot {
+            kind: Kind::Auto,
+            number: 1,
+        });
+        let Some(boxes) = glyph_boxes(&[(&auto, NUM_SIZE, [231.0, 15.0, 264.0, 27.0])]) else {
+            return;
+        };
+        assert_eq!(
+            boxes,
+            [
+                [231.0, 30.0, 250.0, 51.0],
+                [251.0, 37.0, 263.0, 52.0],
+                [265.0, 32.0, 274.0, 52.0],
+                [275.0, 36.0, 290.0, 52.0],
+                [301.0, 30.0, 316.0, 51.0],
+                [319.0, 36.0, 334.0, 52.0],
+                [336.0, 46.0, 340.0, 51.0],
+                [346.0, 30.0, 353.0, 51.0],
             ]
         );
     }
