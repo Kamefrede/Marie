@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command, Curve};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
