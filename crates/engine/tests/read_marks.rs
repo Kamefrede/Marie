@@ -123,3 +123,52 @@ fn a_load_of_an_older_slot_does_not_lower_a_mark() {
     assert_eq!(engine.page, [7]);
     assert_eq!(engine.read_mark(), Some(8));
 }
+
+/// A store whose run read messages 7 and 8: their page waits were passed.
+fn read_to_eight(exec: &Exec) -> saves::slot::Memory {
+    let mut store = saves::slot::Memory::default();
+    let mut engine = boot(exec, &mut store);
+    turn(&mut engine);
+    turn(&mut engine);
+    engine.store_system(&mut store).unwrap();
+    store
+}
+
+#[test]
+fn skip_held_turns_the_read_pages_and_stops_at_the_first_unread_one() {
+    let exec = exec();
+    let mut store = read_to_eight(&exec);
+    let mut engine = boot(&exec, &mut store);
+    engine.skip.held = true;
+    let mut frames = 0;
+    while engine.page != [7, 8, 9] && frames < 30 {
+        steps(&mut engine, 1);
+        frames += 1;
+    }
+    assert_eq!(engine.page, [7, 8, 9], "two read pages turned");
+    assert!(frames >= 2, "one turn a frame at most");
+    steps(&mut engine, 1);
+    assert!(!engine.skip.on, "the unread page stopped the skip");
+    steps(&mut engine, 30);
+    assert!(
+        engine.end.is_none(),
+        "the unread page waits although R is held"
+    );
+}
+
+#[test]
+fn a_press_stops_the_skip() {
+    let exec = exec();
+    let mut store = read_to_eight(&exec);
+    let mut engine = boot(&exec, &mut store);
+    engine.skip.held = true;
+    steps(&mut engine, 1);
+    assert!(engine.skip.on);
+    engine.input(Input::Back, &mut Ignore).unwrap();
+    assert!(!engine.skip.on);
+    steps(&mut engine, 30);
+    let at_press = engine.page.clone();
+    steps(&mut engine, 30);
+    assert_eq!(engine.page, at_press, "no page turned after the press");
+    assert_ne!(engine.page, [7, 8, 9], "the read page 8 waits for a click");
+}

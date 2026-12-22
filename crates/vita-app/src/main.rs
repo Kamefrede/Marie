@@ -1532,6 +1532,13 @@ mod vita {
     }
 
     impl Player {
+        /// Whether R, the skip button, is down at the last sample.
+        fn skip_held(&self) -> bool {
+            self.last.buttons.has(Buttons::R)
+        }
+    }
+
+    impl Player {
         fn start() -> Result<Self, String> {
             let path = format!("{DIR}/inputs.txt");
             let script = match fs::read_to_string(&path) {
@@ -1917,6 +1924,7 @@ mod vita {
             for input in player.inputs(frame) {
                 engine.input(input, &mut writer)?;
             }
+            engine.skip.held = player.skip_held();
             capture_and_file_io(&mut engine, &mut store, &mut loader)?;
             loader.load_us = 0;
             let started = process_time_us();

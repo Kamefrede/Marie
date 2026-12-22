@@ -909,6 +909,8 @@ pub struct Engine<'a> {
     back_to_title: Option<BackToTitle>,
     /// Auto mode, from the menu's Auto, and the page wait it times.
     pub auto: Auto,
+    /// Skip over read text, from the menu's Skip or the skip button held.
+    pub skip: Skip,
     /// Whether the voice channel sounds, set by the platform before each [`Engine::step`], as the PC asks its slot 9
     /// (`0x626bb0`). A voice sent and not yet open counts as sounding.
     pub voice: bool,
@@ -967,6 +969,20 @@ pub struct Auto {
     page_wait_at: Micros,
     /// Whether the voice sounded at the first step of the last page wait; `None` until that step.
     page_wait_voice: Option<bool>,
+}
+
+/// Skip over read text: each read segment shows whole at once and turns, until the first unread one, a choice or a
+/// press (research/screens.md, "Skip over read pages").
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Skip {
+    /// Whether the skip button is down (R on the Vita, Ctrl on the desktop), set by the platform before each
+    /// [`Engine::step`]. A press starts the skip; the PC's skip stops at the first unread segment although Ctrl is
+    /// still held, and so does this one until the button is pressed again.
+    pub held: bool,
+    /// [`Skip::held`] at the last step.
+    was_held: bool,
+    /// Whether the skip runs.
+    pub on: bool,
 }
 
 /// The phases of one [`Engine::step`], in microseconds of wall time.
@@ -1330,6 +1346,7 @@ impl<'a> Engine<'a> {
             menu_layers: (0, 0),
             back_to_title: None,
             auto: Auto::default(),
+            skip: Skip::default(),
             voice: false,
             times: StepTimes::default(),
             run: Run::default(),
@@ -1499,6 +1516,10 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        if self.skip.on && !matches!(input, Input::Hover { .. }) {
+            self.skip.on = false;
+            return Ok(());
+        }
         if input == Input::Cancel && self.auto.on {
             self.auto.on = false;
             self.play(Audio::System(SystemSe::Cancel), sink);
@@ -1661,6 +1682,7 @@ impl<'a> Engine<'a> {
         self.close_menu(time);
         let resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
+        self.skip_read(time);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
         let waiting = self.choice().is_some()
             || self.choice_screen.closing(self.frame).is_some()
@@ -1886,6 +1908,58 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Skip's step: a read segment shows whole at once and its page wait turns, one turn a frame. Page waits come only
+    /// once every command the script issued is applied, so a skipped page never shows half-loaded. Assumed, as the PC's
+    /// skip over them is unread: a timed wait and a movie end at once.
+    fn skip_read(&mut self, time: Micros) {
+        let pressed = self.skip.held && !self.skip.was_held;
+        self.skip.was_held = self.skip.held;
+        if pressed {
+            self.skip.on = true;
+        }
+        if !self.skip.on || self.menu.is_some() || self.yes_no.is_some() || self.file.is_some() {
+            return;
+        }
+        if self.choice().is_some() {
+            self.skip.on = false;
+            return;
+        }
+        match self.rest {
+            Some(Wait::Time(_)) => self.resume_at = Some(self.frame),
+            Some(Wait::Movie) => self.skip_movie(),
+            _ => {}
+        }
+        if self.rest != Some(Wait::Key) || self.stopped.is_some() || self.run.mode != Mode::Play {
+            return;
+        }
+        if !self.segment_read() {
+            self.skip.on = false;
+            return;
+        }
+        if time < self.reveal_end() {
+            self.reveal_cut = Some(time);
+            return;
+        }
+        if self.at_page_wait() {
+            self.advance();
+        }
+    }
+
+    /// Whether the label's read mark covers the message the shown segment ends in.
+    fn segment_read(&self) -> bool {
+        let ends_in = if self.reveal_to > 0 {
+            self.page_ends
+                .iter()
+                .position(|&end| end >= self.reveal_to)
+                .and_then(|at| self.page.get(at))
+        } else {
+            self.page.last()
+        };
+        ends_in
+            .zip(self.read_mark())
+            .is_some_and(|(&message, mark)| message <= mark)
+    }
+
     /// Whether the menu may open: at a page wait whose segment shows whole, with no screen over it and the script's
     /// menu lock off (research/screens.md, "What moves under the menu"). A timed wait, a typing page, a movie and a
     /// choice refuse it.
@@ -1925,6 +1999,7 @@ impl<'a> Engine<'a> {
             Some(menu::Command::Load) => self.open_file(file_screen::Mode::Load, time),
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
             // is assumed, as `0x662600` is unread.
+            Some(menu::Command::Skip) => self.skip.on = true,
             Some(menu::Command::Auto) => {
                 self.auto.on = true;
                 self.advance();
