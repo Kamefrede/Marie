@@ -1535,7 +1535,7 @@ impl<'a> Engine<'a> {
             title::Action::Load => {
                 // The title's Load sound is unread: `ok`, as its other buttons, is assumed.
                 self.play(Audio::System(SystemSe::Ok), sink);
-                self.file = Some((FileScreen::new(file_screen::Mode::Load, time), Some(0)));
+                self.open_file(file_screen::Mode::Load, time);
             }
             title::Action::NotYet(button) => self
                 .missing
@@ -1864,12 +1864,8 @@ impl<'a> Engine<'a> {
                 self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::Title;
             }
-            Some(menu::Command::Save) => {
-                self.file = Some((FileScreen::new(file_screen::Mode::Save, time), Some(0)));
-            }
-            Some(menu::Command::Load) => {
-                self.file = Some((FileScreen::new(file_screen::Mode::Load, time), Some(0)));
-            }
+            Some(menu::Command::Save) => self.open_file(file_screen::Mode::Save, time),
+            Some(menu::Command::Load) => self.open_file(file_screen::Mode::Load, time),
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
             // is assumed, as `0x662600` is unread.
             Some(menu::Command::Auto) => {
@@ -1880,6 +1876,17 @@ impl<'a> Engine<'a> {
                 .missing
                 .push((self.frame, format!("menu: {} not yet", command.id()))),
         }
+    }
+
+    /// Opens the Save and Load screen in `mode` whole under one mask sweep from the screen the last frame showed, as
+    /// the PC's mask effect brings in the whole screen at once (research/screens.md, "The Save screen, drawn").
+    fn open_file(&mut self, mode: file_screen::Mode, time: Micros) {
+        self.file = Some((FileScreen::new(mode, time), Some(0)));
+        self.dialog_sweep = Some(Sweep::Due {
+            mask: file_screen::OPEN_MASK,
+            ms: file_screen::MASK_MS,
+            at: None,
+        });
     }
 
     /// Reads what the Save and Load screen waits for from `store`: the page it turned to, a save to a slot, or, once its
@@ -1950,6 +1957,13 @@ impl<'a> Engine<'a> {
         let picked = file.picked.map(|(command, _)| command);
         file.free(pictures);
         self.file = None;
+        if picked == Some(file_screen::Command::Back) {
+            self.dialog_sweep = Some(Sweep::Due {
+                mask: file_screen::CLOSE_MASK,
+                ms: file_screen::MASK_MS,
+                at: None,
+            });
+        }
         if let Some(file_screen::Command::Load(slot)) = picked {
             match saves::slot::load(store, slot) {
                 Ok((_, save)) => return self.load(save, pictures),
@@ -2325,8 +2339,13 @@ impl<'a> Engine<'a> {
     #[must_use]
     pub fn labels(&self) -> Vec<scene::text::Label> {
         let prompt = self.yes_no.iter().flat_map(|yes_no| &yes_no.labels);
-        let time = frame_time(self.frame);
-        let slots = self.file.iter().flat_map(|(file, _)| file.texts(time));
+        // The slot labels draw over the scene, outside the mask sweep's capture: they wait for its end rather than show
+        // over the screen it sweeps away.
+        let slots = self
+            .file
+            .iter()
+            .filter(|_| self.dialog_sweep.is_none())
+            .flat_map(|(file, _)| file.texts());
         self.choice_screen
             .labels
             .iter()

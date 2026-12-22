@@ -376,8 +376,12 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
         "the page turn frees its thumbnail"
     );
     input(&mut engine, Input::Cancel);
-    step(&mut engine, &mut store, &mut pictures, MASK_FRAMES + 1);
-    assert!(engine.file.is_none());
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert!(
+        engine.file.is_none() && engine.dialog_sweep.is_some(),
+        "Back closes the screen whole under the mask"
+    );
+    step(&mut engine, &mut store, &mut pictures, MASK_FRAMES);
     assert_eq!(engine.page, [7]);
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
@@ -403,8 +407,8 @@ fn step(
     }
 }
 
-/// The screen's 0.5 s mask, in 30 fps frames.
-const MASK_FRAMES: u64 = 15;
+/// The screen's 0.5 s mask sweep, in 30 fps frames, to the PC step after the one that draws its end: input waits for it.
+const MASK_FRAMES: u64 = 17;
 
 #[test]
 fn title_asks_yes_or_no_and_no_gives_the_page_back() {

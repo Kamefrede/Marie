@@ -597,6 +597,7 @@ fn a_tap_on_load_opens_the_load_screen_and_back_gives_the_title_load_focused() {
     until_ready(&mut engine, &mut WithFile::default());
     tap_load(&mut engine);
     assert!(engine.file.is_some());
+    through_open_sweep(&mut engine);
     let mut store = saves::slot::Memory::default();
     engine
         .file_io(&mut store, &mut WithFile::default())
@@ -638,6 +639,7 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
     engine.load_global(&PROLOGUE_SEEN).unwrap();
     until_ready(&mut engine, &mut WithFile::default());
     tap_load(&mut engine);
+    through_open_sweep(&mut engine);
     engine
         .file_io(&mut Broken, &mut WithFile::default())
         .unwrap();
@@ -690,21 +692,20 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
     let mut pictures = WithFile::default();
     until_ready(&mut engine, &mut pictures);
     tap_load(&mut engine);
+    through_open_sweep(&mut engine);
     engine.file_io(&mut store, &mut pictures).unwrap();
     engine.step(&mut Ignore, &mut pictures).unwrap();
     assert_eq!(pictures.uploads, 1, "the filled slot's thumbnail");
     engine.input(Input::Confirm, &mut Ignore).unwrap();
-    let picked = engine.frame;
+    let mut stepped = 0;
     while engine.file.is_some() {
-        assert!(
-            engine.frame <= picked + LOAD_BLACK_FRAMES,
-            "the black runs 500 ms"
-        );
+        assert!(stepped <= LOAD_BLACK_FRAMES, "the black runs 500 ms");
         engine.step(&mut Ignore, &mut pictures).unwrap();
+        stepped += 1;
         let black = engine.scene.layers.last().unwrap();
         // The click's own frame draws no black, as the PC's frame 2074 (screens-11).
         assert!(
-            engine.frame == picked + 1
+            stepped == 1
                 || matches!(
                     black.content,
                     Content::Fill {
@@ -716,7 +717,8 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
         );
         engine.file_io(&mut store, &mut pictures).unwrap();
     }
-    assert!(engine.frame >= picked + LOAD_BLACK_FRAMES - 1);
+    // The load sets the frame counter to the save's: count the black's frames in steps.
+    assert!(stepped >= LOAD_BLACK_FRAMES - 1);
     assert_eq!(pictures.freed, 1, "the thumbnail freed at the close");
     assert!(engine.title.is_none());
     assert_eq!(engine.page, page);
@@ -738,6 +740,21 @@ fn tap_load(engine: &mut Engine<'_>) {
             &mut Ignore,
         )
         .unwrap();
+}
+
+/// Steps through the Save and Load screen's opening mask sweep, which holds input until it ends.
+fn through_open_sweep(engine: &mut Engine<'_>) {
+    assert!(
+        engine.dialog_sweep.is_some(),
+        "the screen opens whole under one mask sweep"
+    );
+    while engine.dialog_sweep.is_some() {
+        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+        assert!(
+            engine.dialog_sweep.is_none() || engine.labels().is_empty(),
+            "the slot labels wait for the sweep"
+        );
+    }
 }
 
 /// `file.svg`'s hit rect and the template's rects, under its root scale.

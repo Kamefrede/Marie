@@ -16,8 +16,11 @@ use crate::{Input, Pictures, SystemSe};
 pub const SVG: &str = "screen/file/file.svg";
 pub const PER_PAGE: u32 = 6;
 pub const PAGES: u32 = SLOTS / PER_PAGE;
-/// The screen's open and close: the `overlap` mask effect, 0.5 s, linear in time (screens-9, frames 3025-3033).
-pub const MASK: Micros = 500_000;
+/// The screen's open and close: one mask effect over the whole screen, 0.5 s, linear in time (screens-9, frames
+/// 3025-3033), through the title's masks, `center1` in and `center2` out.
+pub const MASK_MS: u32 = 500;
+pub const OPEN_MASK: &str = "center1";
+pub const CLOSE_MASK: &str = "center2";
 /// A load's black over everything, linear from the click's frame (screens-11, frames 2074-2082).
 pub const LOAD_BLACK: Micros = 500_000;
 /// The focus cursor's pulse: 0.5 to 1 and back, each half a 1,000 ms sine in-out (screens-9, frames 2133 and 2140).
@@ -287,17 +290,6 @@ impl FileScreen {
         .min(1.0)
     }
 
-    /// How much of the screen the mask shows at `time`: 0 to 1 linear over 0.5 s from the open, and back to 0 over
-    /// 0.5 s from a Back.
-    #[must_use]
-    pub fn mask(&self, time: Micros) -> f32 {
-        let open = linear(self.opened, MASK, time);
-        match self.picked {
-            Some((Command::Back, at)) => open.min(1.0 - linear(at, MASK, time)),
-            _ => open,
-        }
-    }
-
     /// The black over everything after a load's pick at `time`: 0 to 1 linear over 500 ms.
     #[must_use]
     pub fn load_black(&self, time: Micros) -> f32 {
@@ -307,13 +299,12 @@ impl FileScreen {
         }
     }
 
-    /// Whether the screen has done its part by `time`: Back's mask closed, or the load's black whole. A save or an
-    /// overwrite's question hands back at once.
+    /// Whether the screen has done its part by `time`: the load's black whole. Back, a save and an overwrite's
+    /// question hand back at once: the caller's mask closes the screen.
     #[must_use]
     pub const fn done(&self, time: Micros) -> bool {
         match self.picked {
             None => false,
-            Some((Command::Back, at)) => time >= at + MASK,
             Some((Command::Load(_), at)) => time >= at + LOAD_BLACK,
             Some(_) => true,
         }
@@ -418,7 +409,6 @@ impl FileScreen {
         pictures: &mut impl Pictures,
         failed: &mut Vec<String>,
     ) -> (Vec<Layer>, Vec<Layer>) {
-        let alpha = self.mask(time);
         let placed = dialog.resolve(|id| self.state(id, time));
         let template = |id: &str| dialog.rect(id).unwrap_or_default();
         let slot_picture = match self.mode {
@@ -428,7 +418,7 @@ impl FileScreen {
         let mut picture = |href: &str| picture(pictures, dialog, href, failed);
         // The PC's base: a picture-less sprite over the whole page, opaque under everything (screens-9, frame
         // 2140); its colour is unread, black assumed.
-        let mut layers = vec![fill(DISPLAY, [0, 0, 0, 255], alpha)];
+        let mut layers = vec![fill(DISPLAY, [0, 0, 0, 255], 1.0)];
         let mut buttons = Vec::new();
         for each in placed.iter() {
             let Paint::Picture(href) = each.paint else {
@@ -439,12 +429,7 @@ impl FileScreen {
                 continue;
             }
             if let Some(found) = picture(href) {
-                let drawn = layer(
-                    each,
-                    each.rect,
-                    Tween::constant(each.opacity * alpha),
-                    found,
-                );
+                let drawn = layer(each, each.rect, Tween::constant(each.opacity), found);
                 if href == FRAME {
                     layers.push(drawn);
                 } else {
@@ -462,7 +447,7 @@ impl FileScreen {
             layers.push(layer(
                 &plain(rect, false),
                 rect,
-                Tween::constant(alpha),
+                Tween::constant(1.0),
                 found,
             ));
         }
@@ -476,14 +461,14 @@ impl FileScreen {
                 layers.push(layer(
                     &plain(rect, false),
                     rect,
-                    Tween::constant(alpha),
+                    Tween::constant(1.0),
                     found,
                 ));
             }
             let filled = matches!(self.slots.get(index as usize), Some(State::Filled { .. }));
             if let Some((_, texture)) = self.thumbnails.iter().find(|(each, _)| *each == index) {
                 let [left, top, right, bottom] = place(template("item_thumbnl"), offset);
-                layers.push(thumbnail(*texture, [left, top, right, bottom], alpha));
+                layers.push(thumbnail(*texture, [left, top, right, bottom]));
             }
             let number = self.page * PER_PAGE + index + 1;
             let newest = self.newest == Some(Slot::save(number));
@@ -495,7 +480,7 @@ impl FileScreen {
                 layers.push(layer(
                     &plain(rect, false),
                     rect,
-                    Tween::constant(alpha),
+                    Tween::constant(1.0),
                     found,
                 ));
             }
@@ -511,7 +496,6 @@ impl FileScreen {
         pictures: &mut impl Pictures,
         failed: &mut Vec<String>,
     ) -> Vec<Layer> {
-        let alpha = self.mask(time);
         let over = self.buttons.over();
         [
             (Some(Target::Slot(self.focus())), self.pulse(time)),
@@ -527,7 +511,7 @@ impl FileScreen {
             Some(layer(
                 &plain(rect, true),
                 rect,
-                Tween::constant(cursor * alpha),
+                Tween::constant(cursor),
                 found,
             ))
         })
@@ -537,11 +521,10 @@ impl FileScreen {
     /// The page's slot texts at `time`, in display pixels: each slot's number, and a filled slot's date or an
     /// unreadable slot's mark.
     #[must_use]
-    pub fn texts(&self, time: Micros) -> Vec<Label> {
+    pub fn texts(&self) -> Vec<Label> {
         let Some(dialog) = &self.dialog else {
             return Vec::new();
         };
-        let alpha = self.mask(time);
         let label = |id: &str, index: u32, text: String, size: u32| {
             let [left, top, right, bottom] = dialog.rect(id)?;
             let [dx, dy] = Self::slot_offset(index);
@@ -553,7 +536,7 @@ impl FileScreen {
                 rect: [left, top, right, bottom],
                 shift: [0.0, 0.0],
                 colour: [1.0; 4],
-                opacity: alpha,
+                opacity: 1.0,
             })
         };
         (0..PER_PAGE)
@@ -623,7 +606,7 @@ const fn fill(rect: [f32; 4], colour: [u8; 4], alpha: f32) -> Layer {
 }
 
 /// A slot's thumbnail over page rect `rect`.
-fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4], alpha: f32) -> Layer {
+fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4]) -> Layer {
     let size = [u32::from(THUMB_WIDTH), u32::from(THUMB_HEIGHT)];
     Layer {
         content: Content::Picture(vec![Tile {
@@ -641,7 +624,7 @@ fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4], alpha: f3
         ],
         turn: 0.0,
         offset: [left * SCALE, top.mul_add(SCALE, TOP)],
-        opacity: Tween::constant(alpha),
+        opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
         filter: None,
     }
@@ -870,22 +853,20 @@ mod tests {
     }
 
     #[test]
-    fn back_closes_through_the_mask() {
+    fn back_hands_the_close_to_the_callers_mask() {
         let mut file = screen(Mode::Save);
-        assert!((file.mask(MASK / 2) - 0.5).abs() < 1e-4);
-        file.input(MASK, Input::Cancel);
-        assert_eq!(file.picked, Some((Command::Back, MASK)));
-        assert!((file.mask(MASK + 239_000) - 0.522).abs() < 0.001);
-        assert!(file.done(2 * MASK));
+        file.input(500_000, Input::Cancel);
+        assert_eq!(file.picked, Some((Command::Back, 500_000)));
+        assert!(file.done(500_000));
     }
 
     /// The opaque base first, one thumbnail for the filled slot, the focus cursor screen-blended on slot 1 at its
-    /// pulse, all under the open mask.
+    /// pulse.
     #[test]
     fn the_page_draws_over_an_opaque_base_with_its_thumbnail_and_cursor() {
         let mut file = screen(Mode::Save);
         let mut pictures = Svg::default();
-        let time = MASK / 2 + 172_000;
+        let time = 172_000;
         let layers = file.draw(0, time, &mut pictures, &mut Vec::new());
         assert!(matches!(
             layers[0].content,
@@ -909,7 +890,7 @@ mod tests {
             .iter()
             .rfind(|layer| layer.blend == Blend::Screen)
             .unwrap();
-        let want = file.pulse(time) * file.mask(time);
+        let want = file.pulse(time);
         assert!((cursor.opacity.at(time) - want).abs() < 1e-5);
         file.draw(1, time, &mut pictures, &mut Vec::new());
         assert_eq!(pictures.uploads, 1, "a thumbnail uploads once a page");
@@ -921,11 +902,7 @@ mod tests {
     #[test]
     fn the_slots_say_their_number_and_date() {
         let file = screen(Mode::Load);
-        let texts: Vec<String> = file
-            .texts(MASK)
-            .into_iter()
-            .map(|label| label.text)
-            .collect();
+        let texts: Vec<String> = file.texts().into_iter().map(|label| label.text).collect();
         assert_eq!(texts.len(), 8);
         assert_eq!(texts[0], "No. 001");
         assert_eq!(texts[2], "1970/01/01 00:00:01");
