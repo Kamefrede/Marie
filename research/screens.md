@@ -795,6 +795,22 @@ Evidence: `~/.cache/marie/evidence/screens-14/` (`bind.dis`, `bind2.dis` = `0x57
 
 Not read in this slice: the Sound key's `True` flag; which of the slider commands apply at once.
 
+## Config drawn (dialog-19, one Wine run, r_6_6_i, clock 1, draw list on)
+
+Evidence: `~/.cache/marie/evidence/dialog-19/` (`config-draws.txt` = one settled frame per page, every Direct3D draw: order, class,
+vertex box before the transform, uv box, tfactor alpha, picture, transform id; `config-knobs.txt` = the knobs' transforms; `scripts/`
+holds the plan, the run and the two readers). The trace is deleted. Config's pictures are `dl_draw`s (`Sprite3D`), not sprite quads.
+
+| Fact | Value | Source |
+|---|---|---|
+| First page | the PC opens on the game page: `game.svg` read 2.2 s after `config.svg`; no tab clicked | `openDialog: config` 31066 ms, `game.svg` 33234 ms |
+| Order | black (1024x768 logical from y -96), `frame`, `close_n`, the four tabs, then the page's base and its items in file order; on the sound page each knob draws before its row's test button | frames 3743, 4392, 5647, 9879 |
+| Game page at a fresh install | on: `screen_window`, `cheffect_normal`, `cgeffect_normal`, `mweffect_normal`, `aspect_16_9`, `voicecut_yes`, `savecomment_yes`, `autosave_yes` (by the `_c` pictures; the `cgeffect` and `mweffect` rows draw the `cheffect` pictures, the `autosave` row the `savecomment` ones) | frame 3743 |
+| Voice page | 22 boxes drawn, `chara01_c` to `chara22_c`, all on; `chara23_chk`-`chara27_chk` not drawn | frame 9879 |
+| Knobs | centred at `x + bar/2 + floor(along x (width - bar))`, `y + height/2` in SVG px: 10 of 10 (text: 346.5, 346.5, 438.5; sound: 575, 323, 529, 437, 1030, 893, 1076) | `config-knobs.txt` |
+| Test buttons | `playvoice_n` at 528,516 68x44 and 528,636; `playse_n` at 1120,276, 1120,396, 1120,516: the SVG's places (530,518 etc.) less the picture's 2 px border. The SVG's place is the PC's | frame 5647 |
+| Drag | a drag from the master knob's centre to its middle moved nothing (knob still at 575): how the PC takes a drag is **unread** | frames 5647, 6178 |
+
 ## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
 
 Evidence: `~/.cache/marie/evidence/screens-15/` (`bl-events.txt`, `bl-windows.txt`: the trace's events from 52,000 ms without the per-quad

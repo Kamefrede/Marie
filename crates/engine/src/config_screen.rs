@@ -304,10 +304,10 @@ impl ConfigScreen {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> Vec<Layer> {
-        if self.fade_waits {
-            if let Some((_, at)) = &mut self.switched {
-                *at = time;
-            }
+        if self.fade_waits
+            && let Some((_, at)) = &mut self.switched
+        {
+            *at = time;
         }
         let mut failed = Vec::new();
         match self.load(pictures) {

@@ -45,8 +45,8 @@ const CONFIG_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(
     <ui:button id='close_btn' x='944' y='673' width='284' height='47'/>
     </g></svg>";
 
-const TEXT_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
-    <ui:button id='skspeed_high_opt' tabstop='true' x='947' y='461' width='238' height='55'/>
+const GAME_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <ui:button id='voicecut_no_opt' tabstop='true' x='947' y='341' width='238' height='55'/>
     </g></svg>";
 
 struct Menu;
@@ -66,7 +66,7 @@ impl Pictures for Menu {
             engine::yes_no::SVG => Ok(Some(YES_NO_SVG.to_owned())),
             engine::yes_no::NOTICE_SVG => Ok(Some(NOTICE_SVG.to_owned())),
             engine::config_screen::SVG => Ok(Some(CONFIG_SVG.to_owned())),
-            "screen/config/text.svg" => Ok(Some(TEXT_SVG.to_owned())),
+            "screen/config/game.svg" => Ok(Some(GAME_SVG.to_owned())),
             _ => Err(format!("no screen {path}")),
         }
     }
@@ -700,7 +700,7 @@ fn at(x: f32, y: f32) -> Input {
     Input::Tap { x, y }
 }
 
-/// Config from the menu opens over the page, which waits under it; an option applies on its click with `check` and
+/// Config from the menu opens over the page on the game page, as the PC's does, which waits under it; an option applies on its click with `check` and
 /// close gives the page back as it stood.
 #[test]
 fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the_page_back() {
@@ -713,16 +713,12 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
     assert!(engine.menu.is_none());
     assert!(engine.config.is_some(), "Config opens");
 
-    assert_eq!(engine.config("SkipSpeedHigh"), "FALSE");
+    assert_eq!(engine.config("VoiceCut"), "TRUE");
     assert_eq!(
-        input(&mut engine, at(1000.0, 480.0)),
+        input(&mut engine, at(1000.0, 360.0)),
         system(SystemSe::Check)
     );
-    assert_eq!(
-        engine.config("SkipSpeedHigh"),
-        "TRUE",
-        "applied on the click"
-    );
+    assert_eq!(engine.config("VoiceCut"), "FALSE", "applied on the click");
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
     assert_eq!(engine.page, [7], "the page waits under Config");

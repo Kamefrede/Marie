@@ -209,6 +209,47 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         });
     }
 
+    /// Slider `node`'s `slider-normal` knob, centred on 0,0 in the file, centred on its value's place under `at`.
+    fn knob(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
+        let Kind::Scrollbar {
+            rect: [x, y, width, height],
+            min,
+            max,
+            bar,
+            knobs,
+            ..
+        } = &node.kind
+        else {
+            return;
+        };
+        let Some(value) = node.id.as_deref().and_then(self.value) else {
+            return;
+        };
+        let Some(used) = knobs
+            .iter()
+            .find(|(name, _)| *name == "slider-normal")
+            .and_then(|(_, href)| find(self.all, href.trim_start_matches('#')))
+        else {
+            return;
+        };
+        let along = if max > min {
+            ((value - min) / (max - min)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        // The PC truncates the knob's travel to whole SVG px (dialog-19's run: the text and sound pages' ten knobs).
+        let travel = (along * (width - bar)).floor();
+        let centre = Transform {
+            scale: [1.0; 2],
+            offset: [x + bar / 2.0 + travel, y + height / 2.0],
+        };
+        let first = self.placed.len();
+        self.node(used, then(at, centre), opacity, clock);
+        for placed in &mut self.placed[first..] {
+            placed.button = node.id.as_deref();
+        }
+    }
+
     fn node(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
         let all = self.all;
         let target = |href: &str| href.strip_prefix('#').and_then(|id| find(all, id));
@@ -282,41 +323,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             | Kind::Translate { .. }
             | Kind::Audio(_)
             | Kind::Custom { .. } => {}
-            Kind::Scrollbar {
-                rect: [x, y, width, height],
-                min,
-                max,
-                bar,
-                knobs,
-                ..
-            } => {
-                let Some(value) = node.id.as_deref().and_then(self.value) else {
-                    return;
-                };
-                let Some(used) = knobs
-                    .iter()
-                    .find(|(name, _)| *name == "slider-normal")
-                    .and_then(|(_, href)| find(all, href.trim_start_matches('#')))
-                else {
-                    return;
-                };
-                let along = if max > min {
-                    ((value - min) / (max - min)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                // The PC truncates the knob's travel to whole SVG px (dialog-19's run: 4 of 4 sound knobs).
-                let travel = (along * (width - bar)).floor();
-                let centre = Transform {
-                    scale: [1.0; 2],
-                    offset: [x + bar / 2.0 + travel, y + height / 2.0],
-                };
-                let first = self.placed.len();
-                self.node(used, then(at, centre), opacity, clock);
-                for placed in &mut self.placed[first..] {
-                    placed.button = node.id.as_deref();
-                }
-            }
+            Kind::Scrollbar { .. } => self.knob(node, at, opacity, clock),
             Kind::Button { states, .. } => {
                 let (wanted, since) = (self.state)(node.id.as_deref().unwrap_or_default());
                 let shown = states
