@@ -369,11 +369,6 @@ fn scenario(movie: bool, overrides: bool) -> Exec {
     string(MOVIE);
     let filter = string("inv 100") + vm::DATA_BASE;
     let tags = [STORY_CG, STORY_CHARA].map(|tag| u16::try_from(string(tag)).unwrap());
-    let messages: Vec<u8> = MESSAGE
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
     let mut code = Vec::new();
     call(&mut code, SEND_MESSAGE, &[0, 157, 0, 0]);
     code.extend([0x04, GET_RESULT, 0]);
@@ -403,11 +398,7 @@ fn scenario(movie: bool, overrides: bool) -> Exec {
         call(&mut code, SEND_MESSAGE, &[0, 191, 0, filter]);
         call(&mut code, SEND_MESSAGE, &[0, 104, 1, 0]);
     }
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
-    if overrides {
-        call(&mut code, SEND_MESSAGE, &[0, 223]);
-    }
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
+    show_message(&mut code, 7, overrides);
     call(&mut code, SEND_MESSAGE, &[0, 1000, 0, 0]);
     code.push(0x05);
     let story = u32::try_from(code.len()).unwrap();
@@ -417,11 +408,7 @@ fn scenario(movie: bool, overrides: bool) -> Exec {
             code.extend([0x0A, low, high, 0x04, TAG, 1, 0x0E]);
         }
     }
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 8]);
-    if overrides {
-        call(&mut code, SEND_MESSAGE, &[0, 223]);
-    }
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
+    show_message(&mut code, 8, overrides);
     code.push(0x05);
     let later = u32::try_from(code.len()).unwrap();
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 9]);
@@ -468,13 +455,27 @@ fn scenario(movie: bool, overrides: bool) -> Exec {
         ],
         data,
         code,
-        message_index: if overrides {
-            vec![0..u32::try_from(messages.len()).unwrap(); 10]
-        } else {
-            Vec::new()
-        },
-        messages,
+        message_index: vec![0..message().len().try_into().unwrap(); usize::from(overrides) * 10],
+        messages: message(),
     }
+}
+
+/// [`MESSAGE`] as the messages' UTF-16 with its end.
+fn message() -> Vec<u8> {
+    MESSAGE
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+/// Message `id` joins the page, shown by `_ms_out` (message 223) when `reveal`, then a key wait.
+fn show_message(code: &mut Vec<u8>, id: u32, reveal: bool) {
+    call(code, SEND_MESSAGE, &[0, 224, 0, id]);
+    if reveal {
+        call(code, SEND_MESSAGE, &[0, 223]);
+    }
+    call(code, SEND_MESSAGE, &[0, 221]);
 }
 
 fn logo_opacity(engine: &Engine<'_>) -> Option<f32> {
