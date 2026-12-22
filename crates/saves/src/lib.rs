@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command, Curve};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -43,6 +43,11 @@ impl Save {
         out.option(self.natives.unanswered.as_ref(), |out, list| out.u32s(list));
         out.u32(self.natives.track);
         out.0.push(u8::from(self.natives.effect_loop));
+        out.len(self.natives.slots.len());
+        for (name, x) in &self.natives.slots {
+            out.str(name);
+            out.0.extend_from_slice(&x.to_le_bytes());
+        }
         out.u32s(&self.page);
         out.u32s(&self.reveal);
         out.option(self.speaker.as_ref(), |out, name| out.str(name));
@@ -80,6 +85,18 @@ impl Save {
             unanswered: input.option(Reader::u32s)?,
             track: input.u32()?,
             effect_loop: input.flag()?,
+            slots: {
+                let count = input.u32()?;
+                (0..count)
+                    .map(|_| {
+                        let name = input.str()?;
+                        let x = i16::from_le_bytes(
+                            input.take(2)?.try_into().map_err(|_| "short slot")?,
+                        );
+                        Ok((name, x))
+                    })
+                    .collect::<Result<_, String>>()?
+            },
         };
         let page = input.u32s()?;
         let reveal = input

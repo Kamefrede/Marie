@@ -299,6 +299,8 @@ pub struct State {
     pub unanswered: Option<Vec<u32>>,
     pub track: u32,
     pub effect_loop: bool,
+    /// Each character's own slot, by page x: see [`Natives::slots`].
+    pub slots: Vec<(String, i16)>,
 }
 
 /// Message 162's slide: the character (`None` until message 158 names one), its slot, accel and time in ms.
@@ -400,6 +402,10 @@ pub struct Natives<'a> {
     pub standing: Standing,
     /// What the next `System_GetResult` outside a choice returns.
     pub result: u32,
+    /// Each character's own slot, by page x: the last a `<char pl>` or message 162 put it in (`0x65c9a0` sets the
+    /// record's `+0x14`). A `<char>` without `pl` goes back to it (`0x65c6c0`); a `<charclear>` or a `<cg>` keeps it,
+    /// only a new record forgets it (`0x65bb70` starts at -1: the record's centre), and a save keeps the records.
+    slots: Vec<(String, i16)>,
 }
 
 impl<'a> Natives<'a> {
@@ -421,6 +427,7 @@ impl<'a> Natives<'a> {
             slide: Slide::default(),
             standing: Standing::default(),
             result: 0,
+            slots: Vec::new(),
         }
     }
 
@@ -432,6 +439,7 @@ impl<'a> Natives<'a> {
             unanswered: self.unanswered.clone(),
             track: self.track,
             effect_loop: self.effect_loop,
+            slots: self.slots.clone(),
         }
     }
 
@@ -441,6 +449,7 @@ impl<'a> Natives<'a> {
         self.unanswered = state.unanswered;
         self.track = state.track;
         self.effect_loop = state.effect_loop;
+        self.slots = state.slots;
     }
 
     /// The natives of a fresh start, keeping the run's own: the picks not used yet and the unknown counts.
@@ -623,7 +632,8 @@ impl<'a> Natives<'a> {
         None
     }
 
-    /// `<char>`. Into a slot another character stands in, the PC's handler (`0x65eb30`-`0x65ebc9`) first runs
+    /// `<char>`. Without `pl` the character goes back to its own slot (`0x65c6c0`), or stands where it stands (the
+    /// centre when it never stood). Into a slot another character stands in, the PC's handler (`0x65eb30`-`0x65ebc9`) first runs
     /// `<charclear src='other' time='T'>` and `<wait time='T'>`, T `tm` in ms or else `time` in seconds (0.5 s by
     /// default), so the other fades out as this one fades in, and the script waits T.
     fn char(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) -> Option<Wait> {
@@ -632,13 +642,16 @@ impl<'a> Natives<'a> {
             self.count(Unknown::Tag("char without na or ex".to_owned()), sink);
             return None;
         };
-        let place = attr("pl").and_then(|place| {
-            let x = tag::char_place(place);
-            if x.is_none() {
-                self.count(Unknown::Tag(format!("char pl={place}")), sink);
+        let place = match attr("pl") {
+            Some(place) => {
+                let x = tag::char_place(place);
+                if x.is_none() {
+                    self.count(Unknown::Tag(format!("char pl={place}")), sink);
+                }
+                x.inspect(|&x| self.keep_slot(name, x))
             }
-            x
-        });
+            None => self.slot_of(name),
+        };
         let ms = attr("tm").map_or(0, tag::millis);
         let wait = place.and_then(|x| self.clear_slot(name, x, attr("tm"), attr("time")));
         self.commands.push(Command::Char {
@@ -649,6 +662,28 @@ impl<'a> Natives<'a> {
             ms,
         });
         wait
+    }
+
+    /// Keeps page x `x` as character `name`'s own slot.
+    fn keep_slot(&mut self, name: &str, x: f32) {
+        let Some(&slot) = SLOT_X
+            .iter()
+            .find(|&&slot| (f32::from(slot) - x).abs() < 0.5)
+        else {
+            return;
+        };
+        match self.slots.iter_mut().find(|(kept, _)| kept == name) {
+            Some(kept) => kept.1 = slot,
+            None => self.slots.push((name.to_owned(), slot)),
+        }
+    }
+
+    /// The page x of character `name`'s own slot, if it has one.
+    fn slot_of(&self, name: &str) -> Option<f32> {
+        self.slots
+            .iter()
+            .find(|(kept, _)| kept == name)
+            .map(|&(_, slot)| f32::from(slot))
     }
 
     /// The other character standing at page x `x`, once the commands issued so far apply, leaves over `tm` or `time`.
@@ -915,6 +950,7 @@ impl<'a> Natives<'a> {
                     _ => 0,
                 };
                 let seconds = f64::from(self.slide.ms) / 1000.0;
+                self.keep_slot(&name, f32::from(x));
                 self.commands.push(Command::SlotLeave {
                     name: name.clone(),
                     x: f32::from(x),

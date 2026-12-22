@@ -1542,6 +1542,9 @@ impl<'a> Engine<'a> {
                 self.natives.restore(natives::State {
                     track: 0,
                     effect_loop: false,
+                    // Assumed: the title's next start runs the PC's game reset (`0x61e990`), which drops every
+                    // character record (`0x65c230`) and so each one's slot.
+                    slots: Vec::new(),
                     ..self.natives.state()
                 });
                 // The PC's message 1000 (`0x61e3c0`) fades the music (`0x6269d0(0x1f4)`) and the `<se>` channel

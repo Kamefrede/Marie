@@ -339,3 +339,56 @@ fn a_character_leaving_a_slot_draws_under_the_one_placed_there() {
         .collect();
     assert_eq!(sources, ["capture", "texture 2"]);
 }
+
+/// A `<char>` without `pl` takes the character back to its own slot, the last a `pl` put it in (`0x65c6c0`), even after
+/// a `<charclear>`, and the one standing there leaves as for a `pl` into it: here over the 0.5 s default, the script
+/// waiting for it (PC run 1 of `ka_13_13_g`, seq 425022 and 437080).
+#[test]
+fn a_character_without_a_place_returns_to_its_own_slot_and_clears_the_one_there() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<charclear na='a' tm='0'>"),
+        Step::Tag("<char na='b' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<char na='a' dr='d' ex='f'>"),
+        Step::Tag("<wait time='0'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 4, "the script waits after a's <char>");
+    for frame in 1..15 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+        assert_eq!(tags.0.len(), 4, "frame {frame}");
+    }
+    let cleared = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 5, "500 ms is frame 15");
+    assert_eq!(drawn(&cleared), [(A, edge(600.0))]);
+}
+
+/// A save keeps each character's own slot, as the PC's saves keep the character records (`0x65d570`).
+#[test]
+fn a_save_keeps_each_characters_own_slot() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<charclear na='a' tm='0'>"),
+        Step::Send(&[Arg::Int(0), Arg::Int(220)]),
+        Step::Tag("<char na='a' dr='d' ex='f' tm='0'>"),
+        Step::Tag("<wait time='1'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut save = None;
+    while engine.frame < 30 && save.is_none() {
+        engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+        save = engine.save().ok();
+    }
+    let save = save.expect("a save at the key wait").to_bytes().unwrap();
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
+        .unwrap();
+    let mut last = None;
+    for _ in 0..20 {
+        last = Some(loaded.step(&mut Tags::default(), &mut Fixed).unwrap());
+    }
+    assert_eq!(drawn(&last.unwrap()), [(A, edge(600.0))]);
+}
