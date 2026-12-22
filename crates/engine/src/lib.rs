@@ -70,6 +70,8 @@ pub fn place_movie(width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
 }
 /// The page x a character's picture SVG centres it on.
 const CHARA_CENTRE: f32 = 400.0;
+/// Message 162 moves the slot's other character out with `<layer time='0.35'>` (`0x65ddcb`).
+const SLOT_LEAVE_MS: u32 = 350;
 
 /// The time of frame `frame`.
 #[must_use]
@@ -486,12 +488,22 @@ impl Story {
 struct Chara {
     name: String,
     dress: String,
+    /// The page x it stands at once its slide ends; `shown` and `leaving` are placed there.
     x: f32,
+    /// Where it stands from `x`, in page x: a message 162 slide running to 0.
+    slide: Tween,
     shown: Layer,
     leaving: Option<Layer>,
 }
 
 impl Chara {
+    /// `layer`, one of its pictures, where the slide stands at `time`.
+    fn placed(&self, layer: &Layer, time: Micros) -> Layer {
+        let mut placed = layer.clone();
+        placed.offset[0] = PAGE_SCALE.mul_add(self.slide.at(time), placed.offset[0]);
+        placed
+    }
+
     const fn faded(&self, time: Micros) -> bool {
         let fade = self.shown.opacity;
         time >= fade.start + fade.duration
@@ -1805,6 +1817,7 @@ impl<'a> Engine<'a> {
                 | Command::Layer { src: None, .. }
                 | Command::LayerClear { .. }
                 | Command::CharClear { .. }
+                | Command::SlotLeave { .. }
                 | Command::Message(_)
                 | Command::MessageClear
                 | Command::MessageOut
@@ -1906,7 +1919,8 @@ impl<'a> Engine<'a> {
         let charas = self
             .charas
             .iter()
-            .map(|chara| chara.shown.opacity.start + chara.shown.opacity.duration);
+            .flat_map(|chara| [chara.shown.opacity, chara.slide])
+            .map(|tween| tween.start + tween.duration);
         let exits = self.exits.iter().map(Exit::end);
         stories.chain(charas).chain(exits).max().unwrap_or(0)
     }
@@ -1964,19 +1978,20 @@ impl<'a> Engine<'a> {
         }
         let mut charas = Vec::new();
         for chara in &self.charas {
+            let shown = chara.placed(&chara.shown, time);
             let leaving = chara.leaving.as_ref().filter(|_| !chara.faded(time));
             let (Some(old), Some(slot)) = (leaving, leaving.and_then(|_| slots.next())) else {
-                charas.push(chara.shown.clone());
+                charas.push(shown);
                 continue;
             };
             let new = Layer {
                 opacity: Tween::constant(1.0),
-                ..chara.shown.clone()
+                ..shown
             };
             charas.push(crossfade(
                 slot,
                 chara.shown.opacity,
-                vec![old.clone()],
+                vec![chara.placed(old, time)],
                 vec![new],
             ));
         }
@@ -2050,6 +2065,13 @@ impl<'a> Engine<'a> {
             1 => Ease::InSine,
             _ => Ease::Linear,
         };
+        if parent.as_deref() == Some("chara")
+            && src.is_none()
+            && let Some(at) = self.charas.iter().position(|chara| chara.name == *id)
+        {
+            self.slide_chara(at, position.map(|[x, _]| x), *ms, ease, time);
+            return true;
+        }
         let shown = match src.as_deref().map(|src| story_source(src, time, pictures)) {
             Some(Ok(Some(shown))) => Some(shown),
             Some(Ok(None)) => return false,
@@ -2110,6 +2132,43 @@ impl<'a> Engine<'a> {
         }
         if let Some(opacity) = *opacity {
             story.opacity = retarget(&story.opacity, opacity, time, *ms, ease);
+        }
+        true
+    }
+
+    /// A `<layer parent='chara'>` naming a character shown, as message 162 builds: it slides from where it stands to page
+    /// x `x` over `ms`. The tag's y is the slot's, the y every `<char>` stands at, and its scale 1, as `<char>`'s; the
+    /// slot's depth is not kept, as marie draws characters in the order they entered.
+    fn slide_chara(&mut self, at: usize, x: Option<f32>, ms: u32, ease: Ease, time: Micros) {
+        let Some(x) = x else {
+            return;
+        };
+        let chara = &mut self.charas[at];
+        let from = chara.x + chara.slide.at(time);
+        chara.slide = Tween {
+            start: time,
+            duration: Micros::from(ms) * 1000,
+            from: from - x,
+            to: 0.0,
+            ease,
+        };
+        let moved = PAGE_SCALE * (x - chara.x);
+        chara.shown.offset[0] += moved;
+        if let Some(leaving) = &mut chara.leaving {
+            leaving.offset[0] += moved;
+        }
+        chara.x = x;
+    }
+
+    /// Message 162's leave: the character other than `name` standing at page x `x`, if one does, fades out over 0.35 s.
+    fn leave_slot(&mut self, name: &str, x: f32, time: Micros) -> bool {
+        let standing = self
+            .charas
+            .iter()
+            .find(|chara| chara.name != name && (chara.x - x).abs() < 0.5)
+            .map(|chara| chara.name.clone());
+        if let Some(other) = standing {
+            self.clear_charas(Some(&other), SLOT_LEAVE_MS, time);
         }
         true
     }
@@ -2177,6 +2236,10 @@ impl<'a> Engine<'a> {
         let x = place
             .or_else(|| at.map(|at| self.charas[at].x))
             .unwrap_or(CHARA_CENTRE);
+        // A `<char pl>` sets the slot's position at once (`0x65ec2d`); without a place it stands where the slide has it.
+        let slide = at
+            .filter(|_| place.is_none())
+            .map_or(Tween::constant(0.0), |at| self.charas[at].slide);
         shown.offset[0] = PAGE_SCALE.mul_add(x - CHARA_CENTRE, shown.offset[0]);
         let leaving = at.map(|at| {
             let old = self.charas.remove(at);
@@ -2191,6 +2254,7 @@ impl<'a> Engine<'a> {
             name: name.clone(),
             dress,
             x,
+            slide,
             shown,
             leaving,
         });
@@ -2260,7 +2324,7 @@ impl<'a> Engine<'a> {
             .extend(cleared.into_iter().map(|chara: Chara| Exit {
                 old: Layer {
                     opacity: Tween::constant(1.0),
-                    ..chara.shown
+                    ..chara.placed(&chara.shown, time)
                 },
                 progress,
             }));
@@ -2605,6 +2669,7 @@ impl<'a> Engine<'a> {
                 self.clear_charas(name.as_deref(), *ms, time);
                 true
             }
+            Command::SlotLeave { name, x } => self.leave_slot(name, *x, time),
             Command::Message(index) => {
                 self.add_records(*index);
                 self.page.push(*index);
@@ -2727,6 +2792,7 @@ impl<'a> Engine<'a> {
             }
             Command::LayerClear { .. }
             | Command::CharClear { .. }
+            | Command::SlotLeave { .. }
             | Command::Message(_)
             | Command::MessageClear
             | Command::MessageOut

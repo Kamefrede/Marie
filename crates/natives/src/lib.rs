@@ -70,6 +70,22 @@ const MESSAGE_TEXT_SPEED: u32 = 104;
 /// The text's font size (`0x660050`): above 0 that `FontSize`, 0 the configured one.
 const MESSAGE_FONT_SIZE: u32 = 105;
 
+/// Messages 158 to 161 name a character (its `<char na>`), a slot, an accel and a time in ms for message 162, which
+/// slides the character to the slot (`0x65d850`, proc of the `chara` layer class `MALIESYSTEM_CHARA`).
+const MESSAGE_SLIDE_CHARACTER: u32 = 158;
+const MESSAGE_SLIDE_SLOT: u32 = 159;
+const MESSAGE_SLIDE_ACCEL: u32 = 160;
+const MESSAGE_SLIDE_TIME: u32 = 161;
+const MESSAGE_SLIDE_RUN: u32 = 162;
+/// The slot table (`0x7bd488`, filled at `0x65e430`) a `<char pl>` and message 162 place characters by: three groups of
+/// five slots, each slot's page x and draw depth.
+const SLOT_X: [i16; 5] = [-400, 200, 400, 600, 1200];
+const SLOT_Z: [i16; 5] = [6, 2, 0, 4, 8];
+const SLOTS: u32 = 15;
+/// Every slot's y: the configured `ScreenHeight` (`0x517320`'s second word, `0x61e950`) plus the table's 0. The PC's
+/// `<char pl='c'>` stands at `400 600 0` (choice-4 run 1, the `<layerclear parent='chara'>` a charclear expands into).
+const SLOT_Y: i32 = 600;
+
 /// Messages 104 and 105: an argument of 0 or none hands the text back to the player's speed or the configured size.
 fn text_style(code: u32, rest: &[u32]) -> Command {
     let first = rest.first().copied().filter(|&first| first != 0);
@@ -166,6 +182,9 @@ pub enum Command {
     /// reads `tm` in ms, else `time` in seconds, 0.5 s by default, and expands into one `<layerclear parent='chara'>`
     /// per character (`0x65e100`, `0x65d670`), which `OL3D` fades as a change with no new picture.
     CharClear { name: Option<String>, ms: u32 },
+    /// Message 162: a character other than `name` standing at page x `x` leaves over 0.35 s, as the PC's
+    /// `<layer time='0.35'>` through `0x65d670` expands into a `<layerclear parent='chara'>` (it waits for nothing).
+    SlotLeave { name: String, x: f32 },
     /// `_ms_message`: message `index` joins the page.
     Message(u32),
     /// `_ms_clear`: the page empties.
@@ -280,6 +299,15 @@ pub struct State {
     pub effect_loop: bool,
 }
 
+/// Message 162's slide: the character (`None` until message 158 names one), its slot, accel and time in ms.
+#[derive(Clone, Default)]
+struct Slide {
+    character: Option<String>,
+    slot: u32,
+    accel: u32,
+    ms: u32,
+}
+
 #[derive(Clone)]
 pub struct Natives<'a> {
     exec: &'a Exec,
@@ -298,6 +326,8 @@ pub struct Natives<'a> {
     effect_loop: bool,
     /// The tag messages 230 and 231 are building, without its closing `>`.
     built: Option<String>,
+    /// What messages 158 to 161 set for message 162's slide.
+    slide: Slide,
     /// What the next `System_GetResult` outside a choice returns.
     pub result: u32,
 }
@@ -318,6 +348,7 @@ impl<'a> Natives<'a> {
             track: 0,
             effect_loop: false,
             built: None,
+            slide: Slide::default(),
             result: 0,
         }
     }
@@ -757,6 +788,46 @@ impl<'a> Natives<'a> {
         None
     }
 
+    /// Messages 158 to 162. 162 (`0x65dd90`) does nothing until 158 names a character. Then a character other than it
+    /// standing in the slot leaves over 0.35 s ([`Command::SlotLeave`]), and the character slides to the slot as a
+    /// `<layer parent='chara'>` tag the script waits for with `<layerwait parent='chara'>`. Accel 2 eases out, 3 in.
+    fn slide(&mut self, code: u32, rest: &[u32], sink: &mut impl Sink) -> Option<Wait> {
+        let first = rest.first().copied().unwrap_or(0);
+        match code {
+            MESSAGE_SLIDE_CHARACTER => self.slide.character = self.data(first),
+            MESSAGE_SLIDE_SLOT => self.slide.slot = first,
+            MESSAGE_SLIDE_ACCEL => self.slide.accel = first,
+            MESSAGE_SLIDE_TIME => self.slide.ms = first,
+            _ => {
+                let name = self.slide.character.clone()?;
+                let Some(slot) = usize::try_from(self.slide.slot % 5)
+                    .ok()
+                    .filter(|_| self.slide.slot < SLOTS)
+                else {
+                    self.count(Unknown::Message(MESSAGE_SLIDE_RUN), sink);
+                    return None;
+                };
+                let (x, z) = (SLOT_X[slot], SLOT_Z[slot]);
+                let accel = match self.slide.accel {
+                    2 => -1,
+                    3 => 1,
+                    _ => 0,
+                };
+                let seconds = f64::from(self.slide.ms) / 1000.0;
+                self.commands.push(Command::SlotLeave {
+                    name: name.clone(),
+                    x: f32::from(x),
+                });
+                let layer = format!(
+                    "<layer parent='chara' id='{name}' position='{x} {SLOT_Y} {z}' scale='1.000000' accel='{accel}' time='{seconds:.6}'>"
+                );
+                self.tag(&layer, sink);
+                return self.tag("<layerwait parent='chara'>", sink);
+            }
+        }
+        None
+    }
+
     /// `FrameLayer_SendMessage` to the `malie` frame layer (handler `0x64af30`): its message `code` with the arguments after it.
     fn message(&mut self, code: u32, rest: &[u32], sink: &mut impl Sink) -> Option<Wait> {
         match code {
@@ -832,6 +903,7 @@ impl<'a> Natives<'a> {
             MESSAGE_TAG_NAME | MESSAGE_TAG_ATTRIBUTE | MESSAGE_TAG_RUN => {
                 return self.build_tag(code, rest, sink);
             }
+            MESSAGE_SLIDE_CHARACTER..=MESSAGE_SLIDE_RUN => return self.slide(code, rest, sink),
             MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
                 Some(name) => self.commands.push(Command::Speaker { name }),
                 None => self.count(Unknown::Message(MESSAGE_SPEAKER), sink),

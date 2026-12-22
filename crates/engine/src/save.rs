@@ -61,13 +61,10 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             place,
             ..
         } => fold_char(standing, name, dress.as_deref(), expression, *place),
-        Command::Layer { .. } => {
-            let mut snapped = command.clone();
-            if let Command::Layer { ms, .. } = &mut snapped {
-                *ms = 0;
-            }
-            snapped
-        }
+        Command::Layer { .. } | Command::SlotLeave { .. } => match fold_layer(standing, command) {
+            Some(layer) => layer,
+            None => return,
+        },
         Command::Camera {
             position,
             zoom,
@@ -119,6 +116,48 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::Effect { .. } => return,
     };
     standing.push(snapped);
+}
+
+/// Returns the `<layer>` to stand with no time, or folds a character's move into its standing `<char>`: a
+/// `<layer parent='chara'>` naming a standing character places it at the layer's x, and message 162's leave drops the
+/// other character standing at its x, as the engine applies both. A load places the character there at once.
+fn fold_layer(standing: &mut Vec<Command>, command: &Command) -> Option<Command> {
+    match command {
+        Command::SlotLeave { name, x } => {
+            standing.retain(|kept| {
+                !matches!(kept, Command::Char { name: other, place, .. }
+                    if other != name && (place.unwrap_or(crate::CHARA_CENTRE) - x).abs() < 0.5)
+            });
+            None
+        }
+        Command::Layer {
+            parent,
+            id,
+            src: None,
+            position,
+            ..
+        } if parent.as_deref() == Some("chara")
+            && standing
+                .iter()
+                .any(|kept| matches!(kept, Command::Char { name, .. } if name == id)) =>
+        {
+            for kept in standing.iter_mut() {
+                if let (Command::Char { name, place, .. }, Some([x, _])) = (kept, position)
+                    && name == id
+                {
+                    *place = Some(*x);
+                }
+            }
+            None
+        }
+        _ => {
+            let mut snapped = command.clone();
+            if let Command::Layer { ms, .. } = &mut snapped {
+                *ms = 0;
+            }
+            Some(snapped)
+        }
+    }
 }
 
 /// Drops the standing effect and returns `command` to stand in its place when it is a looping effect, as the load
@@ -414,5 +453,41 @@ mod tests {
             },
         );
         assert_eq!(names(&standing), Vec::<&str>::new());
+    }
+
+    /// Message 162 for a load: the character standing in the slot goes, and the one that slid there keeps its `<char>`
+    /// at the slot's x, with no `<layer>` left to place a story layer of its name.
+    #[test]
+    fn a_slide_moves_the_characters_char_and_drops_the_one_in_its_slot() {
+        let mut standing = Vec::new();
+        let mut left = chara("a");
+        if let Command::Char { place, .. } = &mut left {
+            *place = Some(200.0);
+        }
+        for command in [left, chara("b")] {
+            stand(&mut standing, &command);
+        }
+        let leave = Command::SlotLeave {
+            name: "a".to_owned(),
+            x: 400.0,
+        };
+        let slide = Command::Layer {
+            parent: Some("chara".to_owned()),
+            id: "a".to_owned(),
+            src: None,
+            position: Some([400.0, 600.0]),
+            center: None,
+            scale: Some(1.0),
+            rotate: None,
+            opacity: None,
+            ms: 1000,
+            accel: -1,
+        };
+        stand(&mut standing, &leave);
+        stand(&mut standing, &slide);
+        assert_eq!(standing.len(), 1);
+        assert!(
+            matches!(&standing[0], Command::Char { name, place: Some(400.0), .. } if name == "a")
+        );
     }
 }
