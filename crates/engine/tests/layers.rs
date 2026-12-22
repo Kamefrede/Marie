@@ -199,16 +199,60 @@ fn a_change_during_a_fade_starts_from_the_running_change_s_end() {
     let first = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
     assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(2)));
     assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
-    // The slot is drawn over the pictures' area only, sampled at the same place.
+    // The slot is drawn over the pictures' area only, rounded out to PC pixels (3/4 of a display pixel, counted from
+    // the picture area's top, 2 display rows down), and sampled at the same place: display 10..110 x 20..120 is PC
+    // 13.3..146.7 x 24..157.3, so PC 13..147 x 24..158.
     let over = first.passes[1].quads.last().unwrap();
     assert_eq!(
         (over.source, over.blend),
         (Source::Capture(CaptureSlot(2)), gfx::Blend::Over)
     );
-    assert_eq!(over.corners[0], [10.0, 20.0]);
-    assert_eq!(over.corners[3], [110.0, 120.0]);
+    assert_eq!(over.corners[0], [9.75, 20.0]);
+    assert_eq!(over.corners[3], [110.25, 120.5]);
     assert_eq!(
         over.uv,
-        [10.0 / 960.0, 20.0 / 544.0, 110.0 / 960.0, 120.0 / 544.0]
+        [9.75 / 960.0, 20.0 / 544.0, 110.25 / 960.0, 120.5 / 544.0]
     );
+}
+
+/// The PC's crossfade quad covers its picture area at most: a character taller than the screen fills the slot from
+/// the area's top row to its bottom, 2 display rows inside the display at each edge (chara-fade-3, every change).
+#[test]
+fn a_tall_characters_crossfade_stays_within_the_picture_area() {
+    struct Tall;
+    impl Pictures for Tall {
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            Fixed.screen(path)
+        }
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            Fixed.picture(name)
+        }
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+            Fixed.mask(name)
+        }
+        fn chara(
+            &mut self,
+            name: &str,
+            dress: &str,
+            expression: &str,
+        ) -> Result<Option<Layer>, String> {
+            let mut layer = Fixed.chara(name, dress, expression)?.unwrap();
+            if let Content::Picture(tiles) = &mut layer.content {
+                tiles[0].height = 700;
+                tiles[0].shown = [100, 700];
+            }
+            layer.offset = [10.0, -50.0];
+            Ok(Some(layer))
+        }
+    }
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='c' tm='100'>",
+        "<char na='a' dr='' ex='frown' pl='' tm='100'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let first = engine.step(&mut Tags::default(), &mut Tall).unwrap();
+    let over = first.passes[1].quads.last().unwrap();
+    assert_eq!(over.source, Source::Capture(CaptureSlot(2)));
+    assert_eq!([over.corners[0][1], over.corners[3][1]], [2.0, 542.0]);
+    assert_eq!([over.uv[1], over.uv[3]], [2.0 / 544.0, 542.0 / 544.0]);
 }

@@ -578,9 +578,16 @@ fn layer_quads(
                     [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
                     |[x0, y0, x1, y1], [x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
                 );
+                // The PC's quad covers the pictures' bounds rounded out to its own pixels, within its picture area.
+                let pc_pixel = AREA_HEIGHT / PC_SIZE[1];
                 let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
-                let [x0, x1] = [x0.floor().max(0.0), x1.ceil().min(width)];
-                let [y0, y1] = [y0.floor().max(0.0), y1.ceil().min(height)];
+                let round_out = |low: f32, high: f32, origin: f32, size: f32| {
+                    let [low, high] = [low, high].map(|edge| (edge - origin) / pc_pixel);
+                    [low.floor().max(0.0), high.ceil().min(size)]
+                        .map(|edge| edge.mul_add(pc_pixel, origin))
+                };
+                let [x0, x1] = round_out(x0, x1, 0.0, PC_SIZE[0]);
+                let [y0, y1] = round_out(y0, y1, AREA_TOP, PC_SIZE[1]);
                 if x0 < x1 && y0 < y1 {
                     quads.push(Quad {
                         source: Source::Capture(crossfade.slot),
