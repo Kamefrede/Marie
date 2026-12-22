@@ -44,6 +44,7 @@ const RED_ALPHA_GXP: &[u8] =
     include_bytes!("../../../vita-app/shaders/shacccg/gfx_red_alpha_f.gxp");
 const PREMULTIPLIED_GXP: &[u8] =
     include_bytes!("../../../vita-app/shaders/shacccg/gfx_premultiplied_f.gxp");
+const FILTERED_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_filtered_f.gxp");
 /// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter: as render-wgpu.
 const VERTEX_FLOATS: usize = 9;
 const QUAD_BYTES: usize = 4 * VERTEX_FLOATS * 4;
@@ -61,6 +62,7 @@ enum Fragment {
     RedAsAlpha,
     Premultiplied,
     MaskWeight,
+    Filtered,
 }
 
 /// How a patched fragment program blends: one of [`Blend`], or the opaque write that clears a target.
@@ -143,6 +145,7 @@ impl Renderer {
                 RED_ALPHA_GXP,
                 PREMULTIPLIED_GXP,
                 MASK_WEIGHT_GXP,
+                FILTERED_GXP,
             ]
             .map(to_words)
             .into(),
@@ -208,6 +211,7 @@ impl Renderer {
             (Fragment::RedAsAlpha, 3),
             (Fragment::Premultiplied, 4),
             (Fragment::MaskWeight, 5),
+            (Fragment::Filtered, 6),
         ] {
             let header = state.gxp[index].as_ptr().cast::<SceGxmProgram>();
             state
@@ -245,6 +249,7 @@ impl Renderer {
             Fragment::RedAsAlpha => 3,
             Fragment::Premultiplied => 4,
             Fragment::MaskWeight => 5,
+            Fragment::Filtered => 6,
         };
         let blend = blend_info(write);
         let mut program = core::ptr::null_mut();
@@ -436,6 +441,7 @@ const fn fragment(program: Program) -> Fragment {
         Program::Mask { .. } => Fragment::Mask,
         Program::RedAsAlpha => Fragment::RedAsAlpha,
         Program::Premultiplied => Fragment::Premultiplied,
+        Program::Filtered { .. } => Fragment::Filtered,
     }
 }
 
@@ -794,16 +800,20 @@ fn full_screen(colour: gfx::Rgba) -> Quad {
 fn push_vertex_bytes(out: &mut Vec<u8>, quad: &Quad) {
     let [left, top, right, bottom] = quad.uv;
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
-    let parameter = match quad.program {
-        Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
-        Program::MaskWeight { sweep } | Program::Mask { sweep } => f32::from(sweep),
+    let (colour, parameter) = match quad.program {
+        Program::Texture | Program::RedAsAlpha | Program::Premultiplied => (quad.colour, 0.0),
+        Program::MaskWeight { sweep } | Program::Mask { sweep } => (quad.colour, f32::from(sweep)),
+        Program::Filtered {
+            filter,
+            premultiply,
+        } => filter.vertex(premultiply, quad.colour),
     };
     let half = |extent: u32| f32::from(u16::try_from(extent / 2).unwrap_or(u16::MAX));
     for (&[x, y], [u, v]) in quad.corners.iter().zip(uvs) {
         let mut vertex = [0.0; VERTEX_FLOATS];
         vertex[..2].copy_from_slice(&[x / half(WIDTH) - 1.0, 1.0 - y / half(HEIGHT)]);
         vertex[2..4].copy_from_slice(&[u, v]);
-        vertex[4..8].copy_from_slice(&quad.colour);
+        vertex[4..8].copy_from_slice(&colour);
         vertex[8] = parameter;
         for value in vertex {
             out.extend_from_slice(&value.to_le_bytes());

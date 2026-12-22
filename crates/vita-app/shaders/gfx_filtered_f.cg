@@ -1,0 +1,47 @@
+// gfx::Program::Filtered: the sampled texel's colour run through the PC's inv or col filter (research/picture-filters.md),
+// as render-wgpu's `filtered`. vParameter is kind (1 inv, 2 col) | premultiply << 2 | weight << 3; vColour's rgb
+// holds col's hue, lightness and saturation bytes over 255. Every value is a float: bytes must come out exact.
+float hue_value(float hue, float m1, float m2)
+{
+    float h = hue - 360.0 * floor(hue / 360.0);
+    if (h < 60.0) return m1 + (m2 - m1) * h / 60.0;
+    if (h < 180.0) return m2;
+    if (h < 240.0) return m1 + (m2 - m1) * (240.0 - h) / 60.0;
+    return m1;
+}
+
+float3 div255(float3 t)
+{
+    float3 q = t / 255.0;
+    return sign(q) * floor(abs(q));
+}
+
+float4 main(float2 vTexcoord : TEXCOORD0, float4 vColour : TEXCOORD1, float vParameter : TEXCOORD2,
+    uniform sampler2D tex) : COLOR
+{
+    float4 texel = tex2D(tex, vTexcoord);
+    float3 c = floor(texel.rgb * 255.0 + 0.5);
+    float parameter = floor(vParameter + 0.5);
+    float kind = parameter - 4.0 * floor(parameter / 4.0);
+    float premultiply = floor(parameter / 4.0) - 2.0 * floor(parameter / 8.0);
+    float weight = floor(parameter / 8.0);
+    float3 filtered = c + div255((255.0 - 2.0 * c) * weight);
+    if (kind == 2.0) {
+        float3 hls = floor(vColour.rgb * 255.0 + 0.5);
+        float hue = hls.x / 255.0 * 360.0;
+        float lightness = hls.y;
+        float saturation = hls.z / 255.0;
+        float low = lightness < 128.0 ? 0.0 : 2.0 * lightness - 255.0;
+        float high = lightness < 128.0 ? 2.0 * lightness : 255.0;
+        float y = floor(dot(c, float3(0.298912, 0.586611, 0.114478)));
+        float l = (low + floor(y * (high - low) / 255.0)) / 255.0;
+        float m2 = l <= 0.5 ? l * (1.0 + saturation) : l + saturation - l * saturation;
+        float m1 = 2.0 * l - m2;
+        float3 table = floor(255.0 * float3(
+            hue_value(hue + 120.0, m1, m2), hue_value(hue, m1, m2), hue_value(hue - 120.0, m1, m2)));
+        filtered = c + div255((table - c) * weight);
+    }
+    float alpha = texel.a * vColour.a;
+    float3 colour = filtered / 255.0;
+    return float4(premultiply == 1.0 ? colour * alpha : colour, alpha);
+}

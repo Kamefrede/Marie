@@ -92,6 +92,42 @@ fn mask_weight(in: Varyings, texel: vec4<f32>) -> f32 {
     let texel = textureSample(image, bilinear, in.uv) * in.colour;
     return vec4(texel.rgb * texel.a, texel.a);
 }
+fn div255(t: vec3<f32>) -> vec3<f32> {
+    return trunc(t / 255.0);
+}
+fn hue_value(hue: f32, m1: f32, m2: f32) -> f32 {
+    let h = hue - 360.0 * floor(hue / 360.0);
+    if h < 60.0 { return m1 + (m2 - m1) * h / 60.0; }
+    if h < 180.0 { return m2; }
+    if h < 240.0 { return m1 + (m2 - m1) * (240.0 - h) / 60.0; }
+    return m1;
+}
+@fragment fn filtered(in: Varyings) -> @location(0) vec4<f32> {
+    let texel = textureSample(image, bilinear, in.uv);
+    let c = floor(texel.rgb * 255.0 + 0.5);
+    let parameter = floor(in.parameter + 0.5);
+    let kind = parameter % 4.0;
+    let premultiply = floor(parameter / 4.0) % 2.0;
+    let weight = floor(parameter / 8.0);
+    var filtered = c + div255((255.0 - 2.0 * c) * weight);
+    if kind == 2.0 {
+        let hls = floor(in.colour.rgb * 255.0 + 0.5);
+        let hue = hls.x / 255.0 * 360.0;
+        let lightness = hls.y;
+        let saturation = hls.z / 255.0;
+        let low = select(2.0 * lightness - 255.0, 0.0, lightness < 128.0);
+        let high = select(255.0, 2.0 * lightness, lightness < 128.0);
+        let y = floor(dot(c, vec3(0.298912, 0.586611, 0.114478)));
+        let l = (low + floor(y * (high - low) / 255.0)) / 255.0;
+        let m2 = select(l + saturation - l * saturation, l * (1.0 + saturation), l <= 0.5);
+        let m1 = 2.0 * l - m2;
+        let table = floor(255.0 * vec3(
+            hue_value(hue + 120.0, m1, m2), hue_value(hue, m1, m2), hue_value(hue - 120.0, m1, m2)));
+        filtered = c + div255((table - c) * weight);
+    }
+    let alpha = texel.a * in.colour.a;
+    return select(vec4(filtered / 255.0, alpha), vec4(filtered / 255.0 * alpha, alpha), premultiply == 1.0);
+}
 @fragment fn red_as_alpha(in: Varyings) -> @location(0) vec4<f32> {
     return vec4(0.0, 0.0, 0.0, textureSample(image, bilinear, in.uv).r * in.colour.a);
 }
@@ -170,6 +206,7 @@ impl Renderer {
             "masked",
             "red_as_alpha",
             "premultiplied",
+            "filtered",
         ] {
             for blend in [
                 Blend::Alpha,
@@ -229,6 +266,7 @@ impl Renderer {
             Program::Mask { .. } => "masked",
             Program::RedAsAlpha => "red_as_alpha",
             Program::Premultiplied => "premultiplied",
+            Program::Filtered { .. } => "filtered",
         };
         let pipeline = &self.pipelines[&(entry, quad.blend)];
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -527,9 +565,13 @@ fn pipeline(
 fn vertex_bytes(grid: Grid, quad: &Quad) -> Vec<u8> {
     let [left, top, right, bottom] = quad.uv;
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
-    let parameter = match quad.program {
-        Program::Texture | Program::RedAsAlpha | Program::Premultiplied => 0.0,
-        Program::MaskWeight { sweep } | Program::Mask { sweep } => f32::from(sweep),
+    let (colour, parameter) = match quad.program {
+        Program::Texture | Program::RedAsAlpha | Program::Premultiplied => (quad.colour, 0.0),
+        Program::MaskWeight { sweep } | Program::Mask { sweep } => (quad.colour, f32::from(sweep)),
+        Program::Filtered {
+            filter,
+            premultiply,
+        } => filter.vertex(premultiply, quad.colour),
     };
     quad.corners
         .iter()
@@ -543,7 +585,7 @@ fn vertex_bytes(grid: Grid, quad: &Quad) -> Vec<u8> {
             let mut vertex = [0.0; VERTEX_FLOATS];
             vertex[..2].copy_from_slice(&position);
             vertex[2..4].copy_from_slice(&[u, v]);
-            vertex[4..8].copy_from_slice(&quad.colour);
+            vertex[4..8].copy_from_slice(&colour);
             vertex[8] = parameter;
             vertex
         })

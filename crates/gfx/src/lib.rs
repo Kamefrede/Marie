@@ -53,6 +53,47 @@ pub enum Program {
     /// The sampled texel times the colour factor, its colour then multiplied by its alpha: the premultiplied source
     /// [`Blend::Screen`] takes.
     Premultiplied,
+    /// The sampled texel, its colour run through `filter` as the PC bakes it into the picture's bytes, then its alpha
+    /// times the colour factor's; with `premultiply` its colour is then multiplied by its alpha, as
+    /// [`Program::Premultiplied`]. The colour factor's rgb must be white: the vertex carries the filter's colour there.
+    Filtered { filter: Filter, premultiply: bool },
+}
+
+/// A picture filter the script sets with `MALIE_CGFILTER` or `MALIE_CHARFILTER` (research/picture-filters.md).
+///
+/// Both kinds work on a straight texel's colour bytes and leave its alpha. `weight` is the PC's
+/// `trunc(amount * 255 / 100)`; 0 leaves the picture as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Filter {
+    /// `inv`: each channel `c + trunc((255 - 2c) * weight / 255)`.
+    Inv { weight: u8 },
+    /// `col`: each channel mixed by `weight` towards the PC's colour table at the texel's luminance. `hls` is the
+    /// colour as the PC stores it to build that table: hue, lightness and saturation bytes.
+    Col { weight: u8, hls: [u8; 3] },
+}
+
+impl Filter {
+    /// The vertex colour and program parameter of a quad drawn through the filter with colour factor `colour`.
+    ///
+    /// A filtered quad's colour factor is white with an alpha, so the vertex colour's rgb is free: it carries col's
+    /// hue, lightness and saturation bytes over 255. The parameter is kind (1 inv, 2 col) | premultiply << 2 |
+    /// weight << 3, exact as an `f32`. Vertices keep nine floats; a tenth would cost every quad of a text page.
+    ///
+    /// # Panics
+    /// When `colour`'s rgb is not white: no filtered quad needs a colour factor.
+    #[must_use]
+    pub fn vertex(self, premultiply: bool, colour: [f32; 4]) -> ([f32; 4], f32) {
+        let [red, green, blue, alpha] = colour;
+        let white = [red, green, blue].map(f32::to_bits) == [1.0_f32.to_bits(); 3];
+        assert!(white, "a filtered quad has no colour factor");
+        let (kind, weight, hls) = match self {
+            Self::Inv { weight } => (1, weight, [0; 3]),
+            Self::Col { weight, hls } => (2, weight, hls),
+        };
+        let [hue, lightness, saturation] = hls.map(|byte| f32::from(byte) / 255.0);
+        let parameter = kind | u16::from(premultiply) << 2 | u16::from(weight) << 3;
+        ([hue, lightness, saturation, alpha], f32::from(parameter))
+    }
 }
 
 /// How a quad's colour combines with the target.

@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use gfx::{Blend, DrawList, Program, Quad, Source, Target};
+use gfx::{Blend, DrawList, Filter, Program, Quad, Source, Target};
 
 /// PC pixels per display pixel: the 960x540 picture area is the PC's 1280x720 back buffer.
 const PC_SCALE: f32 = 4.0 / 3.0;
@@ -79,6 +79,14 @@ fn write_quad(
         Program::Mask { sweep } => format!("[\"mask\",{sweep}]"),
         Program::RedAsAlpha => "\"red_as_alpha\"".to_owned(),
         Program::Premultiplied => "\"premultiplied\"".to_owned(),
+        Program::Filtered {
+            filter: Filter::Inv { weight },
+            premultiply,
+        } => format!("[\"filtered\",\"inv\",{weight},{premultiply}]"),
+        Program::Filtered {
+            filter: Filter::Col { weight, hls },
+            premultiply,
+        } => format!("[\"filtered\",\"col\",{weight},{hls:?},{premultiply}]"),
     };
     let _ = writeln!(
         out,
