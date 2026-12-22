@@ -141,7 +141,7 @@ pub enum Command {
         src: String,
         mask: Option<String>,
         ms: u32,
-        /// `msg-hide` (default 1): the message window hides before the transition, which waits for the hide's fade.
+        /// `msg-hide` (default true): the message window hides before the transition, which waits for the hide's fade.
         hide: bool,
     },
     /// `<layerclear>`: the story layer `id` under `parent` goes, or without an `id` every story layer under `parent`.
@@ -561,7 +561,11 @@ impl<'a> Natives<'a> {
                         .map(str::to_owned),
                     // The `<cg>` time reader (`0x64e610`) goes through the seconds reader `<wait>` uses (`0x655dd0`).
                     ms: attr("time").map_or(CG_DEFAULT_MS, tag::seconds),
-                    hide: attr("msg-hide").is_none_or(|hide| hide.trim() != "0"),
+                    // `0x64e5d0`: a blank value keeps the default, any other but `true` (any case) is false, so the
+                    // script's `false` (69 strings) and `flase` (1) keep the window.
+                    hide: attr("msg-hide").is_none_or(|hide| {
+                        hide.trim().is_empty() || hide.eq_ignore_ascii_case("true")
+                    }),
                 });
                 return Some(Wait::Transition);
             }

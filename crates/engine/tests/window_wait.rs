@@ -260,15 +260,19 @@ fn a_cg_movie_runs_from_its_tag_while_the_window_hides() {
     assert_eq!(frame_of_se(&mut engine, &mut tags), 50);
 }
 
+/// The PC's `msg-hide` reader (`0x64e5d0`) takes only `true` as true: the script's 69 `false` and 1 `flase` keep the
+/// window (layer-camera-20: `r_6_6_i`'s `<cg src='25_g' time='0' msg-hide='false'>` at PC 21025497 builds no hide).
 #[test]
-fn a_cg_with_msg_hide_0_keeps_the_window_and_starts_at_once() {
-    let exec = exec("<cg src='pic' time='1000ms' msg-hide='0'>");
-    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
-    let mut tags = Tags::default();
-    run_to_first(&mut engine, &mut tags);
+fn a_cg_with_msg_hide_false_keeps_the_window_and_starts_at_once() {
+    for hide in ["false", "flase", "0"] {
+        let exec = exec(&format!("<cg src='pic' time='1000ms' msg-hide='{hide}'>"));
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        let mut tags = Tags::default();
+        run_to_first(&mut engine, &mut tags);
 
-    assert_eq!(frame_of_se(&mut engine, &mut tags), 40);
-    assert_eq!(engine.changes[0].end, 1_333_333);
+        assert_eq!(frame_of_se(&mut engine, &mut tags), 40, "msg-hide={hide}");
+        assert_eq!(engine.changes[0].end, 1_333_333, "msg-hide={hide}");
+    }
 }
 
 #[test]

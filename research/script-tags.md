@@ -27,13 +27,14 @@ not what the value does, unless the column says so.
 | 13 | `char src`, `char position` | 1 | `0x65e55b`, `0x65e16c` | the tag is counted ("char without na or ex") | one character not shown | 91 |
 | 14 | `cg time`, `layer time` without a unit (`0.5`, `1`, `100`) | 3, 160 | `0x64e63e`, `0x659a43`: the seconds reader `0x655dd0` | fixed (script-fixes): read as seconds; was ms, so `0.5` read as 0 | none now | 84 |
 | 15 | `sound loop=true` | 3 | `0x6264e5` | counted | none: marie loops every track as the PC (row 44) | - |
+| 16 | `cg msg-hide` (`false` 69, `flase` 1) | 70 | `0x64c3c8`: the reader `0x64e5d0` takes only `true` (`_wcsicmp`) as true, a blank value as the default true | fixed (layer-camera-20): was a hide unless `0`, so all 70 hid the window | none now (was a 300 ms hide and a late change) | 99 |
 
 Same on both sides: `layer` misspellings `acel` 2, `canter` 1, `oapcity` 1, `opacoty` 1, `opacty` 1, `scle` 1, and `sound
 fadetime` 1 are absent from the exe, so the PC ignores them; marie counts them and ignores them too.
 
 ## Read the same way (attribute, strings)
 
-- `cg`: `src` 1814, `mask` 1747, `time` 1799, `msg-hide` 70.
+- `cg`: `src` 1814, `mask` 1747, `time` 1799.
 - `char`: `na`, `ex`, `dr`, `pl`, `tm` 1143 each. `tm` (script-fixes-2 `dis-char-tm.txt`, `0x65eb31`): the PC takes `atoi` of it and divides by 1000.0 (`0x718c38`), so whole ms, as marie's `tag::millis` reads it; the script's forms are bare 0, 300, 350, 1500. Without `tm` the PC reads `time` in seconds, 0.5 s by default (`0x64e610`); no `<char>` string with `na` lacks `tm`.
 - `charclear`: `na` 10. `ef`: `src` 3. `shake`: `src` 5. `wait`: `time` 28. `sestop`: `time` 1.
 - `layer`: `id` 2523, `src` 1176, `position` 1762, `center` 456, `scale` 1229, `opacity` 1766, `time` 1386, `parent` 3,
