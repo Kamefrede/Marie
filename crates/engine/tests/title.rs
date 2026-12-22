@@ -1203,11 +1203,12 @@ impl Pictures for SlowMasks {
 }
 
 /// Steps once with `pictures`, returning the mask texture the frame's dialog sweep draws, 0 while the sweep waits
-/// for its mask; no sweep, none.
+/// for its mask; no sweep or one not yet due, none.
 fn sweep_mask(engine: &mut Engine<'_>, pictures: &mut SlowMasks) -> Option<u32> {
     pictures.start(engine.frame);
     engine.step(&mut Ignore, pictures).unwrap();
     match engine.dialog_sweep? {
+        Sweep::Due { at: Some(at), .. } if at > engine::frame_time(engine.frame - 1) => None,
         Sweep::Due { .. } => Some(0),
         Sweep::Running { .. } => sweep(engine).map(|(mask, ..)| mask),
     }
@@ -1261,8 +1262,8 @@ fn masks_that_load_slowly_are_resident_before_their_sweeps() {
         "only the first boot's opening, due on the first frame, waits for its mask"
     );
     let count = |texture| swept.iter().filter(|(_, mask)| *mask == texture).count();
-    // Each 1 s opening and each close: their sweep frames and the step after.
-    assert_eq!((count(CENTER1), count(CENTER2)), (2 * 31, 2 * CLOSE_FRAMES));
+    // Each 1 s opening, each close and the return's wipe: their sweep frames and the step after.
+    assert_eq!((count(CENTER1), count(CENTER2)), (2 * 31, 3 * CLOSE_FRAMES));
     assert_eq!(engine.missing_masks, []);
 }
 
@@ -1595,5 +1596,55 @@ fn yes_fades_the_box_then_the_screen_and_the_music_to_black_and_ends_the_run() {
     assert!(
         black.opacity.at(stopped + 250_000) > 0.4,
         "the screen fades to black"
+    );
+}
+
+/// The return as screens-15 timed the menu's Yes, assumed for the script's own end: the music fade and a 0.5 s center2
+/// wipe start together, the window hides once the wipe ends, and the title opens through center1 1.8 s after it.
+#[test]
+fn a_scenario_end_wipes_to_black_hides_the_window_and_holds_before_the_title() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    while engine.frame < SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    // As the prologue's own `<msgframe>` leaves it.
+    engine.window.hidden = false;
+    let mut faded = None;
+    for _ in 0..SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        if engine.audio.contains(&Audio::MusicStop { fade: 0.5 }) {
+            faded = Some(engine.frame - 1);
+            break;
+        }
+        engine.audio.clear();
+    }
+    let faded = faded.expect("the scenario's end fades the music");
+    let wipe = sweep(&engine).expect("the wipe starts with the music fade");
+    assert_eq!(
+        (wipe.0, wipe.1, wipe.2),
+        (CENTER2, engine::frame_time(faded), 500_000)
+    );
+    let wiped = engine::frame_time(faded) + 500_000;
+    while engine::frame_time(engine.frame) < wiped {
+        assert!(!engine.window.hidden, "the window stays through the wipe");
+        assert!(engine.title.is_none() && engine.logo.is_none());
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    while engine.logo.is_none() {
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(engine.window.hidden, "the window hid after the wipe");
+    let opened = engine::frame_time(engine.frame - 1);
+    assert!(
+        (wiped + 1_800_000..wiped + 1_900_000).contains(&opened),
+        "the title opens {} us after the wipe",
+        opened - wiped
+    );
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    assert_eq!(
+        sweep(&engine).map(|sweep| (sweep.0, sweep.2)),
+        Some((CENTER1, 1_000_000))
     );
 }

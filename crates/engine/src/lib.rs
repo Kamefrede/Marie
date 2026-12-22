@@ -908,6 +908,8 @@ pub struct Engine<'a> {
     menu_layers: (usize, usize),
     /// Whether the title dialog opens on a return from a scenario, which skips `showLogo`.
     returned: bool,
+    /// A return to the title whose wipe to black is running: its end hides the window and holds the black.
+    returning: bool,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
 }
@@ -1277,6 +1279,7 @@ impl<'a> Engine<'a> {
             titled: 0,
             menu_layers: (0, 0),
             returned: false,
+            returning: false,
             times: StepTimes::default(),
         })
     }
@@ -1517,7 +1520,6 @@ impl<'a> Engine<'a> {
         let started = Instant::now();
         self.times = StepTimes::default();
         let time = frame_time(self.frame);
-        let due = self.resume_at.is_none_or(|at| self.frame >= at);
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
         self.close_menu(time);
@@ -1525,9 +1527,14 @@ impl<'a> Engine<'a> {
             Some(Sweep::Running { end }) if time >= end => Some(end),
             _ => None,
         };
-        if resumed.is_some() {
+        if let Some(end) = resumed {
             self.dialog_sweep = None;
+            if std::mem::take(&mut self.returning) {
+                self.held.push_back(clear_frame());
+                self.resume_at = Some(first_frame_at(end + RETURN_HOLD));
+            }
         }
+        let due = self.resume_at.is_none_or(|at| self.frame >= at);
         let waiting = self.choice().is_some()
             || self.choice_screen.closing(self.frame).is_some()
             || self.logo.is_some()
@@ -1610,9 +1617,10 @@ impl<'a> Engine<'a> {
         Ok(list)
     }
 
-    /// Asks for the close's mask on every frame the logo or the title shows, so a slow load is resident by the close.
+    /// Asks for the close's mask on every frame the logo, the title or a yes/no box shows, so a slow load is resident
+    /// by the close or the return's wipe.
     fn ask_close_mask(&self, pictures: &mut impl Pictures) {
-        if self.logo.is_some() || self.title.is_some() {
+        if self.logo.is_some() || self.title.is_some() || self.yes_no.is_some() {
             // A failed load is reported when the sweep starts.
             let _ = pictures.mask(title::CLOSE_MASK);
         }
@@ -1976,9 +1984,19 @@ impl<'a> Engine<'a> {
         });
         // The PC's message 1000 (`0x61e3c0`) fades the music (`0x6269d0(0x1f4)`) and the `<se>` channel
         // (`0x626d80(0x1f4)`), a looping effect with it, out over 500 ms before the title.
+        // Under Wine the menu's Yes starts a 0.5 s `center2` wipe to black on the music fade's frame; the layers
+        // clear under it, and the window hides once it ends (screens-15). No PC run of a script's own end exists:
+        // assumed the same, as both post message 1000.
         self.held.push_back(Command::MusicStop { fade: 0.5 });
         self.held.push_back(Command::SeStop { ms: 500 });
         self.held.extend(clear());
+        // The held fades apply on the next frame: the wipe starts with them.
+        self.dialog_sweep = Some(Sweep::Due {
+            mask: title::CLOSE_MASK,
+            ms: title::CLOSE_MS,
+            at: Some(frame_time(self.frame + 1)),
+        });
+        self.returning = true;
         Ok(())
     }
 
@@ -2237,8 +2255,8 @@ impl<'a> Engine<'a> {
         let mut requested = 0;
         pictures.look_ahead(true);
         if title {
-            // The title dialog opens through this mask's sweep.
-            let _ = pictures.mask(title::OPEN_MASK);
+            // The return wipes to black through the close's mask; the title dialog opens through the opening's.
+            let _ = [title::CLOSE_MASK, title::OPEN_MASK].map(|mask| pictures.mask(mask).ok());
         }
         for command in &commands {
             if requested == LOOKAHEAD_PICTURES {
@@ -3543,12 +3561,16 @@ fn clear_frame() -> Command {
     }
 }
 
-/// The PC's whole `clear` (`0x64e250`), as the return to the title runs it, but for its `<soundstop>`: message
+/// From a return's wipe end to the title's open: the window's 300 ms hide, the 0.5 s effect over it and 1 s of black
+/// (screens-15: 32464 to 34339 ms under Wine, 1875 ms).
+const RETURN_HOLD: Micros = 1_800_000;
+
+/// The PC's whole `clear` (`0x64e250`) but its `<msgframe>`, which the return runs once its wipe ends, as the return to the title runs it, but for its `<soundstop>`: message
 /// 1000's music fade has already handed the channel's handle to the player and zeroed it (`0x627850`), so that
 /// `<soundstop>` finds no handle and the fade runs its 500 ms. Its five `<layerclear>`s
 /// (`back`, `chara`, bare, `cutin`, `front`) leave no story layer or character, which the clears here cover but for
 /// `back`: marie keeps the `<cg>` picture (scoreboard, known differences). Marie shows no `front` layer.
-fn clear() -> [Command; 4] {
+fn clear() -> [Command; 3] {
     let layers = |parent: Option<&str>| Command::LayerClear {
         parent: parent.map(str::to_owned),
         id: None,
@@ -3558,7 +3580,6 @@ fn clear() -> [Command; 4] {
         Command::CharClear { name: None, ms: 0 },
         layers(None),
         layers(Some("cutin")),
-        clear_frame(),
     ]
 }
 
