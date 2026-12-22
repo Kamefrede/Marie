@@ -962,4 +962,7 @@ choice by itself (message 117 at 29353 ms; a 60 s proof run before it: 28755 ms)
 | A click inside a slide (next at 46540, next again at 46695) | taken: page 3's six files are read at 46778 and a new pair of tweens starts at 46792; the page lands on 3 (`files-17/run1-events.txt`) |
 | Save's next on page 8 (59551) | does nothing: no file read, no tween (the dot 8 at 57553 read files 43-48) |
 | Save's tab, then the Load tab (52054, 62078) | each keeps the page shown (page 2, then page 8) |
-| Save's prev on page 1, Load reopened from the menu, the auto page, a load of the auto save | **unread**: the dot 1 click (402,569 at 53552) turned no page; the right click at 65580 left the menu, so the later Load, auto tab and slot clicks read no file |
+| Save's prev on page 1 (files-18 run 4, 81572 ms) | does nothing: its hover shows, no file is read |
+| Load closed on page 2 and opened again from the menu (run 4, 74249) | page 2: it makes page 1's six slots, then page 2's 44 ms later, before the first frame shown. The first Load of a process opens on page 1 |
+| The auto page (run 4, 87574) | slots 54 to 59; the auto save's thumbnail is the frame of the CHOICE, its options drawn (`files-18/keep/frame-2087.ppm`), the file written 418 ms after message 117 |
+| A load of the auto save (run 4, 89805) | the 500 ms black, then the same choice again; message 117 is not sent again and no second auto save comes: the file is only read, up to the pick 1.3 s later |
