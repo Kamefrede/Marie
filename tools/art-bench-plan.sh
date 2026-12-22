@@ -51,6 +51,18 @@ for variant in bilinear trilinear taps; do
 	done
 done
 
+echo "# BC1 decode: a generated 256x256 BC1 texture (art_bench::bc1: every ordered endpoint pair of each channel, both"
+echo "# modes, every index) drawn 1:1 with point sampling; frame-STEP.ppm's top-left 256x256 is the GPU's decode of"
+echo "# each texel. Compare it per texel with install::level's four decoders (texpresso truncates (2a+b)/3, exact rounds"
+echo "# it, NVIDIA's interp_5_nv/interp_6_nv, AMD's interp_5_6_amd). Outcomes:"
+echo "# - one decoder matches every texel: that is the Vita's rounding. install::level::flat_colour's worst-of-four"
+echo "#   error model may keep the Vita's decode alone, and the desktop's texpresso decode matches the Vita only if"
+echo "#   texpresso is that decoder;"
+echo "# - none matches: the texels that differ give the Vita's own rule, which joins flat_colour's decoders;"
+echo "# - three-colour index 3 not black: the transparent texel's alpha is not 0 in this blend, so the packs' BC1"
+echo "#   tiles must avoid that mode (texpresso never writes it for opaque tiles; check it does not)."
+echo "bc1 2"
+
 echo "# Movies through SceAvPlayer: with AAC, silent with a silent AAC track, then video only, the likeliest to crash."
 echo "movie movies/title1.mp4 10"
 echo "movie movies/mv_07.silent-aac.mp4 11"

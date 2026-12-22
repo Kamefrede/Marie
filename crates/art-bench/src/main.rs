@@ -75,13 +75,13 @@ mod vita {
 
     use std::sync::OnceLock;
 
-    use art_bench::mips;
     use art_bench::movie::{Playback, letterbox};
     use art_bench::pack::Inflate;
     use art_bench::scene::{
         Platform, Role, Scene, TILE, TILE_BYTES, Texels, TileStore, archive_set, ms, percentile,
         run as run_scene,
     };
+    use art_bench::{bc1, mips};
     use format::libp::Entry;
     use format::pack::BlockFormat;
     use platform_vita::{
@@ -191,6 +191,11 @@ mod vita {
                     &format!("frame-{index}.ppm"),
                     mips::Variant::parse(variant)?,
                     number(layers)?,
+                    number(frames)?,
+                ),
+                ["bc1", frames] => bc1_step(
+                    &mut renderer,
+                    &format!("frame-{index}.ppm"),
                     number(frames)?,
                 ),
                 ["movie", file, seconds] => movie(&mut renderer, file, number(seconds)?),
@@ -348,6 +353,35 @@ mod vita {
             ms(percentile(&record_us, 50)),
             ms(percentile(&gpu_us, 50)),
             ms(percentile(&gpu_us, 99)),
+        ))
+    }
+
+    /// Draws [`bc1`]'s texture 1:1 with point sampling for `frames` frames and writes the last as `frame_ppm`, whose
+    /// top-left 256x256 pixels are the GPU's decode of every texel.
+    fn bc1_step(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        frame_ppm: &str,
+        frames: u32,
+    ) -> Result<String, String> {
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let (renderer, _) = gpu(renderer).map_err(gxm)?;
+        let programs = renderer.programs(MIPS_VERTEX_GXP, MIPS_GXP).map_err(gxm)?;
+        let mut memory = TextureMemory::new(bc1::BYTES).map_err(gxm)?;
+        bc1::build(memory.bytes())?;
+        let textures = renderer
+            .textures_in(memory, &[(0, bc1::SIDE, bc1::SIDE, TexelFormat::Bc1)])
+            .map_err(gxm)?;
+        let texture = textures[0];
+        renderer.sample(texture, Filter::Point, 1).map_err(gxm)?;
+        let draws = [(renderer.quad(&bc1::quad()).map_err(gxm)?, texture)];
+        for _ in 0..frames {
+            renderer.timed_frame(programs, &draws).map_err(gxm)?;
+        }
+        let frame = renderer.finish();
+        renderer.release();
+        write_ppm(frame_ppm, &frame)?;
+        Ok(format!(
+            "\"kind\":\"bc1\",\"frames\":{frames},\"frame\":\"{frame_ppm}\""
         ))
     }
 
