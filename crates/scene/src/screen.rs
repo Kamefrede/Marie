@@ -305,9 +305,11 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 } else {
                     0.0
                 };
+                // The PC truncates the knob's travel to whole SVG px (dialog-19's run: 4 of 4 sound knobs).
+                let travel = (along * (width - bar)).floor();
                 let centre = Transform {
                     scale: [1.0; 2],
-                    offset: [along.mul_add(width - bar, x + bar / 2.0), y + height / 2.0],
+                    offset: [x + bar / 2.0 + travel, y + height / 2.0],
                 };
                 let first = self.placed.len();
                 self.node(used, then(at, centre), opacity, clock);
@@ -490,14 +492,14 @@ mod tests {
         </svg>";
 
     /// A slider's knob, loose in the page and centred on 0,0, leaves the page's corner and centres on the value's place:
-    /// the knob's centre runs from half a knob inside the left end to half a knob inside the right.
+    /// the knob's centre runs from half a knob inside the left end to half a knob inside the right, in whole SVG px.
     #[test]
     fn a_slider_draws_its_knob_at_its_value_and_never_at_the_corner() {
         let screen = format::screen::parse(
             "<svg width='640px' height='360px'><g transform='scale(0.5)'>
             <defs><image id='knob' x='-10' y='-10' width='20' height='20' xlink:href='./knob.png'/></defs>
             <use id='v_knob_normal' xlink:href='#knob'/>
-            <ui:scrollbar id='v_vol' x='100' y='200' width='420' height='40' min='0' max='100' page='10' bar='20'
+            <ui:scrollbar id='v_vol' x='100' y='200' width='477' height='40' min='0' max='100' page='10' bar='20'
               slider-normal='v_knob_normal'/>
             </g></svg>",
         )
@@ -514,8 +516,9 @@ mod tests {
             .collect::<Vec<_>>()
         };
         assert_eq!(knob(0.0), [([50.0, 105.0, 60.0, 115.0], Some("v_vol"))]);
-        assert_eq!(knob(50.0), [([150.0, 105.0, 160.0, 115.0], Some("v_vol"))]);
-        assert_eq!(knob(250.0), [([250.0, 105.0, 260.0, 115.0], Some("v_vol"))]);
+        assert_eq!(knob(45.0), [([152.5, 105.0, 162.5, 115.0], Some("v_vol"))]);
+        assert_eq!(knob(50.0), [([164.0, 105.0, 174.0, 115.0], Some("v_vol"))]);
+        assert_eq!(knob(250.0), [([278.5, 105.0, 288.5, 115.0], Some("v_vol"))]);
     }
 
     #[test]

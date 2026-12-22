@@ -36,9 +36,10 @@ const DEFAULTS: [(&str, &str); 25] = [
     ("SystemVoice", "0"),
 ];
 
-/// The voice page's 27 boxes, `chara01_chk` on, by ours: the PC keeps each in a script global `g_cv<nn>` whose
-/// values are unread. Each is on until the player turns it off.
-pub const CHARAS: [&str; 27] = [
+/// The voice page's boxes with a character, `chara01_chk` on: data4's `malie.ini [CONFIG]` names 22, and the PC draws
+/// only those (dialog-19's run). The PC keeps each in a script global `g_cv<nn>` whose values are unread; ours are on
+/// until the player turns them off.
+pub const CHARAS: [&str; 22] = [
     "Voice/CHARA01",
     "Voice/CHARA02",
     "Voice/CHARA03",
@@ -61,11 +62,6 @@ pub const CHARAS: [&str; 27] = [
     "Voice/CHARA20",
     "Voice/CHARA21",
     "Voice/CHARA22",
-    "Voice/CHARA23",
-    "Voice/CHARA24",
-    "Voice/CHARA25",
-    "Voice/CHARA26",
-    "Voice/CHARA27",
 ];
 
 /// Item `key`'s value: the player's, else the default; an unknown key reads empty.

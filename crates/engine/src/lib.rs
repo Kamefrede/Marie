@@ -2099,9 +2099,9 @@ impl<'a> Engine<'a> {
             }
             Some(menu::Command::Save) => self.open_file(file_screen::Mode::Save, time),
             Some(menu::Command::Load) => self.open_file(file_screen::Mode::Load, time),
-            // How the PC brings Config in is unread: it shows at once, on the text page.
+            // How the PC brings Config in is unread: it shows at once, on the game page, the first the PC reads (dialog-19).
             Some(menu::Command::Config) => {
-                self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Text));
+                self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Game));
             }
             Some(menu::Command::QSave) => self.quick = Some(Quick::Save),
             Some(menu::Command::QLoad) => self.quick = Some(Quick::Ask),

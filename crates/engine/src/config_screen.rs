@@ -108,6 +108,11 @@ fn chara(id: &str) -> Option<&'static str> {
     config::CHARAS.get(number.checked_sub(1)?).copied()
 }
 
+/// Whether `id` is a voice page box with no character: the PC does not draw it.
+fn no_character(id: &str) -> bool {
+    id.starts_with("chara") && id.ends_with("_chk") && chara(id).is_none()
+}
+
 /// The Config item slider `id` (`<item>_vol`) sets.
 fn slider(id: &str) -> Option<&'static str> {
     Some(match id.strip_suffix("_vol")? {
@@ -289,9 +294,8 @@ impl ConfigScreen {
         &self.drawn
     }
 
-    /// Loads what `time` shows and returns, over a black base, the frame's background, the page (the page replaced
-    /// crossfading under it) and the frame's tabs and close,
-    /// each option in the state `system` gives it. Failures join `missing` once.
+    /// Loads what `time` shows and returns, over a black base, the whole frame, then the page (the page replaced
+    /// crossfading under it), each option in the state `system` gives it. Failures join `missing` once.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -323,9 +327,6 @@ impl ConfigScreen {
             )]
             slider(id).map(|key| config::int(system, key) as f32)
         };
-        let (buttons, background): (Vec<_>, Vec<_>) = frame_placed
-            .iter()
-            .partition(|placed| placed.button.is_some());
         let pages: Vec<_> = old
             .into_iter()
             .chain([(self.page, alpha)])
@@ -338,15 +339,14 @@ impl ConfigScreen {
                 ))
             })
             .collect();
-        // The PC's order (dialog-17's look on the real game): the frame's opaque background, the page over it, then
-        // the tabs and close.
-        let groups = std::iter::once((frame_dialog, background, 1.0))
+        // The PC's draw list (dialog-19's run, all four pages): the whole frame, its close and tabs included, then the
+        // page over it.
+        let groups = std::iter::once((frame_dialog, frame_placed.iter().collect::<Vec<_>>(), 1.0))
             .chain(
                 pages
                     .iter()
                     .map(|(dialog, placed, alpha)| (*dialog, placed.iter().collect(), *alpha)),
-            )
-            .chain([(frame_dialog, buttons, 1.0)]);
+            );
         // The screen's black base, as the Save screen has: no story shows at the page's edges.
         let mut layers = vec![black()];
         let mut loading = false;
@@ -355,6 +355,9 @@ impl ConfigScreen {
                 let Paint::Picture(href) = placed.paint else {
                     continue;
                 };
+                if placed.button.is_some_and(no_character) {
+                    continue;
+                }
                 match pictures.screen_picture(&dialog.picture(href)) {
                     Ok(Some(picture)) => layers.push(layer(
                         placed,
@@ -496,16 +499,16 @@ mod tests {
             .collect()
     }
 
-    /// The PC's order: black, the frame's background, the page, then the tabs and close; a page still loading keeps
-    /// the last whole frame.
+    /// The PC's order: black, the whole frame with its tabs and close, then the page; a page still loading keeps the
+    /// last whole frame.
     #[test]
-    fn the_page_draws_between_the_frame_and_its_buttons_over_black() {
+    fn the_page_draws_over_the_whole_frame_over_black() {
         let mut screen = ConfigScreen::new(Page::Text);
         let system = System::default();
         let mut missing = Vec::new();
         let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
         // The slider's knob draws once, in the page, at its value, and never at the page's corner.
-        assert_eq!(shades(&layers), [0, 1, 2, 3, 3, 3, 3, 3, 3, 3]);
+        assert_eq!(shades(&layers), [0, 1, 3, 3, 3, 2, 3, 3, 3, 3]);
         assert!(missing.is_empty(), "{missing:?}");
 
         screen.input(1, centre(51.0, 0.0, 286.0, 68.0));
@@ -539,7 +542,8 @@ mod tests {
             );
         }
         assert!(screen.checked(&system, "chara01_chk"));
-        assert!(screen.checked(&system, "chara27_chk"));
+        assert!(screen.checked(&system, "chara22_chk"));
+        assert!(no_character("chara23_chk") && !no_character("chara22_chk"));
 
         let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
