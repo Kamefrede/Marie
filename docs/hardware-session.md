@@ -98,6 +98,21 @@ Run any play segment with `grains.txt` in its folder, then `python3 -I evidence/
 after its first second: process time 30.00 fps (29.97-30.03), 2.871 grains a frame (2.85-2.89, the sound card's own clock), and 0
 drawn frames more than one frame late outside loads. Before the fix the Vita drew 6,170 frames within 167 s (hw-proto-run1).
 
+## A play segment: movie check (row 98), new
+
+Any segment that plays a movie writes `out/movies.csv`: per frame and playing movie, the clock, the packet count it asks for, the
+shown count, the taken frame's timestamp, the takes and the GPU wait before a second take. Take `FIRST_MS` from `tty.txt`'s
+`marie: movie <name> first frame ... at FIRST_MS ms`, then run `python3 -I evidence/frame-pace-14/scripts/movie_frames.py <run>/out
+FIRST_MS`, and for `mv_11` (it loops) `python3 -I evidence/frame-pace-14/scripts/loop.py <run>/out FIRST_MS`. The pass mark:
+
+- lead (file time minus clock) 0 to 34 ms on every take after the first second; Vita3K gave +34 on 120 of 120 `mv_03` takes
+  from a late save, +17 at first boot on `mv_01e`;
+- a movie played once holds its last packet (`mv_03`: file 5,967 ms) and ends `end ok`;
+- `mv_11`'s rounds 6,033 ms, one frame either way (Vita3K, one run alone: 6,033-6,100), no frame without video at a seam
+  (`evidence/frame-pace-14/scripts/seam.py <run>/out`);
+- GPU waits before an empty second take (rows with `takes` 1 and `gpu_wait_us` above 0): a handful per movie, not one a frame;
+  read the median `gpu_wait_us` of the two-take frames, the hardware cost Vita3K cannot give.
+
 ## A play segment: suspend and resume (row 98), new
 
 vita-agent cannot suspend the Vita (its `system poweroff` is a full power-off, `screen off` does not suspend), so this one step is
