@@ -2079,9 +2079,10 @@ fn same_start(pc: (&str, &Path), marie: (&str, &Path), partial: bool) -> Result<
 const UNANCHORED: [&str; 2] = ["_ms_pause", "_ms_page"];
 
 /// The calls both sides made, matched as their longest common subsequence by name, less [`UNANCHORED`], with the window
-/// fades between them ([`window_anchors`]).
+/// fades and sweep starts between them ([`timed_anchors`]).
 fn anchors(pc_calls: &[PcCall], marie_calls: &[(String, i64, String)]) -> Vec<Anchor> {
-    let anchoring = |name: &String| !UNANCHORED.contains(&name.as_str()) && name != WINDOW;
+    let anchoring =
+        |name: &String| !UNANCHORED.contains(&name.as_str()) && !TIMED.contains(&name.as_str());
     let pc: Vec<(usize, &PcCall)> = pc_calls
         .iter()
         .enumerate()
@@ -2125,51 +2126,58 @@ fn anchors(pc_calls: &[PcCall], marie_calls: &[(String, i64, String)]) -> Vec<An
             j += 1;
         }
     }
-    window_anchors(pc_calls, marie_calls, out)
+    timed_anchors(pc_calls, marie_calls, out)
 }
 
-/// `calls`, the PC's call indices with their anchors, with the window fades added between them. A PC window fade pairs
-/// with marie's between the same two call anchors, the one nearest the time the anchor before gives it. Window fades
-/// stay out of the name match: marie traces a show after the frame's later calls (`_ms_page`), the PC before them,
-/// and the shifted match moved every later anchor (window-fade-7: 6,010 spans to 13,165).
-fn window_anchors(
+/// The anchors paired by time rather than by name ([`timed_anchors`]): window fades and sweep starts.
+const TIMED: [&str; 2] = [WINDOW, SWEEP];
+
+/// `calls`, the PC's call indices with their anchors, with the window fades and sweep starts added between them. A PC
+/// window fade or sweep start pairs with marie's of its kind between the same two call anchors, the one nearest the
+/// time the anchor before gives it, and in order. Both stay out of the name match: marie traces a show after the
+/// frame's later calls (`_ms_page`), the PC before them, and the shifted match moved every later anchor (window-fade-7:
+/// 6,010 spans to 13,165); the PC logs a 0 ms `<cg>`'s sweep before the calls of its frame that are timed after the
+/// tick, marie after them, and the match paired the PC's masked change after it with marie's 0 ms sweep
+/// (layer-camera-20: 92 and 131 spans in `r_6_6_i`'s 53,800-54,600 and 148,150-148,900).
+fn timed_anchors(
     pc: &[PcCall],
     marie: &[(String, i64, String)],
     calls: Vec<(usize, Anchor)>,
 ) -> Vec<Anchor> {
-    let marie_windows: Vec<&(String, i64, String)> =
-        marie.iter().filter(|call| call.0 == WINDOW).collect();
-    let mut taken = 0;
+    let marie_timed = TIMED.map(|name| -> Vec<&(String, i64, String)> {
+        marie.iter().filter(|call| call.0 == name).collect()
+    });
+    let mut taken = [0; TIMED.len()];
     let mut out: Vec<Anchor> = Vec::new();
     let mut calls = calls.into_iter().peekable();
     for (index, call) in pc.iter().enumerate() {
         while let Some((_, anchor)) = calls.next_if(|(at, _)| *at < index) {
             out.push(anchor);
         }
-        if call.name != WINDOW {
+        let Some(kind) = TIMED.iter().position(|name| *name == call.name) else {
             continue;
-        }
+        };
         let Some(latest) = out.last() else {
             continue;
         };
         let until = calls.peek().map_or(i64::MAX, |(_, next)| next.marie_us);
         let estimate = call.us - latest.pc_us + latest.marie_us;
-        let nearest = marie_windows
+        let nearest = marie_timed[kind]
             .iter()
             .enumerate()
-            .skip(taken)
-            .filter(|(_, window)| (latest.marie_us..=until).contains(&window.1))
-            .min_by_key(|(_, window)| (window.1 - estimate).abs());
-        let Some((at, window)) = nearest else {
+            .skip(taken[kind])
+            .filter(|(_, timed)| (latest.marie_us..=until).contains(&timed.1))
+            .min_by_key(|(_, timed)| (timed.1 - estimate).abs());
+        let Some((at, timed)) = nearest else {
             continue;
         };
-        taken = at + 1;
+        taken[kind] = at + 1;
         out.push(Anchor {
             pc_us: call.us,
             pc_frame: call.frame,
-            marie_us: window.1,
-            label: window.2.clone(),
-            window: true,
+            marie_us: timed.1,
+            label: timed.2.clone(),
+            window: call.name == WINDOW,
         });
     }
     out.extend(calls.map(|(_, anchor)| anchor));
@@ -5328,6 +5336,55 @@ mod tests {
                 ("_ms_page", 1_400_000),
             ]
         );
+    }
+
+    /// A 0 ms `<cg>` and the masked one after it (layer-camera-20, `r_6_6_i` at 53,900): the PC logs the first's sweep
+    /// before its frame's `_ms_clear`, timed at the pass after the tick, and marie after it. Each PC sweep pairs with
+    /// marie's in order, the masked change's with marie's masked one.
+    #[test]
+    fn two_sweeps_in_a_row_pair_in_order() {
+        let pc = write(
+            "two-sweeps-pc.jsonl",
+            &[
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1000}"#,
+                r#"{"ev":"script_call","name":"_ms_clear"}"#,
+                r#"{"ev":"mask_tick","frame":2,"ms":1030,"clock":1020,"start":1020,"progress":0}"#,
+                r#"{"ev":"tween_tick","frame":2,"ms":1030,"base":1010,"now":5}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":1033}"#,
+                r#"{"ev":"tween_build","frame":3,"ms":1050,"target":"0x4","start":0,"end":300,"window":"0x4"}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":1050}"#,
+                r#"{"ev":"mask_tick","frame":4,"ms":1370,"clock":1367,"start":1367,"progress":0}"#,
+                r#"{"ev":"dl_frame","frame":4,"ms":1370}"#,
+                r#"{"ev":"mask_tick","frame":5,"ms":1387,"clock":1384,"start":1367,"progress":0.06}"#,
+                r#"{"ev":"dl_frame","frame":5,"ms":1387}"#,
+                r#"{"ev":"script_call","name":"MALIE_WAIT"}"#,
+                r#"{"ev":"dl_frame","frame":6,"ms":1700}"#,
+            ],
+        );
+        let marie = write(
+            "two-sweeps-marie.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"scene"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"_ms_out"}"#,
+                r#"{"seq":2,"t":33,"f":1,"k":"call","name":"_ms_clear"}"#,
+                r#"{"seq":3,"t":33,"f":1,"k":"sweep","start_us":33333}"#,
+                r#"{"seq":4,"t":66,"f":2,"k":"window","start_us":66666,"shown":false}"#,
+                r#"{"seq":5,"t":66,"f":2,"k":"sweep","start_us":383333}"#,
+                r#"{"seq":6,"t":700,"f":21,"k":"call","name":"MALIE_WAIT"}"#,
+            ],
+        );
+        let PcRun {
+            calls: pc_calls, ..
+        } = read_pc(&pc).unwrap_or_default();
+        let found = anchors(&pc_calls, &read_marie_calls(&marie).unwrap_or_default().1);
+        let sweeps: Vec<(i64, i64)> = found
+            .iter()
+            .filter(|anchor| [1_020_000, 1_367_000].contains(&anchor.pc_us))
+            .map(|anchor| (anchor.pc_us, anchor.marie_us))
+            .collect();
+        assert_eq!(sweeps, [(1_020_000, 33_333), (1_367_000, 383_333)]);
     }
 
     /// A window hide the PC builds after loading the next pictures (window-fade-6: 118 ms after the anchor before it,

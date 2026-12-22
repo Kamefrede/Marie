@@ -279,6 +279,10 @@ The anchors are script calls, dialog calls, sweep starts, window fades and the `
 tag pairs by all its attributes, so the PC's `<layer>` tags a `<char>` or `<cg>` makes pair with nothing. Each tag's tween
 keeps its time since its own tag: the PC's decode hold on a `<layer>` (151 ms in re_9_9_f) and its late end of a `<wait>`
 (4 ms before r_6_6_i's `<shake>`) are machine time, not behaviour (layer-camera-11).
+Sweep starts and window fades pair by time, not by name: each PC one takes marie's of its kind between the same two
+call anchors, the one nearest the time the anchor before gives it, in order. The PC logs a 0 ms `<cg>`'s sweep before
+the calls of its frame timed after the tick, marie after them, and the name match paired the masked change after it
+with marie's 0 ms sweep (layer-camera-21: r_6_6_i 53,800-54,600 ms 92 -> 4 spans, 148,150-148,900 ms 131 -> 1).
 A `<layer>` tag with a `time` is a tween on the reveal clock `now`: the PC starts it at the `now` of the last frame
 presented before the tag (8 of 8 `<layerwait>`s after one wait from it), so the diff times the tag there, on the median
 `clock - now` plus the pass lag. A frame the PC presents inside a `<layer src>` load latches `now` 16-18 ms after its
