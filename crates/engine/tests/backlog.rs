@@ -1,5 +1,5 @@
-//! The backlog's record: each segment `_ms_out` shows files one entry with the page's speaker, the current one too; the
-//! log holds the PC's 32 entries, travels in a save and empties at a label's start.
+//! The backlog's record: each page's `_ms_clear` files one entry, the whole page with its speaker, and the page still
+//! showing has none yet; the log holds the PC's 32 entries, travels in a save and empties at a label's start.
 
 use engine::backlog::{CAP, Entry};
 use engine::{Engine, MaskError, Pictures};
@@ -167,31 +167,23 @@ fn read_to_end(engine: &mut Engine) {
     panic!("the script never ended");
 }
 
+/// reader-1: three PC runs opened the backlog at a page's first pause; each laid out one entry, the page before.
 #[test]
-fn each_segment_shown_files_one_entry_with_its_speaker_and_voice() {
+fn a_page_files_one_entry_at_its_clear_with_its_speaker_and_voice() {
     let exec = exec(1);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
-    let first = Entry {
+    assert_eq!(entries(&engine), [], "the page showing is not in the log");
+
+    read_to_end(&mut engine);
+    let page = Entry {
         messages: vec![0],
-        records: (0, 1),
+        records: (0, 2),
         speaker: Some("A".into()),
         voices: vec!["v".into()],
     };
-    assert_eq!(
-        entries(&engine),
-        std::slice::from_ref(&first),
-        "the current segment is in the log"
-    );
-
-    read_to_end(&mut engine);
-    let second = Entry {
-        records: (1, 2),
-        voices: Vec::new(),
-        ..first.clone()
-    };
-    assert_eq!(entries(&engine), [first, second]);
+    assert_eq!(entries(&engine), [page]);
 }
 
 /// A page skip passes starts no voice, yet the log keeps it, so the backlog can replay it.
@@ -216,14 +208,14 @@ fn a_skipped_page_files_the_same_entry_as_a_read_one() {
 }
 
 #[test]
-fn the_log_keeps_the_last_32_segments() {
-    let exec = exec(20);
+fn the_log_keeps_the_last_32_pages() {
+    let exec = exec(40);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     read_to_end(&mut engine);
     let log = entries(&engine);
     assert_eq!(log.len(), CAP);
-    assert_eq!(log.last().map(|entry| entry.records), Some((1, 2)));
+    assert_eq!(log.last().map(|entry| entry.records), Some((0, 2)));
 }
 
 /// Steps to the next point a save can be taken at: a key wait with its segment whole.
@@ -267,7 +259,7 @@ fn a_quick_load_gives_back_the_log_as_at_the_quick_save() {
     to_save_point(&mut engine);
     past_waits(&mut engine, 2);
     let saved = entries(&engine);
-    assert_eq!(saved.len(), 3);
+    assert_eq!(saved.len(), 1);
     let mut store = store();
     let quick = Slot {
         kind: Kind::Quick,
@@ -276,20 +268,20 @@ fn a_quick_load_gives_back_the_log_as_at_the_quick_save() {
     engine.save_slot(&mut store, quick).unwrap();
 
     past_waits(&mut engine, 3);
-    assert_eq!(entries(&engine).len(), 6);
+    assert_eq!(entries(&engine).len(), 2);
     engine.load_slot(&store, quick, &mut NoPictures).unwrap();
     assert_eq!(entries(&engine), saved);
     for _ in 0..20 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
     }
-    assert_eq!(
-        entries(&engine),
-        saved,
-        "the restored segment is filed once"
-    );
+    assert_eq!(entries(&engine), saved, "the restore files nothing");
 
-    past_waits(&mut engine, 1);
-    assert_eq!(entries(&engine).len(), 4, "the next segment files after it");
+    past_waits(&mut engine, 2);
+    assert_eq!(
+        entries(&engine).len(),
+        2,
+        "the next page files at its clear"
+    );
 }
 
 /// The PC's log comes back from its save after a restart too, so every slot holds it: the auto save and the ten
@@ -320,11 +312,11 @@ fn a_load_in_a_fresh_engine_shows_the_saved_log_from_every_slot_kind() {
 
 #[test]
 fn a_full_log_adds_its_entries_to_a_slot() {
-    let exec = exec(20);
+    let exec = exec(40);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = engine::Mode::Play;
     to_save_point(&mut engine);
-    past_waits(&mut engine, 39);
+    past_waits(&mut engine, 70);
     let full = engine.save().unwrap();
     assert_eq!(full.log.len(), CAP);
     let mut bare = full.clone();
@@ -342,7 +334,9 @@ fn a_full_log_adds_its_entries_to_a_slot() {
 fn a_save_whose_log_names_a_message_outside_the_script_does_not_load() {
     let exec = exec(2);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
     to_save_point(&mut engine);
+    past_waits(&mut engine, 2);
     let mut save = engine.save().unwrap();
     save.log[0].messages = vec![9];
     let error = engine.load(save, &mut NoPictures).unwrap_err();
@@ -374,18 +368,20 @@ fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::Bac
     texts
 }
 
-/// At the second segment's page wait of [`exec`]'s one page.
+/// At the second segment's page wait of [`exec`]'s second page, the first page filed.
 fn at_second_wait(exec: &Exec) -> Engine<'_> {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = engine::Mode::Play;
     for _ in 0..20 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
     }
-    engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
-    for _ in 0..20 {
-        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    for _ in 0..3 {
+        engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
+        for _ in 0..20 {
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
     }
-    assert_eq!(entries(&engine).len(), 2);
+    assert_eq!(entries(&engine).len(), 1);
     engine.audio.clear();
     engine
 }
@@ -396,8 +392,8 @@ fn input(engine: &mut Engine<'_>, input: engine::Input) -> Vec<engine::Audio> {
 }
 
 #[test]
-fn up_at_a_page_wait_opens_the_backlog_on_each_segment_and_escape_closes_it() {
-    let exec = exec(1);
+fn up_at_a_page_wait_opens_the_backlog_on_each_page_and_escape_closes_it() {
+    let exec = exec(2);
     let mut engine = at_second_wait(&exec);
     assert!(
         input(&mut engine, engine::Input::Back).is_empty(),
@@ -405,7 +401,11 @@ fn up_at_a_page_wait_opens_the_backlog_on_each_segment_and_escape_closes_it() {
     );
     let texts = lay_out_backlog(&mut engine, &exec);
     let letters: Vec<usize> = texts.iter().map(|text| text.items.len()).collect();
-    assert_eq!(letters, [1, 1], "one letter a segment, not the page so far");
+    assert_eq!(
+        letters,
+        [2],
+        "the page filed whole, the page showing not yet"
+    );
     assert_eq!(texts[0].name.as_deref(), Some("A"));
     assert!(engine.backlog_wanted().is_none(), "handed back once");
     assert!(matches!(
@@ -434,7 +434,7 @@ fn up_at_a_page_wait_opens_the_backlog_on_each_segment_and_escape_closes_it() {
 
 #[test]
 fn the_backlog_takes_no_input_until_the_platform_hands_its_heights_back() {
-    let exec = exec(1);
+    let exec = exec(2);
     let mut engine = at_second_wait(&exec);
     input(&mut engine, engine::Input::Back);
     assert!(
@@ -512,7 +512,7 @@ fn overlap(engine: &Engine<'_>) -> Option<(bool, scene::Micros, bool)> {
 
 #[test]
 fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out() {
-    let exec = exec(1);
+    let exec = exec(2);
     let mut engine = at_second_wait(&exec);
     let mut pictures = BacklogPictures { loading: None };
     input(&mut engine, engine::Input::Back);
@@ -558,8 +558,8 @@ fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out()
             scene::Content::Backlog { entries, shift } => Some((entries.clone(), *shift)),
             _ => None,
         });
-    // Both entries, the first at the view's top: 98 SVG px, 78.4 on the page, 75.5 on the display.
-    assert_eq!(entries, Some((0..2, 78.4 * 960.0 / 1024.0 + 2.0)));
+    // The one entry at the view's top: 98 SVG px, 78.4 on the page, 75.5 on the display.
+    assert_eq!(entries, Some((0..1, 78.4 * 960.0 / 1024.0 + 2.0)));
     assert!(
         input(&mut engine, engine::Input::Cancel).is_empty(),
         "no input under the open's crossfade"
@@ -592,7 +592,7 @@ fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out()
 
 #[test]
 fn a_backlog_still_loading_shows_nothing_and_takes_no_input() {
-    let exec = exec(1);
+    let exec = exec(2);
     let mut engine = at_second_wait(&exec);
     let mut pictures = BacklogPictures {
         loading: Some("knob_bl"),
@@ -615,12 +615,12 @@ fn a_backlog_still_loading_shows_nothing_and_takes_no_input() {
     assert_eq!(overlap(&engine), Some((false, 300_000, false)));
 }
 
-/// [`exec`]'s six pages read to the last segment's wait, the backlog open on its 12 entries, 64 SVG px each, and its
-/// open's sweep over.
+/// [`exec`]'s thirteen pages read to the last page's first wait, the backlog open on its 12 entries, 64 SVG px each, and
+/// its open's sweep over.
 fn twelve_open(exec: &Exec) -> (Engine<'_>, BacklogPictures) {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = engine::Mode::Play;
-    for _ in 0..20 {
+    for _ in 0..40 {
         for _ in 0..20 {
             engine.step(&mut Ignore, &mut NoPictures).unwrap();
         }
@@ -656,7 +656,7 @@ fn at(page: [f32; 2]) -> [f32; 2] {
 
 #[test]
 fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
-    let exec = exec(6);
+    let exec = exec(13);
     let (mut engine, mut pictures) = twelve_open(&exec);
     // 12 entries of 51.2 page px in a 458.4 px view: at the end, 3 to 11 drawn, 8 of them whole.
     assert_eq!(view(&engine), Some(3..12));
@@ -697,7 +697,7 @@ fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
 
 #[test]
 fn clicks_beside_an_entrys_text_play_nothing_as_on_the_pc() {
-    let exec = exec(6);
+    let exec = exec(13);
     let (mut engine, mut pictures) = twelve_open(&exec);
     let [x, y] = at([932.8, 90.0]);
     input(&mut engine, engine::Input::Press { x, y });
@@ -737,7 +737,7 @@ fn clicks_beside_an_entrys_text_play_nothing_as_on_the_pc() {
 /// press; an entry without a voice plays nothing; the close lets the voice play on.
 #[test]
 fn the_backlog_replays_an_entrys_voice_and_its_close_lets_it_play_on() {
-    let exec = exec(6);
+    let exec = exec(13);
     let (mut engine, mut pictures) = twelve_open(&exec);
     let voices = |audio: Vec<engine::Audio>| -> Vec<String> {
         audio
@@ -751,8 +751,8 @@ fn the_backlog_replays_an_entrys_voice_and_its_close_lets_it_play_on() {
     };
     assert_eq!(
         voices(input(&mut engine, engine::Input::Confirm)),
-        [""; 0],
-        "the last entry has no voice"
+        ["v"],
+        "the last entry's voice"
     );
     input(&mut engine, engine::Input::Back);
     assert_eq!(voices(input(&mut engine, engine::Input::Confirm)), ["v"]);
@@ -769,7 +769,7 @@ fn the_backlog_replays_an_entrys_voice_and_its_close_lets_it_play_on() {
 
 #[test]
 fn every_open_but_the_first_scrolls_the_last_item_into_view_by_its_rect() {
-    let exec = exec(6);
+    let exec = exec(13);
     let (mut engine, mut pictures) = twelve_open(&exec);
     assert_eq!(view(&engine), Some(3..12), "the first open: the list's end");
     input(&mut engine, engine::Input::Cancel);
@@ -786,7 +786,7 @@ fn every_open_but_the_first_scrolls_the_last_item_into_view_by_its_rect() {
 /// The PC's reopen after a quick load (backlog-10 f4232) is a later open too: 464, not 466.
 #[test]
 fn a_load_does_not_make_the_next_open_the_first_again() {
-    let exec = exec(6);
+    let exec = exec(13);
     let (mut engine, mut pictures) = twelve_open(&exec);
     input(&mut engine, engine::Input::Cancel);
     step(&mut engine, &mut pictures, 14);

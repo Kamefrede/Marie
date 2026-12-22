@@ -25,6 +25,8 @@
 //! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
 //! back and writes `change-N.ppm`; a normal run skips both.
 
+#[cfg(any(target_os = "vita", test))]
+mod repeat;
 #[cfg(target_os = "vita")]
 mod sound;
 #[cfg(any(target_os = "vita", test))]
@@ -1566,6 +1568,11 @@ mod vita {
         controls: Option<Controls>,
         last: Sample,
         script: Vec<(u64, Input)>,
+        /// The held D-pad button's repeat, timed from `started`.
+        repeat: crate::repeat::Repeat,
+        started: std::time::Instant,
+        /// Whether the system confirms on Circle, as a Japanese Vita does: Cross and Circle swap.
+        circle_confirms: bool,
     }
 
     impl Player {
@@ -1588,16 +1595,23 @@ mod vita {
             let controls = Controls::start()
                 .inspect_err(|error| log(&format!("marie: no pad or touch: {error}")))
                 .ok();
+            let circle_confirms = platform_vita::circle_confirms()
+                .inspect_err(|error| log(&format!("marie: enter button: {error}")))
+                .unwrap_or(false);
             Ok(Self {
                 controls,
                 last: Sample::default(),
                 script,
+                repeat: crate::repeat::Repeat::default(),
+                started: std::time::Instant::now(),
+                circle_confirms,
             })
         }
 
-        /// The inputs before frame `frame`'s step. The pad follows research/controls.md's Western map: Cross
-        /// confirms and advances, Up and Left move the focus or choice cursor back, Down and Right forward. A finger
-        /// on the front panel hovers, so the button under it lights, and lifting it taps where it last was.
+        /// The inputs before frame `frame`'s step. The pad follows research/controls.md's map: Cross confirms and
+        /// advances, Circle cancels (the two swap where the system confirms on Circle), Up and Left move the focus or
+        /// choice cursor back, Down and Right forward, and a held D-pad button repeats as the PC's pad poller does. A
+        /// finger on the front panel hovers, so the button under it lights, and lifting it taps where it last was.
         fn inputs(&mut self, frame: u64) -> Vec<Input> {
             let mut inputs: Vec<Input> = self
                 .script
@@ -1616,10 +1630,15 @@ mod vita {
                 }
             };
             let pressed = now.buttons.pressed_since(self.last.buttons);
-            if pressed.has(Buttons::CROSS) {
+            let (confirm, cancel) = if self.circle_confirms {
+                (Buttons::CIRCLE, Buttons::CROSS)
+            } else {
+                (Buttons::CROSS, Buttons::CIRCLE)
+            };
+            if pressed.has(confirm) {
                 inputs.push(Input::Confirm);
             }
-            if pressed.has(Buttons::CIRCLE) {
+            if pressed.has(cancel) {
                 inputs.push(Input::Cancel);
             }
             if pressed.has(Buttons::TRIANGLE) {
@@ -1636,6 +1655,19 @@ mod vita {
             }
             if pressed.has(Buttons::RIGHT) {
                 inputs.push(Input::Right);
+            }
+            let dpad = Buttons::UP.0 | Buttons::DOWN.0 | Buttons::LEFT.0 | Buttons::RIGHT.0;
+            let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let repeated = self
+                .repeat
+                .sample(now_ms, now.buttons.0 & dpad, pressed.0 & dpad)
+                .map(Buttons);
+            match repeated {
+                Some(Buttons::UP) => inputs.push(Input::Back),
+                Some(Buttons::DOWN) => inputs.push(Input::Forward),
+                Some(Buttons::LEFT) => inputs.push(Input::Left),
+                Some(Buttons::RIGHT) => inputs.push(Input::Right),
+                _ => {}
             }
             // R is the Vita's skip button (research/controls.md), standing in for the PC's Shift+Ctrl.
             // L and R also turn a paged screen's page; each screen takes only the inputs it knows.

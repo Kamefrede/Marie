@@ -27,7 +27,7 @@ pub use gxm::{
     DrawProbe, Filter, ProgramsId, QuadId, Renderer, TexelFormat, TextureId, TextureMemory,
     flipped_at,
 };
-pub use input::{Buttons, Controls, Sample};
+pub use input::{Buttons, Controls, Sample, circle_confirms};
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
 pub use memory::{Free, free_memory};
 pub use movie::{AudioFormat, AudioReport, Movie, VideoFrame};

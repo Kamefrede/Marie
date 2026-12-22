@@ -301,7 +301,7 @@ caption: run A's record for row 1's label holds the caption `1` (`tools extra-li
 | Fact | Value | Source |
 |---|---|---|
 | Elements | `bl_close_btn` 916,40 225×45; `ui:custom` `log` 1026×573, `name` 118,98 157×573, `message` 275,98 869×573; `slider_sb` 1159,98 14×573 (0-100, page 10, not a tabstop) | `inv-data4.txt` |
-| Entries | one a segment, ring of 32; a save holds them and a load gives them back, a label's start empties them | "The backlog's record" |
+| Entries | one a page, filed whole at its `_ms_clear` (reader-1), ring of 32; a save holds them and a load gives them back, a label's start empties them | "The backlog's record" |
 | Voice replay per entry, read colour | replay by entry read and run (backlog-14: click, Return, keys, marks); read colour unread | "The backlog's voice replay and marks, run" |
 
 ## Dialogs (`messagebox/`)

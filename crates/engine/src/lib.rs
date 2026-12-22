@@ -3335,8 +3335,13 @@ impl<'a> Engine<'a> {
         self.page_ends.push(self.page_records);
     }
 
-    /// `_ms_clear`: the page, its speaker and its reveal empty, and the platform gets the page.
+    /// `_ms_clear`: the page files its backlog entry, whole, with its speaker (`0x61f1a0` calls `0x652530`; reader-1:
+    /// three PC runs opened the backlog at a page's first pause and laid out only the page before it, one entry), then
+    /// the page, its speaker and its reveal empty, and the platform gets the page.
     fn clear_page(&mut self) {
+        self.run
+            .backlog
+            .file(&self.page, (0, self.page_records), self.speaker.as_deref());
         self.speaker = None;
         self.voice_slot = None;
         self.page_records = 0;
@@ -3370,9 +3375,6 @@ impl<'a> Engine<'a> {
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;
-        self.run
-            .backlog
-            .file(&self.page, (from, to), self.speaker.as_deref());
         // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
         // a page costs one step, as on the PC.
         let skipped = self.skip.on

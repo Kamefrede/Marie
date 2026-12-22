@@ -3,8 +3,10 @@
 use vitasdk_sys::{
     SCE_CTRL_CIRCLE, SCE_CTRL_CROSS, SCE_CTRL_DOWN, SCE_CTRL_LEFT, SCE_CTRL_LTRIGGER,
     SCE_CTRL_MODE_DIGITAL, SCE_CTRL_RIGHT, SCE_CTRL_RTRIGGER, SCE_CTRL_TRIANGLE, SCE_CTRL_UP,
-    SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START, SceCtrlData, SceTouchData,
-    sceCtrlPeekBufferPositive, sceCtrlSetSamplingMode, sceTouchPeek, sceTouchSetSamplingState,
+    SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE, SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, SCE_TOUCH_PORT_FRONT,
+    SCE_TOUCH_SAMPLING_STATE_START, SceAppUtilBootParam, SceAppUtilInitParam, SceCtrlData,
+    SceTouchData, sceAppUtilInit, sceAppUtilSystemParamGetInt, sceCtrlPeekBufferPositive,
+    sceCtrlSetSamplingMode, sceTouchPeek, sceTouchSetSamplingState,
 };
 
 use crate::{Error, check};
@@ -98,4 +100,26 @@ impl Controls {
             touch,
         })
     }
+}
+
+/// Whether the system confirms on Circle, as Japanese systems do (`SCE_SYSTEM_PARAM_ID_ENTER_BUTTON`): the port swaps
+/// Cross and Circle then (research/controls.md).
+///
+/// # Errors
+/// When `AppUtil` cannot start or the parameter cannot be read.
+pub fn circle_confirms() -> Result<bool, Error> {
+    // SAFETY: both are plain data; all zero is a valid value.
+    let mut init: SceAppUtilInitParam = unsafe { core::mem::zeroed() };
+    // SAFETY: as above.
+    let mut boot: SceAppUtilBootParam = unsafe { core::mem::zeroed() };
+    // SAFETY: each pointer is one writable struct of the type the call takes.
+    check("sceAppUtilInit", unsafe {
+        sceAppUtilInit(&raw mut init, &raw mut boot)
+    })?;
+    let mut value = 0;
+    // SAFETY: `value` is one writable int.
+    check("sceAppUtilSystemParamGetInt", unsafe {
+        sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &raw mut value)
+    })?;
+    Ok(u32::try_from(value) == Ok(SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE))
 }

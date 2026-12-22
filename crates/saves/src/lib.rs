@@ -12,7 +12,7 @@ pub mod slot;
 pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 23;
+pub const VERSION: u32 = 24;
 
 /// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
 #[must_use]
@@ -23,12 +23,12 @@ pub fn loads(prefix: &[u8]) -> bool {
 /// The PC's log is a ring of 32 entries: the 33rd drops the oldest (`0x653040`, `cmp $0x20`).
 pub const LOG_CAP: usize = 32;
 
-/// One backlog entry: a segment as the reader saw it.
+/// One backlog entry: a page as the reader passed it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogEntry {
-    /// The page's message indices up to this segment's end, in arrival order: the text lays out as the page did.
+    /// The page's message indices, in arrival order: the text lays out as the page did.
     pub messages: Vec<u32>,
-    /// The segment's records on its page, the first and one past the last.
+    /// The records filed, the first and one past the last: the whole page, as `_ms_clear` files it.
     pub records: (usize, usize),
     /// Who spoke, message 172's name.
     pub speaker: Option<String>,

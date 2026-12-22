@@ -23,6 +23,7 @@ shacccg = []
 gfx = { path = "../gfx" }
 res = { path = "../res" }
 vitasdk-sys = { version = "0.3.3", features = [
+    "SceAppUtil_stub",
     "SceAudio_stub",
     "SceAudiodec_stub",
     "SceAvPlayer_stub",

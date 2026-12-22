@@ -1,4 +1,4 @@
-//! The backlog's record: one entry a segment, as the PC files it (research/screens.md, "The backlog, drawn and
+//! The backlog's record: one entry a page, filed at its `_ms_clear`, as the PC files it (research/screens.md, "The backlog, drawn and
 //! driven"; "The backlog's record").
 
 use std::collections::VecDeque;
@@ -8,7 +8,7 @@ pub use saves::{LOG_CAP as CAP, LogEntry as Entry};
 #[derive(Debug, Default)]
 pub struct Backlog {
     entries: VecDeque<Entry>,
-    /// Voices started since the last entry was filed: they belong to the next segment shown.
+    /// Voices started since the last entry was filed: they belong to the next page filed.
     voices: Vec<String>,
 }
 
@@ -22,7 +22,7 @@ impl Backlog {
         self.voices.push(name.to_owned());
     }
 
-    /// Files the segment `records` of the page `messages` as shown with `speaker`. An empty segment files nothing, as
+    /// Files the records `records` of the page `messages` with `speaker`. An empty segment files nothing, as
     /// the PC's insert skips an entry with no text (`0x653053`).
     pub(crate) fn file(
         &mut self,

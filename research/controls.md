@@ -154,4 +154,18 @@ The flick classifier (`0x7586c`) takes the dominant axis of the motion between d
 Quick save and quick load stay on the menu's `qsave_btn` and `qload_btn`. Front touch keeps the engine's gestures: tap advances, flicks left, right, up and down give auto, skip, backlog and menu, a 1 s hold turns on auto, and a three-finger tap hides the window.
 
 - **Key repeat.** A held D-pad button repeats as Android repeats a held key: `ACTION_DOWN` again with a growing repeat count, after 400 ms and then every 50 ms, until it goes up or another button goes down. The engine reads only the keycode and the action, so each repeat is one more `WM_KEYDOWN`, and the backlog, save pages and menus move their cursor on each. Android repeats every key, but the other buttons stay one press, one action: a repeating Cross would race through pages.
+- **Hide, run on the PC** (reader-1 `hide1`, `r_1_1_j`, at message 0's page wait, Wine, clock 1; times in trace ms
+  from each input's post). Space (`0x3ec`): `check.ogg` (kind 3, volume 40) and `setFocus 0 PSP_HIDE` at +0 ms, and
+  a 300 ms tween on curve `0x63f280` fades the window out (its frame at alpha 0.70 about 90 ms in). Space again:
+  `check.ogg` and a 300 ms tween on curve `0x640080`, easeOutSine (`b` 1, `c` -1, `d` 300), brings it back. A
+  left click while hidden does the same and is eaten: the page turned only on the next click, 3 s later. Not run:
+  what hides with the window (name, buttons), auto, skip, a voice and the menu while hidden, where it is refused.
+- **The PC's pad repeat** (reader-1, static read of `malie_fabula.exe`). The pad poller `0x4ff890` walks a 6-entry
+  table at `0x7ae1c8` (12 bytes each: button, key, held flag; the table's contents are not read). A newly held button
+  posts `WM_KEYDOWN` with its key and arms a repeat after `(SPI_GETKEYBOARDDELAY + 1) * 250` ms (500 ms when the call
+  fails; Windows' default delay 1 gives 500 too). Only the button pressed last repeats: its key again every
+  `(31 - SPI_GETKEYBOARDSPEED) * 367 / 31 + 33` ms, 33 ms at Windows' default speed 31. The port repeats a held D-pad
+  button by these defaults (`crates/vita-app/src/repeat.rs`); the other buttons stay one press, one action.
+- **Enter button.** The port reads `SCE_SYSTEM_PARAM_ID_ENTER_BUTTON` once at start (`platform_vita::circle_confirms`)
+  and swaps Cross and Circle when the system confirms on Circle.
 - **Skip at unread text.** Skip that reaches an unread page with skip mode 0 (read pages only) set stays on, and so does its indicator, until a key leaves it. This is the engine's behaviour on Android, and the PC's. `System_IsSkipKey` (`0x9d614`) stops passing pages when `MalieSystem_IsEnableSkip` (`0x917c4`) says the label is unread, but nothing on that path clears the flag `MalieSystem_SkipMode_isEnter` (`0x917b0`) reads. Only `MalieSystem_SetSkipMode` writes it, and `MalieSystem_Skip_update` (`0x8fe8c`) shows the indicator while it is set. The click command `0x3f1` sends `0x3fe` first while the flag is set, so the first Return only leaves skip and the second advances. The PC's `malie.exe` keeps the flag set too (its `SetSkipMode` at VA `0x0061a410` has no caller on the unread path), but its click does not touch skip, so Enter advances while skip stays on.
