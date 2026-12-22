@@ -421,7 +421,10 @@ mod tests {
         assert_eq!(slots.len(), cut.len());
         for (slot, tile) in slots.iter().zip(&cut) {
             let expected = (tile.x, tile.y) != (504, 0);
-            assert_eq!(slot.clone(), expected.then(|| reference(&tile.levels, false)));
+            assert_eq!(
+                slot.clone(),
+                expected.then(|| reference(&tile.levels, false))
+            );
         }
     }
 

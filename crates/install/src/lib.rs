@@ -175,8 +175,8 @@ pub fn check(vfs: &Vfs<impl Storage>, jobs: &[Job], out: &Path, threads: usize) 
             ));
         }
         for (n, (slot, tile)) in slots.iter().zip(&cut).enumerate() {
-            let expected =
-                (!level::is_empty(&tile.levels[0])).then(|| level::reference(&tile.levels, job.is_exact()));
+            let expected = (!level::is_empty(&tile.levels[0]))
+                .then(|| level::reference(&tile.levels, job.is_exact()));
             if *slot != expected {
                 return Err(format!("slot {n} differs from the reference decode"));
             }
