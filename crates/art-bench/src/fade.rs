@@ -136,6 +136,7 @@ const fn still(content: Content, offset: [f32; 2]) -> Layer {
     Layer {
         content,
         scale: [1.0; 2],
+        turn: 0.0,
         offset,
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,

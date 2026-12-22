@@ -495,6 +495,7 @@ mod vita {
                         once: false,
                     },
                     scale,
+                    turn: 0.0,
                     offset,
                     opacity: Tween::constant(1.0),
                     blend: gfx::Blend::Alpha,
@@ -509,6 +510,7 @@ mod vita {
                 Slot::Layer(Layer {
                     content,
                     scale,
+                    turn: 0.0,
                     offset,
                     opacity: Tween::constant(1.0),
                     blend: gfx::Blend::Alpha,

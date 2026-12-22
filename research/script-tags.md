@@ -13,8 +13,8 @@ not what the value does, unless the column says so.
 | # | Tag attribute | Strings | PC | Marie | Player sees or hears | Row |
 |---|---|---|---|---|---|---|
 | 1 | `layerclear time` (0.5, 300ms, 500ms) | 3 | `0x65bac0`, leave through `0x658900` | fixed (script-fixes-2): the layer leaves through a slot over `time`, as a `<charclear>` character does | none now | 83 |
-| 2 | `layer rotate` (180, 540, ...) | 34 | `0x658168`, `0x658343`, `0x65ac35` | counted, not drawn | a picture that should spin or stand rotated | 13 |
-| 3 | `layercamera` off centre (zoom, position, rotate, opacity, accel, src) | 101 | dispatch `0x6591f3`; `zoom` `0x6578aa` | counted, not drawn | camera zooms and pans missing | 12 |
+| 2 | `layer rotate` (180, 540, ...) | 34 | `0x658168`, `0x658343`, `0x65ac35` | fixed (layer-camera-4): turns clockwise about `center` by degrees, tweened with the others | none now (sign not yet checked on a PC run) | 13 |
+| 3 | `layercamera` off centre (zoom, position, rotate, opacity, accel, src) | 101 | dispatch `0x6591f3`; `zoom` `0x6578aa` | drawn: zoom, position (layer-camera-2), rotate (layer-camera-4, counter-clockwise by degrees); `opacity`, `src` dropped as the PC drops them | curve of accel 1, 2 unfitted | 12 |
 | 4 | `sound fade-time` with an `s` suffix (`1s`, `2s`, `3s`) | 8 of 27 | `0x626503` through `0x655dd0`, the seconds reader `<wait>` uses | fixed (script-fixes): read through the same seconds reader | none now | 84 |
 | 5 | `cg wipe` (`circle1`, `circle2`, `shade`) | 3 | `0x64e66a`, inside the `<cg>` time reader `0x64e610` | silently ignored | an even fade where the PC wipes | 85 |
 | 6 | `layer char-src` | 10 | `0x659dd5`, `0x659f14` (layer handler) | counted, layer drawn without it | a character drawn as a story layer is missing | 86 |
@@ -91,7 +91,7 @@ switch read (`0x64af30`) unless marked.
 | `<layercamera>` off centre | 185 | 60 | 60 | - | camera zooms and pans missing (layer-camera-2 builds it) | 12 |
 | `<imgblk>`, `</imgblk>` | 182 each | 75 | 74 | - | unknown | 13 |
 | messages 143, 182 | 79 each | 57 | 55 | 143 `a3` 42-400; 182 `a3` 1 | unknown, sent as a pair | 93 |
-| `<layer rotate>` | 54 | 30 | 30 | - | a picture that should spin or stand rotated | 13 |
+| `<layer rotate>` | 54 | 30 | 30 | - | taken since layer-camera-4 | 13 |
 | message 190 (blur only) | 29 | 13 | 12 | filter `blur…` | a picture drawn sharp where the PC blurs it | 82 |
 | `<scene>` | 13 | 13 | 9 | - | unknown (row 90) | 90 |
 | `<layer char-src>` | 10 | 4 | 3 | - | a character drawn as a story layer is missing | 86 |

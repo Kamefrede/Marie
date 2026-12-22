@@ -1,5 +1,5 @@
 //! `<layercamera>` end to end: the stage seen through a zoom and a pan, each tween starting from the last target,
-//! the pan correction while a zoom runs, the `<cg>` reset, and a save and load keeping the camera.
+//! the pan correction while a zoom runs, the `<cg>` reset, a turn, and a save and load keeping the camera.
 
 use engine::{Engine, MaskError, Pictures, frame_time};
 use format::exec::{Exec, Function, Label};
@@ -20,6 +20,7 @@ fn picture() -> Layer {
     Layer {
         content: Content::Picture(vec![tile(0, 0), tile(400, 200)]),
         scale: [1.0; 2],
+        turn: 0.0,
         offset: [10.0, 20.0],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
@@ -94,11 +95,16 @@ fn rested(exec: &Exec) -> Engine<'_> {
     engine
 }
 
-/// Where the `<cg>` picture's display point `point` (unmoved by the camera) shows at `time`.
+/// Where the first layer's display point `point` (as [`picture`] places it, unmoved by the camera) shows at `time`.
 fn shown(engine: &Engine<'_>, time: Micros, point: [f32; 2]) -> [f32; 2] {
     let scene = engine.scene_at(time, time, time);
-    let back = &scene.layers[0];
-    [0, 1].map(|axis| back.scale[axis].mul_add(point[axis] - [10.0, 20.0][axis], back.offset[axis]))
+    let first = &scene.layers[0];
+    let [x, y] = [0, 1].map(|axis| first.scale[axis] * (point[axis] - [10.0, 20.0][axis]));
+    let (sin, cos) = first.turn.sin_cos();
+    [
+        cos.mul_add(x, (-sin).mul_add(y, first.offset[0])),
+        sin.mul_add(x, cos.mul_add(y, first.offset[1])),
+    ]
 }
 
 /// The display point page point `page` shows at without a camera: the page fit to the display's width, centred in
@@ -168,6 +174,64 @@ fn a_pan_during_a_zoom_runs_straight_on_the_display() {
     }
 }
 
+/// The PC's view applies `RotationZ(-r)` (`0x656f2b`): `rotate='90'` turns the page counter-clockwise on the
+/// display, so the point right of the centre ends above it, and halfway along the tween it has turned 45 degrees.
+#[test]
+fn a_turned_camera_turns_the_stage_counter_clockwise_about_the_display_centre() {
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<layercamera rotate='90' time='1'>",
+    ]);
+    let engine = rested(&exec);
+    let start = engine.camera.rotate.start;
+    let right = display([500.0, 300.0]);
+    let [x, y] = shown_centre();
+
+    close(shown(&engine, start, right), right, "at the start");
+    let half = 120.0 * std::f32::consts::FRAC_1_SQRT_2;
+    close(
+        shown(&engine, start + 500_000, right),
+        [x + half, y - half],
+        "halfway: 45 degrees",
+    );
+    close(
+        shown(&engine, start + 1_000_000, right),
+        [x, y - 120.0],
+        "at the end: above the centre",
+    );
+    assert!(
+        engine.natives.unknown.is_empty(),
+        "{:?}",
+        engine.natives.unknown
+    );
+}
+
+/// A layer's world is `Translation(-center) * Scaling * RotationZ(rotate) * Translation(position)` (`0x6565c0`):
+/// `rotate='90'` turns it clockwise about its centre, after its scale, and the camera then turns the result.
+#[test]
+fn a_turned_layer_turns_clockwise_about_its_centre_under_the_camera() {
+    let exec = exec(&[
+        "<layer id='a' src='p' center='400,300' position='400,300' scale='2' rotate='90'>",
+        "<layercamera rotate='30' time='0'>",
+    ]);
+    let engine = rested(&exec);
+    let time = frame_time(engine.frame);
+    let [x, y] = shown_centre();
+    let (sin, cos) = 60.0f32.to_radians().sin_cos();
+
+    // Turned 90 clockwise and doubled: 240 display px below the centre; then 30 counter-clockwise: 60 clockwise.
+    close(
+        shown(&engine, time, display([500.0, 300.0])),
+        [240.0f32.mul_add(cos, x), 240.0f32.mul_add(sin, y)],
+        "the point right of the centre",
+    );
+    assert!(
+        engine.natives.unknown.is_empty(),
+        "{:?}",
+        engine.natives.unknown
+    );
+}
+
 #[test]
 fn a_second_tween_starts_from_the_old_target() {
     let exec = exec(&[
@@ -219,6 +283,7 @@ fn a_save_keeps_the_camera_at_its_targets() {
     let exec = exec(&[
         "<cg src='p' time='0'>",
         "<layercamera position='450,150' zoom='3' time='0.5' accel='-1'>",
+        "<layercamera rotate='20' time='0.5'>",
     ]);
     let engine = rested(&exec);
     let save = engine.save().unwrap().to_bytes().unwrap();
@@ -233,6 +298,7 @@ fn a_save_keeps_the_camera_at_its_targets() {
 
     let time = frame_time(loaded.frame);
     assert_eq!(loaded.camera.zoom.at(time), 3.0);
+    assert_eq!(loaded.camera.rotate.at(time), 20.0);
     assert_eq!(
         loaded.camera.position.map(|pan| pan.at(time)),
         [450.0, 150.0]

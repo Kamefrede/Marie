@@ -219,12 +219,15 @@ impl Content {
     }
 }
 
-/// A layer: its content placed by `scale` per axis, negative to mirror, then `offset` (display pixels), at `opacity`,
-/// combined by `blend`.
+/// A layer: its content scaled, turned, then moved, drawn at `opacity` and combined by `blend`.
+///
+/// `scale` is per axis, negative to mirror; `turn` is radians clockwise on the display about the content's origin;
+/// `offset` is in display pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub content: Content,
     pub scale: [f32; 2],
+    pub turn: f32,
     pub offset: [f32; 2],
     pub opacity: Tween,
     /// [`Blend::Alpha`], or [`Blend::Screen`] for a screen's `Add` pictures.
@@ -548,13 +551,16 @@ fn layer_quads(
         };
         let [left, top] = layer.offset;
         let [scale_x, scale_y] = layer.scale;
+        let (sin, cos) = layer.turn.sin_cos();
+        // Each corner goes through the same arithmetic, so tiles that share an edge share its vertices bit for bit.
+        let point = |x: f32, y: f32| {
+            [
+                (cos * scale_x).mul_add(x, (-sin * scale_y).mul_add(y, left)),
+                (sin * scale_x).mul_add(x, (cos * scale_y).mul_add(y, top)),
+            ]
+        };
         let place = |[x0, y0, x1, y1]: [f32; 4]| {
-            rect(
-                scale_x.mul_add(x0, left),
-                scale_y.mul_add(y0, top),
-                scale_x.mul_add(x1, left),
-                scale_y.mul_add(y1, top),
-            )
+            [point(x0, y0), point(x0, y1), point(x1, y0), point(x1, y1)]
         };
         match &layer.content {
             Content::Fill { colour, rect } => {

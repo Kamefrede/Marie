@@ -275,6 +275,7 @@ impl MessageWindow {
             let [left, top, right, _] = rect;
             self.layers.push(Layer {
                 scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
+                turn: 0.0,
                 offset: [left * SCALE, top.mul_add(SCALE, TOP)],
                 opacity: Tween::constant(opacity * OPACITY),
                 blend: if add { Blend::Screen } else { Blend::Alpha },
@@ -369,6 +370,7 @@ mod tests {
                     shown: [1, 1],
                 }]),
                 scale: [1.0, 1.0],
+                turn: 0.0,
                 offset: [0.0, 0.0],
                 opacity: Tween::constant(1.0),
                 blend: Blend::Alpha,

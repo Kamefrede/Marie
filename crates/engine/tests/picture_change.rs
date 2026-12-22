@@ -35,6 +35,7 @@ impl Pictures for Fixed {
                 shown: [256, 256],
             }]),
             scale: [1.0; 2],
+            turn: 0.0,
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,

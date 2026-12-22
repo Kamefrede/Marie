@@ -315,6 +315,7 @@ impl Loader {
         let layer = Layer {
             content,
             scale: decoded.scale,
+            turn: 0.0,
             offset: decoded.offset,
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,

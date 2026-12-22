@@ -16,6 +16,7 @@ fn change() -> Scene {
         layers: vec![Layer {
             content: Content::fill([0, 0, 0, 255]),
             scale: [1.0; 2],
+            turn: 0.0,
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
@@ -47,6 +48,7 @@ fn change() -> Scene {
     scene.layers.push(Layer {
         content: Content::Picture(tiles),
         scale: [0.6; 2],
+        turn: 0.0,
         offset: [0.0, -88.0],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,

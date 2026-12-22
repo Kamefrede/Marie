@@ -137,6 +137,7 @@ impl Logo {
             let to_display = ART_SCALE * SCALE;
             self.layers.push(Layer {
                 scale: picture.scale.map(|scale| rect.width * to_display * scale),
+                turn: 0.0,
                 offset: [rect.x * to_display, rect.y.mul_add(to_display, TOP)],
                 opacity,
                 blend: Blend::Alpha,
@@ -400,6 +401,7 @@ impl TitleScreen {
             let [left, top, right, _] = rect;
             layers.push(Layer {
                 scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
+                turn: 0.0,
                 offset: [left * SCALE, top.mul_add(SCALE, TOP)],
                 opacity: Tween::constant(placed.opacity * element),
                 blend: if placed.add {

@@ -263,13 +263,14 @@ struct StorySvg {
 }
 
 /// A story layer: its picture as placed on the page, moved so page point `center` lies at `position`, scaled by
-/// `scale` about it.
+/// `scale` and turned `rotate` degrees clockwise about it (the PC's layer world `0x6565c0`).
 struct Story {
     base: Option<Layer>,
     svg: Option<StorySvg>,
     center: [Tween; 2],
     position: [Tween; 2],
     scale: Tween,
+    rotate: Tween,
     opacity: Tween,
     /// A `<layerclear>` with a time: the layer leaves as a character does, through a slot, p running 0 to 1.
     leave: Option<Tween>,
@@ -284,6 +285,7 @@ impl Story {
             &self.position[0],
             &self.position[1],
             &self.scale,
+            &self.rotate,
             &self.opacity,
         ]
         .iter()
@@ -293,12 +295,26 @@ impl Story {
         .unwrap_or(0)
     }
 
-    /// The page point `point` on the display at `scale`, the layer moved and scaled about its centre.
-    fn place(point: [f32; 2], scale: f32, center: [f32; 2], position: [f32; 2]) -> [f32; 2] {
+    /// The display point `point` (the page fitted to the display) where the layer's transform at `time` shows it:
+    /// moved so `center` lies at `position`, scaled by `scale` and turned by `turn` about it.
+    fn place(&self, point: [f32; 2], time: Micros) -> [f32; 2] {
+        let scale = self.scale.at(time);
+        let (sin, cos) = self.turn(time).sin_cos();
+        let from_center = [0, 1].map(|axis| {
+            let center = PAGE_SCALE.mul_add(self.center[axis].at(time), PAGE_OFFSET[axis]);
+            scale * (point[axis] - center)
+        });
+        let [x, y] = from_center;
+        let turned = [cos.mul_add(x, -sin * y), sin.mul_add(x, cos * y)];
         [0, 1].map(|axis| {
-            let moved = scale.mul_add(point[axis] - center[axis], position[axis]);
-            PAGE_SCALE.mul_add(moved, PAGE_OFFSET[axis])
+            let position = PAGE_SCALE.mul_add(self.position[axis].at(time), PAGE_OFFSET[axis]);
+            turned[axis] + position
         })
+    }
+
+    /// The layer's turn at `time` in radians, clockwise on the display.
+    fn turn(&self, time: Micros) -> f32 {
+        self.rotate.at(time).to_radians()
     }
 
     fn layers(&self, time: Micros) -> Vec<Layer> {
@@ -306,8 +322,15 @@ impl Story {
             return self.layer(time).into_iter().collect();
         };
         let scale = self.scale.at(time);
-        let center = [self.center[0].at(time), self.center[1].at(time)];
-        let position = [self.position[0].at(time), self.position[1].at(time)];
+        let turn = self.turn(time);
+        let (sin, cos) = turn.sin_cos();
+        let on_display = |[x, y]: [f32; 2]| {
+            let page = [
+                PAGE_SCALE.mul_add(x, PAGE_OFFSET[0]),
+                PAGE_SCALE.mul_add(y, PAGE_OFFSET[1]),
+            ];
+            self.place(page, time)
+        };
         let seconds = to_f32(time.saturating_sub(svg.start) / 1000) / 1000.0;
         let opacity = |own: f32| Tween {
             from: self.opacity.from * own,
@@ -330,7 +353,8 @@ impl Story {
                         rect: placed.rect,
                     },
                     scale: [page; 2],
-                    offset: Self::place([0.0, 0.0], scale, center, position),
+                    turn,
+                    offset: on_display([0.0, 0.0]),
                     opacity: opacity(placed.opacity),
                     blend,
                     filter: None,
@@ -340,13 +364,15 @@ impl Story {
                         continue;
                     };
                     let size = [right - left, bottom - top].map(|length| length * page);
-                    let [x, y] = Self::place([left, top], scale, center, position);
+                    let [x, y] = on_display([left, top]);
+                    let [inset_x, inset_y] = [0, 1].map(|axis| unit.offset[axis] * size[axis]);
                     layers.push(Layer {
                         content: unit.content.clone(),
                         scale: [unit.scale[0] * size[0], unit.scale[1] * size[1]],
+                        turn,
                         offset: [
-                            unit.offset[0].mul_add(size[0], x),
-                            unit.offset[1].mul_add(size[1], y),
+                            cos.mul_add(inset_x, (-sin).mul_add(inset_y, x)),
+                            sin.mul_add(inset_x, cos.mul_add(inset_y, y)),
                         ],
                         opacity: opacity(placed.opacity),
                         blend,
@@ -361,17 +387,11 @@ impl Story {
     fn layer(&self, time: Micros) -> Option<Layer> {
         let base = self.base.as_ref()?;
         let scale = self.scale.at(time);
-        let center = [self.center[0].at(time), self.center[1].at(time)];
-        let position = [self.position[0].at(time), self.position[1].at(time)];
-        let place = |axis: usize| {
-            let moved = scale.mul_add(-center[axis], position[axis]);
-            let page = PAGE_SCALE.mul_add(moved, PAGE_OFFSET[axis]);
-            scale.mul_add(base.offset[axis] - PAGE_OFFSET[axis], page)
-        };
         Some(Layer {
             content: base.content.clone(),
             scale: base.scale.map(|base| base * scale),
-            offset: [place(0), place(1)],
+            turn: self.turn(time),
+            offset: self.place(base.offset, time),
             opacity: self.opacity,
             blend: gfx::Blend::Alpha,
             filter: None,
@@ -693,6 +713,7 @@ impl Pass {
         Layer {
             content: Content::Capture(EFFECT_SLOT),
             scale: size,
+            turn: 0.0,
             offset: [
                 (area[0] - size[0]) / 2.0,
                 AREA_TOP + (area[1] - size[1]) / 2.0 + y,
@@ -1815,6 +1836,7 @@ impl<'a> Engine<'a> {
                 new,
             }),
             scale: [1.0; 2],
+            turn: 0.0,
             offset: [0.0; 2],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Over,
@@ -1904,6 +1926,7 @@ impl<'a> Engine<'a> {
             position,
             center,
             scale,
+            rotate,
             opacity,
             ms,
             accel,
@@ -1942,6 +1965,7 @@ impl<'a> Engine<'a> {
                 center: centre.map(Tween::constant),
                 position: centre.map(Tween::constant),
                 scale: Tween::constant(1.0),
+                rotate: Tween::constant(0.0),
                 opacity: Tween::constant(1.0),
                 leave: None,
             }
@@ -1971,6 +1995,9 @@ impl<'a> Engine<'a> {
         }
         if let Some(scale) = *scale {
             story.scale = retarget(&story.scale, scale, time, *ms, ease);
+        }
+        if let Some(rotate) = *rotate {
+            story.rotate = retarget(&story.rotate, rotate, time, *ms, ease);
         }
         if let Some(opacity) = *opacity {
             story.opacity = retarget(&story.opacity, opacity, time, *ms, ease);
@@ -2151,6 +2178,7 @@ impl<'a> Engine<'a> {
             Ok(Some(Layer {
                 content: Content::fill([0, 0, 0, 255]),
                 scale: [1.0; 2],
+                turn: 0.0,
                 offset: [0.0, 0.0],
                 opacity: Tween::constant(1.0),
                 blend: gfx::Blend::Alpha,
@@ -2282,9 +2310,10 @@ impl<'a> Engine<'a> {
             Command::Camera {
                 position,
                 zoom,
+                rotate,
                 ms,
                 curve,
-            } => self.camera.set(position, zoom, ms, curve, time),
+            } => self.camera.set(position, zoom, rotate, ms, curve, time),
             Command::Shake {
                 amplitude,
                 ms,

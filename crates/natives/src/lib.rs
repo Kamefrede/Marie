@@ -116,7 +116,8 @@ pub enum Command {
     Movie { src: String },
     /// `<layer>`: story layer `id` takes picture `src` if given, and tweens to the given values over `ms`.
     /// Positions are in the 800x600 picture page: page point `center` is drawn at `position`, scaled by `scale`
-    /// about it. `accel` is the tag's: -1 slows the tweens towards their end, 1 starts them slow, 0 runs them linearly.
+    /// about it and turned `rotate` degrees clockwise about it (`0x6565c0`). `accel` is the tag's: -1 slows the tweens
+    /// towards their end, 1 starts them slow, 0 runs them linearly.
     Layer {
         parent: Option<String>,
         id: String,
@@ -124,6 +125,7 @@ pub enum Command {
         position: Option<[f32; 2]>,
         center: Option<[f32; 2]>,
         scale: Option<f32>,
+        rotate: Option<f32>,
         opacity: Option<f32>,
         ms: u32,
         accel: i8,
@@ -190,9 +192,11 @@ pub enum Command {
     },
     /// `<layercamera>`: the camera over the stage tweens to `position` (the page point at the display's centre) and
     /// `zoom` over `ms` along `curve`, each from its last target (research/layers-and-characters.md, `0x656af0`).
+    /// `rotate` turns the camera that many degrees; the picture turns counter-clockwise about the display's centre.
     Camera {
         position: Option<[f32; 2]>,
         zoom: Option<f32>,
+        rotate: Option<f32>,
         ms: u32,
         curve: Curve,
     },
@@ -490,8 +494,7 @@ impl<'a> Natives<'a> {
     }
 
     /// `<layercamera>`'s position, zoom and time in seconds (`0x655dd0`). The PC's handler (`0x657860`) never reads
-    /// `opacity` or `src`, which 12 strings carry, so they are dropped as it drops them. A turn other than 0 is counted
-    /// until rotation is drawn.
+    /// `opacity` or `src`, which 12 strings carry, so they are dropped as it drops them.
     fn layer_camera(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
         const TAKEN: [&str; 7] = [
             "position", "zoom", "time", "accel", "rotate", "opacity", "src",
@@ -502,9 +505,6 @@ impl<'a> Natives<'a> {
             }
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse::<f32>().ok());
-        if number("rotate").is_some_and(|turn| turn != 0.0) {
-            self.count(Unknown::Tag("layercamera rotate".to_owned()), sink);
-        }
         let curve = match tag::attr(attrs, "accel").map(str::trim) {
             None => Curve::Linear,
             Some("-1") => Curve::OutSine,
@@ -518,6 +518,7 @@ impl<'a> Natives<'a> {
         self.commands.push(Command::Camera {
             position: tag::attr(attrs, "position").and_then(tag::point),
             zoom: number("zoom"),
+            rotate: tag::attr(attrs, "rotate").and_then(tag::first_number),
             ms: tag::attr(attrs, "time").map_or(0, tag::seconds),
             curve,
         });
@@ -634,8 +635,9 @@ impl<'a> Natives<'a> {
     }
 
     fn layer(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
-        const TAKEN: [&str; 9] = [
-            "parent", "id", "src", "position", "center", "scale", "opacity", "time", "accel",
+        const TAKEN: [&str; 10] = [
+            "parent", "id", "src", "position", "center", "scale", "rotate", "opacity", "time",
+            "accel",
         ];
         if tag::attr(attrs, "parent") == Some("back") {
             self.movie_layer(attrs, sink);
@@ -669,6 +671,8 @@ impl<'a> Natives<'a> {
             position: tag::attr(attrs, "position").and_then(tag::point),
             center: tag::attr(attrs, "center").and_then(tag::point),
             scale: number("scale"),
+            // The vector reader `center` takes (`0x655960`); the layer keeps its first number (`0x6566b0`).
+            rotate: tag::attr(attrs, "rotate").and_then(tag::first_number),
             opacity: number("opacity"),
             // The layer handler reads `time` through the seconds reader `<wait>` uses (`0x655dd0` at `0x659a43`).
             ms: tag::attr(attrs, "time").map_or(0, tag::seconds),

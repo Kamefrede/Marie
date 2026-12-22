@@ -28,7 +28,9 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
   which go when the fade ends. The script carries on.
 - `<layer>` keeps a story layer per `id`, drawn between the `<cg>` picture and the characters, in `id` order. Page
   point `center` is drawn at `position`, scaled by `scale` about it; `position`, `scale` and `opacity` tween over
-  `time`. A new layer's centre and position default to `0,0`. `rotate` is counted, not drawn.
+  `time`. A new layer's centre and position default to `0,0`. `rotate` (degrees, the first number of the vector
+  reader `0x655960`) tweens with the others and turns the layer clockwise about `center`, after
+  `scale` (layer world `0x6565c0`: Translation(-center) * Scaling * RotationZ * Translation(position)).
 - `<cg>` clears the characters, as its `layerclear parent='chara'` expansion does; story layers stay.
 - `<layerclear>` (`0x6586e0`) works in the container its `parent` names (`0x51a750`: `back`, `chara`, `cutin`,
   `front`; any other value, or none, the story layers'). With an `id` it takes the layer of that name there
@@ -92,7 +94,9 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
   at now. Pan correction: p' = from + (p - from) * zE / z per axis, zE the zoom at the position tween's end time.
   World = RotationZ(r) * Translation(p'.x, p'.y, 0); view = LookAtLH from (0,0,-300) to (0,0,0) through that world;
   projection = OrthoLH(800 / z, H / z, 1, 1000), then y flipped. H is 600 when `[0x7e552c]` is 3, else 450.
-  So the screen shows an (800 / z) x (H / z) window of the page centred on p', turned by r about its centre.
+  So the screen shows an (800 / z) x (H / z) window of the page centred on p', turned by r about its centre:
+  the view is the world's inverse, RotationZ(-r) in y-down page units, so r > 0 turns the picture
+  counter-clockwise on the display (layer-camera-4, static; no PC run with a turn yet).
   `position='400,300' zoom='1'` is the identity view.
 - The `<cg>` macro resets the camera with `<layercamera zoom='1' rotate='0' position='400 300 -300'>` (21 times in
   one trace of `re_10_10_l`).

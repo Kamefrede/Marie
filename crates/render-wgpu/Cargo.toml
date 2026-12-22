@@ -33,3 +33,6 @@ harness = false
 
 [lints]
 workspace = true
+[[test]]
+name = "turned"
+harness = false

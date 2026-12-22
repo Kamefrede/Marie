@@ -23,6 +23,7 @@ const fn movie(start: u64) -> Layer {
             once: false,
         },
         scale: [1.2; 2],
+        turn: 0.0,
         offset: [0.0, -88.0],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,

@@ -78,6 +78,15 @@ pub fn point(value: &str) -> Option<[f32; 2]> {
     Some([numbers.next()?.ok()?, numbers.next()?.ok()?])
 }
 
+/// The first number of a vector attribute, as the PC's vector reader (`0x655960`) reads `rotate='180'`.
+pub fn first_number(value: &str) -> Option<f32> {
+    value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .find(|part| !part.is_empty())?
+        .parse()
+        .ok()
+}
+
 /// A `<char pl=…>` place as the page x the PC expands it to (`title-start` reference trace: `c` 400, `l` 200,
 /// `r` 600).
 pub fn char_place(place: &str) -> Option<f32> {

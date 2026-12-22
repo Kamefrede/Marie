@@ -231,13 +231,20 @@ fn the_shake_follows_the_pcs_three_sine_tweens() {
 }
 
 #[test]
-fn a_turned_camera_is_counted() {
-    let exec = exec(&["<layercamera position='200,300' rotate='15' time='0.5'>"]);
+fn a_turned_camera_and_layer_are_taken() {
+    let exec = exec(&[
+        "<layercamera position='200,300' rotate='15' time='0.5'>",
+        "<layer id='a' rotate='180' time='1'>",
+    ]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     engine.step(&mut Quiet, &mut NoPictures).unwrap();
 
-    assert_eq!(engine.natives.unknown.len(), 1);
+    assert!(
+        engine.natives.unknown.is_empty(),
+        "{:?}",
+        engine.natives.unknown
+    );
 }
 
 #[test]
@@ -290,6 +297,7 @@ impl Pictures for OnePicture {
                 shown: [100, 100],
             }]),
             scale: [1.0; 2],
+            turn: 0.0,
             offset: [0.0; 2],
             opacity: scene::Tween::constant(1.0),
             blend: gfx::Blend::Alpha,

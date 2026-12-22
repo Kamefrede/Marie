@@ -25,6 +25,7 @@ fn a_negative_x_scale_mirrors_a_picture_about_its_offset() {
     let corners = corners(Layer {
         content: Content::Picture(vec![tile]),
         scale: [-2.0, 1.0],
+        turn: 0.0,
         offset: [300.0, 10.0],
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
@@ -44,6 +45,7 @@ fn a_fill_covers_only_its_rect() {
             rect: [10.0, 20.0, 110.0, 70.0],
         },
         scale: [0.5; 2],
+        turn: 0.0,
         offset: [4.0, 0.0],
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
@@ -71,6 +73,7 @@ fn a_padded_edge_tile_draws_only_over_its_picture() {
         layers: vec![Layer {
             content: Content::Picture(vec![tile]),
             scale: [1.0; 2],
+            turn: 0.0,
             offset: [0.0; 2],
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
@@ -99,6 +102,7 @@ fn a_layer_under_one_alpha_step_draws_nothing() {
                     rect: [0.0, 0.0, 10.0, 10.0],
                 },
                 scale: [1.0; 2],
+                turn: 0.0,
                 offset: [0.0; 2],
                 opacity: Tween::constant(opacity),
                 blend: Blend::Alpha,
@@ -130,6 +134,7 @@ fn alpha_is_truncated_to_the_byte_the_pc_draws() {
         layers: vec![Layer {
             content: Content::Picture(vec![tile]),
             scale: [1.0; 2],
+            turn: 0.0,
             offset: [0.0; 2],
             opacity: Tween::constant(0.01),
             blend: Blend::Alpha,

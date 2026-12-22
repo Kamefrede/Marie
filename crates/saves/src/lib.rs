@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command, Curve};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -175,6 +175,7 @@ impl Writer {
                 position,
                 center,
                 scale,
+                rotate,
                 opacity,
                 ms,
                 accel,
@@ -189,7 +190,7 @@ impl Writer {
                         out.f32(*y);
                     });
                 }
-                for value in [scale, opacity] {
+                for value in [scale, rotate, opacity] {
                     self.option(value.as_ref(), |out, value| out.f32(*value));
                 }
                 self.u32(*ms);
@@ -245,6 +246,7 @@ impl Writer {
         let Command::Camera {
             position,
             zoom,
+            rotate,
             ms,
             curve,
         } = camera
@@ -257,6 +259,7 @@ impl Writer {
             out.f32(*y);
         });
         self.option(zoom.as_ref(), |out, zoom| out.f32(*zoom));
+        self.option(rotate.as_ref(), |out, rotate| out.f32(*rotate));
         self.u32(*ms);
         self.0.push(match curve {
             Curve::Linear => 0,
@@ -368,6 +371,7 @@ impl<'a> Reader<'a> {
                 position: self.option(Self::point)?,
                 center: self.option(Self::point)?,
                 scale: self.option(Self::f32)?,
+                rotate: self.option(Self::f32)?,
                 opacity: self.option(Self::f32)?,
                 ms: self.u32()?,
                 accel: i8::from_le_bytes([self.take(1)?[0]]),
@@ -399,6 +403,7 @@ impl<'a> Reader<'a> {
             8 => Command::Camera {
                 position: self.option(Self::point)?,
                 zoom: self.option(Self::f32)?,
+                rotate: self.option(Self::f32)?,
                 ms: self.u32()?,
                 curve: match self.take(1)?[0] {
                     0 => Curve::Linear,

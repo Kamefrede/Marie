@@ -62,7 +62,12 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             }
             snapped
         }
-        Command::Camera { position, zoom, .. } => fold_camera(standing, *position, *zoom),
+        Command::Camera {
+            position,
+            zoom,
+            rotate,
+            ..
+        } => fold_camera(standing, *position, *zoom, *rotate),
         Command::Sound { src, volume, .. } => fold_sound(standing, src.as_ref(), *volume),
         Command::MusicStop { .. } => {
             standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
@@ -130,25 +135,37 @@ fn fold_sound(standing: &mut Vec<Command>, src: Option<&String>, volume: Option<
     }
 }
 
-/// Drops the standing `<layercamera>` and returns one at `position` and `zoom`, or, where those are unset, the
-/// targets the dropped one had, with no time.
+/// Drops the standing `<layercamera>` and returns one at `position`, `zoom` and `rotate`, or, where those are unset,
+/// the targets the dropped one had, with no time.
 fn fold_camera(
     standing: &mut Vec<Command>,
     position: Option<[f32; 2]>,
     zoom: Option<f32>,
+    rotate: Option<f32>,
 ) -> Command {
-    let mut folded = (position, zoom);
+    let mut folded = (position, zoom, rotate);
     standing.retain(|kept| {
-        let Command::Camera { position, zoom, .. } = kept else {
+        let Command::Camera {
+            position,
+            zoom,
+            rotate,
+            ..
+        } = kept
+        else {
             return true;
         };
-        folded = (folded.0.or(*position), folded.1.or(*zoom));
+        folded = (
+            folded.0.or(*position),
+            folded.1.or(*zoom),
+            folded.2.or(*rotate),
+        );
         false
     });
-    let (position, zoom) = folded;
+    let (position, zoom, rotate) = folded;
     Command::Camera {
         position,
         zoom,
+        rotate,
         ms: 0,
         curve: natives::Curve::Linear,
     }

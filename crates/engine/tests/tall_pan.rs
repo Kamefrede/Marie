@@ -30,6 +30,7 @@ impl Pictures for Tall {
                 shown: [1600, 2400],
             }]),
             scale,
+            turn: 0.0,
             offset,
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
