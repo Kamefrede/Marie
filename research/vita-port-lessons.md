@@ -170,7 +170,7 @@ The original engine's movie contract is in `research/movie-backend.md`. That not
 - **Small grains starve under load.** Feeding `sceAudioOut` 2 × 128-frame grains (5.8 ms) at priority 160 ran dry during a backlog open. Priority 150 with 512-frame grains gave 23 ms of slack. **hardware**.
 - **Vita3K's `sceAudioOutOutput` sleeps half a grain**, and feed gaps up to 190 ms there are Vita3K's own. **Vita3K**.
 - **Decode songs in frames, never whole.** BGM tracks run to 11 minutes: 128 MB of 48 kHz stereo PCM. Growing one `Vec` to that aborted the app on hardware (`memory allocation of 134217728 bytes failed`). Hardware decoded frames at unaligned `pEs` offsets without complaint; each frame is still copied to a 256-byte-aligned buffer, as `SCE_AUDIODEC_ALIGNMENT_SIZE` asks. **hardware + static**, `evidence/hw1-decoders/report.md`.
-- **Volume is linear.** The engine applies a track volume `v` (0–100) as gain `v / 100`, which equals its DirectSound curve. **static**.
+- **Volume is not linear on the PC.** `malie_fabula.exe` gives a sound v = play volume x kind volume / 100 (fresh install: BGM 45, SE 70, voice 72, system SE 40) and hands DirectSound -0.004 x (100 - v)^2 dB; a fade moves play volume in a straight line over engine ms, the curve after. Measured: the curve on 1,866 of 1,866 SetVolume values, play x kind on 1,864. The linear gain `v / 100` holds for the Android movie player only. **runtime (Wine)**, `evidence/sound-volume/report.md`.
 - **The PC clock for voices and music is the audio clock.** Voice waits and `getbgmtime` follow the audio position, not `timeGetTime`. **static, unverified at runtime**.
 
 ## Input
