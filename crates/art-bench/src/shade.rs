@@ -1,5 +1,6 @@
-//! A `<cg wipe='shade'>` over two made-up full-screen pictures, so the Vita's shade programs are drawn and compared
-//! with the desktop's without game data. The old picture is a fine checker under a colour ramp, which a blur step
+//! A `<cg wipe='shade'>` over two made-up full-screen pictures.
+//!
+//! The Vita's shade programs are drawn and compared with the desktop's without game data. The old picture is a fine checker under a colour ramp, which a blur step
 //! moves the most; the new one is a coarse ramp. The capture is taken at 0 and the overlap runs 1 s.
 
 use gfx::{Blend, CaptureSlot, HEIGHT, Renderer, WIDTH};
@@ -23,7 +24,7 @@ fn pixels(texel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
 }
 
 #[allow(clippy::cast_possible_truncation, reason = "each ramp stays below 256")]
-fn old_texel(x: u32, y: u32) -> [u8; 4] {
+const fn old_texel(x: u32, y: u32) -> [u8; 4] {
     let check = if (x / 3 + y / 3) % 2 == 0 { 0 } else { 96 };
     [
         (x * 159 / WIDTH + check) as u8,
@@ -34,7 +35,7 @@ fn old_texel(x: u32, y: u32) -> [u8; 4] {
 }
 
 #[allow(clippy::cast_possible_truncation, reason = "each ramp stays below 256")]
-fn new_texel(x: u32, y: u32) -> [u8; 4] {
+const fn new_texel(x: u32, y: u32) -> [u8; 4] {
     [(y * 255 / HEIGHT) as u8, 64, (x * 255 / WIDTH) as u8, 255]
 }
 
