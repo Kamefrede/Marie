@@ -1803,8 +1803,8 @@ impl<'a> Engine<'a> {
     }
 
     /// The stage's layers at `time`, bottom first: the `<cg>` picture, story layers by id, then characters, seen
-    /// through the camera and moved by the running `<shake>`. **Assumed**: the `<cg>` picture takes the camera, as every
-    /// PC layer takes the current one (`0x657330`).
+    /// through the camera, which the running `<shake>` moves. The `<cg>` picture takes the camera as every PC layer
+    /// does (`0x657330`; layer-camera-3: `event/32_d` drawn under the zoom-3 view at PC frame 3549).
     fn stage_layers(&self, time: Micros) -> Vec<Layer> {
         let mut slots = CROSSFADE_SLOTS..;
         let crossfade = |slot: u8, progress: Tween, old: Vec<Layer>, new: Vec<Layer>| Layer {
@@ -1867,8 +1867,7 @@ impl<'a> Engine<'a> {
             .chain(stories)
             .chain(charas)
             .collect();
-        self.camera.apply(&mut layers, time);
-        self.shake_layers(&mut layers, time);
+        self.camera.apply(&mut layers, time, self.shake_moved(time));
         layers
     }
 
@@ -2208,22 +2207,21 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// Moves every composed layer by the running `<shake>`'s displacement. **Assumed**: the tween's target in
-    /// `0x5605c0` (the object `0x4fbce0` returns) is not read, so the whole story stage moves and the message window
-    /// does not; `amp` is taken in the PC's 1280-wide back-buffer pixels and scaled to the display.
-    fn shake_layers(&self, layers: &mut [Layer], time: Micros) {
+    /// How far the running `<shake>` moves the camera's centre, in page units. The PC moves the stage's view by
+    /// `amp` page units (layer-camera-3, `shake?amp=20` at PC frame 2399: the view's y 300 -> 319.96), so a zoom
+    /// scales the shake on the display; the message window keeps its own view. **Assumed**: the tween's target in
+    /// `0x5605c0` (the object `0x4fbce0` returns) is not read.
+    fn shake_moved(&self, time: Micros) -> [f32; 2] {
         let Some(shake) = self.shake else {
-            return;
+            return [0.0; 2];
         };
         let elapsed = time.saturating_sub(shake.start);
         if elapsed >= shake.duration {
-            return;
+            return [0.0; 2];
         }
-        let moved = shake.displacement(elapsed) * scene::text::DISPLAY_SCALE;
-        let axis = usize::from(shake.vertical);
-        for layer in layers {
-            layer.offset[axis] += moved;
-        }
+        let mut moved = [0.0; 2];
+        moved[usize::from(shake.vertical)] = shake.displacement(elapsed);
+        moved
     }
 
     /// Hands a sound command to the mixer. Always applied: sound waits for no picture.

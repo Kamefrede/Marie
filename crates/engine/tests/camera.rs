@@ -266,3 +266,31 @@ fn a_zoom_of_eight_draws_only_the_tiles_on_the_display() {
         1
     );
 }
+
+/// A `<shake>` moves the camera by `amp` page units, as the PC's view moves (layer-camera-3, PC frame 2399): 1.2
+/// display px per unit at zoom 1, twice that under a zoom of 2.
+#[test]
+fn a_shake_moves_the_camera_in_page_units() {
+    for zoom in [1u8, 2] {
+        let camera = format!("<layercamera zoom='{zoom}' time='0'>");
+        let exec = exec(&["<cg src='p' time='0'>", camera.as_str()]);
+        let mut engine = rested(&exec);
+        let start = frame_time(engine.frame);
+        let point = display([200.0, 150.0]);
+        let still = shown(&engine, start, point);
+        engine.shake = Some(engine::Shake {
+            start,
+            duration: 200_000,
+            amplitude: 20.0,
+            vertical: true,
+        });
+
+        let peak = shown(&engine, start + 50_000, point);
+
+        let expected = [
+            still[0],
+            (-20.0f32 * 1.2).mul_add(f32::from(zoom), still[1]),
+        ];
+        close(peak, expected, &format!("zoom {zoom}"));
+    }
+}

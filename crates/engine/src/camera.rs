@@ -57,16 +57,18 @@ impl Camera {
         }
     }
 
-    /// The display's scale and offset at `time`, a display point `d` showing at `scale * d + offset`. The ortho view
-    /// shows an 800/z x 600/z window of the page centred on the position, which a zoom running with a pan corrects
-    /// to `from + (p - from) * zE / z`, zE the zoom at the pan's end, so the pan runs straight on the display.
-    /// **Assumed**: the view's height is 600 (the PC's H of 600 or 450, `[0x7e552c]`).
-    fn view(&self, time: Micros) -> (f32, [f32; 2]) {
+    /// The display's scale and offset at `time`, a display point `d` showing at `scale * d + offset`, with the page
+    /// moved by `shake`. The ortho view shows an 800/z x 450/z window of the page centred on the position (the PC's
+    /// projection at frames 3548-3549 of layer-camera's run: 2/800 and 2/450 at zoom 1, three times both at zoom
+    /// 3), the same uniform scale as the display's page fit. A zoom running with a pan corrects the centre to
+    /// `from + (p - from) * zE / z`, zE the zoom at the pan's end, so the pan runs straight on the display.
+    fn view(&self, time: Micros, shake: [f32; 2]) -> (f32, [f32; 2]) {
         let zoom = self.zoom.at(time);
         let centre = self.position.map(|pan| {
             let end_zoom = self.zoom.at(pan.start + pan.duration);
             (pan.at(time) - pan.from).mul_add(end_zoom / zoom, pan.from)
         });
+        let centre = [0, 1].map(|axis| centre[axis] - shake[axis]);
         let offset = [0, 1].map(|axis| {
             let shown = PAGE_SCALE.mul_add(PAGE_CENTRE[axis], PAGE_OFFSET[axis]);
             let looked_at = PAGE_SCALE.mul_add(centre[axis], PAGE_OFFSET[axis]);
@@ -75,9 +77,10 @@ impl Camera {
         (zoom, offset)
     }
 
-    /// Moves and scales `layers` by the view at `time`; a crossfade's pictures move inside its slot.
-    pub fn apply(&self, layers: &mut [Layer], time: Micros) {
-        let (zoom, offset) = self.view(time);
+    /// Moves and scales `layers` by the view at `time`, the page moved by `shake` page units; a crossfade's
+    /// pictures move inside its slot.
+    pub fn apply(&self, layers: &mut [Layer], time: Micros, shake: [f32; 2]) {
+        let (zoom, offset) = self.view(time, shake);
         for layer in layers {
             view_layer(layer, zoom, offset);
         }
