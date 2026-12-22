@@ -1201,8 +1201,8 @@ struct Anchor {
 type MarieCall = (String, i64, String);
 
 /// Marie's run from its `trace.jsonl`: where it starts (the header's `start`), and its script calls and `<ef>` tags:
-/// name, engine time in us, and the last label entered before the call. The time is the call's frame's exact one: the
-/// trace's `t` is cut to a whole ms.
+/// name, engine time in us, and the last label entered before the call. The time is the call's `start_us`, the PC step
+/// it models, else its frame's exact time: the trace's `t` is cut to a whole ms.
 fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1237,7 +1237,9 @@ fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
             _ => continue,
         };
         let frame = event["f"].as_u64().unwrap_or(0);
-        let us = i64::try_from(engine::frame_time(frame)).unwrap_or(i64::MAX);
+        let us = event["start_us"]
+            .as_i64()
+            .unwrap_or_else(|| i64::try_from(engine::frame_time(frame)).unwrap_or(i64::MAX));
         calls.push((call, us, label.clone()));
     }
     calls.sort_by_key(|call| call.1);
@@ -3465,6 +3467,27 @@ mod tests {
                 .map(|(index, us, _)| (*index, *us))
                 .collect::<Vec<_>>(),
             [(2, 48_333), (3, 65_333)]
+        );
+    }
+
+    /// A call marie delays to its next frame (logo-fix-14: `showLogo` on the PC step at 1,016.7 ms, drawn on frame 31)
+    /// carries that step as `start_us`, and anchors there, not at its frame.
+    #[test]
+    fn call_anchors_on_its_step() {
+        let marie = write(
+            "step-marie.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"dialog_call","name":"setFocus"}"#,
+                r#"{"seq":2,"t":1033,"f":31,"k":"dialog_call","name":"showLogo","start_us":1016666}"#,
+                r#"{"seq":3,"t":7566,"f":227,"k":"call","name":"_ms_clear","start_us":7550000}"#,
+            ],
+        );
+        let calls = read_marie_calls(&marie).unwrap_or_default().1;
+        assert_eq!(
+            calls.iter().map(|call| call.1).collect::<Vec<_>>(),
+            [0, 1_016_666, 7_550_000]
         );
     }
 

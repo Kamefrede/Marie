@@ -406,6 +406,7 @@ impl<'a> Vm<'a> {
                 }
                 sink.event(&Event::Call {
                     name: &function.name,
+                    start: None,
                 });
                 if Some(id) == self.message_id {
                     let index = self.top()?;
@@ -761,7 +762,7 @@ mod tests {
         assert_eq!(value, 48);
         assert!(
             log.iter()
-                .any(|event| event.contains("Call { name: \"f\" }"))
+                .any(|event| event.contains("Call { name: \"f\", start: None }"))
         );
     }
 
@@ -794,7 +795,7 @@ mod tests {
             log.0,
             [
                 "Label { name: \"start\" }".to_owned(),
-                "Call { name: \"_ms_message\" }".to_owned(),
+                "Call { name: \"_ms_message\", start: None }".to_owned(),
                 format!("Msg {{ index: 0, hash: {hash} }}"),
             ]
         );

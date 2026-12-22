@@ -28,14 +28,17 @@ pub enum Event<'a> {
         index: u32,
         hash: u64,
     },
-    /// A script-function call, opcode `0x2D`.
+    /// A script-function call, opcode `0x2D`, and the engine time in us of the PC step it models when that is not its
+    /// frame's time: the frame after a title sweep's end runs the script the PC resumes on the step at that end.
     Call {
         name: &'a str,
+        start: Option<u64>,
     },
     /// A dialog's `svgScript` function the engine starts, as the PC logs `svgScript_callFunction <name>`, or
     /// `setFocus` as a dialog opens, as the PC logs `setFocus <n> <layer>`.
     DialogCall {
         name: &'a str,
+        start: Option<u64>,
     },
     Native {
         name: &'a str,
@@ -185,14 +188,8 @@ impl<W: io::Write> Sink for Writer<W> {
             Event::Msg { index, hash } => {
                 let _ = write!(line, "\"msg\",\"index\":{index},\"hash\":\"{hash:016x}\"");
             }
-            Event::Call { name } => {
-                line.push_str("\"call\",\"name\":");
-                string(line, name);
-            }
-            Event::DialogCall { name } => {
-                line.push_str("\"dialog_call\",\"name\":");
-                string(line, name);
-            }
+            Event::Call { name, start } => call(line, "call", name, start),
+            Event::DialogCall { name, start } => call(line, "dialog_call", name, start),
             Event::Native { name, args } => {
                 line.push_str("\"native\",\"name\":");
                 string(line, name);
@@ -270,6 +267,15 @@ impl<W: io::Write> Sink for Writer<W> {
         line.push_str("}\n");
         self.seq += 1;
         self.flush_line();
+    }
+}
+
+/// A call event of `kind`, with the PC step it models when that is not its frame's time.
+fn call(line: &mut String, kind: &str, name: &str, start: Option<u64>) {
+    let _ = write!(line, "\"{kind}\",\"name\":");
+    string(line, name);
+    if let Some(start) = start {
+        let _ = write!(line, ",\"start_us\":{start}");
     }
 }
 

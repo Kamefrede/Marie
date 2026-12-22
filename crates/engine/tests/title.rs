@@ -132,7 +132,7 @@ struct DialogCalls(Vec<String>);
 
 impl Sink for DialogCalls {
     fn event(&mut self, event: &Event<'_>) {
-        if let Event::DialogCall { name } = event {
+        if let Event::DialogCall { name, .. } = event {
             self.0.push((*name).to_owned());
         }
     }

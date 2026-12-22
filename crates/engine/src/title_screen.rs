@@ -88,12 +88,13 @@ impl Logo {
         pc_step(self.start, self.end_step + 1)
     }
 
-    /// Whether `showLogo` starts at `time`: true once, on the first frame at or after its PC step.
-    pub const fn calls_show_logo(&mut self, time: Micros) -> bool {
-        let due = time >= pc_step(self.start, self.show_step);
+    /// When `showLogo` starts, its PC step, once: on the first frame at or after that step.
+    pub const fn calls_show_logo(&mut self, time: Micros) -> Option<Micros> {
+        let step = pc_step(self.start, self.show_step);
+        let due = time >= step;
         let starts = due && !self.called;
         self.called |= due;
-        starts
+        if starts { Some(step) } else { None }
     }
 
     /// [`title::LOGO_PHASE`]'s pictures at `time`, bottom first, each once resident. A failed load joins `missing`

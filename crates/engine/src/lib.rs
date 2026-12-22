@@ -1040,8 +1040,13 @@ impl<'a> Engine<'a> {
                 self.title = Some(TitleScreen::new(self.frame, self.flag("g_ex")));
             }
         }
-        self.dialog_sweep
-            .take_if(|sweep| matches!(*sweep, Sweep::Running { end } if time >= end));
+        let resumed = match self.dialog_sweep {
+            Some(Sweep::Running { end }) if time >= end => Some(end),
+            _ => None,
+        };
+        if resumed.is_some() {
+            self.dialog_sweep = None;
+        }
         let waiting = self.choice().is_some()
             || self.logo.is_some()
             || self.dialog_sweep.is_some()
@@ -1056,9 +1061,13 @@ impl<'a> Engine<'a> {
             let mut stop = Stop::Wait(Wait::TitlePoint);
             // The title point only marks where a scenario's end resumes; the PC runs on past it in the same frame.
             while stop == Stop::Wait(Wait::TitlePoint) {
+                let mut sink = StepSink {
+                    sink: &mut *sink,
+                    start: resumed,
+                };
                 stop = self
                     .vm
-                    .run(&mut self.natives, sink, STEP_BUDGET)
+                    .run(&mut self.natives, &mut sink, STEP_BUDGET)
                     .map_err(|error| format!("frame {}: VM error {error}", self.frame))?;
             }
             self.held.extend(std::mem::take(&mut self.natives.commands));
@@ -1149,10 +1158,16 @@ impl<'a> Engine<'a> {
     fn draw_dialogs(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         if let Some(logo) = &mut self.logo {
             if logo.opens() {
-                sink.event(&Event::DialogCall { name: "setFocus" });
+                sink.event(&Event::DialogCall {
+                    name: "setFocus",
+                    start: None,
+                });
             }
-            if logo.calls_show_logo(time) {
-                sink.event(&Event::DialogCall { name: "showLogo" });
+            if let Some(start) = logo.calls_show_logo(time) {
+                sink.event(&Event::DialogCall {
+                    name: "showLogo",
+                    start: Some(start),
+                });
             }
             let shown = logo.draw(self.frame, time, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
@@ -2260,6 +2275,24 @@ fn images(nodes: &[screen::Node], hrefs: &mut Vec<String>) {
             screen::Kind::Image { href, .. } if !hrefs.contains(href) => hrefs.push(href.clone()),
             screen::Kind::Group { children, .. } => images(children, hrefs),
             _ => {}
+        }
+    }
+}
+
+/// Stamps a script run's calls with the PC step it resumes on (`start`), when that is not its frame's time.
+struct StepSink<'s, S> {
+    sink: &'s mut S,
+    start: Option<Micros>,
+}
+
+impl<S: Sink> Sink for StepSink<'_, S> {
+    fn event(&mut self, event: &Event<'_>) {
+        match *event {
+            Event::Call { name, start: None } => self.sink.event(&Event::Call {
+                name,
+                start: self.start,
+            }),
+            _ => self.sink.event(event),
         }
     }
 }
