@@ -692,3 +692,79 @@ fn with_voice_cut_off_the_click_leaves_the_voice_playing() {
             .any(|audio| matches!(audio, Audio::VoiceStop { .. }))
     );
 }
+
+/// Config's sound sliders change what sounds now: music playing as a slider moves is heard at the new volume at once, a
+/// sound started later plays at it too, and the volumes stand at the next boot from the system file.
+#[test]
+fn a_volume_slider_changes_what_plays_now_and_stands_after_a_restart() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_system(&mut store).unwrap();
+    assert!(
+        engine.audio.is_empty(),
+        "no system file: the mixer's own fresh-install volumes stand"
+    );
+    assert_eq!(
+        engine::config::volumes(&saves::system::System::default()),
+        audio::Volumes::PC,
+        "the sliders' defaults are the mixer's fresh-install volumes"
+    );
+
+    let rate = 1_000;
+    let mono = codec::Pcm { rate, channels: 1 };
+    let (mut feeder, mut mixer) = audio::mixer(rate, Vec::new(), audio::Volumes::PC);
+    let music = audio::Channel::Bgm;
+    feeder.start(music);
+    feeder.push(music, mono, &[10_000; 64]).unwrap();
+    feeder.play(music);
+    let mut out = vec![0_i16; 2];
+    mixer.mix(&mut out);
+    let level = |volume: f32| (10_000.0 * audio::pc_gain(volume)).round();
+    assert_eq!(f32::from(out[0]), level(45.0));
+
+    engine.set_config("Sound/BGM", "90".to_owned());
+    engine.set_config("Sound/Master", "50".to_owned());
+    let [_, Audio::Volumes(halved)] = engine.audio[..] else {
+        panic!("a volumes command per move: {:?}", engine.audio);
+    };
+    assert_eq!(halved.bgm, 45.0, "the master times the lane's own");
+    assert_eq!(
+        halved.voice, 36.0,
+        "the voice's 90 times the master and a character's 80"
+    );
+    engine.audio.clear();
+    engine.set_config("Sound/Master", "100".to_owned());
+    let [Audio::Volumes(volumes)] = engine.audio[..] else {
+        panic!("one volumes command: {:?}", engine.audio);
+    };
+    feeder.set_volumes(volumes);
+    mixer.mix(&mut out);
+    assert_eq!(
+        f32::from(out[0]),
+        level(90.0),
+        "the playing track took it at once"
+    );
+
+    let effect = audio::Channel::Se;
+    feeder.start(effect);
+    feeder.push(effect, mono, &[10_000; 4]).unwrap();
+    feeder.play(effect);
+    feeder.stop(music);
+    mixer.mix(&mut out);
+    assert_eq!(
+        f32::from(out[0]),
+        level(70.0),
+        "a new effect plays at the SE slider's 70"
+    );
+
+    engine.store_system(&mut store).unwrap();
+    let mut next_boot = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    next_boot.load_system(&mut store).unwrap();
+    assert_eq!(
+        next_boot.audio,
+        [Audio::Volumes(volumes)],
+        "the boot hands the mixer the stored volumes"
+    );
+    assert_eq!(volumes.bgm, 90.0);
+}

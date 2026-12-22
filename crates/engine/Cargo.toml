@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+audio = { path = "../audio" }
 format = { path = "../format" }
 gfx = { path = "../gfx" }
 natives = { path = "../natives" }
@@ -15,7 +16,6 @@ trace = { path = "../trace" }
 vm = { path = "../vm" }
 
 [dev-dependencies]
-audio = { path = "../audio" }
 codec = { path = "../codec" }
 
 [lints]

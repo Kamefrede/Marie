@@ -220,11 +220,14 @@ struct Lane {
     fade_frames: AtomicU32,
     /// The fade starts from silence rather than from where play volume is.
     rise: AtomicBool,
+    /// The kind volume (0-100) as `f32` bits, which the mixer takes up at its next grain.
+    kind: AtomicU32,
 }
 
 impl Lane {
-    fn new() -> Self {
+    fn new(kind: f32) -> Self {
         Self {
+            kind: AtomicU32::new(kind.to_bits()),
             slots: (0..RING_FRAMES).map(|_| AtomicU32::new(0)).collect(),
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
@@ -281,8 +284,8 @@ struct Shared {
     /// Per lane: output frames where it was open and empty.
     starved: [AtomicU64; LANES],
     clips: Box<[Clip]>,
-    /// The one-shots' gain: system SE at play volume 100.
-    clip_gain: f32,
+    /// The one-shots' gain as `f32` bits: system SE at play volume 100.
+    clip_gain: AtomicU32,
     /// Clip indices to start, single-producer, single-consumer like a lane's ring.
     shots: [AtomicUsize; SHOT_QUEUE],
     shot_head: AtomicUsize,
@@ -313,13 +316,13 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
     let shared = Arc::new(Shared {
         rate,
         lanes: [
-            Lane::new(),
-            Lane::new(),
-            Lane::new(),
-            Lane::new(),
-            Lane::new(),
-            Lane::new(),
-            Lane::new(),
+            Lane::new(volumes.bgm),
+            Lane::new(volumes.se),
+            Lane::new(volumes.voice),
+            Lane::new(volumes.system_voice),
+            Lane::new(volumes.bgm),
+            Lane::new(volumes.se),
+            Lane::new(volumes.voice),
         ],
         music: AtomicUsize::new(MUSIC_LANES[0]),
         effects: AtomicUsize::new(EFFECT_LANES[0]),
@@ -327,7 +330,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
         underruns: AtomicU64::new(0),
         starved: [const { AtomicU64::new(0) }; LANES],
         clips: clips.into_boxed_slice(),
-        clip_gain: pc_gain(volumes.system_se),
+        clip_gain: AtomicU32::new(pc_gain(volumes.system_se).to_bits()),
         shots: [const { AtomicUsize::new(0) }; SHOT_QUEUE],
         shot_head: AtomicUsize::new(0),
         shot_tail: AtomicUsize::new(0),
@@ -520,6 +523,26 @@ impl Feeder {
         !self.lane(channel).open.load(Ordering::Relaxed)
     }
 
+    /// Sets the kind volumes as Config's sliders move them: what plays takes them at the mixer's next grain, and what
+    /// starts later plays at them.
+    pub fn set_volumes(&mut self, volumes: Volumes) {
+        let kinds = [
+            volumes.bgm,
+            volumes.se,
+            volumes.voice,
+            volumes.system_voice,
+            volumes.bgm,
+            volumes.se,
+            volumes.voice,
+        ];
+        for (lane, kind) in self.shared.lanes.iter().zip(kinds) {
+            lane.kind.store(kind.to_bits(), Ordering::Relaxed);
+        }
+        self.shared
+            .clip_gain
+            .store(pc_gain(volumes.system_se).to_bits(), Ordering::Relaxed);
+    }
+
     /// Moves `channel`'s play volume to `volume` (1 = the PC's 100) over `frames` output frames, in a straight line.
     /// The gain follows [`pc_gain`] of play volume times the channel's kind volume.
     pub fn fade(&mut self, channel: Channel, volume: f32, frames: u32) {
@@ -706,6 +729,17 @@ impl Track {
         self.step = (target - self.play) / frames;
     }
 
+    /// Takes up a kind volume the feeder set since the last grain: the gain jumps to it (assumed: how the PC moves a
+    /// playing buffer on a slider's move is unread).
+    fn sync_kind(&mut self, lane: &Lane) {
+        let kind = f32::from_bits(lane.kind.load(Ordering::Relaxed));
+        if kind.to_bits() == self.kind.to_bits() {
+            return;
+        }
+        self.kind = kind;
+        self.gain = pc_gain(self.play * self.kind);
+    }
+
     /// The frames up to the gain's next corner, at most `frames`: the curve is computed at a grain's end and at a
     /// fade's end, and the gain moves in a straight line between.
     fn segment(&self, frames: usize) -> usize {
@@ -834,6 +868,7 @@ impl Mixer {
 
     fn mix_voices(&mut self, sums: &mut [[i32; 2]]) {
         let shared = &self.shared;
+        let gain = f32::from_bits(shared.clip_gain.load(Ordering::Relaxed));
         for slot in &mut self.voices {
             let Some(voice) = slot else {
                 continue;
@@ -842,7 +877,7 @@ impl Mixer {
             let end = clip.frames().min(voice.position + sums.len());
             for (sum, index) in sums.iter_mut().zip(voice.position..end) {
                 for (side, sample) in sum.iter_mut().zip(clip.frame(index)) {
-                    *side += scale(sample, shared.clip_gain);
+                    *side += scale(sample, gain);
                 }
             }
             voice.position = end;
@@ -865,6 +900,7 @@ fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mu
         lane.begin.load(Ordering::Relaxed)
     };
     track.sync_fade(lane);
+    track.sync_kind(lane);
     if lane.held.load(Ordering::Acquire) {
         let mut done = 0;
         while done < sums.len() {

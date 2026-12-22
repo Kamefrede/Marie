@@ -65,6 +65,28 @@ pub const CHARAS: [&str; 22] = [
     "Voice/CHARA22",
 ];
 
+/// The mixer's kind volumes from the sound page: each lane's slider times the master's, the PC's
+/// `v = play volume * kind volume / 100` (`0x64a7d0`). The voice also takes a character's 80, the measured fresh-install
+/// voice of 72 (row 47); the system voice takes the voice's. **Assumed**: the master scales each lane linearly.
+#[must_use]
+pub fn volumes(system: &System) -> audio::Volumes {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a slider's value is at most 100"
+    )]
+    let lane = |key| {
+        int(system, key).min(100) as f32 * int(system, "Sound/Master").min(100) as f32 / 100.0
+    };
+    let voice = lane("Sound/Voice") * 0.8;
+    audio::Volumes {
+        bgm: lane("Sound/BGM"),
+        se: lane("Sound/SE"),
+        voice,
+        system_voice: voice,
+        system_se: lane("Sound/SystemSE"),
+    }
+}
+
 /// Item `key`'s value: the player's, else the default; an unknown key reads empty.
 #[must_use]
 pub fn get<'s>(system: &'s System, key: &str) -> &'s str {

@@ -133,6 +133,10 @@ impl Sound {
             self.make_way_for_effect(cut_ms);
         }
         let (channel, path, volume, fade) = match command {
+            Audio::Volumes(volumes) => {
+                self.feeder.set_volumes(volumes);
+                return Ok(());
+            }
             Audio::System(sound) => {
                 self.feeder
                     .one_shot(sound as usize)

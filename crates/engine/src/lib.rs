@@ -1261,6 +1261,8 @@ pub enum Audio {
     Picture { path: String },
     /// A screen sound plays once over whatever plays, cutting nothing (research/system-screens.md, System sounds).
     System(SystemSe),
+    /// The kind volumes Config's sound sliders set: what plays takes them at once, what starts later too.
+    Volumes(audio::Volumes),
 }
 
 /// The screen sounds marie's screens play, in clip order: `malie.ini`'s `[SYSTEMSE]` key names each one's file.
@@ -1459,6 +1461,8 @@ impl<'a> Engine<'a> {
                 .map_err(|error| format!("system file global {name}: {error}"))?;
         }
         self.run.system = system;
+        self.audio
+            .push(Audio::Volumes(config::volumes(&self.run.system)));
         Ok(false)
     }
 
@@ -1473,6 +1477,10 @@ impl<'a> Engine<'a> {
     pub fn set_config(&mut self, key: &str, value: String) {
         config::set(&mut self.run.system, key, value);
         self.run.system_due = true;
+        if key.starts_with("Sound/") {
+            self.audio
+                .push(Audio::Volumes(config::volumes(&self.run.system)));
+        }
     }
 
     /// Writes the script's globals to `store`'s system file, as the PC writes its own at a save, a scenario's end, the
@@ -3738,6 +3746,7 @@ impl<'a> Engine<'a> {
             Audio::VoiceStop { ms } => ("voice", None, Some(0.0), Some(*ms as f32 / 1000.0)),
             Audio::Picture { path } => ("se", Some(path.as_str()), None, None),
             Audio::System(sound) => ("system", Some(sound.name()), None, None),
+            Audio::Volumes(_) => ("volumes", None, None, None),
         };
         sink.event(&Event::Audio {
             channel,
