@@ -1151,3 +1151,36 @@ Evidence: `~/.cache/marie/evidence/backlog-1/` (`load-reach.txt`, `scripts/reach
 | Across a load | kept: none of the 1,179 functions `0x638610` reaches by direct calls clears or refills the ring (indirect calls not followed) | `load-reach.txt` |
 
 Not read: what `0x890a68` and `0x890c70` hold (the voice is the likely one), and what the 20 `0x509b60` values are.
+
+## The backlog's voices, close and load (backlog-10, backlog-9's run4, r_1_1_e, 12 entries, clock 1, draw list on)
+
+Evidence: `~/.cache/marie/evidence/backlog-10/` (`pc-open.jsonl`, `pc-top.jsonl`, `pc-close-hover.jsonl`, `pc-reopen.jsonl`: PC
+frames f3112, f3130, f3259, f4232; `frames-index.txt`: frame, trace ms, quads; `entries.txt` and `scripts/entries.py`: draw
+signatures f3114-f3262). Events: `backlog-9/ev4.txt`. Times are trace ms; pointer places are `ImageWnd` px, which are logical px
+(the track click at 933,90 hit the track, 925-941). The host was slow (open to focus 8.3 s): no pacing comes from this run.
+
+| Input (ms) | What happened | Sound | Source |
+|---|---|---|---|
+| Menu's Backlog click 77,613 | `insertLog 0:5` to `6:11` from 84,127; focus `setFocus 4007 MalieSystem_Backlog` 85,954 | none | ev4 |
+| Move and click on the track above the knob 933,90 (91,563) | the top at once (f3114), as backlog-2 | kind 3 at 91,636 (73 ms), volume 40 | ev4, f3114 |
+| Clicks 190,92 at 97,559 and 100,560; 400,145 at 106,563; 190,196 at 112,562; 400,196 at 118,569 | **nothing**: f3136 to f3252 draw the same records (one signature), no `>>>> voice`, no `open` of a voice file | none | `entries.txt`, ev4 |
+| Move to the close button 822,50 (120,465) | `OVER` 120,478; the button's look changes (f3253) | kind 3 at 120,482 | ev4 |
+| Click on close (122,065) | `App_EndModal 1` 122,218, the story back | kind 3 at 122,205 | ev4 |
+| Quick save 129,966 (menu command 40040), three waits, quick load 143,093 (40039), Yes 147,197 | `loadgame` 148,330; the log is rebuilt (`>>>> voice` 2114-2118 at 149,110, `insertLog 0:5` to `6:11` at 149,140) | | ev4 |
+| Backlog again 162,196 | `insertLog 0:5` to `6:11` at 162,684, the same rows as the first opening | none | ev4 |
+
+What the draws say:
+
+- **No replay by entry.** At the top (f3130) an entry draws only its text: a name `RICHTEXT3D` (entries 0, 1, 3 and 6 of the seven in
+  view, x 95.2) and its message `RICHTEXT3D` (x 220.8). The frame's only sprites are the screen's own (black, frame, sheet, panel,
+  track, caption, close, knob twice). A voiced entry (0 to 2 carry `v_rn2114`-`2116`) draws nothing an unvoiced one lacks, and
+  nothing changed while the pointer stood on an entry or clicked it.
+- **Where the five clicks fell** (entry rows at the top: 0 at 78.4-129.6, 1 at 129.6-180.8, 2 at 180.8-291.2; message boxes
+  from the glyphs: 0 to x 256.8, 1 to x 364.0, 2 to x 904.8 and y 192.8-271.2): 190,92 (twice) beside entry 0's text, between
+  its name and its message; 400,145 right of entry 1's message; 190,196 left of entry 2's message; 400,196 **on** entry 2's
+  message. One click on the text, four beside it: none did anything.
+- **The close button**: the hover sounds and changes the button, the click sounds and closes.
+- **The log across a load**: the PC's open frame (f3112) and the reopen after the load (f4232) draw the same 633 quads, place,
+  size, fill and edge equal (0 differ). The three waits' entries are gone and the restored segment is there once: the load
+  gives the log back as it was at the save. This overturns "The backlog's record"'s "kept across a load" (that read followed
+  direct calls only).

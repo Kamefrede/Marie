@@ -580,15 +580,42 @@ fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
     input(&mut engine, engine::Input::Tap { x, y });
     step(&mut engine, &mut pictures, 1);
     assert_eq!(view(&engine), Some(3..12));
+}
 
-    // A press on an entry does nothing yet.
-    let [x, y] = at([400.0, 300.0]);
-    assert!(
-        input(&mut engine, engine::Input::Press { x, y }).is_empty(),
-        "silent"
-    );
+#[test]
+fn clicks_on_and_beside_an_entry_play_nothing_as_on_the_pc() {
+    let exec = exec(6);
+    let (mut engine, mut pictures) = twelve_open(&exec);
+    let [x, y] = at([932.8, 90.0]);
+    input(&mut engine, engine::Input::Press { x, y });
     input(&mut engine, engine::Input::Tap { x, y });
     step(&mut engine, &mut pictures, 1);
-    assert_eq!(view(&engine), Some(3..12));
+    assert_eq!(view(&engine), Some(0..9));
+
+    // backlog-10: the PC's five clicks at the top, beside entries 0, 1 and 2 and on entry 2's message.
+    for page in [
+        [190.0, 92.0],
+        [190.0, 92.0],
+        [400.0, 145.0],
+        [190.0, 196.0],
+        [400.0, 196.0],
+    ] {
+        let [x, y] = at(page);
+        assert!(
+            input(&mut engine, engine::Input::Hover { x, y }).is_empty(),
+            "no hover sound at {page:?}"
+        );
+        assert!(
+            input(&mut engine, engine::Input::Press { x, y }).is_empty(),
+            "silent press at {page:?}"
+        );
+        assert!(
+            input(&mut engine, engine::Input::Tap { x, y }).is_empty(),
+            "silent at {page:?}"
+        );
+        step(&mut engine, &mut pictures, 1);
+        assert!(engine.audio.is_empty(), "nothing plays after {page:?}");
+        assert_eq!(view(&engine), Some(0..9));
+    }
     assert!(engine.backlog_screen.is_some());
 }
