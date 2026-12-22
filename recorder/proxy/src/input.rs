@@ -176,6 +176,7 @@ fn key(name: &str) -> Option<(u16, u16)> {
     Some(match name {
         "return" => (0x0d, 0x1c),
         "escape" => (0x1b, 0x01),
+        "tab" => (0x09, 0x0f),
         "space" => (0x20, 0x39),
         "left" => (0x25, 0x4b),
         "up" => (0x26, 0x48),

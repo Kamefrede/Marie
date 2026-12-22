@@ -274,3 +274,36 @@ at `0x62c49a`, past a bit `0x2` test at `0x62c482` whose source is unread. Which
 **So the story's clock runs under a screen:** the menu meets no timed wait and no typing, and what does run under it (engine tweens
 and the sound lane) keeps real time. A page wait holds by itself (screens-4). A script `<layer>` tween, a movie and an audible voice under
 it are untested; marie runs them on by the same clock.
+
+## The yes/no box from the title's End (screens-6, one Wine run, draw list on)
+
+Evidence: `~/.cache/marie/evidence/screens-6/` (`report.md`, `yesno-key.txt`, `yesno-windows.txt`, `scripts/plan-yesno.txt`,
+`scripts/windows.py`). Times are the trace's ms; frame numbers are draw-list frames. The box opened three times (End clicked at
+21289, 30293, 34295); the third ended the program, so a click on Yes was not needed.
+
+| Element | Place (SVG px, `scale(0.8)` to 1024×576) | States | Sound | Command |
+|---|---|---|---|---|
+| `frame` | image 280,52 724×344, opacity 1, no filter | none | | |
+| `yes_btn` | 325,295 310×69; pictures `yes_n` 324,292 312×72, `yes_o` same box | normal `yes_n`; over `yes_o` 0 -> 1 in 0.2 s, frozen; focus `yes_o` opacity 1;0;1 over 1 s, repeating; both `yes_o` uses draw with `filter=url(#Add)` | over: `mouseover.ogg` | `App_EndModal 6` (IDYES) with `ok.ogg` |
+| `no_btn` | 647,295 310×69; `no_n` 644,292 316×72, `no_o` | the same four states from `no_*` | over: `mouseover.ogg` | `App_EndModal 7` (IDNO) with `cancel.ogg` |
+| `message` | `ui:richtext` 325,102 632×176, font size 24, edge black | text set by the exe (`RichString_Format` twice per open) | | |
+| behind | nothing added: no dim, no capture. The title keeps drawing, its own pulse goes on (frames 1743-1745) | | | |
+
+| Event | What the PC does | Trace |
+|---|---|---|
+| Open (End click) | `openDialog: end` 11 ms after the click; SVG and 5 pictures read (`frame`, `yes_n`, `yes_o`, `no_n`, `no_o`) plus `systemvoice.csv`; `setFocus 3 SVGButton`; no sound of its own (the click's) | 21300.2, seq 38707 |
+| Open fade | one 500 ms tween, curve `0x63f590`, built after the reads (175 ms after `openDialog` the first time, 73 ms the second); every box window shares its alpha: `1 - (1 - t/500)^3` (ease-out cubic) fits frames 1726-1742 to 0.003 with start `now` 18559-18560 | 21475.9; frames 1726-1742 |
+| Focus at open | Yes (Return at once answered 6) | 36215.9 |
+| Right / Left / Tab | move the focus between the two buttons, Tab wraps; each move plays a kind-3 sound: to No the log names `focus.ogg`, to Yes the log names no file (ids 8, 10: **unproven** which file) | 25704.6, 26318.7, 26899.4, 27507.5 |
+| Pointer enters a button | `mouseover.ogg` (kind 3), focus does not follow the pointer (Right after hovering No still went Yes -> No) | 23194.9, 24200.2 |
+| Pointer leaves | `OUT`, no sound | 25238.0 |
+| Escape | `cancel.ogg`, `App_EndModal 7`: the same as No | 28208.4 |
+| Click on No | `cancel.ogg`, `App_EndModal 7`, 30 ms after the click | 32323.1 |
+| Return on Yes | `ok.ogg`, `App_EndModal 6`; for End this then logs `begin fade out 500`, stops the title music at 37034 and ends with `App_EndModal 0` | 36215.9-37230.0 |
+| Close fade | one 500 ms tween, curve `0x63f860` (the menu's expo), built on the answer's frame; alpha fits `2^(-10 t/500)` from frame 1946 to 1953 (start `now` 25293), the tail runs about 10 ms early of that | frames 1946-1961 |
+
+**The prompt.** No file besides the SVG, its pictures and `systemvoice.csv` opens with the box, so the prompt string comes from the exe
+or the caller (`title.nut`'s `openDialog("end")`); where exactly is **unread**. The exe's UTF-16 strings name three box SVGs: `mb_yesno`
+(`exe+0x3181d8`, beside `FILELIST`'s strings), `mb_input` (`0x31819c`), `mb_yes` (`0x3184fc`); `systemvoice` (`0x31abe4`) and its
+`sound#systemvoice_yes_opt`/`_no_opt` (`0x323930`, `0x323964`) say a box can speak its prompt when that option is on. The full list of
+prompts: **unread**.
