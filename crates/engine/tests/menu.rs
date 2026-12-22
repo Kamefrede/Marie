@@ -234,7 +234,7 @@ fn a_click_under_the_bar_closes_and_a_click_on_the_bar_between_buttons_does_noth
 }
 
 #[test]
-fn the_arrows_move_the_focus_and_a_button_not_built_says_not_yet() {
+fn the_arrows_move_the_focus_and_save_opens_the_save_screen() {
     let exec = exec();
     let mut engine = at_page_wait(&exec);
     input(&mut engine, Input::Menu);
@@ -248,14 +248,145 @@ fn the_arrows_move_the_focus_and_a_button_not_built_says_not_yet() {
     assert_eq!(input(&mut engine, Input::Confirm), system(SystemSe::Ok));
     steps(&mut engine, CLOSE_FRAMES);
     assert!(engine.menu.is_none());
-    assert!(
-        engine
-            .missing
-            .iter()
-            .any(|(_, said)| said == "menu: save_btn not yet")
+    assert_eq!(
+        engine.file.as_ref().map(|(file, _)| file.mode),
+        Some(engine::file_screen::Mode::Save)
     );
     assert_eq!(engine.page, [7]);
 }
+
+/// `file.svg`'s hit rect and the thumbnail's rect, under its root scale.
+const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <image id='hit' x='124' y='172' width='508' height='148' xlink:href='./cursor.png'/>
+    <defs><rect id='item_thumbnl' x='143' y='190' width='197' height='111' fill=''/></defs>
+    </g></svg>";
+
+/// [`Menu`] with `file.svg` and its thumbnail uploads counted.
+#[derive(Default)]
+struct WithFile {
+    uploads: u32,
+    freed: u32,
+}
+
+impl Pictures for WithFile {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Menu.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Menu.mask(name)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path == engine::file_screen::SVG {
+            return Ok(Some(FILE_SVG.to_owned()));
+        }
+        Menu.screen(path)
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        Menu.screen_picture(path)
+    }
+
+    fn upload(&mut self, _width: u32, _height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
+        self.uploads += 1;
+        Ok(TextureId(90 + self.uploads))
+    }
+
+    fn free(&mut self, _texture: TextureId) {
+        self.freed += 1;
+    }
+}
+
+/// The desktop's folder of slot files: the menu's Save writes slot 1 with the frame the menu opened over, a pick of the
+/// filled slot asks first, a page turn frees the thumbnail it uploaded, Back gives the page back, and the slot loads
+/// as the page stood.
+#[test]
+fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
+    use saves::slot::{Slot, Store, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
+
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/menu-saves-{}", std::process::id()));
+    let mut store = saves::dir::Dir::new(path);
+
+    input(&mut engine, Input::Menu);
+    assert!(
+        std::mem::take(&mut engine.wants_thumbnail),
+        "the menu asks for the story's frame"
+    );
+    let frame = Thumbnail(vec![
+        7;
+        usize::from(THUMB_WIDTH) * usize::from(THUMB_HEIGHT) * 4
+    ]);
+    store.frame = Some(frame.clone());
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Confirm);
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+    );
+    assert!(engine.file.is_some());
+
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 2);
+    assert_eq!(store.list().unwrap().len(), 1, "slot 1 written");
+    let (head, _) = saves::slot::load(&store, Slot::save(1)).unwrap();
+    assert_eq!(head.thumbnail, frame);
+    assert_eq!(pictures.uploads, 1, "the saved slot's thumbnail shows");
+
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert!(
+        engine.yes_no.is_some(),
+        "a filled slot asks before the save"
+    );
+    step(&mut engine, &mut store, &mut pictures, 16);
+    input(&mut engine, Input::Cancel);
+    step(&mut engine, &mut store, &mut pictures, 16);
+    assert!(engine.yes_no.is_none() && engine.file.is_some());
+    assert_eq!(store.list().unwrap().len(), 1);
+
+    input(&mut engine, Input::PageNext);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert_eq!(
+        pictures.freed, pictures.uploads,
+        "the page turn frees its thumbnail"
+    );
+    input(&mut engine, Input::Cancel);
+    step(&mut engine, &mut store, &mut pictures, MASK_FRAMES + 1);
+    assert!(engine.file.is_none());
+    assert_eq!(engine.page, [7]);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 3);
+    assert_eq!(engine.page, [7, 8]);
+
+    engine.load_slot(&store, Slot::save(1), &mut Menu).unwrap();
+    steps(&mut engine, 15);
+    assert_eq!(engine.page, [7]);
+    std::fs::remove_dir_all(&store.path).unwrap();
+}
+
+/// Steps `frames` frames, the store read before and after each as a platform does.
+fn step(
+    engine: &mut Engine<'_>,
+    store: &mut saves::dir::Dir,
+    pictures: &mut WithFile,
+    frames: u64,
+) {
+    for _ in 0..frames {
+        engine.file_io(store, pictures).unwrap();
+        engine.step(&mut Ignore, pictures).unwrap();
+        engine.file_io(store, pictures).unwrap();
+    }
+}
+
+/// The screen's 0.5 s mask, in 30 fps frames.
+const MASK_FRAMES: u64 = 15;
 
 #[test]
 fn title_asks_yes_or_no_and_no_gives_the_page_back() {

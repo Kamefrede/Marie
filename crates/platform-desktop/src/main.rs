@@ -961,7 +961,7 @@ fn run(
     let mut frames = frames_csv(out)?;
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
-    let store = saves::dir::Dir::new(out.join("saves"));
+    let mut store = saves::dir::Dir::new(out.join("saves"));
     let end = loop {
         if engine.frame >= max_frames {
             break "frame limit".to_owned();
@@ -981,10 +981,19 @@ fn run(
             }
             break "unanswered choice".to_owned();
         }
-        engine.file_io(&store, &mut loader)?;
+        if std::mem::take(&mut engine.wants_thumbnail) {
+            let [width, height] = loader.renderer.grid().size();
+            let rgba = loader.renderer.read_frame()?;
+            store.frame = Some(saves::slot::Thumbnail::scaled(
+                width as usize,
+                height as usize,
+                &rgba,
+            ));
+        }
+        engine.file_io(&mut store, &mut loader)?;
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
-        engine.file_io(&store, &mut loader)?;
+        engine.file_io(&mut store, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
         loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;

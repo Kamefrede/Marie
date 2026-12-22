@@ -1859,7 +1859,7 @@ mod vita {
         site(c"frame loop");
         let (max_frames, mut ppms) = (max_frames(), compares()?.then_some(0));
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
-        let (mut worked, store) = (0, saves::dir::Dir::new(SAVES));
+        let (mut worked, mut store) = (0, saves::dir::Dir::new(SAVES));
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -1877,11 +1877,19 @@ mod vita {
             for input in player.inputs(frame) {
                 engine.input(input, &mut writer)?;
             }
-            engine.file_io(&store, &mut loader)?;
+            if std::mem::take(&mut engine.wants_thumbnail) {
+                // Not yet measured on the Vita: a whole read back and the scale, on the frame the menu opens.
+                let rgba = loader
+                    .renderer
+                    .read_frame()
+                    .map_err(|error| error.to_string())?;
+                store.frame = Some(saves::slot::Thumbnail::scaled(960, 544, &rgba));
+            }
+            engine.file_io(&mut store, &mut loader)?;
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
-            engine.file_io(&store, &mut loader)?;
+            engine.file_io(&mut store, &mut loader)?;
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
             loader.end_frame(frame, engine.textures())?;

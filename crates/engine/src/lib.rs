@@ -766,6 +766,8 @@ enum Ask {
     Quit,
     /// The menu's Title: the story returns to the title as a scenario's end does.
     Title,
+    /// The Save screen's pick of a filled slot: Yes saves over it.
+    Overwrite(saves::slot::Slot),
 }
 
 /// The menu's Title prompt: `translation.csv` row 12 (screens-11, matched by length).
@@ -794,6 +796,9 @@ pub struct Engine<'a> {
     pub file: Option<(FileScreen, Option<u32>)>,
     /// What the open yes/no box asks.
     asking: Ask,
+    /// Set by the input that opens the menu, while the display still holds the story's frame: the platform captures
+    /// that frame for a save's thumbnail before the next step, then clears it.
+    pub wants_thumbnail: bool,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// [`translation::PATH`]'s bytes, the boxes' prompts: set by the platform before the first step.
@@ -1216,6 +1221,7 @@ impl<'a> Engine<'a> {
             yes_no: None,
             file: None,
             asking: Ask::Quit,
+            wants_thumbnail: false,
             menu: None,
             translation: Vec::new(),
             quitting: None,
@@ -1369,6 +1375,7 @@ impl<'a> Engine<'a> {
             if self.at_page_wait() {
                 self.play(Audio::System(SystemSe::Check), sink);
                 self.menu = Some(Menu::default());
+                self.wants_thumbnail = true;
             }
             return Ok(());
         }
@@ -1681,6 +1688,11 @@ impl<'a> Engine<'a> {
                 self.rest = None;
                 self.end_scenario()?;
             }
+            Ask::Overwrite(slot) => {
+                if let Some((file, _)) = &mut self.file {
+                    file.picked = Some((file_screen::Command::Save(slot), time));
+                }
+            }
         }
         Ok(())
     }
@@ -1714,25 +1726,54 @@ impl<'a> Engine<'a> {
                 self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::Title;
             }
+            Some(menu::Command::Save) => {
+                self.file = Some((FileScreen::new(file_screen::Mode::Save, time), Some(0)));
+            }
+            Some(menu::Command::Load) => {
+                self.file = Some((FileScreen::new(file_screen::Mode::Load, time), Some(0)));
+            }
             Some(command) => self
                 .missing
                 .push((self.frame, format!("menu: {} not yet", command.id()))),
         }
     }
 
-    /// Reads what the Save and Load screen waits for from `store`: the page it turned to, or, once its black is whole,
-    /// the slot it loads. Back gives the title back with Load focused once the mask has closed. The platform calls
-    /// it after each input and step. A store that fails shows an empty page and joins `missing`, and the screen still
-    /// closes: a slot that cannot be read gives the title back as Back does.
+    /// Reads what the Save and Load screen waits for from `store`: the page it turned to, a save to a slot, or, once its
+    /// black is whole, the slot it loads. A pick of a filled slot in Save mode asks yes or no first. Back gives back
+    /// what stood under the screen once the mask has closed: the title with Load focused, or the story's page. The
+    /// platform calls it after each input and step. A store that fails shows an empty page and joins `missing`, and
+    /// the screen still closes: a slot that cannot be read gives back what stood under it as Back does.
     ///
     /// # Errors
     /// When the read slot cannot be applied.
     pub fn file_io(
         &mut self,
-        store: &impl saves::slot::Store,
+        store: &mut impl saves::slot::Store,
         pictures: &mut impl Pictures,
     ) -> Result<(), String> {
         let time = frame_time(self.frame);
+        let Some((file, _)) = &mut self.file else {
+            return Ok(());
+        };
+        match file.picked {
+            Some((file_screen::Command::Save(slot), _)) => {
+                file.picked = None;
+                if let Err(error) = self.save_slot(store, slot) {
+                    self.missing
+                        .push((self.frame, format!("save store: {error}")));
+                }
+                if let Some((file, page)) = &mut self.file {
+                    *page = Some(file.page);
+                }
+            }
+            Some((file_screen::Command::AskOverwrite(slot), _)) => {
+                file.picked = None;
+                // The PC's overwrite prompt is unread: the box asks with no text.
+                self.yes_no = Some(YesNo::new(String::new()));
+                self.asking = Ask::Overwrite(slot);
+            }
+            _ => {}
+        }
         let Some((file, page)) = &mut self.file else {
             return Ok(());
         };
@@ -1800,12 +1841,12 @@ impl<'a> Engine<'a> {
                 self.play(Audio::System(SystemSe::Focus), sink);
             }
         }
-        if let Some(yes_no) = &mut self.yes_no {
-            let shown = yes_no.draw(self.frame, time, pictures, &mut self.missing);
-            self.scene.layers.extend(shown);
-        }
         if let Some((file, _)) = &mut self.file {
             let shown = file.draw(self.frame, time, pictures, &mut self.missing);
+            self.scene.layers.extend(shown);
+        }
+        if let Some(yes_no) = &mut self.yes_no {
+            let shown = yes_no.draw(self.frame, time, pictures, &mut self.missing);
             self.scene.layers.extend(shown);
         }
         if let Some(start) = self.quitting {

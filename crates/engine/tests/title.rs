@@ -597,12 +597,16 @@ fn a_tap_on_load_opens_the_load_screen_and_back_gives_the_title_load_focused() {
     until_ready(&mut engine, &mut WithFile::default());
     tap_load(&mut engine);
     assert!(engine.file.is_some());
-    let store = saves::slot::Memory::default();
-    engine.file_io(&store, &mut WithFile::default()).unwrap();
+    let mut store = saves::slot::Memory::default();
+    engine
+        .file_io(&mut store, &mut WithFile::default())
+        .unwrap();
     engine.input(Input::Cancel, &mut Ignore).unwrap();
     for _ in 0..=MASK_FRAMES {
         engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
-        engine.file_io(&store, &mut WithFile::default()).unwrap();
+        engine
+            .file_io(&mut store, &mut WithFile::default())
+            .unwrap();
     }
     assert!(engine.file.is_none());
     assert_eq!(
@@ -634,7 +638,9 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
     engine.load_global(&PROLOGUE_SEEN).unwrap();
     until_ready(&mut engine, &mut WithFile::default());
     tap_load(&mut engine);
-    engine.file_io(&Broken, &mut WithFile::default()).unwrap();
+    engine
+        .file_io(&mut Broken, &mut WithFile::default())
+        .unwrap();
     assert!(
         engine
             .missing
@@ -644,7 +650,9 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
     engine.input(Input::Cancel, &mut Ignore).unwrap();
     for _ in 0..=MASK_FRAMES {
         engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
-        engine.file_io(&Broken, &mut WithFile::default()).unwrap();
+        engine
+            .file_io(&mut Broken, &mut WithFile::default())
+            .unwrap();
     }
     assert!(engine.file.is_none());
 }
@@ -682,7 +690,7 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
     let mut pictures = WithFile::default();
     until_ready(&mut engine, &mut pictures);
     tap_load(&mut engine);
-    engine.file_io(&store, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures).unwrap();
     engine.step(&mut Ignore, &mut pictures).unwrap();
     assert_eq!(pictures.uploads, 1, "the filled slot's thumbnail");
     engine.input(Input::Confirm, &mut Ignore).unwrap();
@@ -706,7 +714,7 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
                 ),
             "the black is the frame's last layer"
         );
-        engine.file_io(&store, &mut pictures).unwrap();
+        engine.file_io(&mut store, &mut pictures).unwrap();
     }
     assert!(engine.frame >= picked + LOAD_BLACK_FRAMES - 1);
     assert_eq!(pictures.freed, 1, "the thumbnail freed at the close");
