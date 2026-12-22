@@ -497,6 +497,11 @@ impl TitleScreen {
         self.buttons.hover(time, over)
     }
 
+    /// Focuses `button` at `time`, as a screen the title opened gives the focus back on its close.
+    pub fn focus_on(&mut self, time: Micros, button: Button) {
+        self.buttons.set(time, Some(button), self.buttons.over());
+    }
+
     /// Moves the focus one enabled tab stop at `time`; true when it moved.
     pub fn step_focus(&mut self, time: Micros, forward: bool) -> bool {
         let stops = self.tab_stops();

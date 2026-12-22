@@ -82,8 +82,6 @@ pub struct FileScreen {
     dialog: Option<Dialog>,
     /// The page's thumbnails as uploaded, by slot index; freed when the page changes or the screen closes.
     thumbnails: Vec<(u32, TextureId)>,
-    /// The slots' texts as the last frame drew them.
-    pub labels: Vec<Label>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
     pub opened: Micros,
@@ -102,7 +100,6 @@ impl FileScreen {
             buttons: Buttons::new(Self::targets(), Some(Target::Slot(0)), opened),
             dialog: None,
             thumbnails: Vec::new(),
-            labels: Vec::new(),
             reported: Vec::new(),
             opened,
             picked: None,
@@ -142,10 +139,11 @@ impl FileScreen {
         }
     }
 
-    /// The slot numbers of the page on show, from 1.
+    /// The slot numbers of page `page`, from 1.
     #[must_use]
-    pub const fn page_slots(&self) -> std::ops::Range<u32> {
-        self.page * PER_PAGE + 1..(self.page + 1) * PER_PAGE + 1
+    pub const fn page_slots(page: u32) -> std::ops::Range<u32> {
+        let page = page % PAGES;
+        page * PER_PAGE + 1..(page + 1) * PER_PAGE + 1
     }
 
     /// Slot `index`'s offset from the template's place, in the page's units.
@@ -828,7 +826,7 @@ mod tests {
         file.input(1, Input::Tap { x, y });
         assert_eq!(file.picked, Some((Command::Back, 1)));
         file.show(2, 7, Vec::new(), &mut Svg::default());
-        assert_eq!(file.page_slots(), 43..49);
+        assert_eq!(FileScreen::page_slots(file.page), 43..49);
     }
 
     /// The PC's cursor alphas at 172 and 439 ms into the pulse (screens-9, frames 2133 and 2140).

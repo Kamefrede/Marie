@@ -62,7 +62,9 @@ pub enum Action {
     PlayLabel { label: &'static str, f: u32 },
     /// End's `openDialog("end")`: the yes/no box, whose Yes ends the game.
     End,
-    /// A button whose dialog Marie lacks so far: Load, Config and Extra open their own dialogs.
+    /// Load's `openDialog("load")`: the Load screen over the title.
+    Load,
+    /// A button whose dialog Marie lacks so far: Config and Extra open their own dialogs.
     NotYet(Button),
 }
 
@@ -160,7 +162,8 @@ pub const fn press(button: Button) -> Action {
             f: 1,
         },
         Button::End => Action::End,
-        Button::Load | Button::Config | Button::Extra => Action::NotYet(button),
+        Button::Load => Action::Load,
+        Button::Config | Button::Extra => Action::NotYet(button),
     }
 }
 

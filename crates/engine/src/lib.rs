@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 pub use camera::Camera;
 use choice_screen::ChoiceScreen;
+use file_screen::FileScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
@@ -789,6 +790,8 @@ pub struct Engine<'a> {
     pub title: Option<TitleScreen>,
     /// End's yes/no box over the title: the title draws on under it and takes no input.
     pub yes_no: Option<YesNo>,
+    /// The Save and Load screen, and the page it waits for [`Engine::file_io`] to read.
+    pub file: Option<(FileScreen, Option<u32>)>,
     /// What the open yes/no box asks.
     asking: Ask,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
@@ -1211,6 +1214,7 @@ impl<'a> Engine<'a> {
             dialog_sweep: None,
             title: None,
             yes_no: None,
+            file: None,
             asking: Ask::Quit,
             menu: None,
             translation: Vec::new(),
@@ -1347,6 +1351,14 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        if let Some((file, page)) = &mut self.file {
+            let (sound, turned) = file.input(frame_time(self.frame), input);
+            *page = turned.or(*page);
+            if let Some(sound) = sound {
+                self.play(Audio::System(sound), sink);
+            }
+            return Ok(());
+        }
         if let Some(menu) = &mut self.menu {
             if let Some(sound) = menu.input(frame_time(self.frame), input) {
                 self.play(Audio::System(sound), sink);
@@ -1419,6 +1431,11 @@ impl<'a> Engine<'a> {
                 let prompt = self.prompt(translation::END);
                 self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::Quit;
+            }
+            title::Action::Load => {
+                // The title's Load sound is unread: `ok`, as its other buttons, is assumed.
+                self.play(Audio::System(SystemSe::Ok), sink);
+                self.file = Some((FileScreen::new(file_screen::Mode::Load, time), Some(0)));
             }
             title::Action::NotYet(button) => self
                 .missing
@@ -1703,6 +1720,42 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Reads what the Save and Load screen waits for from `store`: the page it turned to, or, once its black is whole,
+    /// the slot it loads. Back gives the title back with Load focused once the mask has closed. The platform calls
+    /// it after each input and step.
+    ///
+    /// # Errors
+    /// When the store cannot be listed, or the picked slot cannot be loaded.
+    pub fn file_io(
+        &mut self,
+        store: &impl saves::slot::Store,
+        pictures: &mut impl Pictures,
+    ) -> Result<(), String> {
+        let time = frame_time(self.frame);
+        let Some((file, page)) = &mut self.file else {
+            return Ok(());
+        };
+        if let Some(page) = page.take() {
+            let slots = FileScreen::page_slots(page);
+            let states = saves::slot::page(store, saves::slot::Kind::Save, slots)?;
+            file.newest = saves::slot::newest(store, saves::slot::Kind::Save)?;
+            file.show(time, page, states, pictures);
+        }
+        if !file.done(time) {
+            return Ok(());
+        }
+        let picked = file.picked.map(|(command, _)| command);
+        file.free(pictures);
+        self.file = None;
+        if let Some(file_screen::Command::Load(slot)) = picked {
+            return self.load_slot(store, slot, pictures);
+        }
+        if let Some(title) = &mut self.title {
+            title.focus_on(time, title::Button::Load);
+        }
+        Ok(())
+    }
+
     /// Lays the logo, title and choice dialogs over the scene's layers.
     fn draw_dialogs(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         if let Some(logo) = &mut self.logo {
@@ -1736,6 +1789,10 @@ impl<'a> Engine<'a> {
         }
         if let Some(yes_no) = &mut self.yes_no {
             let shown = yes_no.draw(self.frame, time, pictures, &mut self.missing);
+            self.scene.layers.extend(shown);
+        }
+        if let Some((file, _)) = &mut self.file {
+            let shown = file.draw(self.frame, time, pictures, &mut self.missing);
             self.scene.layers.extend(shown);
         }
         if let Some(start) = self.quitting {
@@ -1836,7 +1893,8 @@ impl<'a> Engine<'a> {
                         self.play_label(label, f)?;
                         true
                     }
-                    Some(title::Action::End | title::Action::NotYet(_)) | None => false,
+                    Some(title::Action::End | title::Action::Load | title::Action::NotYet(_))
+                    | None => false,
                 };
                 let logo = !std::mem::take(&mut self.returned);
                 self.logo = Some(Logo::new(frame_time(self.frame), scenario, logo));
@@ -2044,11 +2102,14 @@ impl<'a> Engine<'a> {
     #[must_use]
     pub fn labels(&self) -> Vec<scene::text::Label> {
         let prompt = self.yes_no.iter().flat_map(|yes_no| &yes_no.labels);
+        let time = frame_time(self.frame);
+        let slots = self.file.iter().flat_map(|(file, _)| file.texts(time));
         self.choice_screen
             .labels
             .iter()
             .chain(prompt)
             .cloned()
+            .chain(slots)
             .collect()
     }
 

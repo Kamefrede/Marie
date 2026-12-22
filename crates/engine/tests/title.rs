@@ -590,14 +590,99 @@ fn input_before_on_complete_does_nothing() {
 }
 
 #[test]
-fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
+fn a_tap_on_load_opens_the_load_screen_and_back_gives_the_title_load_focused() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&PROLOGUE_SEEN).unwrap();
-    until_ready(&mut engine, &mut Title);
-    let tapped = engine.frame;
+    until_ready(&mut engine, &mut WithFile::default());
+    tap_load(&mut engine);
+    assert!(engine.file.is_some());
+    let store = saves::slot::Memory::default();
+    engine.file_io(&store, &mut WithFile::default()).unwrap();
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    for _ in 0..=MASK_FRAMES {
+        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+        engine.file_io(&store, &mut WithFile::default()).unwrap();
+    }
+    assert!(engine.file.is_none());
+    assert_eq!(
+        engine.title.as_ref().map(TitleScreen::focus),
+        Some(title::Button::Load)
+    );
+}
 
-    // Data Load's hit box centre (640, 480.5 of 1280x720) on the display.
+/// Save in the saving, go back to the title, Load: the slot's 500 ms black over everything, then the page whole,
+/// as it stood at the save.
+#[test]
+fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
+    use saves::slot::{Memory, Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
+
+    let exec = exec();
+    let mut saving = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    saving.load_global(&PROLOGUE_SEEN).unwrap();
+    until_ready(&mut saving, &mut Title);
+    saving.input(Input::Confirm, &mut Ignore).unwrap();
+    let mut store = Memory {
+        frame: Some(Thumbnail(vec![
+            7;
+            usize::from(THUMB_WIDTH)
+                * usize::from(THUMB_HEIGHT)
+                * 4
+        ])),
+        ..Memory::default()
+    };
+    while saving.save_slot(&mut store, Slot::save(1)).is_err() {
+        assert!(saving.frame < 8 * SCENARIO_FRAME, "no key wait to save at");
+        saving.step(&mut Ignore, &mut Title).unwrap();
+    }
+    let page = saving.page.clone();
+    let track = saving.natives.state().track;
+    assert_eq!(page, [8]);
+
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    let mut pictures = WithFile::default();
+    until_ready(&mut engine, &mut pictures);
+    tap_load(&mut engine);
+    engine.file_io(&store, &mut pictures).unwrap();
+    engine.step(&mut Ignore, &mut pictures).unwrap();
+    assert_eq!(pictures.uploads, 1, "the filled slot's thumbnail");
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    let picked = engine.frame;
+    while engine.file.is_some() {
+        assert!(
+            engine.frame <= picked + LOAD_BLACK_FRAMES,
+            "the black runs 500 ms"
+        );
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+        let black = engine.scene.layers.last().unwrap();
+        // The click's own frame draws no black, as the PC's frame 2074 (screens-11).
+        assert!(
+            engine.frame == picked + 1
+                || matches!(
+                    black.content,
+                    Content::Fill {
+                        colour: [0, 0, 0, 255],
+                        ..
+                    }
+                ),
+            "the black is the frame's last layer"
+        );
+        engine.file_io(&store, &mut pictures).unwrap();
+    }
+    assert!(engine.frame >= picked + LOAD_BLACK_FRAMES - 1);
+    assert_eq!(pictures.freed, 1, "the thumbnail freed at the close");
+    assert!(engine.title.is_none());
+    assert_eq!(engine.page, page);
+    assert_eq!(engine.natives.state().track, track);
+}
+
+/// The 500 ms of the load's black and of the screen's mask, in 30 fps frames.
+const LOAD_BLACK_FRAMES: u64 = 15;
+const MASK_FRAMES: u64 = 15;
+
+/// Taps Load's hit box centre (640, 480.5 of 1280x720) on the display.
+fn tap_load(engine: &mut Engine<'_>) {
     engine
         .input(
             Input::Tap {
@@ -607,26 +692,53 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
             &mut Ignore,
         )
         .unwrap();
-    engine.step(&mut Ignore, &mut Title).unwrap();
-    assert!(engine.title.is_some());
-    assert_eq!(engine.missing, [(tapped, "title: load not yet".to_owned())]);
+}
 
-    engine.input(Input::Forward, &mut Ignore).unwrap();
-    engine.input(Input::Back, &mut Ignore).unwrap();
-    assert_eq!(
-        engine.title.as_ref().map(TitleScreen::focus),
-        Some(title::Button::NewGame)
-    );
-    engine.input(Input::Confirm, &mut Ignore).unwrap();
-    for _ in 0..=CLOSE_FRAMES {
-        engine.step(&mut Ignore, &mut Title).unwrap();
+/// `file.svg`'s hit rect and the template's rects, under its root scale.
+const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <image id='hit' x='124' y='172' width='508' height='148' xlink:href='./cursor.png'/>
+    <defs><rect id='item_thumbnl' x='143' y='190' width='197' height='111' fill=''/>
+    <rect id='item_num' x='355' y='186' width='264' height='27' fill=''/></defs>
+    </g></svg>";
+
+/// [`Title`] with `file.svg`, its pictures and thumbnail uploads.
+#[derive(Default)]
+struct WithFile {
+    uploads: u32,
+    freed: u32,
+}
+
+impl Pictures for WithFile {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Title.picture(name)
     }
-    assert!(engine.title.is_none());
-    assert_eq!(
-        engine.page,
-        [8],
-        "New Game sets f to 1, so r_0 runs the story"
-    );
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Title.mask(name)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path == engine::file_screen::SVG {
+            return Ok(Some(FILE_SVG.to_owned()));
+        }
+        Title.screen(path)
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        if path.starts_with("screen/file/") {
+            return Title.screen_picture("screen/title/frame.dzi");
+        }
+        Title.screen_picture(path)
+    }
+
+    fn upload(&mut self, _width: u32, _height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
+        self.uploads += 1;
+        Ok(TextureId(90 + self.uploads))
+    }
+
+    fn free(&mut self, _texture: TextureId) {
+        self.freed += 1;
+    }
 }
 
 /// The arrows wrap at both ends of the button column, as on the PC (logo-fix-24 run 1: Up from Prologue focused End,
