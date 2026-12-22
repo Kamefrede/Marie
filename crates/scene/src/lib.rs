@@ -371,6 +371,19 @@ impl Scene {
             .collect()
     }
 
+    /// Whether the frame at `time` fills a capture that later frames sample: a device that falls behind may step a frame
+    /// without drawing it, but not this one. A crossfade's slot is filled again on every frame, so it does not count.
+    #[must_use]
+    pub fn captures(&self, time: Micros) -> bool {
+        self.overlap
+            .as_ref()
+            .is_some_and(|overlap| overlap.captured == time)
+            || self
+                .effect
+                .as_ref()
+                .is_some_and(|effect| effect.start == time)
+    }
+
     /// The draw list for frame time `time`.
     #[must_use]
     pub fn frame(&self, time: Micros) -> DrawList {

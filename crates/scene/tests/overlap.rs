@@ -70,6 +70,10 @@ fn shows_the_old_picture_then_captures_it_once_sweeps_the_mask_and_ends() {
         Source::Texture(TextureId(0))
     );
 
+    assert!(!scene.captures(0));
+    assert!(scene.captures(FRAME), "the frame that must be drawn");
+    assert!(!scene.captures(2 * FRAME));
+
     let first = scene.frame(FRAME);
     assert_eq!(first.passes.len(), 2);
     assert_eq!(first.passes[0].target, Target::Capture(SLOT));

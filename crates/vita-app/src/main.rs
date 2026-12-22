@@ -271,8 +271,7 @@ mod vita {
     impl Loader {
         /// Holds each movie the worker opened for its first frame, every frame: `SceAvPlayer` plays from its open, so
         /// a movie the lookahead opened must reach [`Loader::open_movies`] before its layer shows. Other results wait
-        /// in `finished` for [`Loader::poll`], which uploads them where it always has: an upload after the engine's
-        /// step made the renderer refuse a capture slot ("sampled before it was drawn", frame-pace-9).
+        /// in `finished` for [`Loader::poll`], which uploads them within the engine's step.
         fn receive_movies(&mut self) {
             while let Ok((key, decoded)) = self.done.try_recv() {
                 let Ok(Decoded::Movie(movie, size, length, packets)) = decoded else {
@@ -1742,6 +1741,7 @@ mod vita {
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
+            let draw = draw || engine.scene.captures(engine::frame_time(frame));
             loader.end_frame(frame, engine.textures());
             loader.play_movies(&engine.scene, frame, &mut movies)?;
             let stepped = process_time_us();
@@ -1798,10 +1798,14 @@ mod vita {
             .map_err(|error| error.to_string())?;
         write_defects(&mut changes, &engine)?;
         close_memory(memory, engine.frame)?;
-        times.flush().map_err(|error| error.to_string())?;
-        underruns.flush().map_err(|error| error.to_string())?;
-        changes.flush().map_err(|error| error.to_string())?;
+        flush([&mut times, &mut underruns, &mut movies, &mut changes])?;
         Ok(summary(&engine, &end))
+    }
+
+    fn flush<const N: usize>(logs: [&mut Spooled; N]) -> Result<(), String> {
+        logs.into_iter()
+            .try_for_each(std::io::Write::flush)
+            .map_err(|error| error.to_string())
     }
 
     fn summary(engine: &Engine<'_>, end: &str) -> String {
