@@ -107,3 +107,60 @@ The auto wait's formula and the skip's per-page work: **unread**.
 3. Which system sound each screen action plays.
 4. Messages 102, 103, 109, 210.
 5. The backlog's entries and the auto wait.
+
+## The design: one dialog, driven by the SVG
+
+**One type, `Dialog`, for every screen above, the title and the choice.** It holds a parsed SVG, its included pages, a focus, an
+over, each element's state and the frame it entered it, and an open/close fade. It answers three calls: `input(event) ->
+Option<Command>`, `draw(frame) -> layers + labels`, and `closed() -> bool`. A screen's own code is only its commands: what Save does
+with slot 7, what a config option writes. Every SVG fact the PC reads (state groups, hit boxes, `tabstop` order, sliders, includes)
+comes from the file, never from constants in Rust.
+
+| Part | Rule | From |
+|---|---|---|
+| States | `ui:button` picks `on`/`off` × normal/over/focus/focusover; a `*_chk` or `*_opt` holds `on`; disabled fades the group to 0.5 | `system-screens.md` |
+| Hit boxes | the button's rect through the screen's transforms; one mapping from the display to 1024×576 page units for touch and mouse | `title_screen.rs`'s `SCALE`/`TOP` |
+| Focus | document order of `tabstop='true'` elements; arrows and Tab move it, Cross/Return is OK (command 1), Circle/Esc is cancel (command 2) | `controls.md`, `Frame3DLayer_DefDialogKeyProc` |
+| Sliders | `ui:scrollbar`: `min max page`, knob `use`s; Left/Right step `page` on the focused one | `system-screens.md` |
+| Includes | `ui:include` with the page the screen names (the PC leaves the `href` empty); ids reached as `page#id` | `settings-toggle.md` |
+| Templates | an element copied N times at computed places: the choice's options, the save slots (`item_*` rects), the gallery tiles, the backlog lines | `choice_screen.rs`, `FILELIST` |
+| Sounds | `ok`/`cancel`/`focus`/`mouseover`/`check`/`page` by event, kind 3 | `system-screens.md` |
+| Fades | open/close `overlap` with `center1`/`center2`, 0.5 s, for the screens whose strings say so | `exe+0x318238` |
+
+**Of the two existing screens, keep:** the title's PC-step timing (`pc_step`, `pc_steps`), the entrance tweens, the `Pictures` trait and
+resident-layer pattern, and the choice's template stacking and per-element entered-frame states. **Rebuild:** `crates/title`'s
+hard-coded `Rect`s and both files' copies of `SCALE`, `TOP` and `ART_SCALE`; they become the `Dialog`'s reading of the SVG. The choice
+and the title become two `Dialog`s with their own commands, so their tests move unchanged under the new type.
+
+**Where a screen sits in the step.** A `Dialog` is a modal layer on top of the story's draw list. While one is open the script does
+not step and the reader's keys go to the dialog. Whether the story's tweens, movie and a running wait keep their clock is **open**
+(unread item 1): the design keeps both choices behind one flag in the engine's step, `story_clock_runs_under_modal`, until a PC run
+fixes it, then deletes the flag.
+
+**Drawing.** The same layers and labels as today, at 960×544 by the title's mapping, on wgpu and on the Vita. Touch uses the hit boxes;
+the pad uses focus; both reach the same commands.
+
+**Persistence.** Config and read marks and gallery unlocks: one system file of our own, written at the config's close, at every save
+and at exit, as Android's `system.dat`. Slots: the `saves` crate's `Save` plus a header (date, a label id for the title, the comment,
+a thumbnail), one file per slot, 8 pages + quick + auto. The thumbnail: a 197×111-unit capture of the frame before the menu opened.
+
+**Vita memory** (spike, `budget.txt`, level 0 RGBA8): title 4.8 MiB, choice 0.5, menu 0.5, Load/Save 8.1, yes/no 1.3, backlog 3.1,
+Config with all four pages 18.1, Extra with all four tabs 13.8. A dialog loads its host SVG and only the page on show, and frees on
+close. The story's pictures stay resident under it, so the worst case adds Load/Save's 8.1 MiB plus 10 thumbnails.
+
+## The build order
+
+| # | Slice (30 min each) | Needs from the PC |
+|---|---|---|
+| 1 | PC recorder run: menu open over a running change, a wait and a movie; does the recorder see the dialog's draws? | Wine run, menu by Esc |
+| 2 | `Dialog` from `select.svg`: the choice moves onto it, tests unchanged | none |
+| 3 | The title moves onto it; `crates/title`'s rects go | none |
+| 4 | `ui:scrollbar`, `ui:include`, `rect` templates in `format::screen` | none |
+| 5 | Yes/no dialog (`mb_yesno`): smallest whole screen, needed by Save, Load and End | prompt source (unread 4) |
+| 6 | Menu, opening from the reader keys; skip and auto toggles from it | sounds per button |
+| 7-8 | Save and Load: slot template, pages, thumbnail, slot files | `FILELIST` slots per page and step |
+| 9-10 | Config: four pages, sliders, the system file | PC store of config |
+| 11 | Backlog | entries and voice replay |
+| 12-13 | Extra | gallery tables |
+
+Yes/no comes before the menu because Save, Load and the title's End all need it, and it is the whole `Dialog` in its smallest form.
