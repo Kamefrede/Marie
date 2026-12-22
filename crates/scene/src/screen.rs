@@ -64,8 +64,10 @@ pub fn resolve(screen: &Screen, state: impl Fn(&str) -> (&'static str, f32)) -> 
     walk.placed
 }
 
-/// Each `ui:button` and `ui:scrollbar` of `screen` drawn in place, in document order: its id, its hit box (left, top, right, bottom in the
-/// root's units, through its groups' own transforms) and whether it is a tab stop.
+/// Each `ui:button` and `ui:scrollbar` of `screen` drawn in place, in document order.
+///
+/// Each comes with its id, its hit box (left, top, right, bottom in the root's units, through its groups' own
+/// transforms) and whether it is a tab stop.
 #[must_use]
 pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
     fn walk<'a>(nodes: &'a [Node], at: Transform, found: &mut Vec<(&'a str, [f32; 4], bool)>) {

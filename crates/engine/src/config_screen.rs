@@ -1,5 +1,6 @@
-//! Config, `config/config.svg`: a frame of four tabs and a close button over one page SVG at a time (research/screens.md,
-//! "Config's items, keys and defaults" and "Config's handler").
+//! Config, `config/config.svg`: four tabs and a close button over one page SVG at a time.
+//!
+//! The facts are research/screens.md's "Config's items, keys and defaults" and "Config's handler".
 //!
 //! An option applies on its click and lands in the system file by the PC's key name. A tab click on another page
 //! crossfades the two over 300 ms. A touch on a slider (`ui:scrollbar`) sets the step under it.
@@ -406,10 +407,7 @@ mod tests {
             })
         };
         assert_eq!(screen.input(1, at(101.0)).1, slide("0"));
-        assert_eq!(
-            screen.input(2, at(100.0 + 14.5 + 464.0 * 0.62)).1,
-            slide("60")
-        );
+        assert_eq!(screen.input(2, at(402.18)).1, slide("60"));
         assert_eq!(screen.input(3, at(592.0)).1, slide("100"));
     }
 

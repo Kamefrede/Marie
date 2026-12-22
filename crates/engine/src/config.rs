@@ -1,6 +1,7 @@
-//! Config's items as the PC keeps them: each by its registry key name, its value the registry's string, and a key the
-//! player never set reads as the PC's fresh-install default (research/screens.md, "Config's items, keys and defaults").
-//! They live in the system file's `config` section.
+//! Config's items as the PC keeps them, in the system file's `config` section.
+//!
+//! Each sits by its registry key name, its value the registry's string. A key the player never set reads as the PC's
+//! fresh-install default (research/screens.md, "Config's items, keys and defaults").
 
 use saves::system::System;
 
