@@ -10,32 +10,72 @@ plan-art/plan-inflate. Every step below marked "new" has never run on a Vita.
 
 ## Run order: what settles most first
 
-The plan runs as one ARTB00001 run (`tools/hw-session.sh run ARTB00001 600`), and `tools/art-bench-plan.sh` writes the steps in
+The plan runs as one ARTB00001 run (`tools/hw-session.sh run ARTB00001 900`; the steps' estimates add to about 9 min, close to hw1's 6.5 min for steps 10-15 plus 3 min of new ones), and `tools/art-bench-plan.sh` writes the steps in
 this order. When the session is cut short, the steps already run keep their results. A crash ends the run, so steps likely to
 crash go last.
 
 | # | Step | Row | Question | Pass mark | Frames | Est. |
 |---|---|---|---|---|---|---|
 | 1 | `draw-probe` | - | Does each GXM draw variant draw? | every variant `ok` | - | 5 s |
-| 2 | `mips trilinear 1\|2\|4 120 bc1\|bc3\|rgba8` and `frame frame-20214.txt trilinear bc1\|bc3\|rgba8 120` (12 steps), new | 102 | Can the GPU draw the PC's exact texels (swizzled RGBA8, two levels, trilinear) at the heaviest frame? `frame-20214.txt` is chapter 1's frame 20,214 (24.4 MiB resident, 64 picture tile quads, 2.45 screens; copy it into ux0:data/marie-bench/) | rgba8 `frame` `gpu_p99_ms` + the text page's cost <= 33.3 ms; each format's `frame-STEP.ppm` equal to bc1's (Vita3K: 0 values off in all 6 pairs) | 1,440 | 60 s |
-| 3 | `crossfade 1\|3 still\|fading 120` (4 steps), new | 17 | What does a character crossfade cost the GPU on a full scene? | 3 fading `gpu_p99_ms` + the text page's cost <= 33.3 ms; the fade's cost = fading - still | 480 | 20 s |
-| 4 | `picture plain\|inv\|col 120` (3 steps), new | 82 | What does a filtered picture cost? | each filter's `gpu_p99_ms` <= plain's + 1 ms | 360 | 15 s |
-| 5 | `mips levels 1 30`, new | 74 | Does the sampler read level 1 where design B's pack stores it? | `frame-STEP.ppm` green near 188, no other colour | 30 | 3 s |
-| 6 | `mips bilinear\|trilinear\|taps 1\|2\|4 120` (9 steps), new | 74 | What does design B (trilinear) or C (taps) cost per layer? | 4-layer `gpu_p99_ms` <= 33.3 ms and <= 1 ms per layer over bilinear; lower 4-layer p50 wins | 1,080 | 45 s |
-| 7 | `bc1 2`, new | 74 | Which BC1 rounding does the Vita's GPU use? | one of install::level's four decoders matches every texel, else the Vita's rule is read from the texels that differ | 2 | 2 s |
-| 8 | `grain r18-patch BGM music\|full 2000` (2 steps), new | 46, 77 | CPU ms of one 512-frame mixer grain (11.6 ms of sound) with its decoding: one music lane; a track fading under a new one, a voice and four one-shots | `total_mean_ms` <= 2.9 ms (a quarter of the grain) and `mix_p99_ms` <= 1.16 ms (a tenth); 0 underruns | 4,000 grains | 15 s |
-| 9 | `read data4.dat 64K\|256K\|1M` (3 steps) | - | Card read rate per chunk size (hw1: 10.7-10.9 MB/s) | records, no pass mark | - | 10 s |
-| 10 | `thread MASK 160` (6 steps) | - | Which cores a thread lands on | records, no pass mark | 960 | 35 s |
-| 11 | `jpeg-probe` | - | sceJpeg memory placements | records which placements decode | - | 2 s |
-| 12 | `scene ...` (56 steps) | - | Picture-change cost per decoder, alone and behind music | records; hw1 settled the decoder (BC) | - | 4 min |
-| 13 | `movie ...` (3 steps) | 60 | SceAvPlayer with AAC, silent AAC, video only | each plays to its end without a crash | - | 35 s |
-| 14 | `audio ...` (3 steps) | - | Decoder speed: sceAudiodec AAC, MP3, symphonia | records x realtime | - | 20 s |
+| 2 | `mips trilinear 1\|2\|4 120 bc1\|bc3\|rgba8` and `frame frame-20214.txt trilinear bc1\|bc3\|rgba8 120` (12 steps), new | 102 | Can the GPU draw the PC's exact texels (swizzled RGBA8, two levels, trilinear) at the heaviest frame? `frame-20214.txt` is chapter 1's frame 20,214 (24.4 MiB resident, 64 picture tile quads, 2.45 screens; the repo's `crates/art-bench/data/frame-20214.txt`, pushed below) | rgba8 `frame` `gpu_p99_ms` + the text page's cost <= 33.3 ms; each format's `frame-STEP.ppm` equal to bc1's (Vita3K: 0 values off in all 6 pairs) | 1,440 | 60 s |
+| 3 | `exact r18-patch bg_13a\|01_a frame-20214.txt BGM 150` (2 steps), new | 102 | Can the Vita decode a picture's exact texels in the background (libwebp on cores 1-2, cut into RGBA8 tiles as each tile's sources land) while drawing frame 20,214 in RGBA8 at 30 fps with music playing? | `beside_p99_ms` under 50 ms (no frame held for a third vblank) and `beside_vblanks` = 2 x `beside_frames`; 0 `underruns`, 0 `late_grains`; `last_tile_ms` is how long a swap to exact texels takes. A step that draws 30 s beside its job fails | 300 + until the job ends | 15 s |
+| 4 | `crossfade 1\|3 still\|fading 120` (4 steps), new | 17 | What does a character crossfade cost the GPU on a full scene? | 3 fading `gpu_p99_ms` + the text page's cost <= 33.3 ms; the fade's cost = fading - still | 480 | 20 s |
+| 5 | `picture plain\|inv\|col 120` (3 steps), new | 82 | What does a filtered picture cost? | each filter's `gpu_p99_ms` <= plain's + 1 ms | 360 | 15 s |
+| 6 | `mips levels 1 30`, new | 74 | Does the sampler read level 1 where design B's pack stores it? | `frame-STEP.ppm` green near 188, no other colour | 30 | 3 s |
+| 7 | `mips bilinear\|trilinear\|taps 1\|2\|4 120` (9 steps), new | 74 | What does design B (trilinear) or C (taps) cost per layer? | 4-layer `gpu_p99_ms` <= 33.3 ms and <= 1 ms per layer over bilinear; lower 4-layer p50 wins | 1,080 | 45 s |
+| 8 | `bc1 2`, new | 74 | Which BC1 rounding does the Vita's GPU use? | one of install::level's four decoders matches every texel, else the Vita's rule is read from the texels that differ | 2 | 2 s |
+| 9 | `grain r18-patch BGM music\|full 2000` (2 steps), new | 46, 77 | CPU ms of one 512-frame mixer grain (11.6 ms of sound) with its decoding: one music lane; a track fading under a new one, a voice and four one-shots | `total_mean_ms` <= 2.9 ms (a quarter of the grain) and `mix_p99_ms` <= 1.16 ms (a tenth); 0 underruns | 4,000 grains | 15 s |
+| 10 | `read data4.dat 64K\|256K\|1M` (3 steps) | - | Card read rate per chunk size (hw1: 10.7-10.9 MB/s) | records, no pass mark | - | 10 s |
+| 11 | `thread MASK 160` (6 steps) | - | Which cores a thread lands on | records, no pass mark | 960 | 35 s |
+| 12 | `jpeg-probe` | - | sceJpeg memory placements | records which placements decode | - | 2 s |
+| 13 | `scene ...` (56 steps) | - | Picture-change cost per decoder, alone and behind music | records; hw1 settled the decoder (BC) | - | 4 min |
+| 14 | `movie ...` (3 steps) | 60 | SceAvPlayer with AAC, silent AAC, video only | each plays to its end without a crash | - | 35 s |
+| 15 | `audio ...` (3 steps) | - | Decoder speed: sceAudiodec AAC, MP3, symphonia | records x realtime | - | 20 s |
 
-Steps 9-14 repeat hw1 on today's code. They guard against regressions and settle nothing new: when time is short, skip them.
-Steps 2-8 (about 3.5 min with setup) are the session's reason to run art-bench at all.
+Steps 10-15 repeat hw1 on today's code. They guard against regressions and settle nothing new: when time is short, skip them.
+Steps 2-9 (about 3 min of steps, 4 min with install and launch; Vita3K ran them in 141 s, exact-pictures-4) are the session's reason to run art-bench at all.
 
-Durations: frames at 30 fps plus about 1 s setup per step; step 11's from hw1's total less the other steps. Vita3K ran
-steps 3-4 in 18 s (vita-checks-2 keep/v3k-fade.log).
+Durations: frames at 30 fps plus about 1 s setup per step; step 13's from hw1's total less the other steps. Vita3K ran
+steps 4-5 in 18 s (vita-checks-2 keep/v3k-fade.log).
+
+## Art-bench: files and commands
+
+Steps 1-9 read three files from `ux0:data/marie-bench/`; steps 10-15 also need hw1's `tools bench-prep` folders there.
+
+| File | Bytes | SHA-256 | From |
+|---|---|---|---|
+| `plan.txt` | 9,633 | `14f75c4eacb9ac18939fe28876b9fdaa6679c3a3e2849e16de51d35af582a19f` | `tools/art-bench-plan.sh` |
+| `frame-20214.txt` | 5,022 | `ab121b55369edf9ebd0807eed7172ae6ea33e0312be75cadf8b65f29959116a7` | `crates/art-bench/data/` |
+| `data4.dat` | 1,126,522,880 | `16a001365e7ae6d98bc30838ef3727ac4da600aa5ec5f573c8475ef8a7d92c63` | the 18+ patch; on the Vita since hw1 |
+| `art-bench.vpk` | varies by build | its first 12 hex digits name the uploaded file (`install`) | `tools/art-bench-package.sh` |
+
+`stage` and `install` check every file by SHA-256 against a ledger on the PC (`~/.cache/marie/hw-state/`). No ledger exists
+yet, so the first `stage` hashes the Vita's `data4.dat` by downloading it through vita-agent. vita-agent's rate is unmeasured;
+at the VitaShell FTP rates the midpoint session measured (1.3-2.0 MB/s) that is 10-14 min. Later sessions skip it. When the
+hash differs, `stage` uploads the PC's copy over it, about as long. When `data4.dat` is missing from the Vita, the proven
+route is VitaShell's FTP (`evidence/midpoint-hw/ftp-push.sh`, 1.3-2.0 MB/s): with VitaShell's FTP open,
+`curl -sS --ftp-pasv -T ~/.cache/marie/game/r18/data4.dat "ftp://VITA_IP:1337/ux0:/data/marie-bench/data4.dat"`, then
+`stage` hashes it as above.
+
+From the repo, with `VITA_AGENT_CONFIG_DIR` set and vita-agent running on the Vita (`check` starts the PC's side):
+
+```sh
+export MARIE_HW_EVIDENCE=~/.cache/marie/evidence/hw2   # jobs and pulled results; the default is hw1's folder
+s=$MARIE_HW_EVIDENCE/art
+mkdir -p "$s"
+tools/art-bench-plan.sh > "$s/plan.txt"
+cp crates/art-bench/data/frame-20214.txt "$s/"
+ln -s ~/.cache/marie/game/r18/data4.dat "$s/data4.dat"
+sha256sum "$s"/*                    # compare with the table
+PROFILE=release tools/art-bench-package.sh
+tools/hw-session.sh check           # data4.dat listed with 1,126,522,880 B
+tools/hw-session.sh stage "$s"      # a job: follow it with status
+tools/hw-session.sh install out/art-bench.vpk
+tools/hw-session.sh run ARTB00001 900
+tools/hw-session.sh status
+```
+
+`stage`, `install` and `run` each start a job and return at once: wait until `status` says it ended before the next.
 
 ## A play segment: what is gone or stale
 

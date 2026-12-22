@@ -320,4 +320,11 @@ mod tests {
         assert_eq!(morton(1, 0), 2);
         assert_eq!(morton(3, 3), 15);
     }
+
+    /// The plan's heaviest frame, copied to the Vita from the repo: chapter 1's frame 20,214, 64 picture tile quads.
+    #[test]
+    fn the_sessions_frame_reads_as_64_quads() {
+        let quads = parse_quads(include_str!("../data/frame-20214.txt")).unwrap();
+        assert_eq!(quads.len(), 64);
+    }
 }

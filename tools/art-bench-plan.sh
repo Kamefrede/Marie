@@ -29,9 +29,10 @@ for format in bc1 bc3 rgba8; do
 	echo "frame frame-20214.txt trilinear $format 120"
 done
 echo "# Row 102, the exact texels in the background (new): frame-20214.txt drawn in rgba8 at the display's pace, 150 frames"
-echo "# alone, then 150 more while a picture's level-0 tile files are read from data4.dat, decoded by libwebp on cores 1 and 2"
-echo "# and cut into exact RGBA8 tiles; $bgm on a music lane through both. Pass: beside_p99_ms within 33.3 ms + 1 vblank, 0"
-echo "# underruns, 0 late grains; last_tile_ms is how long a swap to exact texels takes. bg_13a (35 tiles), event 01_a (70)."
+echo "# alone, then until a picture's level-0 tile files are read from data4.dat, decoded by libwebp on cores 1 and 2 and"
+echo "# cut into exact RGBA8 tiles as each tile's sources land (30 s at most); $bgm on a music lane through both. Pass:"
+echo "# beside_p99_ms under 50 ms (no frame held a third vblank), beside_vblanks = 2 x beside_frames, 0 underruns, 0 late"
+echo "# grains; last_tile_ms is how long a swap to exact texels takes. bg_13a (35 tiles), event 01_a (70)."
 for picture in data/picture/bg/bg_13a.dzi data/picture/event/01_a.dzi; do
 	echo "exact $archives $picture frame-20214.txt $bgm 150"
 done
