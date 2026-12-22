@@ -2230,8 +2230,10 @@ fn times(
 /// has fewer, then `@reveal`, the frame's reveal clock, when it has both and the trace logs the clock. A frame whose
 /// pictures run ahead after a resource cache wait names its picture clock's time ([`picture_us`]) too, in
 /// `picture_times`, alone: only its scene quads are compared, and a frame's own time wins where the two meet. Each
-/// time is named again one PC clock tick before and after, its passes moved with it ([`within_a_tick`]); a time named
-/// for itself wins where a tick's lands on it.
+/// time is named again one PC clock tick before and after, its passes moved with it ([`within_a_tick`]); a frame's own
+/// time wins where a tick's lands on it. A picture time only needs marie's scene at that time, which no pass or reveal
+/// moves, so a frame's tick wins where it lands on one (window-fade-20: glyphs 56 at 49,424.333 and 25 at 58,107.333
+/// were weighed against a bare picture time's record 1 ms before, its page revealed at another time).
 fn paired_times(
     pc: &[Frame],
     aligned: &[(usize, i64, String)],
@@ -2258,8 +2260,8 @@ fn paired_times(
     });
     let mut list: Vec<(i64, bool, bool, Vec<i64>)> = named
         .iter()
-        .map(|(us, picture, before)| (*us, false, *picture, before.clone()))
-        .chain(ticked.map(|(us, picture, before)| (us, true, picture, before)))
+        .map(|(us, picture, before)| (*us, *picture, false, before.clone()))
+        .chain(ticked.map(|(us, picture, before)| (us, picture, true, before)))
         .filter(|(us, ..)| *us >= 0)
         .collect();
     list.sort_unstable();
@@ -3736,6 +3738,26 @@ mod tests {
         assert_eq!(
             paired_times(&frames, &aligned, &[]),
             ["4", "5", "6@5", "7@6"]
+        );
+    }
+
+    /// A picture time needs only marie's scene, so a frame's tick that lands on it keeps its passes and reveal
+    /// (window-fade-20, glyph 56 at 49,424.333: the bare picture time 49,423.333 took the place of its tick before).
+    #[test]
+    fn a_frames_tick_wins_over_a_picture_time() {
+        let frames = [0, 1_000, 2_000].map(|us| Frame {
+            us,
+            reveal_us: Some(us - 500),
+            ..Frame::default()
+        });
+        let aligned = [
+            (0, 5_000, String::new()),
+            (1, 6_000, String::new()),
+            (2, 7_000, String::new()),
+        ];
+        assert_eq!(
+            paired_times(&frames, &aligned, &[8_000]),
+            ["4", "5", "6@5", "7@6@5@6.500", "8@7@6@7.500", "9"]
         );
     }
 }
