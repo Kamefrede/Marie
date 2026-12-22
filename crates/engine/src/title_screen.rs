@@ -212,9 +212,10 @@ const fn logo_tween(show_logo: Micros, time: Micros) -> Tween {
 /// The title dialog's opening or closing mask sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sweep {
-    /// Starts once its mask has loaded, at `at` or, without one, on the frame that finds it due.
+    /// Starts once its mask has loaded, at `at` or, without one, on the frame that finds it due. With no mask it is a
+    /// plain linear crossfade.
     Due {
-        mask: &'static str,
+        mask: Option<&'static str>,
         ms: u32,
         at: Option<Micros>,
     },
@@ -224,12 +225,12 @@ pub enum Sweep {
 
 impl Sweep {
     pub const OPEN: Self = Self::Due {
-        mask: title::OPEN_MASK,
+        mask: Some(title::OPEN_MASK),
         ms: title::OPEN_MS,
         at: None,
     };
     pub const CLOSE: Self = Self::Due {
-        mask: title::CLOSE_MASK,
+        mask: Some(title::CLOSE_MASK),
         ms: title::CLOSE_MS,
         at: None,
     };
@@ -238,7 +239,7 @@ impl Sweep {
     #[must_use]
     pub const fn close_at(at: Micros) -> Self {
         Self::Due {
-            mask: title::CLOSE_MASK,
+            mask: Some(title::CLOSE_MASK),
             ms: title::CLOSE_MS,
             at: Some(at),
         }

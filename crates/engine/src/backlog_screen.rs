@@ -1,0 +1,538 @@
+//! The backlog, `config/backlog.svg`: the segments read, one entry each, in a view the pad, the knob and the track
+//! scroll.
+//!
+//! The facts are research/screens.md's "The backlog, drawn and driven" and "The backlog's scroll". Places are the
+//! page's 1024x576 units, the PC's logical px.
+
+use gfx::Blend;
+use scene::screen::Paint;
+use scene::{Content, Layer, Micros, Tween};
+
+use crate::dialog::{Buttons, Dialog, SCALE, TOP};
+use crate::title_screen::layer;
+use crate::{Input, Pictures, SystemSe};
+
+pub const SVG: &str = "screen/config/backlog.svg";
+/// The SVG's `scale(0.8)`: its px to the page's.
+const SVG_SCALE: f32 = 0.8;
+/// `config/frame`, the one picture of Config's frame the PC draws under the backlog (screens-15, f2505).
+const FRAME: &str = "screen/config/frame.dzi";
+const KNOB_PICTURE: &str = "./knob_bl.png";
+const CLOSE_ID: &str = "bl_close_btn";
+/// The open's and the close's crossfade, in ms: one `EFFECT_overlap`, the screen before captured and blended out
+/// linearly over the one after, 0.3 s (screens-15).
+pub const CROSSFADE_MS: u32 = 300;
+/// The knob's rect about its centre: `knob_bl` is -10,-24 20×48 SVG px.
+const KNOB_RECT: [f32; 4] = [-8.0, -19.2, 8.0, 19.2];
+
+/// The `log` view: `y` 98 to 671 SVG px at `scale(0.8)`.
+pub const VIEW: [f32; 2] = [78.4, 536.8];
+/// The knob's centre at the bar's top and at its bottom (backlog-1's run, frames 3219 and 3189).
+const KNOB: [f32; 2] = [88.8, 526.4];
+/// The knob's half height: `knob_bl`'s rect is ±24 SVG px.
+const KNOB_HALF: f32 = 19.2;
+/// The bar's track across: 1156 to 1176 SVG px.
+const BAR_X: [f32; 2] = [924.8, 940.8];
+/// `bl_close_btn`, 916,40 225×45 SVG px.
+const CLOSE: [f32; 4] = [732.8, 32.0, 912.8, 68.0];
+/// `slider_sb`'s `page`, in entries: the bar's value counts entries (a hypothesis, "The backlog's scroll").
+const PAGE: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Close,
+}
+
+/// The backlog while it stands open.
+pub enum Open {
+    /// Its entries' heights not yet in: the platform lays them out ([`crate::Engine::backlog_wanted`]) and hands them
+    /// back ([`crate::Engine::show_backlog`]) before the next step.
+    Wanted,
+    Shown(Box<BacklogScreen>),
+}
+
+pub struct BacklogScreen {
+    dialog: Option<Dialog>,
+    /// The close button's focus and the pointer over it.
+    close: Buttons<()>,
+    /// The layers last drawn, empty until every picture is in, so their pictures stay resident while the screen is open.
+    drawn: Vec<Layer>,
+    /// What failed to load, reported once each.
+    reported: Vec<String>,
+    /// Each entry's height on the page, oldest first, laid out once when the screen opens.
+    heights: Vec<f32>,
+    /// The bar's value: the entry at the view's top, or at [`Self::last`] the list's end at the view's bottom.
+    value: usize,
+    /// A knob drag: the press's page y and the value then.
+    drag: Option<(f32, usize)>,
+}
+
+impl BacklogScreen {
+    /// Opens on entries `svg_heights` tall in SVG px, as the platform lays them out, at the list's end, as the PC does
+    /// (frame 3189: the knob at the bar's bottom).
+    #[must_use]
+    pub fn new(svg_heights: &[f32]) -> Self {
+        let heights = svg_heights
+            .iter()
+            .map(|height| height * SVG_SCALE)
+            .collect();
+        let mut screen = Self {
+            dialog: None,
+            close: Buttons::new([()], None, 0),
+            drawn: Vec::new(),
+            reported: Vec::new(),
+            heights,
+            value: 0,
+            drag: None,
+        };
+        screen.value = screen.last();
+        screen
+    }
+
+    /// The largest value: the first entry from which the rest fit in the view.
+    fn last(&self) -> usize {
+        let view = VIEW[1] - VIEW[0];
+        let mut below = 0.0;
+        for (index, height) in self.heights.iter().enumerate().rev() {
+            below += height;
+            if below > view {
+                return index + 1;
+            }
+        }
+        0
+    }
+
+    #[must_use]
+    pub const fn value(&self) -> usize {
+        self.value
+    }
+
+    /// How far the list has moved up: the entries above the value, or at the end the list's height less the view.
+    #[must_use]
+    pub fn offset(&self) -> f32 {
+        let last = self.last();
+        if self.value == last && last > 0 {
+            let total: f32 = self.heights.iter().sum();
+            return total - (VIEW[1] - VIEW[0]);
+        }
+        self.heights[..self.value].iter().sum()
+    }
+
+    /// The entries drawn, each with its top's page y: those that start above the view's bottom and end below its top,
+    /// each drawn whole (no clip, as the PC's frame 3220).
+    #[must_use]
+    pub fn in_view(&self) -> Vec<(usize, f32)> {
+        let mut y = VIEW[0] - self.offset();
+        let mut shown = Vec::new();
+        for (index, height) in self.heights.iter().enumerate() {
+            if y >= VIEW[1] {
+                break;
+            }
+            if y + height > VIEW[0] {
+                shown.push((index, y));
+            }
+            y += height;
+        }
+        shown
+    }
+
+    /// The knob's centre y, linear in the value between the bar's ends; at the top when nothing scrolls (screens-15:
+    /// four entries in view, the knob at 88.8).
+    #[must_use]
+    pub fn knob(&self) -> f32 {
+        let last = self.last();
+        if last == 0 {
+            return KNOB[0];
+        }
+        #[expect(clippy::cast_precision_loss, reason = "at most 32 entries")]
+        let share = self.value as f32 / last as f32;
+        share.mul_add(KNOB[1] - KNOB[0], KNOB[0])
+    }
+
+    fn set(&mut self, value: usize) {
+        self.value = value.min(self.last());
+    }
+
+    fn page(&mut self, down: bool) {
+        let value = if down {
+            self.value + PAGE
+        } else {
+            self.value.saturating_sub(PAGE)
+        };
+        self.set(value);
+    }
+
+    /// L or R: as many entries as the view holds whole, at least one.
+    fn turn(&mut self, down: bool) {
+        let whole = self
+            .in_view()
+            .iter()
+            .filter(|(index, top)| *top >= VIEW[0] && top + self.heights[*index] <= VIEW[1])
+            .count()
+            .max(1);
+        let value = if down {
+            self.value + whole
+        } else {
+            self.value.saturating_sub(whole)
+        };
+        self.set(value);
+    }
+
+    /// Takes one input in display px: the sound it plays and what it asks of the caller.
+    pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
+        match input {
+            // The PC ignores the keys (backlog-2); the pad's Up and Down step an entry, L and R a page: ours.
+            Input::Back => self.set(self.value.saturating_sub(1)),
+            Input::Forward => self.set(self.value + 1),
+            Input::PagePrev => self.turn(false),
+            Input::PageNext => self.turn(true),
+            Input::Cancel => return (Some(SystemSe::Cancel), Some(Command::Close)),
+            Input::Press { x, y } => self.press(from_display(x, y)),
+            Input::Hover { x, y } => {
+                let [x, y] = from_display(x, y);
+                if let Some((from, value)) = self.drag {
+                    self.drag_to(y, from, value);
+                }
+                if self.close.hover(time, inside(CLOSE, x, y).then_some(())) {
+                    return (Some(SystemSe::Mouseover), None);
+                }
+            }
+            Input::Tap { x, y } => {
+                let held = self.drag.take().is_some();
+                let [x, y] = from_display(x, y);
+                if !held && inside(CLOSE, x, y) {
+                    return (Some(SystemSe::Cancel), Some(Command::Close));
+                }
+            }
+            _ => {}
+        }
+        (None, None)
+    }
+
+    /// A down on the bar: on the knob a drag starts, on the track the value pages toward the pointer
+    /// ("How the PC's slider takes the mouse").
+    fn press(&mut self, [x, y]: [f32; 2]) {
+        if !(BAR_X[0]..=BAR_X[1]).contains(&x) || !(VIEW[0]..=VIEW[1]).contains(&y) {
+            return;
+        }
+        let knob = self.knob();
+        if (y - knob).abs() <= KNOB_HALF {
+            self.drag = Some((y, self.value));
+            return;
+        }
+        self.page(y > knob);
+    }
+
+    /// The value under a drag now at page y `y`, from the press at `from` on value `value`.
+    fn drag_to(&mut self, y: f32, from: f32, value: usize) {
+        let last = self.last();
+        if last == 0 {
+            return;
+        }
+        #[expect(clippy::cast_precision_loss, reason = "at most 32 entries")]
+        let per_entry = (KNOB[1] - KNOB[0]) / last as f32;
+        let moved = ((y - from) / per_entry).round();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "clamped to 0..=32 entries first"
+        )]
+        let target = (value as f32 + moved).clamp(0.0, last as f32) as usize;
+        self.set(target);
+    }
+}
+
+impl BacklogScreen {
+    /// Whether every picture is in: the screen drew whole once.
+    #[must_use]
+    pub const fn ready(&self) -> bool {
+        !self.drawn.is_empty()
+    }
+
+    /// The layers last drawn: [`crate::Engine::textures`] keeps their pictures resident.
+    #[must_use]
+    pub fn drawn(&self) -> &[Layer] {
+        &self.drawn
+    }
+
+    /// The screen at `time`, in the PC's order (screens-15, f2505): black under all, Config's frame, the SVG's black
+    /// sheet, panel, track, caption and close, the entries in view, then the knob; whole, as the open's and the close's
+    /// crossfades are the engine's sweep. Nothing shows until every picture is in. Failures join `missing` once.
+    pub fn draw(
+        &mut self,
+        frame: u64,
+        time: Micros,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> Vec<Layer> {
+        let mut failed = Vec::new();
+        if self.dialog.is_none() {
+            match Dialog::load(pictures, SVG) {
+                Ok(dialog) => self.dialog = dialog,
+                Err(error) => failed.push(error),
+            }
+        }
+        let mut layers = Vec::new();
+        let mut loading = self.dialog.is_none();
+        if let Some(dialog) = &self.dialog {
+            let alpha = Tween::constant(1.0);
+            layers.push(fill([0.0, -96.0, 1024.0, 672.0], alpha));
+            match pictures.screen_picture(FRAME) {
+                Ok(Some(picture)) => {
+                    layers.push(layer(&plain(), [0.0, 0.0, 1024.0, 576.0], alpha, picture));
+                }
+                Ok(None) => loading = true,
+                Err(error) => failed.push(error),
+            }
+            let state = |id: &str| {
+                let (name, since) = self.close.state((), time, id == CLOSE_ID);
+                #[expect(clippy::cast_precision_loss, reason = "seconds of a screen's life")]
+                let seconds = since as f32 / 1e6;
+                (name, seconds)
+            };
+            for placed in dialog.resolve(state) {
+                let href = match placed.paint {
+                    Paint::Fill(_) => {
+                        layers.push(fill(placed.rect, Tween::constant(placed.opacity)));
+                        continue;
+                    }
+                    Paint::Picture(href) => href,
+                    Paint::Text { .. } => continue,
+                };
+                // The knob is the scrollbar's, drawn after the entries at the bar's value.
+                if href == KNOB_PICTURE {
+                    continue;
+                }
+                match pictures.screen_picture(&dialog.picture(href)) {
+                    Ok(Some(picture)) => layers.push(layer(
+                        &placed,
+                        placed.rect,
+                        Tween::constant(placed.opacity),
+                        picture,
+                    )),
+                    Ok(None) => loading = true,
+                    Err(error) => failed.push(error),
+                }
+            }
+            let shown = self.in_view();
+            if let Some(&(first, top)) = shown.first() {
+                let entries = first..first + shown.len();
+                let shift = crate::dialog::to_display([0.0, top])[1];
+                layers.push(crate::text_layer(Content::Backlog { entries, shift }));
+            }
+            match pictures.screen_picture(&dialog.picture(KNOB_PICTURE)) {
+                Ok(Some(picture)) => {
+                    let centre = [BAR_X[0] + (BAR_X[1] - BAR_X[0]) / 2.0, self.knob()];
+                    let [left, top, right, bottom] = KNOB_RECT;
+                    let rect = [
+                        centre[0] + left,
+                        centre[1] + top,
+                        centre[0] + right,
+                        centre[1] + bottom,
+                    ];
+                    layers.push(layer(&plain(), rect, alpha, picture));
+                }
+                Ok(None) => loading = true,
+                Err(error) => failed.push(error),
+            }
+        }
+        for error in failed {
+            if !self.reported.contains(&error) {
+                missing.push((frame, format!("backlog screen: {error}")));
+                self.reported.push(error);
+            }
+        }
+        if loading {
+            return Vec::new();
+        }
+        self.drawn.clone_from(&layers);
+        layers
+    }
+}
+
+/// A placed picture at rest with no button: Config's frame and the knob.
+const fn plain() -> scene::screen::Placed<'static> {
+    scene::screen::Placed {
+        paint: Paint::Fill([0; 4]),
+        rect: [0.0; 4],
+        opacity: 1.0,
+        add: false,
+        button: None,
+    }
+}
+
+/// Black over page rect `rect`.
+const fn fill(rect: [f32; 4], opacity: Tween) -> Layer {
+    Layer {
+        content: Content::Fill {
+            colour: [0, 0, 0, 255],
+            rect,
+        },
+        scale: [SCALE, SCALE],
+        turn: 0.0,
+        offset: [0.0, TOP],
+        opacity,
+        blend: Blend::Alpha,
+        filter: None,
+    }
+}
+
+/// Display point `x`, `y` on the page: [`crate::dialog::to_display`] undone.
+fn from_display(x: f32, y: f32) -> [f32; 2] {
+    [x / SCALE, (y - TOP) / SCALE]
+}
+
+fn inside([left, top, right, bottom]: [f32; 4], x: f32, y: f32) -> bool {
+    (left..=right).contains(&x) && (top..=bottom).contains(&y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dialog::to_display;
+
+    /// Twelve entries of the heights backlog-1's run drew at its top and at its end (`cut.txt`).
+    fn twelve() -> BacklogScreen {
+        BacklogScreen::new(&[
+            64.0, 64.0, 138.0, 64.0, 64.0, 64.0, 64.0, 101.0, 101.0, 64.0, 175.0, 76.0,
+        ])
+    }
+
+    fn tap(page: [f32; 2]) -> Input {
+        let [x, y] = to_display(page);
+        Input::Tap { x, y }
+    }
+
+    fn press(page: [f32; 2]) -> Input {
+        let [x, y] = to_display(page);
+        Input::Press { x, y }
+    }
+
+    #[test]
+    fn it_opens_at_the_end_with_the_last_entry_on_the_views_bottom() {
+        let screen = BacklogScreen::new(&[125.0; 12]);
+        let shown = screen.in_view();
+        let (last, top) = shown[shown.len() - 1];
+        assert_eq!(last, 11);
+        assert!((top + 100.0 - VIEW[1]).abs() < 0.01);
+        assert!((screen.knob() - KNOB[1]).abs() < 0.01);
+        assert_eq!(shown[0].0, 7);
+    }
+
+    #[test]
+    fn the_entries_drawn_start_at_the_first_that_ends_inside_the_view() {
+        let screen = BacklogScreen::new(&[64.0; 12]);
+        let shown = screen.in_view();
+        // 12 entries of 51.2 page px, the last ending on the view's bottom: entry 2 ends 2.4 px above the top.
+        assert_eq!(shown.len(), 9);
+        assert_eq!(shown[0].0, 3);
+        assert!((shown[0].1 - 76.0).abs() < 0.01);
+    }
+
+    /// backlog-1's run, `r_1_1_e`'s 12 entries in SVG px, from the entry tops of the PC's frames 3189 and 3219
+    /// (research/screens.md, "The backlog's scroll").
+    const PC_HEIGHTS: [f32; 12] = [
+        64.0, 64.0, 138.0, 64.0, 64.0, 64.0, 64.0, 101.0, 101.0, 64.0, 175.0, 76.0,
+    ];
+
+    fn tops(screen: &BacklogScreen) -> Vec<(usize, f32)> {
+        screen
+            .in_view()
+            .into_iter()
+            .map(|(index, top)| (index, (top * 10.0).round() / 10.0))
+            .collect()
+    }
+
+    #[test]
+    fn the_entries_drawn_are_the_pcs_at_the_open_and_at_the_top() {
+        let mut screen = BacklogScreen::new(&PC_HEIGHTS);
+        // f3190: six entries, the first 6.4 px above the view; the one above it, built by the PC's first insert
+        // (`0x673700`), draws nothing.
+        assert_eq!(
+            tops(&screen),
+            [
+                (6, 72.0),
+                (7, 123.2),
+                (8, 204.0),
+                (9, 284.8),
+                (10, 336.0),
+                (11, 476.0)
+            ]
+        );
+        screen.set(0);
+        // f3220: eight entries, the last running 20 px past the view's bottom, unclipped.
+        assert_eq!(
+            tops(&screen),
+            [
+                (0, 78.4),
+                (1, 129.6),
+                (2, 180.8),
+                (3, 291.2),
+                (4, 342.4),
+                (5, 393.6),
+                (6, 444.8),
+                (7, 496.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_entry_ending_on_the_views_top_is_not_drawn() {
+        // The PC's `0x673270` keeps an entry above while its bottom is strictly below the view's top.
+        let screen = BacklogScreen::new(&[100.0, 573.0]);
+        assert_eq!(tops(&screen), [(1, VIEW[0])]);
+    }
+
+    #[test]
+    fn a_list_shorter_than_the_view_does_not_scroll() {
+        let mut screen = BacklogScreen::new(&[125.0; 3]);
+        assert_eq!(screen.value(), 0);
+        screen.input(0, Input::PagePrev);
+        assert_eq!(screen.in_view()[0], (0, VIEW[0]));
+        assert!(
+            (screen.knob() - KNOB[0]).abs() < 0.01,
+            "the knob at the bar's top"
+        );
+    }
+
+    #[test]
+    fn a_track_click_pages_end_to_end_and_draws_the_last_entry_whole() {
+        let mut screen = twelve();
+        screen.input(0, press([932.8, 90.0]));
+        screen.input(0, tap([932.8, 90.0]));
+        assert_eq!(screen.value(), 0);
+        assert!((screen.knob() - KNOB[0]).abs() < 0.01);
+        assert_eq!(screen.in_view()[0], (0, VIEW[0]));
+        screen.input(0, press([932.8, 520.0]));
+        screen.input(0, tap([932.8, 520.0]));
+        assert_eq!(screen.value(), screen.last());
+    }
+
+    #[test]
+    fn the_pad_steps_an_entry_and_the_knob_drag_follows_the_pointer() {
+        let mut screen = BacklogScreen::new(&[125.0; 12]);
+        let end = screen.value();
+        screen.input(0, Input::Back);
+        assert_eq!(screen.value(), end - 1);
+        screen.input(0, Input::Forward);
+        screen.input(0, Input::Forward);
+        assert_eq!(screen.value(), end);
+        let knob = screen.knob();
+        screen.input(0, press([932.8, knob]));
+        let [x, y] = to_display([932.8, KNOB[0]]);
+        screen.input(0, Input::Hover { x, y });
+        assert_eq!(screen.value(), 0);
+        screen.input(0, tap([932.8, KNOB[0]]));
+        assert_eq!(screen.value(), 0);
+    }
+
+    #[test]
+    fn escape_and_the_close_button_close_with_the_cancel_sound() {
+        let mut screen = twelve();
+        let closed = (Some(SystemSe::Cancel), Some(Command::Close));
+        assert_eq!(screen.input(0, Input::Cancel), closed);
+        assert_eq!(screen.input(0, tap([822.0, 50.0])), closed);
+        assert_eq!(screen.input(0, tap([600.0, 50.0])), (None, None));
+    }
+}

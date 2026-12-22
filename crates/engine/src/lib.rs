@@ -3,6 +3,8 @@
 //! (scripted durations) or by input: the reader's advance in play mode, the next frame in compare mode (the default,
 //! so headless traces stay comparable).
 
+pub mod backlog;
+pub mod backlog_screen;
 mod camera;
 pub mod choice_screen;
 pub mod config;
@@ -94,6 +96,12 @@ const SLOT_LEAVE_MS: u32 = 350;
 const VOICE_CUT_MS: u32 = 300;
 /// A speaker test's stop fades it over this long (`0x581ab0`: `0x64a9f0(handle, 0x12c)`).
 const TEST_FADE_MS: u32 = 300;
+/// The backlog's open and close: a plain crossfade from the screen before, no mask.
+const BACKLOG_SWEEP: Sweep = Sweep::Due {
+    mask: None,
+    ms: backlog_screen::CROSSFADE_MS,
+    at: None,
+};
 
 /// The time of frame `frame`.
 #[must_use]
@@ -875,6 +883,8 @@ pub struct Engine<'a> {
     /// Set by the input that opens the menu, while the display still holds the story's frame: the platform captures
     /// that frame for a save's thumbnail before the next step, then clears it.
     pub wants_thumbnail: bool,
+    /// The open backlog.
+    pub backlog_screen: Option<backlog_screen::Open>,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1023,6 +1033,9 @@ pub struct Run {
     pub(crate) system_due: bool,
     /// The boot could not read the system file: it is not written this run.
     pub(crate) system_unread: bool,
+    /// The segments read, for the backlog. A load keeps it, as the PC's load never clears its ring and no save holds it
+    /// (static read: nothing `0x638610` calls reaches `0x652850`).
+    pub backlog: backlog::Backlog,
 }
 
 /// The two stages of the title's open after a scenario's end.
@@ -1380,6 +1393,7 @@ impl<'a> Engine<'a> {
             asking: Ask::Quit,
             quick: None,
             wants_thumbnail: false,
+            backlog_screen: None,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -1709,6 +1723,10 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        if self.backlog_screen.is_some() {
+            self.backlog_input(input, sink);
+            return Ok(());
+        }
         if let Some((file, page)) = &mut self.file {
             let (sound, turned) = file.input(frame_time(self.frame), input);
             *page = turned.or(*page);
@@ -1734,6 +1752,11 @@ impl<'a> Engine<'a> {
         if input == Input::Cancel && self.auto.on {
             self.auto.on = false;
             self.play(Audio::System(SystemSe::Check), sink);
+            return Ok(());
+        }
+        // Ours: the PC has no key for it; the Vita's pad opens it with Up at a page wait, silent as the menu's button.
+        if input == Input::Back && self.at_page_wait() {
+            self.backlog_screen = Some(backlog_screen::Open::Wanted);
             return Ok(());
         }
         if matches!(input, Input::Menu | Input::Cancel) {
@@ -1922,6 +1945,7 @@ impl<'a> Engine<'a> {
             || self.title.is_some()
             || self.menu.is_some()
             || self.config.is_some()
+            || self.backlog_open()
             || self.reader_wait == ReaderWait::Advance;
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
             self.resume_at = None;
@@ -2010,8 +2034,65 @@ impl<'a> Engine<'a> {
 
     /// Whether a screen covers the story whole, so none of it is drawn: the PC draws none under the Save and Load
     /// screen (screens-9, frame 2133 on) nor under Config (dialog-19, all four pages).
-    const fn story_covered(&self) -> bool {
-        self.file.is_some() || self.config.is_some()
+    /// The backlog covers it once its pictures are in: its crossfades are the sweep's, from the screen before.
+    fn story_covered(&self) -> bool {
+        let backlog = matches!(
+            &self.backlog_screen,
+            Some(backlog_screen::Open::Shown(screen)) if screen.ready()
+        );
+        self.file.is_some() || self.config.is_some() || backlog
+    }
+
+    const fn backlog_open(&self) -> bool {
+        self.backlog_screen.is_some()
+    }
+
+    /// The backlog's entries, oldest first, while it stands open without their heights.
+    #[must_use]
+    pub fn backlog_wanted(&self) -> Option<impl ExactSizeIterator<Item = &backlog::Entry>> {
+        matches!(self.backlog_screen, Some(backlog_screen::Open::Wanted))
+            .then(|| self.run.backlog.entries())
+    }
+
+    /// Shows the open backlog on its entries' `heights` in SVG px, laid out by the platform.
+    pub fn show_backlog(&mut self, heights: &[f32]) {
+        self.backlog_screen = Some(backlog_screen::Open::Shown(Box::new(
+            backlog_screen::BacklogScreen::new(heights),
+        )));
+    }
+
+    /// The open backlog's input: none until its heights are in, then the screen's own.
+    fn backlog_input(&mut self, input: Input, sink: &mut impl Sink) {
+        let time = frame_time(self.frame);
+        let Some(backlog_screen::Open::Shown(screen)) = &mut self.backlog_screen else {
+            return;
+        };
+        if !screen.ready() {
+            return;
+        }
+        let (sound, command) = screen.input(time, input);
+        if command == Some(backlog_screen::Command::Close) {
+            self.backlog_screen = None;
+            self.dialog_sweep = Some(BACKLOG_SWEEP);
+        }
+        if let Some(sound) = sound {
+            self.play(Audio::System(sound), sink);
+        }
+    }
+
+    /// Lays the open backlog over the scene's layers. The frame its pictures are all in still shows the story, which
+    /// the next frame's sweep captures and blends out over the backlog.
+    fn draw_backlog(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        let Some(backlog_screen::Open::Shown(screen)) = &mut self.backlog_screen else {
+            return;
+        };
+        let ready = screen.ready();
+        let shown = screen.draw(self.frame, time, pictures, &mut self.run.missing);
+        if !ready && screen.ready() {
+            self.dialog_sweep = Some(BACKLOG_SWEEP);
+            return;
+        }
+        self.scene.layers.extend(shown);
     }
 
     /// Sets the message window's frame art, as the passes before ran at `prevprev` and the one after.
@@ -2075,14 +2156,15 @@ impl<'a> Engine<'a> {
         if time < start {
             return;
         }
-        let mask = match pictures.mask(name) {
-            Ok(None) => return,
-            Ok(Some(mask)) => Some(mask),
-            Err(MaskError::Absent) => {
+        let mask = match name.map(|name| (name, pictures.mask(name))) {
+            None => None,
+            Some((_, Ok(None))) => return,
+            Some((_, Ok(Some(mask)))) => Some(mask),
+            Some((name, Err(MaskError::Absent))) => {
                 self.run.absent_masks.push((self.frame, name.to_owned()));
                 None
             }
-            Err(MaskError::Failed(error)) => {
+            Some((_, Err(MaskError::Failed(error)))) => {
                 self.run.missing_masks.push((self.frame, error));
                 None
             }
@@ -2152,7 +2234,12 @@ impl<'a> Engine<'a> {
             return;
         }
         let voiced = *self.auto.page_wait_voice.get_or_insert(self.voice);
-        if !self.auto.on || self.menu.is_some() || self.yes_no.is_some() || self.config.is_some() {
+        if !self.auto.on
+            || self.menu.is_some()
+            || self.yes_no.is_some()
+            || self.config.is_some()
+            || self.backlog_open()
+        {
             return;
         }
         if voiced {
@@ -2184,6 +2271,7 @@ impl<'a> Engine<'a> {
             || self.yes_no.is_some()
             || self.file.is_some()
             || self.config.is_some()
+            || self.backlog_open()
         {
             return;
         }
@@ -2269,6 +2357,9 @@ impl<'a> Engine<'a> {
             // How the PC brings Config in is unread: it shows at once, on the game page, the first the PC reads (dialog-19).
             Some(menu::Command::Config) => {
                 self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Game));
+            }
+            Some(menu::Command::Backlog) => {
+                self.backlog_screen = Some(backlog_screen::Open::Wanted);
             }
             Some(menu::Command::QSave) => self.quick = Some(Quick::Save),
             Some(menu::Command::QLoad) => self.quick = Some(Quick::Ask),
@@ -2405,7 +2496,7 @@ impl<'a> Engine<'a> {
         };
         self.file = Some((FileScreen::new(mode, time), Some(page)));
         self.dialog_sweep = Some(Sweep::Due {
-            mask: file_screen::OPEN_MASK,
+            mask: Some(file_screen::OPEN_MASK),
             ms: file_screen::MASK_MS,
             at: None,
         });
@@ -2499,7 +2590,7 @@ impl<'a> Engine<'a> {
         self.file = None;
         if picked == Some(file_screen::Command::Back) {
             self.dialog_sweep = Some(Sweep::Due {
-                mask: file_screen::CLOSE_MASK,
+                mask: Some(file_screen::CLOSE_MASK),
                 ms: file_screen::MASK_MS,
                 at: None,
             });
@@ -2564,6 +2655,7 @@ impl<'a> Engine<'a> {
             );
             self.scene.layers.extend(shown);
         }
+        self.draw_backlog(time, pictures);
         if let Some(yes_no) = &mut self.yes_no {
             let shown = yes_no.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend(shown);
@@ -2735,7 +2827,7 @@ impl<'a> Engine<'a> {
         self.held.extend(clear());
         // The held fades apply on the next frame: the wipe starts with them.
         self.dialog_sweep = Some(Sweep::Due {
-            mask: title::CLOSE_MASK,
+            mask: Some(title::CLOSE_MASK),
             ms: title::CLOSE_MS,
             at: Some(frame_time(self.frame + 1)),
         });
@@ -2745,6 +2837,7 @@ impl<'a> Engine<'a> {
 
     /// Plays `label` as the title's `playLabel` does, or [`Engine::jump`] in place of the story's first start.
     fn play_label(&mut self, label: &str, f: u32) -> Result<(), String> {
+        self.run.backlog.clear();
         // The PC's label start (`0x64ae50`, called at `0x64b596`) first runs the game reset (`0x61ea00`): both
         // picture filters back to none (messages 190 and 191's setters `0x61fd10`, `0x61fdd0` with the empty string
         // `0x71a570`), message 104's speed override off (`0x65fd80` zeroes `0x89129c` and `0x8912a0`, which `0x660090`
@@ -2947,6 +3040,9 @@ impl<'a> Engine<'a> {
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;
+        self.run
+            .backlog
+            .file(&self.page, (from, to), self.speaker.as_deref());
         // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
         // a page costs one step, as on the PC.
         let skipped = self.skip.on
@@ -3160,7 +3256,11 @@ impl<'a> Engine<'a> {
                 self.config
                     .iter()
                     .flat_map(config_screen::ConfigScreen::drawn),
-            );
+            )
+            .chain(self.backlog_screen.iter().flat_map(|open| match open {
+                backlog_screen::Open::Shown(screen) => screen.drawn(),
+                backlog_screen::Open::Wanted => &[],
+            }));
         let logo = self.logo.iter().flat_map(|logo| &logo.layers);
         let rules = self
             .stories
@@ -3888,10 +3988,13 @@ impl<'a> Engine<'a> {
                 rise_ms: 0,
             },
             Command::MusicStop { fade } => Audio::MusicStop { fade },
-            Command::Voice { name } => Audio::Voice {
-                name,
-                volumes: None,
-            },
+            Command::Voice { name } => {
+                self.run.backlog.voice(&name);
+                Audio::Voice {
+                    name,
+                    volumes: None,
+                }
+            }
             _ => return true,
         };
         self.play(audio, sink);

@@ -942,7 +942,8 @@ const fn to_f64_count(value: usize) -> f64 {
 /// Draws the frame's text at its `marks` in `list`.
 ///
 /// The page and name come from `window`, as far as `reveal` shows them at the window's text alpha `window_alpha`, then
-/// each screen's labels. Returns each [`crate::Text::Labels`] mark's quads, in the marks' order.
+/// each screen's labels and the backlog's entries from `backlog` (none while it is not made). Returns each mark's quads but the page's, in the
+/// marks' order.
 ///
 /// # Errors
 /// When the labels fail to typeset or their atlas fails to update.
@@ -950,21 +951,36 @@ pub fn place<R: gfx::Renderer>(
     list: &mut gfx::DrawList,
     marks: &[crate::Mark],
     page: (&Window, Reveal, f32),
-    labels: &mut Labels,
+    texts: (&mut Labels, Option<&Backlog>),
     renderer: &mut R,
 ) -> Result<Vec<Vec<Quad>>, String>
 where
     R::Error: core::fmt::Debug,
 {
     let (window, reveal, window_alpha) = page;
+    let (labels, backlog) = texts;
     let groups: Vec<&[Label]> = marks
         .iter()
         .filter_map(|mark| match &mark.text {
             crate::Text::Labels(group) => Some(group.as_slice()),
-            crate::Text::Page => None,
+            crate::Text::Page | crate::Text::Backlog { .. } => None,
         })
         .collect();
-    let drawn = labels.draw(&groups, renderer)?;
+    let mut labelled = labels.draw(&groups, renderer)?.into_iter();
+    let drawn: Vec<Vec<Quad>> = marks
+        .iter()
+        .filter_map(|mark| match &mark.text {
+            crate::Text::Page => None,
+            crate::Text::Labels(_) => Some(labelled.next().unwrap_or_default()),
+            crate::Text::Backlog {
+                entries,
+                shift,
+                alpha,
+            } => Some(backlog.map_or_else(Vec::new, |backlog| {
+                backlog.view(entries.clone(), *shift, *alpha)
+            })),
+        })
+        .collect();
     splice(
         list,
         marks,
@@ -978,15 +994,15 @@ where
     Ok(drawn)
 }
 
-/// Puts the page's quads, from `page`, and each [`crate::Text::Labels`] mark's quads of `labels`, in order, into `list` at
-/// their `marks`.
+/// Puts the page's quads, from `page`, and every other mark's quads of `texts`, in order, into `list` at their
+/// `marks`.
 pub fn splice(
     list: &mut gfx::DrawList,
     marks: &[crate::Mark],
     page: impl Fn() -> Vec<Quad>,
-    labels: &[Vec<Quad>],
+    texts: &[Vec<Quad>],
 ) {
-    let mut drawn = labels.iter();
+    let mut drawn = texts.iter();
     // Back to front, so each insert leaves the places before it where they were.
     for mark in marks.iter().rev() {
         let Some(pass) = list.passes.get_mut(mark.pass) else {
@@ -994,7 +1010,9 @@ pub fn splice(
         };
         let quads = match mark.text {
             crate::Text::Page => page(),
-            crate::Text::Labels(_) => drawn.next_back().cloned().unwrap_or_default(),
+            crate::Text::Labels(_) | crate::Text::Backlog { .. } => {
+                drawn.next_back().cloned().unwrap_or_default()
+            }
         };
         let index = mark.index.min(pass.quads.len());
         pass.quads.splice(index..index, quads);
@@ -1280,6 +1298,218 @@ pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
         }
     }
     (out, skipped)
+}
+
+/// The backlog's `log` view, `config/backlog.svg`: its `name` column at x 118 and its `message` column at x 275, 869
+/// SVG px wide, in the PC's 1280x720 units.
+const BACKLOG_NAME: [i32; 2] = [118, 157];
+const BACKLOG_MESSAGE: [i32; 2] = [275, 869];
+/// An entry's height past its lines: 27 SVG px, and 12 more for the entry of the segment on screen, the last
+/// (backlog-1 run1's `BacklogLayer_UpdateLog`: 64, 101, 138 and 175 for one to four lines, 76 for the last; screens-15:
+/// 150 for its last, three lines). What the 12 is: **unread**.
+const BACKLOG_PAST_LINES: i32 = 27;
+const BACKLOG_CURRENT: i32 = 12;
+/// The backlog's own atlas, 1 MiB: the most distinct glyphs any 32 data4 messages in a row need, every data string's
+/// characters added for the names, fill 59 of its 512 rows (backlog-5 `atlas.txt`, `tools backlog-atlas`).
+const BACKLOG_ATLAS_SIZE: u32 = 512;
+
+/// One backlog entry's text as the page laid it out: its items and its speaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BacklogText {
+    pub items: Vec<Item>,
+    pub name: Option<String>,
+}
+
+impl BacklogText {
+    /// The segment `records` of the page of `messages`, first and one past the last, said by `name`: the page's
+    /// letters in that range and the paragraph ends between them.
+    ///
+    /// # Errors
+    /// When a message is not in the table.
+    pub fn segment(
+        exec: &format::exec::Exec,
+        messages: &[u32],
+        records: (usize, usize),
+        name: Option<&str>,
+    ) -> Result<Self, String> {
+        let mut page = Vec::new();
+        for &index in messages {
+            let units = exec
+                .message_utf16(index)
+                .ok_or_else(|| format!("message {index} is not in the table"))?;
+            page.extend(items(&units).0);
+        }
+        let mut letters = 0;
+        let mut kept = Vec::new();
+        for item in page {
+            match item {
+                Item::Char(_) => {
+                    if (records.0..records.1).contains(&letters) {
+                        kept.push(item);
+                    }
+                    letters += 1;
+                }
+                Item::Newline if letters > records.0 && letters < records.1 => kept.push(item),
+                Item::Newline | Item::Pause => {}
+            }
+        }
+        Ok(Self {
+            items: kept,
+            name: name.map(str::to_owned),
+        })
+    }
+}
+
+/// The backlog's entries, laid out once when the screen opens: each entry's height and its glyphs from the entry's
+/// top-left, so a scrolled frame only moves quads.
+pub struct Backlog {
+    typesetter: Typesetter,
+    texture: TextureId,
+    laid_out: Vec<BacklogText>,
+    heights: Vec<f32>,
+    /// Each entry's glyph quads in display pixels, its top at y 0.
+    glyphs: Vec<Vec<Quad>>,
+}
+
+impl Backlog {
+    /// # Errors
+    /// When FreeType rejects the font, or `renderer` cannot hold the atlas texture.
+    pub fn new<R: gfx::Renderer>(font: Arc<[u8]>, renderer: &mut R) -> Result<Self, String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        let typesetter = Typesetter::new(font, LAYOUT_PPEM, DRAW_PPEM, BACKLOG_ATLAS_SIZE)
+            .map_err(|error| format!("font: {error:?}"))?;
+        let texture = renderer
+            .upload(
+                BACKLOG_ATLAS_SIZE,
+                BACKLOG_ATLAS_SIZE,
+                typesetter.atlas.rgba(),
+            )
+            .map_err(|error| format!("backlog atlas: {error:?}"))?;
+        Ok(Self {
+            typesetter,
+            texture,
+            laid_out: Vec::new(),
+            heights: Vec::new(),
+            glyphs: Vec::new(),
+        })
+    }
+
+    /// Each entry's height in SVG px, laying `entries` out and rasterising their glyphs when they changed.
+    ///
+    /// # Errors
+    /// When a glyph fails to rasterise, the entries overflow the atlas, or `renderer` fails to update it.
+    pub fn lay_out<R: gfx::Renderer>(
+        &mut self,
+        entries: &[BacklogText],
+        renderer: &mut R,
+    ) -> Result<&[f32], String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        if entries == self.laid_out {
+            return Ok(&self.heights);
+        }
+        self.typesetter.atlas.clear();
+        self.heights.clear();
+        self.glyphs.clear();
+        let mut records = Vec::new();
+        let mut lengths = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let column = |[left, wrap]: [i32; 2]| Frame {
+                left,
+                top: 0,
+                height: 0,
+                wrap,
+                line_height: LAYOUT_PPEM.cast_signed(),
+            };
+            let message = self
+                .typesetter
+                .page(&entry.items, column(BACKLOG_MESSAGE), Align::Top)
+                .map_err(|error| format!("backlog entry {index}: {error:?}"))?;
+            let mut lines: Vec<i32> = message.iter().map(|record| record.pen[1]).collect();
+            lines.dedup();
+            let current = if index + 1 == entries.len() {
+                BACKLOG_CURRENT
+            } else {
+                0
+            };
+            let pitch = to_f32_signed(column(BACKLOG_MESSAGE).pitch());
+            let height = pitch.mul_add(
+                to_f32_count(lines.len().max(1)),
+                to_f32_signed(BACKLOG_PAST_LINES + current),
+            );
+            self.heights.push(height);
+            let name: Vec<Item> = entry
+                .name
+                .iter()
+                .flat_map(|name| name.chars().map(|c| Item::Char(u32::from(c))))
+                .collect();
+            let name = self
+                .typesetter
+                .page(&name, column(BACKLOG_NAME), Align::Top)
+                .map_err(|error| format!("backlog entry {index} name: {error:?}"))?;
+            lengths.push(message.len() + name.len());
+            records.extend(message);
+            records.extend(name);
+        }
+        let inked =
+            |record: &Record| record.ink[2] > record.ink[0] && record.ink[3] > record.ink[1];
+        let mut quads = self
+            .typesetter
+            .quads(&records, self.texture, DISPLAY_SCALE, [0.0; 2])
+            .map_err(|error| format!("backlog: {error:?}"))?
+            .into_iter();
+        let mut start = 0;
+        for length in lengths {
+            let count = records[start..start + length]
+                .iter()
+                .filter(|record| inked(record))
+                .count();
+            self.glyphs.push(quads.by_ref().take(count).collect());
+            start += length;
+        }
+        if self.typesetter.atlas.take_dirty() {
+            renderer
+                .update(self.texture, self.typesetter.atlas.rgba())
+                .map_err(|error| format!("backlog atlas: {error:?}"))?;
+        }
+        entries.clone_into(&mut self.laid_out);
+        Ok(&self.heights)
+    }
+
+    /// The glyphs of `entries`, stacked from the first one's top at display y `shift`, at opacity `alpha`: no layout and
+    /// no raster.
+    #[must_use]
+    pub fn view(&self, entries: core::ops::Range<usize>, shift: f32, alpha: f32) -> Vec<Quad> {
+        let mut top = shift;
+        let mut quads = Vec::new();
+        for index in entries {
+            let (Some(glyphs), Some(height)) = (self.glyphs.get(index), self.heights.get(index))
+            else {
+                break;
+            };
+            quads.extend(glyphs.iter().map(|glyph| Quad {
+                corners: glyph.corners.map(|[x, y]| [x, y + top]),
+                colour: [
+                    glyph.colour[0],
+                    glyph.colour[1],
+                    glyph.colour[2],
+                    glyph.colour[3] * alpha,
+                ],
+                ..*glyph
+            }));
+            top = height.mul_add(DISPLAY_SCALE, top);
+        }
+        quads
+    }
+
+    /// The backlog's atlas texture.
+    #[must_use]
+    pub const fn texture(&self) -> TextureId {
+        self.texture
+    }
 }
 
 #[cfg(test)]

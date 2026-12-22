@@ -57,7 +57,7 @@ mod vita {
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
-    use scene::text::{FONT, GLYPHS_AHEAD, Labels, Window};
+    use scene::text::{Backlog, BacklogText, FONT, GLYPHS_AHEAD, Labels, Window};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -1768,6 +1768,9 @@ mod vita {
     struct Text {
         window: Window,
         labels: Labels,
+        font: Arc<[u8]>,
+        /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
+        backlog: Option<Backlog>,
     }
 
     impl Text {
@@ -1775,8 +1778,39 @@ mod vita {
             let font: Arc<[u8]> = read(vfs, FONT)?.into();
             Ok(Self {
                 window: Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)?,
-                labels: Labels::new(font, renderer)?,
+                labels: Labels::new(Arc::clone(&font), renderer)?,
+                font,
+                backlog: None,
             })
+        }
+
+        /// Lays the backlog's entries out when the engine opens it, and hands their heights back before the step.
+        fn open_backlog(
+            &mut self,
+            exec: &Exec,
+            engine: &mut Engine<'_>,
+            renderer: &mut Renderer,
+        ) -> Result<(), String> {
+            let Some(entries) = engine.backlog_wanted() else {
+                return Ok(());
+            };
+            let texts = entries
+                .map(|entry| {
+                    BacklogText::segment(
+                        exec,
+                        &entry.messages,
+                        entry.records,
+                        entry.speaker.as_deref(),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let backlog = match &mut self.backlog {
+                Some(backlog) => backlog,
+                empty => empty.insert(Backlog::new(Arc::clone(&self.font), renderer)?),
+            };
+            let heights = backlog.lay_out(&texts, renderer)?.to_vec();
+            engine.show_backlog(&heights);
+            Ok(())
         }
 
         /// Lays out the shown page and rasterises glyphs of the pages ahead.
@@ -1806,7 +1840,7 @@ mod vita {
                 list,
                 &engine.marks,
                 (&self.window, engine.reveal(), engine.text_alpha()),
-                &mut self.labels,
+                (&mut self.labels, self.backlog.as_ref()),
                 renderer,
             )
             .map(drop)
@@ -1966,6 +2000,7 @@ mod vita {
             }
             engine.skip.held = player.skip_held();
             capture_and_file_io(&mut engine, &mut store, &mut loader)?;
+            text.open_backlog(&exec, &mut engine, &mut loader.renderer)?;
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;

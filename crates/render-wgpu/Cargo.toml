@@ -39,3 +39,6 @@ harness = false
 [[test]]
 name = "rule_change"
 harness = false
+[[test]]
+name = "backlog_crossfade"
+harness = false

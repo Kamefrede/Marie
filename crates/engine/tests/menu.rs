@@ -30,6 +30,7 @@ const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <ui:button tabstop='' id='load_btn' x='239' y='0' width='77' height='77'/>
     <ui:button tabstop='' id='qsave_btn' x='329' y='0' width='92' height='77'/>
     <ui:button tabstop='' id='qload_btn' x='600' y='0' width='80' height='77'/>
+    <ui:button tabstop='' id='backlog_btn' x='780' y='0' width='76' height='77'/>
     <ui:button tabstop='' id='config_btn' x='900' y='0' width='76' height='77'/>
     <ui:button tabstop='' id='close_btn' x='0' y='77' width='1280' height='643'/>
     </g></svg>";
@@ -1000,4 +1001,29 @@ fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
         ],
         "close stops the test"
     );
+}
+
+#[test]
+fn the_menus_backlog_button_opens_the_backlog_after_the_menus_close() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    input(&mut engine, Input::Menu);
+    steps(&mut engine, 1);
+    assert_eq!(
+        input(&mut engine, Input::Tap { x: 613.0, y: 20.0 }),
+        NONE,
+        "the button is silent"
+    );
+    steps(&mut engine, CLOSE_FRAMES);
+    assert!(engine.menu.is_none());
+    assert!(
+        engine.backlog_wanted().is_some(),
+        "open, wanting its heights"
+    );
+    engine.show_backlog(&[]);
+    assert!(matches!(
+        engine.backlog_screen,
+        Some(engine::backlog_screen::Open::Shown(_))
+    ));
+    assert_eq!(engine.page, [7], "the page stands");
 }

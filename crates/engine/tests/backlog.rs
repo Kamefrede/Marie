@@ -1,0 +1,542 @@
+//! The backlog's record: each segment `_ms_out` shows files one entry with the page's speaker and the voices started
+//! before it, the current one too; the log holds the PC's 32 entries, outlives a load and empties at a label's start.
+
+use engine::backlog::{CAP, Entry};
+use engine::{Engine, MaskError, Pictures};
+use format::exec::{Exec, Function, Label};
+use gfx::TextureId;
+use scene::Layer;
+use trace::{Event, Sink};
+
+struct NoPictures;
+
+impl Pictures for NoPictures {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no picture {name}"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Err(format!("no screen {path}"))
+    }
+}
+
+/// `config/backlog.svg`'s elements in their order and places, each picture a fill whose red is its place in [`SHADES`]:
+/// nothing of the game's own. `loading` names a picture still on its way.
+struct BacklogPictures {
+    loading: Option<&'static str>,
+}
+
+/// The pictures in the PC's draw order (screens-15, f2505), red 1 up; red 0 is a black fill of the screen's own.
+const SHADES: [&str; 7] = [
+    "screen/config/frame.dzi",
+    "screen/config/backlog_base1.dzi",
+    "screen/config/backlog_base2.dzi",
+    "screen/config/backlog_caption.dzi",
+    "screen/config/bl_close_n.dzi",
+    "screen/config/bl_close_o.dzi",
+    "screen/config/knob_bl.dzi",
+];
+
+impl Pictures for BacklogPictures {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no picture {name}"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path != engine::backlog_screen::SVG {
+            return Err(format!("no screen {path}"));
+        }
+        Ok(Some(
+            "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+            <rect id='bg' x='0' y='0' width='1280' height='720' fill='black' opacity='1'/>
+            <image x='76' y='16' width='1128' height='688' xlink:href='./backlog_base1.png'/>
+            <image x='1156' y='96' width='20' height='576' xlink:href='./backlog_base2.png'/>
+            <image x='112' y='48' width='144' height='28' xlink:href='./backlog_caption.png'/>
+            <defs><image id='knob_bl' x='-10' y='-24' width='20' height='48' xlink:href='./knob_bl.png'/>
+            <image id='bl_close_n' x='916' y='40' width='225' height='45' xlink:href='./bl_close_n.png'/>
+            <image id='bl_close_o' x='916' y='40' width='225' height='45' xlink:href='./bl_close_o.png'/></defs>
+            <g id='bl_close_normal'><use xlink:href='#bl_close_n'/></g>
+            <g id='bl_close_over'><use xlink:href='#bl_close_n'/><use xlink:href='#bl_close_o'/></g>
+            <ui:button tabstop='true' id='bl_close_btn' x='916' y='40' width='225' height='45' off='#bl_close_normal' off_over='#bl_close_over'/>
+            </g></svg>"
+                .to_owned(),
+        ))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        if self.loading.is_some_and(|loading| path.contains(loading)) {
+            return Ok(None);
+        }
+        let shade = SHADES
+            .iter()
+            .position(|each| *each == path)
+            .ok_or_else(|| format!("no picture {path}"))?;
+        Ok(Some(Layer {
+            content: scene::Content::Fill {
+                colour: [u8::try_from(shade + 1).unwrap(), 0, 0, 255],
+                rect: [0.0, 0.0, 1.0, 1.0],
+            },
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [0.0; 2],
+            opacity: scene::Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+            filter: None,
+        }))
+    }
+}
+
+struct Ignore;
+
+impl Sink for Ignore {
+    fn event(&mut self, _: &Event<'_>) {}
+}
+
+fn send(code: &mut Vec<u8>, args: &[u32]) {
+    // The VM's stack grows down, so the last argument is pushed first.
+    for arg in args.iter().rev() {
+        code.push(0x0D);
+        code.extend(arg.to_le_bytes());
+    }
+    code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// `main`: `pages` times: speaker `A`, voice `v`, message 0 (two letters, a click pause between) joins the page, two
+/// segments each shown by `_ms_out` and a key wait, then `_ms_clear`. Then the end.
+fn exec(pages: usize) -> Exec {
+    let mut data = utf16("A\0");
+    let voice = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
+    data.extend(utf16("v\0"));
+    let mut code = Vec::new();
+    for _ in 0..pages {
+        send(&mut code, &[0, 172, 0, vm::DATA_BASE]);
+        send(&mut code, &[0, 142, 0, voice]);
+        send(&mut code, &[0, 224, 0, 0]);
+        for _ in 0..2 {
+            send(&mut code, &[0, 223]);
+            send(&mut code, &[0, 221]);
+        }
+        send(&mut code, &[0, 222]);
+    }
+    code.push(0x05);
+    let message: [u8; 10] = [0x78, 0, 0x07, 0, 0x06, 0, 0x79, 0, 0, 0];
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![Function {
+            name: "FrameLayer_SendMessage".into(),
+            id: 0,
+            offset: 0,
+        }],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data,
+        code,
+        message_index: std::iter::once(0..10).collect(),
+        messages: message.to_vec(),
+    }
+}
+
+fn entries(engine: &Engine) -> Vec<Entry> {
+    engine.run.backlog.entries().cloned().collect()
+}
+
+fn read_to_end(engine: &mut Engine) {
+    for _ in 0..2000 {
+        if engine.end.is_some() {
+            return;
+        }
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
+    }
+    panic!("the script never ended");
+}
+
+#[test]
+fn each_segment_shown_files_one_entry_with_its_speaker_and_voice() {
+    let exec = exec(1);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    let first = Entry {
+        messages: vec![0],
+        records: (0, 1),
+        speaker: Some("A".into()),
+        voices: vec!["v".into()],
+    };
+    assert_eq!(
+        entries(&engine),
+        std::slice::from_ref(&first),
+        "the current segment is in the log"
+    );
+
+    read_to_end(&mut engine);
+    let second = Entry {
+        records: (1, 2),
+        voices: Vec::new(),
+        ..first.clone()
+    };
+    assert_eq!(entries(&engine), [first, second]);
+}
+
+#[test]
+fn the_log_keeps_the_last_32_segments() {
+    let exec = exec(20);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    read_to_end(&mut engine);
+    let log = entries(&engine);
+    assert_eq!(log.len(), CAP);
+    assert_eq!(log.last().map(|entry| entry.records), Some((1, 2)));
+}
+
+#[test]
+fn a_load_keeps_the_log_read_before_it() {
+    let exec = exec(2);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+    };
+
+    read_to_end(&mut engine);
+    let read = entries(&engine);
+    assert_eq!(read.len(), 4);
+    engine.load(save, &mut NoPictures).unwrap();
+    assert_eq!(
+        entries(&engine),
+        read,
+        "the PC's load neither clears nor restores its ring"
+    );
+}
+
+/// What a platform's frame does before the step while the backlog stands open without heights: each entry's text
+/// from the exec, a height for each, handed back.
+fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::BacklogText> {
+    let Some(entries) = engine.backlog_wanted() else {
+        return Vec::new();
+    };
+    let texts: Vec<_> = entries
+        .map(|entry| {
+            scene::text::BacklogText::segment(
+                exec,
+                &entry.messages,
+                entry.records,
+                entry.speaker.as_deref(),
+            )
+            .unwrap()
+        })
+        .collect();
+    engine.show_backlog(&vec![64.0; texts.len()]);
+    texts
+}
+
+/// At the second segment's page wait of [`exec`]'s one page.
+fn at_second_wait(exec: &Exec) -> Engine<'_> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(entries(&engine).len(), 2);
+    engine.audio.clear();
+    engine
+}
+
+fn input(engine: &mut Engine<'_>, input: engine::Input) -> Vec<engine::Audio> {
+    engine.input(input, &mut Ignore).unwrap();
+    std::mem::take(&mut engine.audio)
+}
+
+#[test]
+fn up_at_a_page_wait_opens_the_backlog_on_each_segment_and_escape_closes_it() {
+    let exec = exec(1);
+    let mut engine = at_second_wait(&exec);
+    assert!(
+        input(&mut engine, engine::Input::Back).is_empty(),
+        "the open is silent"
+    );
+    let texts = lay_out_backlog(&mut engine, &exec);
+    let letters: Vec<usize> = texts.iter().map(|text| text.items.len()).collect();
+    assert_eq!(letters, [1, 1], "one letter a segment, not the page so far");
+    assert_eq!(texts[0].name.as_deref(), Some("A"));
+    assert!(engine.backlog_wanted().is_none(), "handed back once");
+    assert!(matches!(
+        engine.backlog_screen,
+        Some(engine::backlog_screen::Open::Shown(_))
+    ));
+
+    let before = entries(&engine);
+    let mut pictures = BacklogPictures { loading: None };
+    step(&mut engine, &mut pictures, 10);
+    input(&mut engine, engine::Input::Confirm);
+    step(&mut engine, &mut pictures, 5);
+    assert_eq!(entries(&engine), before, "the script waits under it");
+    assert!(
+        engine.menu.is_none(),
+        "Escape is the backlog's, not the menu's"
+    );
+
+    assert_eq!(
+        input(&mut engine, engine::Input::Cancel),
+        [engine::Audio::System(engine::SystemSe::Cancel)]
+    );
+    step(&mut engine, &mut pictures, 10);
+    assert!(engine.backlog_screen.is_none());
+}
+
+#[test]
+fn the_backlog_takes_no_input_until_the_platform_hands_its_heights_back() {
+    let exec = exec(1);
+    let mut engine = at_second_wait(&exec);
+    input(&mut engine, engine::Input::Back);
+    assert!(
+        input(&mut engine, engine::Input::Cancel).is_empty(),
+        "Escape waits for the heights"
+    );
+    assert!(
+        engine.backlog_wanted().is_some(),
+        "still open, still wanting"
+    );
+}
+
+/// The backlog's layers in the scene, from its black under all: each fill's red ([`SHADES`]' place, 0 for the screen's
+/// own black), 99 for the entries, with each one's opacity.
+fn backlog_layers(engine: &Engine<'_>) -> Vec<(u8, f32)> {
+    let time = engine::frame_time(engine.frame);
+    let layers = &engine.scene.layers;
+    let Some(start) = layers.iter().position(
+        |layer| matches!(layer.content, scene::Content::Fill { rect, .. } if rect[1] < 0.0),
+    ) else {
+        return Vec::new();
+    };
+    layers[start..]
+        .iter()
+        .filter_map(|layer| {
+            let shade = match &layer.content {
+                scene::Content::Fill { colour, .. } => colour[0],
+                scene::Content::Backlog { .. } => 99,
+                _ => return None,
+            };
+            Some((shade, layer.opacity.at(time)))
+        })
+        .collect()
+}
+
+fn step(engine: &mut Engine<'_>, pictures: &mut BacklogPictures, frames: usize) {
+    for _ in 0..frames {
+        engine.step(&mut Ignore, pictures).unwrap();
+    }
+}
+
+/// Whether the scene's layers `layers` hold the backlog: its black under all.
+fn holds_backlog(layers: &[Layer]) -> bool {
+    layers
+        .iter()
+        .any(|layer| matches!(layer.content, scene::Content::Fill { rect, .. } if rect[1] < 0.0))
+}
+
+/// The scene's running overlap: whether it has a mask, its length, and whether the screen it captured held the backlog.
+fn overlap(engine: &Engine<'_>) -> Option<(bool, scene::Micros, bool)> {
+    engine.scene.overlap.as_ref().map(|overlap| {
+        (
+            overlap.mask.is_some(),
+            overlap.progress.duration,
+            holds_backlog(&overlap.old),
+        )
+    })
+}
+
+#[test]
+fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out() {
+    let exec = exec(1);
+    let mut engine = at_second_wait(&exec);
+    let mut pictures = BacklogPictures { loading: None };
+    input(&mut engine, engine::Input::Back);
+    lay_out_backlog(&mut engine, &exec);
+
+    step(&mut engine, &mut pictures, 1);
+    assert_eq!(
+        backlog_layers(&engine),
+        [],
+        "the frame its pictures come in still shows the story"
+    );
+    step(&mut engine, &mut pictures, 1);
+    assert_eq!(
+        overlap(&engine),
+        Some((false, 300_000, false)),
+        "one plain 300 ms overlap from the story"
+    );
+    let layers = backlog_layers(&engine);
+    let order: Vec<u8> = layers.iter().map(|(shade, _)| *shade).collect();
+    // Black under all, Config's frame, the black sheet, panel, track, caption, close, the entries, the knob.
+    assert_eq!(order, [0, 1, 0, 2, 3, 4, 5, 99, 7]);
+    assert!(
+        layers.iter().all(|(_, alpha)| (alpha - 1.0).abs() < 1e-6),
+        "the screen draws whole under the overlap: {layers:?}"
+    );
+    let story = engine.scene.layers.len() - order.len();
+    assert_eq!(
+        story, 1,
+        "only the window's text layer: the story is the capture's"
+    );
+    let entries = engine
+        .scene
+        .layers
+        .iter()
+        .find_map(|layer| match &layer.content {
+            scene::Content::Backlog { entries, shift } => Some((entries.clone(), *shift)),
+            _ => None,
+        });
+    // Both entries, the first at the view's top: 98 SVG px, 78.4 on the page, 75.5 on the display.
+    assert_eq!(entries, Some((0..2, 78.4 * 960.0 / 1024.0 + 2.0)));
+    assert!(
+        input(&mut engine, engine::Input::Cancel).is_empty(),
+        "no input under the open's crossfade"
+    );
+
+    step(&mut engine, &mut pictures, 10);
+    assert!(engine.dialog_sweep.is_none(), "the open's sweep is over");
+    assert_eq!(
+        input(&mut engine, engine::Input::Cancel),
+        [engine::Audio::System(engine::SystemSe::Cancel)]
+    );
+    assert!(engine.backlog_screen.is_none());
+    step(&mut engine, &mut pictures, 1);
+    assert_eq!(
+        overlap(&engine),
+        Some((false, 300_000, true)),
+        "the close blends the backlog out over the story"
+    );
+    assert_eq!(backlog_layers(&engine), []);
+}
+
+#[test]
+fn a_backlog_still_loading_shows_nothing_and_takes_no_input() {
+    let exec = exec(1);
+    let mut engine = at_second_wait(&exec);
+    let mut pictures = BacklogPictures {
+        loading: Some("knob_bl"),
+    };
+    input(&mut engine, engine::Input::Back);
+    lay_out_backlog(&mut engine, &exec);
+    step(&mut engine, &mut pictures, 12);
+    assert_eq!(backlog_layers(&engine), []);
+    assert!(
+        engine.dialog_sweep.is_none(),
+        "no sweep before its pictures"
+    );
+    assert!(
+        input(&mut engine, engine::Input::Cancel).is_empty(),
+        "no input while loading"
+    );
+
+    pictures.loading = None;
+    step(&mut engine, &mut pictures, 2);
+    assert_eq!(overlap(&engine), Some((false, 300_000, false)));
+}
+
+/// [`exec`]'s six pages read to the last segment's wait, the backlog open on its 12 entries, 64 SVG px each, and its
+/// open's sweep over.
+fn twelve_open(exec: &Exec) -> (Engine<'_>, BacklogPictures) {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    for _ in 0..20 {
+        for _ in 0..20 {
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+        if entries(&engine).len() == 12 {
+            break;
+        }
+        engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
+    }
+    assert_eq!(entries(&engine).len(), 12);
+    let mut pictures = BacklogPictures { loading: None };
+    input(&mut engine, engine::Input::Back);
+    lay_out_backlog(&mut engine, exec);
+    step(&mut engine, &mut pictures, 14);
+    assert!(engine.dialog_sweep.is_none(), "the open's sweep is over");
+    (engine, pictures)
+}
+
+/// The entries drawn: the first and one past the last.
+fn view(engine: &Engine<'_>) -> Option<core::ops::Range<usize>> {
+    engine
+        .scene
+        .layers
+        .iter()
+        .find_map(|layer| match &layer.content {
+            scene::Content::Backlog { entries, .. } => Some(entries.clone()),
+            _ => None,
+        })
+}
+
+fn at(page: [f32; 2]) -> [f32; 2] {
+    engine::dialog::to_display(page)
+}
+
+#[test]
+fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
+    let exec = exec(6);
+    let (mut engine, mut pictures) = twelve_open(&exec);
+    // 12 entries of 51.2 page px in a 458.4 px view: at the end, 3 to 11 drawn, 8 of them whole.
+    assert_eq!(view(&engine), Some(3..12));
+
+    input(&mut engine, engine::Input::PagePrev);
+    step(&mut engine, &mut pictures, 1);
+    assert_eq!(
+        view(&engine),
+        Some(0..9),
+        "L goes back what the view holds whole"
+    );
+    input(&mut engine, engine::Input::PageNext);
+    step(&mut engine, &mut pictures, 1);
+    assert_eq!(view(&engine), Some(3..12));
+
+    // The track above the knob: one page, which clamps to the top.
+    let [x, y] = at([932.8, 90.0]);
+    input(&mut engine, engine::Input::Press { x, y });
+    input(&mut engine, engine::Input::Tap { x, y });
+    step(&mut engine, &mut pictures, 1);
+    assert_eq!(view(&engine), Some(0..9));
+
+    // The knob, now at the bar's top, dragged to its bottom.
+    let [x, y] = at([932.8, 88.8]);
+    input(&mut engine, engine::Input::Press { x, y });
+    let [x, y] = at([932.8, 526.4]);
+    input(&mut engine, engine::Input::Hover { x, y });
+    input(&mut engine, engine::Input::Tap { x, y });
+    step(&mut engine, &mut pictures, 1);
+    assert_eq!(view(&engine), Some(3..12));
+
+    // A press on an entry does nothing yet.
+    let [x, y] = at([400.0, 300.0]);
+    assert!(
+        input(&mut engine, engine::Input::Press { x, y }).is_empty(),
+        "silent"
+    );
+    input(&mut engine, engine::Input::Tap { x, y });
+    step(&mut engine, &mut pictures, 1);
+    assert_eq!(view(&engine), Some(3..12));
+    assert!(engine.backlog_screen.is_some());
+}

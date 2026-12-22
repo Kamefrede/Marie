@@ -76,7 +76,8 @@ Script messages 102, 103, 109 and 210 (the brief's list): **unread** here. No sc
 | Fact | Value | Source |
 |---|---|---|
 | Elements | `bl_close_btn` 916,40 225×45; `ui:custom` `log` 1026×573, `name` 118,98 157×573, `message` 275,98 869×573; `slider_sb` 1159,98 14×573 (0-100, page 10, not a tabstop) | `inv-data4.txt` |
-| Entries, voice replay per entry, read colour | **unread** |  |
+| Entries | one a segment, ring of 32; a load keeps them, a label's start empties them | "The backlog's record" |
+| Voice replay per entry, read colour | **unread** |  |
 
 ## Dialogs (`messagebox/`)
 
@@ -966,3 +967,39 @@ choice by itself (message 117 at 29353 ms; a 60 s proof run before it: 28755 ms)
 | Load closed on page 2 and opened again from the menu (run 4, 74249) | page 2: it makes page 1's six slots, then page 2's 44 ms later, before the first frame shown. The first Load of a process opens on page 1 |
 | The auto page (run 4, 87574) | slots 54 to 59; the auto save's thumbnail is the frame of the CHOICE, its options drawn (`files-18/keep/frame-2087.ppm`), the file written 418 ms after message 117 |
 | A load of the auto save (run 4, 89805) | the 500 ms black, then the same choice again; message 117 is not sent again and no second auto save comes: the file is only read, up to the pick 1.3 s later |
+
+## The backlog's scroll (backlog-2, backlog-1's run, r_1_1_e, 12 entries, clock 1, draw list on)
+
+Evidence: `~/.cache/marie/evidence/backlog-2/` (`windows.txt`: windows, logs and inputs; `frames.txt`: quads a frame; `cut.txt`:
+text quads in world px by `read.py`; `plan-backlog.txt`). The view is 78.4 to 536.8 logical (`log` 98+573 SVG × 0.8). Times are trace ms.
+
+| Fact | Value | Source |
+|---|---|---|
+| Where it opens | **at the bottom**: the last entry's text ends at 536.8, the view's bottom; the top entry drawn (6 of 0-11, backlog-7; 5 is built but draws nothing) starts at 72.0, 6.4 px above the view, its first glyph at 81.6. Knob centre 932.8,526.4 | f3189-3190, `cut.txt` |
+| Entries built | only those in view: `insertLog 0:5` to `6:11` at the open (7 records), `0:5` down to `0:0` when it moved to the top; one record each, a `RichString_Format`, a tween with start = end | 81490-82315, 96838-96857 |
+| Which entries (backlog-7, static) | `BacklogLayer_UpdateLog` (`0x673270`): view = (0, s, W, s + H), s the scroll (`0x8af70c`); first frees each built entry that does not meet the view (`IntersectRect`); with none built, builds the one `0x673700(s)` finds, a binary search that ends on the entry **above** the one holding s; then builds upward while an entry's bottom > s and downward while its top < s + H, strict both. `insertLog <place> : <index>` is `0x674000`. So the PC builds one entry above the view at the open (5) and frees it on the next update (`0:5` again at the top), but draws only the entries that meet the view: f3189 has six entries' `RICHTEXT3D` (6 to 11), none above 72.0 | `0x673270`-`0x673518`, `0x673700`, `0x6740c0`; `backlog-7/updatelog-fn.txt` |
+| Entry heights | r_1_1_e's 12, SVG px, from the entry tops in f3189 and f3219 (a `Sprite3D` at top + 10 each): 64 64 138 64 64 64 64 101 101 64 175 76; scroll at the open 466 = 1039 - 573. Ours draws the same entries at the same tops at the open and the top (`backlog_screen.rs` test `the_entries_drawn_are_the_pcs_at_the_open_and_at_the_top`) | `windows.txt` |
+| Up, Up, Down, PageUp, PageDown | **nothing**: no transform and no quad changed, frames 3190-3218 | `frames.txt` |
+| Knob drag 933,518 to 933,300 | nothing, as in dialog-19 (the recorder's drag) | f3214-3218 |
+| Track click at 933,90 (above the knob) | the list **jumps** to the top in one frame, no tween: entry 0 at 78.4, knob at 932.8,88.8; `mouseover.ogg` (kind 3) at the click | f3219, 96864 |
+| Track click at 933,520 (below the knob) | back to the bottom, the open's exact places (f3235 = f3190's transforms), but 3.3 s late: on the frame of the next input's pointer move | 98472, 101789 |
+| A page | one track step goes end to end here. Hypothesis, not settled: the bar's value counts entries (0 to 5 here), its page 10 > 5, so one page clamps to an end; the bottom aligns the last entry's end, every other value an entry's top | inferred |
+| The cut | none: at the top the last drawn entry (5) runs to 556.8, 20 px below the view, onto the panel (ends 563.2); no scissor, mask or clip is in the trace. At the bottom the top entry's box starts 6.4 px above the view, its glyphs inside | `cut.txt` |
+| Close button click (822,50) | **did not close**: `OVER`, `mouseover.ogg`, then `OUT` 2 s later; no `App_EndModal`. Same cause as the drag, likely (posted inputs and the hover-first rule) | 101474-103877 |
+| Voices | entries 0 to 2 carry `v_rn2114`-`2116` (logged as each is built): backlog-1's "no voiced segment" was wrong | 96844-96857 |
+
+Not measured: the wheel (the recorder has none), a real knob drag, a click on close, what Up and Down do on the Vita's pad
+(the PC ignores the keys). Ours, by choice until a run says otherwise: the pad's Up and Down step one entry, L and R a page.
+
+## The backlog's record (backlog-1, static read of `malie_fabula.exe`)
+
+Evidence: `~/.cache/marie/evidence/backlog-1/` (`load-reach.txt`, `scripts/reach.py`).
+
+| Fact | Value | Source |
+|---|---|---|
+| Filing | `0x652530` builds a 0x78-byte record: name buffer `0x88fa10`, text `0x88fa68` (or a formatted copy), `0x890a68`, `0x890c70`, three ints from `0x88f9f8`, `0x4fde10()`, then 20 values of `0x509b60(i)`; it inserts it into the log at `0x88f9f0` and empties the three buffers | `0x652530`-`0x652663` |
+| Cap | a ring of 32 (`0x20`): the 33rd entry frees the oldest; an entry whose text is empty is not inserted | `0x653040` |
+| Cleared | `0x652850` frees all 32 (`0x6530d0`); called from the label start's reset `0x61ea00` and from `0x53ea12` (shutdown path) | `0x61ea9d`, `0x53ea12` |
+| Across a load | kept: none of the 1,179 functions `0x638610` reaches by direct calls clears or refills the ring (indirect calls not followed) | `load-reach.txt` |
+
+Not read: what `0x890a68` and `0x890c70` hold (the voice is the likely one), and what the 20 `0x509b60` values are.

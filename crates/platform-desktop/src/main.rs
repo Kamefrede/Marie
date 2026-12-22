@@ -50,7 +50,9 @@ use format::tf::Transform;
 use gfx::{DrawList, Renderer as _, Target, TextureId};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
-use scene::text::{Align, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Record, Window};
+use scene::text::{
+    Align, Backlog, BacklogText, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Record, Window,
+};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -983,6 +985,7 @@ fn run(
             break "unanswered choice".to_owned();
         }
         capture_and_file_io(&mut engine, &mut store, &mut loader)?;
+        text.open_backlog(&exec, &mut engine, &mut loader.renderer)?;
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
         engine.file_io(&mut store, &mut loader)?;
@@ -1275,6 +1278,9 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
 struct TextLog {
     window: Window,
     labels: Labels,
+    font: Arc<[u8]>,
+    /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
+    backlog: Option<Backlog>,
     out: BufWriter<File>,
     pages: u32,
     logged_name: Option<String>,
@@ -1291,18 +1297,53 @@ impl TextLog {
     ) -> Result<Self, String> {
         let window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)
             .map_err(|error| format!("{FONT}: {error}"))?;
-        let labels = Labels::new(font, renderer).map_err(|error| format!("{FONT}: {error}"))?;
+        let labels =
+            Labels::new(Arc::clone(&font), renderer).map_err(|error| format!("{FONT}: {error}"))?;
         let path = dir.join("text.jsonl");
         let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             window,
             labels,
+            font,
+            backlog: None,
             out: BufWriter::new(file),
             pages: 0,
             logged_name: None,
             font_size: scene::text::FONT_SIZE,
             reveal: reveal::RevealLog::default(),
         })
+    }
+
+    /// Lays the backlog's entries out when the engine opens it, and hands their heights back before the step.
+    fn open_backlog(
+        &mut self,
+        exec: &Exec,
+        engine: &mut Engine,
+        renderer: &mut render_wgpu::Renderer,
+    ) -> Result<(), String> {
+        let Some(entries) = engine.backlog_wanted() else {
+            return Ok(());
+        };
+        let texts = entries
+            .map(|entry| {
+                BacklogText::segment(
+                    exec,
+                    &entry.messages,
+                    entry.records,
+                    entry.speaker.as_deref(),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let backlog = match &mut self.backlog {
+            Some(backlog) => backlog,
+            empty => empty.insert(
+                Backlog::new(Arc::clone(&self.font), renderer)
+                    .map_err(|error| format!("{FONT}: {error}"))?,
+            ),
+        };
+        let heights = backlog.lay_out(&texts, renderer)?.to_vec();
+        engine.show_backlog(&heights);
+        Ok(())
     }
 
     /// Each glyph the shown text and choice labels sample, by atlas texture and cell origin.
@@ -1417,7 +1458,7 @@ impl TextLog {
             list,
             &engine.marks,
             (&self.window, reveal, engine.text_alpha()),
-            &mut self.labels,
+            (&mut self.labels, self.backlog.as_ref()),
             renderer,
         )?;
         let records = if page.is_empty() {

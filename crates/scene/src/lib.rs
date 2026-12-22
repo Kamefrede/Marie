@@ -132,6 +132,12 @@ pub enum Content {
     /// A screen's richtexts, which the platform draws at this place ([`Mark`]): over the screen's own layers, under the
     /// next screen's, and inside a sweep's capture with the screen they belong to.
     Labels(Vec<text::Label>),
+    /// The backlog's entries `entries`, laid out by the platform ([`text::Backlog`]), the first one's top at display y
+    /// `shift`.
+    Backlog {
+        entries: core::ops::Range<usize>,
+        shift: f32,
+    },
 }
 
 /// Text the platform typesets and draws at a [`Mark`].
@@ -140,6 +146,12 @@ pub enum Text {
     /// The page and the speaker's name.
     Page,
     Labels(Vec<text::Label>),
+    /// [`Content::Backlog`] at its layer's opacity `alpha`.
+    Backlog {
+        entries: core::ops::Range<usize>,
+        shift: f32,
+        alpha: f32,
+    },
 }
 
 /// Where a frame's [`Text`] goes: before quad `index` of pass `pass` of the frame's draw list.
@@ -287,7 +299,8 @@ impl Layer {
             | Content::Capture(_)
             | Content::Crossfade(_)
             | Content::Window
-            | Content::Labels(_) => &[],
+            | Content::Labels(_)
+            | Content::Backlog { .. } => &[],
         }
     }
 
@@ -503,7 +516,8 @@ impl Scene {
                 | Content::Capture(_)
                 | Content::Crossfade(_)
                 | Content::Window
-                | Content::Labels(_) => None,
+                | Content::Labels(_)
+                | Content::Backlog { .. } => None,
             })
             .collect()
     }
@@ -584,6 +598,14 @@ impl Scene {
                     mark(&quads, Text::Page);
                 }
                 Content::Labels(labels) => mark(&quads, Text::Labels(labels.clone())),
+                Content::Backlog { entries, shift } => mark(
+                    &quads,
+                    Text::Backlog {
+                        entries: entries.clone(),
+                        shift: *shift,
+                        alpha: layer.opacity.at(time),
+                    },
+                ),
                 _ => quads.extend(layer_quads(
                     core::slice::from_ref(layer),
                     self.white,
@@ -763,7 +785,7 @@ fn screened(layers: &[Layer]) -> bool {
         .iter()
         .skip_while(|layer| layer.content != Content::Window)
         .skip(1)
-        .any(|layer| !matches!(layer.content, Content::Labels(_)))
+        .any(|layer| !matches!(layer.content, Content::Labels(_) | Content::Backlog { .. }))
 }
 
 /// [`Tile::shown`] for a `size` tile at `at` in a `picture`-sized picture: the tile clipped to the picture.
@@ -874,7 +896,7 @@ fn layer_quads(
             Content::Crossfade(crossfade) => {
                 quads.extend(crossfade_quads(crossfade, white, time, [left, top]));
             }
-            Content::Window | Content::Labels(_) => {}
+            Content::Window | Content::Labels(_) | Content::Backlog { .. } => {}
             Content::Picture(_) | Content::Movie { .. } => {
                 quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
