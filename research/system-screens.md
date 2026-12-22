@@ -59,6 +59,30 @@ The PC draws a script choice (frame-layer messages 115-117) from `data4`'s `scre
 - **Text edge.** `edge_color` is drawn as offset copies of the glyph's own bitmap, not a stroked outline or a shader. Per glyph, the RichString draw loop `0x62e030` calls `0x62eb80`, which hands the glyph rect, the fill colour and the edge colour to `0x513c20` with a mode (flags `& 0xF`, 0-3). `0x513c20` emits one textured quad per copy, each the rect moved by a constant (floats at `0x7a31a8` 1.0, `0x7a31f8` 2.0; doubles at `0x71d420` 0.25, `0x71d428` 1.75), in this order: (0, 1), (0.25, 0.25), (0.25, 1.75) for modes 0 and 1; (2, 1), (1.75, 0.25), (1.75, 1.75) for modes 0 and 3; (1, 0) and (1, 2) always; all in the edge colour; then the fill at (1, 1). So the fill sits one unit right and down of its rect inside a one-unit ring of eight edge copies, and the next glyph's edge overdraws this glyph's fill. Texture coordinates are the slot's texel edges plus 0.5 (`0x7a31d0`) over the texture size. The unit is the rect's, before the world matrix: **assumed** one 1280×720 back-buffer pixel, 0.75 display pixels on the Vita; which mode the option text gets was not traced (**assumed** 0, every copy). `scene::text::edged` draws it this way.
 - **Hidden options.** Whether `n` counts options the script hides was not traced; hidden options are not shown (`research/playthrough.md`).
 
+## System sounds
+
+The PC plays its screen sounds through one function, `malie_fabula.exe` `0x6262a0(index)`. Read from the exe and `data3`'s `system/malie.ini`, with events from the PC traces (choice-10 `se-events-choice4.txt`, from choice-4 run 1; window-fade-11 run 1 opened none).
+
+- **Names.** The index picks a key of the ini's `[SYSTEMSE]` section (table `0x7bd35c`): 0 `OK`, 1 `CANCEL`, 2 `FOCUS`, 3 `MOUSEOVER`, 4 `SETFOCUS`, 5 `ERROR`, 6 `CHECK`, 7 `PAGE`, 8 `START`, 9 `LOGO`, 10 `TITLE`, 11 `MENUOK`. `0x639fd0` reads the key's path from the ini. The ini names eight files, `.\data\system\se\<name>.ogg` for `ok`, `cancel`, `focus`, `mouseover`, `error`, `check`, `page` and `start`. `SETFOCUS`, `LOGO`, `TITLE` and `MENUOK` have no entry, so they play nothing.
+- **Script tag.** `<systemse src='<name>'>` (handler `0x64d0b0`) maps the same lower-case names to the index and calls `0x6262a0`.
+- **Playback.** Each call loads the file again (`0x535cb0`), plays it once at volume 100 in sound kind 3 (`0x64aab0(res, 3, 0, 0)`), and drops its reference. Nothing stops another sound first, so a second system sound does not cut the first, and none cuts a story SE. Kind 3 is the `SystemSE` volume, default 40 (`[SOUNDDEFAULTVOLUME]`; BGM 45, Voice 90, SE 70).
+- **Mute counter.** `0x6261f0(1)` and `0x6261f0(0)` raise and lower a counter `0x88bba4`; while it is above 0, `0x6262a0` plays nothing. Its callers (10, from `0x5094fa` and the `0x53bf95`-`0x53d804` input code) were not traced.
+- **Callers.** 171 calls to `0x6262a0` (choice-10 `dis.txt`, not kept); the screen behind each was not traced. Indices pushed: 0, 1, 2, 3, 5, 6, and a computed one at `0x53db3c` (`esi != 3`, so 0 or 1).
+
+| Event (PC trace) | Sound | Opened after the input |
+|---|---|---|
+| Title: the script's `newgame_btn.focus()` when the title's tweens end | focus | no input; 8.17 s |
+| Title: the mouse onto a button | mouseover | before the click's log |
+| Title: a click on New Game | ok | 21.5 ms |
+| Title: Return with New Game focused (9.67 s) | none | the game did not start either; the later click started it |
+| Choice: Down or Up moves the focus (6 keys) | focus | 35-105 ms after the press |
+| Choice: the mouse onto an option | mouseover | 70.3 ms |
+| Choice: a click on an option | ok | 75.8 ms |
+| Choice opens | `.\system\se\clock.ogg`, `timeout.ogg` (format `0x72216c`, from `0x570fb3`) | open failed, no file: silent |
+| Page advance or pause by click (every click in both runs) | none | |
+
+- **Not seen in a trace.** `cancel`, `check`, `error`, `page` and `start`. Read as the dialogs' and config's (`check` a checkbox, `cancel` a Back or No, `error` a refused action, `page` the extra screens' page buttons, `start` unknown); **assumed**, the screens behind those callers were not traced. Marie has none of those screens yet.
+
 ## The message window
 
 `<msgframe src=name>` names a frame file, `data4`'s `screen/messageframe/<name>.svg`; the chapter scripts name `novel` and `normal`. Read from the data unless marked **assumed** or **unread**.
