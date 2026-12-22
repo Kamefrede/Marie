@@ -136,6 +136,7 @@ impl Sound {
         if let Audio::Se { cut_ms, .. } = command {
             self.make_way_for_effect(cut_ms);
         }
+        let mut voice_volumes = None;
         let (channel, path, volume, fade) = match command {
             Audio::Volumes(_) => return Ok(()),
             Audio::System(sound) => {
@@ -165,7 +166,10 @@ impl Sound {
                 audio::millis_frames(rise_ms, RATE),
             ),
             // A voice plays at full volume after a key wait's cut faded the channel to 0.
-            Audio::Voice { name } => (Channel::Voice, voice_path(&name), Some(1.0), 0),
+            Audio::Voice { name, volumes } => {
+                voice_volumes = volumes;
+                (Channel::Voice, voice_path(&name), Some(1.0), 0)
+            }
             Audio::VoiceStop { ms } => (
                 Channel::Voice,
                 None,
@@ -198,8 +202,12 @@ impl Sound {
         if music && path.is_some() && self.feeder.set_music_aside() {
             self.fading = self.bgm.take();
         }
-        if channel == Channel::Voice && path.is_some() && self.feeder.set_voice_aside() {
-            self.set_pending_aside(Channel::Voice, Channel::FadingVoice);
+        if channel == Channel::Voice && path.is_some() {
+            if self.feeder.set_voice_aside(voice_volumes) {
+                self.set_pending_aside(Channel::Voice, Channel::FadingVoice);
+            }
+        } else if let Some(volumes) = voice_volumes {
+            self.feeder.set_volumes(volumes);
         }
         if stop {
             self.feeder.fade_out(channel, fade);

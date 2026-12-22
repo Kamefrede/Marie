@@ -1275,8 +1275,12 @@ pub enum Audio {
     MusicStop { fade: f32 },
     /// The sound effect fades to silence over `ms`, then stops.
     SeStop { ms: u32 },
-    /// Voice line `name` (`voice/`) plays at play volume 1.
-    Voice { name: String },
+    /// Voice line `name` (`voice/`) plays at play volume 1. The engine sets `volumes`, the kind volumes with this
+    /// voice's character, as it plays the line: the mixer takes them as the voice before goes aside, in one step.
+    Voice {
+        name: String,
+        volumes: Option<audio::Volumes>,
+    },
     /// The voice fades to silence over `ms`, then stops.
     VoiceStop { ms: u32 },
     /// A story SVG's `<a:audio>` at archive path `path` plays once when the picture shows, on the effect channel
@@ -1605,7 +1609,13 @@ impl<'a> Engine<'a> {
                 if let Some(screen) = &mut self.config {
                     screen.testing = Some(speaker);
                 }
-                self.play(Audio::Voice { name }, sink);
+                self.play(
+                    Audio::Voice {
+                        name,
+                        volumes: None,
+                    },
+                    sink,
+                );
             }
             // Sound 0 by `0x6262a0` leaves no handle, so the button never shows on (`0x5801f0`).
             config_screen::Speaker::SystemSe => self.play(Audio::System(SystemSe::Ok), sink),
@@ -3814,7 +3824,10 @@ impl<'a> Engine<'a> {
                 rise_ms: 0,
             },
             Command::MusicStop { fade } => Audio::MusicStop { fade },
-            Command::Voice { name } => Audio::Voice { name },
+            Command::Voice { name } => Audio::Voice {
+                name,
+                volumes: None,
+            },
             _ => return true,
         };
         self.play(audio, sink);
@@ -3887,7 +3900,7 @@ impl<'a> Engine<'a> {
         true
     }
 
-    fn play(&mut self, audio: Audio, sink: &mut impl Sink) {
+    fn play(&mut self, mut audio: Audio, sink: &mut impl Sink) {
         let (channel, src, volume, fade) = match &audio {
             Audio::Se { src, volume, .. } => ("se", Some(src.as_str()), Some(*volume), None),
             Audio::Music {
@@ -3899,7 +3912,7 @@ impl<'a> Engine<'a> {
                 reason = "a script fade is far below 2^24 ms"
             )]
             Audio::SeStop { ms } => ("se", None, Some(0.0), Some(*ms as f32 / 1000.0)),
-            Audio::Voice { name } => ("voice", Some(name.as_str()), None, None),
+            Audio::Voice { name, .. } => ("voice", Some(name.as_str()), None, None),
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "a voice cut is far below 2^24 ms"
@@ -3915,7 +3928,7 @@ impl<'a> Engine<'a> {
             volume,
             fade,
         });
-        if let Audio::Voice { name } = &audio {
+        if let Audio::Voice { name, volumes } = &mut audio {
             self.voice_uncut = true;
             // The voice test plays under the voice's kind with no character (`0x5801b2`).
             let testing = self
@@ -3928,15 +3941,7 @@ impl<'a> Engine<'a> {
                 config::character(&self.run.characters, name)
             };
             let fading = self.run.voice_character;
-            let volumes = config::volumes(&self.run.system, character, fading);
-            let before = config::volumes(
-                &self.run.system,
-                self.run.voice_character,
-                self.run.fading_voice_character,
-            );
-            if volumes != before {
-                self.audio.push(Audio::Volumes(volumes));
-            }
+            *volumes = Some(config::volumes(&self.run.system, character, fading));
             self.run.fading_voice_character = fading;
             self.run.voice_character = character;
         }

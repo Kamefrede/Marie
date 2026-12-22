@@ -125,7 +125,10 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
                 fade: 2.0,
                 rise_ms: 0,
             },
-            Audio::Voice { name: "v1".into() },
+            Audio::Voice {
+                name: "v1".into(),
+                volumes: Some(audio::Volumes::PC),
+            },
         ]
     );
     assert_eq!(
@@ -657,7 +660,10 @@ fn a_click_that_ends_a_key_wait_fades_the_voice_out_over_300_ms() {
     }
     assert_eq!(
         engine.audio.last(),
-        Some(&Audio::Voice { name: "v1".into() })
+        Some(&Audio::Voice {
+            name: "v1".into(),
+            volumes: Some(audio::Volumes::PC),
+        })
     );
     assert_eq!(engine.end, None, "the script waits on the page");
 
@@ -710,7 +716,10 @@ fn a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_qui
     }
     assert_eq!(
         engine.audio.last(),
-        Some(&Audio::Voice { name: "v1".into() })
+        Some(&Audio::Voice {
+            name: "v1".into(),
+            volumes: Some(audio::Volumes::PC),
+        })
     );
     assert!(
         !engine
@@ -833,8 +842,8 @@ fn a_volume_slider_changes_what_plays_now_and_stands_after_a_restart() {
 
 /// A voice cut by the next fades out at its own character's volume, as the PC's mixer asks each buffer's own key
 /// (`0x626ac0`): a character whose box is off stays silent under the next voice, one whose box is on is heard fading
-/// under a silenced one, and a box clicked during the fade reaches the fading voice too. The platforms apply the new
-/// voice's volumes, then the voice.
+/// under a silenced one, and a box clicked during the fade reaches the fading voice too. The new voice's volumes go
+/// with it: the mixer thread may take a grain at any point, and no grain plays the cut voice at the next one's volume.
 #[test]
 fn a_fading_voice_keeps_its_own_characters_box() {
     let level = |sample: f32| (sample * audio::pc_gain(72.0)).round();
@@ -851,11 +860,22 @@ fn a_fading_voice_keeps_its_own_characters_box() {
         feeder.push(voice, mono, &[10_000; 64]).unwrap();
         feeder.play(voice);
         feeder.fade_out(voice, audio::millis_frames(300, rate));
+        let mut out = vec![0_i16; 2];
+        let cut_voice_heard = |mixer: &mut audio::Mixer, out: &mut [i16]| {
+            mixer.mix(out);
+            out[0] != 0
+        };
+        let own = old == on;
+        assert_eq!(cut_voice_heard(&mut mixer, &mut out), own);
 
-        feeder.set_volumes(engine::config::volumes(&system, new, old));
         assert!(
-            feeder.set_voice_aside(),
+            feeder.set_voice_aside(Some(engine::config::volumes(&system, new, old))),
             "the cut voice fades under the next"
+        );
+        assert_eq!(
+            cut_voice_heard(&mut mixer, &mut out),
+            own,
+            "a grain between the swap and the next voice's start plays the cut voice at its own volume"
         );
         feeder.start(voice);
         feeder.push(voice, mono, &[2_000; 64]).unwrap();

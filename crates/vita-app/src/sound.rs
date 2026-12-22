@@ -270,6 +270,7 @@ impl Decoder {
         if let Audio::Se { cut_ms, .. } = command {
             self.make_way_for_effect(cut_ms);
         }
+        let mut voice_volumes = None;
         let (channel, path, volume, fade) = match command {
             Audio::Volumes(volumes) => {
                 self.feeder.set_volumes(volumes);
@@ -295,13 +296,16 @@ impl Decoder {
                 audio::millis_frames(rise_ms, RATE),
             ),
             // A voice plays at full volume after a key wait's cut faded the channel to 0.
-            Audio::Voice { name } => (
-                Channel::Voice,
-                name.get(2..4)
-                    .map(|folder| format!("data/voice/{folder}/{name}.ogg")),
-                Some(1.0),
-                0,
-            ),
+            Audio::Voice { name, volumes } => {
+                voice_volumes = volumes;
+                (
+                    Channel::Voice,
+                    name.get(2..4)
+                        .map(|folder| format!("data/voice/{folder}/{name}.ogg")),
+                    Some(1.0),
+                    0,
+                )
+            }
             Audio::Music {
                 src,
                 volume,
@@ -330,12 +334,17 @@ impl Decoder {
                 return Ok(());
             }
         };
-        let set_aside = path.is_some()
-            && match channel {
-                Channel::Bgm => self.feeder.set_music_aside(),
-                Channel::Voice => self.feeder.set_voice_aside(),
-                _ => false,
-            };
+        let set_aside = match channel {
+            Channel::Bgm => path.is_some() && self.feeder.set_music_aside(),
+            Channel::Voice if path.is_some() => self.feeder.set_voice_aside(voice_volumes),
+            Channel::Voice => {
+                if let Some(volumes) = voice_volumes {
+                    self.feeder.set_volumes(volumes);
+                }
+                false
+            }
+            _ => false,
+        };
         if set_aside {
             self.swap_streams(channel);
         }

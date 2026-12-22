@@ -483,11 +483,25 @@ impl Feeder {
 
     /// When the voice is fading out after a cut and still sounds, sets it aside as [`Channel::FadingVoice`], where
     /// its fade runs on to its end, and points [`Channel::Voice`] at the other lane, as [`Self::set_music_aside`]
-    /// does. Returns whether it did. Call it before the new voice's volume and [`Self::start`].
+    /// does. Then sets `volumes`, the next voice's, when given. Returns whether it set the voice aside. Call it before
+    /// [`Self::start`].
+    ///
+    /// The cut voice takes [`Volumes::fading_voice`] before the lanes swap, so no grain the mixer takes between the
+    /// two plays it at the next voice's volume.
     ///
     /// On the PC a voice that starts within a cut's 300 ms plays over the fading one (script-fixes-34, voice-1.txt).
-    pub fn set_voice_aside(&mut self) -> bool {
-        self.set_fading_aside(Channel::Voice, Channel::FadingVoice)
+    pub fn set_voice_aside(&mut self, volumes: Option<Volumes>) -> bool {
+        let playing = self.shared.index(Channel::Voice);
+        if let Some(volumes) = volumes
+            && self.fading_out[playing].is_some()
+        {
+            self.shared.lanes[playing]
+                .kind
+                .store(volumes.fading_voice.to_bits(), Ordering::Relaxed);
+        }
+        let aside = self.set_fading_aside(Channel::Voice, Channel::FadingVoice);
+        self.set_volumes(volumes.unwrap_or(self.volumes));
+        aside
     }
 
     fn set_fading_aside(&mut self, current: Channel, fading: Channel) -> bool {
@@ -504,9 +518,6 @@ impl Feeder {
             &self.shared.voices
         };
         select.store(other, Ordering::Relaxed);
-        if current == Channel::Voice {
-            self.set_volumes(self.volumes);
-        }
         true
     }
 
@@ -537,8 +548,7 @@ impl Feeder {
     }
 
     /// Sets the kind volumes as Config's sliders move them: what plays takes them at the mixer's next grain, and what
-    /// starts later plays at them. Set before a new voice, they reach it once [`Self::set_voice_aside`] moved the
-    /// voice before it to [`Channel::FadingVoice`].
+    /// starts later plays at them. A new voice's volumes go with it, through [`Self::set_voice_aside`].
     pub fn set_volumes(&mut self, volumes: Volumes) {
         self.volumes = volumes;
         let shared = &self.shared;
@@ -1413,7 +1423,7 @@ mod tests {
         let (mut feeder, mut both) = mixer(RATE, Vec::new(), Volumes::PC);
         start_old(&mut feeder, Channel::Voice);
         let before = mix(&mut both, 100);
-        assert!(feeder.set_voice_aside());
+        assert!(feeder.set_voice_aside(None));
         start_new(&mut feeder);
         let after = mix(&mut both, 500);
 

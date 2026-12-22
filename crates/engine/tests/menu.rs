@@ -877,7 +877,8 @@ fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
     assert_eq!(
         played,
         vec![Audio::Voice {
-            name: "v_aa_test".into()
+            name: "v_aa_test".into(),
+            volumes: Some(audio::Volumes::PC),
         }],
         "no click sound; the test is no character's, so the box off leaves its volume alone"
     );
