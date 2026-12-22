@@ -1715,11 +1715,11 @@ impl<'a> Engine<'a> {
         }
         match input {
             Input::Back | Input::Forward | Input::Left | Input::Right => {
-                let focus = if !input.forward() {
+                let focus = if input.forward() {
+                    self.choice_focus.map_or(0, |focus| (focus + 1) % count)
+                } else {
                     self.choice_focus
                         .map_or(count - 1, |focus| (focus + count - 1) % count)
-                } else {
-                    self.choice_focus.map_or(0, |focus| (focus + 1) % count)
                 };
                 if self.choice_focus != Some(focus) {
                     self.play(Audio::System(SystemSe::Focus), sink);
@@ -1865,7 +1865,7 @@ impl<'a> Engine<'a> {
 
     /// Whether a screen covers the story whole, so none of it is drawn: the PC draws none under the Save and Load
     /// screen (screens-9, frame 2133 on) nor under Config (dialog-19, all four pages).
-    fn story_covered(&self) -> bool {
+    const fn story_covered(&self) -> bool {
         self.file.is_some() || self.config.is_some()
     }
 

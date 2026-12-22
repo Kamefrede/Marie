@@ -238,7 +238,7 @@ impl ConfigScreen {
         let page = self.dialog(page).into_iter();
         let fresh: Vec<String> = frame
             .chain(page)
-            .flat_map(|dialog| dialog.button_ids())
+            .flat_map(Dialog::button_ids)
             .filter(|id| !self.ids.iter().any(|each| each == id))
             .map(str::to_owned)
             .collect();
@@ -252,7 +252,7 @@ impl ConfigScreen {
 
     /// The pad's stops in file order: the frame's tabs, the page's stops, then close.
     fn stops(&self) -> Vec<usize> {
-        let frame = self.frame.iter().flat_map(|frame| frame.tab_stops());
+        let frame = self.frame.iter().flat_map(Dialog::tab_stops);
         let page = self
             .dialog(self.page)
             .into_iter()
