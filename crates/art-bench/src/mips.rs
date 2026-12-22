@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn rgba8_widens_565_by_repeating_bits() {
         assert_eq!(rgba8(0xffff), [255, 255, 255, 255]);
-        assert_eq!(rgba8(0b10000_100000_00001), [0x84, 0x82, 0x08, 255]);
+        assert_eq!(rgba8(16 << 11 | 32 << 5 | 1), [0x84, 0x82, 0x08, 255]);
     }
 
     #[test]
