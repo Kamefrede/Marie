@@ -779,3 +779,45 @@ Evidence: `~/.cache/marie/evidence/screens-14/` (`bind.dis`, `bind2.dis` = `0x57
 | Saver | `i saveConfig` (`0x766928`) is referenced only at `0x62b1d4`: **unread** | `callers.py 766928` |
 
 Not read in this slice: the Sound key's `True` flag; which of the slider commands apply at once.
+
+## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
+
+Evidence: `~/.cache/marie/evidence/screens-15/` (`bl-events.txt`, `bl-windows.txt`: the trace's events from 52,000 ms without the per-quad
+records). The trace (326 MB) is deleted. Four segment waits were clicked, then the menu at the fifth and its backlog button. Times are the
+trace's ms. `at` is a window's world place in logical px (1024×576); rects are SVG px (`scale(0.8)`). Wine drew a frame every 180-330 ms here.
+
+| Element (draw order) | Window | Place | Source |
+|---|---|---|---|
+| Black under all | `Sprite3D`, no picture, `0xff000000` | rect 0,-96 to 1024,672 logical | `dl_window` f2505 |
+| `config/frame` | `Sprite3D` | 0,0 1280×720 | f2505, `dl_picture` `frame.dzi` |
+| Black sheet | `Sprite3D`, no picture, `0xff000000`, alpha 1 | 0,0 1280×720 | f2505 |
+| Panel (`backlog_base1`, by size and load order) | `Sprite3D` | 76,16 to 1204,704 | f2505 |
+| Bar track (`backlog_base2`, same) | `Sprite3D` | 1156,96 to 1176,672 | f2505 |
+| Caption (`backlog_caption`, same) | `Sprite3D` | 112,48 to 256,76 | f2505 |
+| Close (`bl_close_n`) | `Sprite3D` + `Button3D` | 916,40 to 1141,85 | f2505 |
+| Entries | `MalieSystem_Backlog` at 94.4,78.4 logical; per entry a `Sprite3D` of size 0 at x 180 (no picture: `line.png` fails to load, record 0) and a `RICHTEXT3D` | see the next table | f2505, 54444.8 |
+| Knob (`knob_bl`) | `Sprite3D` at 932.8,88.8 logical, rect ±10 × ±24; `ScrollBar3D` | the bar's top | f2505 |
+
+| Entry | Height (SVG px) | Name | Message at (logical) | Letters |
+|---|---|---|---|---|
+| 0 | 101 | none | 220,78.4 | 113 |
+| 1 | 175 | none | 220,159.2 | 233 |
+| 2 | 64 | `RICHTEXT3D` at 94.4,299.2 (11 letters) | 220,299.2 | 3 |
+| 3 (the current one) | 150 | none | 220,350.4 | 244 |
+
+Entries stack with no gap: each starts at the previous one's y plus its height × 0.8. Names sit in the `name` column (x 94.4 = 118 × 0.8),
+messages in the `message` column (x 220 = 275 × 0.8). The current segment's entry is drawn whole: all 244 of its records revealed at the
+first frame (`text_reveal` 54864.0). The four entries fill 490 of the 573 px view, so nothing can scroll.
+
+| Input (release ms) | What moved | Sound | Trace |
+|---|---|---|---|
+| Open | the backlog's windows appear under a 300 ms `EFFECT_overlap` crossfade (effect `time` 0.3, start 54644, done 55149) | none | `mask_tick` 54670-55149 |
+| Up 56727, Up 58726, Down 60726, PageUp 62729 | nothing: every quad and every world transform is the same from frame 2508 to 2563 | none | quad and transform signatures, 55473-72900 |
+| Drag 1000,520 to 1000,150 logical (66540) | nothing: x 1000 is right of the bar (927.2-938.4), so it missed | none | the same |
+| Click 60,300 logical (68732) | nothing: left of the name column, no hit | none | the same |
+| Escape (press 72630) | `cancel.ogg` (kind 3) 80 ms after the press, the story's message window re-typeset, `App_EndModal 1`, `setFocus NULL`, then a 300 ms `EFFECT_overlap` crossfade back to the story (start 72710, done 73172) | `cancel.ogg` | 72710.6-73172.5 |
+
+A builder can take: open and close are both 300 ms crossfades (the `overlap` effect, linear `progress`), Escape closes with `cancel.ogg`, and an
+entry is one segment, drawn whole. Still **not measured**: scrolling by key, page key, wheel and knob (the next run needs more entries than the
+view holds: about 10 segments), the voice buttons (no picture was drawn for them here), and the close button's click. Between inputs the exe
+logs six "identifier not found" lines (`hp0`, `sp0`, `na0`, `sa0`, `sb0`, `am`) about once a second: a template lookup, harmless here.
