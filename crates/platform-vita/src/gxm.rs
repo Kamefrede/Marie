@@ -1,6 +1,7 @@
 //! A double-buffered 960x544 GXM renderer that draws textured, alpha-blended quads from GXP programs.
 
 use core::ffi::{c_uint, c_void};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 use vitasdk_sys::{
     SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, SCE_DISPLAY_SETBUF_NEXTFRAME, SCE_GXM_ATTRIBUTE_FORMAT_F32,
@@ -20,11 +21,11 @@ use vitasdk_sys::{
     SceGxmInitializeParams, SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams,
     SceGxmShaderPatcher, SceGxmShaderPatcherId, SceGxmShaderPatcherParams, SceGxmSyncObject,
     SceGxmTexture, SceGxmVertexAttribute, SceGxmVertexProgram, SceGxmVertexStream, SceUID,
-    sceDisplaySetFrameBuf, sceDisplayWaitVblankStart, sceGxmBeginScene, sceGxmColorSurfaceInit,
-    sceGxmCreateContext, sceGxmCreateRenderTarget, sceGxmDepthStencilSurfaceInit,
-    sceGxmDestroyContext, sceGxmDestroyRenderTarget, sceGxmDisplayQueueAddEntry,
-    sceGxmDisplayQueueFinish, sceGxmDraw, sceGxmEndScene, sceGxmFinish, sceGxmInitialize,
-    sceGxmProgramCheck, sceGxmProgramFindParameterByName, sceGxmProgramGetSize,
+    sceDisplayGetVcount, sceDisplaySetFrameBuf, sceDisplayWaitVblankStart, sceGxmBeginScene,
+    sceGxmColorSurfaceInit, sceGxmCreateContext, sceGxmCreateRenderTarget,
+    sceGxmDepthStencilSurfaceInit, sceGxmDestroyContext, sceGxmDestroyRenderTarget,
+    sceGxmDisplayQueueAddEntry, sceGxmDisplayQueueFinish, sceGxmDraw, sceGxmEndScene, sceGxmFinish,
+    sceGxmInitialize, sceGxmProgramCheck, sceGxmProgramFindParameterByName, sceGxmProgramGetSize,
     sceGxmProgramParameterGetResourceIndex, sceGxmSetCullMode, sceGxmSetFragmentProgram,
     sceGxmSetFragmentTexture, sceGxmSetFrontDepthFunc, sceGxmSetVertexProgram,
     sceGxmSetVertexStream, sceGxmSetViewport, sceGxmShaderPatcherCreate,
@@ -1035,7 +1036,22 @@ fn quad_bytes(vertices: &[[f32; 4]; 4]) -> Vec<u8> {
         .collect()
 }
 
-/// Flips the display to the buffer in `data`, a `DisplayData`, on the display queue's thread.
+/// The vblank count (`sceDisplayGetVcount`) at which the last flip became visible.
+static FLIPPED_AT: AtomicI32 = AtomicI32::new(i32::MIN);
+
+/// The vblank count at which the last flip became visible: the display queue has shown every frame submitted before the
+/// last `submit`.
+#[must_use]
+pub fn flipped_at() -> i32 {
+    FLIPPED_AT.load(Ordering::Relaxed)
+}
+
+/// Flips the display to the buffer in `data`, a `DisplayData`, on the display queue's thread, no sooner than two vblanks
+/// after the last flip.
+///
+/// The display runs at 59.94 Hz and the frames at 30.00: a flip at the first vblank after each frame left some frames up
+/// for one vblank and others for three wherever the two drifted past each other. Two vblanks a flip keeps them even; the
+/// frame loop's clock steps a frame without drawing it when the display falls half a frame behind.
 unsafe extern "C" fn display_callback(data: *const c_void) {
     // SAFETY: GXM passes the DisplayData copied by sceGxmDisplayQueueAddEntry.
     let base = unsafe { (*data.cast::<DisplayData>()).base };
@@ -1049,8 +1065,12 @@ unsafe extern "C" fn display_callback(data: *const c_void) {
     };
     // SAFETY: `frame` describes a display buffer the renderer keeps mapped until the queue drains.
     unsafe {
+        if sceDisplayGetVcount() == FLIPPED_AT.load(Ordering::Relaxed) {
+            sceDisplayWaitVblankStart();
+        }
         sceDisplaySetFrameBuf(&raw const frame, SCE_DISPLAY_SETBUF_NEXTFRAME);
         sceDisplayWaitVblankStart();
+        FLIPPED_AT.store(sceDisplayGetVcount(), Ordering::Relaxed);
     }
 }
 

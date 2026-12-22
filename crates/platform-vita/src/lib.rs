@@ -24,6 +24,7 @@ pub use audiodec::{AudioCodec, AudioDecoder};
 pub use clib::{decode_png, decode_webp, decode_webp_into};
 pub use gxm::{
     DrawProbe, Filter, ProgramsId, QuadId, Renderer, TexelFormat, TextureId, TextureMemory,
+    flipped_at,
 };
 pub use input::{Buttons, Controls, Sample};
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};

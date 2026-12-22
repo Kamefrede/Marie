@@ -1,5 +1,6 @@
 //! A device's frame loop paced by [`engine::pace`] is at frame 30 N after N seconds, within one frame, whatever its
-//! draws cost: a fast draw waits, a late frame or a long load is caught up by stepping without drawing.
+//! draws cost: a fast draw waits, a late frame or a long load is caught up by stepping without drawing, and a display
+//! flipping every second vblank at 59.94 Hz sets the pace with one undrawn frame each time it falls behind.
 
 use engine::{Pace, frame_at, pace};
 
@@ -50,7 +51,19 @@ fn a_long_load_jumps_to_the_clock() {
     let (frame, drawn) = run(5, 100, load);
     assert!(frame.abs_diff(150) <= 1, "frame {frame}");
     let after = drawn.iter().find(|&&drawn| drawn > 30).copied();
-    assert_eq!(after, Some(frame_at(3_000_100)));
+    assert_eq!(after, Some(frame_at(3_000_100 + 1_000_000 / 60)));
+}
+
+/// Two 59.94 Hz vblanks, the display's shortest flip.
+const TWO_VBLANKS: Micros = 2 * 1_000_000 * 1001 / 60_000;
+
+#[test]
+fn a_display_two_vblanks_a_flip_draws_all_but_one_frame_in_1000() {
+    let flip = |_| TWO_VBLANKS - 100;
+    let (frame, drawn) = run(100, 100, flip);
+    assert!(frame.abs_diff(3_000) <= 1, "frame {frame}");
+    let skipped = frame - drawn.len() as u64;
+    assert_eq!(skipped, 3, "{skipped} skipped");
 }
 
 #[test]

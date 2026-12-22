@@ -87,24 +87,28 @@ pub const fn frame_at(time: Micros) -> u64 {
 /// What a device's frame loop does with `frame` when `elapsed` has passed on its clock since frame 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pace {
-    /// The frame is early: wait this long, then step and draw it.
+    /// The frame is more than half a frame early: wait this long, then step and draw it.
     Wait(Micros),
-    /// The clock is past the frame's end: step it without drawing, to catch up.
+    /// The clock is more than half a frame past the frame's time: step it without drawing, to catch up.
     Skip,
-    /// The clock is within the frame: step and draw it.
+    /// The clock is within half a frame of the frame's time: step and draw it.
     Draw,
 }
 
-/// What to do with `frame` after `elapsed`: the frame shown is always [`frame_at`] `elapsed`.
+/// Half a frame, the most a drawn frame's time is off the clock.
+const HALF_FRAME: Micros = 1_000_000 / 60;
+
+/// What to do with `frame` after `elapsed`: the frame drawn is within half a frame of the clock.
 ///
 /// The PC's engine evaluates every tween at the wall clock (`timeGetTime`), with no cap after a stall, so frames the
-/// clock has passed are stepped, not drawn.
+/// clock has passed are stepped, not drawn. The half frame's slack lets a display that flips every second vblank at
+/// 59.94 Hz set the pace: it falls a frame behind the clock every 33 s, and only then does a frame go undrawn.
 #[must_use]
 pub const fn pace(frame: u64, elapsed: Micros) -> Pace {
     let start = frame_time(frame);
-    if elapsed < start {
-        Pace::Wait(start - elapsed)
-    } else if frame < frame_at(elapsed) {
+    if elapsed + HALF_FRAME < start {
+        Pace::Wait(start - HALF_FRAME - elapsed)
+    } else if elapsed >= start + HALF_FRAME {
         Pace::Skip
     } else {
         Pace::Draw

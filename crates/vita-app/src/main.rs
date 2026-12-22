@@ -1,7 +1,8 @@
 //! Marie on the Vita: the engine runs the 18+ script from first boot, as the desktop's headless `marie` does,
 //! and draws each frame with GXM. Key waits wait for the reader (play mode) unless `inputs.txt` scripts the run, which
 //! advances every key wait on the next frame as `marie` does, or `play.txt` is present too. Frame N runs at N/30 s on the process
-//! clock ([`engine::pace`]): an early frame waits, and frames the clock has passed are stepped without drawing.
+//! clock, within half a frame ([`engine::pace`]): an early frame waits, and frames the clock has passed are stepped without
+//! drawing. Each flip stays two vblanks, so the 59.94 Hz display sets the pace between those catch-ups.
 //!
 //! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
 //! copy's `data1.dat`-`data3.dat` under it when all three are there), and the picture packs
@@ -1303,7 +1304,7 @@ mod vita {
         let mut times = spooled(spool, &format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,at_us"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,at_us,flipped_vcount"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -1444,7 +1445,8 @@ mod vita {
     }
 
     /// Writes `frame`'s `frames.csv` row. `phases` holds the frame thread's step, text, typeset, upload and submit
-    /// microseconds, in column order, then the process time the frame started at.
+    /// microseconds, in column order, then the process time the frame started at. The last column is the vblank count at
+    /// which the last drawn frame before it became visible.
     fn write_times(
         times: &mut Spooled,
         frame: u64,
@@ -1459,7 +1461,7 @@ mod vita {
         writeln!(
             times,
             "{frame},{step_us},{},{text_us},{typeset_us},{upload_us},{},{},{},{submit_us},{},{},{},{},{},\
-             {underrun_frames},{},{},{},{},{at_us}",
+             {underrun_frames},{},{},{},{},{at_us},{}",
             loader.load_us,
             updates.waited,
             updates.wait_us,
@@ -1472,7 +1474,8 @@ mod vita {
             engine.times.vm_us,
             engine.times.apply_us,
             engine.times.ahead_us,
-            engine.times.draw_us
+            engine.times.draw_us,
+            platform_vita::flipped_at()
         )
         .map_err(|error| error.to_string())
     }
@@ -1639,7 +1642,7 @@ mod vita {
             }
         }
 
-        /// Waits for `frame` when it is early; whether the clock is still within it. A frame the engine jumped to
+        /// Waits for `frame` when it is early; whether the clock is still near enough to draw it. A frame the engine jumped to
         /// restarts the clock at it.
         fn draws(&mut self, frame: u64) -> bool {
             if frame != self.next {
