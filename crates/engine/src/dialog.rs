@@ -88,6 +88,23 @@ impl Dialog {
             .map(|(id, _, _)| id.as_str())
     }
 
+    /// Every `ui:button` and slider id in document order.
+    pub fn button_ids(&self) -> impl Iterator<Item = &str> {
+        self.buttons.iter().map(|(id, _, _)| id.as_str())
+    }
+
+    /// The value slider `id` takes one `page` step up (or down) from `value`, held in its range. `None` when `id` is no
+    /// slider.
+    #[must_use]
+    pub fn slider_step(&self, id: &str, value: f32, up: bool) -> Option<f32> {
+        let node = screen::find(&self.screen.nodes, id)?;
+        let screen::Kind::Scrollbar { min, max, page, .. } = node.kind else {
+            return None;
+        };
+        let step = if up { page } else { -page };
+        Some((value + step).clamp(min, max))
+    }
+
     /// Button `index`'s hit box in document order, the dialog placed at page point `origin`, in display pixels.
     #[must_use]
     pub fn button_box(&self, [x, y]: [f32; 2], index: usize) -> Option<[f32; 4]> {

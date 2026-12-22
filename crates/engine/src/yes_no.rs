@@ -177,12 +177,12 @@ impl YesNo {
                     .hover(time, over)
                     .then_some(SystemSe::Mouseover);
             }
-            Input::Back | Input::Forward => {
+            Input::Back | Input::Forward | Input::Left | Input::Right => {
                 let stops: Vec<Answer> = dialog
                     .tab_stops()
                     .filter_map(|id| self.answer_of(id))
                     .collect();
-                let moves = self.buttons.step(time, &stops, input == Input::Forward);
+                let moves = self.buttons.step(time, &stops, input.forward());
                 return moves.then_some(SystemSe::Focus);
             }
             Input::Tap { .. } | Input::Confirm | Input::Cancel if self.notice => Answer::Yes,

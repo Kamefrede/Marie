@@ -175,8 +175,10 @@ pub struct ConfigScreen {
     frame: Option<Dialog>,
     /// Each page as it loads, kept while the screen is open.
     pages: Vec<(Page, Dialog)>,
-    /// The focus and the pointer, by button id over the frame and the page on show.
-    buttons: Buttons<&'static str>,
+    /// Every button id read so far, the frame's and each loaded page's: [`Self::buttons`] keys by place here.
+    ids: Vec<String>,
+    /// The focus and the pointer, by place in `ids`.
+    buttons: Buttons<usize>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.
     drawn: Vec<Layer>,
     /// What failed to load, reported once each.
@@ -192,6 +194,7 @@ impl ConfigScreen {
             fade_waits: false,
             frame: None,
             pages: Vec::new(),
+            ids: Vec::new(),
             buttons: Buttons::new([], None, 0),
             drawn: Vec::new(),
             reported: Vec::new(),
@@ -208,6 +211,7 @@ impl ConfigScreen {
                 return Ok(false);
             };
             self.frame = Some(frame);
+            self.know_ids(self.page);
         }
         if self.dialog(self.page).is_some() {
             return Ok(true);
@@ -216,7 +220,49 @@ impl ConfigScreen {
             return Ok(false);
         };
         self.pages.push((self.page, page));
+        self.know_ids(self.page);
+        // The PC opens with the focus on the first page's first stop: dialog-19 frame 3743 draws `screen_window_o`.
+        if self.buttons.focus().is_none() {
+            let first = self
+                .dialog(self.page)
+                .and_then(|page| page.tab_stops().next());
+            let focus = first.and_then(|id| self.key(id));
+            self.buttons.set(0, focus, None);
+        }
         Ok(true)
+    }
+
+    /// Adds the frame's and page `page`'s button ids to `ids`, each at rest.
+    fn know_ids(&mut self, page: Page) {
+        let frame = self.frame.iter();
+        let page = self.dialog(page).into_iter();
+        let fresh: Vec<String> = frame
+            .chain(page)
+            .flat_map(|dialog| dialog.button_ids())
+            .filter(|id| !self.ids.iter().any(|each| each == id))
+            .map(str::to_owned)
+            .collect();
+        self.ids.extend(fresh);
+        self.buttons.resize(0..self.ids.len(), 0);
+    }
+
+    fn key(&self, id: &str) -> Option<usize> {
+        self.ids.iter().position(|each| each == id)
+    }
+
+    /// The pad's stops in file order: the frame's tabs, the page's stops, then close.
+    fn stops(&self) -> Vec<usize> {
+        let frame = self.frame.iter().flat_map(|frame| frame.tab_stops());
+        let page = self
+            .dialog(self.page)
+            .into_iter()
+            .flat_map(Dialog::tab_stops);
+        frame
+            .filter(|id| *id != CLOSE)
+            .chain(page)
+            .chain([CLOSE])
+            .filter_map(|id| self.key(id))
+            .collect()
     }
 
     fn dialog(&self, page: Page) -> Option<&Dialog> {
@@ -268,17 +314,47 @@ impl ConfigScreen {
             .map(str::to_owned)
     }
 
-    /// Takes one input at `time`: the sound it plays and what it asks of the caller.
-    pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
+    /// Takes one input at `time`, the items' values in `system`: the sound it plays and what it asks of the caller.
+    pub fn input(
+        &mut self,
+        time: Micros,
+        input: Input,
+        system: &System,
+    ) -> (Option<SystemSe>, Option<Command>) {
         let id = match input {
+            Input::Hover { x, y } => {
+                let over = self.hit(x, y).and_then(|id| self.key(&id));
+                // Assumed silent, as the menu and the Save screen are: Config's mouseover sound is unread.
+                self.buttons.hover(time, over);
+                return (None, None);
+            }
+            Input::Back | Input::Forward => return (self.step(time, input.forward()), None),
+            Input::Left | Input::Right => {
+                if let Some(set) = self.nudge(system, input.forward()) {
+                    return (None, Some(set));
+                }
+                return (self.step(time, input.forward()), None);
+            }
+            Input::PagePrev | Input::PageNext => {
+                let turned = self.turned(input == Input::PageNext);
+                return self.press(time, &format!("tab_{}_opt", turned.name()));
+            }
             Input::Tap { x, y } => {
                 let id = self.hit(x, y);
+                // The PC moves the focus to the button clicked: dialog-19 frames 4392, 5647, 9879 draw the clicked
+                // tab's `_o`.
+                if let Some(key) = id.as_deref().and_then(|id| self.key(id)) {
+                    self.buttons.set(time, Some(key), self.buttons.over());
+                }
                 if let Some(set) = id.as_deref().and_then(|id| self.slide(id, x)) {
                     return (None, Some(set));
                 }
                 id
             }
-            Input::Confirm => self.buttons.focus().map(str::to_owned),
+            Input::Confirm => self
+                .buttons
+                .focus()
+                .and_then(|key| self.ids.get(key).cloned()),
             Input::Cancel => return (Some(SystemSe::Cancel), Some(Command::Close)),
             _ => None,
         };
@@ -286,6 +362,41 @@ impl ConfigScreen {
             return (None, None);
         };
         self.press(time, &id)
+    }
+
+    /// Moves the focus one stop; the focus sound when it moved.
+    fn step(&mut self, time: Micros, forward: bool) -> Option<SystemSe> {
+        let stops = self.stops();
+        self.buttons
+            .step(time, &stops, forward)
+            .then_some(SystemSe::Focus)
+    }
+
+    /// The focused slider one `page` step up or down from its value in `system`; `None` when no slider has the focus.
+    fn nudge(&self, system: &System, up: bool) -> Option<Command> {
+        let id = self.ids.get(self.buttons.focus()?)?;
+        let key = slider(id)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a slider's value is at most 100"
+        )]
+        let value = config::int(system, key) as f32;
+        let value = self.dialog(self.page)?.slider_step(id, value, up)?;
+        Some(Command::Slide {
+            key,
+            value: value.to_string(),
+        })
+    }
+
+    /// The page L (`up` false) or R turns to from the one on show, wrapping as the tabs sit.
+    fn turned(&self, up: bool) -> Page {
+        let at = Page::ALL
+            .iter()
+            .position(|(page, _)| *page == self.page)
+            .unwrap_or(0);
+        let count = Page::ALL.len();
+        let next = if up { at + 1 } else { at + count - 1 } % count;
+        Page::ALL[next].0
     }
 
     /// The layers last drawn: [`crate::Engine::textures`] keeps their pictures resident.
@@ -319,7 +430,7 @@ impl ConfigScreen {
         let Some(frame_dialog) = self.frame.as_ref() else {
             return self.drawn.clone();
         };
-        let frame_placed = frame_dialog.resolve(|id| (self.state(system, id), 0.0));
+        let frame_placed = frame_dialog.resolve(|id| self.state(system, id, time));
         let value = |id: &str| {
             #[expect(
                 clippy::cast_precision_loss,
@@ -334,7 +445,7 @@ impl ConfigScreen {
                 let dialog = self.dialog(page)?;
                 Some((
                     dialog,
-                    dialog.resolve_sliders(|id| (self.state(system, id), 0.0), value),
+                    dialog.resolve_sliders(|id| self.state(system, id, time), value),
                     alpha,
                 ))
             })
@@ -385,13 +496,27 @@ impl ConfigScreen {
         layers
     }
 
-    /// Button `id`'s state name: `on` when it is checked. Focus and hover are not drawn yet.
-    fn state(&self, system: &System, id: &str) -> &'static str {
-        if self.checked(system, id) {
-            "on"
-        } else {
-            "off"
-        }
+    /// Button `id`'s state name at `time`, `on` when it is checked, its focus and the pointer added as the SVG names
+    /// them, with the seconds since it entered that state: its animates run from there.
+    fn state(&self, system: &System, id: &str, time: Micros) -> (&'static str, f32) {
+        let checked = self.checked(system, id);
+        let Some(key) = self.key(id) else {
+            return (if checked { "on" } else { "off" }, 0.0);
+        };
+        let (name, since) = self.buttons.state(key, time, true);
+        let name = match (checked, name) {
+            (false, name) => name,
+            (true, "off_focus") => "on_focus",
+            (true, "off_over") => "on_over",
+            (true, "off_focusover") => "on_focusover",
+            (true, _) => "on",
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an animate's seconds, far below 2^24 us"
+        )]
+        let seconds = since as f32 / 1_000_000.0;
+        (name, seconds)
     }
 
     /// A touch at display x `x` on slider `id`: the item it sets and the value under the touch.
@@ -511,7 +636,7 @@ mod tests {
         assert_eq!(shades(&layers), [0, 1, 3, 3, 3, 2, 3, 3, 3, 3]);
         assert!(missing.is_empty(), "{missing:?}");
 
-        screen.input(1, centre(51.0, 0.0, 286.0, 68.0));
+        screen.input(1, centre(51.0, 0.0, 286.0, 68.0), &System::default());
         let loading = screen.draw(1, CROSSFADE * 2, &system, &mut Svg(true), &mut missing);
         assert_eq!(shades(&loading), shades(&layers));
     }
@@ -547,7 +672,8 @@ mod tests {
 
         let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
-        let (sound, command) = screen.input(1, centre(50.0, 171.0, 121.0, 151.0));
+        let (sound, command) =
+            screen.input(1, centre(50.0, 171.0, 121.0, 151.0), &System::default());
         assert_eq!(sound, Some(SystemSe::Check));
         assert_eq!(
             command,
@@ -567,7 +693,7 @@ mod tests {
         let system = System::default();
         let mut missing = Vec::new();
         screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
-        screen.input(1_000, centre(51.0, 0.0, 286.0, 68.0));
+        screen.input(1_000, centre(51.0, 0.0, 286.0, 68.0), &System::default());
         screen.draw(1, 500_000, &system, &mut Svg(true), &mut missing);
         screen.draw(2, 900_000, &system, &mut Svg(false), &mut missing);
         assert_eq!(screen.crossfade(900_000), (0.0, Some((Page::Text, 1.0))));
@@ -588,7 +714,8 @@ mod tests {
         let mut system = System::default();
         assert!(screen.checked(&system, "skspeed_normal_opt"));
 
-        let (sound, command) = screen.input(1, centre(947.0, 461.0, 238.0, 55.0));
+        let (sound, command) =
+            screen.input(1, centre(947.0, 461.0, 238.0, 55.0), &System::default());
         assert_eq!(sound, Some(SystemSe::Check));
         let Some(Command::Set { key, value }) = command else {
             panic!("the click sets an item: {command:?}");
@@ -597,9 +724,9 @@ mod tests {
         assert!(screen.checked(&system, "skspeed_high_opt"));
         assert!(!screen.checked(&system, "skspeed_normal_opt"));
 
-        let close = screen.input(2, centre(944.0, 673.0, 284.0, 47.0));
+        let close = screen.input(2, centre(944.0, 673.0, 284.0, 47.0), &System::default());
         assert_eq!(close, (Some(SystemSe::Cancel), Some(Command::Close)));
-        let escape = screen.input(3, Input::Cancel);
+        let escape = screen.input(3, Input::Cancel, &System::default());
         assert_eq!(escape, (Some(SystemSe::Cancel), Some(Command::Close)));
     }
 
@@ -618,9 +745,69 @@ mod tests {
                 value: value.to_owned(),
             })
         };
-        assert_eq!(screen.input(1, at(101.0)).1, slide("0"));
-        assert_eq!(screen.input(2, at(402.18)).1, slide("60"));
-        assert_eq!(screen.input(3, at(592.0)).1, slide("100"));
+        assert_eq!(screen.input(1, at(101.0), &System::default()).1, slide("0"));
+        assert_eq!(
+            screen.input(2, at(402.18), &System::default()).1,
+            slide("60")
+        );
+        assert_eq!(
+            screen.input(3, at(592.0), &System::default()).1,
+            slide("100")
+        );
+    }
+
+    /// The pad steps the focus over the tabs, the page's stops and close in file order; Left and Right move a focused
+    /// slider by its `page` step and step the focus elsewhere; L and R turn the tabs.
+    #[test]
+    fn the_pad_steps_the_focus_moves_a_focused_slider_and_turns_the_tabs() {
+        let system = System::default();
+        let mut screen = ConfigScreen::new(Page::Text);
+        assert!(screen.load(&mut Svg(false)).unwrap());
+        let focused =
+            |screen: &ConfigScreen| screen.buttons.focus().map(|key| screen.ids[key].clone());
+        assert_eq!(
+            focused(&screen).as_deref(),
+            Some("skspeed_normal_opt"),
+            "the page's first stop"
+        );
+        assert_eq!(
+            screen.input(1, Input::Back, &system),
+            (Some(SystemSe::Focus), None)
+        );
+        assert_eq!(focused(&screen).as_deref(), Some("tab_text_opt"));
+        screen.input(1, Input::Back, &system);
+        screen.input(1, Input::Back, &system);
+        assert_eq!(focused(&screen).as_deref(), Some(CLOSE));
+        screen.input(2, Input::Back, &system);
+        assert_eq!(focused(&screen).as_deref(), Some("autospeed_vol"));
+        let value = config::int(&system, "AutoSpeed");
+        let slide = |value: u32| {
+            Some(Command::Slide {
+                key: "AutoSpeed",
+                value: value.to_string(),
+            })
+        };
+        assert_eq!(
+            screen.input(3, Input::Right, &system),
+            (None, slide((value + 10).min(100)))
+        );
+        assert_eq!(
+            screen.input(4, Input::Left, &system),
+            (None, slide(value.saturating_sub(10)))
+        );
+        screen.input(5, Input::Forward, &system);
+        assert_eq!(
+            screen.input(6, Input::Right, &system),
+            (Some(SystemSe::Focus), None)
+        );
+        assert_eq!(focused(&screen).as_deref(), Some("tab_game_opt"));
+        assert_eq!(screen.state(&system, "tab_game_opt", 6).0, "off_focus");
+
+        screen.input(7, Input::PageNext, &system);
+        assert_eq!(screen.page, Page::Sound);
+        screen.input(8, Input::PagePrev, &system);
+        assert_eq!(screen.page, Page::Text);
+        assert_eq!(screen.state(&system, "tab_text_opt", 8).0, "on");
     }
 
     /// A tab on another page switches to it and the two pages crossfade linearly over 300 ms; the tab on show does
@@ -630,12 +817,12 @@ mod tests {
         let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
         assert_eq!(
-            screen.input(1, centre(348.0, 0.0, 286.0, 68.0)),
+            screen.input(1, centre(348.0, 0.0, 286.0, 68.0), &System::default()),
             (None, None)
         );
         assert_eq!(screen.switched, None);
 
-        screen.input(1_000, centre(51.0, 0.0, 286.0, 68.0));
+        screen.input(1_000, centre(51.0, 0.0, 286.0, 68.0), &System::default());
         assert_eq!(screen.page, Page::Game);
         assert!(screen.checked(&System::default(), "tab_game_opt"));
         assert_eq!(screen.crossfade(1_000), (0.0, Some((Page::Text, 1.0))));

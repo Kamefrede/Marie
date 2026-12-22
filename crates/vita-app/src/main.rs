@@ -1588,11 +1588,17 @@ mod vita {
             if pressed.has(Buttons::TRIANGLE) {
                 inputs.push(Input::Menu);
             }
-            if pressed.has(Buttons::UP) || pressed.has(Buttons::LEFT) {
+            if pressed.has(Buttons::UP) {
                 inputs.push(Input::Back);
             }
-            if pressed.has(Buttons::DOWN) || pressed.has(Buttons::RIGHT) {
+            if pressed.has(Buttons::DOWN) {
                 inputs.push(Input::Forward);
+            }
+            if pressed.has(Buttons::LEFT) {
+                inputs.push(Input::Left);
+            }
+            if pressed.has(Buttons::RIGHT) {
+                inputs.push(Input::Right);
             }
             // R is the Vita's skip button (research/controls.md), standing in for the PC's Shift+Ctrl.
             // L and R also turn a paged screen's page; each screen takes only the inputs it knows.

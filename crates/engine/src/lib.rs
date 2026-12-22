@@ -684,10 +684,14 @@ pub enum Input {
     Hover { x: f32, y: f32 },
     /// A touch or a left click.
     Tap { x: f32, y: f32 },
-    /// Left, Up: focus back.
+    /// Up: focus back.
     Back,
-    /// Right, Down, Tab: focus forward.
+    /// Down, Tab: focus forward.
     Forward,
+    /// Left: a focused slider's step down, else focus back.
+    Left,
+    /// Right: a focused slider's step up, else focus forward.
+    Right,
     /// Return, Space, Z; Cross on a Western Vita.
     Confirm,
     /// Escape; Circle on a Western Vita.
@@ -704,7 +708,7 @@ pub enum Input {
 }
 
 impl Input {
-    /// A scripted input line, `<frame> <input>`: `confirm`, `cancel`, `back`, `forward`, `skip`, `menu`,
+    /// A scripted input line, `<frame> <input>`: `confirm`, `cancel`, `back`, `forward`, `left`, `right`, `skip`, `menu`,
     /// `pageprev`, `pagenext`, `hover <x> <y>` or `tap <x> <y>` in display pixels.
     #[must_use]
     pub fn parse_line(line: &str) -> Option<(u64, Self)> {
@@ -715,6 +719,8 @@ impl Input {
             ["cancel"] => Self::Cancel,
             ["back"] => Self::Back,
             ["forward"] => Self::Forward,
+            ["left"] => Self::Left,
+            ["right"] => Self::Right,
             ["skip"] => Self::Skip,
             ["menu"] => Self::Menu,
             ["pageprev"] => Self::PagePrev,
@@ -730,6 +736,13 @@ impl Input {
             _ => return None,
         };
         Some((words.first()?.parse().ok()?, input))
+    }
+
+    /// Whether a focus step goes forward: Forward and Right; Back and Left go back. Left and Right step the focus
+    /// everywhere but on Config's sliders.
+    #[must_use]
+    pub const fn forward(self) -> bool {
+        matches!(self, Self::Forward | Self::Right)
     }
 
     /// Every [`Input::parse_line`] line of `text`, blank lines skipped.
@@ -1556,7 +1569,7 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         if let Some(screen) = &mut self.config {
-            let (sound, command) = screen.input(frame_time(self.frame), input);
+            let (sound, command) = screen.input(frame_time(self.frame), input, &self.run.system);
             if let Some(sound) = sound {
                 self.play(Audio::System(sound), sink);
             }
@@ -1644,8 +1657,8 @@ impl<'a> Engine<'a> {
                 None
             }
             Input::Tap { x, y } => title.at(x, y),
-            Input::Back | Input::Forward => {
-                if title.step_focus(time, input == Input::Forward) {
+            Input::Back | Input::Forward | Input::Left | Input::Right => {
+                if title.step_focus(time, input.forward()) {
                     sound = Some(SystemSe::Focus);
                 }
                 None
@@ -1701,8 +1714,8 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         match input {
-            Input::Back | Input::Forward => {
-                let focus = if input == Input::Back {
+            Input::Back | Input::Forward | Input::Left | Input::Right => {
+                let focus = if !input.forward() {
                     self.choice_focus
                         .map_or(count - 1, |focus| (focus + count - 1) % count)
                 } else {

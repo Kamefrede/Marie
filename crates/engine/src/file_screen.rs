@@ -233,9 +233,9 @@ impl FileScreen {
                 self.buttons.hover(time, self.target_at(x, y));
                 return (None, None);
             }
-            Input::Back | Input::Forward => {
+            Input::Back | Input::Forward | Input::Left | Input::Right => {
                 let stops: Vec<Target> = (0..PER_PAGE).map(Target::Slot).collect();
-                let moves = self.buttons.step(time, &stops, input == Input::Forward);
+                let moves = self.buttons.step(time, &stops, input.forward());
                 self.refocus(time);
                 return (moves.then_some(SystemSe::Focus), None);
             }

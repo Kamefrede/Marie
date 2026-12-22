@@ -143,9 +143,9 @@ impl Menu {
                 self.buttons.hover(time, over);
                 return None;
             }
-            Input::Back | Input::Forward => {
+            Input::Back | Input::Forward | Input::Left | Input::Right => {
                 let stops: Vec<Command> = dialog.tab_stops().filter_map(Command::of).collect();
-                let moves = self.buttons.step(time, &stops, input == Input::Forward);
+                let moves = self.buttons.step(time, &stops, input.forward());
                 return moves.then_some(SystemSe::Focus);
             }
             Input::Tap { x, y } => {
