@@ -47,6 +47,14 @@ impl Grid {
         [x / half(WIDTH) - 1.0, 1.0 - (y - top) / half(height)]
     }
 
+    /// The PC row of this grid's capture `v`, `v * rows[0] + rows[1]`.
+    const fn pc_rows(self) -> [f32; 2] {
+        match self {
+            Self::Display => gfx::DISPLAY_PC_ROWS,
+            Self::Pc => [720.0, 0.0],
+        }
+    }
+
     /// A capture's `v` as the display's own grid gives it, on this grid's capture. The PC's capture holds display rows
     /// 2-542 only, so the scene's display-row texture coordinates shift and stretch onto it.
     fn capture_v(self, v: f32) -> f32 {
@@ -135,6 +143,31 @@ fn hue_value(hue: f32, m1: f32, m2: f32) -> f32 {
     }
     let alpha = texel.a * in.colour.a;
     return select(vec4(filtered / 255.0, alpha), vec4(filtered / 255.0 * alpha, alpha), premultiply == 1.0);
+}
+struct Taps {
+    @builtin(position) position: vec4<f32>,
+    @location(0) first: vec4<f32>,
+    @location(1) second: vec4<f32>,
+    @location(2) rows: vec4<f32>,
+}
+@vertex fn vs_shade(
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) colour: vec4<f32>,
+) -> Taps {
+    let tap = colour.xy;
+    let first = vec4(uv + tap, uv - tap);
+    let second = vec4(uv + vec2(tap.x, -tap.y), uv + vec2(-tap.x, tap.y));
+    let rows = vec4(first.y, first.w, second.y, second.w) * colour.z + colour.w;
+    return Taps(vec4(position, 0.0, 1.0), first, second, rows);
+}
+@fragment fn shade(in: Taps) -> @location(0) vec4<f32> {
+    let kept = 1.0 - clamp(in.rows - 719.5, vec4(0.0), vec4(1.0));
+    let sum = 0.375 * (textureSample(image, bilinear, in.first.xy).rgb * kept.x
+        + textureSample(image, bilinear, in.first.zw).rgb * kept.y)
+        + 0.125 * (textureSample(image, bilinear, in.second.xy).rgb * kept.z
+        + textureSample(image, bilinear, in.second.zw).rgb * kept.w);
+    return vec4(sum, 1.0);
 }
 @fragment fn red_as_alpha(in: Varyings) -> @location(0) vec4<f32> {
     return vec4(0.0, 0.0, 0.0, textureSample(image, bilinear, in.uv).r * in.colour.a);
@@ -269,6 +302,7 @@ impl Renderer {
             "red_as_alpha",
             "premultiplied",
             "filtered",
+            "shade",
         ] {
             for blend in [
                 Blend::Alpha,
@@ -279,6 +313,7 @@ impl Renderer {
                 Blend::Sum,
                 Blend::Accumulate,
                 Blend::Over,
+                Blend::Opaque,
             ] {
                 pipelines.insert((entry, blend), pipeline(&device, &shader, entry, blend));
             }
@@ -334,6 +369,7 @@ impl Renderer {
             Program::RedAsAlpha => "red_as_alpha",
             Program::Premultiplied => "premultiplied",
             Program::Filtered { .. } => "filtered",
+            Program::Shade => "shade",
         };
         let pipeline = &self.pipelines[&(entry, quad.blend)];
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -562,13 +598,19 @@ fn pipeline(
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             wgpu::ColorWrites::ALL,
         ),
+        Blend::Opaque => (wgpu::BlendState::REPLACE, wgpu::ColorWrites::ALL),
+    };
+    let vertex = if fragment == "shade" {
+        "vs_shade"
+    } else {
+        "vs"
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),
         layout: None,
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs"),
+            entry_point: Some(vertex),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: VERTEX_BYTES as u64,
@@ -605,6 +647,7 @@ fn vertex_bytes(grid: Grid, quad: &Quad) -> Vec<u8> {
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let (colour, parameter) = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => (quad.colour, 0.0),
+        Program::Shade => (gfx::shade_vertex(grid.pc_rows()), 0.0),
         Program::MaskWeight { sweep } | Program::Mask { sweep } => (quad.colour, f32::from(sweep)),
         Program::Filtered {
             filter,

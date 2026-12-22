@@ -45,8 +45,12 @@ const RED_ALPHA_GXP: &[u8] =
 const PREMULTIPLIED_GXP: &[u8] =
     include_bytes!("../../../vita-app/shaders/shacccg/gfx_premultiplied_f.gxp");
 const FILTERED_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_filtered_f.gxp");
+const SHADE_VERTEX_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_shade_v.gxp");
+const SHADE_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_shade_f.gxp");
 /// x, y in normalised device coordinates, u, v, colour r, g, b, a, and the program parameter: as render-wgpu.
 const VERTEX_FLOATS: usize = 9;
+/// [`DrawListState::gxp`]'s index of the shade's vertex program.
+const SHADE_VERTEX: usize = 8;
 const QUAD_BYTES: usize = 4 * VERTEX_FLOATS * 4;
 /// Vertex memory for this many quads a frame: a full novel page of edged text is about 2,700 (nine per glyph).
 /// Its vertices stay within the 16-bit indices' reach.
@@ -63,6 +67,7 @@ enum Fragment {
     Premultiplied,
     MaskWeight,
     Filtered,
+    Shade,
 }
 
 /// How a patched fragment program blends: one of [`Blend`], or the opaque write that clears a target.
@@ -102,10 +107,13 @@ struct Entry {
 
 /// What the draw-list renderer adds to [`Renderer`], made on its first use.
 pub(super) struct DrawListState {
-    /// The GXP words stay alive while the patcher holds them registered: vertex first, then one per [`Fragment`].
+    /// The GXP words stay alive while the patcher holds them registered: vertex first, then one per [`Fragment`],
+    /// then the shade's vertex program.
     gxp: Vec<Vec<u32>>,
     ids: Vec<SceGxmShaderPatcherId>,
     vertex: *mut SceGxmVertexProgram,
+    /// [`Fragment::Shade`]'s vertex program, which makes its four taps.
+    shade_vertex: *mut SceGxmVertexProgram,
     fragments: HashMap<(Fragment, Write), *mut SceGxmFragmentProgram>,
     /// The sampler unit of `tex` in each fragment program.
     units: HashMap<Fragment, u32>,
@@ -146,11 +154,14 @@ impl Renderer {
                 PREMULTIPLIED_GXP,
                 MASK_WEIGHT_GXP,
                 FILTERED_GXP,
+                SHADE_GXP,
+                SHADE_VERTEX_GXP,
             ]
             .map(to_words)
             .into(),
             ids: Vec::new(),
             vertex: core::ptr::null_mut(),
+            shade_vertex: core::ptr::null_mut(),
             fragments: HashMap::new(),
             units: HashMap::new(),
             textures: Vec::new(),
@@ -172,39 +183,16 @@ impl Renderer {
             })?;
             state.ids.push(id);
         }
-        let vertex_header = state.gxp[0].as_ptr().cast::<SceGxmProgram>();
-        let attribute =
-            |name, offset: u16, components: u8| -> Result<SceGxmVertexAttribute, Error> {
-                Ok(SceGxmVertexAttribute {
-                    streamIndex: 0,
-                    offset,
-                    format: u8::try_from(vitasdk_sys::SCE_GXM_ATTRIBUTE_FORMAT_F32).unwrap_or(0),
-                    componentCount: components,
-                    regIndex: resource_index(vertex_header, name)?,
-                })
-            };
-        let attributes = [
-            attribute(c"aPosition", 0, 2)?,
-            attribute(c"aTexcoord", 8, 2)?,
-            attribute(c"aColour", 16, 4)?,
-            attribute(c"aParameter", 32, 1)?,
-        ];
-        let stream = SceGxmVertexStream {
-            stride: u16::try_from(VERTEX_FLOATS * 4).unwrap_or(0),
-            indexSource: u16::try_from(SCE_GXM_INDEX_SOURCE_INDEX_16BIT).unwrap_or(0),
-        };
-        // SAFETY: the vertex id is registered, the arrays hold the counts passed, and the out-pointer is valid.
-        check("sceGxmShaderPatcherCreateVertexProgram", unsafe {
-            sceGxmShaderPatcherCreateVertexProgram(
-                self.patcher,
-                state.ids[0],
-                attributes.as_ptr(),
-                4,
-                &raw const stream,
-                1,
-                &raw mut state.vertex,
-            )
-        })?;
+        state.vertex = self.vertex_program(
+            &state,
+            0,
+            &[c"aPosition", c"aTexcoord", c"aColour", c"aParameter"],
+        )?;
+        state.shade_vertex = self.vertex_program(
+            &state,
+            SHADE_VERTEX,
+            &[c"aPosition", c"aTexcoord", c"aColour"],
+        )?;
         for (fragment, index) in [
             (Fragment::Texture, 1),
             (Fragment::Mask, 2),
@@ -212,6 +200,7 @@ impl Renderer {
             (Fragment::Premultiplied, 4),
             (Fragment::MaskWeight, 5),
             (Fragment::Filtered, 6),
+            (Fragment::Shade, 7),
         ] {
             let header = state.gxp[index].as_ptr().cast::<SceGxmProgram>();
             state
@@ -233,6 +222,48 @@ impl Renderer {
         Ok(state)
     }
 
+    /// Patches GXP `index`, a registered vertex program, over the vertex layout's first `attributes`, by name.
+    fn vertex_program(
+        &self,
+        state: &DrawListState,
+        index: usize,
+        attributes: &[&core::ffi::CStr],
+    ) -> Result<*mut SceGxmVertexProgram, Error> {
+        let header = state.gxp[index].as_ptr().cast::<SceGxmProgram>();
+        let layout = [(0, 2), (8, 2), (16, 4), (32, 1)];
+        let attributes = attributes
+            .iter()
+            .zip(layout)
+            .map(|(&name, (offset, components))| {
+                Ok(SceGxmVertexAttribute {
+                    streamIndex: 0,
+                    offset,
+                    format: u8::try_from(vitasdk_sys::SCE_GXM_ATTRIBUTE_FORMAT_F32).unwrap_or(0),
+                    componentCount: components,
+                    regIndex: resource_index(header, name)?,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let stream = SceGxmVertexStream {
+            stride: u16::try_from(VERTEX_FLOATS * 4).unwrap_or(0),
+            indexSource: u16::try_from(SCE_GXM_INDEX_SOURCE_INDEX_16BIT).unwrap_or(0),
+        };
+        let mut program = core::ptr::null_mut();
+        // SAFETY: the vertex id is registered, the arrays hold the counts passed, and the out-pointer is valid.
+        check("sceGxmShaderPatcherCreateVertexProgram", unsafe {
+            sceGxmShaderPatcherCreateVertexProgram(
+                self.patcher,
+                state.ids[index],
+                attributes.as_ptr(),
+                u32::try_from(attributes.len()).unwrap_or(0),
+                &raw const stream,
+                1,
+                &raw mut program,
+            )
+        })?;
+        Ok(program)
+    }
+
     fn fragment_program(
         &mut self,
         fragment: Fragment,
@@ -250,6 +281,12 @@ impl Renderer {
             Fragment::Premultiplied => 4,
             Fragment::MaskWeight => 5,
             Fragment::Filtered => 6,
+            Fragment::Shade => 7,
+        };
+        let vertex = if fragment == Fragment::Shade {
+            SHADE_VERTEX
+        } else {
+            0
         };
         let blend = blend_info(write);
         let mut program = core::ptr::null_mut();
@@ -262,7 +299,7 @@ impl Renderer {
                 SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
                 SCE_GXM_MULTISAMPLE_NONE,
                 &raw const blend,
-                state.gxp[0].as_ptr().cast(),
+                state.gxp[vertex].as_ptr().cast(),
                 &raw mut program,
             )
         })?;
@@ -409,7 +446,12 @@ impl Renderer {
         // SAFETY: a scene is open on this live context; the programs, vertices, texture and indices live in memory
         // the renderer owns, mapped for GPU reads; the index block covers MAX_QUADS quads.
         unsafe {
-            sceGxmSetVertexProgram(context, state.vertex);
+            let vertex = if fragment == Fragment::Shade {
+                state.shade_vertex
+            } else {
+                state.vertex
+            };
+            sceGxmSetVertexProgram(context, vertex);
             sceGxmSetFragmentProgram(context, program);
             check(
                 "sceGxmSetVertexStream",
@@ -442,6 +484,7 @@ const fn fragment(program: Program) -> Fragment {
         Program::RedAsAlpha => Fragment::RedAsAlpha,
         Program::Premultiplied => Fragment::Premultiplied,
         Program::Filtered { .. } => Fragment::Filtered,
+        Program::Shade => Fragment::Shade,
     }
 }
 
@@ -751,8 +794,10 @@ impl Renderer {
             for &program in state.fragments.values() {
                 sceGxmShaderPatcherReleaseFragmentProgram(self.patcher, program);
             }
-            if !state.vertex.is_null() {
-                sceGxmShaderPatcherReleaseVertexProgram(self.patcher, state.vertex);
+            for vertex in [state.vertex, state.shade_vertex] {
+                if !vertex.is_null() {
+                    sceGxmShaderPatcherReleaseVertexProgram(self.patcher, vertex);
+                }
             }
             for &id in &state.ids {
                 sceGxmShaderPatcherUnregisterProgram(self.patcher, id);
@@ -829,6 +874,7 @@ fn push_vertex_bytes(out: &mut Vec<u8>, quad: &Quad) {
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let (colour, parameter) = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => (quad.colour, 0.0),
+        Program::Shade => (gfx::shade_vertex(gfx::DISPLAY_PC_ROWS), 0.0),
         Program::MaskWeight { sweep } | Program::Mask { sweep } => (quad.colour, f32::from(sweep)),
         Program::Filtered {
             filter,
@@ -925,6 +971,6 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
             SCE_GXM_BLEND_FACTOR_ONE,
             SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         ),
-        Write::Opaque => replace(vitasdk_sys::SCE_GXM_COLOR_MASK_ALL),
+        Write::Opaque | Write::Blend(Blend::Opaque) => replace(vitasdk_sys::SCE_GXM_COLOR_MASK_ALL),
     }
 }

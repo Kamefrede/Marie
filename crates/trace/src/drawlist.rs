@@ -130,6 +130,7 @@ fn write_quad(
         Program::Mask { sweep } => format!("[\"mask\",{sweep}]"),
         Program::RedAsAlpha => "\"red_as_alpha\"".to_owned(),
         Program::Premultiplied => "\"premultiplied\"".to_owned(),
+        Program::Shade => "\"shade\"".to_owned(),
         Program::Filtered {
             filter: Filter::Inv { weight },
             premultiply,
@@ -176,6 +177,7 @@ const fn d3d_blend(blend: Blend) -> [u8; 4] {
         Blend::Fade => [1, ZERO, INV_SRC_COLOR, ADD],
         Blend::Sum | Blend::Accumulate => [1, ONE, ONE, ADD],
         Blend::Over => [1, ONE, INV_SRC_ALPHA, ADD],
+        Blend::Opaque => [0, ONE, ZERO, ADD],
     }
 }
 

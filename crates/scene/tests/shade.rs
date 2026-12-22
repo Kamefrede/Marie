@@ -38,9 +38,7 @@ fn blurs(scene: &Scene, frame: u64) -> Vec<(CaptureSlot, CaptureSlot)> {
         .frame(frame * FRAME)
         .passes
         .iter()
-        .filter(|pass| {
-            pass.quads.len() == 4 && pass.quads.iter().all(|quad| quad.blend == Blend::Sum)
-        })
+        .filter(|pass| pass.quads.iter().any(|quad| quad.program == Program::Shade))
         .map(|pass| {
             let Target::Capture(target) = pass.target else {
                 panic!("a blur step draws into a capture");
@@ -101,7 +99,7 @@ fn the_old_screen_blurs_twice_a_frame_and_fades_linearly_over_the_new() {
 }
 
 #[test]
-fn a_blur_step_weighs_its_four_taps_to_one() {
+fn a_blur_step_is_one_opaque_quad_whose_taps_sit_a_pc_pixel_and_a_half_off() {
     let scene = shade();
     let list = scene.frame(2 * FRAME);
     let step = list
@@ -109,21 +107,15 @@ fn a_blur_step_weighs_its_four_taps_to_one() {
         .iter()
         .find(|pass| pass.target == Target::Capture(BLUR))
         .expect("a step into the blur slot");
-    assert_eq!(step.clear, [0, 0, 0, 255]);
-    let weights: Vec<f32> = step.quads.iter().map(|quad| quad.colour[0]).collect();
-    assert_eq!(weights, [0.375, 0.375, 0.125, 0.125]);
-    let offsets: Vec<[f32; 2]> = step
-        .quads
-        .iter()
-        .map(|quad| [quad.uv[0], quad.uv[1]])
-        .collect();
-    for [u, v] in &offsets {
-        assert!((u.abs() - 1.125 / 960.0).abs() < 1e-7 && (v.abs() - 1.125 / 544.0).abs() < 1e-7);
-    }
-    assert_eq!(
-        offsets[0],
-        offsets[1].map(|x| -x),
-        "the first two taps share one diagonal"
+    let [quad] = step.quads.as_slice() else {
+        panic!("a step is one quad");
+    };
+    assert_eq!((quad.program, quad.blend), (Program::Shade, Blend::Opaque));
+    assert_eq!(quad.uv, [0.0, 0.0, 1.0, 1.0]);
+    let [du, dv, rows, row_at_0] = gfx::shade_vertex(gfx::DISPLAY_PC_ROWS);
+    assert!((du - 1.125 / 960.0).abs() < 1e-9 && (dv - 1.125 / 544.0).abs() < 1e-9);
+    assert!(
+        (rows.mul_add(542.0 / 544.0, row_at_0) - 720.0).abs() < 1e-3,
+        "the capture's bottom edge, display row 542, is the PC's row 720"
     );
-    assert_eq!(offsets[2], offsets[3].map(|x| -x), "the last two the other");
 }

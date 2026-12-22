@@ -1,0 +1,10 @@
+// A shade step: 3/8 of each tap on one diagonal, 1/8 of each on the other. A tap below the PC capture's row 719
+// reads the black the PC cleared there.
+float4 main(float2 vFirst : TEXCOORD0, float2 vSecond : TEXCOORD1, float2 vThird : TEXCOORD2,
+    float2 vFourth : TEXCOORD3, float4 vRows : TEXCOORD4, uniform sampler2D tex) : COLOR
+{
+    float4 kept = 1.0 - saturate(vRows - 719.5);
+    float3 sum = 0.375 * (tex2D(tex, vFirst).rgb * kept.x + tex2D(tex, vSecond).rgb * kept.y)
+        + 0.125 * (tex2D(tex, vThird).rgb * kept.z + tex2D(tex, vFourth).rgb * kept.w);
+    return float4(sum, 1.0);
+}

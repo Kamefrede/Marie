@@ -1,0 +1,14 @@
+// A shade step's four taps, made here so the fragment program reads them unchanged and the GPU can fetch them before
+// it runs. aColour: the taps' offset in u and v, then the PC row of v as v * z + w.
+void main(float2 aPosition, float2 aTexcoord, float4 aColour,
+    out float4 vPosition : POSITION, out float2 vFirst : TEXCOORD0, out float2 vSecond : TEXCOORD1,
+    out float2 vThird : TEXCOORD2, out float2 vFourth : TEXCOORD3, out float4 vRows : TEXCOORD4)
+{
+    vPosition = float4(aPosition, 0.0, 1.0);
+    float2 tap = aColour.xy;
+    vFirst = aTexcoord + tap;
+    vSecond = aTexcoord - tap;
+    vThird = aTexcoord + float2(tap.x, -tap.y);
+    vFourth = aTexcoord + float2(-tap.x, tap.y);
+    vRows = float4(vFirst.y, vSecond.y, vThird.y, vFourth.y) * aColour.z + aColour.w;
+}

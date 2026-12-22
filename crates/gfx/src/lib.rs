@@ -57,6 +57,29 @@ pub enum Program {
     /// times the colour factor's; with `premultiply` its colour is then multiplied by its alpha, as
     /// [`Program::Premultiplied`]. The colour factor's rgb must be white: the vertex carries the filter's colour there.
     Filtered { filter: Filter, premultiply: bool },
+    /// One blur step of a shade, the PC's `0x545ed0`: four taps of the texture, [`SHADE_TAP`] PC pixels off along
+    /// both axes, `3/8` each on one diagonal and `1/8` each on the other, alpha 1. The PC's capture is a 1280x1024
+    /// target cleared to black, so a tap below its row 719 pulls black in: each tap is weighted by
+    /// `1 - clamp(y - 719.5, 0, 1)`, `y` the tap's row in PC pixels. The vertex colour is [`shade_vertex`]'s.
+    Shade,
+}
+
+/// How far each of a shade step's taps sits from its pixel, in PC pixels along each axis (`0x721048`).
+pub const SHADE_TAP: f32 = 1.5;
+
+/// The PC row of a display-sized capture's `v`, `v * rows[0] + rows[1]`: display row `y` lands on PC row
+/// `(y - 2) * 4/3`.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "the display's height is exact as an f32"
+)]
+pub const DISPLAY_PC_ROWS: [f32; 2] = [HEIGHT as f32 * 4.0 / 3.0, -8.0 / 3.0];
+
+/// The vertex colour of a [`Program::Shade`] quad over a capture whose `v` lands on PC row `v * rows[0] + rows[1]`
+/// and whose width is the PC's 1280: the taps' offset in `u` and `v`, then `rows`.
+#[must_use]
+pub fn shade_vertex(rows: [f32; 2]) -> [f32; 4] {
+    [SHADE_TAP / 1280.0, SHADE_TAP / rows[0], rows[0], rows[1]]
 }
 
 /// A picture filter the script sets with `MALIE_CGFILTER` or `MALIE_CHARFILTER` (research/picture-filters.md).
@@ -116,6 +139,8 @@ pub enum Blend {
     Accumulate,
     /// A premultiplied source over the target: colour `src + dst * (1 - src_alpha)`, alpha likewise.
     Over,
+    /// The source replaces the target, colour and alpha.
+    Opaque,
 }
 
 /// One textured quad. Textures are sampled bilinearly with clamped edges.

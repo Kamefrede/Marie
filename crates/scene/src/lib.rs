@@ -698,8 +698,6 @@ impl Scene {
 
 /// A shade's blur step period: the PC steps once a frame, and at 60 Hz that is this.
 const SHADE_STEP: Micros = 1_000_000 / 60;
-/// How far each of a blur step's taps sits from its pixel, in PC pixels along each axis (`0x721048`).
-const SHADE_TAP: f32 = 1.5;
 
 /// The blur steps a shade takes since `captured` by `time`, rounded to whole steps.
 const fn shade_steps(captured: Micros, time: Micros) -> u64 {
@@ -707,9 +705,7 @@ const fn shade_steps(captured: Micros, time: Micros) -> u64 {
 }
 
 /// The passes that take a shade's capture from its steps one frame before `time` to its steps at `time`, and the slot
-/// holding the last. Step `n` reads `slots[(n - 1) % 2]` and writes the other. The PC's step (`0x545ed0`) draws the
-/// source through two taps on one diagonal at half each, then the other diagonal's two over it at 0x40 of 255; that
-/// sum is `3/8` of each first tap and `1/8` of each second, one quad a tap summed into black.
+/// holding the last. Step `n` reads `slots[(n - 1) % 2]` and writes the other, one [`Program::Shade`] quad over it.
 fn shade_passes(
     captured: Micros,
     time: Micros,
@@ -719,38 +715,24 @@ fn shade_passes(
     let done = shade_steps(captured, time.saturating_sub(frame).max(captured));
     let due = shade_steps(captured, time);
     let slot = |step: u64| slots[usize::from(step % 2 == 1)];
-    let along = SHADE_TAP * to_f32(u64::from(WIDTH)) / PC_SIZE[0];
-    let [du, dv] = [
-        along / to_f32(u64::from(WIDTH)),
-        along / to_f32(u64::from(HEIGHT)),
-    ];
-    let taps = [
-        ([du, dv], 0.375),
-        ([-du, -dv], 0.375),
-        ([du, -dv], 0.125),
-        ([-du, dv], 0.125),
-    ];
     let passes = (done + 1..=due)
         .map(|step| Pass {
             target: Target::Capture(slot(step)),
             clear: [0, 0, 0, 255],
-            quads: taps
-                .iter()
-                .map(|&([u, v], weight)| Quad {
-                    source: Source::Capture(slot(step - 1)),
-                    uv: [u, v, 1.0 + u, 1.0 + v],
-                    corners: rect(
-                        0.0,
-                        0.0,
-                        to_f32(u64::from(WIDTH)),
-                        to_f32(u64::from(HEIGHT)),
-                    ),
-                    colour: [weight, weight, weight, 1.0],
-                    program: Program::Texture,
-                    blend: Blend::Sum,
-                    pc_texels: None,
-                })
-                .collect(),
+            quads: vec![Quad {
+                source: Source::Capture(slot(step - 1)),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                corners: rect(
+                    0.0,
+                    0.0,
+                    to_f32(u64::from(WIDTH)),
+                    to_f32(u64::from(HEIGHT)),
+                ),
+                colour: [1.0; 4],
+                program: Program::Shade,
+                blend: Blend::Opaque,
+                pc_texels: None,
+            }],
         })
         .collect();
     (passes, slot(due))
