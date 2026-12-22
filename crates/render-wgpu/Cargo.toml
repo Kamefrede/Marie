@@ -36,3 +36,6 @@ workspace = true
 [[test]]
 name = "turned"
 harness = false
+[[test]]
+name = "rule_change"
+harness = false
