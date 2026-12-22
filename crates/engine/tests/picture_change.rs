@@ -149,6 +149,28 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
     assert_eq!(sources, [Source::Texture(TILE)]);
 }
 
+/// Skip runs a change at once, as the PC's does (dialog-26: 15 `<cg>`s in 9 PC frames): the script goes on the next
+/// frame, which shows the new picture alone, not a change half done.
+#[test]
+fn skip_runs_a_cg_at_once_and_the_next_frame_shows_the_picture_alone() {
+    let exec = exec_with("<cg src='pic' mask='m' time='1000ms'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.skip.held = true;
+    engine.skip.on = true;
+    let mut tags = Tags::default();
+
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(engine.run.changes[0].end, 0);
+    let next = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0, ["cg", "msgframe"]);
+    let sources: Vec<_> = next.passes[0]
+        .quads
+        .iter()
+        .map(|quad| quad.source)
+        .collect();
+    assert_eq!(sources, [Source::Texture(TILE)]);
+}
+
 #[test]
 fn a_cg_without_a_time_lasts_one_second_as_on_the_pc() {
     let exec = exec_with("<cg src='pic' mask='m'>");

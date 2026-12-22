@@ -2157,8 +2157,9 @@ impl<'a> Engine<'a> {
     }
 
     /// Skip's step: a read segment shows whole at once and its page wait turns, one turn a frame. Page waits come only
-    /// once every command the script issued is applied, so a skipped page never shows half-loaded. Assumed, as the PC's
-    /// skip over them is unread: a timed wait and a movie end at once.
+    /// once every command the script issued is applied, so a skipped page never shows half-loaded. A timed wait ends at
+    /// once at both speeds: the PC's three `MALIE_WAIT`s from New Game to the first choice take 20 ms at normal and
+    /// 10 ms at high (dialog-26 `align.txt`). Assumed, as the PC's skip over them is unread: a movie ends at once.
     fn skip_read(&mut self, time: Micros) {
         let pressed = self.skip.held && !self.skip.was_held;
         self.skip.was_held = self.skip.held;
@@ -2903,7 +2904,11 @@ impl<'a> Engine<'a> {
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;
-        self.reveal_cut = None;
+        // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
+        // a page costs one step, as on the PC.
+        let skipped = self.skip.on
+            && (self.segment_read() || config::get(&self.run.system, "SkipMode") == "all");
+        self.reveal_cut = skipped.then_some(shown);
         let configured =
             usize::try_from(config::int(&self.run.system, "MessageSpeed")).unwrap_or(0);
         let configured = scene::text::MESSAGE_SPEEDS[configured.clamp(1, 9)];
@@ -3763,7 +3768,14 @@ impl<'a> Engine<'a> {
         } else {
             time
         };
-        let duration = Micros::from(ms) * 1000;
+        // Skip runs the change at once, as the PC's does: its nine plain and six masked `<cg>`s from New Game to the
+        // first choice take 9 PC frames at normal (dialog-26 `align.txt`), and a masked one draws its overlap whole
+        // then the new picture alone (script-fixes-33).
+        let (start, duration) = if self.skip.on {
+            (time, 0)
+        } else {
+            (start, Micros::from(ms) * 1000)
+        };
         let captured = frame_time(self.frame);
         if shade {
             self.scene

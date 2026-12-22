@@ -46,10 +46,18 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
 
 /// `main` appends messages 7, 8 and 9 to one page, a page wait after each.
 fn exec() -> Exec {
+    exec_waiting(None)
+}
+
+/// [`exec`], with a timed wait of `ms` (`MALIE_WAIT`, message 106) after message 7's page wait when given.
+fn exec_waiting(ms: Option<u32>) -> Exec {
     let mut code = Vec::new();
     for message in [7, 8, 9] {
         call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
         call(&mut code, SEND_MESSAGE, &[0, 221]);
+        if let Some(ms) = ms.filter(|_| message == 7) {
+            call(&mut code, SEND_MESSAGE, &[0, 106, ms]);
+        }
     }
     code.push(0x05);
     Exec {
@@ -188,4 +196,80 @@ fn skip_mode_all_turns_unread_pages_too() {
     steps(&mut engine, 30);
     assert_eq!(engine.page, [7, 8, 9], "the unread pages turned");
     assert!(engine.skip.on);
+}
+
+/// Skip ends a timed wait at once at both speeds, as the PC's does (dialog-26: its `MALIE_WAIT`s take 20 ms).
+#[test]
+fn skip_ends_a_timed_wait_at_both_speeds() {
+    let exec = exec_waiting(Some(1000));
+    for (high, after_ten_frames) in [("FALSE", &[7, 8, 9][..]), ("TRUE", &[7, 8, 9][..])] {
+        let mut store = saves::slot::Memory::default();
+        let mut first = boot(&exec, &mut store);
+        first.set_config("SkipMode", "all".to_owned());
+        first.set_config("SkipSpeedHigh", high.to_owned());
+        first.store_system(&mut store).unwrap();
+
+        let mut engine = boot(&exec, &mut store);
+        engine.skip.held = true;
+        steps(&mut engine, 10);
+        assert_eq!(
+            engine.page, after_ten_frames,
+            "SkipSpeedHigh {high}, a third of the wait gone"
+        );
+        steps(&mut engine, 30);
+        assert_eq!(
+            engine.page,
+            [7, 8, 9],
+            "SkipSpeedHigh {high}, the wait over"
+        );
+    }
+}
+
+/// `main` showing messages 7, 8 and 9 of eight letters each, a `_ms_out` and a click pause after each.
+fn exec_typed() -> Exec {
+    let mut text: Vec<u16> = Vec::new();
+    let mut message_index = Vec::new();
+    for _ in 0..10 {
+        let start = u32::try_from(text.len() * 2).unwrap();
+        text.extend("abcdefgh\0".encode_utf16());
+        message_index.push(start..u32::try_from(text.len() * 2).unwrap());
+    }
+    let mut code = Vec::new();
+    for message in [7, 8, 9] {
+        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
+        call(&mut code, SEND_MESSAGE, &[0, 223]);
+        call(&mut code, SEND_MESSAGE, &[0, 221]);
+    }
+    code.push(0x05);
+    Exec {
+        message_index,
+        messages: text.iter().flat_map(|unit| unit.to_le_bytes()).collect(),
+        code,
+        ..exec()
+    }
+}
+
+/// Skip turns a typed page on the frame its page wait comes: a page costs one step, as on the PC, and is not held a
+/// frame to show whole first.
+#[test]
+fn skip_turns_a_typed_page_a_frame() {
+    let exec = exec_typed();
+    let mut store = saves::slot::Memory::default();
+    let mut first = boot(&exec, &mut store);
+    first.set_config("SkipMode", "all".to_owned());
+    first.store_system(&mut store).unwrap();
+
+    let mut engine = boot(&exec, &mut store);
+    steps(&mut engine, 30);
+    engine.skip.held = true;
+    let mut turns = Vec::new();
+    for frame in 0..6 {
+        let shown = engine.page.len();
+        steps(&mut engine, 1);
+        if engine.page.len() != shown {
+            turns.push(frame);
+        }
+    }
+    assert_eq!(turns, [0, 1], "one page a frame");
+    assert_eq!(engine.page, [7, 8, 9]);
 }

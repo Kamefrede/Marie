@@ -13,7 +13,7 @@
 //! `--global <save>` loads a PC global save (`tools global-save`, or the PC's own) into the script's global variables;
 //! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
-//! `hover <x> <y>` or `tap <x> <y>` in display pixels. `--play` runs in play mode: key waits hold until an input
+//! `hover <x> <y>` or `tap <x> <y>` in display pixels. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
@@ -962,7 +962,7 @@ fn run(
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
     let mut store = saves::dir::Dir::new(out.join("saves"));
-    engine.load_system(&mut store)?;
+    load_system(&mut engine, &mut store, options)?;
     let end = loop {
         if engine.frame >= max_frames {
             break "frame limit".to_owned();
@@ -1164,6 +1164,19 @@ fn write_changes(
             &rgba,
         )?;
         *written += 1;
+    }
+    Ok(())
+}
+
+/// Reads the system file, then sets `--config`'s items over it.
+fn load_system(
+    engine: &mut Engine<'_>,
+    store: &mut saves::dir::Dir,
+    options: &Options,
+) -> Result<(), String> {
+    engine.load_system(store)?;
+    for (key, value) in &options.config {
+        engine.set_config(key, value.clone());
     }
     Ok(())
 }
@@ -1579,6 +1592,7 @@ fn take_input(
         }
     }
     let frame = engine.frame;
+    engine.skip.held = options.skip_from.is_some_and(|from| frame >= from);
     for (_, input) in options.inputs.iter().filter(|(at, _)| *at == frame) {
         engine.input(*input, writer)?;
     }
@@ -1587,7 +1601,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1601,6 +1615,10 @@ struct Options {
     load: Option<PathBuf>,
     /// `--label`: the label the first boot's scenario start plays instead.
     label: Option<String>,
+    /// `--config <key>=<value>`: Config items set over the system file's, as Config's click sets them.
+    config: Vec<(String, String)>,
+    /// `--skip-from <frame>`: the skip button is held from that frame on.
+    skip_from: Option<u64>,
     /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
 }
@@ -1687,6 +1705,19 @@ fn cli(mut args: &[String]) -> Result<(), String> {
             }
             [flag, rest @ ..] if flag == "--at-shots" => {
                 options.at_shots = true;
+                args = rest;
+            }
+            [flag, item, rest @ ..] if flag == "--config" => {
+                let (key, value) = item.split_once('=').ok_or("--config takes <key>=<value>")?;
+                options.config.push((key.to_owned(), value.to_owned()));
+                args = rest;
+            }
+            [flag, frame, rest @ ..] if flag == "--skip-from" => {
+                options.skip_from = Some(
+                    frame
+                        .parse()
+                        .map_err(|_| "--skip-from takes a frame number")?,
+                );
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--play" => {
