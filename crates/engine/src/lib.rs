@@ -2386,9 +2386,10 @@ impl<'a> Engine<'a> {
     }
 
     /// Starts a `<cg>` change; false while its picture or mask is not resident, so the old screen stays live and
-    /// the transition starts once both are (architecture §3.4). With `hide`, the window hides first and the transition
-    /// starts when its fade ends: `0x64c390` calls `0x661df0(0)`, which blocks until then, before the transition
-    /// (recorder-wine-11 to 16: 36 hides, `cg_apply` exits 8-80 ms after the hide's return plus the cg's `time`). The
+    /// the transition starts once both are (architecture §3.4). With `hide`, the window hides first: `0x64c390` calls
+    /// `0x661df0(0)`, which blocks until the frame whose tween pass reaches the fade's end, and the transition's first
+    /// tick, so its start, is the next frame (layer-camera-17: 9 of 9 hides over 4 traces; recorder-wine-11 to 16: 36
+    /// hides, `cg_apply` exits 8-80 ms after the hide's return plus the cg's `time`). The
     /// old screen and the window are captured at `time`, and the hiding window fades under that capture (mask-fix-13
     /// run 1: capture at frame 659, hide 666-670, sweep from 676). A movie's clock starts at `time`, before the hide:
     /// the PC loads the new layer first and plays it under the old screen's capture (movie-frame-7, `mv_11`).
@@ -2439,8 +2440,14 @@ impl<'a> Engine<'a> {
             }
             None => None,
         };
-        let start = if hide {
+        let hidden = if hide {
             self.message_window.show(false, time)
+        } else {
+            time
+        };
+        let start = if hidden > time {
+            let hidden_frame = frame_at(hidden - 1) + 1;
+            frame_time(hidden_frame + 1)
         } else {
             time
         };

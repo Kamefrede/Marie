@@ -220,6 +220,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
                             .iter()
                             .any(|tag| line.contains(&format!("<{tag} ")))))
                 || line.contains("\"mask_tick\"")
+                || line.contains("\"cg_apply\"")
                 || line.contains("\"label_jump\"")
         })
         .filter_map(|line| serde_json::from_str(line).ok())
@@ -555,22 +556,36 @@ fn tag_call<'a>(name: &str, mut attrs: Vec<(&'a str, &'a str)>) -> Option<String
 /// (window-fade-15: frames 1630-1633 inside `<layer ... src='cut01'>` laid the old scene over marie's cut01 at
 /// 47,664-47,728 ms). The load ends at that picture, a tween build, a mask tick or the next script call. `<cg>` natives
 /// stay compared: they run fades and sweeps before their picture (window-fade-16: 31 and 85 frames of a 300 ms fade
-/// inside `<cg src='black'>`).
+/// inside `<cg src='black'>`). Only a `<cg>`'s frames from its `cg_apply` to its window hide's tween build or its
+/// first mask tick are load: the PC presents them while the new picture's tiles decode, and with the picture resident
+/// it ticks the change in the apply's own frame (layer-camera-17: 14 of 34 `<cg>`s over 4 traces start in the frame,
+/// or the one after, that makes the picture resident, 11 in the apply's frame, 9 after a hide).
 #[derive(Default)]
-struct TagLoad(Option<String>);
+struct TagLoad {
+    layer: Option<String>,
+    cg: bool,
+}
 
 impl TagLoad {
     fn event(&mut self, event: &Value) {
         match event["ev"].as_str() {
             Some("tag") if event["source"] == "native" => self.tag(event),
             Some("dl_picture") => self.picture(event),
-            Some("script_call" | "mask_tick" | "tween_build") => self.0 = None,
+            Some("cg_apply") => self.cg = event["point"] == "enter",
+            Some("mask_tick") => *self = Self::default(),
+            Some("tween_build") => {
+                self.layer = None;
+                self.cg &= event["window"]
+                    .as_str()
+                    .is_none_or(|window| event["target"] != window);
+            }
+            Some("script_call") => self.layer = None,
             _ => {}
         }
     }
 
     fn tag(&mut self, event: &Value) {
-        self.0 = event["text"]
+        self.layer = event["text"]
             .as_str()
             .filter(|text| text.starts_with(LAYER_TAG))
             .and_then(|text| text.split_once(TAG_SRC))
@@ -583,13 +598,13 @@ impl TagLoad {
             .as_str()
             .and_then(|name| name.rsplit('\\').next())
             .map(|file| file.rsplit_once('.').map_or(file, |(stem, _)| stem));
-        if self.0.as_deref() == file {
-            self.0 = None;
+        if self.layer.as_deref() == file {
+            self.layer = None;
         }
     }
 
     const fn loading(&self) -> bool {
-        self.0.is_some()
+        self.layer.is_some() || self.cg
     }
 }
 
@@ -3888,6 +3903,72 @@ mod tests {
                 ]
             ),
             [main(0, 0), main(1, 100_000), main(2, 200_000)]
+        );
+    }
+
+    /// layer-camera-17: a `<cg>`'s PC frames from its apply to its first mask tick are load (the new picture's tiles
+    /// decode), but for those after its window hide's tween build, and never pair.
+    #[test]
+    fn a_cg_s_frames_before_its_first_tick_are_load_but_its_hide() {
+        let marie = write(
+            "marie-cg-load.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1000,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":2000,"quads":0}"#,
+            ],
+        );
+        let trace = write(
+            "trace-cg-load.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
+            ],
+        );
+        let pairs = |name: &str, lines: &[&str]| {
+            let pc = write(name, lines);
+            let Loaded {
+                pc: pc_frames,
+                marie: marie_frames,
+                anchors,
+            } = load(&pc, &marie, Some(&trace), false).unwrap_or_default();
+            aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default()
+        };
+        let main = |index, us| (index, us, "main".to_owned());
+        assert_eq!(
+            pairs(
+                "pc-cg-load.jsonl",
+                &[
+                    r#"{"ev":"script_call","name":"run"}"#,
+                    r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                    r#"{"ev":"cg_apply","frame":1,"ms":5010,"point":"enter"}"#,
+                    r#"{"ev":"dl_picture","frame":1,"name":"EFFECT$"}"#,
+                    r#"{"ev":"tween_build","frame":1,"ms":5020,"target":"0x2","window":"0x1"}"#,
+                    r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                    r#"{"ev":"dl_picture","frame":2,"name":"data\\picture\\bg\\bg_01.dzi"}"#,
+                    r#"{"ev":"dl_frame","frame":2,"ms":5200}"#,
+                    r#"{"ev":"mask_tick","frame":3,"ms":5300,"start":5290,"progress":0}"#,
+                    r#"{"ev":"dl_frame","frame":3,"ms":5300}"#,
+                ]
+            ),
+            [main(0, 0), main(3, 300_000)]
+        );
+        assert_eq!(
+            pairs(
+                "pc-cg-hide.jsonl",
+                &[
+                    r#"{"ev":"script_call","name":"run"}"#,
+                    r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                    r#"{"ev":"cg_apply","frame":1,"ms":5010,"point":"enter"}"#,
+                    r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                    r#"{"ev":"tween_build","frame":2,"ms":5110,"target":"0x1","window":"0x1"}"#,
+                    r#"{"ev":"dl_frame","frame":2,"ms":5200}"#,
+                    r#"{"ev":"mask_tick","frame":3,"ms":5300,"start":5290,"progress":0}"#,
+                    r#"{"ev":"dl_frame","frame":3,"ms":5300}"#,
+                ]
+            ),
+            [main(0, 0), main(2, 200_000), main(3, 300_000)]
         );
     }
 
