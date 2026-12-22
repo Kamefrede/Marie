@@ -123,6 +123,19 @@ impl Sound {
         Ok(self.feeder.sounds(Channel::Voice))
     }
 
+    /// Hands the mixer a new voice's `volumes`, setting the cut voice aside first when a file `starts`.
+    fn make_way_for_voice(&mut self, starts: bool, volumes: Option<audio::Volumes>) {
+        if !starts {
+            if let Some(volumes) = volumes {
+                self.feeder.set_volumes(volumes);
+            }
+            return;
+        }
+        if self.feeder.set_voice_aside(volumes) {
+            self.set_pending_aside(Channel::Voice, Channel::FadingVoice);
+        }
+    }
+
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
         let stop = matches!(
             command,
@@ -136,7 +149,6 @@ impl Sound {
         if let Audio::Se { cut_ms, .. } = command {
             self.make_way_for_effect(cut_ms);
         }
-        let mut voice_volumes = None;
         let (channel, path, volume, fade) = match command {
             Audio::Volumes(_) => return Ok(()),
             Audio::System(sound) => {
@@ -167,8 +179,9 @@ impl Sound {
             ),
             // A voice plays at full volume after a key wait's cut faded the channel to 0.
             Audio::Voice { name, volumes } => {
-                voice_volumes = volumes;
-                (Channel::Voice, voice_path(&name), Some(1.0), 0)
+                let path = voice_path(&name);
+                self.make_way_for_voice(path.is_some(), volumes);
+                (Channel::Voice, path, Some(1.0), 0)
             }
             Audio::VoiceStop { ms } => (
                 Channel::Voice,
@@ -201,13 +214,6 @@ impl Sound {
         let music = channel == Channel::Bgm;
         if music && path.is_some() && self.feeder.set_music_aside() {
             self.fading = self.bgm.take();
-        }
-        if channel == Channel::Voice && path.is_some() {
-            if self.feeder.set_voice_aside(voice_volumes) {
-                self.set_pending_aside(Channel::Voice, Channel::FadingVoice);
-            }
-        } else if let Some(volumes) = voice_volumes {
-            self.feeder.set_volumes(volumes);
         }
         if stop {
             self.feeder.fade_out(channel, fade);
