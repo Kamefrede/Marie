@@ -219,7 +219,7 @@ pub struct TitleScreen {
     pub over: Option<Button>,
     /// When each button of [`BUTTONS`] entered its state; its animates run from there.
     entered: [Micros; BUTTONS.len()],
-    /// The pictures loaded so far, by path, each as its picture's layer.
+    /// The pictures the last frame asked for and got, by path, each as its picture's layer.
     resident: Vec<(String, Layer)>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
@@ -290,6 +290,8 @@ impl TitleScreen {
                 scene::screen::Paint::Fill(_) => None,
             })
             .collect();
+        // Asked for every frame: an unasked picture may be freed, so no layer outlives the frame that asked for it.
+        self.resident.clear();
         for path in paths {
             if self.resident.iter().any(|(loaded, _)| *loaded == path) {
                 continue;

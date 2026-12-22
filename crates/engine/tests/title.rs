@@ -959,3 +959,55 @@ fn masks_that_load_slowly_are_resident_before_their_sweeps() {
     assert_eq!((count(CENTER1), count(CENTER2)), (2 * 31, 2 * CLOSE_FRAMES));
     assert_eq!(engine.missing_masks, []);
 }
+
+/// Pictures whose textures a budget eviction replaced since: each load of the current generation has its own texture.
+struct Reloaded(u32);
+
+impl Pictures for Reloaded {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Title.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Title.mask(name)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Title.screen(path)
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        let picture = Title.screen_picture(path)?;
+        Ok(picture.map(|picture| Layer {
+            content: Content::Picture(vec![Tile {
+                texture: TextureId(self.0),
+                x: 0,
+                y: 0,
+                width: 256,
+                height: 256,
+                shown: [256, 256],
+            }]),
+            ..picture
+        }))
+    }
+}
+
+#[test]
+fn the_title_draws_the_textures_its_pictures_have_now() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    let mut pictures = Reloaded(100);
+    until_ready(&mut engine, &mut pictures);
+    // The budget freed the pictures and they loaded again, into other textures.
+    pictures.0 = 200;
+    engine.step(&mut Ignore, &mut pictures).unwrap();
+    let title = engine.title.as_ref().unwrap();
+    assert_ne!(title.layers, []);
+    for layer in &title.layers {
+        let Content::Picture(tiles) = &layer.content else {
+            panic!("the title draws pictures");
+        };
+        assert_eq!(tiles[0].texture, TextureId(200), "a freed texture draws");
+    }
+}
