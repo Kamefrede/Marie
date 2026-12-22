@@ -891,11 +891,12 @@ pub enum Audio {
         rise_ms: u32,
     },
     /// The music track starts `src` (`bgm/`) if given, and its play volume moves to `volume` over `fade` seconds
-    /// (see [`Command::Sound`]).
+    /// (see [`Command::Sound`]). With `rise_ms` set, it rises from silence to `volume` over that many ms instead.
     Music {
         src: Option<String>,
         volume: Option<f32>,
         fade: f32,
+        rise_ms: u32,
     },
     /// The music track fades to silence over `fade` seconds, then stops.
     MusicStop { fade: f32 },
@@ -2312,7 +2313,12 @@ impl<'a> Engine<'a> {
                 rise_ms,
             },
             Command::SeStop { ms } => Audio::SeStop { ms },
-            Command::Sound { src, volume, fade } => Audio::Music { src, volume, fade },
+            Command::Sound { src, volume, fade } => Audio::Music {
+                src,
+                volume,
+                fade,
+                rise_ms: 0,
+            },
             Command::MusicStop { fade } => Audio::MusicStop { fade },
             Command::Voice { name } => Audio::Voice { name },
             _ => return true,
@@ -2389,7 +2395,9 @@ impl<'a> Engine<'a> {
     fn play(&mut self, audio: Audio, sink: &mut impl Sink) {
         let (channel, src, volume, fade) = match &audio {
             Audio::Se { src, volume, .. } => ("se", Some(src.as_str()), Some(*volume), None),
-            Audio::Music { src, volume, fade } => ("music", src.as_deref(), *volume, Some(*fade)),
+            Audio::Music {
+                src, volume, fade, ..
+            } => ("music", src.as_deref(), *volume, Some(*fade)),
             Audio::MusicStop { fade } => ("music", None, Some(0.0), Some(*fade)),
             #[expect(
                 clippy::cast_precision_loss,
@@ -2425,6 +2433,7 @@ impl<'a> Engine<'a> {
                         src: Some(title::MUSIC.to_owned()),
                         volume: Some(1.0),
                         fade: 0.0,
+                        rise_ms: 0,
                     },
                     sink,
                 );

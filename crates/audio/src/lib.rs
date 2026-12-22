@@ -208,10 +208,12 @@ struct Lane {
     open: AtomicBool,
     /// Set on start: the mixer neither plays nor counts the channel until the feeder has queued its first samples.
     held: AtomicBool,
-    /// A sequence lock over `target` and `fade_frames`: odd while the feeder writes them.
+    /// A sequence lock over `target`, `fade_frames` and `rise`: odd while the feeder writes them.
     fade_sequence: AtomicU32,
     target: AtomicU32,
     fade_frames: AtomicU32,
+    /// The fade starts from silence rather than from where play volume is.
+    rise: AtomicBool,
 }
 
 impl Lane {
@@ -227,6 +229,7 @@ impl Lane {
             fade_sequence: AtomicU32::new(0),
             target: AtomicU32::new(1.0_f32.to_bits()),
             fade_frames: AtomicU32::new(0),
+            rise: AtomicBool::new(false),
         }
     }
 
@@ -486,11 +489,22 @@ impl Feeder {
     /// Moves `channel`'s play volume to `volume` (1 = the PC's 100) over `frames` output frames, in a straight line.
     /// The gain follows [`pc_gain`] of play volume times the channel's kind volume.
     pub fn fade(&mut self, channel: Channel, volume: f32, frames: u32) {
+        self.set_fade(channel, volume, frames, false);
+    }
+
+    /// Moves `channel`'s play volume from silence to `volume` over `frames` output frames, as the PC's play call fades
+    /// a sound in (`0x64a970`'s fade-in ms), whatever the channel played before.
+    pub fn rise(&mut self, channel: Channel, volume: f32, frames: u32) {
+        self.set_fade(channel, volume, frames, true);
+    }
+
+    fn set_fade(&self, channel: Channel, volume: f32, frames: u32, rise: bool) {
         let lane = self.lane(channel);
         lane.fade_sequence.fetch_add(1, Ordering::Relaxed);
         fence(Ordering::Release);
         lane.target.store(volume.to_bits(), Ordering::Relaxed);
         lane.fade_frames.store(frames, Ordering::Relaxed);
+        lane.rise.store(rise, Ordering::Relaxed);
         lane.fade_sequence.fetch_add(1, Ordering::Release);
     }
 
@@ -623,6 +637,7 @@ impl Track {
         }
         let target = f32::from_bits(lane.target.load(Ordering::Relaxed));
         let frames = lane.fade_frames.load(Ordering::Relaxed);
+        let rise = lane.rise.load(Ordering::Relaxed);
         fence(Ordering::Acquire);
         if lane.fade_sequence.load(Ordering::Relaxed) != sequence {
             return;
@@ -630,6 +645,10 @@ impl Track {
         self.fade_sequence = sequence;
         self.target = target;
         self.fade_left = frames;
+        if rise {
+            self.play = 0.0;
+            self.gain = pc_gain(0.0);
+        }
         if frames == 0 {
             self.play = target;
             self.gain = pc_gain(self.play * self.kind);
@@ -975,6 +994,20 @@ mod tests {
         feeder.fade(Channel::Bgm, 1.0, 2);
         let left: Vec<i16> = mix(&mut mixer, 2).into_iter().step_by(2).collect();
         assert_eq!(left, [5_000, 10_000]);
+    }
+
+    /// The PC's play call fades a new sound in from silence (`0x64a970`'s fade-in ms): a rise starts at 0 even when
+    /// the channel played loud and no grain mixed since.
+    #[test]
+    fn a_rise_starts_from_silence_whatever_played_before() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[10_000; 6]).unwrap();
+        feeder.play(Channel::Bgm);
+        assert_eq!(mix(&mut mixer, 1), [10_000, 10_000]);
+        feeder.rise(Channel::Bgm, 1.0, 4);
+        let left: Vec<i16> = mix(&mut mixer, 5).into_iter().step_by(2).collect();
+        assert_eq!(left, [2_500, 5_000, 7_500, 10_000, 10_000]);
     }
 
     #[test]

@@ -121,11 +121,12 @@ impl Sound {
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
         let stop = matches!(command, Audio::MusicStop { .. } | Audio::SeStop { .. });
         let looping = matches!(command, Audio::Se { looping: true, .. });
-        if let Audio::Se {
-            cut_ms, rise_ms, ..
-        } = command
-        {
-            self.make_way_for_effect(cut_ms, rise_ms);
+        let rises = matches!(
+            command,
+            Audio::Se { rise_ms: 1.., .. } | Audio::Music { rise_ms: 1.., .. }
+        );
+        if let Audio::Se { cut_ms, .. } = command {
+            self.make_way_for_effect(cut_ms);
         }
         let (channel, path, volume, fade) = match command {
             Audio::System(sound) => {
@@ -155,11 +156,20 @@ impl Sound {
                 audio::millis_frames(rise_ms, RATE),
             ),
             Audio::Voice { name } => (Channel::Voice, voice_path(&name), None, 0),
-            Audio::Music { src, volume, fade } => (
+            Audio::Music {
+                src,
+                volume,
+                fade,
+                rise_ms,
+            } => (
                 Channel::Bgm,
                 src.map(|src| format!("data/bgm/{src}.ogg")),
                 volume,
-                audio::fade_frames(fade, RATE),
+                if rise_ms > 0 {
+                    audio::millis_frames(rise_ms, RATE)
+                } else {
+                    audio::fade_frames(fade, RATE)
+                },
             ),
             Audio::MusicStop { fade } => (
                 Channel::Bgm,
@@ -178,39 +188,16 @@ impl Sound {
                 self.bgm = None;
             }
         } else if let Some(volume) = volume {
-            self.feeder.fade(channel, volume, fade);
-        }
-        let mut decoded = 0;
-        if let Some(path) = &path {
-            match self.vfs.lookup(path) {
-                None => self.missing.push(path.clone()),
-                Some(entry) if channel == Channel::Bgm => {
-                    self.feeder.start(Channel::Bgm);
-                    self.bgm = Some(Bgm {
-                        entry,
-                        read: 0,
-                        stream: codec::VorbisStream::new(RATE),
-                    });
-                }
-                Some(entry) => {
-                    let file = whole(&self.vfs, entry)?;
-                    let mut pcm = Vec::new();
-                    let format =
-                        codec::decode_vorbis(&file, RATE, |samples| pcm.extend_from_slice(samples))
-                            .map_err(|error| format!("{path}: {error}"))?;
-                    self.feeder.start(channel);
-                    decoded = pcm.len() / usize::from(format.channels);
-                    self.pending.retain(|pending| pending.channel != channel);
-                    self.pending.push(Pending {
-                        channel,
-                        format,
-                        samples: pcm,
-                        pushed: 0,
-                        looping,
-                    });
-                }
+            if rises {
+                self.feeder.rise(channel, volume, fade);
+            } else {
+                self.feeder.fade(channel, volume, fade);
             }
         }
+        let decoded = match &path {
+            Some(path) => self.open(channel, path, looping)?,
+            None => 0,
+        };
         writeln!(
             self.events,
             "{frame},{},{channel:?},{},{},{fade},{decoded}",
@@ -231,9 +218,42 @@ impl Sound {
         Ok(())
     }
 
+    /// Starts file `path` on `channel`: the music streams, any other sound is decoded whole. Returns the frames
+    /// decoded now.
+    fn open(&mut self, channel: Channel, path: &str, looping: bool) -> Result<usize, String> {
+        let Some(entry) = self.vfs.lookup(path) else {
+            self.missing.push(path.to_owned());
+            return Ok(0);
+        };
+        if channel == Channel::Bgm {
+            self.feeder.start(Channel::Bgm);
+            self.bgm = Some(Bgm {
+                entry,
+                read: 0,
+                stream: codec::VorbisStream::new(RATE),
+            });
+            return Ok(0);
+        }
+        let file = whole(&self.vfs, entry)?;
+        let mut pcm = Vec::new();
+        let format = codec::decode_vorbis(&file, RATE, |samples| pcm.extend_from_slice(samples))
+            .map_err(|error| format!("{path}: {error}"))?;
+        self.feeder.start(channel);
+        let decoded = pcm.len() / usize::from(format.channels);
+        self.pending.retain(|pending| pending.channel != channel);
+        self.pending.push(Pending {
+            channel,
+            format,
+            samples: pcm,
+            pushed: 0,
+            looping,
+        });
+        Ok(decoded)
+    }
+
     /// Readies the `<se>` channel for a new effect: when `cut_ms` is set, the playing effect moves to
-    /// [`Channel::FadingSe`] to fade out under the new one. When `rise_ms` is set, the new effect starts from silence.
-    fn make_way_for_effect(&mut self, cut_ms: u32, rise_ms: u32) {
+    /// [`Channel::FadingSe`] to fade out under the new one.
+    fn make_way_for_effect(&mut self, cut_ms: u32) {
         let set_aside = cut_ms > 0
             && self
                 .feeder
@@ -246,9 +266,6 @@ impl Sound {
                     pending.channel = Channel::FadingSe;
                 }
             }
-        }
-        if rise_ms > 0 {
-            self.feeder.fade(Channel::Se, 0.0, 0);
         }
     }
 

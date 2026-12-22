@@ -340,6 +340,7 @@ fn title_music() -> Audio {
         src: Some("14".into()),
         volume: Some(1.0),
         fade: 0.0,
+        rise_ms: 0,
     }
 }
 

@@ -5,19 +5,19 @@ use saves::Save;
 
 use crate::{Audio, Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 
-/// The PC's load restarts a looping effect through `0x626c90(0x3e8)`: it rises from silence over 1,000 ms, and the
-/// play call (`0x6277d0`) fades what the channel played over 300 ms.
-const EFFECT_RISE_MS: u32 = 1000;
+/// The PC's load restarts the music through `0x6268f0(0x3e8)` and a looping effect through `0x626c90(0x3e8)`: each
+/// rises from silence over 1,000 ms, and the play call (`0x6277d0`) fades what the channel played over 300 ms.
+const LOAD_RISE_MS: u32 = 1000;
 const EFFECT_CUT_MS: u32 = 300;
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
-/// its last file and its play volume where the last fade ends, and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
+/// its last file, and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
 /// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
 /// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. Each filter keeps its last setting. The camera keeps one `<layercamera>` at its last targets until a `<cg>` resets it. A `<shake>`
 /// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
 /// is restored to fade. A looping effect stands until the next effect or `<sestop>`; the load plays it again rising
-/// over [`EFFECT_RISE_MS`], as the PC's load restarts the `<se>` channel's looping effect by number (`0x627070`).
+/// over [`LOAD_RISE_MS`], as the PC's load restarts the `<se>` channel's looping effect by number (`0x627070`).
 pub fn stand(standing: &mut Vec<Command>, command: &Command) {
     let snapped = match command {
         Command::Cg { src, .. } | Command::Movie { src } => {
@@ -74,7 +74,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             rotate,
             ..
         } => fold_camera(standing, *position, *zoom, *rotate),
-        Command::Sound { src, volume, .. } => fold_sound(standing, src.as_ref(), *volume),
+        Command::Sound { src, .. } => fold_sound(standing, src.as_ref()),
         Command::Se { .. } | Command::SeStop { .. } => match fold_effect(standing, command) {
             Some(effect) => effect,
             None => return,
@@ -139,28 +139,24 @@ fn fold_effect(standing: &mut Vec<Command>, command: &Command) -> Option<Command
         volume: *volume,
         looping: true,
         cut_ms: EFFECT_CUT_MS,
-        rise_ms: EFFECT_RISE_MS,
+        rise_ms: LOAD_RISE_MS,
     })
 }
 
-/// Drops the standing `<sound>` and returns one with track `src` at play volume `volume`, or, where those are unset,
-/// what the dropped one had.
-fn fold_sound(standing: &mut Vec<Command>, src: Option<&String>, volume: Option<f32>) -> Command {
-    let mut folded = (src.cloned(), volume);
+/// Drops the standing `<sound>` and returns one with track `src`, or, when that is unset, the dropped one's. No play
+/// volume: the PC's load plays the track at 100 whatever the save holds (`0x6268f0` hands `0x6277d0` a constant 1.0).
+fn fold_sound(standing: &mut Vec<Command>, src: Option<&String>) -> Command {
+    let mut src = src.cloned();
     standing.retain(|kept| {
-        let Command::Sound { src, volume, .. } = kept else {
+        let Command::Sound { src: kept_src, .. } = kept else {
             return true;
         };
-        folded = (
-            folded.0.take().or_else(|| src.clone()),
-            folded.1.or(*volume),
-        );
+        src = src.take().or_else(|| kept_src.clone());
         false
     });
-    let (src, volume) = folded;
     Command::Sound {
         src,
-        volume,
+        volume: None,
         fade: 0.0,
     }
 }
@@ -344,8 +340,25 @@ impl Engine<'_> {
         {
             self.audio.push(Audio::SeStop { ms: 0 });
         }
-        self.restoring = save.scene.len();
-        self.held = save.scene.into();
+        let mut scene = save.scene;
+        // The PC's load restarts the saved track at play volume 100, rising from silence (`0x627070`).
+        scene.retain(|kept| {
+            let Command::Sound { src, .. } = kept else {
+                return true;
+            };
+            stand(&mut self.standing, kept);
+            if let Some(src) = src {
+                self.audio.push(Audio::Music {
+                    src: Some(src.clone()),
+                    volume: Some(1.0),
+                    fade: 0.0,
+                    rise_ms: LOAD_RISE_MS,
+                });
+            }
+            false
+        });
+        self.restoring = scene.len();
+        self.held = scene.into();
         if self.restoring == 0 {
             self.show_restored(frame_time(self.frame));
         }

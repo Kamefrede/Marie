@@ -5,6 +5,7 @@
 use engine::{Audio, Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
+use natives::Command;
 use scene::Layer;
 use trace::{Event, Sink};
 
@@ -122,6 +123,7 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
                 src: Some("b1".into()),
                 volume: Some(0.5),
                 fade: 2.0,
+                rise_ms: 0,
             },
             Audio::Voice { name: "v1".into() },
         ]
@@ -183,6 +185,7 @@ fn messages_140_and_141_start_and_fade_out_music_tracks() {
         src: Some(src.to_owned()),
         volume: Some(volume),
         fade,
+        rise_ms: 0,
     };
     assert_eq!(
         engine.audio,
@@ -217,15 +220,17 @@ fn a_sound_fade_time_with_a_unit_suffix_fades_as_long_as_a_bare_one() {
                 src: None,
                 volume: Some(0.3),
                 fade: 2.0,
+                rise_ms: 0,
             },
             "fade-time='{fade}'"
         );
     }
 }
 
-/// A save keeps the music's play volume where its fade ends, and a load sets it at once.
+/// The PC's load restarts the saved track at play volume 100, rising from silence over 1,000 ms (`0x627070` ->
+/// `0x6268f0(0x3e8)`): a `<sound volume>` before the save is not restored.
 #[test]
-fn a_load_restores_the_musics_play_volume_without_a_fade() {
+fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
     let exec = exec_with("<sound src='b1'>", "<sound volume='0.3' fade-time='5'>");
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let save = loop {
@@ -244,14 +249,35 @@ fn a_load_restores_the_musics_play_volume_without_a_fade() {
         .step(&mut Sounds::default(), &mut NoPictures)
         .unwrap();
 
-    assert!(
-        loaded.audio.contains(&Audio::Music {
+    let music: Vec<_> = loaded
+        .audio
+        .iter()
+        .filter(|command| matches!(command, Audio::Music { .. }))
+        .collect();
+    assert_eq!(
+        music,
+        [&Audio::Music {
             src: Some("b1".into()),
-            volume: Some(0.3),
+            volume: Some(1.0),
             fade: 0.0,
-        }),
-        "{:?}",
-        loaded.audio
+            rise_ms: 1000,
+        }]
+    );
+
+    while loaded.save().is_err() {
+        loaded
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+        assert!(loaded.frame < 120, "no key wait reached after the load");
+    }
+    let saved_again = loaded.save().unwrap();
+    assert!(
+        saved_again
+            .scene
+            .iter()
+            .any(|kept| matches!(kept, Command::Sound { src: Some(src), .. } if src == "b1")),
+        "a save after a load keeps the music: {:?}",
+        saved_again.scene
     );
 }
 
@@ -281,7 +307,9 @@ fn a_track_after_a_fade_out_plays_at_full_play_volume() {
     for command in &engine.audio {
         let music = audio::Channel::Bgm;
         match command {
-            Audio::Music { src, volume, fade } => {
+            Audio::Music {
+                src, volume, fade, ..
+            } => {
                 if let Some(volume) = volume {
                     feeder.fade(music, *volume, audio::fade_frames(*fade, rate));
                 }
@@ -365,10 +393,19 @@ fn play_music(feeder: &mut audio::Feeder, commands: &[Audio], frames: usize) {
     let music = audio::Channel::Bgm;
     for command in commands {
         match command {
-            Audio::Music { src, volume, fade } => {
+            Audio::Music {
+                src,
+                volume,
+                fade,
+                rise_ms,
+            } => {
                 feeder.set_music_aside();
-                if let Some(volume) = volume {
-                    feeder.fade(music, *volume, audio::fade_frames(*fade, rate));
+                match volume {
+                    Some(volume) if *rise_ms > 0 => {
+                        feeder.rise(music, *volume, audio::millis_frames(*rise_ms, rate));
+                    }
+                    Some(volume) => feeder.fade(music, *volume, audio::fade_frames(*fade, rate)),
+                    None => {}
                 }
                 if let Some(src) = src {
                     let level = if src == "07" { 1_000 } else { 10_000 };
@@ -389,7 +426,8 @@ fn play_music(feeder: &mut audio::Feeder, commands: &[Audio], frames: usize) {
 /// `main`: message 140 starts track 7, message 141 fades it out over 3,000 ms, message 140 starts track 9, then a
 /// key wait. As on the PC (sound-volume-6 run 2, overlap-2.txt): track 9 plays at once at play volume 100 while
 /// track 7 runs its own fade to its end under it, and nothing fades track 9. A save there holds track 9 alone, so a
-/// load (both platforms load only at start, into a fresh mixer) starts track 9 with nothing under it.
+/// load (both platforms load only at start, into a fresh mixer) starts track 9 with nothing under it, rising from
+/// silence over 1,000 ms (`0x6268f0(0x3e8)`).
 #[test]
 fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() {
     let exec = exec_with("", "");
@@ -444,12 +482,23 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
         .filter(|command| matches!(command, Audio::Music { .. } | Audio::MusicStop { .. }))
         .cloned()
         .collect();
-    assert_eq!(music, std::slice::from_ref(second));
+    assert_eq!(
+        music,
+        [Audio::Music {
+            src: Some("09".into()),
+            volume: Some(1.0),
+            fade: 0.0,
+            rise_ms: 1_000,
+        }]
+    );
     let (mut feeder, mut mixer) = audio::mixer(1_000, Vec::new(), audio::Volumes::PC);
     play_music(&mut feeder, &music, 5_000);
-    let mut out = vec![0_i16; 200];
+    let mut out = vec![0_i16; 2_200];
     mixer.mix(&mut out);
-    assert!(out.iter().all(|&sample| sample == 2_483));
+    let left: Vec<_> = out.into_iter().step_by(2).collect();
+    assert!(left[0] < 100, "{}", left[0]);
+    assert!(left[..1_000].windows(2).all(|pair| pair[0] <= pair[1]));
+    assert!(left[999..].iter().all(|&sample| sample == 2_483));
 }
 
 /// `main`: message 182(1) then 143(7), 143(150), 182(0), 143(9), then `<se src='s1' loop='true'>` and a key wait. As
