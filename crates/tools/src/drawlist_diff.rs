@@ -176,8 +176,9 @@ fn hex(value: &Value) -> Option<u32> {
 const GLYPH_FILL_SHIFT: f64 = 1.0;
 
 /// How far apart, in each axis, two of one glyph's quads can sit in marie's list: its edge copies sit up to one unit
-/// either side of the fill, one 1280x720 pixel (scene `text::edged`). The next glyph starts further along.
-const GLYPH_EDGE_SPREAD: f64 = 2.0;
+/// either side of the fill, one 1280x720 pixel (scene `text::edged`). The next glyph starts further along. The
+/// list's places are `f32`: 513 to 510.99997 is one such pair.
+const GLYPH_EDGE_SPREAD: f64 = 2.001;
 
 fn floats<const N: usize>(value: &Value) -> Option<[f64; N]> {
     let list = value.as_array()?;

@@ -830,9 +830,9 @@ impl Renderer {
         Ok(())
     }
 
-    /// Asks for the displayed frame scaled on the GPU to `width` x `height` RGBA8, for a save's thumbnail: halved
-    /// twice, each texel one bilinear tap between four, then scaled bilinearly to the size. Within 4.6 of 255 of the
-    /// box mean `saves::slot::Thumbnail::scaled` takes (files-21's frames), and the frame's 2 MB never reach the CPU.
+    /// Asks for the displayed frame scaled on the GPU to `width` x `height` RGBA8, for a save's thumbnail: halved,
+    /// halved again in width, each texel one bilinear tap, then scaled bilinearly to the size. Near the box mean
+    /// `saves::slot::Thumbnail::scaled` takes ([`thumb_sizes`]), and the frame's 2 MB never reach the CPU.
     /// The next [`Renderer::submit`] draws it after its frame; [`Renderer::take_thumbnail`] reads it once a later submit
     /// has waited for the GPU, so no call waits for the thumbnail. Asked again before it is drawn, it is asked once.
     ///
@@ -961,11 +961,12 @@ impl Renderer {
     }
 }
 
-/// Halved twice, then the asked size.
+/// Halved, its width halved again, then the asked size: 213x160 takes from 240x272 within 4.34 of 255 of the box
+/// mean, where a second full halving leaves 136 rows to stretch to 160 (5.16, files-24 `vita-stages.txt`).
 const fn thumb_sizes(width: u32, height: u32) -> [(u32, u32); 3] {
     [
         (WIDTH / 2, HEIGHT / 2),
-        (WIDTH / 4, HEIGHT / 4),
+        (WIDTH / 4, HEIGHT / 2),
         (width, height),
     ]
 }

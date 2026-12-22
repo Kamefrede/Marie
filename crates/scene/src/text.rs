@@ -1350,11 +1350,16 @@ pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
 /// SVG px wide, in the PC's 1280x720 units.
 const BACKLOG_NAME: [i32; 2] = [118, 157];
 const BACKLOG_MESSAGE: [i32; 2] = [275, 869];
-/// An entry's height past its lines: 27 SVG px, and 12 more for the entry of the segment on screen, the last
-/// (backlog-1 run1's `BacklogLayer_UpdateLog`: 64, 101, 138 and 175 for one to four lines, 76 for the last; screens-15:
-/// 150 for its last, three lines). What the 12 is: **unread**.
+/// The name's layout size: the PC's glyphs advance 12, 11, 11, 11 and 16 where the message's 25 px ones advance 15, 14, 14,
+/// 14 and 20 (backlog-10 `pc-open.jsonl`, f3112).
+const BACKLOG_NAME_PPEM: u32 = 20;
+/// An entry's height past its lines, in SVG px (backlog-1 run1's `BacklogLayer_UpdateLog`: 64, 101, 138 and 175 for one to
+/// four lines).
 const BACKLOG_PAST_LINES: i32 = 27;
-const BACKLOG_CURRENT: i32 = 12;
+/// The same for the last entry, whose text ends on the view's bottom: 76 for the two lines of f3112's.
+const BACKLOG_PAST_LAST: i32 = 2;
+/// The `log` view's top and bottom, `config/backlog.svg`: 98 and 573 further.
+const BACKLOG_VIEW: [f32; 2] = [98.0, 671.0];
 /// The backlog's own atlas, 1 MiB: the most distinct glyphs any 32 data4 messages in a row need, every data string's
 /// characters added for the names, fill 59 of its 512 rows (backlog-5 `atlas.txt`, `tools backlog-atlas`).
 const BACKLOG_ATLAS_SIZE: u32 = 512;
@@ -1476,16 +1481,13 @@ impl Backlog {
                 .map_err(|error| format!("backlog entry {index}: {error:?}"))?;
             let mut lines: Vec<i32> = message.iter().map(|record| record.pen[1]).collect();
             lines.dedup();
-            let current = if index + 1 == entries.len() {
-                BACKLOG_CURRENT
+            let past_lines = if index + 1 == entries.len() {
+                BACKLOG_PAST_LAST
             } else {
-                0
+                BACKLOG_PAST_LINES
             };
             let pitch = to_f32_signed(column(BACKLOG_MESSAGE).pitch());
-            let height = pitch.mul_add(
-                to_f32_count(lines.len().max(1)),
-                to_f32_signed(BACKLOG_PAST_LINES + current),
-            );
+            let height = pitch.mul_add(to_f32_count(lines.len().max(1)), to_f32_signed(past_lines));
             self.heights.push(height);
             let name: Vec<Item> = entry
                 .name
@@ -1494,7 +1496,12 @@ impl Backlog {
                 .collect();
             let name = self
                 .typesetter
-                .page(&name, column(BACKLOG_NAME), Align::Top)
+                .page_at(
+                    &name,
+                    column(BACKLOG_NAME),
+                    Align::Top,
+                    label_sizes(BACKLOG_NAME_PPEM),
+                )
                 .map_err(|error| format!("backlog entry {index} name: {error:?}"))?;
             lengths.push(message.len() + name.len());
             records.extend(message);
@@ -1525,10 +1532,17 @@ impl Backlog {
         Ok(&self.heights)
     }
 
-    /// The glyphs of `entries`, stacked from the first one's top at display y `shift`, at opacity `alpha`: no layout and
-    /// no raster.
+    /// The glyphs of `entries`, stacked from the first one's top at display y `shift`, each [`edged`] white over black at
+    /// opacity `alpha` (backlog-13: the PC's backlog glyphs are edge mode 0, fill 0xffffffff, edge 0xff000000, as its
+    /// message text): no layout and no raster. A glyph wholly outside the view is left out, one that reaches in is drawn
+    /// whole: of the line below the view's bottom, the PC's f3130 draws the one glyph that starts above it.
     #[must_use]
     pub fn view(&self, entries: core::ops::Range<usize>, shift: f32, alpha: f32) -> Vec<Quad> {
+        let Some((fill, edge)) = colours([1.0; 3], alpha) else {
+            return Vec::new();
+        };
+        let [view_top, view_bottom] =
+            BACKLOG_VIEW.map(|y| y.mul_add(DISPLAY_SCALE, crate::AREA_TOP));
         let mut top = shift;
         let mut quads = Vec::new();
         for index in entries {
@@ -1536,25 +1550,26 @@ impl Backlog {
             else {
                 break;
             };
-            quads.extend(glyphs.iter().map(|glyph| Quad {
-                corners: glyph.corners.map(|[x, y]| [x, y + top]),
-                colour: [
-                    glyph.colour[0],
-                    glyph.colour[1],
-                    glyph.colour[2],
-                    glyph.colour[3] * alpha,
-                ],
-                ..*glyph
-            }));
+            for glyph in glyphs {
+                let placed = Quad {
+                    corners: glyph.corners.map(|[x, y]| [x, y + top]),
+                    ..*glyph
+                };
+                let [[_, ink_top], .., [_, ink_bottom]] = placed.corners;
+                if ink_bottom <= view_top || ink_top >= view_bottom {
+                    continue;
+                }
+                push_edged(&mut quads, &placed, fill, edge, DISPLAY_SCALE);
+            }
             top = height.mul_add(DISPLAY_SCALE, top);
         }
         quads
     }
 
-    /// The backlog's atlas texture.
+    /// The backlog's atlas texture and the atlas packed into it.
     #[must_use]
-    pub const fn texture(&self) -> TextureId {
-        self.texture
+    pub const fn atlas(&self) -> (TextureId, &glyph::Atlas) {
+        (self.texture, &self.typesetter.atlas)
     }
 }
 

@@ -1149,7 +1149,7 @@ fn name_quad(
     quad: &gfx::Quad,
     white: TextureId,
     names: &HashMap<TextureId, trace::drawlist::Named>,
-    glyphs: &HashMap<(TextureId, [u32; 2]), u32>,
+    glyphs: &GlyphCodes,
 ) -> Option<trace::drawlist::Named> {
     let gfx::Source::Texture(texture) = quad.source else {
         return None;
@@ -1160,19 +1160,23 @@ fn name_quad(
     if let Some(name) = names.get(&texture) {
         return Some(name.clone());
     }
+    let (size, cells) = glyphs.get(&texture)?;
     let cell = [quad.uv[0], quad.uv[1]].map(|uv| {
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "atlas texels, below 2^24"
         )]
-        let texel = (uv * to_f32(scene::text::ATLAS_SIZE)).round() as u32;
+        let texel = (uv * to_f32(*size)).round() as u32;
         texel
     });
-    glyphs
-        .get(&(texture, cell))
+    cells
+        .get(&cell)
         .map(|code| named(format!("glyph:{code}"), None))
 }
+
+/// Each glyph atlas texture's side in texels and its glyphs' code points by cell origin.
+type GlyphCodes = HashMap<TextureId, (u32, HashMap<[u32; 2], u32>)>;
 
 /// Prints and writes, as `change-N.ppm`, the frame each picture change ended on, for the changes that ended by the
 /// frame `engine` last stepped, which drew `list`.
@@ -1408,14 +1412,17 @@ impl TextLog {
         Ok(())
     }
 
-    /// Each glyph the shown text and choice labels sample, by atlas texture and cell origin.
-    fn glyph_codes(&self) -> HashMap<(TextureId, [u32; 2]), u32> {
+    /// Each atlas the shown text, choice labels and backlog sample: its side in texels and its glyphs by cell origin.
+    fn glyph_codes(&self) -> GlyphCodes {
         [self.window.atlas(), self.labels.atlas()]
             .into_iter()
-            .flat_map(|(texture, atlas)| {
-                atlas
+            .chain(self.backlog.as_ref().map(Backlog::atlas))
+            .map(|(texture, atlas)| {
+                let cells = atlas
                     .slots()
-                    .map(move |(key, slot)| ((texture, [slot.x, slot.y]), key.code))
+                    .map(|(key, slot)| ([slot.x, slot.y], key.code))
+                    .collect();
+                (texture, (atlas.size(), cells))
             })
             .collect()
     }
@@ -1862,6 +1869,31 @@ fn cli(mut args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glyph_is_named_by_its_own_atlas_side() {
+        let [white, page, backlog] = [TextureId(1), TextureId(2), TextureId(3)];
+        let glyphs: GlyphCodes = [
+            (page, (256, [([128, 64], 0x41)].into())),
+            (backlog, (512, [([128, 64], 0x42)].into())),
+        ]
+        .into();
+        let quad = |texture, side: f32| gfx::Quad {
+            source: gfx::Source::Texture(texture),
+            uv: [128.0 / side, 64.0 / side, 140.0 / side, 80.0 / side],
+            corners: [[0.0; 2]; 4],
+            colour: [1.0; 4],
+            program: gfx::Program::Texture,
+            blend: gfx::Blend::Alpha,
+            pc_texels: None,
+        };
+        let name = |texture, side| {
+            name_quad(&quad(texture, side), white, &HashMap::new(), &glyphs)
+                .map(|named| named.texture)
+        };
+        assert_eq!(name(page, 256.0).as_deref(), Some("glyph:65"));
+        assert_eq!(name(backlog, 512.0).as_deref(), Some("glyph:66"));
+    }
 
     /// A picture wider and taller than one tile, so a blur that ran per tile would differ at the seams.
     fn picture() -> codec::tiles::Level {

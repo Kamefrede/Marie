@@ -48,19 +48,19 @@ fn text(count: usize, from: u32, pool: u32) -> BacklogText {
 }
 
 #[test]
-fn an_entry_is_27_svg_px_past_its_lines_and_the_current_one_12_more() {
+fn an_entry_is_27_svg_px_past_its_lines_and_the_last_one_2() {
     let Some(mut backlog) = backlog() else {
         return;
     };
     // 34 full-width characters of 25 px fill one line of the 869 px column.
-    let entries: Vec<BacklogText> = [30, 60, 90, 130, 30]
+    let entries: Vec<BacklogText> = [30, 60, 90, 130, 60]
         .iter()
         .map(|&count| text(count, 0, 50))
         .collect();
     let heights = backlog
         .lay_out(&entries, &mut NoRenderer)
         .expect("lays out");
-    // backlog-1 run1: 64, 101, 138, 175 for one to four lines; its last entry, one line, 76.
+    // backlog-1 run1: 64, 101, 138, 175 for one to four lines; f3112's last entry, two lines, 76.
     assert_eq!(heights, [64.0, 101.0, 138.0, 175.0, 76.0]);
 }
 
@@ -80,9 +80,82 @@ fn thirty_two_long_entries_lay_out_once_and_fit_the_atlas() {
         .lay_out(&entries, &mut NoRenderer)
         .expect("lays out");
     let again = start.elapsed();
-    let glyphs = backlog.view(0..32, 0.0, 1.0).len();
+    let glyphs: usize = (0..32)
+        .map(|index| backlog.view(index..index + 1, 100.0, 1.0).len())
+        .sum();
     eprintln!(
         "backlog 32x244 letters, 86 distinct: first {first:?}, unchanged {again:?}, {glyphs} glyphs"
     );
-    assert_eq!(glyphs, 32 * 244);
+    assert_eq!(glyphs, 32 * 244 * 9);
+}
+
+#[test]
+fn each_glyph_is_drawn_as_eight_black_edge_copies_then_its_white_fill() {
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    backlog
+        .lay_out(&[text(3, 0, 50)], &mut NoRenderer)
+        .expect("lays out");
+    let quads = backlog.view(0..1, 100.0, 1.0);
+    // backlog-10 pc-open: every backlog glyph is flags 0x0, fill 0xffffffff, edge 0xff000000.
+    assert_eq!(quads.len(), 3 * 9);
+    for glyph in quads.chunks(9) {
+        let colours: Vec<[u32; 4]> = glyph
+            .iter()
+            .map(|quad| quad.colour.map(f32::to_bits))
+            .collect();
+        let black = [0.0, 0.0, 0.0, 1.0f32].map(f32::to_bits);
+        assert_eq!(colours[..8], [black; 8]);
+        assert_eq!(colours[8], [1.0f32; 4].map(f32::to_bits));
+    }
+}
+
+#[test]
+fn a_name_is_laid_out_at_20_px_beside_its_25_px_message() {
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    let entry = BacklogText {
+        name: Some("\u{3042}".into()),
+        ..text(1, 1, 50)
+    };
+    backlog
+        .lay_out(&[entry], &mut NoRenderer)
+        .expect("lays out");
+    let sizes: Vec<f32> = backlog
+        .view(0..1, 100.0, 1.0)
+        .iter()
+        .skip(8)
+        .step_by(9)
+        .map(|quad| quad.corners[3][1] - quad.corners[0][1])
+        .collect();
+    let [message, name] = sizes[..] else {
+        panic!("{} glyphs", sizes.len());
+    };
+    assert!(
+        (name / message - 0.8).abs() < 0.08,
+        "{name} beside {message}"
+    );
+}
+
+#[test]
+fn a_glyph_that_starts_below_the_view_is_left_out() {
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    backlog
+        .lay_out(&[text(60, 0, 50)], &mut NoRenderer)
+        .expect("lays out");
+    let bottom = 671.0f32.mul_add(0.75, 2.0);
+    let whole = backlog.view(0..1, 100.0, 1.0).len();
+    // The entry's second line starts 49 SVG px below its top.
+    let cut = backlog
+        .view(0..1, 40.0f32.mul_add(-0.75, bottom), 1.0)
+        .len();
+    assert!(
+        cut > 0 && cut < whole,
+        "{cut} of {whole}: the first line alone"
+    );
+    assert_eq!(backlog.view(0..1, bottom, 1.0), []);
 }

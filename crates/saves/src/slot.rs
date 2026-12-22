@@ -10,9 +10,12 @@ const MAGIC: &[u8; 4] = b"MRSH";
 pub const HEAD_VERSION: u32 = 1;
 /// Slots the Save and Load screens page through: 8 pages of 6 (`itemMax: 48`, screens-8).
 pub const SLOTS: u32 = 48;
-/// The slot's thumbnail place on the PC's screen, in SVG px (`item_thumbnl`, `file.svg`).
-pub const THUMB_WIDTH: u16 = 197;
-pub const THUMB_HEIGHT: u16 = 111;
+/// The thumbnail's stored size, the PC's (its config defaults at `0x638ca0`).
+///
+/// The 16:9 frame is squeezed to 4:3, then drawn into the slot's `item_thumbnl` rect. At 960x544 this beats storing
+/// the rect's own 197x111 (files-24).
+pub const THUMB_WIDTH: u16 = 213;
+pub const THUMB_HEIGHT: u16 = 160;
 const THUMB_BYTES: usize = THUMB_WIDTH as usize * THUMB_HEIGHT as usize * 4;
 /// The longest comment a head keeps, in bytes.
 pub const COMMENT_MAX: usize = 256;
@@ -69,13 +72,13 @@ impl Slot {
     }
 }
 
-/// The story's frame without any screen over it, RGBA8, [`THUMB_WIDTH`] × [`THUMB_HEIGHT`]: six are 0.5 MiB.
+/// The story's frame without any screen over it, RGBA8, [`THUMB_WIDTH`] × [`THUMB_HEIGHT`]: six are 0.8 MiB.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thumbnail(pub Vec<u8>);
 
 impl Thumbnail {
     /// A whole RGBA8 frame `width` × `height` averaged down to the thumbnail, each texel the mean of the frame's
-    /// texels it covers. Every platform's capture ends here.
+    /// texels it covers, as the PC's `0x61ba70`. Every platform's capture ends here.
     #[must_use]
     pub fn scaled(width: usize, height: usize, rgba: &[u8]) -> Self {
         let (out_width, out_height) = (usize::from(THUMB_WIDTH), usize::from(THUMB_HEIGHT));
