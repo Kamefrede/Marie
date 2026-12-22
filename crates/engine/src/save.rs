@@ -2,6 +2,7 @@
 
 use natives::{Command, Wait};
 use saves::Save;
+use saves::slot::{self, Head, Slot, Store};
 
 use crate::{Audio, Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 
@@ -274,6 +275,44 @@ fn fold_char(
 }
 
 impl Engine<'_> {
+    /// Saves to `slot` of `store` with no comment, the head's thumbnail the platform's capture of the story's frame
+    /// and its label the script label the script stands in.
+    ///
+    /// # Errors
+    /// When the engine cannot save here, the platform cannot capture, or the store cannot write; the slot's old file
+    /// then stands.
+    pub fn save_slot(&self, store: &mut impl Store, slot: Slot) -> Result<(), String> {
+        let save = self.save()?;
+        let label = self
+            .exec
+            .labels
+            .iter()
+            .enumerate()
+            .filter(|(_, label)| label.offset <= save.vm.ip)
+            .max_by_key(|(_, label)| label.offset)
+            .map_or(0, |(index, _)| u32::try_from(index).unwrap_or(u32::MAX));
+        let head = Head {
+            comment: String::new(),
+            label,
+            thumbnail: store.thumbnail()?,
+        };
+        slot::store(store, slot, &head, &save)
+    }
+
+    /// Continues from `slot` of `store` as [`Engine::load`] does.
+    ///
+    /// # Errors
+    /// When the slot's file is missing, unreadable, newer, or of another script.
+    pub fn load_slot(
+        &mut self,
+        store: &impl Store,
+        slot: Slot,
+        pictures: &mut impl Pictures,
+    ) -> Result<(), String> {
+        let (_, save) = slot::load(store, slot)?;
+        self.load(save, pictures)
+    }
+
     /// The engine as a save, at a key wait or an open choice once the page's segment shows whole: where the PC's save
     /// menu can open, every command the script issued is applied, no transition runs and no text reveals. Of the
     /// reveal only the shown segment's records are kept: the page's records and click pauses follow from its messages.

@@ -718,3 +718,48 @@ fn a_save_mid_change_loads_the_new_picture_alone() {
         Content::Picture(tiles) if tiles[0].texture == STORY
     )));
 }
+
+/// Save to a slot at a key wait, list the page, and load the slot into a fresh engine: it runs on as the unbroken run.
+#[test]
+fn a_slot_saved_lists_and_loads_as_the_unbroken_run() {
+    use saves::slot::{self, Kind, Memory, Slot, State, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
+
+    let exec = exec();
+    let mut unbroken = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut log = Log::default();
+    let mut store = Memory {
+        frame: Some(Thumbnail(vec![
+            7;
+            usize::from(THUMB_WIDTH)
+                * usize::from(THUMB_HEIGHT)
+                * 4
+        ])),
+        ..Memory::default()
+    };
+    let mut events = None;
+    while unbroken.frame < FRAMES {
+        if events.is_none() && unbroken.save_slot(&mut store, Slot::save(7)).is_ok() {
+            events = Some(log.0.len());
+        }
+        let next = unbroken.frame + 1;
+        run(&mut unbroken, &mut log, next);
+    }
+    let events = events.expect("a key wait to save at");
+    let page = slot::page(&store, Kind::Save, 7..13).unwrap();
+    assert!(
+        matches!(&page[0], State::Filled { head, .. } if head.thumbnail == store.frame.clone().unwrap())
+    );
+    assert!(page[1..].iter().all(|state| *state == State::Empty));
+    assert_eq!(
+        slot::newest(&store, Kind::Save).unwrap(),
+        Some(Slot::save(7))
+    );
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded.load_slot(&store, Slot::save(7), &mut Fixed).unwrap();
+    let mut after = Log::default();
+    run(&mut loaded, &mut after, FRAMES + LOAD_FADE_FRAMES);
+    assert_eq!(after.0, log.0[events..]);
+    assert_eq!(loaded.scene.layers.len(), unbroken.scene.layers.len());
+    assert_eq!(shown(loaded.reveal()), shown(unbroken.reveal()));
+}
