@@ -1008,6 +1008,8 @@ pub struct Label {
     pub size: u32,
     /// Left, top, right, bottom of the box in display pixels.
     pub rect: [f32; 4],
+    /// How far a moving screen has moved the box, in display pixels: the glyphs move without a new layout.
+    pub shift: [f32; 2],
     /// The fill colour, each channel 0 to 1.
     pub colour: [f32; 4],
     pub opacity: f32,
@@ -1080,7 +1082,16 @@ impl Labels {
                 continue;
             };
             fill[3] *= alpha;
-            display.extend(edged(glyphs, fill, edge, DISPLAY_SCALE));
+            let moved: Vec<Quad> = glyphs
+                .iter()
+                .map(|glyph| Quad {
+                    corners: glyph
+                        .corners
+                        .map(|[x, y]| [x + label.shift[0], y + label.shift[1]]),
+                    ..*glyph
+                })
+                .collect();
+            display.extend(edged(&moved, fill, edge, DISPLAY_SCALE));
         }
         if self.typesetter.atlas.take_dirty() {
             renderer
@@ -1127,25 +1138,20 @@ impl Labels {
 
 /// The top-left of a line `width` wide at font size `size`, centred in a richtext `widget`, in the widget's pixels.
 ///
-/// The PC centres a block half a size taller than the line, the room for ruby above it, in the widget less 2 px a side,
-/// each half truncated (`text_place` and `text_page` in screens-6 and choice-4 run 1).
+/// The PC centres a block half a size taller than the line, the room for ruby that [`Typesetter::page_at`] too leaves
+/// above it, in the widget less 2 px a side, truncated (`text_place` in screens-6 and choice-4 run 1).
 fn label_pen(widget: [f32; 2], width: f32, size: f32) -> [f32; 2] {
-    let ruby = (size / 2.0).trunc();
-    let [x, y] = [
-        (widget[0].round() - 2.0 - width) / 2.0,
-        (widget[1].round() - 2.0 - size - ruby) / 2.0,
-    ]
-    .map(f32::trunc);
-    [x, y + ruby]
+    let block = [width, size + (size / 2.0).trunc()];
+    [0, 1].map(|axis| ((widget[axis].round() - 2.0 - block[axis]) / 2.0).trunc())
 }
 
-/// A label's sizes at `size`: its bitmaps at the display's scale, and the baseline [`BASELINE`] scaled from
-/// [`LABEL_PPEM`] (**assumed** for any size but 24, the only one drawn so far).
+/// A label's sizes at `size`: its bitmaps at the display's scale, and the page's [`BASELINE`] scaled from its
+/// [`LAYOUT_PPEM`]: 21 at 24, the PC's (screens-6, choice-4 run 1); **assumed** for the other sizes.
 const fn label_sizes(size: u32) -> Sizes {
     Sizes {
         layout_ppem: size,
         draw_ppem: (size * LABEL_DRAW_PPEM).div_ceil(LABEL_PPEM),
-        baseline: BASELINE * size.cast_signed() / LABEL_PPEM.cast_signed(),
+        baseline: BASELINE * size.cast_signed() / LAYOUT_PPEM.cast_signed(),
     }
 }
 
@@ -1224,15 +1230,16 @@ mod tests {
 
     #[test]
     fn a_label_stands_where_the_pc_placed_its_richtexts() {
-        // `text_place` and `text_page`: two options of choice-4 run 1, then screens-6's title and prompt.
+        // `text_place`'s `placed`: two options of choice-4 run 1, then screens-6's title and prompt.
         for (widget, width, pen) in [
-            ([931.0, 69.0], 43.0, [443.0, 27.0]),
-            ([931.0, 69.0], 115.0, [407.0, 27.0]),
-            ([632.0, 176.0], 96.0, [267.0, 81.0]),
-            ([632.0, 176.0], 374.0, [128.0, 81.0]),
+            ([931.0, 69.0], 43.0, [443.0, 15.0]),
+            ([931.0, 69.0], 115.0, [407.0, 15.0]),
+            ([632.0, 176.0], 96.0, [267.0, 69.0]),
+            ([632.0, 176.0], 374.0, [128.0, 69.0]),
         ] {
             assert_eq!(label_pen(widget, width, 24.0), pen);
         }
+        assert_eq!(label_sizes(24).baseline, 21);
     }
 
     /// Needs the game's font, game data kept out of git: `MARIE_GLYPH_FONT` names its `.otf`; skips when unset.

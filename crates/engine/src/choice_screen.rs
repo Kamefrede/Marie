@@ -141,6 +141,7 @@ impl ChoiceScreen {
                     text: text.to_owned(),
                     size,
                     rect,
+                    shift: [0.0; 2],
                     colour,
                     opacity,
                 });

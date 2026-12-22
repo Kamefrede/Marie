@@ -5,13 +5,16 @@ use scene::screen::Paint;
 use scene::text::Label;
 use scene::{Ease, Layer, Micros, Tween};
 
-use crate::dialog::{Buttons, Dialog, to_display};
+use crate::dialog::{Buttons, Dialog, SCALE, to_display};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/messagebox/mb_yesno.svg";
 /// Both fades, open and close (screens-6, frames 1726-1742 and 1946-1961).
 const FADE: Micros = 500_000;
+/// The page units the box rises as it fades in, and sinks again as it fades out: its place is `SLIDE * (1 - alpha)` below
+/// its rest (screens-6, frames 1726-1742 and 1946-1954, within 0.04).
+const SLIDE: f32 = 10.0;
 /// The box sits at the page's origin, as the title does.
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 
@@ -205,6 +208,7 @@ impl YesNo {
         }
         self.resident = resident;
         let alpha = self.alpha(time);
+        let slide = SLIDE * (1.0 - alpha);
         self.labels = placed
             .iter()
             .filter_map(|placed| {
@@ -222,6 +226,7 @@ impl YesNo {
                     text: self.prompt.clone(),
                     size,
                     rect: [left, top, right, bottom],
+                    shift: [0.0, slide * SCALE],
                     colour,
                     opacity: placed.opacity * alpha,
                 })
@@ -235,9 +240,10 @@ impl YesNo {
                 };
                 let path = dialog.picture(href);
                 let (_, picture) = self.resident.iter().find(|(loaded, _)| *loaded == path)?;
+                let [left, top, right, bottom] = placed.rect;
                 Some(layer(
                     placed,
-                    placed.rect,
+                    [left, top + slide, right, bottom + slide],
                     Tween::constant(placed.opacity * alpha),
                     picture.clone(),
                 ))
@@ -314,6 +320,7 @@ mod tests {
                 text: "prompt".to_owned(),
                 size: 24,
                 rect: [left, top, right, bottom],
+                shift: [0.0, 10.0 * (1.0 - yes_no.alpha(time)) * SCALE],
                 colour: [1.0; 4],
                 opacity: yes_no.alpha(time),
             }]
