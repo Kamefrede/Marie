@@ -95,7 +95,8 @@ struct Frame {
     quads: Vec<Quad>,
     /// Marie's DZI files whose tile quads do not tile one rect seamlessly, left per tile.
     unmerged: Vec<String>,
-    /// A PC frame presented while a script call waits for the resource cache ([`RESOURCE_WAIT`]): load, never paired.
+    /// A PC frame presented while a script call waits for the resource cache ([`RESOURCE_WAIT`]) or a tag decodes its
+    /// picture ([`TagLoad`]): load, never paired.
     loading: bool,
 }
 
@@ -150,6 +151,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
                 || line.contains(DIALOG_OPEN)
                 || line.contains(EF_TAG)
                 || line.contains(RESOURCE_WAIT)
+                || (line.contains("\"tag\"") && line.contains(TAG_SRC))
                 || line.contains("\"mask_tick\"")
                 || line.contains("\"label_jump\"")
         })
@@ -168,6 +170,10 @@ const EF_TAG: &str = "<ef src='";
 /// `_ms_message` and `_ms_out` are at one time (window-fade-14: the PC's 10 frames of `ResourceCache_wait 21` at
 /// 127234767-127234914 ms set its empty screen against marie's window fading in at 10,528-10,675 ms).
 const RESOURCE_WAIT: &str = "ResourceCache_wait ";
+/// The attribute naming the picture a PC tag loads.
+const TAG_SRC: &str = " src='";
+/// The tag whose picture load [`TagLoad`] skips.
+const LAYER_TAG: &str = "<layer ";
 /// Marie's `dialog_call` name for [`DIALOG_OPEN`].
 const SET_FOCUS: &str = "setFocus";
 
@@ -372,6 +378,49 @@ fn ef_tag(event: &Value) -> Option<String> {
     Some(format!("<ef {src}>"))
 }
 
+/// The picture a PC `<layer>` tag native is loading, by its `src`. The PC presents frames inside the native while it
+/// decodes the picture, before the picture's `dl_picture`; load time under Wine, not behaviour: marie decodes at once
+/// (window-fade-15: frames 1630-1633 inside `<layer ... src='cut01'>` laid the old scene over marie's cut01 at
+/// 47,664-47,728 ms). The load ends at that picture, a tween build, a mask tick or the next script call. `<cg>` natives
+/// stay compared: they run fades and sweeps before their picture (window-fade-16: 31 and 85 frames of a 300 ms fade
+/// inside `<cg src='black'>`).
+#[derive(Default)]
+struct TagLoad(Option<String>);
+
+impl TagLoad {
+    fn event(&mut self, event: &Value) {
+        match event["ev"].as_str() {
+            Some("tag") if event["source"] == "native" => self.tag(event),
+            Some("dl_picture") => self.picture(event),
+            Some("script_call" | "mask_tick" | "tween_build") => self.0 = None,
+            _ => {}
+        }
+    }
+
+    fn tag(&mut self, event: &Value) {
+        self.0 = event["text"]
+            .as_str()
+            .filter(|text| text.starts_with(LAYER_TAG))
+            .and_then(|text| text.split_once(TAG_SRC))
+            .and_then(|(_, rest)| rest.split_once('\''))
+            .map(|(src, _)| src.to_owned());
+    }
+
+    fn picture(&mut self, event: &Value) {
+        let file = event["name"]
+            .as_str()
+            .and_then(|name| name.rsplit('\\').next())
+            .map(|file| file.rsplit_once('.').map_or(file, |(stem, _)| stem));
+        if self.0.as_deref() == file {
+            self.0 = None;
+        }
+    }
+
+    const fn loading(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 /// A PC script call: its name, the engine time in us it ran at, and the index of the first frame the PC presented after
 /// it. Time alone cannot order a call against the frames: a call that builds tweens is at the last pass's time, the time
 /// of the frame drawn before it.
@@ -430,8 +479,15 @@ impl PcCalls {
             .map(move |(name, frame)| PcCall { name, us, frame })
     }
 
-    fn tween_build(&mut self, us: i64) {
-        let built = self.timed(us);
+    /// A `tween_build`; one whose target is its window is a window fade ([`WINDOW`]).
+    fn tween_build(&mut self, event: &Value) {
+        if event["window"]
+            .as_str()
+            .is_some_and(|window| event["target"] == window)
+        {
+            self.call(WINDOW.to_owned());
+        }
+        let built = self.timed(event["ms"].as_i64().unwrap_or(0) * 1000);
         self.built.extend(built);
     }
 
@@ -523,9 +579,11 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     let mut frames = Vec::new();
     let (pass_lag, reveal) = reveal_clock(&events);
     let mut calls = PcCalls::default();
+    let mut tag_load = TagLoad::default();
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
     for event in events {
         let frame = event["frame"].as_i64().unwrap_or(-1);
+        tag_load.event(&event);
         match event["ev"].as_str() {
             Some("script_call") => calls.call(event["name"].as_str().unwrap_or("").to_owned()),
             Some("log") => {
@@ -562,15 +620,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 draws.entry(frame).or_default().push((event, fill));
             }
             Some("mask_tick") => calls.mask_tick(event["start"].as_i64().unwrap_or(0) * 1000),
-            Some("tween_build") => {
-                if event["window"]
-                    .as_str()
-                    .is_some_and(|window| event["target"] == window)
-                {
-                    calls.call(WINDOW.to_owned());
-                }
-                calls.tween_build(event["ms"].as_i64().unwrap_or(0) * 1000);
-            }
+            Some("tween_build") => calls.tween_build(&event),
             Some("tween_tick") => {
                 let (base, update) = tween_update(&event);
                 updates.extend(update.map(|update| (frame, update)));
@@ -581,7 +631,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 let pass_clock = micros(&event["clock"]).map(|clock| clock + pass_lag);
                 calls.present(present, pass_clock);
                 let us = updates.remove(&frame).unwrap_or(present);
-                frames.push((frame, us, calls.loading));
+                frames.push((frame, us, calls.loading || tag_load.loading()));
             }
             _ => {}
         }
@@ -2150,6 +2200,100 @@ mod tests {
                 main(3, 1_110_000),
                 main(4, 1_000_000)
             ]
+        );
+    }
+
+    /// window-fade-15: the PC presents frames 1630-1633 inside `<layer ... src='cut01'>` while it decodes cut01, before
+    /// cut01's `dl_picture`; those are load and never pair. Frames after the picture's load inside the tag pair, and
+    /// so do a `<layer>` whose native builds a tween before its picture and a `<cg>` whose native fades and sweeps
+    /// (window-fade-16), so a difference there is still reported.
+    #[test]
+    fn frames_inside_a_tag_before_its_picture_loads_do_not_pair() {
+        let marie = write(
+            "marie-tag-load.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1000,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":2000,"quads":0}"#,
+            ],
+        );
+        let trace = write(
+            "trace-tag-load.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
+            ],
+        );
+        let pairs = |name: &str, lines: &[&str]| {
+            let pc = write(name, lines);
+            let Loaded {
+                pc: pc_frames,
+                marie: marie_frames,
+                anchors,
+            } = load(&pc, &marie, Some(&trace), false).unwrap_or_default();
+            aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default()
+        };
+        let main = |index, us| (index, us, "main".to_owned());
+        assert_eq!(
+            pairs(
+                "pc-tag-load.jsonl",
+                &[
+                    r#"{"ev":"script_call","name":"run"}"#,
+                    r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                    r#"{"ev":"tag","source":"native","text":"<layer id='01' opacity='0' src='cut01'>"}"#,
+                    r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                    r#"{"ev":"dl_picture","frame":2,"name":"data\\picture\\event\\mask7.png"}"#,
+                    r#"{"ev":"dl_frame","frame":2,"ms":5200}"#,
+                    r#"{"ev":"dl_picture","frame":3,"name":"data\\picture\\event\\cut01.dzi"}"#,
+                    r#"{"ev":"dl_frame","frame":3,"ms":5300}"#,
+                    r#"{"ev":"dl_frame","frame":4,"ms":5400}"#,
+                ]
+            ),
+            [main(0, 0), main(3, 300_000), main(4, 400_000)]
+        );
+        assert_eq!(
+            pairs(
+                "pc-tag-sweep.jsonl",
+                &[
+                    r#"{"ev":"script_call","name":"run"}"#,
+                    r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                    r#"{"ev":"tag","source":"native","text":"<cg src='black' mask='' time='1000ms'>"}"#,
+                    r#"{"ev":"dl_picture","frame":1,"name":"EFFECT$"}"#,
+                    r#"{"ev":"mask_tick","frame":1,"ms":5100,"start":5090,"progress":0}"#,
+                    r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                    r#"{"ev":"mask_tick","frame":2,"ms":5200,"start":5090,"progress":0.1}"#,
+                    r#"{"ev":"dl_frame","frame":2,"ms":5200}"#,
+                ]
+            ),
+            [main(0, 0), main(1, 100_000), main(2, 200_000)]
+        );
+        assert_eq!(
+            pairs(
+                "pc-tag-tween.jsonl",
+                &[
+                    r#"{"ev":"script_call","name":"run"}"#,
+                    r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                    r#"{"ev":"tag","source":"native","text":"<layer id='01' opacity='0' src='cut01'>"}"#,
+                    r#"{"ev":"tween_build","frame":1,"ms":5050,"target":"0x1"}"#,
+                    r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                    r#"{"ev":"dl_frame","frame":2,"ms":5200}"#,
+                ]
+            ),
+            [main(0, 0), main(1, 100_000), main(2, 200_000)]
+        );
+        assert_eq!(
+            pairs(
+                "pc-tag-cg.jsonl",
+                &[
+                    r#"{"ev":"script_call","name":"run"}"#,
+                    r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                    r#"{"ev":"tag","source":"native","text":"<cg src='black' mask='mask1' time='500ms'>"}"#,
+                    r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                    r#"{"ev":"dl_frame","frame":2,"ms":5200}"#,
+                ]
+            ),
+            [main(0, 0), main(1, 100_000), main(2, 200_000)]
         );
     }
 
