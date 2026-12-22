@@ -376,3 +376,39 @@ fn a_masked_src_wipes_the_new_picture_in_through_its_rule() {
         "the new picture alone, and the script on past the layerwait"
     );
 }
+
+/// A `<cg wipe='shade'>`'s fade starts a PC step after its capture, on the frame the PC takes its first blur step
+/// (script-fixes-39 run 1: frames 2582-2584, alpha 0xff on the first step's frame).
+#[test]
+fn a_shade_fades_from_the_pc_step_after_its_capture() {
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<cg src='q' wipe='shade' time='1000ms'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut pictures = Fixed::default();
+    let shading = |engine: &Engine<'_>| {
+        engine
+            .scene
+            .overlap
+            .as_ref()
+            .is_some_and(|overlap| overlap.blur.is_some())
+    };
+    while !shading(&engine) && engine.frame < 10 {
+        engine.step(&mut Quiet, &mut pictures).unwrap();
+        assert_eq!(engine.run.missing, []);
+    }
+    let overlap = engine
+        .scene
+        .overlap
+        .as_ref()
+        .filter(|_| shading(&engine))
+        .expect("the shade began");
+    assert_eq!(
+        (
+            overlap.progress.start - overlap.captured,
+            overlap.progress.duration
+        ),
+        (1_000_000 / 60, 1_000_000)
+    );
+}

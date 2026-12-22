@@ -3625,8 +3625,11 @@ impl<'a> Engine<'a> {
         } else {
             time
         };
+        // A shade's fade starts on the PC step after its capture, the step that blurs first (script-fixes-39 run 1).
         let start = if hidden > time {
             title_screen::pc_step(hidden, 1)
+        } else if shade {
+            title_screen::pc_step(time, 1)
         } else {
             time
         };
