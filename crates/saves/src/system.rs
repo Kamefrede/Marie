@@ -17,6 +17,11 @@ const READ: &str = "read";
 /// The section of the Config items: a `u32` count, then each key, by the PC's registry name, and its value as the PC's
 /// registry holds it, a string.
 const CONFIG: &str = "config";
+/// The section of the gallery names marked seen, CG variants and movies as the PC's `cgmode.dat` names them: a `u32`
+/// count, then each name.
+const SEEN: &str = "seen";
+/// The section of the scenes seen, each `<scene caption>`'s caption: a `u32` count, then each caption.
+const SCENES: &str = "scenes";
 /// The most a system file may hold: far past what a script's globals take.
 const MAX_LEN: usize = 16 << 20;
 
@@ -28,6 +33,10 @@ pub struct System {
     pub read: Vec<(String, u32)>,
     /// Each Config item the player set, by the PC's key name, with its value as the PC's registry string.
     pub config: Vec<(String, String)>,
+    /// The gallery names the player has seen, in the order first seen: only names the PC's table lists.
+    pub seen: Vec<String>,
+    /// The `<scene caption>` captions the player has passed, in the order first passed.
+    pub scenes: Vec<String>,
     /// Sections this build does not know, in their order, written back as read.
     pub unknown: Vec<(String, Vec<u8>)>,
 }
@@ -66,12 +75,16 @@ impl System {
             put_name(&mut config, key);
             put_name(&mut config, value);
         }
+        let seen = names(&self.seen);
+        let scenes = names(&self.scenes);
         let mut out = MAGIC.to_vec();
         out.extend(VERSION.to_le_bytes());
         let known = [
             (GLOBALS, globals.as_slice()),
             (READ, read.as_slice()),
             (CONFIG, config.as_slice()),
+            (SEEN, seen.as_slice()),
+            (SCENES, scenes.as_slice()),
         ];
         let sections = known.into_iter().chain(
             self.unknown
@@ -120,6 +133,18 @@ impl System {
                 }
                 continue;
             }
+            if name == SEEN || name == SCENES {
+                let mut items = Reader(body);
+                let list = if name == SEEN {
+                    &mut system.seen
+                } else {
+                    &mut system.scenes
+                };
+                for _ in 0..items.len()? {
+                    list.push(items.name()?);
+                }
+                continue;
+            }
             if name != GLOBALS {
                 system.unknown.push((name, body.to_vec()));
                 continue;
@@ -165,6 +190,15 @@ pub fn load(store: &mut impl Store) -> Result<Found, String> {
 /// When the store cannot write it.
 pub fn store(store: &mut impl Store, system: &System) -> Result<(), String> {
     store.write(FILE_NAME, &system.to_bytes())
+}
+
+fn names(list: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_len(&mut out, list.len());
+    for name in list {
+        put_name(&mut out, name);
+    }
+    out
 }
 
 fn put_len(out: &mut Vec<u8>, len: usize) {
@@ -217,6 +251,8 @@ mod tests {
             ],
             read: vec![("start".into(), 12)],
             config: vec![("MessageSpeed".into(), "7".into())],
+            seen: vec!["mv_101".into(), "ev_01a".into()],
+            scenes: vec!["first".into()],
             unknown: vec![("later".into(), vec![9, 9])],
         }
     }

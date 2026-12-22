@@ -1,0 +1,87 @@
+//! The Extra gallery's lists and what the player has seen of them.
+//!
+//! The PC (`0x647d40`) marks a name only when its seen table lists it: every CG variant of `cg.csv` and every movie of
+//! `movie.csv` (`0x67efe0` finds the name first). Ours keeps the names seen in the system file, written with its other
+//! writes and at the first page wait after a new mark, where the PC writes at the mark itself.
+
+use saves::system::System;
+
+pub const CG_LIST: &str = "data/extra/cg.csv";
+pub const MOVIE_LIST: &str = "data/extra/movie.csv";
+/// The movie the title's opening marks (`openDialog("title")` -> `0x571eb0`).
+pub const TITLE_MOVIE: &str = "mv_101";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gallery {
+    /// Each `cg.csv` row's picture variants: the row's first word is its category, not a picture.
+    pub cgs: Vec<Vec<String>>,
+    pub movies: Vec<String>,
+}
+
+impl Gallery {
+    /// The gallery from the text of `cg.csv` and `movie.csv`.
+    #[must_use]
+    pub fn new(cg_csv: &str, movie_csv: &str) -> Self {
+        let cgs = rows(cg_csv)
+            .filter_map(|row| row.split_first().map(|(_, variants)| variants.to_vec()))
+            .filter(|variants| !variants.is_empty())
+            .collect();
+        let movies = rows(movie_csv)
+            .filter_map(|row| row.into_iter().next())
+            .collect();
+        Self { cgs, movies }
+    }
+
+    #[must_use]
+    pub fn lists(&self, name: &str) -> bool {
+        self.movies.iter().any(|movie| movie == name)
+            || self.cgs.iter().flatten().any(|cg| cg == name)
+    }
+}
+
+/// Marks `name` seen when the gallery lists it and it was not seen yet; whether it was new.
+pub fn mark(system: &mut System, gallery: &Gallery, name: &str) -> bool {
+    if system.seen.iter().any(|seen| seen == name) || !gallery.lists(name) {
+        return false;
+    }
+    system.seen.push(name.to_owned());
+    true
+}
+
+/// Marks `caption`'s scene passed, once: the PC appends a caption to `scene.dat` unless it already holds it
+/// (`0x648950`), and an empty one never (`0x648748`). Whether it was new.
+pub fn mark_scene(system: &mut System, caption: &str) -> bool {
+    if caption.is_empty() || system.scenes.iter().any(|scene| scene == caption) {
+        return false;
+    }
+    system.scenes.push(caption.to_owned());
+    true
+}
+
+/// The CG tab's `percent`: the CG variants seen × 100 over every variant of every row, floored, and 1 when at least one
+/// is seen and the floor is 0 (`0x647cc0` over `0x647e00`). Movies do not count.
+#[must_use]
+pub fn percent(system: &System, gallery: &Gallery) -> u32 {
+    let variants = gallery.cgs.iter().flatten();
+    let total = variants.clone().count();
+    let seen = variants.filter(|cg| system.seen.contains(cg)).count();
+    if total == 0 {
+        return 0;
+    }
+    let floor = u32::try_from(seen * 100 / total).unwrap_or(100);
+    if floor == 0 && seen > 0 { 1 } else { floor }
+}
+
+/// Each non-empty line's fields, the empty ones dropped.
+fn rows(csv: &str) -> impl Iterator<Item = Vec<String>> + '_ {
+    csv.trim_start_matches('\u{feff}')
+        .lines()
+        .map(|line| {
+            line.split(',')
+                .map(str::trim)
+                .filter(|field| !field.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|row| !row.is_empty())
+}

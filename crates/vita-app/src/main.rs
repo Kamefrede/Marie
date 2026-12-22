@@ -1911,6 +1911,18 @@ mod vita {
             }
             Err(error) => engine.run.missing.push((0, error)),
         }
+        match (
+            read(&loader.vfs, engine::extra::CG_LIST),
+            read(&loader.vfs, engine::extra::MOVIE_LIST),
+        ) {
+            (Ok(cgs), Ok(movies)) => {
+                engine.run.gallery = engine::extra::Gallery::new(
+                    &String::from_utf8_lossy(&cgs),
+                    &String::from_utf8_lossy(&movies),
+                );
+            }
+            (Err(error), _) | (_, Err(error)) => engine.run.missing.push((0, error)),
+        }
         if engine.load_system(&mut saves::dir::Dir::new(SAVES))? {
             load_global(&mut engine)?;
         }

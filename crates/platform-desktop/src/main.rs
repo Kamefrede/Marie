@@ -1254,6 +1254,18 @@ fn start<'a>(
         }
         Err(error) => engine.run.missing.push((0, error)),
     }
+    match (
+        read(&loader.vfs, engine::extra::CG_LIST),
+        read(&loader.vfs, engine::extra::MOVIE_LIST),
+    ) {
+        (Ok(cgs), Ok(movies)) => {
+            engine.run.gallery = engine::extra::Gallery::new(
+                &String::from_utf8_lossy(&cgs),
+                &String::from_utf8_lossy(&movies),
+            );
+        }
+        (Err(error), _) | (_, Err(error)) => engine.run.missing.push((0, error)),
+    }
     if options.play {
         engine.run.mode = engine::Mode::Play;
     }

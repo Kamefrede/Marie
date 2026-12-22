@@ -172,6 +172,8 @@ pub enum Command {
     },
     /// `<layer parent='back'>` with a movie source: movie `src` becomes the background and plays once.
     Movie { src: String },
+    /// `<scene caption>`: the scene `caption` names is passed, for the Extra scene list (`0x64cef0` -> `0x648730`).
+    Scene { caption: String },
     /// `<layer>`: story layer `id` takes picture `src` if given, and tweens to the given values over `ms`.
     /// Positions are in the 800x600 picture page: page point `center` is drawn at `position`, scaled by `scale`
     /// about it and turned `rotate` degrees clockwise about it (`0x6565c0`). `accel` is the tag's: -1 slows the tweens
@@ -578,12 +580,7 @@ impl<'a> Natives<'a> {
             name,
             attrs: &attrs,
         });
-        let attr = |key| {
-            attrs
-                .iter()
-                .find(|&&(name, _)| name == key)
-                .map(|&(_, value)| value)
-        };
+        let attr = |key| tag::attr(&attrs, key);
         match name {
             "cg" => {
                 let Some(src) = attr("src") else {
@@ -679,6 +676,9 @@ impl<'a> Natives<'a> {
             // The PC stores `enable` as bit 0x2 of [0x7bd640] (`0x64c0ac`), but its one getter (`0x65f960`) masks that
             // bit off for all 8 readers: only the save keeps it, and nothing on screen changes (script-fixes-4).
             "novel" => {}
+            "scene" => self.commands.push(Command::Scene {
+                caption: attr("caption").unwrap_or_default().to_owned(),
+            }),
             _ => self.count(Unknown::Tag(name.to_owned()), sink),
         }
         None

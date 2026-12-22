@@ -10,6 +10,7 @@ pub mod choice_screen;
 pub mod config;
 pub mod config_screen;
 pub mod dialog;
+pub mod extra;
 pub mod file_screen;
 pub mod menu;
 pub mod message_window;
@@ -1047,8 +1048,13 @@ pub struct Run {
     pub(crate) system: saves::system::System,
     /// A save, a scenario's end or the title's opening asks the next [`Engine::file_io`] to write the system file.
     pub(crate) system_due: bool,
+    /// A gallery mark not yet written: the first page wait outside a skip writes it, so no moving frame pays the write.
+    seen_due: bool,
     /// The boot could not read the system file: it is not written this run.
     pub(crate) system_unread: bool,
+    /// The Extra gallery's lists, `cg.csv` and `movie.csv`: set by the platform before the first step. Empty: nothing
+    /// is marked seen.
+    pub gallery: extra::Gallery,
     /// The segments read, for the backlog. A load keeps it, as the PC's load never clears its ring and no save holds it
     /// (static read: nothing `0x638610` calls reaches `0x652850`).
     pub backlog: backlog::Backlog,
@@ -1571,6 +1577,7 @@ impl<'a> Engine<'a> {
     /// # Errors
     /// When the store cannot write it; the old file then stands.
     pub fn store_system(&mut self, store: &mut impl saves::slot::Store) -> Result<(), String> {
+        self.run.seen_due = false;
         if self.run.system_unread {
             return Ok(());
         }
@@ -2602,6 +2609,9 @@ impl<'a> Engine<'a> {
         store: &mut impl saves::slot::Store,
         pictures: &mut impl Pictures,
     ) -> Result<(), String> {
+        if self.run.seen_due && self.rest == Some(Wait::Key) && !self.skip.on {
+            self.run.system_due = true;
+        }
         if std::mem::take(&mut self.run.system_due)
             && let Err(error) = self.store_system(store)
         {
@@ -3295,6 +3305,7 @@ impl<'a> Engine<'a> {
                 | Command::Sound { .. }
                 | Command::MusicStop { .. }
                 | Command::Voice { .. }
+                | Command::Scene { .. }
                 | Command::Speaker { .. } => {
                     requested -= 1;
                     continue;
@@ -4331,6 +4342,7 @@ impl<'a> Engine<'a> {
                 self.dialog_sweep = Some(Sweep::close_at(logo.close()));
             } else {
                 self.run.system_due = true;
+                extra::mark(&mut self.run.system, &self.run.gallery, extra::TITLE_MOVIE);
                 self.title = Some(TitleScreen::new(
                     logo.end,
                     self.flag("g_ex"),
@@ -4472,6 +4484,7 @@ impl<'a> Engine<'a> {
                 self.speaker = Some(name.clone());
                 true
             }
+            Command::Scene { .. } => true,
             Command::MessageClear => {
                 self.clear_page();
                 true
@@ -4516,6 +4529,9 @@ impl<'a> Engine<'a> {
             self.held_since.get_or_insert(self.frame);
             return false;
         }
+        if self.restoring == 0 {
+            self.mark_seen(&command);
+        }
         save::stand(&mut self.standing, &command);
         self.trace_missing(counts, sink);
         self.held.pop_front();
@@ -4553,6 +4569,23 @@ impl<'a> Engine<'a> {
                 start: overlap.progress.start,
             });
         }
+    }
+
+    /// Marks what `command` shows in the Extra gallery, as the PC's `<cg>`, layer and movie handlers do at their `src`
+    /// (`0x659db0`, `0x51d6f0`, `0x64ca30` -> `0x647d40`), and the scene a `<scene caption>` passes. A skipped page
+    /// marks too: the PC's mark has no skip test. A load's replay of what stood marks nothing, as it runs no tag.
+    fn mark_seen(&mut self, command: &Command) {
+        let new = match command {
+            Command::Cg { src, .. }
+            | Command::Movie { src }
+            | Command::Layer {
+                src: Some(natives::LayerSource::Picture(src)),
+                ..
+            } => extra::mark(&mut self.run.system, &self.run.gallery, src),
+            Command::Scene { caption } => extra::mark_scene(&mut self.run.system, caption),
+            _ => false,
+        };
+        self.run.seen_due |= new;
     }
 
     /// Records `command`, applied `frames` frames after it was first refused, as a late start.
@@ -4596,6 +4629,7 @@ impl<'a> Engine<'a> {
             | Command::Sound { .. }
             | Command::MusicStop { .. }
             | Command::Voice { .. }
+            | Command::Scene { .. }
             | Command::Speaker { .. } => {}
         }
     }
