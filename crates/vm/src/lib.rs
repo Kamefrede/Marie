@@ -180,7 +180,7 @@ impl<'a> Vm<'a> {
 
     /// Where the script runs.
     #[must_use]
-    pub fn ip(&self) -> u32 {
+    pub const fn ip(&self) -> u32 {
         self.ip
     }
 

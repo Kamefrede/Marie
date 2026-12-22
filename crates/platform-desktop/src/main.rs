@@ -1030,13 +1030,7 @@ fn run(
         write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
         write_shots(options, frame, &at_lists, &mut loader.renderer, out)?;
     };
-    if let Err(error) = engine.store_system(&mut store) {
-        let frame = engine.frame;
-        engine
-            .run
-            .missing
-            .push((frame, format!("system file: {error}")));
-    }
+    engine.close_system(&mut store);
     keep_last_page(&mut engine);
     text.pages(&exec, &mut engine.pages)?;
     writer.finish().map_err(|error| error.to_string())?;

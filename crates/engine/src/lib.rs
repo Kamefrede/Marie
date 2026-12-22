@@ -1442,6 +1442,16 @@ impl<'a> Engine<'a> {
         saves::system::store(store, &self.run.system)
     }
 
+    /// The run's last write of the system file: a failure is logged in [`Run::missing`], and the run still ends
+    /// cleanly.
+    pub fn close_system(&mut self, store: &mut impl saves::slot::Store) {
+        if let Err(error) = self.store_system(store) {
+            self.run
+                .missing
+                .push((self.frame, format!("system file: {error}")));
+        }
+    }
+
     /// The script's global `name`, as `global.dat` and the system file carry them: class 3 but `s_scene`.
     fn system_global(&self, name: &str) -> Option<&format::exec::Variable> {
         self.exec

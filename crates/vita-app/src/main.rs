@@ -1533,7 +1533,7 @@ mod vita {
 
     impl Player {
         /// Whether R, the skip button, is down at the last sample.
-        fn skip_held(&self) -> bool {
+        const fn skip_held(&self) -> bool {
             self.last.buttons.has(Buttons::R)
         }
     }
@@ -1978,13 +1978,7 @@ mod vita {
                 write_ended_changes(&mut changes, &mut ppms, frame, &engine, &mut loader, &list)?;
             }
         };
-        if let Err(error) = engine.store_system(&mut store) {
-            let frame = engine.frame;
-            engine
-                .run
-                .missing
-                .push((frame, format!("system file: {error}")));
-        }
+        engine.close_system(&mut store);
         writer
             .finish()
             .and_then(|mut out| out.flush())
