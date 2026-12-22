@@ -953,3 +953,13 @@ choice by itself (message 117 at 29353 ms; a 60 s proof run before it: 28755 ms)
 | Save tab (51982) | no slide and no 500 ms tween: the Save page shows on the next frame, and on the page Load showed (`Save 7`-`12` opened at 52083), not page 1 |
 | The menu's second Load (69006) | opens on page 2, the page last shown |
 | What else moves on next (files-17, from files-15's grabs 1982-1985) | the page dots turn on the turn's first frame (7.6 of 255 from 1982 to 1983, 0.00 after): no slide, no fade; the top bar and the prev arrow stay (0.00); the next arrow's box changes on the slide's two frames only (11.2), where the entering page crosses it; the slot area moves on each of the three frames (30.0, 22.9, 13.4). The pointer sat on next, so no slot cursor showed: whether the cursor slides is still unread (`files-17/turn-next-regions.txt`) |
+
+## Load's and Save's arrows, a second run (files-17 run 1, r_1_1_b, clock 1, save tree f17, `GRAB=clicks:30`)
+
+| Question | Seen |
+|---|---|
+| Prev's side (Load, page 3 to 2, 49542 ms) | from the left: shift -152, -29, -6, 0 px at 140, 250, 364, 425 ms (1280-wide grab), the mirror of next (`files-17/turn-prev-shift.txt`) |
+| A click inside a slide (next at 46540, next again at 46695) | taken: page 3's six files are read at 46778 and a new pair of tweens starts at 46792; the page lands on 3 (`files-17/run1-events.txt`) |
+| Save's next on page 8 (59551) | does nothing: no file read, no tween (the dot 8 at 57553 read files 43-48) |
+| Save's tab, then the Load tab (52054, 62078) | each keeps the page shown (page 2, then page 8) |
+| Save's prev on page 1, Load reopened from the menu, the auto page, a load of the auto save | **unread**: the dot 1 click (402,569 at 53552) turned no page; the right click at 65580 left the menu, so the later Load, auto tab and slot clicks read no file |
