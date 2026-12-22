@@ -1046,6 +1046,7 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
             std::thread::sleep(HOLD);
             let ok = pressed & send(window, up, 0, position);
             set_held(button, false);
+            crate::grab::clicked(*right, crate::reveal::frames());
             trace::event(&format!("{head},\"action\":\"{name}\",{place},\"ok\":{ok}"));
         }
         Action::Drag { from, to } => {

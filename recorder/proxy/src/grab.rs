@@ -3,7 +3,8 @@
 //! `MARIE_RECORDER_GRAB` picks the Presents: `mask` grabs every frame in which the mask update (`mask.rs`) ran, and
 //! `<first>-<last>` grabs that range of frame numbers (Presents so far, as every event's `frame`), and `filter:<n>` grabs
 //! `n` frames from the first load of a filtered picture (`name.dzi@filter`, `drawlist/texture.rs`), whose frame number
-//! moves from run to run, and `shade:<n>` grabs `n` frames from the first `<cg wipe='shade'>` tag. Each grab copies the
+//! moves from run to run, and `shade:<n>` grabs `n` frames from the first `<cg wipe='shade'>` tag, and `clicks:<n>` grabs `n` frames from each click
+//! posted once a right click was (the menu's screens, not the story's page clicks). Each grab copies the
 //! back buffer before `Present` (`GetRenderTargetData` into one system-memory surface) and writes it as a binary PPM
 //! `frame-<n>.ppm` under `MARIE_RECORDER_GRAB_DIR`, then logs a `grab` event with its result.
 #![allow(unsafe_code)]
@@ -51,6 +52,7 @@ enum Pick {
     Frames(u32, u32),
     Filtered(u32),
     Shade(u32),
+    Clicks(u32),
 }
 
 static PICK: OnceLock<Option<Pick>> = OnceLock::new();
@@ -63,6 +65,10 @@ static SURFACE: AtomicUsize = AtomicUsize::new(0);
 static FILTERED_FROM: AtomicU32 = AtomicU32::new(0);
 /// The frame of the first shade tag, 0 before it.
 static SHADE_FROM: AtomicU32 = AtomicU32::new(0);
+/// A right click was posted.
+static RIGHT_CLICKED: AtomicBool = AtomicBool::new(false);
+/// The frame of the last click since a right click, 0 before it.
+static CLICKED_AT: AtomicU32 = AtomicU32::new(0);
 
 fn pick() -> Option<&'static Pick> {
     PICK.get_or_init(|| {
@@ -72,6 +78,9 @@ fn pick() -> Option<&'static Pick> {
         }
         if let Some(count) = value.strip_prefix("shade:") {
             return Some(Pick::Shade(count.parse().ok()?));
+        }
+        if let Some(count) = value.strip_prefix("clicks:") {
+            return Some(Pick::Clicks(count.parse().ok()?));
         }
         if let Some(count) = value.strip_prefix("filter:") {
             return Some(Pick::Filtered(count.parse().ok()?));
@@ -99,6 +108,16 @@ pub fn tag_ran(text: &str, frame: u32) {
     }
 }
 
+/// The input plan posted a click in `frame`, `right` for the right button.
+pub fn clicked(right: bool, frame: u32) {
+    if right {
+        RIGHT_CLICKED.store(true, Ordering::Relaxed);
+    }
+    if RIGHT_CLICKED.load(Ordering::Relaxed) {
+        CLICKED_AT.store(frame.max(1), Ordering::Relaxed);
+    }
+}
+
 /// Before `Present` on `device`: grabs the back buffer when this frame is picked.
 pub fn before_present(device: *mut c_void) {
     let ticked = MASK_TICKED.swap(false, Ordering::Relaxed);
@@ -113,6 +132,10 @@ pub fn before_present(device: *mut c_void) {
         }
         Some(Pick::Shade(count)) => {
             let from = SHADE_FROM.load(Ordering::Relaxed);
+            from != 0 && (from..from + count).contains(&frame)
+        }
+        Some(Pick::Clicks(count)) => {
+            let from = CLICKED_AT.load(Ordering::Relaxed);
             from != 0 && (from..from + count).contains(&frame)
         }
     };
