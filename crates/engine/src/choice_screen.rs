@@ -32,6 +32,10 @@ const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// run 2: the option windows' alpha 0.987, 0.999, 1 at 308, 448 and 608 ms of a 500 ms `0x63f860` tween). Shown, the
 /// option pictures and text draw at alpha 1: `MessageOpacity` does not reach them.
 const FADE_SECONDS: f32 = 0.5;
+/// After a pick the options fade out on easeOutExpo over 0.5 s, the picked one focused, and the script waits for the
+/// fade's end (choice-6, PC frames 4479-4483: tween `0x63f860` 0 to 500 ms, every option at alpha 0.7576 20 ms in;
+/// `System_GetResult` runs only after the pass 676 ms in).
+const ANSWER_FADE_FRAMES: u64 = 15;
 
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
@@ -46,6 +50,8 @@ pub struct ChoiceScreen {
     entered: Vec<((bool, bool), u64)>,
     /// The frame the options were first drawn on; their fade in runs from the frame before.
     shown: Option<u64>,
+    /// The answered choice's option texts, the picked option and the frame of the pick; its fade out runs from there.
+    answered: Option<(Vec<String>, usize, u64)>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
@@ -94,7 +100,7 @@ impl ChoiceScreen {
             return &self.layers;
         };
         let shown = self.shown.unwrap_or(frame);
-        let opacity = fade_in(to_f32(frame + 1 - shown) / FPS);
+        let opacity = fade_in(to_f32(frame + 1 - shown) / FPS) * self.fade_out(frame);
         for (index, (&text, &((focused, over), since))) in
             texts.iter().zip(&self.entered).enumerate()
         {
@@ -150,7 +156,28 @@ impl ChoiceScreen {
     /// Forgets the drawn choice, so the next one fades in from its own first frame.
     pub fn close(&mut self) {
         self.shown = None;
+        self.answered = None;
         self.labels.clear();
+    }
+
+    /// Starts the fade out of a choice of `texts` answered with option `picked` on `frame`.
+    pub fn answer(&mut self, texts: Vec<String>, picked: usize, frame: u64) {
+        self.answered = Some((texts, picked, frame));
+    }
+
+    /// The answered choice's texts and picked option while its fade out runs on `frame`.
+    #[must_use]
+    pub fn closing(&self, frame: u64) -> Option<(Vec<String>, usize)> {
+        let (texts, picked, at) = self.answered.as_ref()?;
+        (frame < at + ANSWER_FADE_FRAMES).then(|| (texts.clone(), *picked))
+    }
+
+    /// The options' alpha factor on `frame` from the answer's fade out, 1 before any answer.
+    fn fade_out(&self, frame: u64) -> f32 {
+        self.answered.as_ref().map_or(1.0, |&(_, _, at)| {
+            let seconds = to_f32(frame.saturating_sub(at)) / FPS;
+            1.0 - fade_in(seconds)
+        })
     }
 
     /// The option of a choice of `count` whose button holds display point `x`, `y`.
@@ -213,6 +240,22 @@ mod tests {
                 "{seconds} s: {got} vs the PC's {pc}"
             );
         }
+    }
+
+    #[test]
+    fn answered_options_fade_out_on_the_pcs_out_expo() {
+        let mut screen = ChoiceScreen::default();
+        screen.answer(vec!["a".into(), "b".into()], 1, 100);
+        // PC frame 4481: every option window at 0.7576, 20 ms into the fade.
+        let pc = 1.0 - fade_in(0.020);
+        assert!((pc - 0.7576).abs() < 1e-3, "{pc}");
+        assert!(
+            (screen.fade_out(100) - 1.0).abs() < f32::EPSILON,
+            "the pick's frame draws whole"
+        );
+        assert!(screen.fade_out(101) < 0.65, "{}", screen.fade_out(101));
+        assert!(screen.closing(114).is_some());
+        assert_eq!(screen.closing(115), None, "the fade ends 0.5 s on");
     }
 
     #[test]

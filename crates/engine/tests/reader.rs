@@ -141,7 +141,9 @@ fn play_mode_holds_a_key_wait_until_the_reader_advances_and_the_cursor_picks() {
     );
     engine.input(Input::Confirm, &mut picks).unwrap();
     assert_eq!(picks.0, [(3, 2)]);
-    steps(&mut engine, &mut picks, 3);
+    steps(&mut engine, &mut picks, 15);
+    assert_eq!(engine.page, [7], "the options' fade out holds the script");
+    steps(&mut engine, &mut picks, 1);
     assert_eq!(engine.page, [7, 8]);
 }
 

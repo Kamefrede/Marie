@@ -909,12 +909,25 @@ impl<'a> Engine<'a> {
         self.natives.unanswered.as_deref()
     }
 
-    /// Answers the open choice with option `picked`, as the player's pick does; the script resumes on the next frame.
+    /// Answers the open choice with option `picked`, as the player's pick does: the options fade out with `picked`
+    /// focused, and the script resumes once the fade ends, 0.5 s on.
     ///
     /// # Errors
     /// When no choice is open or `picked` is not one of its enabled options.
     pub fn answer(&mut self, picked: u32, sink: &mut impl Sink) -> Result<(), String> {
+        let index = self
+            .choice()
+            .and_then(|enabled| enabled.iter().position(|&option| option == picked));
+        let texts = self
+            .natives
+            .unanswered_texts()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let value = self.natives.answer(picked, sink)?;
+        if let Some(index) = index {
+            self.choice_screen.answer(texts, index, self.frame);
+        }
         self.choice_focus = None;
         self.choice_screen.over = None;
         self.vm.set_result(value).map_err(|error| error.to_string())
@@ -1048,6 +1061,7 @@ impl<'a> Engine<'a> {
             self.dialog_sweep = None;
         }
         let waiting = self.choice().is_some()
+            || self.choice_screen.closing(self.frame).is_some()
             || self.logo.is_some()
             || self.dialog_sweep.is_some()
             || self.title.is_some()
@@ -1182,6 +1196,16 @@ impl<'a> Engine<'a> {
                 self.frame,
                 &texts,
                 self.choice_focus,
+                pictures,
+                &mut self.missing,
+            );
+            self.scene.layers.extend_from_slice(shown);
+        } else if let Some((texts, picked)) = self.choice_screen.closing(self.frame) {
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let shown = self.choice_screen.draw(
+                self.frame,
+                &texts,
+                Some(picked),
                 pictures,
                 &mut self.missing,
             );

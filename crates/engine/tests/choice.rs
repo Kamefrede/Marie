@@ -116,7 +116,7 @@ fn exec() -> Exec {
 fn run_to_end(engine: &mut Engine<'_>, log: &mut Log) {
     while engine.end.is_none() {
         engine.step(log, &mut None_).unwrap();
-        assert!(engine.frame < 10, "the script ends");
+        assert!(engine.frame < 30, "the script ends");
     }
 }
 
@@ -139,6 +139,20 @@ fn the_script_waits_at_a_choice_and_takes_the_picked_branch() {
         assert!(log.0.is_empty(), "the script holds at the choice");
         engine.answer(picked, &mut log).unwrap();
         assert_eq!(engine.choice(), None);
+        let answered = engine.frame;
+        // The PC holds the script until the options' 0.5 s fade out has run.
+        while log.0.len() < 2 {
+            assert!(
+                engine.frame <= answered + 15,
+                "the branch runs no earlier than the fade's end"
+            );
+            engine.step(&mut log, &mut None_).unwrap();
+        }
+        assert_eq!(
+            engine.frame - 1,
+            answered + 15,
+            "the branch runs as the fade ends"
+        );
         run_to_end(&mut engine, &mut log);
         assert_eq!(log.0, [format!("choice {picked} of 3"), tag.to_owned()]);
     }

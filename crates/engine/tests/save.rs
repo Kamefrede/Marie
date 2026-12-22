@@ -172,7 +172,8 @@ fn exec() -> Exec {
     }
 }
 
-const FRAMES: u64 = 48;
+/// Long enough for the unbroken run to pass the choice's 0.5 s answer fade and reach the script's end.
+const FRAMES: u64 = 63;
 /// The window's 0.3 s show fade on a load, in 30 fps frames: the loaded run trails the unbroken one by it.
 const LOAD_FADE_FRAMES: u64 = 9;
 
