@@ -297,7 +297,9 @@ the PC's byte as crossfades do (`effect-alpha.py`).
 A masked change's two `EFFECT_overlap` draws take `1 - mask` in texture stage 0 and add (`ADD`) or subtract (`SUBTRACT`)
 `TFACTOR` in stage 1: the diff reads that signed byte and the stage 0 texture's mask file, and marie's sweep from its
 `mask_weight` and `mask` programs and the mask its capture pass last drew; both compare (layer-camera-16, r_6_6_i at
-102,200 ms, mask4: 146 of 146 ticked frames equal). The PC can draw a change for frames before its first `mask_tick`, at
+102,200 ms, mask4: 146 of 146 ticked frames equal). Every `--at-ms` time inside the frame that takes a capture carries that
+frame's capture pass: marie's scene draws it only at the frame's own time, which an off-grid time never equals, so the
+diff named the slot's earlier mask (layer-camera-19, r_6_6_i at 126,066 ms: mask7 vs center1 on 2 x 197 frames -> 0). The PC can draw a change for frames before its first `mask_tick`, at
 sweep 255: those frames load the new picture, and the diff never pairs them (layer-camera-17).
 A `<cg>` that hides the window starts its change 305 to 318 ms after the hide's base on the PC (7 changes of r_6_6_i and
 re_9_9_f, mean 311.4): 5 to 18 ms after the 300 ms hide ends. Marie starts it one 30 fps frame after the end, 333.3 ms in

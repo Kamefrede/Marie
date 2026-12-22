@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
 
-use gfx::{DrawList, Quad, Source, Target, TextureId};
+use gfx::{DrawList, Pass, Quad, Source, Target, TextureId};
 use scene::Scene;
 
 /// What a frame drew, and how to draw its scene and its page text at a record's time and two passes before.
@@ -131,6 +131,20 @@ impl Recorder {
             }
             let scene = (shown.scene_at)(time, prev, prevprev);
             let mut at = scene.frame(time);
+            // The scene captures only at the frame's own time, which a time inside the frame never equals: the
+            // capture the frame took is in the screen the time shows, and names the transition's mask.
+            let taken: Vec<Pass> = shown
+                .list
+                .passes
+                .iter()
+                .filter(|pass| {
+                    pass.target != Target::Display
+                        && !at.passes.iter().any(|drawn| drawn.target == pass.target)
+                })
+                .cloned()
+                .collect();
+            let display_at = at.passes.len().saturating_sub(1);
+            at.passes.splice(display_at..display_at, taken);
             if let Some(display) = at
                 .passes
                 .iter_mut()
@@ -260,5 +274,72 @@ mod tests {
             vec![[40_000, 30_000, 20_000], [50_000, 40_000, 30_000]]
         );
         assert_eq!(*revealed.borrow(), vec![36_000, 46_000]);
+    }
+
+    /// A masked change captured on frame 3782 of `r_6_6_i` (126,066.666 ms): the times inside that frame are not its
+    /// frame time, and each list still holds the capture and its mask, as the screen the time shows does.
+    #[test]
+    fn a_time_inside_a_capturing_frame_keeps_the_capture() {
+        let path = std::env::temp_dir().join(format!(
+            "marie-drawlist-capture-{}.jsonl",
+            std::process::id()
+        ));
+        let frame_time = engine::frame_time(3782);
+        let mask = scene::Mask {
+            texture: TextureId(9),
+            size: [1024, 512],
+        };
+        let mut scene = Scene {
+            white: TextureId(0),
+            layers: Vec::new(),
+            window: Vec::new(),
+            overlap: None,
+            effect: None,
+        };
+        scene.begin_overlap(
+            frame_time,
+            frame_time,
+            1_000_000,
+            gfx::CaptureSlot(0),
+            Some(mask),
+        );
+        let list = scene.frame(frame_time);
+        let shown = Shown {
+            list: &list,
+            scene_quads: 0,
+            window_quads: 0,
+            scene_at: |_, _, _| scene.clone(),
+            window_at: |_, _, _| Vec::new(),
+        };
+        let inside = frame_time + 1000;
+        let mut recorder = Recorder::new(&path, vec![[inside, inside, inside, inside]]).unwrap();
+
+        let written = recorder
+            .frame(3782, &shown, |_, _, _| Ok(None), |_| None)
+            .unwrap();
+        recorder.finish().unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let [(_, at)] = written.as_slice() else {
+            panic!("one list: {written:?}");
+        };
+        let captures: Vec<_> = at
+            .passes
+            .iter()
+            .filter(|pass| pass.target == Target::Capture(gfx::CaptureSlot(0)))
+            .collect();
+        let [capture] = captures.as_slice() else {
+            panic!("one capture pass: {:?}", at.passes);
+        };
+        assert!(
+            capture
+                .quads
+                .iter()
+                .any(|quad| quad.source == Source::Texture(mask.texture))
+        );
+        assert_eq!(
+            at.passes.last().map(|pass| pass.target),
+            Some(Target::Display)
+        );
     }
 }
