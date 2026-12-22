@@ -112,6 +112,15 @@ fn main() {
     );
     assert_near(pixel(&half, 100, 8), [255, 0, 0], "background outside");
 
+    for step in 0..=20 {
+        let frame = draw(FADE * step / 20);
+        assert_eq!(
+            pixel(&frame, 8, 8)[0],
+            0,
+            "the background never shows where both pictures cover it, step {step}"
+        );
+    }
+
     let end = draw(FADE);
     assert_near(pixel(&end, 8, 8), [0, 0, 255], "one at p 1");
     assert_near(pixel(&end, 40, 8), [0, 255, 0], "two at p 1");

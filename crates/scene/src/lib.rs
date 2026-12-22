@@ -615,19 +615,16 @@ fn layer_quads(
 /// premultiplied and weighted, into a transparent target.
 fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pass> {
     let weighted = |pictures: &[Layer], weight: f32| -> Vec<Quad> {
-        let pictures: Vec<Layer> = pictures
-            .iter()
-            .map(|picture| Layer {
-                opacity: Tween::constant(weight * picture.opacity.at(time)),
-                ..picture.clone()
-            })
-            .collect();
-        layer_quads(&pictures, white, time, window_drawn)
+        if weight <= 0.0 {
+            return Vec::new();
+        }
+        layer_quads(pictures, white, time, window_drawn)
             .into_iter()
-            .map(|quad| Quad {
-                program: Program::Premultiplied,
-                blend: Blend::Accumulate,
-                ..quad
+            .map(|mut quad| {
+                quad.colour[3] *= weight;
+                quad.program = Program::Premultiplied;
+                quad.blend = Blend::Accumulate;
+                quad
             })
             .collect()
     };
@@ -638,7 +635,8 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
             _ => None,
         })
         .map(|crossfade| {
-            let progress = crossfade.progress.at(time);
+            // One byte splits the two weights, as the PC's quad over the display does: they always sum to 1.
+            let progress = pc_alpha(crossfade.progress.at(time));
             let mut quads = weighted(&crossfade.old, 1.0 - progress);
             quads.extend(weighted(&crossfade.new, progress));
             Pass {

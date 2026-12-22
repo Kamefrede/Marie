@@ -167,13 +167,13 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(textures(&resumed), [(STORY, 70.0, 1.0)]);
     assert_eq!(resumed.passes[1].quads.len(), 1);
 
-    // One frame in, p is a third of 100 ms: old at 1 - p and new at p, both summed.
+    // One frame in, p is a third of 100 ms: new at p's byte, old at what is left of 255, both summed.
     let midway = engine.step(&mut tags, &mut Fixed).unwrap();
     let weights: Vec<(TextureId, f32)> = pass_textures(&midway.passes[0])
         .into_iter()
         .map(|(texture, _, alpha)| (texture, (alpha * 255.0).round()))
         .collect();
-    assert_eq!(weights, [(SMILE, 170.0), (FROWN, 84.0)]);
+    assert_eq!(weights, [(SMILE, 171.0), (FROWN, 84.0)]);
 
     // 100 ms later the old expression is gone, and with it the slot.
     for _ in 0..2 {
