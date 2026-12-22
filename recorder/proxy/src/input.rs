@@ -120,6 +120,8 @@ const VK_LBUTTON: u16 = 0x01;
 const VK_RBUTTON: u16 = 0x02;
 /// How long a click's button or a key stays held: several engine frames at any clock scale.
 const HOLD: Duration = Duration::from_millis(100);
+/// Pointer moves between a drag's press and release, one each `HOLD`.
+const DRAG_STEPS: i32 = 8;
 /// How often a hold with `until` checks for its log line: well under one engine frame.
 const UNTIL_POLL: Duration = Duration::from_millis(1);
 /// `GetAsyncKeyState`'s "down now" bit.
@@ -153,6 +155,11 @@ enum Action {
         /// `rclick`: at a page wait it opens the menu.
         right: bool,
     },
+    /// The left button pressed at the first point, moved in steps to the second, released there: a slider's knob.
+    Drag {
+        from: (i32, i32),
+        to: (i32, i32),
+    },
     /// The pointer moves there with no button pressed: the title's buttons show their hover state.
     Move {
         x: i32,
@@ -183,6 +190,8 @@ fn key(name: &str) -> Option<(u16, u16)> {
         "up" => (0x26, 0x48),
         "right" => (0x27, 0x4d),
         "down" => (0x28, 0x50),
+        "pageup" => (0x21, 0x49),
+        "pagedown" => (0x22, 0x51),
         "shift" => (0x10, 0x2a),
         "control" => (0x11, 0x1d),
         _ => return None,
@@ -203,6 +212,14 @@ fn parse_line(line: &str) -> Result<Input, String> {
                 x: number(x)?,
                 y: number(y)?,
                 right: *button == "rclick",
+            },
+        ),
+        [time, "drag", window, x0, y0, x1, y1] => (
+            time,
+            window,
+            Action::Drag {
+                from: (number(x0)?, number(y0)?),
+                to: (number(x1)?, number(y1)?),
             },
         ),
         [time, "move", window, x, y] => (
@@ -241,7 +258,7 @@ fn parse_line(line: &str) -> Result<Input, String> {
         ),
         _ => {
             return Err(
-                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> key <class> <key>[+<key>...] [hold ms]` or `<ms> command <class> <id>`"
+                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> drag <class> <x0> <y0> <x1> <y1>`, `<ms> key <class> <key>[+<key>...] [hold ms]` or `<ms> command <class> <id>`"
                     .to_owned(),
             );
         }
@@ -950,6 +967,25 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
             let ok = pressed & send(window, up, 0, position);
             set_held(button, false);
             trace::event(&format!("{head},\"action\":\"{name}\",{place},\"ok\":{ok}"));
+        }
+        Action::Drag { from, to } => {
+            let (start, start_place) = point_at(window, from.0, from.1);
+            set_held(VK_LBUTTON, true);
+            let mut ok = send(window, WM_MOUSEMOVE, 0, start)
+                & send(window, WM_LBUTTONDOWN, usize::try_from(MK_LBUTTON).unwrap_or(1), start);
+            let mut place = start_place;
+            let mut end = start;
+            for step in 1..=DRAG_STEPS {
+                std::thread::sleep(HOLD);
+                let x = from.0 + (to.0 - from.0) * step / DRAG_STEPS;
+                let y = from.1 + (to.1 - from.1) * step / DRAG_STEPS;
+                (end, place) = point_at(window, x, y);
+                ok &= send(window, WM_MOUSEMOVE, usize::try_from(MK_LBUTTON).unwrap_or(1), end);
+            }
+            std::thread::sleep(HOLD);
+            ok &= send(window, WM_LBUTTONUP, 0, end);
+            set_held(VK_LBUTTON, false);
+            trace::event(&format!("{head},\"action\":\"drag\",\"from\":[{},{}],{place},\"ok\":{ok}", from.0, from.1));
         }
         Action::Move { x, y } => {
             let (position, place) = point_at(window, *x, *y);

@@ -759,3 +759,23 @@ the only button besides the tabs is `close_btn`. The command each sends: **unrea
 **Makes no sense on a Vita** (the owner decides): `screen` (window or full: the Vita has one screen mode); `aspect` (the Vita panel is
 16:9 and fixed); `savecomment`'s typing (needs an on-screen keyboard, the Vita's IME, or a fixed
 comment). No font-smoothing or mouse item exists in this Config.
+
+## Config's handler (screens-14, static read of `malie_fabula.exe`): partial
+
+Evidence: `~/.cache/marie/evidence/screens-14/` (`bind.dis`, `bind2.dis` = `0x57c000`-`0x57d400`, element to command id;
+`handler.dis` = `0x57d400`-`0x57e400`, the page items' handler; `cb.dis` = `0x57f310`-`0x57f400`, the tab frame's callback;
+`gcv.dis`). Addresses are VAs. Each element is bound by `0x582620(dialog, "<page>#<id>", command, 0x57f310)`.
+
+| Fact | Value | Source |
+|---|---|---|
+| `cheffect` | `normal` = command `0x13bc`, `high` = `0x13bd`; the handler stores `command == 0x13bd`, so **`high` is 1** (`CharaEffectSkip` TRUE); the old ids `charaeffect_*_opt` share the commands | `0x57ca2a`-`0x57ca44`, `0x57db92`-`0x57db9c` |
+| `cgeffect` | `normal` = `0x13be`, `high` = `0x13bf`; **`high` is 1** (`CGEffectSkip` TRUE) | `0x57ca54`-`0x57ca6e`, `0x57dbd2`-`0x57dbdc` |
+| What each switches off | the globals are read only through `0x6294e0` (ch) and `0x6294d0` (cg); readers besides the Config page: ch `0x61e3aa`, `0x65bb0d`; cg `0x545ac3`, `0x546653`, `0x546a24`, `0x61e398`, `0x65bb1a`: **unread** | `callers.py 6294d0 6294e0` |
+| An option click | plays system sound 6 (`0x6262a0(6)`), stores the value at once, then updates the pair's selected state (`0x57e261`): **a game option takes effect on the click**, not on close | `0x57db89`-`0x57dbbc` |
+| Tabs | `tab#tab_game_opt` 0x32, `tab_text_opt` 0x33, `tab_sound_opt` 0x34, `tab_voice_opt` 0x35 (also bound: save 0x36, load 0x37, shortcut 0x38, backlog 0x39, key 0x3a, absent from data4's `config.svg`) | `0x57fd55`-`0x57fdf2` |
+| A tab click | on the page already shown (`0x84a240` = page index): nothing; else `0x5828a0(page)` switches; on failure sound 5; on success `0x57d2d0`: an `<effect class='overlap' time='0.3'>` (a 300 ms crossfade) between the pages | `0x57f34b`-`0x57f3a4`, `0x57d2df` |
+| `close_btn` | command `0x13af` (shared with `tab#exit_btn`), as is `0x13b7`: plays system sound 1, `0x57fbb0`, then `0x53def0(1)` (the close, most likely: **unread**) | `0x57fe17`, `0x57f7b5`-`0x57f7d3` |
+| Voice page | the per-character state is a script global `g_cv%02d` (`0x723514`), read at `0x580421`-`0x580440` with values 1 and 2 tested (`0x58044d`, `0x580452`); what 1 and 2 mean, and the five boxes without a character: **unread** | `gcv.dis` |
+| Saver | `i saveConfig` (`0x766928`) is referenced only at `0x62b1d4`: **unread** | `callers.py 766928` |
+
+Not read in this slice: the Sound key's `True` flag; which of the slider commands apply at once.
