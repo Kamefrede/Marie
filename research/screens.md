@@ -96,7 +96,7 @@ The exe loads `messagebox\%s.svg` (`exe+0x31f788`) under class `MESSAGEBOX`. Whe
 | Auto | the page advances after its voice or a text-length wait (`autospeed`, `autovoice`) | `A`, Start, flick left, 1 s hold, menu `auto_chk` | a key, `0x3f2` (Circle), skip | `controls.md`; `exe+0x31abd0`-`0x31b1f8` |
 | Read marks | per-label high-water mark (`RELA`); `read.dat` on the PC | | | `feature-gaps.md`; `exe+0x3657a8` |
 
-The auto wait's formula and the skip's per-page work: **unread**.
+The auto wait's formula: "Auto's wait" (screens-12). The skip's per-page work: **unread**.
 
 ## Unread, in the order the build needs it
 
@@ -660,3 +660,33 @@ pointer moved 400 ms before; nothing after). Times are the trace's ms.
 Each page's elements, places, defaults and sounds, and which change applies at once: **not measured**. The backlog's second
 run (keys gated on `setFocus 4007`) never opened the backlog: its menu click at the ninth segment wait met no menu (inputs at
 the right times, no `openDialog: backlog`), cause unread.
+
+## Auto's wait (screens-12, static read of `malie_fabula.exe`)
+
+Evidence: `~/.cache/marie/evidence/screens-12/` (`auto-fit.txt` from `scripts/auto-fit.py`; `scripts/dis.sh`, `scripts/callers.py`).
+Addresses are VAs. The strings screens-1 named (`exe+0x31abd0` `autospeed`, `0x31b1f8` `autovoice`) are only the Config page's
+item names (`0x629dd6`, `0x629d64`: name to getter; `0x62a5b1`, `0x62a633`: name to setter).
+
+| Fact | Value | Source |
+|---|---|---|
+| Speed | global `0x88bfcc`, clamped to 0-100 by its setter; loaded from key `AutoSpeed`, **default 50** when the key is absent | `0x629220`; `0x62b189` |
+| `autovoice` item | global `0x88c010`, key `IsAutoMSG`, default 1; its part in auto's wait: none in the code below (its users `0x53c94b`, `0x5065c0`, `0x61e0ef` and others: **unread**) | `0x6291c0`; `0x62b12c` |
+| Auto on | global `0x875984`; set by `0x61e0b0`, cleared by `0x61e100` (both then call `0x662600`) | `0x61e0b0`, `0x61e100` |
+| Armed | at each page wait (`0x61f0f0` -> `0x61f100` -> `0x61e130`, from the script native at `0x64b632`): when auto is on, the start time is stored (`0x875978` = clock `0x6492d0`) and the wait (`0x87582c`) set | `0x61e130` |
+| Wait with a voice | when sound slot 9 is playing at the arm (slot 9 is every voice: `0x629350` returns `(character << 16) | 9`), the wait is 0: the page turns on the first tick the voice slot is silent, **no extra delay** | `0x61e139`, `0x61e097`, `0x626bb0` |
+| Wait without a voice | **`15 * letters + 10 * (3 * (100 - speed) + 100)` ms** from the arm; at speed 50 that is `15 * letters + 2500`. `letters` is the current segment's length: the text buffer `0x88fa68`'s length up to segment `0x88fa04` minus its length up to the one before (`0x69abe0`) | `0x6291d0`, `0x652670` |
+| The turn | each tick, `0x61e060`: elapsed >= wait, or wait 0 and slot 9 silent -> `0x61f330` (the page's advance, also the click's); skip on (`0x5096f0`) turns at once | `0x61e060`, `0x65fd30` |
+| Turned off by | `0x61e100`, 15 callers: the text screen's `0x3f2` (Escape, sound 6) and the Load, Save and Config commands (screens-3), `APP` at `0x4ffc93`, and `0x61e3d3`, `0x628693`, `0x64d866`: **unread** | callers of `0x61e100` |
+
+Against screens-11's four segments without a voice (speed 50, measured from `_ms_pause` to the next `_ms_out`):
+
+| Letters | Formula | Measured | Error |
+|---|---|---|---|
+| 145 | 4675 | 4822 | +147 |
+| 71 | 3565 | 3415 | -150 |
+| 89 | 3835 | 4091 | +256 |
+| 58 | 3370 | 3536 | +166 |
+
+All four are within two Wine frames (300 ms). Measured from the reveal's end instead, the errors are +335 to +1198: the
+clock starts at the page wait, not at the reveal's end. The -150 says the trace's `_ms_pause` line lags the arm by a frame or so
+under Wine; a Windows run would tighten this. The Config slider `autospeed_vol` (0-100, page 10) is the speed.
