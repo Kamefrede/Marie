@@ -199,10 +199,10 @@ impl Sound {
                         return Ok(());
                     }
                 }
+                // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
                 Decoded::Ended => {
-                    self.feeder.end(Channel::Bgm);
-                    self.bgm = None;
-                    return Ok(());
+                    bgm.read = 0;
+                    bgm.stream.restart();
                 }
                 Decoded::Starved if bgm.read < size => {
                     let len = BGM_CHUNK.min(bgm.entry.read_len() - bgm.read);

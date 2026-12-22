@@ -25,11 +25,14 @@ const PLAY: usize = 0x0064_a970;
 const TICK: usize = 0x0064_a7d0;
 const SET: usize = 0x0053_5a40;
 const KIND_VOLUME: usize = 0x0088_f6e4;
+/// `0x629770(i)`: config int `i`, as `0x626ac0` reads the kind volumes' factors.
+const CONFIG: usize = 0x0062_9770;
 
 type Play = extern "C" fn(usize, i32, i32, i32, i32, i32) -> usize;
 type Tick = extern "C" fn(usize) -> i32;
 type Set = extern "C" fn(usize, i32);
 type KindVolume = extern "C" fn(i32) -> i32;
+type Config = extern "C" fn(i32) -> i32;
 /// `IDirectSoundBuffer::GetVolume`, vtable slot 6.
 type GetVolume = extern "system" fn(usize, *mut i32) -> i32;
 
@@ -38,6 +41,7 @@ static TICK_DETOUR: OnceLock<TypedDetour<Tick>> = OnceLock::new();
 static SET_DETOUR: OnceLock<TypedDetour<Set>> = OnceLock::new();
 static AT: OnceLock<fn(usize) -> usize> = OnceLock::new();
 static LAST_TICK: Mutex<Option<HashMap<usize, [i32; 6]>>> = Mutex::new(None);
+static CONFIG_LOGGED: std::sync::Once = std::sync::Once::new();
 static LAST_SET: Mutex<Option<HashMap<usize, i32>>> = Mutex::new(None);
 
 thread_local! {
@@ -120,6 +124,7 @@ extern "C" fn tick_hook(entry: usize) -> i32 {
     if entry == 0 {
         return result;
     }
+    CONFIG_LOGGED.call_once(log_config);
     // SAFETY: a live play-list entry, read at the offsets `0x64a7d0` reads.
     let fields: [i32; 6] =
         unsafe { [0x0c, 0x10, 0x14, 0x18, 0x20, 0x24].map(|offset| read::<i32>(entry + offset)) };
@@ -136,6 +141,19 @@ extern "C" fn tick_hook(entry: usize) -> i32 {
         kind_volume(kind)
     ));
     result
+}
+
+/// Config ints 0..=16 once, from the first tick: the values behind the kind volumes (cfg 2 voice, 6, 8 master).
+fn log_config() {
+    let at = AT.get().expect("enable sets AT before any hook runs");
+    // SAFETY: cdecl `(i) -> int`, as `0x626ac0` calls it; the config table is loaded before any sound plays.
+    let config: Config = unsafe { core::mem::transmute(at(CONFIG)) };
+    let values: Vec<String> = (0..=16).map(|i| config(i).to_string()).collect();
+    trace::event(&format!(
+        "\"ev\":\"sound_config\",{},\"values\":[{}]",
+        stamp(),
+        values.join(",")
+    ));
 }
 
 /// What dsound holds for the sound's buffer, read back as `0x535a40` -> `0x696c50` reach it.

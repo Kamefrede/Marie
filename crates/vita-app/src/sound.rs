@@ -266,6 +266,12 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
             .map_err(|error| error.to_string())?
         {
             Decoded::Packet(format, samples) => (format, samples),
+            // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
+            Decoded::Ended if stream.channel == Channel::Bgm => {
+                stream.read = 0;
+                stream.vorbis.restart();
+                continue;
+            }
             Decoded::Ended => {
                 feeder.end(stream.channel);
                 return Ok(false);
