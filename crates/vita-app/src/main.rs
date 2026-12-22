@@ -1765,6 +1765,7 @@ mod vita {
         loader: &mut Loader,
     ) -> Result<(), String> {
         if std::mem::take(&mut engine.wants_thumbnail) {
+            let started = process_time_us();
             let rgba = loader
                 .renderer
                 .thumbnail(
@@ -1773,6 +1774,11 @@ mod vita {
                 )
                 .map_err(|error| error.to_string())?;
             store.frame = Some(saves::slot::Thumbnail(rgba));
+            log(&format!(
+                "marie: thumbnail at frame {} in {} us",
+                engine.frame,
+                process_time_us() - started
+            ));
         }
         engine.file_io(store, loader)
     }
