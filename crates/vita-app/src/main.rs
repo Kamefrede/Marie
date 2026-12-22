@@ -8,7 +8,8 @@
 //! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
 //! it when both are there; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
-//! frame and channel that starved.
+//! frame and channel that starved. `grains.txt`, when present, has the mixer write every grain it outputs, with the
+//! engine frame it was mixed in, to `out/grains.bin` (`sound`), to compare with the desktop's `audio.wav`.
 //! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
 //! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
 //! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended. `shots.txt`,
@@ -1537,11 +1538,22 @@ mod vita {
         }
     }
 
-    /// The sound threads, or none when the data folder has no sound archives: the run goes on silent.
-    fn start_sound(vfs: &Arc<Vfs<Archives>>) -> Option<crate::sound::Sound> {
-        crate::sound::Sound::start(DIR, Arc::clone(vfs))
+    /// The sound threads, or none when the data folder has no sound archives: the run goes on silent. With
+    /// `grains.txt` present, the mixer also writes every grain it outputs to `out/grains.bin`.
+    fn start_sound(
+        vfs: &Arc<Vfs<Archives>>,
+        spool: &mut Spool,
+    ) -> Result<Option<crate::sound::Sound>, String> {
+        let path = format!("{DIR}/grains.txt");
+        let logs = fs::exists(&path).map_err(|error| format!("{path}: {error}"))?;
+        let grains = if logs {
+            Some(spooled(spool, &format!("{OUT}/grains.bin"))?)
+        } else {
+            None
+        };
+        Ok(crate::sound::Sound::start(DIR, Arc::clone(vfs), grains)
             .inspect_err(|error| log(&format!("marie: no sound: {error}")))
-            .ok()
+            .ok())
     }
 
     /// The engine at first boot, or from `load.dat`, in the mode [`plays`] picks.
@@ -1620,7 +1632,7 @@ mod vita {
         let mut save_at = save_at()?;
         let shots = shots()?;
         site(c"sound");
-        let mut sound = start_sound(&vfs);
+        let mut sound = start_sound(&vfs, spool)?;
         let max_frames = max_frames();
         site(c"frame loop");
         let mut ppms = compares()?.then_some(0);
@@ -1646,7 +1658,10 @@ mod vita {
             let stepped = process_time_us();
             let audio = std::mem::take(&mut engine.audio);
             if let Some(sound) = &sound {
-                sound.play(audio);
+                sound.play(
+                    u32::try_from(frame).map_err(|error| error.to_string())?,
+                    audio,
+                );
             }
             text.typeset(&exec, &engine)?;
             let typeset = process_time_us();

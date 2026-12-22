@@ -1,8 +1,12 @@
 //! The run's sound on the Vita: the frame thread sends the engine's audio commands to an audio decode thread, which
 //! streams every file through `res` in chunks and decodes it a packet at a time into the mixer's fixed rings. A mixer
 //! thread pulls 512-frame grains into `sceAudioOut`. The two share no lock (architecture §3.1).
+//! With a grain log, each grain also goes to it as a record: the engine frame whose commands were sent last (u32 LE),
+//! the grain's frame count (u32 LE), then its stereo samples (i16 LE). The desktop's `audio.wav` is the same mix, one
+//! frame's 1,470 frames per engine frame, so the two compare sample for sample.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -27,6 +31,8 @@ const CHUNK: u64 = 16 * 1024;
 
 pub struct Sound {
     commands: mpsc::Sender<Audio>,
+    /// The engine frame whose commands were sent last, for the grain log.
+    frame: Arc<AtomicU32>,
     meter: Meter,
     /// Per channel, the starved frames already written to the underrun log.
     logged: [u64; 5],
@@ -35,7 +41,11 @@ pub struct Sound {
 impl Sound {
     /// Starts the decode and mixer threads on `vfs`, the run's archives. Sound reads the PC copy's `data1.dat` (BGM,
     /// SE) and `data2.dat` (voices) under `dir`; `data4.dat` holds no sound file, so without them there is no sound.
-    pub fn start(dir: &str, vfs: Arc<Vfs<Archives>>) -> Result<Self, String> {
+    pub fn start(
+        dir: &str,
+        vfs: Arc<Vfs<Archives>>,
+        mut grains: Option<impl Write + Send + 'static>,
+    ) -> Result<Self, String> {
         for path in [format!("{dir}/data1.dat"), format!("{dir}/data2.dat")] {
             std::fs::metadata(&path).map_err(|error| format!("{path}: {error}"))?;
         }
@@ -70,6 +80,8 @@ impl Sound {
             decoder.run(&received);
         });
         let output = AudioOut::open(GRAIN, RATE).map_err(|error| error.to_string())?;
+        let frame = Arc::new(AtomicU32::new(0));
+        let mixed_frame = Arc::clone(&frame);
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_2, MIXER_PRIORITY) {
                 log(&format!("marie: mixer placement: {error}"));
@@ -78,6 +90,13 @@ impl Sound {
             let mut grain = vec![0; GRAIN * 2];
             loop {
                 mixer.mix(&mut grain);
+                if let Some(log_file) = &mut grains
+                    && let Err(error) =
+                        log_grain(log_file, mixed_frame.load(Ordering::Relaxed), &grain)
+                {
+                    log(&format!("marie: grain log: {error}"));
+                    grains = None;
+                }
                 if let Err(error) = output.output(&grain) {
                     log(&format!("marie: audio out: {error}"));
                     return;
@@ -86,12 +105,14 @@ impl Sound {
         });
         Ok(Self {
             commands,
+            frame,
             meter,
             logged: [0; 5],
         })
     }
 
-    pub fn play(&self, commands: Vec<Audio>) {
+    pub fn play(&self, frame: u32, commands: Vec<Audio>) {
+        self.frame.store(frame, Ordering::Relaxed);
         for command in commands {
             drop(self.commands.send(command));
         }
@@ -128,6 +149,17 @@ impl Sound {
         }
         Ok(())
     }
+}
+
+fn log_grain(out: &mut impl Write, frame: u32, grain: &[i16]) -> io::Result<()> {
+    let frames = u32::try_from(grain.len() / 2).map_err(io::Error::other)?;
+    out.write_all(&frame.to_le_bytes())?;
+    out.write_all(&frames.to_le_bytes())?;
+    let bytes: Vec<u8> = grain
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    out.write_all(&bytes)
 }
 
 /// A file being read in chunks and decoded into its channel's ring a packet at a time. A channel's
