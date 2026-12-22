@@ -821,3 +821,28 @@ A builder can take: open and close are both 300 ms crossfades (the `overlap` eff
 entry is one segment, drawn whole. Still **not measured**: scrolling by key, page key, wheel and knob (the next run needs more entries than the
 view holds: about 10 segments), the voice buttons (no picture was drawn for them here), and the close button's click. Between inputs the exe
 logs six "identifier not found" lines (`hp0`, `sp0`, `na0`, `sa0`, `sb0`, `am`) about once a second: a template lookup, harmless here.
+
+## The title from the menu, Yes clicked (screens-15, one Wine run, r_6_6_i, clock 1, draw list on)
+
+Evidence: `~/.cache/marie/evidence/screens-15/` (`title-events.txt`, `scripts/plan-title.txt`, `scripts/run.sh`). The menu opened at the first
+page wait, its title button (855,30 logical) was clicked, then Yes (384,263 logical, the centre of `yes_btn`). Times are the trace's ms;
+an effect's start is its `mask_tick` `start` turned into trace ms (offset -48,096,642). The trace (90 MB) is deleted.
+
+| Step | What the PC does | Trace |
+|---|---|---|
+| Title button | `ok.ogg`, the menu's 300 ms expo close, `App_EndModal 1033`, then `mb_yesno` opens with focus on Yes | 29340.1-29913.9 |
+| Pointer onto Yes | `mouseover.ogg` | 30825.9 |
+| Click on Yes | `ok.ogg` and `App_EndModal 6` 110 ms after the click; the box's 500 ms expo close (`0x63f860`) starts on the same frame | 31417.9-31420.3 |
+| Music out | `sestop` with 500 ms: the story's music volume falls **linearly** from 100 to 0 over 500 ms (`sound_tick` `play` 1 point per 5 ms), from 31961; the buffer stops at 32463 | 31961.2-32463.5 |
+| Wipe to black | a 0.5 s masked effect (`mask/center2.png`), started with the music fade (31959), done 32464; the layers are cleared and `bg` becomes `black` | 31959-32464, 32029.5-32030.8 |
+| Read state saved | `ScenarioProcessor_SaveReadLabel`, then the global flags written | 32470.9-32486.3 |
+| Message window out | 300 ms `sine` (`0x640080`) on the window frame (`frame_alpha` elements 4 and 5), then `msgframe_show 0` under a 0.5 s effect | 32498.0-33306.5 |
+| Black hold | a 1 s effect on the empty screen | 33323-34326.5 |
+| Title opens | `openDialog: title`, `setFocus 0 pltTitle`, its pictures read; it comes in under a 1 s masked effect (`mask/center1.png`) | 34339.3-35345.3 |
+| Title music | `bgm/14.ogg` starts 14 ms after that effect ends | 35359.2 |
+| Takes input | `title.nut onComplete` at 43743.0, then `focus.ogg` and `setFocus 10101 SVGButton` | 43743.0-43754.9 |
+
+From the click on Yes to a title that takes input: **12.4 s** under Wine (31309.9 to 43743.0); to the first title frame: 3.0 s; to the title
+music: 4.0 s. The title's own opening runs 9.4 s from `openDialog` to `onComplete` here, against 15.6 s at boot in the same run (1719.5 to
+17366.9); why they differ is **unread** (the boot one includes first loads, most likely). Which of the 9.4 s is a fixed animation and
+which is Wine's slowness: **unread** (the title's `.nut` timeline holds it).
