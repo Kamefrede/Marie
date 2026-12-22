@@ -562,10 +562,16 @@ impl Meter {
         self.shared.underruns.load(Ordering::Relaxed)
     }
 
-    /// Output frames where `channel` was open and had no samples ready, since the mixer was made.
+    /// Per lane, the channel using it now and the output frames where it was open and empty. The counts stay with
+    /// their lane when a pair of channels swaps lanes, so a caller that keeps the last counts can subtract them.
     #[must_use]
-    pub fn starved(&self, channel: Channel) -> u64 {
-        self.shared.starved[self.shared.index(channel)].load(Ordering::Relaxed)
+    pub fn starved(&self) -> [(Channel, u64); LANES] {
+        let mut lanes = [(Channel::Bgm, 0); LANES];
+        for channel in CHANNELS {
+            let index = self.shared.index(channel);
+            lanes[index] = (channel, self.shared.starved[index].load(Ordering::Relaxed));
+        }
+        lanes
     }
 
     /// Frames of `channel` pushed and not yet mixed.
@@ -979,8 +985,8 @@ mod tests {
         feeder.play(Channel::Bgm);
         mix(&mut mixer, 3);
         assert_eq!(feeder.underruns(), 2);
-        assert_eq!(feeder.meter().starved(Channel::Bgm), 2);
-        assert_eq!(feeder.meter().starved(Channel::Voice), 0);
+        assert_eq!(feeder.meter().starved()[0], (Channel::Bgm, 2));
+        assert_eq!(feeder.meter().starved()[2], (Channel::Voice, 0));
         feeder.end(Channel::Bgm);
         mix(&mut mixer, 3);
         assert_eq!(feeder.underruns(), 2);
@@ -1302,6 +1308,21 @@ mod tests {
         let left: Vec<i16> = mix(&mut mixer, 6).into_iter().step_by(2).collect();
         assert_eq!(left, [760, 510, 260, 10, 10, 10]);
         assert_eq!(feeder.underruns(), 0);
+    }
+
+    #[test]
+    fn a_lane_keeps_its_starved_count_when_the_channels_swap() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+        feeder.start(Channel::Se);
+        feeder.play(Channel::Se);
+        mix(&mut mixer, 3);
+        assert_eq!(feeder.meter().starved()[1], (Channel::Se, 3));
+
+        assert!(feeder.set_effect_aside(4));
+
+        let lanes = feeder.meter().starved();
+        assert_eq!(lanes[1], (Channel::FadingSe, 3));
+        assert_eq!(lanes[5], (Channel::Se, 0));
     }
 
     #[test]

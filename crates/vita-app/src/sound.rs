@@ -34,8 +34,8 @@ pub struct Sound {
     /// The engine frame whose commands were sent last, for the grain log.
     frame: Arc<AtomicU32>,
     meter: Meter,
-    /// Per channel, the starved frames already written to the underrun log.
-    logged: [u64; 5],
+    /// Per mixer lane, the starved frames already written to the underrun log.
+    logged: [u64; audio::CHANNELS.len()],
 }
 
 impl Sound {
@@ -107,7 +107,7 @@ impl Sound {
             commands,
             frame,
             meter,
-            logged: [0; 5],
+            logged: [0; audio::CHANNELS.len()],
         })
     }
 
@@ -133,8 +133,7 @@ impl Sound {
         step_us: u64,
         submit_us: u64,
     ) -> io::Result<()> {
-        for (channel, logged) in audio::CHANNELS.into_iter().zip(&mut self.logged) {
-            let starved = self.meter.starved(channel);
+        for ((channel, starved), logged) in self.meter.starved().into_iter().zip(&mut self.logged) {
             if starved == *logged {
                 continue;
             }
