@@ -117,11 +117,14 @@ pub const fn pace(frame: u64, elapsed: Micros) -> Pace {
     }
 }
 
-/// A device's frame clock: frame N comes due N/30 s after the clock's frame 0, on a device clock in microseconds.
+/// A device's frame clock: each frame comes due 1/30 s after the one before, from the frame it started at, on a device
+/// clock in microseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clock {
-    /// The device time of frame 0.
-    origin: Micros,
+    /// The frame the clock started at and the device time it started. The device clock counts from the app's launch, so
+    /// a save's frame 0 lies before its zero.
+    first: u64,
+    started: Micros,
     next: u64,
     /// The device time the last frame's wait ended: its work starts there.
     woke: Micros,
@@ -138,7 +141,8 @@ impl Clock {
     #[must_use]
     pub const fn start(frame: u64, now: Micros) -> Self {
         Self {
-            origin: now.saturating_sub(frame_time(frame)),
+            first: frame,
+            started: now,
             next: frame,
             woke: now,
         }
@@ -153,7 +157,8 @@ impl Clock {
             *self = Self::start(frame, now);
         }
         self.next = frame + 1;
-        let pace = pace(frame, now.saturating_sub(self.origin));
+        let elapsed = frame_time(self.first) + now.saturating_sub(self.started);
+        let pace = pace(frame, elapsed);
         self.woke = match pace {
             Pace::Wait(us) => now + us,
             Pace::Skip | Pace::Draw => now,

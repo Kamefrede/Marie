@@ -199,3 +199,16 @@ fn a_suspend_during_a_load_is_seen_only_by_the_callback() {
     let (_, skipped) = run_with(610, in_load(None));
     assert!(skipped >= 17_999, "{skipped} skipped");
 }
+
+/// A save far into the story loads when the device clock has run a second: frame 26,500 is due now, not 15 minutes on.
+#[test]
+fn a_loaded_saves_frame_is_due_at_once() {
+    const SAVED: u64 = 26_500;
+    let now = 1_000_000;
+    let mut clock = engine::Clock::start(SAVED, now);
+    assert_eq!(clock.pace(SAVED, now, 0), Pace::Draw);
+    let next = now + 1_000_000 / 30;
+    assert_eq!(clock.pace(SAVED + 1, next, 0), Pace::Draw);
+    let second = now + 1_000_000;
+    assert_eq!(clock.pace(SAVED + 2, second, 1_000_000), Pace::Skip);
+}
