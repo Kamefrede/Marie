@@ -12,15 +12,16 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 
 use gfx::{DrawList, Pass, Quad, Source, Target, TextureId};
+use scene::Mark;
 use scene::Scene;
 
 /// What a frame drew, and how to draw its scene and its page text at a record's time and two passes before.
-pub struct Shown<'a, S, W> {
+pub struct Shown<'a, S, W, L> {
     pub list: &'a DrawList,
-    /// Each screen's label quads, in the frame's marks' order.
-    pub labels: &'a [Vec<Quad>],
     pub scene_at: S,
     pub window_at: W,
+    /// Every mark's quads but the page's, in the marks' order, for the texts a time's scene shows.
+    pub texts_at: L,
 }
 
 pub struct Recorder {
@@ -100,16 +101,17 @@ impl Recorder {
 
     /// Writes every requested time that frame `frame` shows, and returns each with its list. `count` gives a movie
     /// texture's packet count at a clock.
-    pub fn frame<S, W>(
+    pub fn frame<S, W, L>(
         &mut self,
         frame: u64,
-        shown: &Shown<'_, S, W>,
+        shown: &Shown<'_, S, W, L>,
         count: impl Fn(TextureId, u64, bool) -> Result<Option<u64>, String>,
         name: impl Fn(&Quad) -> Option<trace::drawlist::Named>,
     ) -> Result<Vec<(u64, DrawList)>, String>
     where
         S: Fn(u64, u64, u64) -> Scene,
         W: Fn(u64, u64, u64) -> Vec<Quad>,
+        L: Fn(&[Mark]) -> Vec<Vec<Quad>>,
     {
         let mut written = Vec::new();
         while let Some(&[time, prev, prevprev, reveal]) = self.times.get(self.next) {
@@ -126,7 +128,7 @@ impl Recorder {
                 &mut at,
                 &marks,
                 || (shown.window_at)(reveal, prev, prevprev),
-                shown.labels,
+                &(shown.texts_at)(&marks),
             );
             // The scene captures only at the frame's own time, which a time inside the frame never equals: the
             // capture the frame took is in the screen the time shows, and names the transition's mask.
@@ -232,11 +234,11 @@ mod tests {
         let list = scene.frame(engine::frame_time(1));
         let shown = Shown {
             list: &list,
-            labels: &[],
             scene_at: |time, prev, prevprev| {
                 asked.borrow_mut().push([time, prev, prevprev]);
                 scene.clone()
             },
+            texts_at: |_: &[Mark]| Vec::new(),
             window_at: |reveal, _, _| {
                 revealed.borrow_mut().push(reveal);
                 vec![window]
@@ -292,9 +294,9 @@ mod tests {
         let list = scene.frame(frame_time);
         let shown = Shown {
             list: &list,
-            labels: &[],
             scene_at: |_, _, _| scene.clone(),
             window_at: |_, _, _| Vec::new(),
+            texts_at: |_: &[Mark]| Vec::new(),
         };
         let inside = frame_time + 1000;
         let mut recorder = Recorder::new(&path, vec![[inside, inside, inside, inside]]).unwrap();

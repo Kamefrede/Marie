@@ -994,7 +994,7 @@ fn run(
         loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
         engine.voice = sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
-        let labels = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
+        let texts = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         let at_lists = if let Some(recorder) = &mut recorder {
             let glyphs = text.glyph_codes();
             let movies = &loader.movies;
@@ -1006,9 +1006,9 @@ fn run(
             };
             let shown = drawlist::Shown {
                 list: &list,
-                labels: &labels,
                 scene_at: |time, prev, prevprev| engine.scene_at(time, prev, prevprev),
                 window_at: |at, prev, prevprev| text.window_quads(&engine, at, prev, prevprev),
+                texts_at: |marks: &[scene::Mark]| text.quads_at(marks, &texts),
             };
             recorder.frame(frame, &shown, count, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
@@ -1489,6 +1489,12 @@ impl TextLog {
             .map_err(|error| error.to_string())?;
         }
         Ok(labels)
+    }
+
+    /// Every text's quads but the page's at `marks`, a time inside the frame that drew `drawn`; those when a text changed.
+    fn quads_at(&self, marks: &[scene::Mark], drawn: &[Vec<gfx::Quad>]) -> Vec<Vec<gfx::Quad>> {
+        scene::text::quads_at(marks, &self.labels, self.backlog.as_ref())
+            .unwrap_or_else(|| drawn.to_vec())
     }
 
     /// The page and name plate quads [`Self::draw`] last drew, with the page faded for a record whose two tween passes

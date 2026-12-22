@@ -108,6 +108,8 @@ pub struct FileScreen {
     reported: Vec<String>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.
     drawn: Vec<Layer>,
+    /// The pictures the last draw found, by href: [`FileScreen::layers_at`] builds a time inside the frame from them.
+    resident: Vec<(String, Layer)>,
     pub opened: Micros,
     /// The pick and when it was made: the close or the load's black runs from there.
     pub picked: Option<(Command, Micros)>,
@@ -132,6 +134,7 @@ impl FileScreen {
             thumbnails: Vec::new(),
             reported: Vec::new(),
             drawn: Vec::new(),
+            resident: Vec::new(),
             opened,
             picked: None,
             turn: None,
@@ -483,9 +486,40 @@ impl FileScreen {
             }
         }
         self.upload_thumbnails(pictures, &mut failed);
+        self.resident = self
+            .hrefs(time)
+            .into_iter()
+            .filter_map(|href| {
+                let dialog = self.dialog.as_ref()?;
+                let found = picture(pictures, dialog, &href, &mut failed)?;
+                Some((href, found))
+            })
+            .collect();
+        let layers = self.page_at(time);
+        for error in failed {
+            if !self.reported.contains(&error) {
+                missing.push((frame, format!("file screen: {error}")));
+                self.reported.push(error);
+            }
+        }
+        self.drawn.clone_from(&layers);
+        layers
+    }
+
+    /// The screen as it shows at `time`, a time inside the last drawn frame, from the pictures that frame found: the
+    /// slide and the cursors move to the time (the PC samples its tweens at its own frame times).
+    #[must_use]
+    pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
+        if self.drawn.is_empty() {
+            return Vec::new();
+        }
+        self.page_at(time)
+    }
+
+    fn page_at(&self, time: Micros) -> Vec<Layer> {
         let mut layers = self.dialog.as_ref().map_or_else(Vec::new, |dialog| {
-            let (mut layers, buttons) = self.layers(dialog, time, pictures, &mut failed);
-            layers.extend(self.cursors(dialog, time, pictures, &mut failed));
+            let (mut layers, buttons) = self.layers(dialog, time);
+            layers.extend(self.cursors(dialog, time));
             layers.extend(buttons);
             layers
         });
@@ -497,14 +531,58 @@ impl FileScreen {
         if black > 0.0 {
             layers.push(fill(DISPLAY, [0, 0, 0, 255], black));
         }
-        for error in failed {
-            if !self.reported.contains(&error) {
-                missing.push((frame, format!("file screen: {error}")));
-                self.reported.push(error);
-            }
-        }
-        self.drawn.clone_from(&layers);
         layers
+    }
+
+    /// The pictures a draw at `time` asks for: the dialog's placed pictures Save shows, the header, the slot base, the
+    /// `new` badge when the page holds the newest save, and the cursor.
+    fn hrefs(&self, time: Micros) -> Vec<String> {
+        let Some(dialog) = &self.dialog else {
+            return Vec::new();
+        };
+        let placed = dialog.resolve(|id| self.state(id, time));
+        let mut hrefs: Vec<String> = placed
+            .iter()
+            .filter_map(|each| {
+                let Paint::Picture(href) = each.paint else {
+                    return None;
+                };
+                let tab = href.contains("page_quick") || href.contains("page_auto");
+                (href != CURSOR && !(tab && self.mode == Mode::Save)).then(|| href.to_owned())
+            })
+            .collect();
+        hrefs.push(self.header().to_owned());
+        hrefs.push(format!("./{}.png", self.slot_picture()));
+        let newest_shown = (0..PER_PAGE).any(|index| {
+            matches!(self.slots.get(index as usize), Some(State::Filled { .. }))
+                && self.newest == Some(self.slot(index))
+        });
+        if newest_shown {
+            hrefs.push("./new.png".to_owned());
+        }
+        hrefs.push(CURSOR.to_owned());
+        hrefs
+    }
+
+    const fn header(&self) -> &'static str {
+        match self.mode {
+            Mode::Save => "./save_text.png",
+            Mode::Load => "./load_text.png",
+        }
+    }
+
+    const fn slot_picture(&self) -> &'static str {
+        match self.mode {
+            Mode::Save => "save_0",
+            Mode::Load => "load_0",
+        }
+    }
+
+    fn found(&self, href: &str) -> Option<Layer> {
+        self.resident
+            .iter()
+            .find(|(each, _)| each == href)
+            .map(|(_, found)| found.clone())
     }
 
     /// The layers last drawn: [`crate::Engine::textures`] keeps their pictures resident.
@@ -534,20 +612,11 @@ impl FileScreen {
 
     /// The page under the cursors and the buttons over them, in the PC's order (screens-9, frame 2140): the base, the
     /// frame, the header and the slots, then the cursors, then the arrows, tabs, page row and back.
-    fn layers(
-        &self,
-        dialog: &Dialog,
-        time: Micros,
-        pictures: &mut impl Pictures,
-        failed: &mut Vec<String>,
-    ) -> (Vec<Layer>, Vec<Layer>) {
+    fn layers(&self, dialog: &Dialog, time: Micros) -> (Vec<Layer>, Vec<Layer>) {
         let placed = dialog.resolve(|id| self.state(id, time));
         let template = |id: &str| dialog.rect(id).unwrap_or_default();
-        let slot_picture = match self.mode {
-            Mode::Save => "save_0",
-            Mode::Load => "load_0",
-        };
-        let mut picture = |href: &str| picture(pictures, dialog, href, failed);
+        let slot_picture = self.slot_picture();
+        let picture = |href: &str| self.found(href);
         // The PC's base: a picture-less sprite over the whole page, opaque under everything (screens-9, frame
         // 2140); its colour is unread, black assumed.
         let mut layers = vec![fill(DISPLAY, [0, 0, 0, 255], 1.0)];
@@ -571,10 +640,7 @@ impl FileScreen {
                 }
             }
         }
-        let header = match self.mode {
-            Mode::Save => "./save_text.png",
-            Mode::Load => "./load_text.png",
-        };
+        let header = self.header();
         if let Some(found) = picture(header) {
             let id = header.trim_start_matches("./").trim_end_matches(".png");
             let rect = template(id);
@@ -624,13 +690,7 @@ impl FileScreen {
     }
 
     /// The focus cursor at its pulse and the hover cursor at its ease, screen-blended over the slots.
-    fn cursors(
-        &self,
-        dialog: &Dialog,
-        time: Micros,
-        pictures: &mut impl Pictures,
-        failed: &mut Vec<String>,
-    ) -> Vec<Layer> {
+    fn cursors(&self, dialog: &Dialog, time: Micros) -> Vec<Layer> {
         let over = self.buttons.over();
         [
             (Some(Target::Slot(self.focus())), self.pulse(time)),
@@ -641,7 +701,7 @@ impl FileScreen {
             let Some(Target::Slot(index)) = target else {
                 return None;
             };
-            let found = picture(pictures, dialog, CURSOR, failed)?;
+            let found = self.found(CURSOR)?;
             let [dx, dy] = Self::slot_offset(index);
             let rect = place(dialog.rect(HIT)?, [dx + self.slide(time), dy]);
             Some(layer(

@@ -984,6 +984,8 @@ pub struct Engine<'a> {
     titled: usize,
     /// Where the menu's layers start in the scene's layers, and how many the last step drew.
     menu_layers: (usize, usize),
+    /// Where the file screen's layers sit in the frame's scene and how many: [`Engine::scene_at`] moves them to a time.
+    file_layers: (usize, usize),
     /// The title's open after a scenario's end: the wipe to black, then the title without `showLogo`.
     back_to_title: Option<BackToTitle>,
     /// Auto mode, from the menu's Auto, and the page wait it times.
@@ -1450,6 +1452,7 @@ impl<'a> Engine<'a> {
             staged: 0,
             titled: 0,
             menu_layers: (0, 0),
+            file_layers: (0, 0),
             back_to_title: None,
             auto: Auto::default(),
             skip: Skip::default(),
@@ -2713,6 +2716,7 @@ impl<'a> Engine<'a> {
         }
         if let Some((file, _)) = &mut self.file {
             let shown = file.draw(self.frame, time, pictures, &mut self.run.missing);
+            self.file_layers = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
         }
         if let Some(screen) = &mut self.config {
@@ -3562,6 +3566,12 @@ impl<'a> Engine<'a> {
             scene
                 .layers
                 .splice(from..from + count, menu.layers_at(time));
+        }
+        if let Some((file, _)) = &self.file {
+            let (from, count) = self.file_layers;
+            scene
+                .layers
+                .splice(from..from + count, file.layers_at(time));
         }
         if !self.story_covered() {
             scene.layers.splice(..self.staged, self.stage_layers(time));

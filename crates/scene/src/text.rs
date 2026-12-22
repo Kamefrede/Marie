@@ -959,15 +959,50 @@ where
 {
     let (window, reveal, window_alpha) = page;
     let (labels, backlog) = texts;
-    let groups: Vec<&[Label]> = marks
+    let labelled = labels.draw(&label_groups(marks), renderer)?;
+    let drawn = in_marks_order(marks, labelled, backlog);
+    splice(
+        list,
+        marks,
+        || {
+            let mut quads = Vec::new();
+            window.extend(&mut quads, reveal, window_alpha);
+            quads
+        },
+        &drawn,
+    );
+    Ok(drawn)
+}
+
+/// Each mark's quads but the page's, in the marks' order, from the last [`place`]'s layouts: a time inside its frame
+/// moves the texts without a new layout. None when a label differs from the layout's.
+#[must_use]
+pub fn quads_at(
+    marks: &[crate::Mark],
+    labels: &Labels,
+    backlog: Option<&Backlog>,
+) -> Option<Vec<Vec<Quad>>> {
+    let labelled = labels.quads(&label_groups(marks))?;
+    Some(in_marks_order(marks, labelled, backlog))
+}
+
+fn label_groups(marks: &[crate::Mark]) -> Vec<&[Label]> {
+    marks
         .iter()
         .filter_map(|mark| match &mark.text {
             crate::Text::Labels(group) => Some(group.as_slice()),
             crate::Text::Page | crate::Text::Backlog { .. } => None,
         })
-        .collect();
-    let mut labelled = labels.draw(&groups, renderer)?.into_iter();
-    let drawn: Vec<Vec<Quad>> = marks
+        .collect()
+}
+
+fn in_marks_order(
+    marks: &[crate::Mark],
+    labelled: Vec<Vec<Quad>>,
+    backlog: Option<&Backlog>,
+) -> Vec<Vec<Quad>> {
+    let mut labelled = labelled.into_iter();
+    marks
         .iter()
         .filter_map(|mark| match &mark.text {
             crate::Text::Page => None,
@@ -980,18 +1015,7 @@ where
                 backlog.view(entries.clone(), *shift, *alpha)
             })),
         })
-        .collect();
-    splice(
-        list,
-        marks,
-        || {
-            let mut quads = Vec::new();
-            window.extend(&mut quads, reveal, window_alpha);
-            quads
-        },
-        &drawn,
-    );
-    Ok(drawn)
+        .collect()
 }
 
 /// Puts the page's quads, from `page`, and every other mark's quads of `texts`, in order, into `list` at their
@@ -1146,6 +1170,33 @@ impl Labels {
             self.typeset(&placed)?;
             self.placed = placed;
         }
+        let drawn = self
+            .quads(groups)
+            .ok_or_else(|| "labels: typeset for other labels".to_owned())?;
+        if self.typesetter.atlas.take_dirty() {
+            renderer
+                .update(self.texture, self.typesetter.atlas.rgba())
+                .map_err(|error| format!("label atlas: {error:?}"))?;
+        }
+        Ok(drawn)
+    }
+
+    /// The quads of each group of `groups` from the last [`Labels::draw`]'s layout, each label at its own shift and
+    /// colour: a time inside the frame moves a sliding screen's texts without a new layout. None when a text or a box
+    /// differs from the layout's.
+    #[must_use]
+    pub fn quads(&self, groups: &[&[Label]]) -> Option<Vec<Vec<Quad>>> {
+        let same = groups
+            .iter()
+            .flat_map(|group| group.iter())
+            .map(|label| (&label.text, label.size, label.rect, label.centred))
+            .eq(self
+                .placed
+                .iter()
+                .map(|(text, size, rect, centred)| (text, *size, *rect, *centred)));
+        if !same {
+            return None;
+        }
         let mut glyph_runs = self.glyphs.iter();
         let mut drawn = Vec::with_capacity(groups.len());
         for group in groups {
@@ -1169,12 +1220,7 @@ impl Labels {
             }
             drawn.push(display);
         }
-        if self.typesetter.atlas.take_dirty() {
-            renderer
-                .update(self.texture, self.typesetter.atlas.rgba())
-                .map_err(|error| format!("label atlas: {error:?}"))?;
-        }
-        Ok(drawn)
+        Some(drawn)
     }
 
     /// Lays each label out on one line, its pen boxes where [`label_pen`] puts them in its box when centred.

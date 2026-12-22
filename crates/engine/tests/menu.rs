@@ -1027,3 +1027,48 @@ fn the_menus_backlog_button_opens_the_backlog_after_the_menus_close() {
     ));
     assert_eq!(engine.page, [7], "the page stands");
 }
+
+/// A time inside a frame shows Load's page slide at that time, as the PC's frames do: files-19 compared ours at 215 and
+/// 376 ms after the next arrow with files-15's grabs 1983 and 1984 (64 and 6 px of 1280), which the frame's own time,
+/// up to 33 ms before, put 15 px off.
+#[test]
+fn a_time_inside_a_frame_shows_the_page_slide_at_that_time() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory::default();
+    input(&mut engine, Input::Menu);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Tap { x: 222.0, y: 30.0 });
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+    );
+    input(&mut engine, Input::PageNext);
+    step(&mut engine, &mut store, &mut pictures, 6);
+    let drawn = engine::frame_time(engine.frame - 1);
+    let later = drawn + 16_000;
+    assert_eq!(
+        engine.scene_at(drawn, drawn, drawn),
+        engine.scene,
+        "the frame's own time draws the frame"
+    );
+    let file = &engine.file.as_ref().expect("the Load screen").0;
+    assert!(
+        file.slide(later) < file.slide(drawn),
+        "the slide still runs"
+    );
+    let scene = engine.scene_at(later, later, later);
+    let shown = file.layers_at(later);
+    assert_ne!(shown.len(), 0, "the page's layers");
+    assert!(
+        scene
+            .layers
+            .windows(shown.len())
+            .any(|layers| layers == shown.as_slice()),
+        "the screen at the later time"
+    );
+    assert_ne!(scene.layers, engine.scene.layers);
+}
