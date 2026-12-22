@@ -199,7 +199,12 @@ the key: frame counts differ by machine.
 - `dl_quad`: `frame`, `order` (across passes), `target` (`display` or `capture:<slot>`), `dest` (left, top, right,
   bottom in the PC's 1280x720 pixels: display x and y-2 times 4/3; mirrored layers keep right < left), `src` (UV),
   `texture`, `fill` (the colour factor as an ARGB word), `blend` (D3D9 `ALPHABLENDENABLE`, `SRCBLEND`, `DESTBLEND`,
-  `BLENDOP`), `program`. The mask capture's `ReplaceAlpha` has no D3D9 blend-state form; it is written `[1,1,2,1]`.
+  `BLENDOP`), `program`, `corners` (the texture's top-left, bottom-left, top-right and bottom-right corners on screen,
+  same pixels). A DZI tile also carries `picture`: `texels` (the picture texels it shows, left, top, right, bottom),
+  `size` (the picture's width and height), `pitch` (the tile grid's cell side in texels) and `empty` (the grid's cells,
+  row-major, that are fully transparent in the source, which marie draws no tile for). `drawlist-diff` joins a
+  picture's tiles into the PC's one quad and reports any other cell marie leaves undrawn. The mask capture's
+  `ReplaceAlpha` has no D3D9 blend-state form; it is written `[1,1,2,1]`.
 - `dl_clear`: `frame`, `target`, `color` (ARGB word), `rect` (always null: a pass clears its whole target). One per
   pass, before the pass's quads; it takes no `order`.
 - `dl_frame`: `frame` (marie's 30 fps frame), `ms` (the requested time, with up to three decimals: `--at-ms` takes

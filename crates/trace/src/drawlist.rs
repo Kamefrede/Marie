@@ -16,11 +16,14 @@ const AREA_HEIGHT: f32 = 540.0;
 /// Where a picture tile sits in its picture.
 ///
 /// The texels it shows, left, top, right, bottom, and the picture's width and height. The PC draws a picture as one quad, so the diff joins the tiles into the whole picture's quad, including the
-/// fully transparent cells marie draws no tile for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// fully transparent cells marie draws no tile for. `empty` names those cells, row-major in the picture's grid of
+/// `pitch`-texel cells, so the diff can tell a transparent cell from a tile marie failed to draw.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub texels: [u32; 4],
     pub size: [u32; 2],
+    pub pitch: u32,
+    pub empty: std::sync::Arc<[u32]>,
 }
 
 /// A textured quad's stable name, and its [`Cell`] when it is a picture tile.
@@ -93,10 +96,14 @@ fn write_quad(
         .map(|[x, y]| [x * PC_SCALE, (y - AREA_TOP) * PC_SCALE]);
     let [[left, top], _, _, [right, bottom]] = corners;
     let corners = corners.map(|[x, y]| format!("[{x},{y}]")).join(",");
-    let cell = named.cell.map_or_else(String::new, |cell| {
+    let cell = named.cell.as_ref().map_or_else(String::new, |cell| {
         let [left, top, right, bottom] = cell.texels;
         let [width, height] = cell.size;
-        format!(",\"picture\":{{\"texels\":[{left},{top},{right},{bottom}],\"size\":[{width},{height}]}}")
+        let pitch = cell.pitch;
+        let empty = cell.empty.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        format!(
+            ",\"picture\":{{\"texels\":[{left},{top},{right},{bottom}],\"size\":[{width},{height}],\"pitch\":{pitch},\"empty\":[{empty}]}}"
+        )
     });
     let [u0, v0, u1, v1] = quad.uv;
     let [v0, v1] = match quad.source {

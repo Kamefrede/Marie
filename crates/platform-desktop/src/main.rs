@@ -631,6 +631,10 @@ fn decode_dzi(
     let picture = [dzi.width, dzi.height];
     if let Some(dir) = packs {
         let (slots, cols, vita_bytes) = pack_tiles(dir, path)?;
+        let empty: Arc<[u32]> = (0..)
+            .zip(&slots)
+            .filter_map(|(slot, levels)| levels.is_none().then_some(slot))
+            .collect();
         let pixels = (0..)
             .zip(slots)
             .filter_map(|(slot, levels)| Some((slot, levels?)))
@@ -651,7 +655,7 @@ fn decode_dzi(
                     shown,
                     border: codec::tiles::BORDER,
                     box_level: Some(box_level),
-                    cell: Some(cell([x, y], shown, picture)),
+                    cell: Some(cell([x, y], shown, picture, &empty)),
                 }
             })
             .collect();
@@ -677,7 +681,12 @@ fn decode_dzi(
         .map_err(|error| format!("{stem}: {error}"))?;
         blit(&mut whole_picture, at, image.width, image.height, rgba);
     }
-    for tile in codec::tiles::cut(&whole_picture) {
+    let tiles = codec::tiles::cut(&whole_picture);
+    let empty: Arc<[u32]> = (0..)
+        .zip(&tiles)
+        .filter_map(|(slot, tile)| install::level::is_empty(&tile.levels[0]).then_some(slot))
+        .collect();
+    for tile in tiles {
         let [level, box_level] = tile.levels;
         if install::level::is_empty(&level) {
             continue;
@@ -694,20 +703,23 @@ fn decode_dzi(
             shown: tile.shown,
             border: codec::tiles::BORDER,
             box_level: Some(box_level),
-            cell: Some(cell([tile.x, tile.y], tile.shown, picture)),
+            cell: Some(cell([tile.x, tile.y], tile.shown, picture, &empty)),
         });
     }
     Ok((pixels, vita_bytes, dzi.width, dzi.height))
 }
 
-const fn cell(
+fn cell(
     [x, y]: [u32; 2],
     [width, height]: [u32; 2],
     size: [u32; 2],
+    empty: &Arc<[u32]>,
 ) -> trace::drawlist::Cell {
     trace::drawlist::Cell {
         texels: [x, y, x + width, y + height],
         size,
+        pitch: codec::tiles::CONTENT,
+        empty: Arc::clone(empty),
     }
 }
 

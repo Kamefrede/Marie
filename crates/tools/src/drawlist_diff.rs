@@ -40,7 +40,9 @@
 //! Marie draws a DZI picture as one quad per tile, in row-major order, and none for a fully transparent tile; the PC
 //! draws one quad per picture. A run of one DZI file's tile quads splits into pictures where the order restarts; a
 //! picture whose tiles sit on one grid with no overlap (same colour and blend, whole cells may be missing) is compared
-//! as one quad over their union; one that does not stays per tile and is a finding.
+//! as one quad over their union; one that does not stays per tile and is a finding. A tile that carries its place in
+//! the picture (`dl_quad.picture`) also names the cells that are empty in the source; a cell marie draws no tile for
+//! that is not empty is a finding, since the PC's one quad would cover the hole.
 //!
 //! A PC draw's colour is texture stage 0's factor: its colour and alpha ops over the vertex diffuse and `TFACTOR`, the
 //! texture counting as white. Traces from before the recorder logged `stage0` take the vertex diffuse, else the
@@ -59,7 +61,7 @@
 //! time) is listed in its own class, "within the PC clock's 1 ms", with its count on every run; it still fails the run.
 //! A tween whose every frame is such a finding, all leading one way, is a steady lead, not the clock: ordinary.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -103,8 +105,18 @@ struct Quad {
     /// The texture's top-left, bottom-left, top-right and bottom-right corners on screen, as marie's `dl_quad.corners`
     /// and the PC's vertices keyed by their UV give them: a turned quad compares by these, its `dest` being their box.
     corners: Option<[[f64; 2]; 4]>,
-    /// A marie picture tile's shown texels in its picture, left, top, right, bottom, and the picture's width and height.
-    cell: Option<([f64; 4], [f64; 2])>,
+    /// A marie picture tile's place in its picture.
+    cell: Option<Cell>,
+}
+
+/// marie's `dl_quad.picture`: a tile's shown texels in its picture, left, top, right, bottom, the picture's width and
+/// height, its grid's pitch in texels, and the grid's cells, row-major, that are fully transparent in the source.
+#[derive(Debug, Clone, PartialEq)]
+struct Cell {
+    texels: [u32; 4],
+    size: [u32; 2],
+    pitch: u32,
+    empty: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -116,6 +128,9 @@ struct Frame {
     quads: Vec<Quad>,
     /// Marie's DZI files whose tile quads do not tile one rect seamlessly, left per tile.
     unmerged: Vec<String>,
+    /// Marie's DZI files with the grid cells, row-major, that it draws no tile for though they are not empty in the
+    /// source ([`missing_cells`]).
+    missing: Vec<(String, Vec<u32>)>,
     /// A PC frame presented while a script call waits for the resource cache ([`RESOURCE_WAIT`]) or a tag decodes its
     /// picture ([`TagLoad`]): load, never paired.
     loading: bool,
@@ -1361,13 +1376,38 @@ fn marie_corners(quad: &Value) -> Option<[[f64; 2]; 4]> {
     corners.try_into().ok()
 }
 
-/// Marie's `dl_quad.picture`: a tile's shown texels in its picture and the picture's size.
-fn marie_cell(quad: &Value) -> Option<([f64; 4], [f64; 2])> {
+fn marie_cell(quad: &Value) -> Option<Cell> {
     let picture = &quad["picture"];
-    Some((
-        floats::<4>(&picture["texels"])?,
-        floats::<2>(&picture["size"])?,
-    ))
+    let whole = |value: &Value| value.as_u64().and_then(|value| u32::try_from(value).ok());
+    let wholes =
+        |value: &Value| -> Option<Vec<u32>> { value.as_array()?.iter().map(whole).collect() };
+    Some(Cell {
+        texels: wholes(&picture["texels"])?.try_into().ok()?,
+        size: wholes(&picture["size"])?.try_into().ok()?,
+        pitch: whole(&picture["pitch"]).filter(|pitch| *pitch > 0)?,
+        empty: wholes(&picture["empty"])?,
+    })
+}
+
+/// The cells of `run`'s picture grid that marie draws no tile for and that are not empty in the source, row-major: an
+/// opaque part of the picture marie failed to draw. The PC's one quad covers them, so the joined quad alone would hide
+/// the hole.
+fn missing_cells(run: &[Quad]) -> Vec<u32> {
+    let Some(first) = run.first().and_then(|tile| tile.cell.as_ref()) else {
+        return Vec::new();
+    };
+    let [columns, rows] = first.size.map(|side| side.div_ceil(first.pitch));
+    let drawn: BTreeSet<u32> = run
+        .iter()
+        .filter_map(|tile| tile.cell.as_ref())
+        .map(|cell| {
+            let [column, row] = [cell.texels[0], cell.texels[1]].map(|at| at / first.pitch);
+            row * columns + column
+        })
+        .collect();
+    (0..columns * rows)
+        .filter(|cell| !drawn.contains(cell) && !first.empty.contains(cell))
+        .collect()
 }
 
 /// Whether a quad's texture edges leave the screen's axes: its top edge not level or its left edge not upright.
@@ -1396,7 +1436,9 @@ const TILE_TOLERANCE: f64 = 2.0 / SUBPIXEL;
 /// cells marie draws no tile for, fully transparent ones, count too.
 fn picture_corners(run: &[Quad]) -> Option<[[f64; 2]; 4]> {
     let first = run.first()?;
-    let ([left, top, right, bottom], [width, height]) = first.cell?;
+    let cell = first.cell.as_ref()?;
+    let [left, top, right, bottom] = cell.texels.map(f64::from);
+    let [width, height] = cell.size.map(f64::from);
     let [top_left, bottom_left, top_right, _] = first.corners?;
     let across = [0, 1].map(|axis| (top_right[axis] - top_left[axis]) / (right - left));
     let down = [0, 1].map(|axis| (bottom_left[axis] - top_left[axis]) / (bottom - top));
@@ -1406,10 +1448,10 @@ fn picture_corners(run: &[Quad]) -> Option<[[f64; 2]; 4]> {
         })
     };
     let on_map = run.iter().all(|tile| {
-        let (Some(([left, top, right, bottom], _)), Some(corners)) = (tile.cell, tile.corners)
-        else {
+        let (Some(cell), Some(corners)) = (&tile.cell, tile.corners) else {
             return false;
         };
+        let [left, top, right, bottom] = cell.texels.map(f64::from);
         let expected = [
             at(left, top),
             at(left, bottom),
@@ -1529,8 +1571,9 @@ fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
 /// Whether `next` goes on with `previous`'s picture in the row-major order marie draws a DZI's tiles in: beside it on
 /// the same row, or whole tile heights below it. One file's pictures drawn back to back split where this fails.
 fn continues(previous: &Quad, next: &Quad) -> bool {
-    if let (Some((previous, _)), Some((next, _))) = (previous.cell, next.cell) {
-        return match next[1].total_cmp(&previous[1]) {
+    if let (Some(previous), Some(next)) = (&previous.cell, &next.cell) {
+        let (previous, next) = (previous.texels, next.texels);
+        return match next[1].cmp(&previous[1]) {
             std::cmp::Ordering::Greater => true,
             std::cmp::Ordering::Equal => next[0] >= previous[2],
             std::cmp::Ordering::Less => false,
@@ -1569,6 +1612,10 @@ fn merge_tiles(frame: &mut Frame) {
             run.push(next);
         }
         if run.iter().all(|tile| tile.cell.is_some()) {
+            let missing = missing_cells(&run);
+            if !missing.is_empty() && !frame.missing.iter().any(|(known, _)| *known == file) {
+                frame.missing.push((file.clone(), missing));
+            }
             let Some(corners) = picture_corners(&run) else {
                 if !frame.unmerged.contains(&file) {
                     frame.unmerged.push(file);
@@ -2142,6 +2189,11 @@ fn pair_frame<'a>(pc: &'a Frame, marie: &'a Frame) -> Vec<Paired<'a>> {
             "picture: tiles of {file} do not tile one rect seamlessly"
         ))
     }));
+    out.extend(marie.missing.iter().map(|(file, cells)| {
+        Paired::Unpaired(format!(
+            "picture: {file} draws no tile for cells {cells:?}, which are not empty in the source"
+        ))
+    }));
     let mut counts_differ = false;
     for (kind, (pcs, maries)) in &by_kind {
         let name = kind_name(*kind);
@@ -2504,10 +2556,19 @@ fn on_picture_clock(page: &Frame, pictures: &Frame) -> Frame {
             .filter(|file| !page.unmerged.contains(file))
             .cloned(),
     );
+    let mut missing = page.missing.clone();
+    missing.extend(
+        pictures
+            .missing
+            .iter()
+            .filter(|(file, _)| !page.missing.iter().any(|(known, _)| known == file))
+            .cloned(),
+    );
     Frame {
         us: page.us,
         quads,
         unmerged,
+        missing,
         ..Frame::default()
     }
 }
@@ -3597,7 +3658,7 @@ mod tests {
             let [l, t] = at(left, top);
             let [r, b] = at(right, bottom);
             format!(
-                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[{l},{t},{r},{b}],"corners":[{corners}],"picture":{{"texels":[{left},{top},{right},{bottom}],"size":[512,500]}},"src":[0,0,1,1],"texture":"dzi:a/p.dzi#0/cut-0_0","fill":"0xffffffff","blend":[1,5,6,1]}}"#
+                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[{l},{t},{r},{b}],"corners":[{corners}],"picture":{{"texels":[{left},{top},{right},{bottom}],"size":[512,500],"pitch":256,"empty":[]}},"src":[0,0,1,1],"texture":"dzi:a/p.dzi#0/cut-0_0","fill":"0xffffffff","blend":[1,5,6,1]}}"#
             )
         };
         let cells = [
@@ -3667,7 +3728,7 @@ mod tests {
         let marie = write(
             "marie-full-size.jsonl",
             &[
-                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,204.8,204.8],"corners":[[0,0],[0,204.8],[204.8,0],[204.8,204.8]],"picture":{"texels":[0,0,256,256],"size":[256,448]},"src":[0,0,1,1],"texture":"dzi:a/q.dzi#0/cut-0_0","fill":"0xffffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,204.8,204.8],"corners":[[0,0],[0,204.8],[204.8,0],[204.8,204.8]],"picture":{"texels":[0,0,256,256],"size":[256,448],"pitch":256,"empty":[1]},"src":[0,0,1,1],"texture":"dzi:a/q.dzi#0/cut-0_0","fill":"0xffffffff","blend":[1,5,6,1]}"#,
                 r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
             ],
         );
@@ -3675,6 +3736,52 @@ mod tests {
         let quad = &frames[0].quads[0];
         assert_eq!(quad.texture.as_deref(), Some("dzi:a/q.dzi#0"));
         assert_eq!(quad.dest, Some([0.0, 0.0, 204.800_781_25, 358.398_437_5]));
+    }
+
+    /// A 2x2-cell picture whose bottom-right cell is empty in the source: marie drawing the other three cells matches the
+    /// PC's one quad; marie leaving out the bottom-left cell too, which is not empty, is a finding though the joined
+    /// quad still spans the whole picture.
+    #[test]
+    fn a_missing_cell_that_is_not_empty_is_a_finding() {
+        let tile = |column: u32, row: u32| {
+            let [left, top] = [column, row].map(|at| at * 256);
+            let [right, bottom] = [left + 256, top + 256];
+            format!(
+                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[{left},{top},{right},{bottom}],"corners":[[{left},{top}],[{left},{bottom}],[{right},{top}],[{right},{bottom}]],"picture":{{"texels":[{left},{top},{right},{bottom}],"size":[512,512],"pitch":256,"empty":[3]}},"src":[0,0,1,1],"texture":"dzi:a/h.dzi#0/cut-{column}_{row}","fill":"0xffffffff","blend":[1,5,6,1]}}"#
+            )
+        };
+        let frame =
+            |quads: usize| format!(r#"{{"ev":"dl_frame","frame":0,"ms":0,"quads":{quads}}}"#);
+        let lines = [
+            tile(0, 0),
+            tile(1, 0),
+            tile(0, 1),
+            frame(3),
+            tile(0, 0),
+            tile(1, 0),
+            frame(2),
+        ];
+        let marie = write(
+            "marie-hole.jsonl",
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let pc = write(
+            "pc-hole.jsonl",
+            &[
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","fvf":"0x102","blend":[1,5,6,1],"texture":"dzi:a/h.dzi#0","v":[[0,0,0,0.001,0.001],[512,0,0,1.001,0.001],[512,512,0,1.001,1.001],[0,512,0,0.001,1.001]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let pc = read_pc(&pc).unwrap_or_default().frames.remove(0);
+        let marie = read_marie(&marie).unwrap_or_default();
+
+        assert_eq!(diff_frame(&pc, &marie[0]), Vec::<String>::new());
+        assert_eq!(
+            diff_frame(&pc, &marie[1]),
+            [
+                "picture: dzi:a/h.dzi#0 draws no tile for cells [2], which are not empty in the source"
+            ]
+        );
     }
 
     /// A character's base and expression tiles with its transparent cells missing, then one file's two pictures
