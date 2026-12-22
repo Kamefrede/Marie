@@ -175,21 +175,9 @@ impl Engine<'_> {
     /// Nothing else outlives the game left: only the run's mode, jump, unused picks and logs carry over.
     ///
     /// # Errors
-    /// When the save was made with another script.
+    /// When the save was made with another script; the engine then runs on as before the load.
     pub fn load(&mut self, mut save: Save, pictures: &mut impl Pictures) -> Result<(), String> {
-        let mut fresh = Engine::new(self.exec, Vec::new(), self.scene.white)?;
-        fresh.mode = self.mode;
-        fresh.jump = self.jump.take();
-        fresh.natives = self.natives.fresh();
-        fresh.changes = std::mem::take(&mut self.changes);
-        fresh.run_changes = fresh.changes.len();
-        fresh.missing = std::mem::take(&mut self.missing);
-        fresh.missing_masks = std::mem::take(&mut self.missing_masks);
-        fresh.absent_masks = std::mem::take(&mut self.absent_masks);
-        fresh.late_starts = std::mem::take(&mut self.late_starts);
-        fresh.late_layers = std::mem::take(&mut self.late_layers);
         let memory = self.vm.state().memory;
-        *self = fresh;
         let globals = self
             .exec
             .variables
@@ -203,9 +191,22 @@ impl Engine<'_> {
                 saved.copy_from_slice(kept);
             }
         }
-        self.vm
+        let mut fresh = Engine::new(self.exec, Vec::new(), self.scene.white)?;
+        fresh
+            .vm
             .restore(&save.vm)
             .map_err(|error| error.to_string())?;
+        fresh.mode = self.mode;
+        fresh.jump = self.jump.take();
+        fresh.natives = self.natives.fresh();
+        fresh.changes = std::mem::take(&mut self.changes);
+        fresh.run_changes = fresh.changes.len();
+        fresh.missing = std::mem::take(&mut self.missing);
+        fresh.missing_masks = std::mem::take(&mut self.missing_masks);
+        fresh.absent_masks = std::mem::take(&mut self.absent_masks);
+        fresh.late_starts = std::mem::take(&mut self.late_starts);
+        fresh.late_layers = std::mem::take(&mut self.late_layers);
+        *self = fresh;
         self.natives.restore(save.natives);
         let at_choice = self.choice().is_some();
         self.frame = save.frame;

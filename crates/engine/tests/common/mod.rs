@@ -28,16 +28,26 @@ pub fn a_load_starts_clean<'a>(
         let loaded = saves::Save::from_bytes(save).unwrap();
         engine.load(loaded, pictures).unwrap();
     }
+    steps_alike(&mut played, &mut fresh, frames, pictures);
+}
+
+/// Steps `left` and `right` `frames` times: they trace the same events, draw the same lists and play the same sounds.
+pub fn steps_alike<'a>(
+    left: &mut Engine<'a>,
+    right: &mut Engine<'a>,
+    frames: u64,
+    pictures: &mut impl Pictures,
+) {
     for _ in 0..frames {
         let mut events = [Events::default(), Events::default()];
         let lists = [
-            played.step(&mut events[0], pictures).unwrap(),
-            fresh.step(&mut events[1], pictures).unwrap(),
+            left.step(&mut events[0], pictures).unwrap(),
+            right.step(&mut events[1], pictures).unwrap(),
         ];
-        assert_eq!(played.frame, fresh.frame);
-        assert_eq!(events[0].0, events[1].0, "frame {}: the trace", fresh.frame);
-        assert_eq!(lists[0], lists[1], "frame {}: the draw list", fresh.frame);
-        let audio = [&mut played, &mut fresh].map(|engine| std::mem::take(&mut engine.audio));
-        assert_eq!(audio[0], audio[1], "frame {}: the audio", fresh.frame);
+        assert_eq!(left.frame, right.frame);
+        assert_eq!(events[0].0, events[1].0, "frame {}: the trace", right.frame);
+        assert_eq!(lists[0], lists[1], "frame {}: the draw list", right.frame);
+        let audio = [&mut *left, &mut *right].map(|engine| std::mem::take(&mut engine.audio));
+        assert_eq!(audio[0], audio[1], "frame {}: the audio", right.frame);
     }
 }

@@ -563,3 +563,30 @@ fn a_load_from_any_later_frame_starts_as_in_a_fresh_engine() {
         common::a_load_starts_clean(&exec, played, &bytes, 20, &mut Fixed);
     }
 }
+
+/// A save the VM cannot take (its memory sized for another script) loaded into an engine at each later frame: the
+/// load fails and the game runs on as an engine that never tried it.
+#[test]
+fn a_failed_load_leaves_the_game_as_it_was() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    let mut other = saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap();
+    other.vm.memory.push(0);
+    let bytes = other.to_bytes().unwrap();
+    for dirty in save.frame + 1..FRAMES {
+        let [mut tried, mut untouched] = [(); 2].map(|()| {
+            let mut played = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+            run(&mut played, &mut Log::default(), dirty);
+            played
+        });
+        let loaded = saves::Save::from_bytes(&bytes).unwrap();
+        assert!(tried.load(loaded, &mut Fixed).is_err());
+        common::steps_alike(&mut tried, &mut untouched, 20, &mut Fixed);
+    }
+}
