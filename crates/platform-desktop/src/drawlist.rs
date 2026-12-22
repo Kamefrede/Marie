@@ -107,7 +107,7 @@ impl Recorder {
         frame: u64,
         shown: &Shown<'_, S, W>,
         count: impl Fn(TextureId, u64, bool) -> Result<Option<u64>, String>,
-        name: impl Fn(&Quad) -> Option<String>,
+        name: impl Fn(&Quad) -> Option<trace::drawlist::Named>,
     ) -> Result<Vec<(u64, DrawList)>, String>
     where
         S: Fn(u64, u64, u64) -> Scene,
@@ -148,14 +148,13 @@ impl Recorder {
                 }
             }
             trace::drawlist::write(&mut self.lines, frame, time, &at, |quad| {
-                let named = name(quad)?;
-                let Source::Texture(texture) = quad.source else {
-                    return Some(named);
-                };
-                Some(match movies.get(&texture) {
-                    Some(shown) => format!("{named}@{shown}"),
-                    None => named,
-                })
+                let mut named = name(quad)?;
+                if let Source::Texture(texture) = quad.source
+                    && let Some(shown) = movies.get(&texture)
+                {
+                    named.texture = format!("{}@{shown}", named.texture);
+                }
+                Some(named)
             });
             self.out
                 .write_all(self.lines.as_bytes())

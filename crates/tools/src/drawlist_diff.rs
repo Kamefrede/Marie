@@ -100,6 +100,11 @@ struct Quad {
     /// A picture's filter as the PC names it, `inv 100`: the PC's from its picture's name after the `@`, marie's
     /// from its program.
     filter: Option<String>,
+    /// The texture's top-left, bottom-left, top-right and bottom-right corners on screen, as marie's `dl_quad.corners`
+    /// and the PC's vertices keyed by their UV give them: a turned quad compares by these, its `dest` being their box.
+    corners: Option<[[f64; 2]; 4]>,
+    /// A marie picture tile's shown texels in its picture, left, top, right, bottom, and the picture's width and height.
+    cell: Option<([f64; 4], [f64; 2])>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -285,30 +290,78 @@ fn project(transform: &Transform, x: f64, y: f64, z: f64) -> (f64, f64) {
     (snap(screen_x), snap(screen_y))
 }
 
-/// Bounding box and diffuse colour of an `UP` draw's logged vertices, projected through `transform` when the draw's
-/// vertices are untransformed `XYZ`.
-fn vertices(draw: &Value, transform: Option<&Transform>) -> (Option<[f64; 4]>, Option<u32>) {
-    let Some(list) = draw["v"].as_array().filter(|list| !list.is_empty()) else {
-        return (None, None);
-    };
-    let xyz = hex(&draw["fvf"]).is_some_and(|fvf| fvf & FVF_POSITION_MASK == FVF_XYZ);
+/// D3D9's `D3DFVF_TEXCOUNT_MASK`: a draw whose vertices carry texture coordinates logs the first pair last.
+const FVF_TEXCOUNT_MASK: u32 = 0xf00;
+
+/// An `UP` draw's logged vertices, projected through `transform` when they are untransformed `XYZ`.
+struct Vertices {
+    /// Their bounding box.
+    dest: [f64; 4],
+    /// The first vertex's diffuse colour.
+    diffuse: Option<u32>,
+    /// The texture's corners as [`Quad::corners`] orders them, each the vertex whose UV lies on that side of the UVs'
+    /// middle in both axes; `None` without UVs or without a vertex for each corner.
+    corners: Option<[[f64; 2]; 4]>,
+}
+
+fn vertices(draw: &Value, transform: Option<&Transform>) -> Option<Vertices> {
+    let list = draw["v"].as_array().filter(|list| !list.is_empty())?;
+    let fvf = hex(&draw["fvf"]);
+    let xyz = fvf.is_some_and(|fvf| fvf & FVF_POSITION_MASK == FVF_XYZ);
+    let textured = fvf.is_some_and(|fvf| fvf & FVF_TEXCOUNT_MASK != 0);
     let transform = transform.filter(|_| xyz);
-    let mut box_ = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut dest = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut placed = Vec::with_capacity(list.len());
     for vertex in list {
-        let (Some(x), Some(y)) = (vertex[0].as_f64(), vertex[1].as_f64()) else {
-            return (None, None);
-        };
-        let z = vertex[2].as_f64().unwrap_or(0.0);
+        let numbers: Vec<f64> = vertex
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_f64)
+            .collect();
+        let (&x, &y) = (numbers.first()?, numbers.get(1)?);
+        let z = numbers.get(2).copied().unwrap_or(0.0);
         let (x, y) = transform.map_or((x, y), |transform| project(transform, x, y, z));
-        box_ = [
-            box_[0].min(x),
-            box_[1].min(y),
-            box_[2].max(x),
-            box_[3].max(y),
+        dest = [
+            dest[0].min(x),
+            dest[1].min(y),
+            dest[2].max(x),
+            dest[3].max(y),
         ];
+        let uv = numbers
+            .len()
+            .checked_sub(2)
+            .filter(|&at| textured && at >= 3)
+            .map(|at| [numbers[at], numbers[at + 1]]);
+        placed.push(([x, y], uv));
     }
     let diffuse = list[0].as_array().and_then(|v| v.iter().find_map(hex));
-    (Some(box_), diffuse)
+    Some(Vertices {
+        dest,
+        diffuse,
+        corners: uv_corners(&placed),
+    })
+}
+
+/// The corners of a quad's vertices keyed by their UV: top-left, bottom-left, top-right, bottom-right of the texture.
+fn uv_corners(placed: &[([f64; 2], Option<[f64; 2]>)]) -> Option<[[f64; 2]; 4]> {
+    let uvs: Vec<[f64; 2]> = placed.iter().map(|(_, uv)| *uv).collect::<Option<_>>()?;
+    let middle = [0, 1].map(|axis| {
+        let (low, high) = uvs.iter().fold((f64::MAX, f64::MIN), |(low, high), uv| {
+            (low.min(uv[axis]), high.max(uv[axis]))
+        });
+        f64::midpoint(low, high)
+    });
+    let corner = |right: bool, bottom: bool| {
+        placed.iter().zip(&uvs).find_map(|((at, _), uv)| {
+            (((uv[0] > middle[0]) == right) && ((uv[1] > middle[1]) == bottom)).then_some(*at)
+        })
+    };
+    Some([
+        corner(false, false)?,
+        corner(false, true)?,
+        corner(true, false)?,
+        corner(true, true)?,
+    ])
 }
 
 /// The colour factor texture stage 0 applies to the texture (research/drawlist.md "The record"): each of its colour
@@ -1077,6 +1130,8 @@ fn pc_quad<'a>(
             blend: None,
             texture: None,
             filter: None,
+            corners: None,
+            cell: None,
         });
     }
     let texture = if kind == Kind::Movie {
@@ -1095,17 +1150,22 @@ fn pc_quad<'a>(
             blend,
             texture,
             filter: None,
+            corners: None,
+            cell: None,
         });
     }
-    let (dest, diffuse) = vertices(draw, transform);
+    let vertices = vertices(draw, transform);
+    let diffuse = vertices.as_ref().and_then(|vertices| vertices.diffuse);
     Some(Quad {
         kind,
-        dest,
+        dest: vertices.as_ref().map(|vertices| vertices.dest),
         fill: stage0_factor(draw, diffuse).or(diffuse).or(window_fill),
         edge: None,
         blend,
         texture,
         filter: None,
+        corners: vertices.and_then(|vertices| vertices.corners),
+        cell: None,
     })
 }
 
@@ -1142,6 +1202,8 @@ fn crossfade(
                 blend: None,
                 texture: Some(format!("old {} new {}", file(&old), file(&new))),
                 filter: None,
+                corners: None,
+                cell: None,
             })
         }
         (Some(side), None) | (None, Some(side)) => Some(at_weight(side)),
@@ -1184,6 +1246,8 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                 blend: None,
                 texture: None,
                 filter: None,
+                corners: None,
+                cell: None,
             }),
             Some("dl_frame") => {
                 let mut frame = Frame {
@@ -1235,6 +1299,10 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                     if kind == Kind::Glyph {
                         dest = dest.map(|rect| rect.map(|edge| edge - GLYPH_FILL_SHIFT));
                     }
+                    let corners = marie_corners(quad).filter(|_| kind != Kind::Glyph);
+                    if let Some(turned) = corners.filter(turned) {
+                        dest = Some(bounds(turned));
+                    }
                     frame.quads.push(Quad {
                         kind,
                         dest,
@@ -1247,6 +1315,8 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                         blend: blend(&quad["blend"]),
                         texture: Some(texture),
                         filter: marie_filter(&quad["program"]),
+                        corners,
+                        cell: marie_cell(quad),
                     });
                 }
                 merge_tiles(&mut frame);
@@ -1267,15 +1337,101 @@ fn crossfade_slot(name: &str) -> bool {
 
 fn marie_quad(quad: &Value) -> Quad {
     let texture = quad["texture"].as_str().unwrap_or("").to_owned();
+    let corners = marie_corners(quad);
     Quad {
         kind: marie_kind(&texture),
-        dest: floats::<4>(&quad["dest"]),
+        dest: corners
+            .filter(turned)
+            .map(bounds)
+            .or_else(|| floats::<4>(&quad["dest"])),
         fill: hex(&quad["fill"]),
         edge: None,
         blend: blend(&quad["blend"]),
         texture: Some(texture),
         filter: marie_filter(&quad["program"]),
+        corners,
+        cell: marie_cell(quad),
     }
+}
+
+/// Marie's `dl_quad.corners`, in [`Quad::corners`]'s order.
+fn marie_corners(quad: &Value) -> Option<[[f64; 2]; 4]> {
+    let list = quad["corners"].as_array().filter(|list| list.len() == 4)?;
+    let corners: Vec<[f64; 2]> = list.iter().map(floats::<2>).collect::<Option<_>>()?;
+    corners.try_into().ok()
+}
+
+/// Marie's `dl_quad.picture`: a tile's shown texels in its picture and the picture's size.
+fn marie_cell(quad: &Value) -> Option<([f64; 4], [f64; 2])> {
+    let picture = &quad["picture"];
+    Some((
+        floats::<4>(&picture["texels"])?,
+        floats::<2>(&picture["size"])?,
+    ))
+}
+
+/// Whether a quad's texture edges leave the screen's axes: its top edge not level or its left edge not upright.
+fn turned(corners: &[[f64; 2]; 4]) -> bool {
+    let [top_left, bottom_left, top_right, _] = *corners;
+    (top_right[1] - top_left[1]).abs() > POSITION_TOLERANCE
+        || (bottom_left[0] - top_left[0]).abs() > POSITION_TOLERANCE
+}
+
+/// The box around `corners`, left, top, right, bottom.
+fn bounds(corners: [[f64; 2]; 4]) -> [f64; 4] {
+    corners.iter().fold(
+        [f64::MAX, f64::MAX, f64::MIN, f64::MIN],
+        |[left, top, right, bottom], [x, y]| {
+            [left.min(*x), top.min(*y), right.max(*x), bottom.max(*y)]
+        },
+    )
+}
+
+/// How far a tile's corner may sit from where the picture's first tile puts it and still tile the picture: marie writes
+/// corners through f32, and the first tile's map carries that error across the picture.
+const TILE_TOLERANCE: f64 = 2.0 / SUBPIXEL;
+
+/// The whole picture's corners when every tile of `run` carries its [`Quad::cell`] and sits where the first tile's
+/// texel-to-screen map puts its cell, in any turn or mirror: the PC draws the picture as one quad of its full size, so
+/// cells marie draws no tile for, fully transparent ones, count too.
+fn picture_corners(run: &[Quad]) -> Option<[[f64; 2]; 4]> {
+    let first = run.first()?;
+    let ([left, top, right, bottom], [width, height]) = first.cell?;
+    let [top_left, bottom_left, top_right, _] = first.corners?;
+    let across = [0, 1].map(|axis| (top_right[axis] - top_left[axis]) / (right - left));
+    let down = [0, 1].map(|axis| (bottom_left[axis] - top_left[axis]) / (bottom - top));
+    let at = |x: f64, y: f64| -> [f64; 2] {
+        [0, 1].map(|axis| {
+            (y - top).mul_add(down[axis], (x - left).mul_add(across[axis], top_left[axis]))
+        })
+    };
+    let on_map = run.iter().all(|tile| {
+        let (Some(([left, top, right, bottom], _)), Some(corners)) = (tile.cell, tile.corners)
+        else {
+            return false;
+        };
+        let expected = [
+            at(left, top),
+            at(left, bottom),
+            at(right, top),
+            at(right, bottom),
+        ];
+        let same_look = tile.fill == first.fill && tile.blend == first.blend;
+        same_look
+            && expected.iter().zip(corners).all(|(expected, corner)| {
+                (0..2).all(|axis| (expected[axis] - corner[axis]).abs() <= TILE_TOLERANCE)
+            })
+    });
+    let snap = |[x, y]: [f64; 2]| [x, y].map(|value| (value * SUBPIXEL).round() / SUBPIXEL);
+    on_map.then(|| {
+        [
+            at(0.0, 0.0),
+            at(0.0, height),
+            at(width, 0.0),
+            at(width, height),
+        ]
+        .map(snap)
+    })
 }
 
 /// A crossfade slot's pass, its old pictures then its new ones each weighted in its alpha, as the [`crossfade`] its quad
@@ -1373,6 +1529,9 @@ fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
 /// Whether `next` goes on with `previous`'s picture in the row-major order marie draws a DZI's tiles in: beside it on
 /// the same row, or whole tile heights below it. One file's pictures drawn back to back split where this fails.
 fn continues(previous: &Quad, next: &Quad) -> bool {
+    if let (Some((previous, _)), Some((next, _))) = (previous.cell, next.cell) {
+        return next[1] > previous[1] || (next[1] == previous[1] && next[0] >= previous[2]);
+    }
     let (Some(previous), Some(next)) = (previous.dest.map(ordered), next.dest.map(ordered)) else {
         return true;
     };
@@ -1404,6 +1563,23 @@ fn merge_tiles(frame: &mut Frame) {
                 && run.last().is_some_and(|last| continues(last, next))
         }) {
             run.push(next);
+        }
+        if run.iter().all(|tile| tile.cell.is_some()) {
+            let Some(corners) = picture_corners(&run) else {
+                if !frame.unmerged.contains(&file) {
+                    frame.unmerged.push(file);
+                }
+                out.extend(run);
+                continue;
+            };
+            out.push(Quad {
+                dest: Some(bounds(corners)),
+                texture: Some(file),
+                corners: Some(corners),
+                cell: None,
+                ..run.swap_remove(0)
+            });
+            continue;
         }
         if run.len() == 1 {
             out.extend(run);
@@ -1829,7 +2005,23 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
             }
         })
     };
-    if let (Some(a), Some(b)) = (shown(pc.dest), shown(marie.dest))
+    let by_corners = pc
+        .corners
+        .zip(marie.corners)
+        .filter(|(a, b)| turned(a) || turned(b));
+    if let Some((a, b)) = by_corners {
+        let off = a
+            .iter()
+            .zip(b)
+            .flat_map(|(a, b)| [b[0] - a[0], b[1] - a[1]])
+            .fold(0.0, |most: f64, d| most.max(d.abs()));
+        if off > POSITION_TOLERANCE {
+            out.push((
+                Field::Dest,
+                format!("corners {b:?} vs PC {a:?}: up to {off} px"),
+            ));
+        }
+    } else if let (Some(a), Some(b)) = (shown(pc.dest), shown(marie.dest))
         && !same(a, b)
     {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2], b[3] - a[3]];
@@ -2053,7 +2245,11 @@ fn values(field: Field, quad: &Quad) -> Option<Vec<f64>> {
             .to_vec()
     };
     match field {
-        Field::Dest => quad.dest.map(|dest| dest.to_vec()),
+        Field::Dest => quad
+            .corners
+            .filter(turned)
+            .map(|corners| corners.concat())
+            .or_else(|| quad.dest.map(|dest| dest.to_vec())),
         Field::Fill => quad.fill.map(channels),
         Field::Edge => quad.edge.map(channels),
         Field::Other => None,
@@ -3373,6 +3569,110 @@ mod tests {
         );
     }
 
+    /// marie's tiles of a picture turned 30 degrees, its bottom 100 texel rows transparent (no tile): they join into the
+    /// whole picture's corners and pair with the PC's one turned quad; a PC corner 1 px off is a corners finding, and a
+    /// tile off the picture's map does not merge.
+    #[test]
+    fn turned_tiles_join_into_the_whole_picture_and_compare_by_corners() {
+        let (sin, cos) = 30f64.to_radians().sin_cos();
+        let at = |x: f64, y: f64| {
+            [
+                0.8 * x.mul_add(cos, -(y * sin)) + 300.0,
+                0.8 * x.mul_add(sin, y * cos) + 100.0,
+            ]
+        };
+        let tile = |[left, top, right, bottom]: [f64; 4], shift: f64| {
+            let corners = [
+                at(left, top),
+                at(left, bottom),
+                at(right, top),
+                at(right, bottom),
+            ]
+            .map(|[x, y]| format!("[{},{y}]", x + shift))
+            .join(",");
+            let [l, t] = at(left, top);
+            let [r, b] = at(right, bottom);
+            format!(
+                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[{l},{t},{r},{b}],"corners":[{corners}],"picture":{{"texels":[{left},{top},{right},{bottom}],"size":[512,500]}},"src":[0,0,1,1],"texture":"dzi:a/p.dzi#0/cut-0_0","fill":"0xffffffff","blend":[1,5,6,1]}}"#
+            )
+        };
+        let cells = [
+            [0.0, 0.0, 256.0, 256.0],
+            [256.0, 0.0, 512.0, 256.0],
+            [0.0, 256.0, 256.0, 400.0],
+            [256.0, 256.0, 512.0, 400.0],
+        ];
+        let frame = r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":4}"#.to_owned();
+        let mut lines: Vec<String> = cells.iter().map(|cell| tile(*cell, 0.0)).collect();
+        lines.push(frame.clone());
+        lines.extend(
+            cells
+                .iter()
+                .enumerate()
+                .map(|(index, cell)| tile(*cell, if index == 3 { 3.0 } else { 0.0 })),
+        );
+        lines.push(frame);
+        let marie = write(
+            "marie-turned.jsonl",
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let pc_draw = |nudge: f64| {
+            let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = [
+                at(0.0, 0.0),
+                at(512.0, 0.0),
+                at(512.0, 500.0),
+                at(0.0, 500.0),
+            ];
+            let x2 = x2 + nudge;
+            format!(
+                r#"{{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","fvf":"0x102","blend":[1,5,6,1],"texture":"dzi:a/p.dzi#0","v":[[{x0},{y0},0,0.001,0.001],[{x1},{y1},0,1.001,0.001],[{x2},{y2},0,1.001,1.001],[{x3},{y3},0,0.001,1.001]]}}"#
+            )
+        };
+        let pc = |name: &str, nudge: f64| {
+            let lines = [
+                pc_draw(nudge),
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#.to_owned(),
+            ];
+            let path = write(name, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+            read_pc(&path).unwrap_or_default().frames.remove(0)
+        };
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+
+        assert_eq!(
+            diff_frame(&pc("pc-turned.jsonl", 0.0), &marie_frames[0]),
+            Vec::<String>::new()
+        );
+        let nudged = diff_frame(&pc("pc-turned-nudged.jsonl", 1.0), &marie_frames[0]);
+        assert_eq!(nudged.len(), 1);
+        assert!(
+            nudged[0].starts_with("picture 0 (dzi:a/p.dzi#0): corners "),
+            "{nudged:?}"
+        );
+        assert!(nudged[0].contains("up to 1.00"), "{nudged:?}");
+        assert_eq!(
+            marie_frames[1].unmerged,
+            ["dzi:a/p.dzi#0".to_owned()],
+            "a tile 3 px off the map stays per tile"
+        );
+    }
+
+    /// An upright picture whose bottom rows are fully transparent, so marie draws no tile there: the joined quad still
+    /// reaches the picture's full height, as the PC's does.
+    #[test]
+    fn tiles_join_to_the_pictures_full_size() {
+        let marie = write(
+            "marie-full-size.jsonl",
+            &[
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,204.8,204.8],"corners":[[0,0],[0,204.8],[204.8,0],[204.8,204.8]],"picture":{"texels":[0,0,256,256],"size":[256,448]},"src":[0,0,1,1],"texture":"dzi:a/q.dzi#0/cut-0_0","fill":"0xffffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+            ],
+        );
+        let frames = read_marie(&marie).unwrap_or_default();
+        let quad = &frames[0].quads[0];
+        assert_eq!(quad.texture.as_deref(), Some("dzi:a/q.dzi#0"));
+        assert_eq!(quad.dest, Some([0.0, 0.0, 204.800_781_25, 358.398_437_5]));
+    }
+
     /// A character's base and expression tiles with its transparent cells missing, then one file's two pictures
     /// drawn back to back: each merges into its picture's quad. An expression tile shifted 3 px off the grid does not.
     #[test]
@@ -4059,6 +4359,8 @@ mod tests {
             blend: None,
             texture: None,
             filter: None,
+            corners: None,
+            cell: None,
         };
         assert_eq!(
             compare(&quad(-0.0), &quad(0.0)),
@@ -4079,6 +4381,8 @@ mod tests {
             blend: None,
             texture: None,
             filter: None,
+            corners: None,
+            cell: None,
         };
         let pc = quad(-8.906_25);
         assert_eq!(
@@ -4103,6 +4407,8 @@ mod tests {
             blend: None,
             texture: None,
             filter: None,
+            corners: None,
+            cell: None,
         };
         let pc = quad([0.0, -120.0, 1280.0, 840.0]);
         assert_eq!(
@@ -4363,6 +4669,8 @@ mod tests {
             blend: None,
             texture: None,
             filter: None,
+            corners: None,
+            cell: None,
         }
     }
 

@@ -1,6 +1,7 @@
 //! marie's side of the shared draw-list record (research/drawlist.md).
 //!
-//! Per pass, one `dl_clear` line then one `dl_quad` line per quad; a `dl_frame` line after them, in the PC's 1280x720 back-buffer pixels, colours as ARGB words, blends as D3D9 render states.
+//! Per pass, one `dl_clear` line then one `dl_quad` line per quad (its corners, and a picture tile's place in its
+//! picture); a `dl_frame` line after them, in the PC's 1280x720 back-buffer pixels, colours as ARGB words, blends as D3D9 render states.
 
 use std::fmt::Write as _;
 
@@ -12,6 +13,22 @@ const PC_SCALE: f32 = 4.0 / 3.0;
 const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
 
+/// Where a picture tile sits in its picture: the texels it shows, left, top, right, bottom, and the picture's width and
+/// height. The PC draws a picture as one quad, so the diff joins the tiles into the whole picture's quad, including the
+/// fully transparent cells marie draws no tile for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub texels: [u32; 4],
+    pub size: [u32; 2],
+}
+
+/// A textured quad's stable name, and its [`Cell`] when it is a picture tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub texture: String,
+    pub cell: Option<Cell>,
+}
+
 /// Appends frame `frame`'s records at engine time `time` in us to `out`; the record carries it as ms, with the
 /// fraction where there is one.
 ///
@@ -22,7 +39,7 @@ pub fn write(
     frame: u64,
     time: u64,
     list: &DrawList,
-    mut name: impl FnMut(&Quad) -> Option<String>,
+    mut name: impl FnMut(&Quad) -> Option<Named>,
 ) {
     let mut order = 0;
     for pass in &list.passes {
@@ -37,11 +54,17 @@ pub fn write(
             "{{\"ev\":\"dl_clear\",\"frame\":{frame},\"target\":\"{target}\",\"color\":\"0x{clear:08x}\",\"rect\":null}}"
         );
         for quad in &pass.quads {
-            let texture = match quad.source {
-                Source::Texture(id) => name(quad).unwrap_or_else(|| format!("tex:{}", id.0)),
-                Source::Capture(slot) => format!("capture:{}", slot.0),
+            let named = match quad.source {
+                Source::Texture(id) => name(quad).unwrap_or_else(|| Named {
+                    texture: format!("tex:{}", id.0),
+                    cell: None,
+                }),
+                Source::Capture(slot) => Named {
+                    texture: format!("capture:{}", slot.0),
+                    cell: None,
+                },
             };
-            write_quad(out, frame, order, &target, &texture, quad);
+            write_quad(out, frame, order, &target, &named, quad);
             order += 1;
         }
     }
@@ -61,12 +84,19 @@ fn write_quad(
     frame: u64,
     order: usize,
     target: &str,
-    texture: &str,
+    named: &Named,
     quad: &Quad,
 ) {
-    let [top_left, _, _, bottom_right] = quad.corners;
-    let [left, right] = [top_left[0], bottom_right[0]].map(|x| x * PC_SCALE);
-    let [top, bottom] = [top_left[1], bottom_right[1]].map(|y| (y - AREA_TOP) * PC_SCALE);
+    let corners = quad
+        .corners
+        .map(|[x, y]| [x * PC_SCALE, (y - AREA_TOP) * PC_SCALE]);
+    let [[left, top], _, _, [right, bottom]] = corners;
+    let corners = corners.map(|[x, y]| format!("[{x},{y}]")).join(",");
+    let cell = named.cell.map_or_else(String::new, |cell| {
+        let [left, top, right, bottom] = cell.texels;
+        let [width, height] = cell.size;
+        format!(",\"picture\":{{\"texels\":[{left},{top},{right},{bottom}],\"size\":[{width},{height}]}}")
+    });
     let [u0, v0, u1, v1] = quad.uv;
     let [v0, v1] = match quad.source {
         Source::Texture(_) => [v0, v1],
@@ -91,9 +121,9 @@ fn write_quad(
     let _ = writeln!(
         out,
         "{{\"ev\":\"dl_quad\",\"frame\":{frame},\"order\":{order},\"target\":\"{target}\",\
-         \"dest\":[{left},{top},{right},{bottom}],\"src\":[{u0},{v0},{u1},{v1}],\"texture\":\"{}\",\
+         \"dest\":[{left},{top},{right},{bottom}],\"corners\":[{corners}]{cell},\"src\":[{u0},{v0},{u1},{v1}],\"texture\":\"{}\",\
          \"fill\":\"0x{:08x}\",\"blend\":[{enable},{src},{dest},{op}],\"program\":{program}}}",
-        escape(texture),
+        escape(&named.texture),
         argb(quad.colour)
     );
 }
@@ -179,7 +209,10 @@ mod tests {
         };
         let mut out = String::new();
         write(&mut out, 3, 100_000, &list, |quad| {
-            (quad.source == Source::Texture(TextureId(7))).then(|| "fill".to_owned())
+            (quad.source == Source::Texture(TextureId(7))).then(|| Named {
+                texture: "fill".to_owned(),
+                cell: None,
+            })
         });
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(
@@ -187,9 +220,11 @@ mod tests {
             [
                 "{\"ev\":\"dl_clear\",\"frame\":3,\"target\":\"display\",\"color\":\"0xff000000\",\"rect\":null}",
                 "{\"ev\":\"dl_quad\",\"frame\":3,\"order\":0,\"target\":\"display\",\"dest\":[0,0,1280,720],\
+                 \"corners\":[[0,0],[0,720],[1280,0],[1280,720]],\
                  \"src\":[0,0,1,1],\"texture\":\"fill\",\"fill\":\"0x80ff0000\",\"blend\":[1,5,6,1],\
                  \"program\":\"texture\"}",
                 "{\"ev\":\"dl_quad\",\"frame\":3,\"order\":1,\"target\":\"display\",\"dest\":[0,0,1280,720],\
+                 \"corners\":[[0,0],[0,720],[1280,0],[1280,720]],\
                  \"src\":[0,0,1,1],\"texture\":\"capture:1\",\"fill\":\"0x80ff0000\",\"blend\":[1,5,6,1],\
                  \"program\":[\"mask\",127]}",
                 "{\"ev\":\"dl_frame\",\"frame\":3,\"ms\":100,\"quads\":2,\"passes\":1}",

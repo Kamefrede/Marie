@@ -100,7 +100,10 @@ fn tag_records_at_passes(tag: &str, [time, prev, prevprev]: [u64; 3]) -> Vec<Str
         time,
         &list,
         |quad| match quad.source {
-            gfx::Source::Texture(TILE) => Some("dzi:pic.dzi#0/0_0".to_owned()),
+            gfx::Source::Texture(TILE) => Some(trace::drawlist::Named {
+                texture: "dzi:pic.dzi#0/0_0".to_owned(),
+                cell: None,
+            }),
             _ => None,
         },
     );
@@ -116,9 +119,11 @@ fn mid_fade_the_old_screen_is_half_transparent_over_the_placed_picture() {
         [
             "{\"ev\":\"dl_clear\",\"frame\":4,\"target\":\"display\",\"color\":\"0xff000000\",\"rect\":null}",
             "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":0,\"target\":\"display\",\"dest\":[40,80,680,720],\
+             \"corners\":[[40,80],[40,720],[680,80],[680,720]],\
              \"src\":[0,0,1,1],\"texture\":\"dzi:pic.dzi#0/0_0\",\"fill\":\"0xffffffff\",\"blend\":[1,5,6,1],\
              \"program\":\"texture\"}",
             "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":1,\"target\":\"display\",\"dest\":[0,0,1280,720],\
+             \"corners\":[[0,0],[0,720],[1280,0],[1280,720]],\
              \"src\":[0,0,1,1],\"texture\":\"capture:0\",\"fill\":\"0x80ffffff\",\"blend\":[1,5,6,1],\
              \"program\":\"texture\"}",
             "{\"ev\":\"dl_frame\",\"frame\":4,\"ms\":150,\"quads\":2,\"passes\":1}",

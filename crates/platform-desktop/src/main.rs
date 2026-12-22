@@ -77,6 +77,8 @@ struct Pixels {
     border: u32,
     /// The second level of a bordered picture tile, sampled trilinear.
     box_level: Option<codec::tiles::Level>,
+    /// A picture tile's place in its picture, for the draw list.
+    cell: Option<trace::drawlist::Cell>,
 }
 
 /// A layer as a worker decodes it: tiles not yet uploaded.
@@ -141,8 +143,8 @@ struct Loader {
     frame: u64,
     /// Every resident movie by the texture it draws into.
     movies: HashMap<TextureId, Player>,
-    /// Every uploaded texture's [`Pixels::name`].
-    names: HashMap<TextureId, String>,
+    /// Every uploaded texture's [`Pixels::name`] and [`Pixels::cell`].
+    names: HashMap<TextureId, trace::drawlist::Named>,
     /// Set when a load must finish on the frame that asks for it, so every run of the same engine time draws the same
     /// list.
     sync: bool,
@@ -265,7 +267,7 @@ impl Loader {
         if key.starts_with("mask:") {
             let tile = decoded.tiles.first().ok_or("a mask with no pixels")?;
             let texture = self.renderer.upload(tile.width, tile.height, &tile.rgba)?;
-            self.names.insert(texture, tile.name.clone());
+            self.names.insert(texture, named(tile.name.clone(), None));
             self.residency
                 .insert(key, decoded.vita_bytes, vec![texture], self.frame);
             return Ok(Slot::Mask(scene::Mask {
@@ -280,7 +282,7 @@ impl Loader {
             let texture = self
                 .renderer
                 .upload(first.width, first.height, &first.rgba)?;
-            self.names.insert(texture, first.name.clone());
+            self.names.insert(texture, named(first.name.clone(), None));
             let length = movie
                 .packets
                 .lock()
@@ -311,7 +313,7 @@ impl Loader {
                     ])?,
                     None => self.renderer.upload(tile.width, tile.height, &tile.rgba)?,
                 };
-                self.names.insert(texture, tile.name);
+                self.names.insert(texture, named(tile.name, tile.cell));
                 tiles.push(Tile {
                     texture,
                     x: tile.x,
@@ -435,6 +437,10 @@ fn decode(
     }
 }
 
+const fn named(texture: String, cell: Option<trace::drawlist::Cell>) -> trace::drawlist::Named {
+    trace::drawlist::Named { texture, cell }
+}
+
 fn whole(name: String, rgba: &[u8], width: u32, height: u32) -> Pixels {
     Pixels {
         name,
@@ -446,6 +452,7 @@ fn whole(name: String, rgba: &[u8], width: u32, height: u32) -> Pixels {
         shown: [width, height],
         border: 0,
         box_level: None,
+        cell: None,
     }
 }
 
@@ -630,6 +637,10 @@ fn decode_dzi(
             .map(|(slot, [level, box_level])| {
                 let [column, row] = [slot % cols, slot / cols];
                 let [x, y] = [column, row].map(|at| at * codec::tiles::CONTENT);
+                let shown = [
+                    (picture[0] - x).min(codec::tiles::CONTENT),
+                    (picture[1] - y).min(codec::tiles::CONTENT),
+                ];
                 Pixels {
                     name: format!("dzi:{path}#{LEVEL}/cut-{column}_{row}"),
                     rgba: level.rgba,
@@ -637,12 +648,10 @@ fn decode_dzi(
                     y,
                     width: level.width,
                     height: level.height,
-                    shown: [
-                        (picture[0] - x).min(codec::tiles::CONTENT),
-                        (picture[1] - y).min(codec::tiles::CONTENT),
-                    ],
+                    shown,
                     border: codec::tiles::BORDER,
                     box_level: Some(box_level),
+                    cell: Some(cell([x, y], shown, picture)),
                 }
             })
             .collect();
@@ -685,9 +694,21 @@ fn decode_dzi(
             shown: tile.shown,
             border: codec::tiles::BORDER,
             box_level: Some(box_level),
+            cell: Some(cell([tile.x, tile.y], tile.shown, picture)),
         });
     }
     Ok((pixels, vita_bytes, dzi.width, dzi.height))
+}
+
+const fn cell(
+    [x, y]: [u32; 2],
+    [width, height]: [u32; 2],
+    size: [u32; 2],
+) -> trace::drawlist::Cell {
+    trace::drawlist::Cell {
+        texels: [x, y, x + width, y + height],
+        size,
+    }
 }
 
 /// The BC-decoded levels of `dzi`'s pack for level [`LEVEL`] in install folder `dir`, one per grid slot, the grid's
@@ -1031,14 +1052,14 @@ fn write_shots(
 fn name_quad(
     quad: &gfx::Quad,
     white: TextureId,
-    names: &HashMap<TextureId, String>,
+    names: &HashMap<TextureId, trace::drawlist::Named>,
     glyphs: &HashMap<(TextureId, [u32; 2]), u32>,
-) -> Option<String> {
+) -> Option<trace::drawlist::Named> {
     let gfx::Source::Texture(texture) = quad.source else {
         return None;
     };
     if texture == white {
-        return Some("fill".to_owned());
+        return Some(named("fill".to_owned(), None));
     }
     if let Some(name) = names.get(&texture) {
         return Some(name.clone());
@@ -1054,7 +1075,7 @@ fn name_quad(
     });
     glyphs
         .get(&(texture, cell))
-        .map(|code| format!("glyph:{code}"))
+        .map(|code| named(format!("glyph:{code}"), None))
 }
 
 /// Prints and writes, as `change-N.ppm`, the frame each picture change ended on, for the changes that ended by the
