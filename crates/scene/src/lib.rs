@@ -570,19 +570,28 @@ fn layer_quads(
                 place([0.0, 0.0, 1.0, 1.0]),
                 [1.0, 1.0, 1.0, pc_alpha(opacity)],
             )),
-            Content::Crossfade(crossfade) => quads.push(Quad {
-                source: Source::Capture(crossfade.slot),
-                uv: [0.0, 0.0, 1.0, 1.0],
-                corners: rect(
-                    left,
-                    top,
-                    left + to_f32(WIDTH.into()),
-                    top + to_f32(HEIGHT.into()),
-                ),
-                colour: [1.0; 4],
-                program: Program::Texture,
-                blend: Blend::Over,
-            }),
+            Content::Crossfade(crossfade) => {
+                let pictures = crossfade.old.iter().chain(&crossfade.new).cloned();
+                let drawn = layer_quads(&pictures.collect::<Vec<_>>(), white, time, |_| true);
+                let corners = drawn.iter().flat_map(|quad| quad.corners);
+                let [x0, y0, x1, y1] = corners.fold(
+                    [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+                    |[x0, y0, x1, y1], [x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+                );
+                let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
+                let [x0, x1] = [x0.floor().max(0.0), x1.ceil().min(width)];
+                let [y0, y1] = [y0.floor().max(0.0), y1.ceil().min(height)];
+                if x0 < x1 && y0 < y1 {
+                    quads.push(Quad {
+                        source: Source::Capture(crossfade.slot),
+                        uv: [x0 / width, y0 / height, x1 / width, y1 / height],
+                        corners: rect(x0 + left, y0 + top, x1 + left, y1 + top),
+                        colour: [1.0; 4],
+                        program: Program::Texture,
+                        blend: Blend::Over,
+                    });
+                }
+            }
             Content::Picture(_) | Content::Movie { .. } => {
                 quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));

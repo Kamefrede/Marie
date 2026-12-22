@@ -158,17 +158,14 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(tags.0.len(), 5);
     assert_eq!(engine.end, Some(engine::End::Script));
     // The story layer moved by position 50 (1.2 * 50 display pixels), fully shown; the expression change fills
-    // slot 2 before the display, at p 0 the old expression alone, and the slot is drawn over the story layer.
+    // slot 2 before the display, at p 0 the old expression alone. The character stands left of the display, so the
+    // slot draws nothing over it.
     let crossfade = &resumed.passes[0];
     assert_eq!(crossfade.target, Target::Capture(CaptureSlot(2)));
     assert_eq!(crossfade.clear, [0, 0, 0, 0]);
     assert_eq!(pass_textures(crossfade), [(SMILE, 10.0 - 240.0, 1.0)]);
     assert_eq!(textures(&resumed), [(STORY, 70.0, 1.0)]);
-    let over = resumed.passes[1].quads.last().unwrap();
-    assert_eq!(
-        (over.source, over.blend),
-        (Source::Capture(CaptureSlot(2)), gfx::Blend::Over)
-    );
+    assert_eq!(resumed.passes[1].quads.len(), 1);
 
     // One frame in, p is a third of 100 ms: old at 1 - p and new at p, both summed.
     let midway = engine.step(&mut tags, &mut Fixed).unwrap();
@@ -195,14 +192,23 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
 #[test]
 fn a_change_during_a_fade_starts_from_the_running_change_s_end() {
     let exec = exec(&[
-        "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
+        "<char na='a' dr='d' ex='smile' pl='c' tm='100'>",
         "<char na='a' dr='' ex='frown' pl='' tm='100'>",
     ]);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let first = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
     assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
+    // The slot is drawn over the pictures' area only, sampled at the same place.
+    let over = first.passes[1].quads.last().unwrap();
     assert_eq!(
-        pass_textures(&first.passes[0]),
-        [(SMILE, 10.0 - 240.0, 1.0)]
+        (over.source, over.blend),
+        (Source::Capture(CaptureSlot(2)), gfx::Blend::Over)
+    );
+    assert_eq!(over.corners[0], [10.0, 20.0]);
+    assert_eq!(over.corners[3], [110.0, 120.0]);
+    assert_eq!(
+        over.uv,
+        [10.0 / 960.0, 20.0 / 544.0, 110.0 / 960.0, 120.0 / 544.0]
     );
 }
