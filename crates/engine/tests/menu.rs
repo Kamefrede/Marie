@@ -299,6 +299,9 @@ impl Pictures for WithFile {
     }
 
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        if path == "screen/file/cursor.dzi" {
+            return Menu.screen_picture("screen/menu/title_o.dzi");
+        }
         Menu.screen_picture(path)
     }
 
@@ -348,6 +351,18 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
     assert!(
         engine.scene.window.is_empty() && engine.text_alpha() == 0.0,
         "the screen covers the story's window and page, as the PC draws none of them"
+    );
+    let drawn: Vec<TextureId> = engine
+        .file
+        .iter()
+        .flat_map(|(file, _)| file.drawn())
+        .flat_map(Layer::tiles)
+        .map(|tile| tile.texture)
+        .collect();
+    let resident: Vec<TextureId> = engine.textures().collect();
+    assert!(
+        !drawn.is_empty() && drawn.iter().all(|texture| resident.contains(texture)),
+        "the open screen's pictures stay resident"
     );
 
     input(&mut engine, Input::Confirm);

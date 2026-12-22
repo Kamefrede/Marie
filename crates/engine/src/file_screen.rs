@@ -90,6 +90,8 @@ pub struct FileScreen {
     thumbnails: Vec<(u32, TextureId)>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
+    /// The layers last drawn, so their pictures stay resident while the screen is open.
+    drawn: Vec<Layer>,
     pub opened: Micros,
     /// The pick and when it was made: the close or the load's black runs from there.
     pub picked: Option<(Command, Micros)>,
@@ -108,6 +110,7 @@ impl FileScreen {
             dialog: None,
             thumbnails: Vec::new(),
             reported: Vec::new(),
+            drawn: Vec::new(),
             opened,
             picked: None,
         }
@@ -392,7 +395,14 @@ impl FileScreen {
                 self.reported.push(error);
             }
         }
+        self.drawn.clone_from(&layers);
         layers
+    }
+
+    /// The layers last drawn: [`crate::Engine::textures`] keeps their pictures resident.
+    #[must_use]
+    pub fn drawn(&self) -> &[Layer] {
+        &self.drawn
     }
 
     fn upload_thumbnails(&mut self, pictures: &mut impl Pictures, failed: &mut Vec<String>) {

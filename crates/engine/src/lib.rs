@@ -2512,7 +2512,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Every texture the engine may still draw: the `<cg>` picture, story layers, characters with their leaving
-    /// pictures, and the running transition's old layers and mask.
+    /// pictures, the open screens' pictures, and the running transition's old layers and mask.
     pub fn textures(&self) -> impl Iterator<Item = TextureId> + '_ {
         let stories = self.stories.values().flat_map(|story| {
             let old = story.change.iter().flat_map(|change| {
@@ -2533,7 +2533,8 @@ impl<'a> Engine<'a> {
             .iter()
             .flat_map(|title| &title.layers)
             .chain(self.yes_no.iter().flat_map(YesNo::layers))
-            .chain(self.menu.iter().flat_map(Menu::layers));
+            .chain(self.menu.iter().flat_map(Menu::layers))
+            .chain(self.file.iter().flat_map(|(file, _)| file.drawn()));
         let logo = self.logo.iter().flat_map(|logo| &logo.layers);
         let mask = self
             .scene
