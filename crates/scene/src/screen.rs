@@ -16,6 +16,8 @@ pub struct Placed<'a> {
     pub opacity: f32,
     /// The `Add` filter: a screen blend over what lies below.
     pub add: bool,
+    /// The id of the `<ui:button>` whose state drew it, if any.
+    pub button: Option<&'a str>,
 }
 
 /// What a placed rectangle shows.
@@ -111,6 +113,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                     rect: [left, top, right, bottom],
                     opacity: opacity * own,
                     add: *add,
+                    button: None,
                 });
             }
             Kind::Rect {
@@ -126,6 +129,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                         rect: [left, top, right, bottom],
                         opacity: opacity * own,
                         add: false,
+                        button: None,
                     });
                 }
             }
@@ -169,7 +173,11 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                     .find(|(name, _)| *name == wanted)
                     .or_else(|| states.iter().find(|(name, _)| *name == "off"));
                 if let Some(used) = shown.and_then(|(_, href)| target(href)) {
+                    let first = self.placed.len();
                     self.node(used, at, opacity, since);
+                    for placed in &mut self.placed[first..] {
+                        placed.button = node.id.as_deref();
+                    }
                 }
             }
         }
@@ -340,12 +348,14 @@ mod tests {
             rect: [0.0, 0.0, 640.0, 360.0],
             opacity: 1.0,
             add: false,
+            button: None,
         };
         let a = |href, add| Placed {
             paint: Paint::Picture(href),
             rect: [5.0, 10.0, 20.0, 30.0],
             opacity: 0.5,
             add,
+            button: Some("a_btn"),
         };
         assert_eq!(
             resolve(&screen, |_| ("off", 0.0)),

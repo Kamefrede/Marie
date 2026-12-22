@@ -16,8 +16,6 @@ const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;
 /// The root group's `scale(0.8)` over the 1280x720 art.
 const ART_SCALE: f32 = 0.8;
-/// [`crate::frame_time`]'s rate.
-const FPS: f32 = 30.0;
 
 /// The PC's steps per second on a 60 Hz display: `malie_fabula.exe` presents with interval one (`0x517160`), so each
 /// step's `Present` waits for a vblank, and the next step's clock is the time after it (`0x517be0`). Nothing else
@@ -61,9 +59,13 @@ pub struct Logo {
 
 impl Logo {
     #[must_use]
-    pub const fn new(start: Micros, scenario: bool) -> Self {
+    pub const fn new(start: Micros, scenario: bool, logo: bool) -> Self {
         let show_step = pc_steps(title::OPEN_MS) + 1;
-        let end_step = show_step + pc_steps(title::LOGO_END_MS);
+        let end_step = if logo {
+            show_step + pc_steps(title::LOGO_END_MS)
+        } else {
+            show_step
+        };
         Self {
             start,
             show_step,
@@ -75,6 +77,12 @@ impl Logo {
             reported: Vec::new(),
             layers: Vec::new(),
         }
+    }
+
+    /// Whether `showLogo` runs: a return from a scenario opens the dialog straight into `showTitle`.
+    #[must_use]
+    pub const fn shows_logo(&self) -> bool {
+        self.end_step > self.show_step
     }
 
     /// Whether the dialog opens now: true once, on its first frame.
@@ -92,7 +100,7 @@ impl Logo {
     pub const fn calls_show_logo(&mut self, time: Micros) -> Option<Micros> {
         let step = pc_step(self.start, self.show_step);
         let due = time >= step;
-        let starts = due && !self.called;
+        let starts = due && !self.called && self.shows_logo();
         self.called |= due;
         if starts { Some(step) } else { None }
     }
@@ -109,7 +117,7 @@ impl Logo {
         let logo = logo_tween(pc_step(self.start, self.show_step), time);
         self.layers.clear();
         for (name, rect) in title::LOGO_PHASE {
-            let opacity = if name == title::LOGO {
+            let opacity = if name == title::LOGO && self.shows_logo() {
                 logo
             } else {
                 Tween::constant(title::HIDDEN)
@@ -139,13 +147,13 @@ impl Logo {
     }
 }
 
-fn ms(ms: u32) -> Micros {
-    Micros::from(ms) * 1000
+const fn ms(ms: u32) -> Micros {
+    ms as Micros * 1000
 }
 
 /// `brand_logo`'s alpha as a tween of the time, so a draw between frames still gets its own alpha: the fade-in until
 /// it has ended, then the fade-out, which holds the fade-in's end until it starts.
-fn logo_tween(show_logo: Micros, time: Micros) -> Tween {
+const fn logo_tween(show_logo: Micros, time: Micros) -> Tween {
     let fade_in = Tween {
         start: show_logo + ms(title::LOGO_IN_MS),
         duration: ms(title::LOGO_FADE_MS),
@@ -203,43 +211,60 @@ impl Sweep {
 pub struct TitleScreen {
     /// `title.svg`, parsed once: in `Vita3K` a parse took 544 us against 89 us for a frame's resolve.
     screen: Option<screen::Screen>,
-    /// The button the pad and Return act on.
+    /// When `showTitle` ran: the entrance's times count from this PC step.
+    start: Micros,
+    /// The button the pad and Return act on, from `onComplete`.
     pub focus: Button,
     /// The button under the pointer.
     pub over: Option<Button>,
-    /// The frame each button of [`BUTTONS`] entered its state on; its animates run from there.
-    entered: [u64; BUTTONS.len()],
+    /// When each button of [`BUTTONS`] entered its state; its animates run from there.
+    entered: [Micros; BUTTONS.len()],
+    /// The pictures loaded so far, by path, each as its picture's layer.
+    resident: Vec<(String, Layer)>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
     /// The script's `g_ex` as the title opened: Extra is enabled once a route is cleared.
     g_ex: bool,
+    /// `brand_logo`'s alpha: 0 after `showLogo`, `initItem`'s [`title::HIDDEN`] on a return from a scenario.
+    brand_logo: f32,
 }
 
 impl TitleScreen {
-    /// The title as `onComplete` leaves it: New Game focused.
+    /// The title as `showTitle` starts it at `start`, after `showLogo` when `logo`: New Game takes the focus at
+    /// `onComplete`.
     #[must_use]
-    pub const fn new(frame: u64, g_ex: bool) -> Self {
+    pub const fn new(start: Micros, g_ex: bool, logo: bool) -> Self {
         Self {
             g_ex,
+            brand_logo: if logo { 0.0 } else { title::HIDDEN },
             screen: None,
+            start,
             focus: title::FOCUSED,
             over: None,
-            entered: [frame; BUTTONS.len()],
+            entered: [start + ms(title::COMPLETE_MS); BUTTONS.len()],
+            resident: Vec::new(),
             reported: Vec::new(),
             layers: Vec::new(),
         }
     }
 
-    /// The layers frame `frame` shows, top last. Pictures still loading are left out; failures join `missing` once.
+    /// Whether `onComplete` has run by `time`: hit boxes and the focus are live, and input is taken.
+    #[must_use]
+    pub const fn ready(&self, time: Micros) -> bool {
+        time >= self.start + ms(title::COMPLETE_MS)
+    }
+
+    /// Loads what `time` shows and keeps its layers. Pictures still loading are left out; failures join `missing`
+    /// once.
     pub fn draw(
         &mut self,
         frame: u64,
+        time: Micros,
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        self.layers.clear();
         let mut report = |reported: &mut Vec<String>, error: String| {
             if !reported.contains(&error) {
                 missing.push((frame, format!("title screen: {error}")));
@@ -256,54 +281,162 @@ impl TitleScreen {
                 Err(error) => report(&mut self.reported, error),
             }
         }
+        let paths: Vec<String> = self
+            .screen
+            .iter()
+            .flat_map(|parsed| scene::screen::resolve(parsed, |id| (self.state(id, time).0, 0.0)))
+            .filter_map(|placed| match placed.paint {
+                scene::screen::Paint::Picture(href) => Some(path(href)),
+                scene::screen::Paint::Fill(_) => None,
+            })
+            .collect();
+        for path in paths {
+            if self.resident.iter().any(|(loaded, _)| *loaded == path) {
+                continue;
+            }
+            match pictures.screen_picture(&path) {
+                Ok(Some(picture)) => self.resident.push((path, picture)),
+                Ok(None) => {}
+                Err(error) => report(&mut self.reported, error),
+            }
+        }
+        self.layers = self.layers_at(time);
+        &self.layers
+    }
+
+    /// The layers the title shows at `time`, top last, from the pictures already loaded: `showTitle`'s tweens, the
+    /// buttons' fade-ins and each button state's animates, all at `time` itself.
+    #[must_use]
+    pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
         let Some(parsed) = &self.screen else {
-            return &self.layers;
+            return Vec::new();
         };
-        let state = |id: &str| {
-            let Some(index) = id
-                .strip_suffix("_btn")
-                .and_then(|stem| BUTTONS.iter().position(|button| button.id() == stem))
-            else {
-                return ("off", 0.0);
-            };
-            let button = BUTTONS[index];
-            let name = match (self.focus == button, self.over == Some(button)) {
-                (false, false) => "off",
-                (true, false) => "off_focus",
-                (false, true) => "off_over",
-                (true, true) => "off_focusover",
-            };
-            let frames = frame.saturating_sub(self.entered[index]);
-            (name, to_f32(frames) / FPS)
+        let tween = |from_ms: u32, length_ms: u32, from: f32, to: f32, ease: Ease| {
+            Tween {
+                start: self.start + ms(from_ms),
+                duration: ms(length_ms),
+                from,
+                to,
+                ease,
+            }
+            .at(time)
         };
-        for placed in scene::screen::resolve(parsed, state) {
+        let title_alpha = tween(
+            title::TITLE_IN_MS,
+            title::TITLE_FADE_MS,
+            title::HIDDEN,
+            1.0,
+            Ease::OutExpo,
+        );
+        let title_scale = tween(
+            title::TITLE_IN_MS,
+            title::TITLE_FADE_MS,
+            title::TITLE_START_SCALE,
+            1.0,
+            Ease::OutExpo,
+        );
+        let centre = [0, 1].map(|axis| {
+            tween(
+                title::SLIDE_MS,
+                title::SLIDE_LENGTH_MS,
+                title::TITLE_START_CENTRE[axis],
+                title::TITLE_CENTRE[axis],
+                Ease::Linear,
+            )
+        });
+        let frame_alpha = tween(
+            title::SLIDE_MS,
+            title::SLIDE_LENGTH_MS,
+            title::HIDDEN,
+            1.0,
+            Ease::Linear,
+        );
+        let mut layers = Vec::new();
+        for placed in scene::screen::resolve(parsed, |id| self.state(id, time)) {
             let scene::screen::Paint::Picture(href) = placed.paint else {
                 continue;
             };
-            let name = href.trim_start_matches("./").trim_end_matches(".png");
-            let path = format!("{DIR}/{name}.dzi");
-            let picture = match pictures.screen_picture(&path) {
-                Ok(Some(picture)) => picture,
-                Ok(None) => continue,
-                Err(error) => {
-                    report(&mut self.reported, error);
-                    continue;
-                }
+            let path = path(href);
+            let Some((_, picture)) = self.resident.iter().find(|(loaded, _)| *loaded == path)
+            else {
+                continue;
             };
-            let [left, top, right, _] = placed.rect;
-            self.layers.push(Layer {
+            let mut rect = placed.rect;
+            let element = match placed.button.and_then(button_of) {
+                Some(index) => self.button_alpha(index, time),
+                None => match href {
+                    "./title.png" => {
+                        let [width, height] =
+                            [rect[2] - rect[0], rect[3] - rect[1]].map(|side| side * title_scale);
+                        let [x, y] = centre.map(|value| value * ART_SCALE);
+                        rect = [
+                            x - width / 2.0,
+                            y - height / 2.0,
+                            x + width / 2.0,
+                            y + height / 2.0,
+                        ];
+                        title_alpha
+                    }
+                    "./frame.png" => frame_alpha,
+                    // The PC draws nothing at alpha 0.
+                    "./light.png" if self.brand_logo == 0.0 => continue,
+                    "./light.png" => self.brand_logo,
+                    _ => 1.0,
+                },
+            };
+            let [left, top, right, _] = rect;
+            layers.push(Layer {
                 scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
                 offset: [left * SCALE, top.mul_add(SCALE, TOP)],
-                opacity: Tween::constant(placed.opacity),
+                opacity: Tween::constant(placed.opacity * element),
                 blend: if placed.add {
                     Blend::Screen
                 } else {
                     Blend::Alpha
                 },
-                content: picture.content,
+                content: picture.content.clone(),
             });
         }
-        &self.layers
+        layers
+    }
+
+    /// Button `index`'s alpha at `time`: `initButtonEx`'s [`title::HIDDEN`] until `showButtons` fades it in.
+    fn button_alpha(&self, index: usize, time: Micros) -> f32 {
+        let to = if BUTTONS[index].enabled(self.g_ex) {
+            1.0
+        } else {
+            title::DISABLED
+        };
+        let stagger = title::BUTTON_STAGGER_MS * u32::try_from(index).unwrap_or(0);
+        Tween {
+            start: self.start + ms(title::COMPLETE_MS + title::BUTTONS_IN_MS + stagger),
+            duration: ms(title::BUTTON_FADE_MS),
+            from: title::HIDDEN,
+            to,
+            ease: Ease::OutSine,
+        }
+        .at(time)
+    }
+
+    /// Button `id`'s state at `time`, with the seconds since it entered it. Before `onComplete` no button has the
+    /// focus.
+    fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
+        let Some(index) = button_of(id) else {
+            return ("off", 0.0);
+        };
+        let button = BUTTONS[index];
+        let ready = self.ready(time);
+        let name = match (
+            ready && self.focus == button,
+            ready && self.over == Some(button),
+        ) {
+            (false, false) => "off",
+            (true, false) => "off_focus",
+            (false, true) => "off_over",
+            (true, true) => "off_focusover",
+        };
+        let since = time.saturating_sub(self.entered[index]);
+        (name, to_f32(since) / 1_000_000.0)
     }
 
     /// The enabled button at display point `x`, `y`, mapped back to the 1280x720 space `title.nut` lays out in.
@@ -333,18 +466,30 @@ impl TitleScreen {
         enabled[next]
     }
 
-    /// Moves the focus or the pointer's button; a button whose state changes restarts its animates at `frame`.
-    pub fn set(&mut self, frame: u64, focus: Button, over: Option<Button>) {
+    /// Moves the focus or the pointer's button; a button whose state changes restarts its animates at `time`.
+    pub fn set(&mut self, time: Micros, focus: Button, over: Option<Button>) {
         for (index, button) in BUTTONS.into_iter().enumerate() {
             let was = (self.focus == button, self.over == Some(button));
             let now = (focus == button, over == Some(button));
             if was != now {
-                self.entered[index] = frame;
+                self.entered[index] = time;
             }
         }
         self.focus = focus;
         self.over = over;
     }
+}
+
+/// The index in [`BUTTONS`] of `<ui:button>` id `id` (`<stem>_btn`).
+fn button_of(id: &str) -> Option<usize> {
+    let stem = id.strip_suffix("_btn")?;
+    BUTTONS.iter().position(|button| button.id() == stem)
+}
+
+/// A `title.svg` href's DZI path.
+fn path(href: &str) -> String {
+    let name = href.trim_start_matches("./").trim_end_matches(".png");
+    format!("{DIR}/{name}.dzi")
 }
 
 #[allow(clippy::cast_precision_loss, reason = "values stay below 2^24")]

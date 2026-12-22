@@ -37,10 +37,11 @@ const ROUTE_CLEARED: [u8; 50] = [
     4, 0, 0, 0, 1, 0, 0, 0, // g_ex = 1
 ];
 
-/// A frame, then New Game's button: its focus shows the normal art and a blinking glow.
+/// A frame, the title, then New Game's button: its focus shows the normal art and a blinking glow.
 const SVG: &str = "<svg width='640px' height='360px'>
     <g transform='scale(0.8)'>
     <image id='frame' x='0' y='0' width='1280' height='720' xlink:href='./frame.png'/>
+    <image id='title' x='264' y='12' width='756' height='340' xlink:href='./title.png'/>
     <defs>
       <image id='newgame_n' x='524' y='408' width='232' height='44' xlink:href='./newgame_n.png'/>
       <image id='newgame_o' x='524' y='408' width='232' height='44' xlink:href='./end_o.png' filter='url(#Add)'/>
@@ -312,16 +313,40 @@ fn past_logo(engine: &mut Engine<'_>) {
     }
 }
 
+/// Steps until `onComplete`, when the title takes input.
+fn until_ready(engine: &mut Engine<'_>, pictures: &mut impl Pictures) {
+    while !engine
+        .title
+        .as_ref()
+        .is_some_and(|title| title.ready(engine::frame_time(engine.frame)))
+    {
+        assert!(
+            engine.frame < 4 * SCENARIO_FRAME,
+            "the title never takes input"
+        );
+        engine.step(&mut Ignore, pictures).unwrap();
+    }
+}
+
+/// `showTitle` runs at the logo's end, PC step 421 from the dialog's open on frame 0.
+const SHOW_TITLE: u64 = 421 * 1_000_000 / 60;
+/// `onComplete`, 8.2 s into `showTitle`.
+const COMPLETE: u64 = SHOW_TITLE + 8_200_000;
+
 #[test]
 fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&PROLOGUE_SEEN).unwrap();
-    past_logo(&mut engine);
+    // New Game is in 1.6 s after `onComplete`.
+    while engine::frame_time(engine.frame) < COMPLETE + 1_600_000 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
 
-    // Frame 15 is half the 1 s blink: the glow is out.
+    // The 1 s blink runs from `onComplete`, when New Game took the focus: out at half a second.
     let mut glows = Vec::new();
     for _ in 0..=30 {
+        let time = engine::frame_time(engine.frame);
         engine.step(&mut Ignore, &mut Title).unwrap();
         let glow = engine
             .scene
@@ -329,23 +354,126 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
             .iter()
             .find(|layer| layer.blend == Blend::Screen)
             .map(|layer| layer.opacity.at(0));
-        glows.push(glow);
+        let since = f64::from(u32::try_from(time - COMPLETE).unwrap()) / 1e6;
+        let expected = 2.0f64.mul_add(-since.fract(), 1.0).abs();
+        glows.push((glow.unwrap(), expected));
     }
 
     assert!(engine.title.is_some());
     assert_eq!(engine.page, [], "the scenario has not started");
     assert_eq!(engine.missing, []);
-    assert_eq!(engine.scene.layers.len(), 3);
+    assert_eq!(engine.scene.layers.len(), 4);
     let frame = &engine.scene.layers[0];
     assert_eq!(frame.offset, [0.0, 2.0]);
-    let newgame = &engine.scene.layers[1];
+    let newgame = &engine.scene.layers[2];
     // x 524, y 408 of 1280x720 under scale(0.8), times 960/1024 to the display, y 2 px down; 232 art units over the
     // 232-pixel picture.
     assert_eq!(newgame.offset, [393.0, 308.0]);
     assert!((newgame.scale[0] - 0.75).abs() < 1e-6);
-    assert_eq!(glows[0], Some(1.0));
-    assert_eq!(glows[15], Some(0.0));
-    assert_eq!(glows[30], Some(1.0));
+    for (glow, expected) in glows {
+        assert!(
+            (f64::from(glow) - expected).abs() < 1e-4,
+            "{glow} against {expected}"
+        );
+    }
+}
+
+/// A title layer's alpha and its centre and width in the 1280x720 space: the fixture's pictures are 232 px wide.
+fn placed(layer: &Layer) -> (f32, [f32; 2], f32) {
+    let width = layer.scale[0] * 232.0;
+    let height = layer.scale[1] * 232.0 * 340.0 / 756.0;
+    let centre = [
+        (layer.offset[0] + width / 2.0) / 0.75,
+        (layer.offset[1] - 2.0 + height / 2.0) / 0.75,
+    ];
+    (layer.opacity.at(0), centre, width / 0.75)
+}
+
+#[test]
+fn the_title_enters_on_show_titles_times_at_each_records_own_time() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    // Each record is resolved at its own time, a time the last step's frame shows.
+    let mut at = |ms: u64| {
+        let time = SHOW_TITLE + ms * 1000;
+        while engine::frame_time(engine.frame) <= time {
+            engine.step(&mut Ignore, &mut Title).unwrap();
+        }
+        let scene = engine.scene_at(time, time, time);
+        let shown = engine.title.as_ref().map_or(0, |title| title.layers.len());
+        scene.layers[scene.layers.len() - shown..].to_vec()
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+    // `showTitle` sets the title at the screen's centre at scale 1.1; it fades in and shrinks over 1-2 s.
+    let [frame, title, ..] = &at(500)[..] else {
+        panic!("the title's layers")
+    };
+    let (alpha, centre, width) = placed(title);
+    assert!(close(alpha, title::HIDDEN) && close(frame.opacity.at(0), title::HIDDEN));
+    assert!(
+        close(centre[0], 640.0) && close(centre[1], 360.0),
+        "{centre:?}"
+    );
+    assert!(close(width, 756.0 * 1.1), "{width}");
+    let (alpha, _, width) = placed(&at(2000)[1]);
+    assert!(close(alpha, 1.0) && close(width, 756.0));
+    // Then it slides to its own centre while the frame fades in, both linear over 2-7 s.
+    let halfway = at(4500);
+    let (_, centre, _) = placed(&halfway[1]);
+    assert!(
+        close(centre[0], 641.0) && close(centre[1], 271.0),
+        "{centre:?}"
+    );
+    assert!(close(halfway[0].opacity.at(0), 0.505));
+    let (_, centre, _) = placed(&at(7000)[1]);
+    assert!(
+        close(centre[0], 642.0) && close(centre[1], 182.0),
+        "{centre:?}"
+    );
+    // New Game, the second button, fades in from 9.3 s over 0.5 s (easeOutSine).
+    let mut newgame = |ms| at(ms)[2].opacity.at(0);
+    assert!(close(newgame(9300), title::HIDDEN));
+    assert!(close(
+        newgame(9550),
+        0.99f32.mul_add(std::f32::consts::FRAC_1_SQRT_2, 0.01)
+    ));
+    assert!(close(newgame(9800), 1.0));
+}
+
+#[test]
+fn input_before_on_complete_does_nothing() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    // New Game's hit box centre (640, 430.5 of 1280x720) on the display.
+    let tap = Input::Tap {
+        x: 640.0 * 0.75,
+        y: 430.5f32.mul_add(0.75, 2.0),
+    };
+    past_logo(&mut engine);
+    while engine::frame_time(engine.frame + 1) <= COMPLETE {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        for input in [Input::Confirm, tap, Input::Forward] {
+            engine.input(input, &mut Ignore).unwrap();
+        }
+        assert!(
+            engine.dialog_sweep.is_none(),
+            "frame {}: a press closed the title",
+            engine.frame
+        );
+    }
+    assert_eq!(
+        engine.title.as_ref().map(|title| title.focus),
+        Some(title::Button::NewGame),
+        "the arrows did not move the focus"
+    );
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    engine.input(tap, &mut Ignore).unwrap();
+    assert!(
+        engine.dialog_sweep.is_some(),
+        "from onComplete the tap starts New Game"
+    );
 }
 
 #[test]
@@ -353,8 +481,8 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&PROLOGUE_SEEN).unwrap();
-    past_logo(&mut engine);
-    engine.step(&mut Ignore, &mut Title).unwrap();
+    until_ready(&mut engine, &mut Title);
+    let tapped = engine.frame;
 
     // Data Load's hit box centre (640, 480.5 of 1280x720) on the display.
     engine
@@ -368,10 +496,7 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
         .unwrap();
     engine.step(&mut Ignore, &mut Title).unwrap();
     assert!(engine.title.is_some());
-    assert_eq!(
-        engine.missing,
-        [(LOGO_END_FRAME + 1, "title: load not yet".to_owned())]
-    );
+    assert_eq!(engine.missing, [(tapped, "title: load not yet".to_owned())]);
 
     engine.input(Input::Forward, &mut Ignore).unwrap();
     engine.input(Input::Back, &mut Ignore).unwrap();
@@ -401,15 +526,13 @@ fn extra_takes_a_tap_only_once_the_global_save_has_g_ex() {
     };
     for (save, missing) in [
         (&PROLOGUE_SEEN[..], Vec::new()),
-        (
-            &ROUTE_CLEARED[..],
-            vec![(LOGO_END_FRAME + 1, "title: extra not yet".to_owned())],
-        ),
+        (&ROUTE_CLEARED[..], vec!["title: extra not yet".to_owned()]),
     ] {
         let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
         engine.load_global(save).unwrap();
-        past_logo(&mut engine);
-        engine.step(&mut Ignore, &mut Title).unwrap();
+        until_ready(&mut engine, &mut Title);
+        let tapped = engine.frame;
+        let missing: Vec<(u64, String)> = missing.into_iter().map(|text| (tapped, text)).collect();
         engine.input(tap, &mut Ignore).unwrap();
         engine.step(&mut Ignore, &mut Title).unwrap();
         assert!(engine.title.is_some());
@@ -454,6 +577,21 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         "the clear's <soundstop> forgets the track"
     );
 
+    let opened = engine.frame;
+    while !engine
+        .title
+        .as_ref()
+        .is_some_and(|title| title.ready(engine::frame_time(engine.frame)))
+    {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        played.append(&mut engine.audio);
+    }
+    // The title follows the opening sweep with no logo, and takes input 8.2 s on, within a frame.
+    let entrance = engine::frame_time(engine.frame - opened);
+    assert!(
+        (8_166_666..=8_200_000).contains(&entrance),
+        "the return's entrance takes {entrance} us"
+    );
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     for _ in 0..=CLOSE_FRAMES {
         engine.step(&mut Ignore, &mut Title).unwrap();
@@ -613,8 +751,7 @@ fn new_game_closes_the_dialog_through_center2_before_the_story() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&PROLOGUE_SEEN).unwrap();
-    past_logo(&mut engine);
-    engine.step(&mut Ignore, &mut Title).unwrap();
+    until_ready(&mut engine, &mut Title);
 
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     let pressed = engine.frame;
@@ -783,6 +920,15 @@ fn masks_that_load_slowly_are_resident_before_their_sweeps() {
             engine.frame < 2 * SCENARIO_FRAME + 60,
             "the title never returns"
         );
+        if let Some(mask) = sweep_mask(&mut engine, &mut pictures) {
+            swept.push((engine.frame - 1, mask));
+        }
+    }
+    while !engine
+        .title
+        .as_ref()
+        .is_some_and(|title| title.ready(engine::frame_time(engine.frame)))
+    {
         if let Some(mask) = sweep_mask(&mut engine, &mut pictures) {
             swept.push((engine.frame - 1, mask));
         }

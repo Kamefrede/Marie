@@ -161,6 +161,30 @@ pub const LOGO_IN_MS: u32 = 1000;
 pub const LOGO_OUT_MS: u32 = 4000;
 pub const LOGO_FADE_MS: u32 = 1000;
 
+/// `showTitle`'s tweens, in ms from its call (`research/title-flow.md`, "The entrance").
+///
+/// The title starts centred on
+/// the screen at [`TITLE_START_SCALE`] and alpha [`HIDDEN`]; from [`TITLE_IN_MS`] it fades in and shrinks to scale 1
+/// over [`TITLE_FADE_MS`] (easeOutExpo); from [`SLIDE_MS`] it slides to its own centre while the frame fades in, both
+/// linear over [`SLIDE_LENGTH_MS`]. `onComplete` runs at [`COMPLETE_MS`]: hit boxes on, New Game focused.
+pub const TITLE_IN_MS: u32 = 1000;
+pub const TITLE_FADE_MS: u32 = 1000;
+pub const TITLE_START_SCALE: f32 = 1.1;
+pub const SLIDE_MS: u32 = 2000;
+pub const SLIDE_LENGTH_MS: u32 = 5000;
+pub const COMPLETE_MS: u32 = 8200;
+/// The screen's centre, where the title starts, and the title's own centre in `title.svg`, where it ends, in the
+/// 1280x720 space.
+pub const TITLE_START_CENTRE: [f32; 2] = [640.0, 360.0];
+pub const TITLE_CENTRE: [f32; 2] = [642.0, 182.0];
+
+/// `showButtons(0)`: button `i` of [`BUTTONS`] fades in from `onComplete` + [`BUTTONS_IN_MS`] + `i` x
+/// [`BUTTON_STAGGER_MS`] over [`BUTTON_FADE_MS`] (easeOutSine), to 1, or to [`DISABLED`] while disabled.
+pub const BUTTONS_IN_MS: u32 = 1000;
+pub const BUTTON_STAGGER_MS: u32 = 100;
+pub const BUTTON_FADE_MS: u32 = 500;
+pub const DISABLED: f32 = 0.5;
+
 /// The button `onComplete` focuses, which Return presses.
 pub const FOCUSED: Button = Button::NewGame;
 

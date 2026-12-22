@@ -588,6 +588,10 @@ pub struct Engine<'a> {
     effect: Option<Effect>,
     /// How many of the scene's first layers [`Engine::stage_layers`] composed: the rest are the window and dialogs.
     staged: usize,
+    /// How many layers after the staged ones the title's start: the logo's come first.
+    titled: usize,
+    /// Whether the title dialog opens on a return from a scenario, which skips `showLogo`.
+    returned: bool,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
 }
@@ -877,6 +881,8 @@ impl<'a> Engine<'a> {
             shake: None,
             effect: None,
             staged: 0,
+            titled: 0,
+            returned: false,
             times: StepTimes::default(),
         })
     }
@@ -963,21 +969,22 @@ impl<'a> Engine<'a> {
             self.advance();
             return Ok(());
         }
-        let Some(title) = &mut self.title else {
+        let time = frame_time(self.frame);
+        let Some(title) = self.title.as_mut().filter(|title| title.ready(time)) else {
             return Ok(());
         };
         let pressed = match input {
             Input::Hover { x, y } => {
                 let focus = title.focus;
                 let over = title.at(x, y);
-                title.set(self.frame, focus, over);
+                title.set(time, focus, over);
                 None
             }
             Input::Tap { x, y } => title.at(x, y),
             Input::Back | Input::Forward => {
                 let focus = title.step_focus(input == Input::Forward);
                 let over = title.over;
-                title.set(self.frame, focus, over);
+                title.set(time, focus, over);
                 None
             }
             Input::Confirm => Some(title.focus),
@@ -1059,7 +1066,11 @@ impl<'a> Engine<'a> {
             if logo.scenario {
                 self.dialog_sweep = Some(Sweep::close_at(logo.close()));
             } else {
-                self.title = Some(TitleScreen::new(self.frame, self.flag("g_ex")));
+                self.title = Some(TitleScreen::new(
+                    logo.end,
+                    self.flag("g_ex"),
+                    logo.shows_logo(),
+                ));
             }
         }
         let resumed = match self.dialog_sweep {
@@ -1213,8 +1224,9 @@ impl<'a> Engine<'a> {
             let shown = logo.draw(self.frame, time, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
         }
+        self.titled = self.scene.layers.len() - self.staged;
         if let Some(title) = &mut self.title {
-            let shown = title.draw(self.frame, pictures, &mut self.missing);
+            let shown = title.draw(self.frame, time, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
         }
         if self.choice().is_some() {
@@ -1287,10 +1299,12 @@ impl<'a> Engine<'a> {
                     }
                     Some(title::Action::NotYet(_)) | None => false,
                 };
-                self.logo = Some(Logo::new(frame_time(self.frame), scenario));
+                let logo = !std::mem::take(&mut self.returned);
+                self.logo = Some(Logo::new(frame_time(self.frame), scenario, logo));
                 self.dialog_sweep = Some(Sweep::OPEN);
             }
             Stop::Wait(Wait::ScenarioEnd) => {
+                self.returned = true;
                 self.natives.result = return_to_title(&mut self.vm, self.exec)?;
                 self.natives.restore(natives::State {
                     track: 0,
@@ -1717,6 +1731,12 @@ impl<'a> Engine<'a> {
     pub fn scene_at(&self, time: Micros, prev: Micros, prevprev: Micros) -> Scene {
         let mut scene = self.scene.clone();
         scene.window = self.message_window.faded_at(prev, prevprev).collect();
+        if let Some(title) = &self.title {
+            let from = self.staged + self.titled;
+            scene
+                .layers
+                .splice(from..from + title.layers.len(), title.layers_at(time));
+        }
         scene.layers.splice(..self.staged, self.stage_layers(time));
         scene.effect = self.effect_at(time, prevprev);
         scene
