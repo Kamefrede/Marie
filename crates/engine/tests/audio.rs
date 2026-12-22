@@ -915,3 +915,19 @@ fn a_fading_voice_keeps_its_own_characters_box() {
         }
     }
 }
+
+/// Config's movie slider reaches the movies' sound: a move sends the mixer the movie volume, the master scaling it as
+/// every lane, and a movie opens at its linear gain, as the PC's movie buffer takes `2000 * log10(v / 100)`.
+#[test]
+fn the_movie_slider_sets_the_gain_a_movie_opens_at() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    assert_eq!(audio::Volumes::PC.movie_gain(), 0.8, "a fresh install's 80");
+
+    engine.set_config("Sound/Movie", "50".to_owned());
+    engine.set_config("Sound/Master", "50".to_owned());
+    let Some(Audio::Volumes(volumes)) = engine.audio.last() else {
+        panic!("a volumes command per move: {:?}", engine.audio);
+    };
+    assert_eq!(volumes.movie_gain(), 0.25);
+}

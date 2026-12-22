@@ -37,6 +37,7 @@ mod vita {
     use std::ffi::CStr;
     use std::fs::{self, File};
     use std::io::{BufWriter, Read as _, Write as _};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
@@ -84,6 +85,10 @@ mod vita {
 
     #[global_allocator]
     static ALLOC: platform_vita::LoggingAlloc = platform_vita::LoggingAlloc;
+
+    /// The linear sound gain a movie opens at, as Config's movie and master sliders set it ([`audio::Volumes::movie_gain`]),
+    /// as `f32` bits. The frame thread writes it, the I/O thread reads it as it opens a movie.
+    static MOVIE_GAIN: AtomicU32 = AtomicU32::new(audio::Volumes::PC.movie_gain().to_bits());
 
     pub fn main() {
         std::panic::set_hook(Box::new(|info| {
@@ -1117,8 +1122,14 @@ mod vita {
             .filter(|packets| !packets.is_empty())
             .ok_or_else(|| format!("{mp4}: no video sample times"))?;
         let storage = Archives::open(&[mp4]).map_err(|error| error.to_string())?;
-        let movie = Movie::open(storage, 0, 0, len, audio::PC_MOVIE_GAIN)
-            .map_err(|error| error.to_string())?;
+        let movie = Movie::open(
+            storage,
+            0,
+            0,
+            len,
+            f32::from_bits(MOVIE_GAIN.load(Ordering::Relaxed)),
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Decoded::Movie(movie, size, length, packets))
     }
 
@@ -1636,6 +1647,12 @@ mod vita {
         frame: u64,
     ) -> Result<(), String> {
         let audio = std::mem::take(&mut engine.audio);
+        if let Some(volumes) = audio.iter().rev().find_map(|command| match command {
+            engine::Audio::Volumes(volumes) => Some(volumes),
+            _ => None,
+        }) {
+            MOVIE_GAIN.store(volumes.movie_gain().to_bits(), Ordering::Relaxed);
+        }
         let Some(sound) = sound else {
             return Ok(());
         };

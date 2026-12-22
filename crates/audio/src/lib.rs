@@ -110,12 +110,6 @@ pub fn pc_gain(volume: f32) -> f32 {
     10_f32.powf(-attenuation * 0.4 / 2000.0)
 }
 
-/// A movie's gain on the PC: its `movie` volume 80 (a fresh install) as linear gain `v / 100`.
-///
-/// The movie player sets its buffer to `2000 * log10(v / 100)` hundredths of a dB, not the [`pc_gain`] curve, and writes the file's samples
-/// unscaled (sound-volume-6: `SetVolume` -193 on `mv_01e`'s buffer; the buffer's samples are the file's own).
-pub const PC_MOVIE_GAIN: f32 = 0.8;
-
 /// The kind volumes (0-100) a channel's play volume is scaled by before [`pc_gain`]: the PC's
 /// `v = play volume * kind volume / 100` (`0x64a7d0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,6 +124,8 @@ pub struct Volumes {
     pub system_voice: f32,
     /// The one-shots'.
     pub system_se: f32,
+    /// The movies', taken as linear gain: [`Self::movie_gain`].
+    pub movie: f32,
 }
 
 impl Volumes {
@@ -143,6 +139,7 @@ impl Volumes {
         fading_voice: 72.0,
         system_voice: 72.0,
         system_se: 40.0,
+        movie: 80.0,
     };
 
     /// Every kind at 100: a channel at play volume 1 passes its samples through.
@@ -153,7 +150,16 @@ impl Volumes {
         fading_voice: 100.0,
         system_voice: 100.0,
         system_se: 100.0,
+        movie: 100.0,
     };
+
+    /// A movie's sound gain: its kind volume as linear gain `v / 100`, not [`pc_gain`]'s curve. The PC's movie player
+    /// sets its buffer to `2000 * log10(v / 100)` hundredths of a dB and writes the file's samples unscaled
+    /// (sound-volume-6: `SetVolume` -193 on `mv_01e`'s buffer at a fresh install's 80).
+    #[must_use]
+    pub const fn movie_gain(&self) -> f32 {
+        self.movie / 100.0
+    }
 }
 
 /// A short sound decoded whole, for the one-shot pool.
@@ -1348,7 +1354,7 @@ mod tests {
             clippy::cast_possible_truncation,
             reason = "the PC truncates to an integer"
         )]
-        let hundredths = (2_000.0 * PC_MOVIE_GAIN.log10()) as i32;
+        let hundredths = (2_000.0 * Volumes::PC.movie_gain().log10()) as i32;
         assert_eq!(hundredths, -193);
     }
 

@@ -100,6 +100,7 @@ pub fn volumes(system: &System, character: Option<usize>, fading: Option<usize>)
         fading_voice: character_voice(fading),
         system_voice: voice,
         system_se: lane("Sound/SystemSE"),
+        movie: lane("Sound/Movie"),
     }
 }
 
