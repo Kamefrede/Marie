@@ -345,6 +345,10 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
         u64::from(CLOSE_FRAMES) + MASK_FRAMES,
     );
     assert!(engine.file.is_some());
+    assert!(
+        engine.scene.window.is_empty() && engine.text_alpha() == 0.0,
+        "the screen covers the story's window and page, as the PC draws none of them"
+    );
 
     input(&mut engine, Input::Confirm);
     step(&mut engine, &mut store, &mut pictures, 2);

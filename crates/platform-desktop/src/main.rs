@@ -1437,7 +1437,7 @@ impl TextLog {
         prev: u64,
         prevprev: u64,
     ) -> Vec<gfx::Quad> {
-        let window_alpha = engine.message_window.text_alpha(prev, prevprev);
+        let window_alpha = engine.text_alpha_at(prev, prevprev);
         let mut list = DrawList {
             passes: vec![gfx::Pass {
                 target: Target::Display,

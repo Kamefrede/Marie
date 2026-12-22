@@ -1687,7 +1687,13 @@ impl<'a> Engine<'a> {
         self.end_finished(time);
         self.ask_close_mask(pictures);
         self.start_dialog_sweep(time, sink, pictures);
-        self.scene.layers = self.stage_layers(time);
+        // The Save and Load screen covers the story whole: the PC draws none of it under the screen (screens-9,
+        // frame 2133 on).
+        self.scene.layers = if self.file.is_some() {
+            Vec::new()
+        } else {
+            self.stage_layers(time)
+        };
         self.staged = self.scene.layers.len();
         let prevprev = frame_time(self.frame.saturating_sub(2));
         let framed = self.message_window.draw(
@@ -1695,7 +1701,10 @@ impl<'a> Engine<'a> {
             frame_time(self.frame.saturating_sub(1)),
             prevprev,
             &self.window,
-            self.title.is_none() && self.logo.is_none() && self.dialog_sweep.is_none(),
+            self.title.is_none()
+                && self.logo.is_none()
+                && self.file.is_none()
+                && self.dialog_sweep.is_none(),
             pictures,
             &mut self.missing,
         );
@@ -2355,13 +2364,24 @@ impl<'a> Engine<'a> {
         self.message_window.boxes(&self.window)
     }
 
-    /// The page text's alpha from the message window's fade on the frame last stepped.
+    /// The page text's alpha from the message window's fade on the frame last stepped: none under the Save and Load
+    /// screen.
     #[must_use]
     pub fn text_alpha(&self) -> f32 {
-        self.message_window.text_alpha(
+        self.text_alpha_at(
             frame_time(self.frame.saturating_sub(2)),
             frame_time(self.frame.saturating_sub(3)),
         )
+    }
+
+    /// The page text's alpha for a record whose two tween passes before ran at `prev` and `prevprev`: none under the
+    /// Save and Load screen.
+    #[must_use]
+    pub fn text_alpha_at(&self, prev: Micros, prevprev: Micros) -> f32 {
+        if self.file.is_some() {
+            return 0.0;
+        }
+        self.message_window.text_alpha(prev, prevprev)
     }
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
@@ -2710,7 +2730,9 @@ impl<'a> Engine<'a> {
                 .layers
                 .splice(from..from + count, menu.layers_at(time));
         }
-        scene.layers.splice(..self.staged, self.stage_layers(time));
+        if self.file.is_none() {
+            scene.layers.splice(..self.staged, self.stage_layers(time));
+        }
         scene.effect = self.effect_at(time, prevprev);
         scene
     }

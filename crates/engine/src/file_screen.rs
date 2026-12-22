@@ -31,6 +31,7 @@ const SLOT_STEP: [f32; 2] = [522.0 * 0.8, 164.0 * 0.8];
 /// The template's hit box, the first slot's place: `cursor` and `hit` share it.
 const HIT: &str = "hit";
 const CURSOR: &str = "./cursor.png";
+const FRAME: &str = "./frame.png";
 /// What a slot's texts say on the PC is unread (screens-9 counts 4 glyphs on an empty slot and 20 on a filled one):
 /// the number and the date are **assumed**, at one size a label, as the boxes' heights allow.
 const NUM_SIZE: u32 = 20;
@@ -371,8 +372,9 @@ impl FileScreen {
         }
         self.upload_thumbnails(pictures, &mut failed);
         let mut layers = self.dialog.as_ref().map_or_else(Vec::new, |dialog| {
-            let mut layers = self.layers(dialog, time, pictures, &mut failed);
+            let (mut layers, buttons) = self.layers(dialog, time, pictures, &mut failed);
             layers.extend(self.cursors(dialog, time, pictures, &mut failed));
+            layers.extend(buttons);
             layers
         });
         let black = self.load_black(time);
@@ -407,13 +409,15 @@ impl FileScreen {
         }
     }
 
+    /// The page under the cursors and the buttons over them, in the PC's order (screens-9, frame 2140): the base, the
+    /// frame, the header and the slots, then the cursors, then the arrows, tabs, page row and back.
     fn layers(
         &self,
         dialog: &Dialog,
         time: Micros,
         pictures: &mut impl Pictures,
         failed: &mut Vec<String>,
-    ) -> Vec<Layer> {
+    ) -> (Vec<Layer>, Vec<Layer>) {
         let alpha = self.mask(time);
         let placed = dialog.resolve(|id| self.state(id, time));
         let template = |id: &str| dialog.rect(id).unwrap_or_default();
@@ -425,20 +429,27 @@ impl FileScreen {
         // The PC's base: a picture-less sprite over the whole page, opaque under everything (screens-9, frame
         // 2140); its colour is unread, black assumed.
         let mut layers = vec![fill(DISPLAY, [0, 0, 0, 255], alpha)];
-        for each in placed
-            .iter()
-            .filter(|each| matches!(each.paint, Paint::Picture(href) if href != CURSOR))
-        {
+        let mut buttons = Vec::new();
+        for each in placed.iter() {
             let Paint::Picture(href) = each.paint else {
                 continue;
             };
+            // The PC draws neither the quick nor the auto page's button at rest (screens-9, frame 2140); why is unread.
+            if href == CURSOR || href.contains("page_quick") || href.contains("page_auto") {
+                continue;
+            }
             if let Some(found) = picture(href) {
-                layers.push(layer(
+                let drawn = layer(
                     each,
                     each.rect,
                     Tween::constant(each.opacity * alpha),
                     found,
-                ));
+                );
+                if href == FRAME {
+                    layers.push(drawn);
+                } else {
+                    buttons.push(drawn);
+                }
             }
         }
         let header = match self.mode {
@@ -489,7 +500,7 @@ impl FileScreen {
                 ));
             }
         }
-        layers
+        (layers, buttons)
     }
 
     /// The focus cursor at its pulse and the hover cursor at its ease, screen-blended over the slots.
@@ -894,8 +905,10 @@ mod tests {
         let [x, y] = to_display([(143.0 + 522.0) * 0.8, 190.0 * 0.8]);
         assert!((thumbnails[0].offset[0] - x).abs() < 1e-3);
         assert!((thumbnails[0].offset[1] - y).abs() < 1e-3);
-        let cursor = layers.last().unwrap();
-        assert_eq!(cursor.blend, Blend::Screen);
+        let cursor = layers
+            .iter()
+            .rfind(|layer| layer.blend == Blend::Screen)
+            .unwrap();
         let want = file.pulse(time) * file.mask(time);
         assert!((cursor.opacity.at(time) - want).abs() < 1e-5);
         file.draw(1, time, &mut pictures, &mut Vec::new());
