@@ -485,9 +485,10 @@ impl Feeder {
         let other = self.shared.index(fading);
         self.fading_out[other] = None;
         self.shared.lanes[other].restart(false);
-        let select = match current {
-            Channel::Bgm => &self.shared.music,
-            _ => &self.shared.voices,
+        let select = if current == Channel::Bgm {
+            &self.shared.music
+        } else {
+            &self.shared.voices
         };
         select.store(other, Ordering::Relaxed);
         true
@@ -1340,8 +1341,8 @@ mod tests {
 
     #[test]
     fn a_voice_started_during_a_cut_sounds_over_the_fading_one_as_the_sum_of_both_alone() {
-        let old: Vec<i16> = (0..600).map(|i| (i * 37 % 4_000 - 2_000) as i16).collect();
-        let new: Vec<i16> = (0..600).map(|i| (i * 53 % 3_000 - 1_500) as i16).collect();
+        let old: Vec<i16> = (0_i16..600).map(|i| i * 37 % 4_000 - 2_000).collect();
+        let new: Vec<i16> = (0_i16..600).map(|i| i * 53 % 3_000 - 1_500).collect();
         let start_old = |feeder: &mut Feeder, channel| {
             feeder.start(channel);
             feeder.push(channel, MONO, &old).unwrap();
