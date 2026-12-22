@@ -185,8 +185,9 @@ measured. So a screen's pictures are asked for at the button press, and load und
 Source: `~/.cache/marie/evidence/screens-challenger/` (`opens.out`, `compare.csv`).
 
 **Vita memory** (spike, `budget.txt`, level 0 RGBA8): title 4.8 MiB, choice 0.5, menu 0.5, Load/Save 8.1, yes/no 1.3, backlog 3.1,
-Config with all four pages 18.1, Extra with all four tabs 13.8. A dialog loads its host SVG and only the page on show. The story
-already fills 191.9 of its 192 MiB (the scoreboard's peak resident picture bytes), so an open screen evicts story pictures nothing on show draws.
+Config with all four pages 18.1, Extra with all four tabs 13.8. A dialog loads its host SVG and only the page on show. The heaviest
+frame up to 686,504 ms holds 24.4 MiB of the 192 MiB budget (row 74), so a screen fits beside it; eviction makes room by dropping pictures
+nothing on show draws.
 
 ## The build order
 
