@@ -185,15 +185,17 @@ impl Report {
     }
 }
 
-enum Message {
+enum Message<'m> {
     Chunk(Chunk),
-    Decoded(Done),
+    Decoded(Done<'m>),
     Placed(Role, Result<(i32, i32), String>),
 }
 
-struct Done {
+struct Done<'m> {
     file: usize,
     result: Result<(u32, u32, Texels), String>,
+    /// The tile's slot of the scene's memory, handed back to the measuring thread.
+    texels: &'m [u8],
     us: u64,
     at: u64,
 }
@@ -223,6 +225,29 @@ where
     M: Fn() -> Result<D, String> + Sync,
     D: FnMut(&[u8], &mut [u8]) -> Result<(u32, u32, Texels), String>,
     N: Fn() -> u64 + Sync,
+{
+    run_observed(store, scene, platform, memory, |_, _, _| Ok(()))
+}
+
+/// [`run`], calling `decoded` on the measuring thread with the report so far, the file's index and its texels as each
+/// tile file's decode is booked, so a caller can use a tile before the rest are in.
+///
+/// # Errors
+/// As [`run`], or `decoded`'s error, which stops the scene.
+pub fn run_observed<'m, T, P, M, D, N, O>(
+    store: &T,
+    scene: &Scene,
+    platform: &Platform<P, M, N>,
+    memory: &'m mut [u8],
+    mut decoded: O,
+) -> Result<Report, String>
+where
+    T: TileStore,
+    P: Fn(Role) -> Result<(i32, i32), String> + Sync,
+    M: Fn() -> Result<D, String> + Sync,
+    D: FnMut(&[u8], &mut [u8]) -> Result<(u32, u32, Texels), String>,
+    N: Fn() -> u64 + Sync,
+    O: FnMut(&Report, usize, &'m [u8]) -> Result<(), String>,
 {
     let queue = Queue::new(scene.chunk);
     let (sender, receiver) = mpsc::channel();
@@ -257,7 +282,9 @@ where
         };
         let report = measure
             .picture(store, queue, scene, platform.now)
-            .and_then(|entries| measure.tiles(queue, &entries, &jobs, platform.now, slots))
+            .and_then(|entries| {
+                measure.tiles(queue, &entries, &jobs, platform.now, slots, &mut decoded)
+            })
             .map(|()| measure.report);
         queue.close();
         drop(jobs);
@@ -265,11 +292,11 @@ where
     })
 }
 
-fn decode_worker<P, M, D, N>(
+fn decode_worker<'m, P, M, D, N>(
     worker: usize,
     platform: &Platform<P, M, N>,
-    jobs: &Mutex<mpsc::Receiver<Job>>,
-    sender: &mpsc::Sender<Message>,
+    jobs: &Mutex<mpsc::Receiver<Job<'m>>>,
+    sender: &mpsc::Sender<Message<'m>>,
 ) where
     P: Fn(Role) -> Result<(i32, i32), String>,
     M: Fn() -> Result<D, String>,
@@ -286,13 +313,14 @@ fn decode_worker<P, M, D, N>(
         };
         let started = (platform.now)();
         let result = match decoder.as_mut() {
-            Ok(decode) => decode(&job.bytes, job.texels),
+            Ok(decode) => decode(&job.bytes, &mut *job.texels),
             Err(error) => Err(error.clone()),
         };
         let at = (platform.now)();
         let _ = sender.send(Message::Decoded(Done {
             file: job.file,
             result,
+            texels: job.texels,
             us: at - started,
             at,
         }));
@@ -300,14 +328,14 @@ fn decode_worker<P, M, D, N>(
 }
 
 /// The measuring thread's side of a scene change.
-struct Measure<'r> {
-    receiver: &'r mpsc::Receiver<Message>,
+struct Measure<'r, 'm> {
+    receiver: &'r mpsc::Receiver<Message<'m>>,
     report: Report,
     /// Decodes finished but not yet booked.
-    decoded: Vec<Done>,
+    decoded: Vec<Done<'m>>,
 }
 
-impl Measure<'_> {
+impl<'m> Measure<'_, 'm> {
     /// Waits for the next message. Returns a chunk of a picture file or the BGM's first; books everything else.
     fn receive(&mut self) -> Result<Option<Chunk>, String> {
         let message = self
@@ -403,13 +431,14 @@ impl Measure<'_> {
     }
 
     /// Queues every tile file as one batch, hands each to a decode worker once read, and waits for every decode.
-    fn tiles<'m>(
+    fn tiles(
         &mut self,
         queue: &Queue,
         entries: &[Entry],
         jobs: &mpsc::Sender<Job<'m>>,
         now: &impl Fn() -> u64,
         slots: Vec<&'m mut [u8]>,
+        decoded: &mut impl FnMut(&Report, usize, &'m [u8]) -> Result<(), String>,
     ) -> Result<(), String> {
         if slots.len() < entries.len() {
             return Err(format!(
@@ -440,7 +469,7 @@ impl Measure<'_> {
         let mut unread = entries.len();
         let mut undecoded = entries.len();
         while undecoded > 0 {
-            undecoded -= self.book_decodes(queued)?;
+            undecoded -= self.book_decodes(queued, decoded)?;
             if undecoded == 0 {
                 break;
             }
@@ -478,7 +507,11 @@ impl Measure<'_> {
     }
 
     /// Books the finished decodes into the report; returns how many.
-    fn book_decodes(&mut self, queued: u64) -> Result<usize, String> {
+    fn book_decodes(
+        &mut self,
+        queued: u64,
+        decoded: &mut impl FnMut(&Report, usize, &'m [u8]) -> Result<(), String>,
+    ) -> Result<usize, String> {
         let count = self.decoded.len();
         for done in std::mem::take(&mut self.decoded) {
             let file = done.file;
@@ -493,6 +526,7 @@ impl Measure<'_> {
             self.report.decoded[file].texels = texels;
             self.report.decode_us[file] = done.us;
             self.report.all_decoded_us = done.at - queued;
+            decoded(&self.report, file, done.texels)?;
         }
         Ok(count)
     }

@@ -38,7 +38,8 @@ pub use storage::Archives;
 pub use thread::{place_current_thread, probe_thread};
 
 use vitasdk_sys::{
-    sceClibPrintf, sceDisplayWaitVblankStart, sceKernelExitProcess, sceKernelGetProcessTimeWide,
+    sceClibPrintf, sceDisplayGetVcount, sceDisplayWaitVblankStart, sceKernelExitProcess,
+    sceKernelGetProcessTimeWide,
 };
 
 /// Why a platform call failed.
@@ -83,6 +84,13 @@ pub fn log(line: &str) {
 pub fn wait_vblank() {
     // SAFETY: no arguments, no preconditions.
     unsafe { sceDisplayWaitVblankStart() };
+}
+
+/// The display's vertical blank count (`sceDisplayGetVcount`).
+#[must_use]
+pub fn vcount() -> i32 {
+    // SAFETY: no arguments, no preconditions.
+    unsafe { sceDisplayGetVcount() }
 }
 
 /// Microseconds since the process started (`sceKernelGetProcessTimeWide`).

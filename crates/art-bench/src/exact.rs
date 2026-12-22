@@ -105,6 +105,55 @@ pub fn origins(width: u32, height: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
+/// A tile to cut: its index in [`origins`]' order and its content top-left.
+pub type Placed = (usize, (u32, u32));
+
+/// A picture's tiles not yet cut.
+pub struct Uncut(Vec<Placed>);
+
+impl Uncut {
+    #[must_use]
+    pub fn new(width: u32, height: u32) -> Self {
+        Self(origins(width, height).into_iter().enumerate().collect())
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Takes the tiles whose source cells have all landed (`landed(cell)`; a transparent cell has always landed), with
+    /// their index in [`origins`]' order, and counts the decoded source tiles (`Some` in `sources`) the tiles left still
+    /// need: those that must stay held.
+    pub fn take_ready(
+        &mut self,
+        sources: &Sources,
+        landed: impl Fn(usize) -> bool,
+    ) -> (Vec<Placed>, usize) {
+        let mut ready = Vec::new();
+        let mut held = std::collections::BTreeSet::new();
+        self.0.retain(|&(index, (x, y))| {
+            let needs = needs(sources, x, y);
+            if needs.iter().all(|&cell| landed(cell)) {
+                ready.push((index, (x, y)));
+                return false;
+            }
+            held.extend(
+                needs
+                    .into_iter()
+                    .filter(|&cell| sources.tiles[cell].is_some()),
+            );
+            true
+        });
+        (ready, held.len())
+    }
+}
+
 /// The source cells, row-major, the tile at content top-left (`x`, `y`) reads.
 #[must_use]
 pub fn needs(sources: &Sources, x: u32, y: u32) -> Vec<usize> {
@@ -312,5 +361,36 @@ mod tests {
                 }
             }
         }
+        cut_as_cells_land(&sources, cols, &mut scratch);
+    }
+
+    /// Lands the cells one by one in row-major order, the order the tile files are read, and cuts each tile as soon as
+    /// its cells are in: each equals its cut from every cell, every tile is cut once, and at most a row of cells and
+    /// two more stay held.
+    fn cut_as_cells_land(all: &Sources, cols: u32, scratch: &mut Scratch) {
+        let mut uncut = Uncut::new(all.width, all.height);
+        let mut landed = 0;
+        let mut partial = Sources {
+            width: all.width,
+            height: all.height,
+            cols,
+            tiles: vec![None; all.tiles.len()],
+        };
+        let mut cut = vec![false; uncut.len()];
+        let origins = origins(all.width, all.height);
+        while landed < all.tiles.len() {
+            partial.tiles[landed] = all.tiles[landed];
+            landed += 1;
+            let (ready, held) = uncut.take_ready(&partial, |cell| cell < landed);
+            assert!(held <= cols as usize + 2, "{held} cells held");
+            for (index, (x, y)) in ready {
+                assert_eq!(origins[index], (x, y));
+                assert!(!cut[index]);
+                cut[index] = true;
+                let early = cut_tile(&partial, x, y, scratch).to_vec();
+                assert_eq!(early, cut_tile(all, x, y, scratch), "tile ({x}, {y})");
+            }
+        }
+        assert!(uncut.is_empty() && cut.iter().all(|&done| done));
     }
 }

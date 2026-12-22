@@ -90,7 +90,7 @@ mod vita {
     use art_bench::pack::Inflate;
     use art_bench::scene::{
         Platform, Role, Scene, TILE, TILE_BYTES, Texels, TileStore, archive_set, ms, percentile,
-        run as run_scene,
+        run as run_scene, run_observed,
     };
     use art_bench::{bc1, exact, fade, grain, mips};
     use format::libp::Entry;
@@ -99,7 +99,7 @@ mod vita {
         Archives, AudioCodec, AudioDecoder, AudioOut, DrawProbe, Filter, Mjpeg, Movie, ProbeMemory,
         ProgramsId, QuadId, Renderer, ShaderCompiler, Stage, TexelFormat, TextureId, TextureMemory,
         decode_webp_into, exit_process, log, place_current_thread, probe_jpeg, probe_thread,
-        process_time_us, wait_vblank,
+        process_time_us, vcount, wait_vblank,
     };
     use res::pack::Plain;
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
@@ -115,6 +115,8 @@ mod vita {
     const MIPS_TAPS_GXP: &[u8] = include_bytes!("../../vita-app/shaders/shacccg/mips_taps_f.gxp");
     /// Texture memory for this many tile files per scene step; a 1600x2400 event picture has 70 at level 0.
     const MAX_TILE_FILES: usize = 80;
+    /// How long the exact step draws beside its job before it fails rather than hang.
+    const BESIDE_CAP_US: u64 = 30_000_000;
     /// Bench-prep files take archive numbers from here up, after the mounted archives.
     const BENCH_ARCHIVE: u8 = 128;
     const CORE_0: i32 = 0x10000;
@@ -1287,24 +1289,37 @@ mod vita {
             decoders: 2,
         };
         let playing = AtomicBool::new(true);
+        let job_ended = AtomicBool::new(false);
         let (measured, lane) = std::thread::scope(|scope| {
+            let job_ended = &job_ended;
             let playing = &playing;
             let lane = scope.spawn(move || music_lane(&ogg, playing));
-            let mut draw = || -> Result<Vec<u64>, String> {
+            // Draws until `ended` returns true; returns the frame intervals and the vblanks the run spanned.
+            let mut draw = |ended: &dyn Fn(usize) -> bool| -> Result<(Vec<u64>, i32), String> {
                 let mut intervals = Vec::with_capacity(frames);
-                let mut last = process_time_us();
-                for _ in 0..frames {
+                let (start, vblanks) = (process_time_us(), vcount());
+                let mut last = start;
+                while !ended(intervals.len()) {
+                    if last - start > BESIDE_CAP_US {
+                        return Err(format!(
+                            "the exact job ran past {} s",
+                            BESIDE_CAP_US / 1_000_000
+                        ));
+                    }
                     renderer.frame(programs, &draws).map_err(gxm)?;
                     let now = process_time_us();
                     intervals.push(now - last);
                     last = now;
                 }
-                Ok(intervals)
+                Ok((intervals, vcount().wrapping_sub(vblanks)))
             };
-            let measured = draw().and_then(|alone| {
-                let job =
-                    scope.spawn(|| exact_job(vfs, &scene, &mut decoded, exact_memory.bytes()));
-                let beside = draw();
+            let measured = draw(&|drawn| drawn == frames).and_then(|alone| {
+                let job = scope.spawn(|| {
+                    let job = exact_job(vfs, &scene, &mut decoded, exact_memory.bytes());
+                    job_ended.store(true, Ordering::Release);
+                    job
+                });
+                let beside = draw(&|_| job_ended.load(Ordering::Acquire));
                 let job = job
                     .join()
                     .map_err(|_| "the exact job panicked".to_owned())
@@ -1319,7 +1334,8 @@ mod vita {
             (measured, lane)
         });
         renderer.release();
-        let (mut alone, mut beside, job) = measured?;
+        let ((mut alone, alone_vblanks), (mut beside, beside_vblanks), job) = measured?;
+        let beside_frames = beside.len();
         let lane = lane?;
         alone.sort_unstable();
         beside.sort_unstable();
@@ -1327,7 +1343,7 @@ mod vita {
         let mut decode = job.scene.decode_us.clone();
         decode.sort_unstable();
         Ok(format!(
-            "\"kind\":\"exact\",\"picture\":\"{picture}\",\"files\":{},\"tiles\":{},\"read_ms\":{},\"decode_sum_ms\":{},\"decode_p50_ms\":{},\"cut_sum_ms\":{},\"cut_max_ms\":{},\"copy_sum_ms\":{},\"copy_max_ms\":{},\"decoded_ms\":{},\"last_tile_ms\":{},\"frames\":{frames},\"alone_p50_ms\":{},\"alone_p99_ms\":{},\"beside_p50_ms\":{},\"beside_p99_ms\":{},\"grains\":{},\"late_grains\":{},\"underruns\":{}",
+            "\"kind\":\"exact\",\"picture\":\"{picture}\",\"files\":{},\"tiles\":{},\"read_ms\":{},\"decode_sum_ms\":{},\"decode_p50_ms\":{},\"cut_sum_ms\":{},\"cut_max_ms\":{},\"copy_sum_ms\":{},\"copy_max_ms\":{},\"decoded_ms\":{},\"queued_ms\":{},\"first_booked_ms\":{},\"first_tile_ms\":{},\"last_tile_ms\":{},\"peak_held\":{},\"frames\":{frames},\"alone_vblanks\":{alone_vblanks},\"alone_p50_ms\":{},\"alone_p99_ms\":{},\"beside_frames\":{beside_frames},\"beside_vblanks\":{beside_vblanks},\"beside_p50_ms\":{},\"beside_p99_ms\":{},\"grains\":{},\"late_grains\":{},\"underruns\":{}",
             job.scene.files,
             job.cut_us.len(),
             ms(job.scene.all_read_us),
@@ -1338,7 +1354,11 @@ mod vita {
             sum(&job.copy_us),
             ms(job.copy_us.iter().copied().max().unwrap_or(0)),
             ms(job.scene.all_decoded_us),
+            ms(job.queued_us),
+            ms(job.first_booked_us),
+            ms(job.first_tile_us),
             ms(job.last_tile_us),
+            job.peak_held,
             ms(percentile(&alone, 50)),
             ms(percentile(&alone, 99)),
             ms(percentile(&beside, 50)),
@@ -1405,12 +1425,18 @@ mod vita {
         scene: art_bench::scene::Report,
         cut_us: Vec<u64>,
         copy_us: Vec<u64>,
-        /// From the start to the last tile copied.
+        /// From the start to the tile files queued, to the first decode booked, and to the first and the last tile copied.
+        queued_us: u64,
+        first_booked_us: u64,
+        first_tile_us: u64,
         last_tile_us: u64,
+        /// The most decoded source tiles held at once that a tile not yet cut still needs: the slots a decode into a
+        /// pool would need.
+        peak_held: usize,
     }
 
-    /// Reads and decodes `scene`'s tile files into `decoded`, then cuts each exact tile and copies it into `texture`.
-    /// The cut runs on this thread, placed on core 2 beside a decoder.
+    /// Reads and decodes `scene`'s tile files into `decoded` and cuts each exact tile into `texture` as soon as its
+    /// source tiles are in. The cut runs on this thread, placed on core 2 beside a decoder.
     fn exact_job(
         vfs: &Vfs<Archives>,
         scene: &Scene,
@@ -1419,53 +1445,74 @@ mod vita {
     ) -> Result<Job, String> {
         place_current_thread(CORE_2, DECODER_PRIORITY).map_err(|error| error.to_string())?;
         let started = process_time_us();
-        let report = run_scene(vfs, scene, &platform(&|| Ok(c_webp)), decoded)?;
-        let mut tiles = Vec::with_capacity(report.cells.len());
-        for cell in &report.cells {
-            let Some(file) = cell.map(|file| &report.decoded[file]) else {
-                tiles.push(None);
-                continue;
-            };
-            if (file.width, file.height) != (exact::SOURCE, exact::SOURCE) {
-                return Err(format!(
-                    "a tile file is {}x{}, not 256x256",
-                    file.width, file.height
-                ));
-            }
-            tiles.push(Some(
-                &decoded[file.offset..file.offset + exact::SOURCE_BYTES],
-            ));
-        }
-        let sources = exact::Sources {
-            width: report.width,
-            height: report.height,
-            cols: report.cols,
-            tiles,
-        };
-        let origins = exact::origins(report.width, report.height);
         let (slots, _) = texture.as_chunks_mut::<{ exact::TILE_BYTES }>();
-        if origins.len() > slots.len() {
-            return Err(format!(
-                "{} exact tiles, room for {}",
-                origins.len(),
-                slots.len()
-            ));
-        }
+        let mut files: Vec<Option<&[u8]>> = Vec::new();
+        let mut uncut: Option<exact::Uncut> = None;
         let mut scratch = exact::Scratch::default();
         let (mut cut_us, mut copy_us) = (Vec::new(), Vec::new());
-        for (&(x, y), slot) in origins.iter().zip(slots.iter_mut()) {
-            let t0 = process_time_us();
-            let tile = exact::cut_tile(&sources, x, y, &mut scratch);
-            let t1 = process_time_us();
-            slot.copy_from_slice(tile);
-            cut_us.push(t1 - t0);
-            copy_us.push(process_time_us() - t1);
+        let (mut first_booked_us, mut first_tile_us, mut peak_held) = (None, None, 0);
+        let report = run_observed(
+            vfs,
+            scene,
+            &platform(&|| Ok(c_webp)),
+            decoded,
+            |report, file, texels| {
+                first_booked_us.get_or_insert_with(|| process_time_us() - started);
+                let size = (report.decoded[file].width, report.decoded[file].height);
+                if size != (exact::SOURCE, exact::SOURCE) {
+                    return Err(format!("a tile file is {}x{}, not 256x256", size.0, size.1));
+                }
+                files.resize(report.files, None);
+                files[file] = Some(&texels[..exact::SOURCE_BYTES]);
+                let sources = exact::Sources {
+                    width: report.width,
+                    height: report.height,
+                    cols: report.cols,
+                    tiles: report
+                        .cells
+                        .iter()
+                        .map(|cell| cell.and_then(|file| files[file]))
+                        .collect(),
+                };
+                let uncut =
+                    uncut.get_or_insert_with(|| exact::Uncut::new(report.width, report.height));
+                if uncut.len() > slots.len() {
+                    return Err(format!(
+                        "{} exact tiles, room for {}",
+                        uncut.len(),
+                        slots.len()
+                    ));
+                }
+                let landed =
+                    |cell: usize| report.cells[cell].is_none_or(|file| files[file].is_some());
+                let (ready, held) = uncut.take_ready(&sources, landed);
+                for (slot, (x, y)) in ready {
+                    let t0 = process_time_us();
+                    let tile = exact::cut_tile(&sources, x, y, &mut scratch);
+                    let t1 = process_time_us();
+                    slots[slot].copy_from_slice(tile);
+                    let t2 = process_time_us();
+                    cut_us.push(t1 - t0);
+                    copy_us.push(t2 - t1);
+                    first_tile_us.get_or_insert(t2 - started);
+                }
+                peak_held = peak_held.max(held);
+                Ok(())
+            },
+        )?;
+        let uncut = uncut.map_or(0, |uncut| uncut.len());
+        if uncut > 0 {
+            return Err(format!("{uncut} exact tiles never had their source tiles"));
         }
         Ok(Job {
+            queued_us: report.tiles_queued_at - started,
             scene: report,
             cut_us,
             copy_us,
+            first_booked_us: first_booked_us.unwrap_or(0),
+            first_tile_us: first_tile_us.unwrap_or(0),
             last_tile_us: process_time_us() - started,
+            peak_held,
         })
     }
 
