@@ -100,10 +100,7 @@ The auto wait's formula and the skip's per-page work: **unread**.
 
 ## Unread, in the order the build needs it
 
-1. Whether the story's clock runs under a modal screen on the PC (tweens, movies, a running `MALIE_WAIT`). screens-2 opened
-   no screen (see "The PC with a screen open"): first read which text-screen command opens one. Android's dialogs run a
-   nested `App_MessageLoop`, so tweens keep running and the script is blocked (`controls.md`). A PC recorder run with the menu
-   open over a running change settles it.
+1. Settled: the story's clock runs under a screen ("What moves under the menu").
 2. `FILELIST`'s slots per page and step; the slot files' names and the thumbnail's size and format.
 3. Which system sound each screen action plays.
 4. Messages 102, 103, 109, 210.
@@ -112,8 +109,7 @@ The auto wait's formula and the skip's per-page work: **unread**.
 ## The PC with a screen open (screens-2, two Wine runs at clock 1)
 
 Evidence: `~/.cache/marie/evidence/screens-2/` (`report.md`, `run-a.out`, `run-b.out`, `accel-text.txt`, `scripts/`).
-**Not settled: whether the story's clock runs under a screen.** No input the recorder posted opened a screen inside the
-story, so the design keeps `story_clock_runs_under_modal` until a run opens one.
+Settled since by screens-5 ("What moves under the menu"): the menu opens at a page wait only, and tweens and sounds run on under it.
 
 | Fact | Value | Source |
 |---|---|---|
@@ -152,10 +148,9 @@ resident-layer pattern, and the choice's template stacking and per-element enter
 hard-coded `Rect`s and both files' copies of `SCALE`, `TOP` and `ART_SCALE`; they become the `Dialog`'s reading of the SVG. The choice
 and the title become two `Dialog`s with their own commands, so their tests move unchanged under the new type.
 
-**Where a screen sits in the step.** A `Dialog` is a modal layer on top of the story's draw list. While one is open the script does
-not step and the reader's keys go to the dialog. Whether the story's tweens, movie and a running wait keep their clock is **open**
-(unread item 1): the design keeps both choices behind one flag in the engine's step, `story_clock_runs_under_modal`, until a PC run
-fixes it, then deletes the flag.
+**Where a screen sits in the step.** A `Dialog` is a modal layer on top of the story's draw list. It opens in the story only while the
+script waits for the reader's key at a page's end; any other press is dropped. While one is open the script does not step and the
+reader's keys go to the dialog. Everything else keeps its clock, as the PC's tweens and sounds do (screens-5).
 
 **Drawing.** The same layers and labels as today, at 960×544 by the title's mapping, on wgpu and on the Vita. Touch uses the hit boxes;
 the pad uses focus; both reach the same commands.
@@ -226,7 +221,7 @@ fits the timed-wait case: **unproven**, since what sets `0x7e5708` is not traced
 **Posting the commands does not reach it (screens-3 run 1).** `GAME_SCREEN` is the engine's own screen object, not a Win32
 window (the recorder found no window, `ok:false`). `WM_COMMAND 0x404` posted to `APP` opened nothing: `APP`'s handler
 (`0x50008e` -> `0x4ffa60`) takes only its menu ids (`0x9c55`-`0x9c8d`, 40039 among them), `0x3f3`, `0x3fb`, `0x413`, `0x51d`,
-`0x9c41` and two id ranges, and drops `0x404`. The clock under a screen stays **open**; the next ways are Escape at a page
+`0x9c41` and two id ranges, and drops `0x404`. The ways left were Escape at a page
 wait with no skip, auto or timed wait running, or a click on the message window's `load_btn`/`config_btn`. How the text
 screen's accelerators reach `0x53c810`, and with which notify word, is unread.
 
@@ -250,4 +245,32 @@ whole, no skip or auto, logged `openDialog: menu` 21 ms later, not Config, thoug
 The menu opens with one sound, then a second sound and a 300 ms sine tween; it closes with a sound and a 300 ms expo
 fade from 1 to 0, ending in `App_EndModal 10014`. Escape posted to `APP` did not close it; a left click did, and that
 click did not turn the page. Under the 8.8 s menu the script made no call and the music kept playing. That says
-nothing about the story's clock: a page wait never ends by itself. A timed wait, a layer tween, a typing page or a voice under a screen: **untested**.
+nothing about the story's clock: a page wait never ends by itself. What moves under the menu is screens-5's, below.
+
+## What moves under the menu (screens-5, four Wine runs at clock 1, r_6_6_i)
+
+Evidence: `~/.cache/marie/evidence/screens-5/` (`report.md`, `run-<name>-lines.jsonl`, `scripts/plan-*.txt`). Times are the
+trace's ms from start; each run is its own clock.
+
+**The menu opens only at a page wait.** Right clicks inside a 1 s `MALIE_WAIT`, inside the window's 300 ms fade-in and inside a
+typing page opened nothing: no `openDialog` line in any of the three runs. Five right clicks 154-444 ms into a page wait all
+opened it. So a timed wait and a typing page never run under the menu: they cannot meet it.
+
+| Case | Result | Before | Under | After | Run |
+|---|---|---|---|---|---|
+| `MALIE_WAIT` 1000 ms | NO MENU (refused) | call 24533.1 (seq 27088) | rclick 24936.0 (27299): nothing logged | `wait_end` 25504.6 (27689): `now` 22507, `end` 22506, on time | wait |
+| Typing page | NO MENU (refused) | `_ms_message` 25415.9, `_ms_out` 25677.7 | rclick 25820.3 (27929) at window fade 0.63: fade and typing go on, 113 glyphs by 28962.9 | `_ms_page` 29098.1 | type |
+| Sound start | NO MENU (refused) | `MALIE_SOUND` 25328.2, `ds_play` id 6 25588.1 | rclick 25734.7 (26837) | left click 28735.7 shows 24 glyphs at once (28754.8) | sound |
+| Tween, 1000 ms (target `0x1dd91a0`, built when a voice stops; owner unread) | RUNS ON | built 47307.5, ticks `now` 1-93 to 47400.6 | `openDialog` 47400.7; next tick 47638.4 at `now` 330, then 758 at 48066.2: its clock is real time, no ticks for 238 ms while the menu read its pictures | reaches 1006 at 48313.9, menu still open | page, hold 3 |
+| Voice stream (ds id 20) | RUNS ON (silent tail) | `ds_play` 66247.3; peak 0 from 66848.9 | `openDialog` 67221.2; `ds_unlock` and `ds_stop` 67247.2, 1000 ms after play | | page, hold 5 |
+| Story tween built under the menu | RUNS ON | voice 20 stops 67247.2 | 1000 ms tween built at 67464.5, menu open | `EndModal 10014` 70550.3 | page, hold 5 |
+
+An audible voice under the menu is **untested**: voice 20's sound had ended (peak 0) before the menu opened. The engine tweens
+share one tween clock (`tween_tick` `base`), and the menu's own 300 ms opening tween is built on it (start 93, end 393 at 47634.9).
+
+What the right click's gate is: `ImageWnd`'s dispatcher sends `WM_RBUTTONUP` (`0x205`) to the focus widget as `0x6217a0(widget, 2)`
+at `0x62c49a`, past a bit `0x2` test at `0x62c482` whose source is unread. Which state turns the menu down outside a page wait: **unread**.
+
+**So the story's clock runs under a screen:** the menu meets no timed wait and no typing, and what does run under it (engine tweens
+and the sound lane) keeps real time. A page wait holds by itself (screens-4). A script `<layer>` tween, a movie and an audible voice under
+it are untested; marie runs them on by the same clock.
