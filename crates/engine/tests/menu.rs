@@ -765,9 +765,9 @@ fn load_turns_to_the_quick_page_and_loads_the_quick_save() {
 
 /// Load's Save tab, clicked on the quick page, turns the screen to Save's page 1 with no sound and no mask, and the
 /// Load tab turns it back to Load's page 1 (files-12 run 2, 35315 ms: the Save tab from the quick page shows slots
-/// 0-5 with no new dialog).
+/// 0-5 with no new dialog); from a page both modes have, the tab keeps it (files-15 run 1, 51982 ms).
 #[test]
-fn the_save_and_load_tabs_switch_the_screen_to_page_1() {
+fn the_save_and_load_tabs_switch_the_screen_on_its_page_or_page_1() {
     let exec = exec();
     let mut engine = at_page_wait(&exec);
     let mut pictures = WithFile::default();
@@ -794,6 +794,15 @@ fn the_save_and_load_tabs_switch_the_screen_to_page_1() {
     input(&mut engine, at(700.0, 40.0));
     step(&mut engine, &mut store, &mut pictures, 1);
     assert_eq!(shown(&engine), Some((FileMode::Load, 0)));
+    input(&mut engine, Input::PageNext);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, at(400.0, 40.0));
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert_eq!(
+        shown(&engine),
+        Some((FileMode::Save, 1)),
+        "the page shown, as files-15 run 1"
+    );
 }
 
 /// The display point at page point `x`, `y` of a file under `scale(0.8)`.

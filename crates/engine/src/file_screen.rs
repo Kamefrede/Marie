@@ -33,6 +33,10 @@ pub const LOAD_BLACK: Micros = 500_000;
 const PULSE_HALF: Micros = 1_000_000;
 /// The hover cursor's `expo` in, 300 ms (screens-9, `tween_ease` 57409).
 const HOVER: Micros = 300_000;
+/// A page turn's slide: the new page enters from a whole screen's width beside, `expo` out over 500 ms (files-15 run 1,
+/// next arrow: 64 and 6 px of 1280 at 215 and 376 ms).
+const SLIDE: Micros = 500_000;
+const SLIDE_FROM: f32 = 1024.0;
 /// The slot grid's step, 2 columns by 3 rows, in the page's units: 522 x 164 of the file's px under its `scale(0.8)`
 /// (screens-9, frame 2132's slot origins). `FILELIST` computes it in code the exe read has not reached, and the file
 /// holds no step: its `save_1`-`save_4` pictures sit 520 px apart, so the PC's draw list sets it.
@@ -107,6 +111,10 @@ pub struct FileScreen {
     pub opened: Micros,
     /// The pick and when it was made: the close or the load's black runs from there.
     pub picked: Option<(Command, Micros)>,
+    /// The side the next shown page enters from, -1 the left or 1 the right, set by a page turn's input.
+    turn: Option<f32>,
+    /// The shown page's slide: its start and side.
+    slide: Option<(Micros, f32)>,
 }
 
 impl FileScreen {
@@ -126,6 +134,8 @@ impl FileScreen {
             drawn: Vec::new(),
             opened,
             picked: None,
+            turn: None,
+            slide: None,
         }
     }
 
@@ -253,6 +263,7 @@ impl FileScreen {
         self.free(pictures);
         self.page = page % Self::pages(self.mode);
         self.slots = slots;
+        self.slide = self.turn.take().map(|side| (time, side));
         self.buttons
             .set(time, Some(Target::Slot(0)), self.buttons.over());
         self.refocus(time);
@@ -297,22 +308,41 @@ impl FileScreen {
         };
         let pages = Self::pages(self.mode);
         let command = match picked {
-            Target::Prev => return (None, Some((self.page + pages - 1) % pages)),
+            // Next slides the new page in from the right (files-15 run 1). Prev's click never landed there: from the
+            // left assumed, as a dot's toward a lower page.
+            Target::Prev => {
+                self.turn = Some(-1.0);
+                return (None, Some((self.page + pages - 1) % pages));
+            }
             // The PC's next arrow does nothing on Load's auto page, the last (files-12, run 1 of files-11).
             Target::Next if self.mode == Mode::Load && self.page + 1 == pages => {
                 return (None, None);
             }
-            Target::Next => return (None, Some((self.page + 1) % pages)),
-            Target::Page(page) => return (None, Some(page)),
-            // The other mode's tab turns the screen to that mode's first page as a page turn does: on the PC the same
-            // 300 ms `expo` tween as a page turn, no sound, no mask, no new dialog (files-12 run 2, 35315 ms). Over the
-            // title the PC's Save tab is unread: ours takes no click there.
+            Target::Next => {
+                self.turn = Some(1.0);
+                return (None, Some((self.page + 1) % pages));
+            }
+            Target::Page(page) => {
+                self.turn =
+                    (page != self.page).then_some(if page > self.page { 1.0 } else { -1.0 });
+                return (None, Some(page));
+            }
+            // The other mode's tab shows that mode on the next frame, without a slide, a sound, a mask or a new dialog,
+            // on the page shown (files-15 run 1, 51982 ms: Load's page 2 to Save's), or on page 1 from a page the mode
+            // lacks (files-12 run 2, 35315 ms: Load's quick page). Over the title the PC's Save tab is unread: ours
+            // takes no click there.
             Target::Tab(mode) if mode == self.mode || (mode == Mode::Save && !self.can_save) => {
                 return (None, None);
             }
             Target::Tab(mode) => {
                 self.mode = mode;
-                return (None, Some(0));
+                self.turn = None;
+                let page = if self.page < Self::pages(mode) {
+                    self.page
+                } else {
+                    0
+                };
+                return (None, Some(page));
             }
             Target::Back => Command::Back,
             Target::Slot(index) => {
@@ -363,6 +393,21 @@ impl FileScreen {
         }
         .at(time)
         .min(1.0)
+    }
+
+    /// The shown page's x offset at `time` in the page's units: its slide toward 0, 0 when none runs.
+    #[must_use]
+    pub fn slide(&self, time: Micros) -> f32 {
+        self.slide.map_or(0.0, |(start, side)| {
+            Tween {
+                start,
+                duration: SLIDE,
+                from: side * SLIDE_FROM,
+                to: 0.0,
+                ease: Ease::OutExpo,
+            }
+            .at(time)
+        })
     }
 
     /// The black over everything after a load's pick at `time`: 0 to 1 linear over 500 ms.
@@ -442,7 +487,7 @@ impl FileScreen {
             layers.extend(buttons);
             layers
         });
-        let texts = self.texts();
+        let texts = self.texts(time);
         if !texts.is_empty() {
             layers.push(crate::text_layer(Content::Labels(texts)));
         }
@@ -541,8 +586,10 @@ impl FileScreen {
         let base = template(slot_picture);
         let base = [base[0], base[1], base[2] - base[0], base[3] - base[1]];
         let [item_x, item_y, ..] = template("item_base");
+        let slide = self.slide(time);
         for index in 0..PER_PAGE {
-            let offset = Self::slot_offset(index);
+            let [dx, dy] = Self::slot_offset(index);
+            let offset = [dx + slide, dy];
             if let Some(found) = picture(&format!("./{slot_picture}.png")) {
                 let rect = place([item_x, item_y, item_x + base[2], item_y + base[3]], offset);
                 layers.push(layer(
@@ -593,7 +640,8 @@ impl FileScreen {
                 return None;
             };
             let found = picture(pictures, dialog, CURSOR, failed)?;
-            let rect = place(dialog.rect(HIT)?, Self::slot_offset(index));
+            let [dx, dy] = Self::slot_offset(index);
+            let rect = place(dialog.rect(HIT)?, [dx + self.slide(time), dy]);
             Some(layer(
                 &plain(rect, true),
                 rect,
@@ -607,13 +655,15 @@ impl FileScreen {
     /// The page's slot texts at `time`, in display pixels: each slot's number, unpadded as the PC's `No.1` (files-7
     /// run 1, frame 2736: 4 glyphs), and a filled slot's date or an unreadable slot's mark.
     #[must_use]
-    pub fn texts(&self) -> Vec<Label> {
+    pub fn texts(&self, time: Micros) -> Vec<Label> {
         let Some(dialog) = &self.dialog else {
             return Vec::new();
         };
+        let slide = self.slide(time);
         let label = |id: &str, index: u32, text: String, size: u32| {
             let [left, top, right, bottom] = dialog.rect(id)?;
             let [dx, dy] = Self::slot_offset(index);
+            let dx = dx + slide;
             let [left, top] = to_display([left + dx, top + dy]);
             let [right, bottom] = to_display([right + dx, bottom + dy]);
             Some(Label {
@@ -1099,11 +1149,43 @@ mod tests {
         assert_eq!(drawn(Mode::Load, QUICK_PAGE), drawn(Mode::Save, 0) + 1);
     }
 
+    /// A turn slides the new page in from a screen's width beside, `expo` out over 500 ms, the PC's 64 and 6 px of
+    /// 1280 at 215 and 376 ms after next (files-15 run 1); a tab shows its page in place.
+    #[test]
+    fn a_page_turn_slides_the_new_page_in_and_a_tab_does_not() {
+        let mut file = screen(Mode::Load);
+        let mut pictures = Svg::default();
+        let (_, page) = file.input(0, Input::PageNext);
+        file.show(1_000, page.unwrap(), Vec::new(), &mut pictures);
+        let pc_px = |time: Micros| file.slide(time) * 1280.0 / 1024.0;
+        assert!((pc_px(1_000) - 1280.0).abs() < 1e-3);
+        assert!((pc_px(216_000) - 64.0).abs() < 1.0, "{}", pc_px(216_000));
+        assert!((pc_px(377_000) - 6.0).abs() < 1.0, "{}", pc_px(377_000));
+        assert!(file.slide(501_000).abs() < f32::EPSILON);
+        let number = |file: &FileScreen, time| file.texts(time)[0].rect[0];
+        let shift = number(&file, 216_000) - number(&file, 501_000);
+        assert!(file.slide(216_000).mul_add(-SCALE, shift).abs() < 1e-3);
+        let (_, page) = file.input(600_000, Input::PagePrev);
+        file.show(600_000, page.unwrap(), Vec::new(), &mut pictures);
+        assert!(
+            (file.slide(600_000) + 1024.0).abs() < 1e-3,
+            "prev enters from the left"
+        );
+        let (_, page) = file.input(1_200_000, Input::PageNext);
+        file.show(1_200_000, page.unwrap(), Vec::new(), &mut pictures);
+        file.can_save = true;
+        let [x, y] = to_display([400.0 * 0.8, 40.0 * 0.8]);
+        let (_, page) = file.input(1_300_000, Input::Tap { x, y });
+        assert_eq!(page, Some(1), "the Save tab keeps the page shown");
+        file.show(1_300_000, 1, Vec::new(), &mut pictures);
+        assert!(file.slide(1_300_000).abs() < f32::EPSILON);
+    }
+
     /// Slot numbers on every slot, a date on the filled one, a mark on the unreadable one.
     #[test]
     fn the_slots_say_their_number_and_date() {
         let file = screen(Mode::Load);
-        let texts: Vec<String> = file.texts().into_iter().map(|label| label.text).collect();
+        let texts: Vec<String> = file.texts(0).into_iter().map(|label| label.text).collect();
         assert_eq!(texts.len(), 8);
         assert_eq!(texts[0], "No.1");
         assert_eq!(texts[2], "01/01/1970 00:00");
