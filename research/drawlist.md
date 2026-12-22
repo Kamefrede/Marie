@@ -303,3 +303,9 @@ Lines the diff prints that are true differences, kept in the diff on purpose:
   timing frames with no tween pass at their clock plus the pass lag is what brings frame 837 before the next anchor.
   An f32 emulation of `scene::text::reveal_alpha`'s end clamp never leaves the last record below 1.0 at progress 1,
   so the PC's cause is still open (its alpha path `0x62e2cd`-`0x62e35e`).
+- A speaker's name kept a page too long (page-reveal, r_1_1_b 730,070-730,890; marie's difference, not fixed): the PC
+  stops drawing the name's glyphs at the next page (choice-4 run 1 frame 3961, page 515, PC 3,328,137) while its plate
+  stays until `name_show` show 0 at page 519 (3,329,577, a 300 ms fade). Marie keeps the glyphs until the plate hides
+  and fades them with it. Her name glyphs then pair against the PC's page glyphs (dest l+137 t-36), so most glyph lines
+  of such a page are this one cause. The rule that clears them on the PC is not found yet. Marie also draws the name
+  right to left, the PC left to right.

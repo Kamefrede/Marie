@@ -183,6 +183,8 @@ const EF_TAG: &str = "<ef src='";
 /// `_ms_message` and `_ms_out` are at one time (window-fade-14: the PC's 10 frames of `ResourceCache_wait 21` at
 /// 127234767-127234914 ms set its empty screen against marie's window fading in at 10,528-10,675 ms).
 const RESOURCE_WAIT: &str = "ResourceCache_wait ";
+/// The script call that starts a page's reveal segment.
+const MS_OUT: &str = "_ms_out";
 /// The attribute naming the picture a PC tag loads.
 const TAG_SRC: &str = " src='";
 /// The tag whose picture load [`TagLoad`] skips.
@@ -472,6 +474,8 @@ struct PcCalls {
     registered: usize,
     /// Each timed call's time by ordinal.
     times: BTreeMap<usize, i64>,
+    /// Each [`MS_OUT`] call's ordinal, in order.
+    ms_outs: Vec<usize>,
     /// The call a resource cache wait started in, by ordinal.
     wait_from: Option<usize>,
     /// Each resource cache wait since the pictures' clock last restarted: the call it started in and the call it held,
@@ -496,8 +500,17 @@ impl PcCalls {
             self.picture_waits.push((from, self.registered));
         }
         self.loading = false;
+        if name == MS_OUT {
+            self.ms_outs.push(self.registered);
+        }
         self.pending.push((name, self.frames, self.registered));
         self.registered += 1;
+    }
+
+    /// The time of the run's `ms_out`th [`MS_OUT`] call, once timed.
+    fn ms_out_us(&self, ms_out: usize) -> Option<i64> {
+        let ordinal = self.ms_outs.get(ms_out)?;
+        self.times.get(ordinal).copied()
     }
 
     /// A `ResourceCache_wait` log, in the call registered last.
@@ -649,7 +662,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     let mut draws: BTreeMap<i64, Vec<(Value, Option<u32>)>> = BTreeMap::new();
     let mut movies: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut frames = Vec::new();
-    let (pass_lag, reveal) = reveal_clock(&events);
+    let (pass_lag, clocks, segments) = reveal_clock(&events);
     let mut calls = PcCalls::default();
     let mut tag_load = TagLoad::default();
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
@@ -714,7 +727,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     }
     let frames = frames
         .into_iter()
-        .zip(reveal)
+        .zip(reveal_times(&clocks, &segments, pass_lag, &calls))
         .map(|((frame, us, loading, picture_shift), reveal_us)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
@@ -753,9 +766,14 @@ fn tween_update(event: &Value) -> (Option<i64>, Option<i64>) {
     (base, update)
 }
 
+/// Each PC frame's latched `clock` and `now`.
+type Clocks = Vec<Option<(i64, i64)>>;
+/// Each PC frame's segment: the `now` it started at and where marie starts it.
+type Segments = Vec<Option<(i64, SegmentStart)>>;
+
 /// How long after a frame latches its `clock` its tween pass runs, the median over the frames with both (run 1: 3 ms),
-/// and each frame's reveal time ([`reveal_times`]).
-fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
+/// and each frame's clocks and segment, which [`reveal_times`] turns into its reveal time.
+fn reveal_clock(events: &[Value]) -> (i64, Clocks, Segments) {
     let mut updates: BTreeMap<i64, i64> = BTreeMap::new();
     let mut lags = Vec::new();
     let mut clocks = Vec::new();
@@ -767,9 +785,11 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
     let mut fade_end = None;
     let mut show_built = None;
     let mut segment: Option<(i64, Option<SegmentStart>)> = None;
+    let mut ms_outs: usize = 0;
     for event in events {
         let frame = event["frame"].as_i64().unwrap_or(-1);
         match event["ev"].as_str() {
+            Some("script_call") if event["name"] == MS_OUT => ms_outs += 1,
             Some("tween_build")
                 if event["window"].is_string() && event["window"] == event["target"] =>
             {
@@ -791,7 +811,7 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
                 if let Some(start) =
                     start.filter(|&start| segment.is_none_or(|(known, _)| known != start))
                 {
-                    let found = segment_start(&passes, start, fade_end);
+                    let found = segment_start(&passes, start, fade_end, ms_outs.checked_sub(1));
                     let built = show_built.take();
                     if let Some((latched, start_at)) = found {
                         let first = match (start_at, built) {
@@ -819,7 +839,7 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
     }
     lags.sort_unstable();
     let pass_lag = lags.get(lags.len() / 2).copied().unwrap_or(0);
-    (pass_lag, reveal_times(&clocks, &segments, pass_lag))
+    (pass_lag, clocks, segments)
 }
 
 /// A PC frame's latched `clock` and reveal clock `now`, and its tween pass's update time.
@@ -836,9 +856,17 @@ enum SegmentStart {
     /// reaches it, and starts the segment at that frame's `now` (window-fade-12: the 8 show segments of the prologue's
     /// 47, 3-35 ms after the fade's end).
     FadeEnd(i64),
-    /// At the `_ms_out` call, after the Present of the frame whose `now` starts the segment, timed as [`PcCalls`] times
-    /// it: at that frame's tween pass, or with no pass at its `clock` plus the pass lag.
-    Call { pass: Option<i64>, clock: i64 },
+    /// At the `_ms_out` call (`ms_out` counts the run's `_ms_out` calls before it), after the Present of the frame whose
+    /// `now` starts the segment, at the time [`PcCalls`] gives that call, as marie's call is the anchor her page
+    /// starts on. A call a fresh tween build times at the build's ms is that late: the name plate's fade
+    /// (page-reveal, choice-4 run 1 frame 3995: `_ms_out` at the plate's build 3329577, 36 ms after frame 3994's
+    /// clock that latched the segment's start). With no time for the call, at the frame's tween pass, or with no pass
+    /// at its `clock` plus the pass lag.
+    Call {
+        ms_out: Option<usize>,
+        pass: Option<i64>,
+        clock: i64,
+    },
 }
 
 /// Where the segment the PC started at `now` = `start` starts in marie: the frame that latched `start`, the last one,
@@ -849,6 +877,7 @@ fn segment_start(
     passes: &[Pass],
     start: i64,
     fade_end: Option<i64>,
+    ms_out: Option<usize>,
 ) -> Option<(usize, SegmentStart)> {
     let index = passes.iter().rposition(|pass| pass.now == Some(start))?;
     let reached = |end| passes[index].update.is_some_and(|update| update >= end);
@@ -861,6 +890,7 @@ fn segment_start(
     let start_at = match fade_end {
         Some(end) if reached(end) && before(end) => Some(SegmentStart::FadeEnd(end)),
         _ => passes[index].clock.map(|clock| SegmentStart::Call {
+            ms_out,
             pass: passes[index].update,
             clock,
         }),
@@ -883,6 +913,7 @@ fn reveal_times(
     clocks: &[Option<(i64, i64)>],
     segments: &[Option<(i64, SegmentStart)>],
     pass_lag: i64,
+    calls: &PcCalls,
 ) -> Vec<Option<i64>> {
     const AROUND: usize = 8;
     clocks
@@ -893,8 +924,16 @@ fn reveal_times(
             let (_, now) = (*clock)?;
             match segment {
                 Some((start, SegmentStart::FadeEnd(end))) => return Some(end + now - start),
-                Some((start, SegmentStart::Call { pass, clock })) => {
-                    return Some(pass.unwrap_or(clock + pass_lag) + now - start);
+                Some((
+                    start,
+                    SegmentStart::Call {
+                        ms_out,
+                        pass,
+                        clock,
+                    },
+                )) => {
+                    let call = ms_out.and_then(|ms_out| calls.ms_out_us(ms_out));
+                    return Some(call.or(*pass).unwrap_or(clock + pass_lag) + now - start);
                 }
                 None => {}
             }
@@ -3410,6 +3449,52 @@ mod tests {
             "the frame that latched the start is at the segment's start"
         );
         assert_eq!(frames[2].reveal_us, Some(127_296_605_000));
+    }
+
+    /// A page with a speaker (page-reveal, choice-4 run 1 frames 3993-3996, clock scale 4): frame 3994 latches `now`
+    /// 736556, the segment's start; `_ms_message` and `_ms_out` run after its Present, and the name plate's fade
+    /// builds a fresh tweener at 3329577, 36 ms after that frame's clock, which times both calls there. Frame 3995's
+    /// reveal is that call plus `now - start`, 36 ms, where marie, anchored on the call, is 36 ms into her page; on
+    /// frame 3994's clock it was 33 ms early, and marie read a glyph behind (`r_1_1_b`: 416 glyph lines). A marie page
+    /// truly a glyph behind at that reveal is still reported.
+    #[test]
+    fn a_segment_whose_call_a_tween_build_times_reveals_from_that_call() {
+        let pc = write(
+            "pc-plate-build.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":3993,"ms":3329541,"clock":3329505,"now":736524}"#,
+                r#"{"ev":"dl_frame","frame":3994,"ms":3329561,"clock":3329541,"now":736556}"#,
+                r#"{"ev":"script_call","name":"_ms_message"}"#,
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"tween_build","frame":3995,"ms":3329577,"target":"0x41329e0","start":0,"end":300,"window":"0x41329c0"}"#,
+                r#"{"ev":"text_speed","frame":3995,"ms":3329581,"now":736592,"start":736556}"#,
+                r#"{"ev":"tween_tick","frame":3995,"ms":3329581,"base":3329577,"now":4}"#,
+                r#"{"ev":"dl_frame","frame":3995,"ms":3329597,"clock":3329561,"now":736592}"#,
+                r#"{"ev":"tween_tick","frame":3996,"ms":3329601,"base":3329577,"now":24}"#,
+                r#"{"ev":"dl_frame","frame":3996,"ms":3329637,"clock":3329597,"now":736612}"#,
+            ],
+        );
+        let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
+        let out = calls.iter().find(|call| call.name == "_ms_out");
+        assert_eq!(out.map(|call| call.us), Some(3_329_577_000));
+        let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
+        assert_eq!(
+            reveals[1..],
+            [
+                Some(3_329_577_000),
+                Some(3_329_613_000),
+                Some(3_329_633_000)
+            ]
+        );
+
+        let pc_frame = Frame {
+            us: 3_329_613_000,
+            quads: vec![glyph(0x80)],
+            ..Frame::default()
+        };
+        let late = [frame(3_329_613_000, glyph(0x00))];
+        let (_, ordinary) = within_and_ordinary(std::slice::from_ref(&pc_frame), &late);
+        assert_eq!(ordinary.len(), 1, "{ordinary:?}");
     }
 
     /// As the page at 47.63 s (window-fade-11 run 1, frames 1637-1638) has it: `_ms_out` runs after frame 3's Present,
