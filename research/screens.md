@@ -690,3 +690,71 @@ Against screens-11's four segments without a voice (speed 50, measured from `_ms
 All four are within two Wine frames (300 ms). Measured from the reveal's end instead, the errors are +335 to +1198: the
 clock starts at the page wait, not at the reveal's end. The -150 says the trace's `_ms_pause` line lags the arm by a frame or so
 under Wine; a Windows run would tighten this. The Config slider `autospeed_vol` (0-100, page 10) is the speed.
+
+## Config's items, keys and defaults (screens-13, static read of `malie_fabula.exe` and the `data4` SVGs)
+
+Evidence: `~/.cache/marie/evidence/screens-13/` (`load.dis` = `0x62ace0`-`0x62b1b0`, the loader; `getitem.dis` = `0x629c00`-`0x62a000`,
+item name to getter; `acc.dis` = the getters and setters `0x629180`-`0x629c00`; `getters.dis` = the file readers). Places are page-SVG px
+(every page wraps its content in `scale(0.8)`); a page's base image sits at 0,100.
+
+How the loader reads (`0x62ace0`, logs `Config: load`): every key is looked up in the config store `0x913e60` (`0x699fe0`). A bool key
+(`0x62b700`) is true when its value equals `TRUE`, else the default; an int key (`0x62b790`) is `_wtoi` of its value, else the default; a
+colour key (`0x62b750`) is parsed by `0x65f050`. Some defaults come from `malie.ini [SYSTEM]` first (`0x639fb0` int, `0x639fd0` string)
+and fall back to a constant. A key absent from the store takes the default, so the "new player" column is what a fresh install runs on,
+given `malie.ini` as shipped. The store is saved as `maliecfg.ini` (screens-11); the saver: `i saveConfig` at `0x766928`, **unread**.
+
+**Game page (`game.svg`)**, eight two-value options, each a pair of `ui:button`s 238×55:
+
+| Item (ids `<item>_<value>_opt`) | Values, x | y | Global | Key | New player | Vita |
+|---|---|---|---|---|---|---|
+| `screen` | `window` 101, `full` 352 | 221 | `0x506b70` (setter) | `FullScreen` bool | 0 (window); forced 1 when `0x53eab0` is true (unread) | makes no sense: one screen size |
+| `cheffect` | `normal` 101, `high` 352 | 341 | `0x88bf58` | `CharaEffectSkip` bool | 0 | built: no; which value is 1: **unread** |
+| `cgeffect` | `normal` 101, `high` 352 | 461 | `0x88bf5c` | `CGEffectSkip` bool | 0 | built: no; value map **unread** |
+| `mweffect` | `normal` 101, `high` 352 | 581 | `0x88bfe8` | `EnableShowAnimation` bool | 1 | built: no |
+| `aspect` | `16_9` 696, `4_3` 947 | 221 | none | none: the exe holds no `aspect` string | **unread** (no binding found) | doubtful: the Vita's screen is fixed |
+| `voicecut` | `yes` 696, `no` 947 | 341 | `0x88bf50` | `VoiceCut` bool | 1 (yes) | built: no |
+| `savecomment` | `yes` 696, `no` 947 | 461 | `0x88bf54` | `InputComment` bool | 1 (yes) | built: no; a typed comment needs the Vita's IME |
+| `autosave` | `yes` 696, `no` 947 | 581 | `0x5095b0`/`0x509cd0` | `AutoSave` bool | 1 (yes) | built: no |
+
+**Text page (`text.svg`)**: three sliders (`ui:scrollbar` 493×36, knob `bar` 29) and five options:
+
+| Item | Kind, place | Range, step (`page`) | Global | Key | New player | Built |
+|---|---|---|---|---|---|---|
+| `textspeed_vol` | slider 100,229 | 1-9, 1 | `0x88bfc8` | `MessageSpeed` int | 5 | speed read in marie (row 95); slider no |
+| `autospeed_vol` | slider 100,349 | 0-100, 10 | `0x88bfcc` | `AutoSpeed` int | 50 | no |
+| `window_vol` | slider 100,469 | 0-100, 10 | `0x88bfd0` | `MessageOpacity` int | `malie.ini` `MessageOpacity` (70 as shipped), else 80 | marie assumes 80 (the choice row); no |
+| `openface` | option `yes` 101, `no` 352, y 581 | | `0x88bfe4` | `OpenFace` bool | `malie.ini` `OpenFace` (`TRUE`) gives 1 | no |
+| `autovoice` | option `yes` 696, `no` 947, y 221 | | `0x88c010` | `IsAutoMSG` bool | 1 | no |
+| `skip` | option `readonly` 696, `all` 862, `auto` 1027, y 341, 158 wide | | `0x88bfec` | `SkipMode` string: `all` 1, `auto` 2, else 0 | 0 (`readonly`) | no |
+| `skspeed` | option `normal` 696, `high` 947, y 461 | | `0x88c01c` | `SkipSpeedHigh` bool | 0 (normal) | no |
+| `readcolor` | option `yes` 696, `no` 947, y 581 | | `0x88bfd4` | `EnableReadColor` bool | 0 (no) | no |
+
+**Sound page (`sound.svg`)**: seven sliders 0-100, step 10, knob `bar` 36, five test buttons and one option. Each channel is a key in the
+store's `Sound` section (`0x676e40` enumerates it with `0x676f70`), a value `<volume>,<flag>` split at the comma, the flag true when it
+equals `True`; the flag's meaning: **unread**. Defaults: `malie.ini [SOUNDDEFAULTVOLUME]`.
+
+| Item | Place | New player (`malie.ini`) | Test button |
+|---|---|---|---|
+| `master_vol` | 100,229 | 100 (row 47's cfg 8) | none |
+| `bgm_vol` | 100,349 | `BGM=75` | none |
+| `voice_vol` | 100,469 | `Voice=90` | `playvoice_chk` 530,518 (`[CONFIG] VoiceTest`) |
+| `env_vol` | 100,589 | `Env=50` | `playenv_chk` 530,638 (`EnvTest`) |
+| `se_vol` | 693,229 | `SE=80` | `playse_chk` 1123,278 (`SeTest`) |
+| `systemse_vol` | 693,349 | `SystemSE=10` | `playsystemse_chk` 1123,398 (`SystemSeTest`) |
+| `movie_vol` | 693,469 | `Movie=90` | `playmovie_chk` 1123,518; preview `ui:custom moviepreview` 851,331 192×109 |
+| `fadebgm` | option `no` 697, `yes` 948, y 581, 236×52 | `FadeBGM` bool, 0 (no); global `0x88c008` | |
+
+Marie plays the fresh-install volumes (row 47) but has no slider. The rendered levels against these sliders: row 47.
+
+**Voice page (`voice.svg`)**: 27 checkboxes `chara01_chk`-`chara27_chk`, 121×151, three rows of nine at y 171, 333, 495, x 50 + about
+132.3 per column. `malie.ini [CONFIG] CHARA01`-`CHARA27` name the character code for each (the 27th is the others);
+`[SOUNDDEFAULTVOLUME] CHARA01=` and on give a per-character default. Store key and value: **unread**. Built: no.
+
+**`config.svg`**: tabs `tab_game_opt` 51, `tab_text_opt` 348, `tab_sound_opt` 645, `tab_voice_opt` 942, all y 0, 286×68, written as
+`[option] tab:<page>:true`; `close_btn` 944,673 284×47. There is **no default button and no back button** in `config.svg` or any page:
+the only button besides the tabs is `close_btn`. The command each sends: **unread** (Config's handler is not traced). The
+`systemvoice` item (`SystemVoice`, global `0x88c00c`, clamped to 0..count-2 of `0x625e30`) has no element on these four pages.
+
+**Makes no sense on a Vita** (the owner decides): `screen` (window or full: the Vita has one screen mode); `aspect` (the Vita panel is
+16:9 and fixed, and the exe binds nothing to it); `savecomment`'s typing (needs an on-screen keyboard, the Vita's IME, or a fixed
+comment). No font-smoothing or mouse item exists in this Config.
