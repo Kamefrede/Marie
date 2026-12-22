@@ -554,9 +554,9 @@ impl ConfigScreen {
     }
 
     /// A press at display x `x` on slider `id`, as the PC's `ScrollBar3D` takes a down (`0x66a940`): on the knob it
-    /// starts a drag; on the track it steps the value one `page` toward the pointer (Win32's page codes 4 and 5 by
-    /// `0x66a490`; **assumed** `page`, as the notify's handler is unread). Not built: the PC's step again every 500 ms
-    /// while held.
+    /// starts a drag; on the track it steps the value one `page` toward the pointer (track parts 4 and 5 notify codes 3
+    /// and 2, which `SVGScrollBar`'s handler `0x679b10` turns into the value less or plus `page`; an arrow part's codes 1
+    /// and 0 move it by 1, and this Config draws no arrows). Not built: the PC's step again every 500 ms while held.
     fn press_slider(&mut self, time: Micros, system: &System, id: &str, x: f32) -> Option<Command> {
         let key = slider(id)?;
         if let Some(focus) = self.key(id) {
@@ -613,7 +613,7 @@ impl ConfigScreen {
             return (None, None);
         }
         if let Some(key) = chara(id) {
-            // Assumed: a checkbox plays an option's `check`; the voice page's handler is unread.
+            // The handler flips the character's flag, then plays sound 6, `check` (`0x57d42e`-`0x57d538`).
             return (Some(SystemSe::Check), Some(Command::Toggle { key }));
         }
         let Some((key, value)) = option(id) else {

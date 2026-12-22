@@ -851,6 +851,24 @@ multiplies every lane linearly, and a slider's move reaches a playing buffer at 
 voice's character; the platforms read `data/system/malie.ini`'s `[CONFIG] CHARA<nn>` at boot (the Vita's pack already carries the file
 for the system sounds). Test: audio.rs `a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_quiet`.
 
+## Config's guesses settled (dialog-22, static read of `malie_fabula.exe`)
+
+Evidence: `~/.cache/marie/evidence/files-8/exe.dis`; strings and jump tables read from the exe's bytes by VA.
+
+| Fact | Value | Source |
+|---|---|---|
+| The master | the mixer's callback `0x626ac0` multiplies every lane's kind volume by cfg 8 / 100: linear | `0x626ac6`-`0x626adf`, `0x626ba3` |
+| A slider's move on a playing buffer | at once: the mixer's tick `0x64a7d0` asks the callback each time it sets a buffer's volume (`call *0x88f6e4`, set at `0x53e7b0`) | `0x64a851`-`0x64a875` |
+| A line or a page | the bar's notify `0x66a490` maps part 2 to code 1, 3 to 0, 4 to 3, 5 to 2 (table `0x66a504`); `SVGScrollBar`'s handler `0x679b10` (table `0x679c94`) does 0: +1, 1: -1, 2: + `page`, 3: - `page`. Arrow parts step a line (1), the track a page | `0x66a490`, `0x679b49`-`0x679c07` |
+| After a change | the handler notifies its owner 9 and fires `onChange`; after a page step or a drag's end (codes 2, 3, 5) it notifies 5 and fires `onDragEnd` | `0x679b67`-`0x679be0` |
+| The repeat | a held track or arrow steps again 500 ms after the down, then every 100 ms, only while the pointer is still over the part it went down on | `0x66a52a`, `0x66ad31`-`0x66ad77` |
+| A voice box's sound | the click flips the character's flag (`0x629450`), then plays sound 6, `check` | `0x57d42e`-`0x57d538` |
+| The speaker buttons | `playvoice_chk` 0x13d8, `playse_chk` 0x13d9, `playsystemse_chk` 0x13da, `playenv_chk` 0x13dd, `playbgv_chk` 0x13df, `playmovie_chk` 0x13e0 (`_btn` aliases share them); handler `0x580040` (table `0x5802fc`). Voice: `malie.ini [CONFIG] VoiceTest` (a file name) played under the voice kind's key 2; SE: `SeTest` (int, default 1) by `0x626050`; system SE: sound 0, `ok`; env: `EnvTest` (int, default 1) by `0x625ff0`; BGV: `BGVTest`; movie: a `<m:movie id='preview' ... xlink:href='preview.webm' loop='false'>` in `moviepreview`. No click sound of its own besides the test | `0x580082`-`0x580261` |
+| A second press | when `0x581410` says the last test still plays and the same button is pressed, nothing happens; otherwise the new test starts and the button is set on (`0x637910(id, 1)`) | `0x58006e`-`0x58007c`, `0x580151`-`0x580173` |
+| The sound page's ids | sliders `voice_vol` 0x138d (cfg 2), `master_vol` 0x1390 (cfg 8), `bgm_vol` 0x138b (cfg 0), `se_vol` 0x138f (cfg 1), `systemse_vol` 0x13bb (cfg 3), `movie_vol` 0x13db (cfg 5), `env_vol` 0x13dc (cfg 7), `bgv_vol` 0x13de (cfg 6) | `0x58033c`-`0x5803d5`, bind `0x581c7e`-`0x581e04` |
+
+Still unread: the test's volume beyond its lane (the voice test plays at play volume 100 under key 2: voice slider times master, no character), what `0x581410` checks, the keyboard's arrow keys on a slider, `SkipMode` `auto`, the mouseover sound in Config, and whether a slider's move plays a sound (no `0x6262a0` call sits in `0x679b10`; the owner's handling of notify 9 is not traced).
+
 ## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
 
 Evidence: `~/.cache/marie/evidence/screens-15/` (`bl-events.txt`, `bl-windows.txt`: the trace's events from 52,000 ms without the per-quad
