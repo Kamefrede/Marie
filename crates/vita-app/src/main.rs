@@ -1757,28 +1757,40 @@ mod vita {
         Ok(underruns)
     }
 
-    /// Has the GPU scale the display's frame into `store` as a save's thumbnail when the engine asks for it, then
-    /// reads what the Save and Load screen waits for.
+    /// Asks the GPU to scale the display's frame for a save's thumbnail when the engine wants one, and hands the
+    /// thumbnail to `store` once a later frame finds it drawn; a save waits for it meanwhile ([`saves::dir::Dir::frame_due`]).
+    /// Then reads what the Save and Load screen waits for.
     fn capture_and_file_io(
         engine: &mut Engine,
         store: &mut saves::dir::Dir,
         loader: &mut Loader,
     ) -> Result<(), String> {
         if std::mem::take(&mut engine.wants_thumbnail) {
-            let started = process_time_us();
-            let rgba = loader
+            loader
                 .renderer
-                .thumbnail(
+                .request_thumbnail(
                     u32::from(saves::slot::THUMB_WIDTH),
                     u32::from(saves::slot::THUMB_HEIGHT),
                 )
                 .map_err(|error| error.to_string())?;
-            store.frame = Some(saves::slot::Thumbnail(rgba));
-            log(&format!(
-                "marie: thumbnail at frame {} in {} us",
-                engine.frame,
-                process_time_us() - started
-            ));
+            store.frame_due = true;
+            log(&format!("marie: thumbnail asked at frame {}", engine.frame));
+        }
+        if store.frame_due {
+            let started = process_time_us();
+            let taken = loader
+                .renderer
+                .take_thumbnail()
+                .map_err(|error| error.to_string())?;
+            if let Some(rgba) = taken {
+                store.frame = Some(saves::slot::Thumbnail(rgba));
+                store.frame_due = false;
+                log(&format!(
+                    "marie: thumbnail read at frame {} in {} us",
+                    engine.frame,
+                    process_time_us() - started
+                ));
+            }
         }
         engine.file_io(store, loader)
     }

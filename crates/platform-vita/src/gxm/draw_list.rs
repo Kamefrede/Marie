@@ -125,14 +125,28 @@ pub(super) struct DrawListState {
     /// lie in one block, and the block is freed with its last texture.
     shared: Vec<Option<(GpuBlock, usize)>>,
     captures: HashMap<CaptureSlot, Capture>,
-    /// The save thumbnail's targets, [`THUMB_STAGES`], made on the first thumbnail.
+    /// The save thumbnail's targets, made on the first thumbnail.
     thumb: Vec<Capture>,
+    thumb_due: Option<ThumbDue>,
     white: SceGxmTexture,
     vertices: GpuBlock,
     /// The frame's vertex bytes, built here and copied into `vertices` in one write; kept so its capacity is reused.
     staging: Vec<u8>,
     /// Two triangles per quad over consecutive quads' vertices, so one draw covers a run of quads.
     indices: GpuBlock,
+}
+
+/// Where a save's thumbnail stands between [`Renderer::request_thumbnail`] and [`Renderer::take_thumbnail`].
+#[derive(Clone, Copy)]
+enum ThumbDue {
+    /// The next submit draws it.
+    Asked { width: u32, height: u32 },
+    /// Drawn with [`DrawListState::submits`] `submit`; readable once a later submit has waited for the GPU.
+    Drawn {
+        submit: u64,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl Renderer {
@@ -171,6 +185,7 @@ impl Renderer {
             shared: Vec::new(),
             captures: HashMap::new(),
             thumb: Vec::new(),
+            thumb_due: None,
             // SAFETY: SceGxmTexture is plain words; it is initialised below before use.
             white: unsafe { core::mem::zeroed() },
             vertices: GpuBlock::new(Kind::Uncached, MAX_QUADS * QUAD_BYTES, Mapping::Read)?,
@@ -615,15 +630,35 @@ impl gfx::Renderer for Renderer {
                 push_vertex_bytes(bytes, quad);
             }
         }
+        let thumb = match state.thumb_due {
+            Some(ThumbDue::Asked { width, height }) => {
+                let sizes = thumb_sizes(width, height);
+                for &(width, height) in &sizes {
+                    push_vertex_bytes(bytes, &thumb_quad(width, height));
+                }
+                state.thumb_due = Some(ThumbDue::Drawn {
+                    submit: state.submits,
+                    width,
+                    height,
+                });
+                Some(sizes)
+            }
+            _ => None,
+        };
         state
             .vertices
             .write(0, &state.staging)
             .map_err(|_| Error::Invalid("more quads than the vertex block holds"))?;
         let built = crate::process_time_us();
+        // The display buffer the thumbnail scales is the one shown before this list's frame.
+        let shown = self.front;
         let mut first = 0;
         for pass in &list.passes {
             self.draw_pass(pass.target, &pass.quads, first)?;
             first += pass.quads.len() + 1;
+        }
+        if let Some(sizes) = thumb {
+            self.draw_thumbnail(shown, sizes, first)?;
         }
         self.submits = Submits {
             gpu_wait: gpu_done - started,
@@ -795,27 +830,70 @@ impl Renderer {
         Ok(())
     }
 
-    /// The displayed frame scaled on the GPU to `width` x `height` RGBA8, rows packed, for a save's thumbnail: halved
+    /// Asks for the displayed frame scaled on the GPU to `width` x `height` RGBA8, for a save's thumbnail: halved
     /// twice, each texel one bilinear tap between four, then scaled bilinearly to the size. Within 4.6 of 255 of the
     /// box mean `saves::slot::Thumbnail::scaled` takes (files-21's frames), and the frame's 2 MB never reach the CPU.
+    /// The next [`Renderer::submit`] draws it after its frame; [`Renderer::take_thumbnail`] reads it once a later submit
+    /// has waited for the GPU, so no call waits for the thumbnail. Asked again before it is drawn, it is asked once.
     ///
     /// # Errors
-    /// The failing SCE call or allocation.
-    pub fn thumbnail(&mut self, width: u32, height: u32) -> Result<Vec<u8>, Error> {
-        let sizes = [
-            (WIDTH / 2, HEIGHT / 2),
-            (WIDTH / 4, HEIGHT / 4),
-            (width, height),
-        ];
+    /// When the draw-list state cannot be made.
+    pub fn request_thumbnail(&mut self, width: u32, height: u32) -> Result<(), Error> {
+        let state = self.draw_list_state()?;
+        state.thumb_due = Some(ThumbDue::Asked { width, height });
+        Ok(())
+    }
+
+    /// The thumbnail [`Renderer::request_thumbnail`] asked for, rows packed, once the GPU has drawn it; `None` before.
+    ///
+    /// # Errors
+    /// When the draw-list state cannot be made or the thumbnail's target is missing.
+    pub fn take_thumbnail(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let state = self.draw_list_state()?;
+        let Some(ThumbDue::Drawn {
+            submit,
+            width,
+            height,
+        }) = state.thumb_due
+        else {
+            return Ok(None);
+        };
+        // `submit` waits for the GPU before it draws, so a submit after the thumbnail's has seen it finish.
+        if state.submits <= submit {
+            return Ok(None);
+        }
+        state.thumb_due = None;
+        let out = state
+            .thumb
+            .last()
+            .ok_or(Error::Invalid("thumbnail target missing"))?;
+        let row_bytes = width as usize * 4;
+        let pitch_bytes = width.next_multiple_of(8) as usize * 4;
+        let texels = out.memory.read(pitch_bytes * height as usize);
+        Ok(Some(
+            texels
+                .chunks_exact(pitch_bytes)
+                .flat_map(|row| &row[..row_bytes])
+                .copied()
+                .collect(),
+        ))
+    }
+
+    /// Records the thumbnail's three scenes over display buffer `shown`; their quads sit in the vertex block from
+    /// `first_quad` on, written with the frame's.
+    fn draw_thumbnail(
+        &mut self,
+        shown: usize,
+        sizes: [(u32, u32); 3],
+        first_quad: usize,
+    ) -> Result<(), Error> {
         let mut display = linear_texture(
-            self.blocks[self.front].base(),
+            self.blocks[shown].base(),
             TexelFormat::A8B8G8R8,
             PITCH,
             HEIGHT,
         )?;
         set_sampler(&mut display, Filter::Linear)?;
-        // The vertex block holds the last draw list's vertices, which the GPU may still read.
-        self.wait_gpu();
         let program = self.fragment_program(Fragment::Texture, Write::Opaque)?;
         let state = self.draw_list_state()?;
         if state.thumb.is_empty() {
@@ -824,24 +902,6 @@ impl Renderer {
                 .map(|&(width, height)| new_target(width, height))
                 .collect::<Result<_, _>>()?;
         }
-        state.staging.clear();
-        for &(width, height) in &sizes {
-            let (right, bottom) = (pixels(width), pixels(height));
-            let quad = Quad {
-                source: Source::Texture(TextureId(0)),
-                uv: [0.0, 0.0, 1.0, 1.0],
-                corners: [[0.0, 0.0], [0.0, bottom], [right, 0.0], [right, bottom]],
-                colour: [1.0; 4],
-                program: Program::Texture,
-                blend: Blend::Opaque,
-                pc_texels: None,
-            };
-            push_vertex_bytes(&mut state.staging, &quad);
-        }
-        state
-            .vertices
-            .write(0, &state.staging)
-            .map_err(|_| Error::Invalid("thumbnail quads overrun the vertex block"))?;
         let stages: Vec<_> = state
             .thumb
             .iter()
@@ -864,7 +924,7 @@ impl Renderer {
                 )
             })?;
             self.set_viewport();
-            let drawn = self.draw_run(program, Fragment::Texture, &source, index, 1);
+            let drawn = self.draw_run(program, Fragment::Texture, &source, first_quad + index, 1);
             // SAFETY: a scene is open on this context; null notifications mean "none".
             let ended = check("sceGxmEndScene", unsafe {
                 sceGxmEndScene(self.context, core::ptr::null(), core::ptr::null())
@@ -873,20 +933,7 @@ impl Renderer {
             ended?;
             source = texture;
         }
-        self.wait_gpu();
-        let state = self.draw_list_state()?;
-        let out = state
-            .thumb
-            .last()
-            .ok_or(Error::Invalid("thumbnail target missing"))?;
-        let row_bytes = width as usize * 4;
-        let pitch_bytes = width.next_multiple_of(8) as usize * 4;
-        let texels = out.memory.read(pitch_bytes * height as usize);
-        Ok(texels
-            .chunks_exact(pitch_bytes)
-            .flat_map(|row| &row[..row_bytes])
-            .copied()
-            .collect())
+        Ok(())
     }
 
     /// Releases what [`DrawListState`] made with the patcher; called from `Drop` before the patcher goes.
@@ -911,6 +958,28 @@ impl Renderer {
                 sceGxmDestroyRenderTarget(capture.target);
             }
         }
+    }
+}
+
+/// Halved twice, then the asked size.
+const fn thumb_sizes(width: u32, height: u32) -> [(u32, u32); 3] {
+    [
+        (WIDTH / 2, HEIGHT / 2),
+        (WIDTH / 4, HEIGHT / 4),
+        (width, height),
+    ]
+}
+
+fn thumb_quad(width: u32, height: u32) -> Quad {
+    let (right, bottom) = (pixels(width), pixels(height));
+    Quad {
+        source: Source::Texture(TextureId(0)),
+        uv: [0.0, 0.0, 1.0, 1.0],
+        corners: [[0.0, 0.0], [0.0, bottom], [right, 0.0], [right, bottom]],
+        colour: [1.0; 4],
+        program: Program::Texture,
+        blend: Blend::Opaque,
+        pc_texels: None,
     }
 }
 

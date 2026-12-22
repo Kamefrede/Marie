@@ -2562,7 +2562,7 @@ impl<'a> Engine<'a> {
             self.quick = Some(Quick::Auto { due, asked: asks });
             return;
         }
-        if self.wants_thumbnail {
+        if self.wants_thumbnail || store.thumbnail_due() {
             self.quick = Some(Quick::Auto { due, asked });
             return;
         }
@@ -2678,7 +2678,10 @@ impl<'a> Engine<'a> {
                 .missing
                 .push((self.frame, format!("system file: {error}")));
         }
+        // A save waits for the thumbnail the platform is still making rather than store an older one.
+        let thumbnail_due = store.thumbnail_due();
         match self.quick.take() {
+            Some(Quick::Save) if thumbnail_due => self.quick = Some(Quick::Save),
             Some(Quick::Save) => self.quick_save(store),
             Some(Quick::Ask) => self.ask_quick_load(store),
             Some(Quick::Load(slot, at))
@@ -2695,6 +2698,7 @@ impl<'a> Engine<'a> {
             return Ok(());
         };
         match file.picked {
+            Some((file_screen::Command::Save(_), _)) if thumbnail_due => {}
             Some((file_screen::Command::Save(slot), _)) => {
                 file.picked = None;
                 if let Err(error) = self.save_slot(store, slot) {

@@ -15,6 +15,8 @@ pub struct Dir {
     pub path: PathBuf,
     /// The story's frame as last drawn without a screen over it, set by the renderer's read back.
     pub frame: Option<Thumbnail>,
+    /// The platform was asked for a new `frame` and has not handed it over yet.
+    pub frame_due: bool,
 }
 
 impl Dir {
@@ -22,6 +24,7 @@ impl Dir {
         Self {
             path: path.into(),
             frame: None,
+            frame_due: false,
         }
     }
 }
@@ -158,6 +161,10 @@ impl Store for Dir {
         self.frame
             .clone()
             .ok_or_else(|| "no frame drawn yet".into())
+    }
+
+    fn thumbnail_due(&self) -> bool {
+        self.frame_due
     }
 }
 

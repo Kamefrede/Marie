@@ -708,6 +708,50 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     assert_eq!(engine.page, [7], "Yes loads the quick slot's page");
 }
 
+/// A quick save asked while the platform still makes the menu's thumbnail (the Vita reads it frames later) waits for
+/// it: nothing is written meanwhile, and the save then holds the new thumbnail rather than the one before it.
+#[test]
+fn a_quick_save_waits_for_the_thumbnail_still_being_made() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let thumbnail = |value| {
+        saves::slot::Thumbnail(vec![
+            value;
+            usize::from(saves::slot::THUMB_WIDTH)
+                * usize::from(saves::slot::THUMB_HEIGHT)
+                * 4
+        ])
+    };
+    let mut store = saves::slot::Memory {
+        frame: Some(thumbnail(1)),
+        ..saves::slot::Memory::default()
+    };
+    input(&mut engine, Input::Menu);
+    store.frame_due = std::mem::take(&mut engine.wants_thumbnail);
+    assert!(store.frame_due, "the menu asks for a thumbnail");
+    steps(&mut engine, 1);
+    input(&mut engine, Input::Tap { x: 280.0, y: 30.0 });
+    for _ in 0..CLOSE_FRAMES {
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+        engine.file_io(&mut store, &mut pictures).unwrap();
+    }
+    assert_eq!(slots(&store), 0, "no save while the thumbnail is due");
+    assert!(engine.yes_no.is_none(), "nor its notice");
+
+    store.frame = Some(thumbnail(2));
+    store.frame_due = false;
+    engine.step(&mut Ignore, &mut pictures).unwrap();
+    engine.file_io(&mut store, &mut pictures).unwrap();
+    let quick_slot = saves::slot::Slot {
+        kind: saves::slot::Kind::Quick,
+        number: 1,
+    };
+    let (head, _) = saves::slot::load(&store, quick_slot).unwrap();
+    assert_eq!(head.thumbnail, thumbnail(2), "the new thumbnail");
+    assert!(engine.yes_no.is_some(), "the notice opens after the save");
+}
+
 /// A quick save, then the menu's Load: it opens on page 1, prev turns to the auto page and then the quick page,
 /// whose slot 1 holds the save, and its pick gives the page back as it stood at the save (files-11 run 1: prev from
 /// the auto page shows the quick slots; files-10 run 2: Load opens on page 1).

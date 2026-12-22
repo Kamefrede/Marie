@@ -135,6 +135,10 @@ pub trait Store {
     /// # Errors
     /// When the platform cannot read its frame back.
     fn thumbnail(&mut self) -> Result<Thumbnail, String>;
+    /// Whether the platform is still making the thumbnail it was asked for: a save waits until it is there.
+    fn thumbnail_due(&self) -> bool {
+        false
+    }
 }
 
 /// What a slot shows on the Save and Load screens.
@@ -297,6 +301,8 @@ pub struct Memory {
     pub frame: Option<Thumbnail>,
     /// Makes the next write fail, as a full card does.
     pub full: bool,
+    /// What [`Store::thumbnail_due`] gives.
+    pub frame_due: bool,
 }
 
 impl Store for Memory {
@@ -329,6 +335,10 @@ impl Store for Memory {
 
     fn thumbnail(&mut self) -> Result<Thumbnail, String> {
         self.frame.clone().ok_or_else(|| "no frame".into())
+    }
+
+    fn thumbnail_due(&self) -> bool {
+        self.frame_due
     }
 }
 
