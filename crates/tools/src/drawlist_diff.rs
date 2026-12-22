@@ -1578,6 +1578,17 @@ enum Field {
 }
 
 /// What differs between a PC quad and marie's, as findings with their texts (marie minus PC).
+/// The PC draws a screen (`INVDESTCOLOR`, `ONE`: `src * (1 - dst) + dst`) where marie writes `ONE`, `INVSRCCOLOR`
+/// (`src + dst * (1 - src)`): the same colour for the same premultiplied source. Every PC draw with that blend
+/// premultiplies its source in texture stage 1 (`BLENDCURRENTALPHA` against a black `TFACTOR`; logo-fix-24, 2,867 draws
+/// in two traces), so both compare as marie's form.
+const fn canonical_blend(blend: [i64; 4]) -> [i64; 4] {
+    match blend {
+        [1, 10, 2, op] => [1, 2, 4, op],
+        other => other,
+    }
+}
+
 fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
     let mut out = Vec::new();
     let same = |a: [f64; 4], b: [f64; 4]| {
@@ -1629,7 +1640,7 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
         ));
     }
     if let (Some(a), Some(b)) = (pc.blend, marie.blend)
-        && a != b
+        && canonical_blend(a) != canonical_blend(b)
     {
         out.push((Field::Other, format!("blend {b:?} vs PC {a:?}")));
     }
@@ -4085,6 +4096,39 @@ mod tests {
         assert_eq!(
             paired_times(&frames, &aligned, &[8_000]),
             ["4", "5", "6@5", "7@6@5@6.500", "8@7@6@7.500", "9"]
+        );
+    }
+
+    /// The title's focus glow: the PC's screen (`INVDESTCOLOR`, `ONE`) and marie's (`ONE`, `INVSRCCOLOR`) are one blend;
+    /// marie's alpha blend in its place is a finding.
+    #[test]
+    fn the_two_screen_blends_compare_equal() {
+        let pc = write(
+            "screen-pc.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":1000,"quads":0}"#,
+                r#"{"ev":"dl_draw","frame":1,"order":1,"call":"dpup","ret":"0x510352","fvf":"0x102","blend":[1,10,2,1],"v":[[524,408,0,0,0],[756,408,0,1,0],[756,452,0,1,1],[524,452,0,0,1]]}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1100,"quads":0}"#,
+            ],
+        );
+        let marie_with = |blend: &str| {
+            let quad = format!(
+                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[524,408,756,452],"src":[0,0,1,1],"texture":"dzi:end_o.dzi#0/0","blend":{blend}}}"#
+            );
+            write(
+                &format!("screen-marie-{blend}.jsonl"),
+                &[&quad, r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#],
+            )
+        };
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
+        let screen = read_marie(&marie_with("[1,2,4,1]")).unwrap_or_default();
+        let alpha = read_marie(&marie_with("[1,5,6,1]")).unwrap_or_default();
+        assert_eq!(diff_frame(&pc_frames[1], &screen[0]), Vec::<String>::new());
+        assert_eq!(
+            diff_frame(&pc_frames[1], &alpha[0]),
+            ["picture 0 (dzi:end_o.dzi#0): blend [1, 5, 6, 1] vs PC [1, 10, 2, 1]"]
         );
     }
 }
