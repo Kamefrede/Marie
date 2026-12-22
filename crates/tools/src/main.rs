@@ -32,6 +32,8 @@
 //! second recorder trace it lines the two recorder traces up with each other instead (such as a Wine run and a Windows
 //! run); Marie's trace then only supplies the `VM_DATA` offset and length that place each side's data pointers.
 //!
+//! `tools texture-compare <steam-data-dir> <data4.dat> <pictures.txt> <out.csv>` compares candidate texture formats
+//! decoded texels with each listed DZI's source, per picture (`texture_compare`).
 //! `tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
 //! one per DZI level, and their SHA-256 manifest; a rerun skips packs already written. `--every <n>` takes every n-th
 //! DZI only; `--picture <dzi>` (repeatable) takes only those DZIs. `--check` instead decodes each pack and compares it byte for byte with the source encoded and decoded without a pack.
@@ -67,6 +69,7 @@ mod sound_rates;
 mod tag_text;
 mod text_diff;
 mod text_timeline;
+mod texture_compare;
 mod trace_align;
 mod vita_install;
 mod vm_run;
@@ -146,6 +149,12 @@ fn main() -> ExitCode {
         Some((command, [dir, out])) if command == "script-sweep" => {
             script_sweep::run(&PathBuf::from(dir), &PathBuf::from(out))
         }
+        Some((command, [steam, data4, list, out])) if command == "texture-compare" => texture_compare::run(
+            &PathBuf::from(steam),
+            &PathBuf::from(data4),
+            &PathBuf::from(list),
+            &PathBuf::from(out),
+        ),
         Some((command, [dir])) if command == "sound-rates" => sound_rates::run(&PathBuf::from(dir)),
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))

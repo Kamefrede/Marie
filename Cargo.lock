@@ -1291,6 +1291,7 @@ dependencies = [
  "format",
  "gfx",
  "install",
+ "lz4_flex",
  "natives",
  "render-wgpu",
  "res",
