@@ -962,6 +962,7 @@ fn run(
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
     let mut store = saves::dir::Dir::new(out.join("saves"));
+    engine.load_system(&mut store)?;
     let end = loop {
         if engine.frame >= max_frames {
             break "frame limit".to_owned();
@@ -1030,6 +1031,7 @@ fn run(
         write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
         write_shots(options, frame, &at_lists, &mut loader.renderer, out)?;
     };
+    engine.store_system(&mut store)?;
     keep_last_page(&mut engine);
     text.pages(&exec, &mut engine.pages)?;
     writer.finish().map_err(|error| error.to_string())?;

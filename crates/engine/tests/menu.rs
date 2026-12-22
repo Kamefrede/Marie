@@ -141,6 +141,14 @@ fn input(engine: &mut Engine<'_>, input: Input) -> Vec<Audio> {
     std::mem::take(&mut engine.audio)
 }
 
+/// The slot files in `store`, beside the system file a save writes too.
+fn slots(store: &impl saves::slot::Store) -> usize {
+    let list = store.list().unwrap();
+    list.iter()
+        .filter(|entry| saves::slot::Slot::from_file_name(&entry.name).is_some())
+        .count()
+}
+
 fn system(sound: SystemSe) -> Vec<Audio> {
     vec![Audio::System(sound)]
 }
@@ -309,7 +317,7 @@ impl Pictures for WithFile {
 /// as the page stood.
 #[test]
 fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
-    use saves::slot::{Slot, Store, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
+    use saves::slot::{Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
 
     let exec = exec();
     let mut engine = at_page_wait(&exec);
@@ -340,7 +348,7 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
 
     input(&mut engine, Input::Confirm);
     step(&mut engine, &mut store, &mut pictures, 2);
-    assert_eq!(store.list().unwrap().len(), 1, "slot 1 written");
+    assert_eq!(slots(&store), 1, "slot 1 written");
     let (head, _) = saves::slot::load(&store, Slot::save(1)).unwrap();
     assert_eq!(head.thumbnail, frame);
     assert_eq!(pictures.uploads, 1, "the saved slot's thumbnail shows");
@@ -355,7 +363,7 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
     input(&mut engine, Input::Cancel);
     step(&mut engine, &mut store, &mut pictures, 16);
     assert!(engine.yes_no.is_none() && engine.file.is_some());
-    assert_eq!(store.list().unwrap().len(), 1);
+    assert_eq!(slots(&store), 1);
 
     input(&mut engine, Input::PageNext);
     step(&mut engine, &mut store, &mut pictures, 1);

@@ -224,3 +224,48 @@ fn a_slot_load_keeps_the_globals_and_rolls_back_the_rest() {
         "count goes back"
     );
 }
+
+/// A flag the last run set comes back from our system file at the next boot, as `global.dat` brings it on the PC; a
+/// global the script no longer has is passed over.
+#[test]
+fn a_boot_after_the_flag_was_set_takes_it_from_the_system_file() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+
+    let mut first_run = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    assert!(
+        first_run.load_system(&mut store).unwrap(),
+        "no system file yet: global.dat may load"
+    );
+    first_run
+        .load_global(&save(&[("g_ex", &1u32.to_le_bytes())]))
+        .unwrap();
+    first_run.store_system(&mut store).unwrap();
+
+    let mut next_boot = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    assert!(!next_boot.load_system(&mut store).unwrap());
+    run(&mut next_boot);
+    assert_eq!(next_boot.choice(), Some(&[0, 1][..]), "g_ex came back");
+}
+
+/// A damaged system file is set aside whole and the game starts as new.
+#[test]
+fn a_damaged_system_file_is_set_aside_and_the_game_starts_as_new() {
+    use saves::slot::Store;
+
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    store.write(saves::system::FILE_NAME, b"MSYS").unwrap();
+
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    assert!(
+        !engine.load_system(&mut store).unwrap(),
+        "global.dat does not load over it"
+    );
+    assert_eq!(run(&mut engine), ["tag after"], "a first boot's run");
+    engine.store_system(&mut store).unwrap();
+    assert_eq!(
+        store.read("system-damaged-1.msy", usize::MAX).unwrap(),
+        b"MSYS"
+    );
+}

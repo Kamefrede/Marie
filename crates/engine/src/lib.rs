@@ -919,6 +919,10 @@ pub struct Engine<'a> {
     pub voice: bool,
     /// Whether the voice sounded at the first step of the last page wait; `None` until that step.
     page_wait_voice: Option<bool>,
+    /// The system file as last read or written, its sections this build does not know kept.
+    system: saves::system::System,
+    /// A save, a scenario's end or the title's opening asks the next [`Engine::file_io`] to write the system file.
+    system_due: bool,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
 }
@@ -1293,6 +1297,8 @@ impl<'a> Engine<'a> {
             page_wait_at: 0,
             voice: false,
             page_wait_voice: None,
+            system: saves::system::System::default(),
+            system_due: false,
             times: StepTimes::default(),
         })
     }
@@ -1318,6 +1324,63 @@ impl<'a> Engine<'a> {
                 .map_err(|error| format!("global {}: {error}", record.name))?;
         }
         Ok(())
+    }
+
+    /// Reads the system file from `store` and fills the script's globals from it by name, so a changed script keeps the
+    /// globals it still has. Returns whether the file was missing, when the PC's `global.dat` may load in its place. A
+    /// damaged file is set aside and the game starts as new.
+    ///
+    /// # Errors
+    /// When the store cannot be read, or a damaged file cannot be set aside.
+    pub fn load_system(&mut self, store: &mut impl saves::slot::Store) -> Result<bool, String> {
+        let system = match saves::system::load(store)? {
+            saves::system::Found::Missing => return Ok(true),
+            saves::system::Found::Damaged { error, set_aside } => {
+                self.missing.push((
+                    self.frame,
+                    format!("system file: {error}, set aside as {set_aside}"),
+                ));
+                return Ok(false);
+            }
+            saves::system::Found::Read(system) => system,
+        };
+        for (name, bytes) in &system.globals {
+            let Some(variable) = self.system_global(name) else {
+                continue;
+            };
+            let len = bytes.len().min(variable.size as usize);
+            self.vm
+                .set_memory(variable.address, &bytes[..len])
+                .map_err(|error| format!("system file global {name}: {error}"))?;
+        }
+        self.system = system;
+        Ok(false)
+    }
+
+    /// Writes the script's globals to `store`'s system file, as the PC writes its own at a save, a scenario's end, the
+    /// title's opening and the end of the run.
+    ///
+    /// # Errors
+    /// When the store cannot write it; the old file then stands.
+    pub fn store_system(&mut self, store: &mut impl saves::slot::Store) -> Result<(), String> {
+        self.system.globals = self
+            .exec
+            .variables
+            .iter()
+            .filter(|variable| variable.class == GLOBAL && variable.name != "s_scene")
+            .filter_map(|variable| {
+                let bytes = self.vm.memory(variable.address, variable.size)?;
+                Some((variable.name.clone(), bytes.to_vec()))
+            })
+            .collect();
+        saves::system::store(store, &self.system)
+    }
+
+    /// The script's global `name`, as `global.dat` and the system file carry them: class 3 but `s_scene`.
+    fn system_global(&self, name: &str) -> Option<&format::exec::Variable> {
+        self.exec
+            .variable(name)
+            .filter(|variable| variable.class == GLOBAL && variable.name != "s_scene")
     }
 
     /// Whether the script's global flag `name` is set.
@@ -1814,6 +1877,12 @@ impl<'a> Engine<'a> {
         store: &mut impl saves::slot::Store,
         pictures: &mut impl Pictures,
     ) -> Result<(), String> {
+        if std::mem::take(&mut self.system_due)
+            && let Err(error) = self.store_system(store)
+        {
+            self.missing
+                .push((self.frame, format!("system file: {error}")));
+        }
         let time = frame_time(self.frame);
         let Some((file, _)) = &mut self.file else {
             return Ok(());
@@ -1824,6 +1893,10 @@ impl<'a> Engine<'a> {
                 if let Err(error) = self.save_slot(store, slot) {
                     self.missing
                         .push((self.frame, format!("save store: {error}")));
+                }
+                if let Err(error) = self.store_system(store) {
+                    self.missing
+                        .push((self.frame, format!("system file: {error}")));
                 }
                 if let Some((file, page)) = &mut self.file {
                     *page = Some(file.page);
@@ -2030,6 +2103,7 @@ impl<'a> Engine<'a> {
     /// before the title.
     fn end_scenario(&mut self) -> Result<(), String> {
         self.returned = true;
+        self.system_due = true;
         // Assumed: the title's reset leaves auto off.
         self.auto = false;
         self.natives.result = return_to_title(&mut self.vm, self.exec)?;
@@ -3182,6 +3256,7 @@ impl<'a> Engine<'a> {
             if logo.scenario {
                 self.dialog_sweep = Some(Sweep::close_at(logo.close()));
             } else {
+                self.system_due = true;
                 self.title = Some(TitleScreen::new(
                     logo.end,
                     self.flag("g_ex"),

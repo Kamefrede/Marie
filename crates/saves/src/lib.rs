@@ -9,6 +9,7 @@ use natives::{ChoiceOption, Command, Curve, LayerSource, Record};
 
 pub mod dir;
 pub mod slot;
+pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
 pub const VERSION: u32 = 17;

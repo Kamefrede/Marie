@@ -1784,7 +1784,9 @@ mod vita {
             Ok(table) => engine.translation = table,
             Err(error) => engine.missing.push((0, error)),
         }
-        load_global(&mut engine)?;
+        if engine.load_system(&mut saves::dir::Dir::new(SAVES))? {
+            load_global(&mut engine)?;
+        }
         if plays(player)? {
             engine.mode = engine::Mode::Play;
         }
@@ -1953,6 +1955,7 @@ mod vita {
                 write_ended_changes(&mut changes, &mut ppms, frame, &engine, &mut loader, &list)?;
             }
         };
+        engine.store_system(&mut store)?;
         writer
             .finish()
             .and_then(|mut out| out.flush())

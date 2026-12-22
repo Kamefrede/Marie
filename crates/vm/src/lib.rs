@@ -229,6 +229,13 @@ impl<'a> Vm<'a> {
         Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
+    /// The `len` bytes of variable memory from `address`.
+    #[must_use]
+    pub fn memory(&self, address: u32, len: u32) -> Option<&[u8]> {
+        let at = address as usize;
+        self.memory.get(at..at + len as usize)
+    }
+
     /// Writes a variable's 32-bit value at a byte address, as a loaded save or global file would.
     ///
     /// # Errors
