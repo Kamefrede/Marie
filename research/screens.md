@@ -240,3 +240,10 @@ Evidence: `~/.cache/marie/evidence/screens-4/report.md`. Addresses are VAs of `m
 
 So Load and Config stay closed while the script has the menu disabled, while skip-to-next-choice runs, and while `0x5062f0`
 runs; Save also needs the save-allowed flag.
+
+**The right click opens the menu (screens-4 run 1, r_6_6_i, clock 1).** A right click 1.6 s into a page wait, its text
+whole, no skip or auto, logged `openDialog: menu` 21 ms later, not Config, though malie.ini binds `MouseRButtonClick=GameConfig`.
+The menu opens with one sound, then a second sound and a 300 ms sine tween; it closes with a sound and a 300 ms expo
+fade from 1 to 0, ending in `App_EndModal 10014`. Escape posted to `APP` did not close it; a left click did, and that
+click did not turn the page. Under the 8.8 s menu the script made no call: the page wait held, and the music lane kept
+running. A timed wait, a layer tween, a typing page or a voice under a screen: **untested**.
