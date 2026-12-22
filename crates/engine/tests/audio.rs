@@ -650,7 +650,7 @@ fn a_sound_loop_and_a_misspelt_fadetime_play_the_track_as_without_them() {
 fn a_click_that_ends_a_key_wait_fades_the_voice_out_over_300_ms() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.mode = Mode::Play;
+    engine.run.mode = Mode::Play;
     let mut sounds = Sounds::default();
     for _ in 0..10 {
         engine.step(&mut sounds, &mut NoPictures).unwrap();
