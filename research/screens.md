@@ -936,3 +936,19 @@ From the click on Yes to a title that takes input: **12.4 s** under Wine (31309.
 music: 4.0 s. The title's own opening runs 9.4 s from `openDialog` to `onComplete` here, against 15.6 s at boot in the same run (1719.5 to
 17366.9); why they differ is **unread** (the boot one includes first loads, most likely). Which of the 9.4 s is a fixed animation and
 which is Wine's slowness: **unread** (the title's `.nut` timeline holds it).
+
+## The auto save at a choice, and Load's page turn (files-15, one Wine run, r_1_1_b, clock 1, draw list on)
+
+Skip set to all text in the run's registry (`SkipMode` `all`, `SkipSpeedHigh` `TRUE`), Ctrl held 12 s: the skip stopped at the
+choice by itself (message 117 at 29353 ms; a 60 s proof run before it: 28755 ms). Fresh save tree. Evidence:
+`files-15/run1-events.txt`, `turn-next-diff.txt`, `turn-next-shift.txt`, `tab-shift.txt`.
+
+| Question | Seen |
+|---|---|
+| Which auto file, and when | `Auto Save 1.DFXSave`, written 418 ms after message 117 (29771 ms), with `read.dat` and `global.dat` just before; read back at once (29790). The proof run: the same file 462 ms after its message 117 |
+| A second one | none: not when the menu opened at the choice (39460), not on the pick of option 0 (59484), not to the run's end (120 s). One file in the tree |
+| Its thumbnail | **unread**: the prev arrow's click (37,342) was never taken in this run, so the auto page never showed |
+| Next arrow (49458) | the new page slides in from the right, opaque, no old page beside it: one 500 ms tween (target 0x7e84058, curve 0x63f860, the curve of the 300 ms `expo` hover), x offset 64 px at 215 ms and 6 px at 376 ms in the 1280-wide grab: expo out from 1280 px (1280 x 2^(-10 t/500) gives 65 and 7) |
+| The 300 ms `expo` tween | the hover cursor's (target 0x7695a90, at each menu open and pick), not the page's: files-13's "one 300 ms tween on a page turn" was that |
+| Save tab (51982) | no slide and no 500 ms tween: the Save page shows on the next frame, and on the page Load showed (`Save 7`-`12` opened at 52083), not page 1 |
+| The menu's second Load (69006) | opens on page 2, the page last shown |
