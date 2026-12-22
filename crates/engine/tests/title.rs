@@ -516,6 +516,28 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
     );
 }
 
+/// The arrows wrap at both ends of the button column, as on the PC (logo-fix-24 run 1: Up from Prologue focused End,
+/// Down from End focused Prologue).
+#[test]
+fn the_focus_wraps_at_both_ends_of_the_buttons() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    until_ready(&mut engine, &mut Title);
+    let focus = |engine: &Engine| engine.title.as_ref().map(|title| title.focus);
+
+    engine.input(Input::Back, &mut Ignore).unwrap();
+    assert_eq!(focus(&engine), Some(title::Button::Prologue));
+    engine.input(Input::Back, &mut Ignore).unwrap();
+    assert_eq!(focus(&engine), Some(title::Button::End), "Up from the top");
+    engine.input(Input::Forward, &mut Ignore).unwrap();
+    assert_eq!(
+        focus(&engine),
+        Some(title::Button::Prologue),
+        "Down from the bottom"
+    );
+}
+
 #[test]
 fn extra_takes_a_tap_only_once_the_global_save_has_g_ex() {
     let exec = exec();

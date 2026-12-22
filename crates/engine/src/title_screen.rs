@@ -448,8 +448,8 @@ impl TitleScreen {
         title::hit(to_title(x), to_title(y - TOP), self.g_ex)
     }
 
-    /// The enabled button one place from the focus in `title.nut`'s order, held at either end (**assumed**:
-    /// whether the PC's dialog focus wraps is not traced).
+    /// The enabled button one place from the focus in `title.nut`'s order, wrapping at both ends as the PC's
+    /// arrows do (logo-fix-24 run 1: Up from Prologue focuses End, Down from End focuses Prologue).
     #[must_use]
     pub fn step_focus(&self, forward: bool) -> Button {
         let enabled: Vec<Button> = BUTTONS
@@ -460,12 +460,8 @@ impl TitleScreen {
             .iter()
             .position(|button| *button == self.focus)
             .unwrap_or(0);
-        let next = if forward {
-            (at + 1).min(enabled.len() - 1)
-        } else {
-            at.saturating_sub(1)
-        };
-        enabled[next]
+        let step = if forward { 1 } else { enabled.len() - 1 };
+        enabled[(at + step) % enabled.len()]
     }
 
     /// Moves the focus or the pointer's button; a button whose state changes restarts its animates at `time`.
