@@ -76,3 +76,25 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
 
 - Draw order among characters (the expansion's third `position` value: `c` 0, `l` 2, `r` 4) and among `cutin` layers.
 - The PC's load during a change or leave (marie starts fresh and shows the saved characters at once).
+
+## `<layercamera>` (layer-camera, static read of the reference exe plus one PC trace)
+
+- Dispatch `0x6591f2` -> `0x65a0e0` -> handler `0x657860`. It reads `id`, `type`, `fieldofview`, `position`, `zoom`,
+  `rotate`, `time` (the seconds reader `0x655dd0`), `visible`, and `accel`/`transition` (`0x6577b0`, shared with
+  `<layer>`). `opacity` and `src`, which 12 of the 101 strings carry, are never read.
+- Cameras live in a list (`[0x891184]`, current index `[0x891180]`); `id` picks or makes one and makes it current.
+  A new layer takes the current camera (`0x657330` -> `0x6581c0` in the layer handler).
+- A camera holds four animators (`+0xc` field of view, default 90 degrees; `+0x34` position xyz; `+0x5c` rotate;
+  `+0x84` zoom) of the kind layers use (`0x656af0` sets, `0x6568d0` reads). A set with time above 0 runs from the
+  animator's OLD TARGET (not its current value) to the new one; time 0 jumps. Value: curve(t, from, to - from, d),
+  t = (now - start) / 1000 clamped to d seconds; start is the first evaluation, held while `[0x88c294]` > 0.
+- The default ortho camera (`0x656ca0`, `type` 0) per frame: z = zoom.x, p = position, r = rotate in degrees, all
+  at now. Pan correction: p' = from + (p - from) * zE / z per axis, zE the zoom at the position tween's end time.
+  World = RotationZ(r) * Translation(p'.x, p'.y, 0); view = LookAtLH from (0,0,-300) to (0,0,0) through that world;
+  projection = OrthoLH(800 / z, H / z, 1, 1000), then y flipped. H is 600 when `[0x7e552c]` is 3, else 450.
+  So the screen shows an (800 / z) x (H / z) window of the page centred on p', turned by r about its centre.
+  `position='400,300' zoom='1'` is the identity view.
+- The `<cg>` macro resets the camera with `<layercamera zoom='1' rotate='0' position='400 300 -300'>` (21 times in
+  one trace of `re_10_10_l`).
+- A bare `<layer time>` is seconds on the PC (trace of `re_10_10_l`, frame 967: `time='60'` moves the layer on a
+  straight line at 0.2959 of its path after 18.32 s, a 60 s tween). These animators never reach `tween_build`.
