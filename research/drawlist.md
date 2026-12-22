@@ -298,7 +298,11 @@ A masked change's two `EFFECT_overlap` draws take `1 - mask` in texture stage 0 
 `TFACTOR` in stage 1: the diff reads that signed byte and the stage 0 texture's mask file, and marie's sweep from its
 `mask_weight` and `mask` programs and the mask its capture pass last drew; both compare (layer-camera-16, r_6_6_i at
 102,200 ms, mask4: 146 of 146 ticked frames equal). The PC can draw a change for frames before its first `mask_tick`, at
-sweep 255; marie starts the sweep at the `<cg>`, so those frames differ (2 there; cause open).
+sweep 255: those frames load the new picture, and the diff never pairs them (layer-camera-17).
+A `<cg>` that hides the window starts its change 305 to 318 ms after the hide's base on the PC (7 changes of r_6_6_i and
+re_9_9_f, mean 311.4): 5 to 18 ms after the 300 ms hide ends. Marie starts it one 30 fps frame after the end, 333.3 ms in
+all 7: mean error +21.9 ms (+15.3 to +28.3). Starting at the end itself was -11.4 (-18 to -5), so the frame-after rule
+doubles the error at 30 fps (layer-camera-18, `hide-start.py`).
 Then two lists, each line `marie ms first..last xN: [label] finding`:
 
 - "difference spans": ordinary differences. `only in marie` or `only on the PC` is a quad on one side; `fill A vs PC B:
