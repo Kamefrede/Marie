@@ -77,3 +77,52 @@ Extra is disabled until `g_ex` is set (`showButtons`).
 
 The engine calls `showLogo` on a first boot and `showTitle` on a return from a scenario (trace seq 3254, 70185). The
 second title in run anchors-1 ran `onLoad` and `showTitle`, then `onComplete` focused New Game.
+
+## The entrance: `showTitle`, `onComplete`, `showButtons`
+
+Read from `title.nut` (hash above) and checked against PC run choice-4 run 1 (`evidence/choice-4/pc/run-1-trace.jsonl`,
+Wine, `g_pro` set). The trace's `tween_build` events give each tween's start and end on Tweener's clock, which counts ms
+from `showLogo` (`base` 2,595,749). Curves by address: `0x63f860` easeOutExpo (Tweener's default, the logo's too),
+`0x63f2c0` linear, `0x640080` easeOutSine.
+
+**`onLoad`** (every opening): `initItem` sets `brand_logo`, `title` and `frame` to alpha 0.01. `initButtonEx(id, "")`
+sets each button's alpha to 0.01 and its centre to its `<id>_btn` centre, with no offset and no scale, and disables its
+hit box. So until the entrance reaches them, every picture is drawn in place at alpha 0.01.
+
+**`showTitle`** runs from `showLogo_onComplete` when `g_pro` is set, and on a return from a scenario. Times are from
+its call. The title's centre in `title.svg` is 642, 182 (rectangle 264, 12, 756x340).
+
+| From ms | To ms | Element | Tween | Curve | Trace (`start`-`end`, Tweener ms) |
+|---|---|---|---|---|---|
+| 0 | 0 | `title` | centre to 640, 360 (the screen's centre), scale 1.1, about its own centre | set | 6,044-6,044 |
+| 1,000 | 2,000 | `title` | alpha 0.01 to 1, scale 1.1 to 1 | easeOutExpo | 7,044-8,044 |
+| 2,000 | 7,000 | `title` | centre 640, 360 to 642, 182 | linear | 8,044-13,044 |
+| 2,000 | 7,000 | `frame` | alpha 0.01 to 1 | linear | 8,044-13,044 |
+| 7,200 | 8,200 | `frame` | alpha 1 to 1, then `onComplete` | easeOutExpo | 13,244-14,244 |
+
+The same call also tags `<sound type='system' src='title'>`. In this run `showTitle` ran at Tweener ms 6,044, the first
+Wine step at or after `showLogo`'s 6,000 (the step before was at 5,996). On a 60 Hz PC that step is 6,000.
+
+**`onComplete`** (8,200 ms into `showTitle`; trace Tweener ms 14,392 is the next tick): `showButtons(0)`, the tag
+`<systemvoice src='title'>`, then New Game takes the focus (`setFocus 10101 SVGButton`).
+
+**`showButtons(0)`**: for button `i` in `prologue newgame load config extra end`, a tween from `onComplete` + 1,000 +
+100·i ms over 500 ms, easeOutSine, to alpha 1 at its `<id>_btn` centre (where it already is). Each enabled button's hit
+box is enabled at once, before its picture shows. Extra without `g_ex` stays disabled and tweens to alpha 0.5 instead
+(`title.svg` has no `extra_d`). Trace: 15,296-15,796, 15,396-15,896 ... 15,796-16,296, and the logged centres
+640, 380.5 to 640, 630.5 in steps of 50.
+
+The whole entrance, from `showTitle`'s call: title in at 1-2 s, slide and frame at 2-7 s, buttons at 9.2-9.7 s (Prologue)
+to 9.7-10.2 s (End). The PC draws the title from `showTitle`'s call: the first title frame of logo-fix-21's diff (marie
+7,060.7 ms) is `showTitle`'s call in marie's time, and fitting `pc-title-appear.txt` to the table above gives that start
+within 0.1 ms for 92 slide frames and 1.7 ms for 8 scale frames; the 91 frame alphas put it 0.1-19.7 ms later, inside
+one 8-bit alpha step of the 5 s fade (19.7 ms) (`evidence/logo-fix-22/fit.txt`, from `scripts/fit_entrance.py`).
+
+**A return from a scenario** runs `onLoad` then `showTitle`, the same entrance without the logo (trace anchors-1 seq
+70185). `restore` and `restoreButtons` (everything at once, no delay) serve only `restoreScene` and `restoreAS`, the
+returns to Extra's scene viewer and Another Story, which marie lacks.
+
+**Input in choice-4 run 1:** the Return (`input_state` vk 13 at seq 8833) came at Tweener ms 24,424, 8.2 s after the last
+button finished and 10 s after New Game took the focus. The story did not start. The click at Tweener ms 30,444 started
+it. So that Return was not inside the entrance: the recorder's `t_us` (9.67 s) is not the game's clock, which ran 5,880 ms
+while `t_us` ran 1,470 ms between seq 7153 and 8828 in this Wine run.
