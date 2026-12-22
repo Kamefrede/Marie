@@ -793,24 +793,25 @@ impl Window {
         (self.atlases[self.front], &self.typesetter.atlas)
     }
 
-    /// Adds the shown page's quads, as far as `reveal` shows them, and the speaker's name, each at the window's text
-    /// alpha `window_alpha`, to the frame's display pass, each glyph [`edged`] in [`colours`] of [`Window::colour`]
+    /// Adds the shown page's quads, as far as `reveal` shows them, then the speaker's name, each at the window's text
+    /// alpha `window_alpha`, to the frame's display pass (choice-4 run 1 frames 1572 and 3958: the PC draws the name's
+    /// glyphs left to right after the page's), each glyph [`edged`] in [`colours`] of [`Window::colour`]
     /// (recorder-wine-15: the PC draws both with a white fill and a black edge, mode 0).
     pub fn extend(&self, list: &mut gfx::DrawList, reveal: Reveal, window_alpha: f32) {
         let Some(display) = display(list) else {
             return;
         };
         display.reserve((self.name_quads.len() + self.quads.len()) * (EDGE.len() + 1));
-        if window_alpha > 0.0 {
-            let (fill, edge) = colours(self.colour, window_alpha);
-            for quad in &self.name_quads {
-                push_edged(display, quad, fill, edge, DISPLAY_SCALE);
-            }
-        }
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
             let alpha = reveal.alpha(record) * window_alpha;
             if alpha > 0.0 {
                 let (fill, edge) = colours(self.colour, alpha);
+                push_edged(display, quad, fill, edge, DISPLAY_SCALE);
+            }
+        }
+        if window_alpha > 0.0 {
+            let (fill, edge) = colours(self.colour, window_alpha);
+            for quad in &self.name_quads {
                 push_edged(display, quad, fill, edge, DISPLAY_SCALE);
             }
         }
