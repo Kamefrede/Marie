@@ -164,9 +164,26 @@ the pad uses focus; both reach the same commands.
 and at exit, as Android's `system.dat`. Slots: the `saves` crate's `Save` plus a header (date, a label id for the title, the comment,
 a thumbnail), one file per slot, 8 pages + quick + auto. The thumbnail: a 197×111-unit capture of the frame before the menu opened.
 
+**Pictures: exact, not compressed.** Every picture under `data/screen/` is packed as RGBA8, the PC's own texels. BC3 leaves 1.83 %
+of the screens' translucent values off by 10 or more (148 pictures, max 99; the five worst at 11.4-13.2 %, on Extra and Config).
+They go through `engine::Pictures` and its eviction like any picture, with no free of their own on close.
+
+| Open | Files | RGBA8 pack, LZ4 | Read at 10.6 MB/s | BC pack, for comparison |
+|---|---|---|---|---|
+| Menu | 21 | 0.14 MB | 13 ms | 9 ms |
+| Yes/no | 5 | 0.38 MB | 36 ms | 15 ms |
+| Load/Save | 38 | 2.69 MB | 254 ms | 73 ms |
+| Config, game page | 37 | 1.97 MB | 185 ms | 59 ms |
+| Backlog | 6 | 0.18 MB | 17 ms | 14 ms |
+| Extra, CG tab | 44 | 2.64 MB | 249 ms | 63 ms |
+
+Predicted from the card's measured read rate; the cost of opening each file (an estimated 3-4 ms) comes on top and is not
+measured. So a screen's pictures are asked for at the button press, and load under the 0.5 s fade that closes the screen before it.
+Source: `~/.cache/marie/evidence/screens-challenger/` (`opens.out`, `compare.csv`).
+
 **Vita memory** (spike, `budget.txt`, level 0 RGBA8): title 4.8 MiB, choice 0.5, menu 0.5, Load/Save 8.1, yes/no 1.3, backlog 3.1,
-Config with all four pages 18.1, Extra with all four tabs 13.8. A dialog loads its host SVG and only the page on show, and frees on
-close. The story's pictures stay resident under it, so the worst case adds Load/Save's 8.1 MiB plus 10 thumbnails.
+Config with all four pages 18.1, Extra with all four tabs 13.8. A dialog loads its host SVG and only the page on show. The story
+already fills 191.9 of its 192 MiB (the scoreboard's peak resident picture bytes), so an open screen evicts story pictures nothing on show draws.
 
 ## The build order
 
