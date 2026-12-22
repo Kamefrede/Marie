@@ -19,6 +19,12 @@ const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 const OPEN_DIALOG: u8 = 0;
 const SEND_MESSAGE: u8 = 1;
 const GET_RESULT: u8 = 2;
+const TAG: u8 = 3;
+
+const STORY_CG: &str = "<cg src='p' time='0'>";
+const STORY_CHARA: &str = "<char na='a' dr='d' ex='e' pl='c' tm='0'>";
+const CG_TEXTURE: u32 = 50;
+const CHARA_TEXTURE: u32 = 51;
 /// The script variables `title.nut` and the prologue set.
 const F: u32 = 0;
 const G_PRO: u32 = 4;
@@ -112,6 +118,26 @@ const SVG: &str = "<svg width='640px' height='360px'>
 
 struct Title;
 
+fn still(texture: u32) -> Layer {
+    Layer {
+        content: Content::Picture(vec![Tile {
+            texture: TextureId(texture),
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            shown: [100, 100],
+            border: 0,
+        }]),
+        scale: [1.0; 2],
+        turn: 0.0,
+        offset: [0.0; 2],
+        opacity: Tween::constant(1.0),
+        blend: Blend::Alpha,
+        filter: None,
+    }
+}
+
 const LOGO_TEXTURE: u32 = 4;
 /// The PC's steps at 60 Hz from the dialog's open on frame 0: the 1 s opening's last at 60, `showLogo` at 61, its 6 s
 /// end at 421 (7,016.7 ms), the close from 422 (7,033.3 ms), its 500 ms end at 452 and the scenario at 453
@@ -172,6 +198,9 @@ impl Pictures for NewGameOnly {
 
 impl Pictures for Title {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        if name == "p" {
+            return Ok(Some(still(CG_TEXTURE)));
+        }
         if name != MOVIE {
             return Err(format!("no picture {name}"));
         }
@@ -197,6 +226,15 @@ impl Pictures for Title {
             blend: Blend::Alpha,
             filter: None,
         }))
+    }
+
+    fn chara(
+        &mut self,
+        _name: &str,
+        _dress: &str,
+        _expression: &str,
+    ) -> Result<Option<Layer>, String> {
+        Ok(Some(still(CHARA_TEXTURE)))
     }
 
     fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
@@ -310,13 +348,24 @@ fn jump_if_set(code: &mut Vec<u8>, target: u32) {
 const LATER: &str = "re_later";
 
 fn exec() -> Exec {
-    scenario(false)
+    scenario(false, false)
 }
 
 /// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. `maliescenario`'s `r_0`
 /// tests `f`: 0 runs the prologue (message 7, `g_pro` set, `MALIE_END`), else the story (message 8). With `movie`,
-/// `maliescenario` first plays a message 240 movie.
-fn scenario(movie: bool) -> Exec {
+/// `maliescenario` first plays a message 240 movie. With `filters`, the prologue sets both picture filters (messages
+/// 190 and 191) and the story shows a `<cg>` and a character before its message.
+fn scenario(movie: bool, filters: bool) -> Exec {
+    let mut data = Vec::new();
+    let mut string = |text: &str| {
+        let at = u32::try_from(data.len()).unwrap();
+        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        at
+    };
+    // The movie's name is the data's first string.
+    string(MOVIE);
+    let filter = string("inv 100") + vm::DATA_BASE;
+    let tags = [STORY_CG, STORY_CHARA].map(|tag| u16::try_from(string(tag)).unwrap());
     let mut code = Vec::new();
     call(&mut code, SEND_MESSAGE, &[0, 157, 0, 0]);
     code.extend([0x04, GET_RESULT, 0]);
@@ -341,12 +390,21 @@ fn scenario(movie: bool) -> Exec {
     code.extend([0x11, 1, 0x0D]);
     code.extend(G_PRO.to_le_bytes());
     code.extend([0x07, 0x0E]);
+    if filters {
+        call(&mut code, SEND_MESSAGE, &[0, 190, 0, filter]);
+        call(&mut code, SEND_MESSAGE, &[0, 191, 0, filter]);
+    }
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
     call(&mut code, SEND_MESSAGE, &[0, 221]);
     call(&mut code, SEND_MESSAGE, &[0, 1000, 0, 0]);
     code.push(0x05);
     let story = u32::try_from(code.len()).unwrap();
     code[branch + 1..branch + 5].copy_from_slice(&story.to_le_bytes());
+    if filters {
+        for [low, high] in tags.map(u16::to_le_bytes) {
+            code.extend([0x0A, low, high, 0x04, TAG, 1, 0x0E]);
+        }
+    }
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 8]);
     call(&mut code, SEND_MESSAGE, &[0, 221]);
     code.push(0x05);
@@ -377,6 +435,7 @@ fn scenario(movie: bool) -> Exec {
             function("MalieSystem_OpenDialog", OPEN_DIALOG),
             function("FrameLayer_SendMessage", SEND_MESSAGE),
             function("System_GetResult", GET_RESULT),
+            function("tag", TAG),
         ],
         labels: vec![
             Label {
@@ -392,11 +451,7 @@ fn scenario(movie: bool) -> Exec {
                 offset: later,
             },
         ],
-        data: MOVIE
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect(),
+        data,
         code,
         message_index: Vec::new(),
         messages: Vec::new(),
@@ -1166,7 +1221,7 @@ fn a_load_with_the_logo_or_the_title_open_starts_as_in_a_fresh_engine() {
 
 #[test]
 fn the_scenario_after_the_close_starts_on_the_pc_step() {
-    let exec = scenario(true);
+    let exec = scenario(true, false);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     while engine.frame <= SCENARIO_FRAME {
         engine.step(&mut Ignore, &mut Title).unwrap();
@@ -1718,6 +1773,46 @@ fn new_game_after_a_scenarios_end_starts_under_the_default_camera() {
     }
     assert!(engine.title.is_none(), "New Game closed the title");
     assert_eq!(engine.camera, Camera::default());
+}
+
+/// The game reset at the label start (`0x61ea00`) sets both picture filters back to none: the prologue sets them, and
+/// New Game after its end draws the story's `<cg>` and character plain. The PC: script-fixes-44 run 4 (the `<cg>`
+/// filter, from the menu's Title).
+#[test]
+fn new_game_after_a_scenarios_end_draws_the_story_pictures_unfiltered() {
+    let exec = scenario(false, true);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    while engine.title.is_none() && engine.frame < SCENARIO_FRAME + 600 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(
+        engine.title.is_some(),
+        "the prologue's end opened the title"
+    );
+    let mut programs = Vec::new();
+    while engine.frame < SCENARIO_FRAME + 1800 && programs.len() < 2 {
+        if engine.title.is_some() {
+            engine.input(Input::Confirm, &mut Ignore).unwrap();
+        }
+        let list = engine.step(&mut Ignore, &mut Title).unwrap();
+        programs = list
+            .passes
+            .iter()
+            .flat_map(|pass| &pass.quads)
+            .filter(|quad| {
+                [CG_TEXTURE, CHARA_TEXTURE]
+                    .map(|texture| gfx::Source::Texture(TextureId(texture)))
+                    .contains(&quad.source)
+            })
+            .map(|quad| quad.program)
+            .collect();
+    }
+    assert!(engine.run.missing.is_empty(), "{:?}", engine.run.missing);
+    assert_eq!(
+        programs,
+        [gfx::Program::Texture; 2],
+        "the story's <cg> and character"
+    );
 }
 
 /// Auto turns the prologue's page, and the scenario's end that follows returns to the title with auto off.
