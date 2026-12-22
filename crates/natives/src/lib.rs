@@ -357,6 +357,15 @@ impl Standing {
         }
     }
 
+    /// The page x character `name` stands at, if it stands.
+    #[must_use]
+    pub fn x_of(&self, name: &str) -> Option<f32> {
+        self.0
+            .iter()
+            .find(|(standing, _)| standing == name)
+            .map(|&(_, x)| x)
+    }
+
     /// The character other than `name` standing at page x `x`, if one does.
     #[must_use]
     pub fn other_at(&self, name: &str, x: f32) -> Option<&str> {
@@ -1008,6 +1017,19 @@ impl<'a> Natives<'a> {
         }
         None
     }
+}
+
+/// The draw depth of the slot at page x `x`, if a slot stands there.
+///
+/// The PC draws the `chara` layers by their world z, the larger behind (`0x620ee0`'s depth key, sorted by
+/// `0x620b80`), and a slot's z comes from its row of the table.
+#[must_use]
+pub fn slot_depth(x: f32) -> Option<f32> {
+    SLOT_X
+        .iter()
+        .zip(SLOT_Z)
+        .find(|&(&slot, _)| (f32::from(slot) - x).abs() < 0.5)
+        .map(|(_, z)| f32::from(z))
 }
 
 /// The full-screen movies the script can play: each `MALIE_MOVIE` call's name, sorted and without repeats.

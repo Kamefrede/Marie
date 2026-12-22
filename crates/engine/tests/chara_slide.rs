@@ -282,3 +282,60 @@ fn a_character_changing_its_own_slot_does_not_wait() {
     engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0.len(), 3);
 }
+
+/// The PC draws the `chara` layers by their world z, the deepest first (`0x620ee0`, `0x620b80`): slot r (z 4) behind
+/// slot l (z 2), whichever entered first, and a character changing its picture keeps its depth.
+#[test]
+fn characters_draw_by_their_slots_depth_not_the_order_they_entered() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='l' tm='0'>"),
+        Step::Tag("<char na='b' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<wait time='0.1'>"),
+        Step::Tag("<char na='b' ex='f' tm='0'>"),
+        Step::Tag("<char na='a' ex='f' tm='0'>"),
+        Step::Tag("<wait time='0.1'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let entered = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 3);
+    assert_eq!(drawn(&entered), [(B, edge(600.0)), (A, edge(200.0))]);
+
+    let mut changed = None;
+    for _ in 0..4 {
+        changed = Some(engine.step(&mut tags, &mut Fixed).unwrap());
+    }
+    assert_eq!(tags.0.len(), 6);
+    assert_eq!(
+        drawn(&changed.unwrap()),
+        [(B, edge(600.0)), (A, edge(200.0))]
+    );
+}
+
+/// At one depth the PC drew a leaving character under the one taking its slot (script-fixes-13 PC run 2, frames
+/// 1101-1103): b placed in slot l over a fades in above a's leave, which draws through its capture slot.
+#[test]
+fn a_character_leaving_a_slot_draws_under_the_one_placed_there() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='l' tm='0'>"),
+        Step::Tag("<char na='b' dr='d' ex='e' pl='l' tm='350'>"),
+        Step::Tag("<wait time='0'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let mut crossing = engine.step(&mut tags, &mut Fixed).unwrap();
+    for _ in 1..=5 {
+        crossing = engine.step(&mut tags, &mut Fixed).unwrap();
+    }
+    let screen = crossing.passes.last().unwrap();
+    let sources: Vec<String> = screen
+        .quads
+        .iter()
+        .filter_map(|quad| match quad.source {
+            Source::Texture(texture) if texture == WHITE => None,
+            Source::Texture(texture) => Some(format!("texture {}", texture.0)),
+            Source::Capture(_) => Some("capture".to_owned()),
+        })
+        .collect();
+    assert_eq!(sources, ["capture", "texture 2"]);
+}

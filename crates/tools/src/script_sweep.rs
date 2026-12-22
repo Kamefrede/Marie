@@ -8,7 +8,9 @@
 //! up to [`PLAY_PASSES`] scenario ends; a label it already passed in the same pass ends that branch. Both walks take
 //! every enabled option at each choice; waits end at once. Branches on anything but a choice follow the values the run
 //! holds, so the play walk's set is what a player reaches by choices alone: a lower bound of what play reaches.
-//! A `<char pl>` that, as the commands leave the screen, places a character where another stands counts as kind `screen`.
+//! A `<char pl>` that, as the commands leave the screen, places a character where another stands counts as kind `screen`,
+//! as does a `<layer parent='chara'>` that moves a standing character to an x no slot stands at: marie draws a
+//! character by its slot's depth, which such a move leaves unknown.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -161,6 +163,22 @@ fn step(
             tally.event(&Event::Unknown {
                 kind: "screen",
                 name: "char into a slot another character stands in",
+            });
+        }
+        if let natives::Command::Layer {
+            parent: Some(parent),
+            id,
+            src: None,
+            position: Some([x, _]),
+            ..
+        } = &command
+            && parent == "chara"
+            && natives.standing.x_of(id).is_some()
+            && natives::slot_depth(*x).is_none()
+        {
+            tally.event(&Event::Unknown {
+                kind: "screen",
+                name: "chara layer moves a character to no slot",
             });
         }
         natives.standing.take(&command);

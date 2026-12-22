@@ -492,6 +492,8 @@ struct Chara {
     x: f32,
     /// Where it stands from `x`, in page x: a message 162 slide running to 0.
     slide: Tween,
+    /// Its slot's draw depth, running with the slide: the PC draws the larger behind.
+    depth: Tween,
     shown: Layer,
     leaving: Option<Layer>,
 }
@@ -515,6 +517,7 @@ impl Chara {
 struct Exit {
     old: Layer,
     progress: Tween,
+    depth: f32,
 }
 
 impl Exit {
@@ -1996,34 +1999,42 @@ impl<'a> Engine<'a> {
         }
         let mut charas = Vec::new();
         for chara in &self.charas {
+            let depth = chara.depth.at(time);
             let shown = chara.placed(&chara.shown, time);
             let leaving = chara.leaving.as_ref().filter(|_| !chara.faded(time));
             let (Some(old), Some(slot)) = (leaving, leaving.and_then(|_| slots.next())) else {
-                charas.push(shown);
+                charas.push((depth, shown));
                 continue;
             };
             let new = Layer {
                 opacity: Tween::constant(1.0),
                 ..shown
             };
-            charas.push(crossfade(
-                slot,
-                chara.shown.opacity,
-                vec![chara.placed(old, time)],
-                vec![new],
+            charas.push((
+                depth,
+                crossfade(
+                    slot,
+                    chara.shown.opacity,
+                    vec![chara.placed(old, time)],
+                    vec![new],
+                ),
             ));
         }
         // A leave draws through a slot as a change does: the old at 255 less p's byte, as the PC's slot quad leaves it.
+        let mut drawn = Vec::new();
         for exit in &self.exits {
             if let Some(slot) = slots.next() {
-                charas.push(crossfade(
-                    slot,
-                    exit.progress,
-                    vec![exit.old.clone()],
-                    Vec::new(),
+                drawn.push((
+                    exit.depth,
+                    crossfade(slot, exit.progress, vec![exit.old.clone()], Vec::new()),
                 ));
             }
         }
+        // The PC sorts the `chara` container's windows by depth, the deepest first (`0x620b80`). At one depth a
+        // leaving character drew under the one taking its slot (script-fixes-13 PC run 2, frames 1101-1103).
+        drawn.append(&mut charas);
+        drawn.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        let charas = drawn.into_iter().map(|(_, layer)| layer);
         let mut layers: Vec<Layer> = self
             .back
             .iter()
@@ -2155,8 +2166,8 @@ impl<'a> Engine<'a> {
     }
 
     /// A `<layer parent='chara'>` naming a character shown, as message 162 builds: it slides from where it stands to page
-    /// x `x` over `ms`. The tag's y is the slot's, the y every `<char>` stands at, and its scale 1, as `<char>`'s; the
-    /// slot's depth is not kept, as marie draws characters in the order they entered.
+    /// x `x` over `ms`, its depth running to the slot's with it. The tag's y is the slot's, the y every `<char>` stands
+    /// at, and its scale 1, as `<char>`'s.
     fn slide_chara(&mut self, at: usize, x: Option<f32>, ms: u32, ease: Ease, time: Micros) {
         let Some(x) = x else {
             return;
@@ -2170,6 +2181,13 @@ impl<'a> Engine<'a> {
             to: 0.0,
             ease,
         };
+        chara.depth = retarget(
+            &chara.depth,
+            natives::slot_depth(x).unwrap_or_default(),
+            time,
+            ms,
+            ease,
+        );
         let moved = PAGE_SCALE * (x - chara.x);
         chara.shown.offset[0] += moved;
         if let Some(leaving) = &mut chara.leaving {
@@ -2255,9 +2273,13 @@ impl<'a> Engine<'a> {
             .or_else(|| at.map(|at| self.charas[at].x))
             .unwrap_or(CHARA_CENTRE);
         // A `<char pl>` sets the slot's position at once (`0x65ec2d`); without a place it stands where the slide has it.
-        let slide = at
-            .filter(|_| place.is_none())
-            .map_or(Tween::constant(0.0), |at| self.charas[at].slide);
+        let (slide, depth) = at.filter(|_| place.is_none()).map_or_else(
+            || {
+                let depth = natives::slot_depth(x).unwrap_or_default();
+                (Tween::constant(0.0), Tween::constant(depth))
+            },
+            |at| (self.charas[at].slide, self.charas[at].depth),
+        );
         shown.offset[0] = PAGE_SCALE.mul_add(x - CHARA_CENTRE, shown.offset[0]);
         let leaving = at.map(|at| {
             let old = self.charas.remove(at);
@@ -2273,6 +2295,7 @@ impl<'a> Engine<'a> {
             dress,
             x,
             slide,
+            depth,
             shown,
             leaving,
         });
@@ -2345,6 +2368,7 @@ impl<'a> Engine<'a> {
                     ..chara.placed(&chara.shown, time)
                 },
                 progress,
+                depth: chara.depth.at(time),
             }));
     }
 
