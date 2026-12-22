@@ -515,7 +515,8 @@ impl<'a> Natives<'a> {
         self.commands.push(Command::Sound {
             src,
             volume: number("volume").or(default),
-            fade: number("fade-time").unwrap_or(0.0),
+            // The PC reads `fade-time` through the seconds reader `<wait>` uses (`0x655dd0` at `0x626503`), so `2s` is 2.
+            fade: tag::attr(attrs, "fade-time").map_or(0.0, |fade| seconds(tag::seconds(fade))),
         });
     }
 

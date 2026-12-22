@@ -192,6 +192,34 @@ fn messages_140_and_141_start_and_fade_out_music_tracks() {
     assert!(engine.natives.unknown.is_empty());
 }
 
+/// `<sound fade-time>` reads as `<wait time>` does: `2s`, `2000ms` and `2` are the same 2 seconds (8 of the script's 27
+/// `fade-time` strings carry the `s`).
+#[test]
+fn a_sound_fade_time_with_a_unit_suffix_fades_as_long_as_a_bare_one() {
+    for fade in ["2s", "2000ms", "2"] {
+        let exec = exec_with(
+            "<sound src='b1'>",
+            &format!("<sound volume='0.3' fade-time='{fade}'>"),
+        );
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        while engine.audio.len() < 2 {
+            engine
+                .step(&mut Sounds::default(), &mut NoPictures)
+                .unwrap();
+            assert!(engine.frame < 60, "no second <sound> reached");
+        }
+        assert_eq!(
+            engine.audio[1],
+            Audio::Music {
+                src: None,
+                volume: Some(0.3),
+                fade: 2.0,
+            },
+            "fade-time='{fade}'"
+        );
+    }
+}
+
 /// A save keeps the music's play volume where its fade ends, and a load sets it at once.
 #[test]
 fn a_load_restores_the_musics_play_volume_without_a_fade() {

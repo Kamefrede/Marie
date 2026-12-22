@@ -15,7 +15,7 @@ not what the value does, unless the column says so.
 | 1 | `layerclear time` (0.5, 300ms, 500ms) | 3 | `0x65bac0`, leave through `0x658900` | dropped: the layer goes at once | a cut where the PC fades a layer out | 83 |
 | 2 | `layer rotate` (180, 540, ...) | 34 | `0x658168`, `0x658343`, `0x65ac35` | counted, not drawn | a picture that should spin or stand rotated | 13 |
 | 3 | `layercamera` off centre (zoom, position, rotate, opacity, accel, src) | 101 | dispatch `0x6591f3`; `zoom` `0x6578aa` | counted, not drawn | camera zooms and pans missing | 12 |
-| 4 | `sound fade-time` with an `s` suffix (`1s`, `2s`, `3s`) | 8 of 27 | `0x626503` through `0x655dd0`, the seconds reader `<wait>` uses | parsed as a bare number: `1s` fails and reads as 0 | a music fade becomes a cut | 84 |
+| 4 | `sound fade-time` with an `s` suffix (`1s`, `2s`, `3s`) | 8 of 27 | `0x626503` through `0x655dd0`, the seconds reader `<wait>` uses | fixed (script-fixes): read through the same seconds reader | none now | 84 |
 | 5 | `cg wipe` (`circle1`, `circle2`, `shade`) | 3 | `0x64e66a`, inside the `<cg>` time reader `0x64e610` | silently ignored | an even fade where the PC wipes | 85 |
 | 6 | `layer char-src` | 10 | `0x659dd5`, `0x659f14` (layer handler) | counted, layer drawn without it | a character drawn as a story layer is missing | 86 |
 | 7 | `layer mask-src` | 3 | `0x659519`, `0x659827`, `0x659b23` | counted, the layer fades evenly | an even fade where the PC masks | 86 |
