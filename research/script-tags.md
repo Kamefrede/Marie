@@ -63,9 +63,48 @@ fadetime` 1 are absent from the exe, so the PC ignores them; marie counts them a
 | `DayOfWeek`, `sscanf` | 2, 2 | counted |
 | `getbgmtime` | 1 | counted |
 
-## Message codes
+## Message codes, natives and tags marie does not take, from a run of the whole script
 
-Not settled. 27,507 of 27,520 `FrameLayer_SendMessage` sites push their code from a computed value, so a static count
-needs the value the code comes from (a variable or a helper's argument). Marie takes 106, 115-117, 140-142, 157, 172,
-173, 190, 191, 220-224, 240 and 1000 and counts any other. The per-code list needs either a run of the whole script
-with every unknown counted, or a decoder that follows the helpers' arguments.
+`tools script-sweep <data-dir> <out.txt>` runs marie's own natives (`crates/natives`) headless over `data4`'s `exec.dat`.
+Output: `~/.cache/marie/evidence/script-fixes-3/sweep.txt`. Two walks, both taking every enabled option at each choice
+and ending every wait at once:
+
+- **Label walk**: every one of the 514 named labels as a start, every global at 0, until the code enters another
+  named label. "Calls" and "labels" below come from it. 6 starts stop on a VM error (5 stack, 1 opcode), all in system
+  labels (`CLEAR_BATTLE`, `Waitress_Map`, `system@destroy`, `scene_mode@begin`, `special_mode@begin`,
+  `another_mode@exit`).
+- **Play walk**: from `maliescenario` with `f` 0 (Prologue) and 1 (New Game), variables kept as the script sets them,
+  back to New Game after each scenario end (up to 8). A label entered again with the same variable memory ends that
+  branch; one entered with more than 64 distinct memories is cut (404 cuts; 8 and 512 gave 264 and 480 labels, so 64
+  is near the limit). It reaches 479 of 514 labels. The 35 it does not reach: the title and system screens (`main*`,
+  `system*`, the Extra modes, `CLEAR_BATTLE`, `Waitress_Map`) and 16 story labels (`r_3v2*` 4, `r_ru*` 6, `ma_7_ma_7e`,
+  `ma_7_ma_7f2`, `re_8_8_n`, `re_10_10_n1`, `re_10_10_o`, `ka_11_h05`, `re_13_13_ed`), which need branches other than
+  choices (flags set outside a choice) or the Extra menu. "In play" is the count of a gap's labels the play walk reached:
+  a lower bound of what a player reaches.
+
+The meaning column is a hypothesis from the arguments the sweep saw (`a3`, `a4`) and research/script-natives.md's
+switch read (`0x64af30`) unless marked.
+
+| Gap | Calls | Labels | In play | Arguments seen | Player sees or hears | Row |
+|---|---|---|---|---|---|---|
+| messages 230, 231, 232 | 420 each | 253 | 249 | 230 `'novel'`, 231 `'enable'` `'true'`/`'false'`, 232 none; PC: create object `a3`, set key, apply (`0x623590`, `0x623420`, `0x64bab0`) | likely the window switching to and from a full-screen novel style; unread | 92 |
+| `<layercamera>` off centre | 185 | 60 | 60 | - | camera zooms and pans missing (layer-camera-2 builds it) | 12 |
+| `<imgblk>`, `</imgblk>` | 182 each | 75 | 74 | - | unknown | 13 |
+| messages 143, 182 | 79 each | 57 | 55 | 143 `a3` 42-400; 182 `a3` 1 | unknown, sent as a pair | 93 |
+| `<layer rotate>` | 54 | 30 | 30 | - | a picture that should spin or stand rotated | 13 |
+| message 190 (blur only) | 29 | 13 | 12 | filter `blur…` | a picture drawn sharp where the PC blurs it | 82 |
+| `<scene>` | 13 | 13 | 9 | - | unknown (row 90) | 90 |
+| `<layer char-src>` | 10 | 4 | 3 | - | a character drawn as a story layer is missing | 86 |
+| messages 158-162 | 6 each | 4 | 4 | 158 a two-letter character id, 159 and 160 1-3, 161 500-2000 (ms), 162 none | unknown, sent as a set of five | 94 |
+| messages 104, 105 | 4, 2 | 2, 1 | 2, 1 | 104 `a3` 0/1, 105 `a3` 0/15 | unknown | 95 |
+| `<sound loop>` | 4 | 4 | 4 | - | none: marie loops every track as the PC (row 44) | - |
+| `<layer mask-src>` | 3 | 3 | 3 | - | an even fade where the PC masks | 86 |
+| `shake shakeloop`, `shake stop` | 2 each | 2 | 2 | - | a screen shake that should keep going | 13 |
+| `<char src position>`, `char pl=ro` | 1 each | 1 | 1 | - | one character not shown (same tag) | 91 |
+| misspelt attributes (`acel`, `canter`, `oapcity`, `opacoty`, `opacty`, `scle`, `sound fadetime`) | 1-2 each | 1 each | all | - | none: the PC ignores them too | - |
+| message 250 | 495 | 495 | 478 | `a4` the label's own name; PC stores and looks it up (`0x6202e0`) | none on the spot; likely the scene record the Extra menu or a jump reads | 96 |
+| `out_debug` | 998 | 503 | 478 | - | none (debug output) | - |
+| system screens: messages 102, 103, 108, 109, 210, 500, 32768-32772; natives `System_TakeScreen` 10, `System_ChangeScreen` 5, `System_Await` 3, `FrameLayer_GetItem` 3, `FrameLayer_SetVisible` 3, `toaddr` 2 | 1-11 each | 1-5 | 0 | 500 sent with `a3` 0-5 from `main`; 32768+ with a screen handle | title, save/load and Extra screens; none in a story label | 14, 97 |
+
+Not counted by the natives, so not in the sweep: attributes marie reads past without counting (`cg wipe`, `se loop`,
+`layerwait id`); the static table above has them.
