@@ -87,6 +87,13 @@ p, 0)`, which calls slot 0 of the rule's vtable (`0x71f384`): `0x5208c0`. With i
 
 So the screen shows (1 - w') x (under + old) + w' x (under + new) per pixel over R.
 
+What marie draws (script-fixes-30, `scene::Rule`): the three pictures the walks' 79 calls change to are full-picture
+and opaque but for one, which has 5,596 of 1,920,000 texels at alpha 225-254. For an opaque new picture the formula is
+the old drawn as it stands, then the new by w' over it, so marie uses the overlap's two draws (`Fade` by w', `Sum` of
+w' x new) with the sweep negated: they weigh by `255 - a + s` of the slot's alpha a, which gives w' when a is
+`255 - m`. A second slot builds that alpha: cleared to opaque white, the mask's red drawn as alpha with alpha blending
+leaves `255 - m` in its red, which `RedAsAlpha` with `ReplaceAlpha` then writes into the new picture's slot.
+
 In choice-4's trace, 33 changes follow a char layer with time 0.35 s (one, a `<layerclear>`, 0.5 s). The two
 changes without a load stall are linear in the frame's `clock` over the tag's time. Stalled frames do not follow
 `clock` yet (chara-fade's fit-all.txt).

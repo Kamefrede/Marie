@@ -139,6 +139,22 @@ pub struct Crossfade {
     pub progress: Tween,
     pub old: Vec<Layer>,
     pub new: Vec<Layer>,
+    pub rule: Option<Rule>,
+}
+
+/// A change through a rule picture (`mask-src`).
+///
+/// The screen shows (1 - w') x (under + old) + w' x (under + new), w' `clamp(m - sweep)` of mask byte m, 0 at the
+/// start and 1 at the end (research/layers-and-characters.md). For an opaque new picture that is the old drawn as it stands, then the new over the new's bounds through w' with
+/// the overlap's two draws. Those weigh by `255 - a + sweep` of the sampled alpha a, so the crossfade's slot holds
+/// the new pictures with `255 - m` in its alpha, and the sweep is negated. `slot` builds that alpha without a second
+/// sampler: cleared to opaque white, the mask's red drawn as alpha over it leaves `255 - m` in its red.
+/// A translucent texel of the new picture shows the old under it at its transparency where the PC shows what lies under
+/// both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub mask: Mask,
+    pub slot: CaptureSlot,
 }
 
 /// Every game movie runs at 30 frames a second (research/movie-backend.md, movie inventory).
@@ -509,15 +525,6 @@ impl Scene {
             return DrawList { passes };
         }
         let mut display = with_window(shown(&self.layers));
-        let picture_area = |source, uv, program, blend, alpha| Quad {
-            source,
-            uv,
-            corners: rect(0.0, AREA_TOP, to_f32(WIDTH.into()), AREA_TOP + AREA_HEIGHT),
-            colour: [1.0, 1.0, 1.0, alpha],
-            program,
-            blend,
-            pc_texels: None,
-        };
         let mut passes = crossfade_passes(&self.layers, self.white, time);
         if time == overlap.captured {
             passes.extend(crossfade_passes(&overlap.old, self.white, time));
@@ -563,6 +570,25 @@ impl Scene {
         }
         passes.push(display);
         DrawList { passes }
+    }
+}
+
+/// A quad over the picture area, sampling `uv` of `source`.
+const fn picture_area(
+    source: Source,
+    uv: [f32; 4],
+    program: Program,
+    blend: Blend,
+    alpha: f32,
+) -> Quad {
+    Quad {
+        source,
+        uv,
+        corners: rect(0.0, AREA_TOP, to_f32(WIDTH as u64), AREA_TOP + AREA_HEIGHT),
+        colour: [1.0, 1.0, 1.0, alpha],
+        program,
+        blend,
+        pc_texels: None,
     }
 }
 
@@ -672,34 +698,7 @@ fn layer_quads(
                 [1.0, 1.0, 1.0, pc_alpha(opacity)],
             )),
             Content::Crossfade(crossfade) => {
-                let pictures = crossfade.old.iter().chain(&crossfade.new).cloned();
-                let drawn = layer_quads(&pictures.collect::<Vec<_>>(), white, time, |_| true);
-                let corners = drawn.iter().flat_map(|quad| quad.corners);
-                let [x0, y0, x1, y1] = corners.fold(
-                    [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
-                    |[x0, y0, x1, y1], [x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
-                );
-                // The PC's quad covers the pictures' bounds rounded out to its own pixels, within its picture area.
-                let pc_pixel = AREA_HEIGHT / PC_SIZE[1];
-                let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
-                let round_out = |low: f32, high: f32, origin: f32, size: f32| {
-                    let [low, high] = [low, high].map(|edge| (edge - origin) / pc_pixel);
-                    [low.floor().max(0.0), high.ceil().min(size)]
-                        .map(|edge| edge.mul_add(pc_pixel, origin))
-                };
-                let [x0, x1] = round_out(x0, x1, 0.0, PC_SIZE[0]);
-                let [y0, y1] = round_out(y0, y1, AREA_TOP, PC_SIZE[1]);
-                if x0 < x1 && y0 < y1 {
-                    quads.push(Quad {
-                        source: Source::Capture(crossfade.slot),
-                        uv: [x0 / width, y0 / height, x1 / width, y1 / height],
-                        corners: rect(x0 + left, y0 + top, x1 + left, y1 + top),
-                        colour: [1.0; 4],
-                        program: Program::Texture,
-                        blend: Blend::Over,
-                        pc_texels: None,
-                    });
-                }
+                quads.extend(crossfade_quads(crossfade, white, time, [left, top]));
             }
             Content::Picture(_) | Content::Movie { .. } => {
                 quads.extend(layer.tiles().iter().map(|tile| {
@@ -720,6 +719,67 @@ fn layer_quads(
         }
     }
     quads.retain(on_display);
+    quads
+}
+
+/// A crossfade layer's quads at `time`, its slot drawn at `offset`: the slot over the old and new pictures' bounds, or
+/// with a [`Rule`] the old pictures as they stand and the slot over the new's bounds through the rule's weight.
+fn crossfade_quads(
+    crossfade: &Crossfade,
+    white: TextureId,
+    time: Micros,
+    offset: [f32; 2],
+) -> Vec<Quad> {
+    let [left, top] = offset;
+    let mut quads = Vec::new();
+    let bounded = match crossfade.rule {
+        Some(_) => {
+            quads.extend(layer_quads(&crossfade.old, white, time, window_drawn));
+            &crossfade.new[..]
+        }
+        None => &crossfade
+            .old
+            .iter()
+            .chain(&crossfade.new)
+            .cloned()
+            .collect::<Vec<_>>()[..],
+    };
+    let drawn = layer_quads(bounded, white, time, |_| true);
+    let corners = drawn.iter().flat_map(|quad| quad.corners);
+    let [x0, y0, x1, y1] = corners.fold(
+        [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+        |[x0, y0, x1, y1], [x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+    );
+    // The PC's quad covers the pictures' bounds rounded out to its own pixels, within its picture area.
+    let pc_pixel = AREA_HEIGHT / PC_SIZE[1];
+    let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
+    let round_out = |low: f32, high: f32, origin: f32, size: f32| {
+        let [low, high] = [low, high].map(|edge| (edge - origin) / pc_pixel);
+        [low.floor().max(0.0), high.ceil().min(size)].map(|edge| edge.mul_add(pc_pixel, origin))
+    };
+    let [x0, x1] = round_out(x0, x1, 0.0, PC_SIZE[0]);
+    let [y0, y1] = round_out(y0, y1, AREA_TOP, PC_SIZE[1]);
+    if x0 < x1 && y0 < y1 {
+        let slot = |program, blend| Quad {
+            source: Source::Capture(crossfade.slot),
+            uv: [x0 / width, y0 / height, x1 / width, y1 / height],
+            corners: rect(x0 + left, y0 + top, x1 + left, y1 + top),
+            colour: [1.0; 4],
+            program,
+            blend,
+            pc_texels: None,
+        };
+        match crossfade.rule {
+            Some(_) => {
+                let sweep = -sweep(crossfade.progress.at(time));
+                quads.extend([
+                    slot(Program::MaskWeight { sweep }, Blend::Fade),
+                    slot(Program::Mask { sweep }, Blend::Sum),
+                ]);
+            }
+            None => quads.push(slot(Program::Texture, Blend::Over)),
+        }
+    }
     quads
 }
 
@@ -788,16 +848,43 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
             Content::Crossfade(crossfade) => Some(crossfade),
             _ => None,
         })
-        .map(|crossfade| {
+        .flat_map(|crossfade| {
+            if let Some(rule) = &crossfade.rule {
+                let inverted = Pass {
+                    target: Target::Capture(rule.slot),
+                    clear: [255, 255, 255, 0],
+                    quads: vec![picture_area(
+                        Source::Texture(rule.mask.texture),
+                        rule.mask.uv(),
+                        Program::RedAsAlpha,
+                        Blend::Alpha,
+                        1.0,
+                    )],
+                };
+                let mut quads = layer_quads(&crossfade.new, white, time, window_drawn);
+                quads.push(picture_area(
+                    Source::Capture(rule.slot),
+                    AREA_UV,
+                    Program::RedAsAlpha,
+                    Blend::ReplaceAlpha,
+                    1.0,
+                ));
+                let new = Pass {
+                    target: Target::Capture(crossfade.slot),
+                    clear: [0, 0, 0, 0],
+                    quads,
+                };
+                return vec![inverted, new];
+            }
             // One byte splits the two weights, as the PC's quad over the display does: they always sum to 1.
             let progress = pc_alpha(crossfade.progress.at(time));
             let mut quads = weighted(&crossfade.old, 1.0 - progress);
             quads.extend(weighted(&crossfade.new, progress));
-            Pass {
+            vec![Pass {
                 target: Target::Capture(crossfade.slot),
                 clear: [0, 0, 0, 0],
                 quads,
-            }
+            }]
         })
         .collect()
 }

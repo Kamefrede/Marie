@@ -185,6 +185,8 @@ pub enum Command {
         opacity: Option<f32>,
         ms: u32,
         accel: i8,
+        /// `mask-src`: the rule picture a picture change runs through (`0x658900`); none for an even crossfade.
+        mask: Option<String>,
     },
     /// `<char>`: character `name` shows `expression` in `dress` (none: the dress it wears) at page x `place` (none:
     /// where it stands), cross-fading over `ms`. The script does not wait for it.
@@ -1014,6 +1016,9 @@ impl<'a> Natives<'a> {
             // The layer handler reads `time` through the seconds reader `<wait>` uses (`0x655dd0` at `0x659a43`).
             ms: tag::attr(attrs, "time").map_or(0, tag::seconds),
             accel,
+            mask: tag::attr(attrs, "mask-src")
+                .filter(|mask| !mask.is_empty())
+                .map(str::to_owned),
         });
     }
 

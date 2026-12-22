@@ -16,6 +16,7 @@ pub mod translation;
 pub mod yes_no;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 pub use camera::Camera;
@@ -396,6 +397,8 @@ struct StoryChange {
     base: Option<Layer>,
     svg: Option<StorySvg>,
     progress: Tween,
+    /// The `mask-src` rule picture the change runs through; none for an even crossfade.
+    mask: Option<Mask>,
 }
 
 impl Story {
@@ -2514,7 +2517,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Every texture the engine may still draw: the `<cg>` picture, story layers, characters with their leaving
-    /// pictures, the open screens' pictures, and the running transition's old layers and mask.
+    /// pictures, the open screens' pictures, and the running transitions' old layers and masks.
     pub fn textures(&self) -> impl Iterator<Item = TextureId> + '_ {
         let stories = self.stories.values().flat_map(|story| {
             let old = story.change.iter().flat_map(|change| {
@@ -2538,11 +2541,17 @@ impl<'a> Engine<'a> {
             .chain(self.menu.iter().flat_map(Menu::layers))
             .chain(self.file.iter().flat_map(|(file, _)| file.drawn()));
         let logo = self.logo.iter().flat_map(|logo| &logo.layers);
+        let rules = self
+            .stories
+            .values()
+            .filter_map(|story| story.change.as_ref()?.mask);
         let mask = self
             .scene
             .overlap
             .iter()
-            .filter_map(|overlap| overlap.mask.map(|mask| mask.texture));
+            .filter_map(|overlap| overlap.mask)
+            .chain(rules)
+            .map(|mask| mask.texture);
         let tiles = self
             .back
             .iter()
@@ -2652,12 +2661,13 @@ impl<'a> Engine<'a> {
     /// does (`0x657330`; layer-camera-3: `event/32_d` drawn under the zoom-3 view at PC frame 3549).
     fn stage_layers(&self, time: Micros) -> Vec<Layer> {
         let mut slots = CROSSFADE_SLOTS..;
-        let crossfade = |slot: u8, progress: Tween, old: Vec<Layer>, new: Vec<Layer>| Layer {
+        let ruled = |slot: u8, progress: Tween, old: Vec<Layer>, new: Vec<Layer>, rule| Layer {
             content: Content::Crossfade(Crossfade {
                 slot: CaptureSlot(slot),
                 progress,
                 old,
                 new,
+                rule,
             }),
             scale: [1.0; 2],
             turn: 0.0,
@@ -2666,6 +2676,9 @@ impl<'a> Engine<'a> {
             blend: gfx::Blend::Over,
             filter: None,
         };
+        let crossfade = |slot: u8, progress: Tween, old: Vec<Layer>, new: Vec<Layer>| {
+            ruled(slot, progress, old, new, None)
+        };
         let mut stories = Vec::new();
         for story in self.stories.values() {
             let shown = story.layers(time);
@@ -2673,7 +2686,14 @@ impl<'a> Engine<'a> {
                 && let Some(slot) = slots.next()
             {
                 let old = story.drawn(change.base.as_ref(), change.svg.as_ref(), time);
-                stories.push(crossfade(slot, change.progress, old, shown));
+                let rule = change
+                    .mask
+                    .zip(slots.next())
+                    .map(|(mask, slot)| scene::Rule {
+                        mask,
+                        slot: CaptureSlot(slot),
+                    });
+                stories.push(ruled(slot, change.progress, old, shown, rule));
                 continue;
             }
             let (Some(progress), Some(slot)) =
@@ -2759,6 +2779,30 @@ impl<'a> Engine<'a> {
         scene
     }
 
+    /// The transition mask `name` names: pending while it is not resident, then none to fade evenly. A mask in no archive
+    /// or one that fails is counted, and the change fades evenly as the PC's does.
+    fn rule_mask(
+        &mut self,
+        name: Option<&str>,
+        pictures: &mut impl Pictures,
+    ) -> Poll<Option<Mask>> {
+        let Some(name) = name else {
+            return Poll::Ready(None);
+        };
+        match pictures.mask(name) {
+            Ok(None) => Poll::Pending,
+            Ok(Some(mask)) => Poll::Ready(Some(mask)),
+            Err(MaskError::Absent) => {
+                self.absent_masks.push((self.frame, name.to_owned()));
+                Poll::Ready(None)
+            }
+            Err(MaskError::Failed(error)) => {
+                self.missing_masks.push((self.frame, error));
+                Poll::Ready(None)
+            }
+        }
+    }
+
     /// Applies a `<layer>`; false while its picture is not resident.
     fn layer(
         &mut self,
@@ -2778,6 +2822,7 @@ impl<'a> Engine<'a> {
             opacity,
             ms,
             accel,
+            mask,
         } = command
         else {
             return true;
@@ -2799,6 +2844,10 @@ impl<'a> Engine<'a> {
         let source = src
             .as_ref()
             .map(|src| layer_source(src, self.chara_filter, time, pictures));
+        let mask = mask.as_deref().filter(|_| src.is_some() && *ms > 0);
+        let Poll::Ready(mask) = self.rule_mask(mask, pictures) else {
+            return false;
+        };
         let shown = match source {
             Some(Ok(Some(shown))) => Some(shown),
             Some(Ok(None)) => return false,
@@ -2831,6 +2880,7 @@ impl<'a> Engine<'a> {
             story.change = (*ms > 0).then(|| StoryChange {
                 base: old_base,
                 svg: old_svg,
+                mask,
                 progress: Tween {
                     start: time,
                     duration: Micros::from(*ms) * 1000,
@@ -3119,18 +3169,8 @@ impl<'a> Engine<'a> {
                 return true;
             }
         };
-        let mask = match mask.map(|name| (name, pictures.mask(name))) {
-            Some((_, Ok(None))) => return false,
-            Some((_, Ok(Some(mask)))) => Some(mask),
-            Some((name, Err(MaskError::Absent))) => {
-                self.absent_masks.push((self.frame, name.to_owned()));
-                None
-            }
-            Some((_, Err(MaskError::Failed(error)))) => {
-                self.missing_masks.push((self.frame, error));
-                None
-            }
-            None => None,
+        let Poll::Ready(mask) = self.rule_mask(mask, pictures) else {
+            return false;
         };
         let hidden = if hide {
             self.message_window.show(false, time)

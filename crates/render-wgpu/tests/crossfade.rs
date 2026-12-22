@@ -42,6 +42,7 @@ const fn crossfade(slot: u8, old: Vec<Layer>, new: Vec<Layer>) -> Layer {
             },
             old,
             new,
+            rule: None,
         }),
         scale: [1.0; 2],
         turn: 0.0,

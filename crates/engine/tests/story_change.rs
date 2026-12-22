@@ -65,13 +65,21 @@ impl Pictures for Fixed {
     }
 
     fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
-        Err(MaskError::Failed(format!("no mask {name}")))
+        match name {
+            "m" => Ok(Some(scene::Mask {
+                texture: MASK,
+                size: [640, 480],
+            })),
+            _ => Err(MaskError::Failed(format!("no mask {name}"))),
+        }
     }
 
     fn chara(&mut self, name: &str, _: &str, _: &str) -> Result<Option<Layer>, String> {
         Err(format!("no character {name}"))
     }
 }
+
+const MASK: TextureId = TextureId(5);
 
 struct Quiet;
 
@@ -287,4 +295,84 @@ fn both_pictures_stay_resident_through_the_change() {
         resident(&mut engine);
     }
     assert_eq!(resident(&mut engine), [SMILE]);
+}
+
+/// The display pass's draws from slot 2, each with its program.
+fn slot_draws(list: &gfx::DrawList) -> Vec<gfx::Program> {
+    let display = list.passes.last().unwrap();
+    display
+        .quads
+        .iter()
+        .filter(|quad| quad.source == Source::Capture(CaptureSlot(2)))
+        .map(|quad| quad.program)
+        .collect()
+}
+
+/// A change through a rule picture (`mask-src`): the old picture draws as it stands, and the new, filled into slot 2
+/// with the mask's inverse in its alpha (built in slot 3), draws over it through the overlap's two draws. The sweep is
+/// negated, so the new's weight `clamp(m - sweep)` is 0 at the start, a ramp at the half and 1 at the end. Then the
+/// change ends as the plain one: the new picture alone.
+#[test]
+fn a_masked_src_wipes_the_new_picture_in_through_its_rule() {
+    let exec = exec(&[
+        "<layer id='1' src='p'>",
+        "<layer id='1' src='q' mask-src='m' time='300ms'>",
+        "<layerwait>",
+        "<layer id='2' src='p'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut pictures = Fixed::default();
+    let mut lists = Vec::new();
+    while engine.frame < 10 {
+        lists.push(engine.step(&mut Quiet, &mut pictures).unwrap());
+        assert_eq!(engine.missing, []);
+        assert_eq!(engine.missing_masks, []);
+        if engine.frame == 5 {
+            assert!(
+                engine.textures().any(|texture| texture == MASK),
+                "the mask stays resident through the change"
+            );
+        }
+    }
+    let inverse = lists[1]
+        .passes
+        .iter()
+        .find(|pass| pass.target == Target::Capture(CaptureSlot(3)))
+        .expect("the mask's inverse is built in slot 3");
+    assert_eq!(inverse.clear, [255, 255, 255, 0]);
+    assert_eq!(inverse.quads[0].source, Source::Texture(MASK));
+    assert_eq!(inverse.quads[0].program, gfx::Program::RedAsAlpha);
+    assert_eq!(inverse.quads[0].blend, gfx::Blend::Alpha);
+    let new = lists[1]
+        .passes
+        .iter()
+        .find(|pass| pass.target == Target::Capture(CaptureSlot(2)))
+        .expect("the new picture fills slot 2");
+    assert_eq!(pass_textures(new), [(SMILE, 10.0, 1.0)]);
+    assert_eq!(new.quads[1].source, Source::Capture(CaptureSlot(3)));
+    assert_eq!(new.quads[1].blend, gfx::Blend::ReplaceAlpha);
+    assert_eq!(
+        textures(&lists[1]),
+        [(STORY, 10.0, 1.0)],
+        "the old as it stands"
+    );
+    // The weight `clamp(m - sweep(p))` takes the negated sweep: 255 at p 0 weighs every mask byte to 0, 0 at p a half
+    // weighs each by itself, and -255 at p 1 every byte to 1. Frame k is p k/9; frame 9 is the end.
+    let sweeps: Vec<i16> = lists[..9]
+        .iter()
+        .map(|list| match slot_draws(list)[..] {
+            [
+                gfx::Program::MaskWeight { sweep },
+                gfx::Program::Mask { sweep: second },
+            ] if second == sweep => sweep,
+            ref draws => panic!("{draws:?}"),
+        })
+        .collect();
+    assert_eq!(sweeps, [-255, -198, -141, -84, -28, 28, 85, 141, 198]);
+    assert_eq!(slot_draws(&lists[9]), []);
+    assert_eq!(
+        textures(&lists[9]),
+        [(SMILE, 10.0, 1.0), (STORY, 10.0, 1.0)],
+        "the new picture alone, and the script on past the layerwait"
+    );
 }

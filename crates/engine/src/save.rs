@@ -525,6 +525,7 @@ mod tests {
             opacity: None,
             ms: 1000,
             accel: -1,
+            mask: None,
         };
         stand(&mut standing, &leave);
         stand(&mut standing, &slide);

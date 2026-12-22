@@ -83,6 +83,7 @@ where
                 progress: Tween::constant(0.5),
                 old: vec![old],
                 new: vec![new],
+                rule: None,
             }),
             ..still(Content::Picture(Vec::new()), [0.0, 0.0])
         });

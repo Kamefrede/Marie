@@ -12,7 +12,7 @@ pub mod slot;
 pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 
 /// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
 #[must_use]
@@ -234,6 +234,7 @@ impl Writer {
                 opacity,
                 ms,
                 accel,
+                mask,
             } => {
                 self.0.push(1);
                 self.option(parent.as_deref(), Self::str);
@@ -250,6 +251,7 @@ impl Writer {
                 }
                 self.u32(*ms);
                 self.0.extend_from_slice(&accel.to_le_bytes());
+                self.option(mask.as_deref(), Self::str);
             }
             Command::Char {
                 name,
@@ -471,6 +473,7 @@ impl<'a> Reader<'a> {
                 opacity: self.option(Self::f32)?,
                 ms: self.u32()?,
                 accel: i8::from_le_bytes([self.take(1)?[0]]),
+                mask: self.option(Self::str)?,
             },
             2 => Command::Char {
                 name: self.str()?,
