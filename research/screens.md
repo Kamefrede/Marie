@@ -137,6 +137,46 @@ caption (format in row 90, the captions are game text and must stay out of git).
 | 6 | Scene tab: the 5-column list and a replay from its label, back to Extra | the grid; the title's New Game path |
 | 7 | Music tab: rows, play/pause/stop, prev/next, volume | the backlog's scroll; Config's slider |
 
+### Extra on the PC, read from a run's draw list (extra-3)
+
+Evidence: `~/.cache/marie/evidence/extra-3/` (`settled-cg-p1.txt`, `settled-all.txt`, `per-input.txt`, `scripts/settled.py`),
+read from extra-2's run (`extra-2/extra/run-1-trace.jsonl`: every CG variant and movie marked seen, no `scene.dat`). Places
+are the draws' own quads in the 1280×720 frame, as x, y, w, h. A list is the last whole frame before the next input.
+
+**Each click hit its tab.** After each tab click the current tab draws its `tab_*_c` picture and the others `tab_*_n`: movie
+at 47.5 s, scene 54.5 s, music 61.5 s, CG 68.5 s; after `close` only the title's 10 draws are left (75 s). The page arrows
+each loaded a new set of 20 thumbnails (`per-input.txt`).
+
+| Fact | Value | Source |
+|---|---|---|
+| Open | the Return on `extra` logs `openDialog: extra`; the title's track stops (`sound stop`, `ds_stop` 0.3 s after) and **no track starts** in Extra; a mask fade of 0.5 s (`mask_tick time 0.5`); the CG tab shows first | `per-input.txt`; `mask_tick` at 26.03 s |
+| Under it | the title's 8 draws stay, then a full-screen dark quad (0,-96 1024×768 before its window's scale), then `extra/frame` 1280×720 | `settled-cg-p1.txt` 2-11 |
+| Tabs | `tab_cg` 48,0 292×72; `tab_movie` 348,0 286×69 (`_c` 348,-4 288×76); `tab_scene` 644,0 288×72; `tab_music` 940,0 292×72. `_c` current, `_n` the rest, `_o` hover drawn over at alpha 0xa6 | `settled-all.txt` |
+| Tab change | a mask fade of 0.3 s; the new page loads inside it (its pictures open in the same frames); no sound on the click, only `mouseover.ogg` (kind 3) on the hover | `mask_tick time 0.3` at 41.6, 48.5, 56.0, 62.4 s |
+| Close | `close_n` 940,672 292×48; the click plays a kind-3 sound, a 0.5 s mask fade, then the title's track again (kind 0) | 69.24-69.77 s |
+| Focus | `cursor` 200×116 over the first tile (124,168) with its alpha moving (0xa0, 0xf8, 0xfb seen): a pulse | `settled-all.txt` |
+
+**CG tab.** Header `cg_text01` 0,96 1228×48, footer `cg_text02` 0,656 324×52. 20 tiles a page, 5 columns × 4 rows, tile
+origins x 125/334/543/752/961 (pitch 209), y 171/294/417/540 (pitch 123), drawn bottom-right first; each tile is a 200×116
+frame and its thumbnail 197×111 (`picture/event/thumbnl/<id>_a.png`, the row's first variant), and `diff_1` dots 12×16 drawn
+between the tiles (1 to 6 at a time on page 1; which tile owns them, and where they land, is **unread**). The page counter is a row of `p_off`/`p_on` dots 24×28 (12 drawn: one
+`p_on`), the percent is `num_*` digits 24×28 at 256,672 (`100` with all seen). Arrows `pageprev_n` 24,380 and `pagenext_n`
+1212,380, 44×64. 146 draws a page. A page step loads the next 20 thumbnails (also read once from `extra/Thumbnail/<id>_a.png`).
+
+**Movie tab.** The same page as the CG tab (`cg.svg` is opened again; header `movie_text01`, footer `movie_text02`): 20 tiles
+in the same grid, thumbnails `thumbnl/mv_<id>.png`, no variant dots, 4 page dots, percent `100`. 68 draws.
+
+**Scene tab** (no `scene.dat`: all locked). Header `scene_text01`, footer `scene_text02`; 14 tile frames 200×116 in the same
+grid (5, 5, 4), **no picture in them**, the cursor on the first, the percent `0`, no page dots and no arrows. 34 draws.
+
+**Music tab.** `music_frame` 0,96 1228×48; 40 track names `title_01`-`title_40` (pictures, each its own size, about 44 high),
+three columns at x 84/464/844, rows from y 160 on a 48 pitch, 10 a column; `title_31`-`40` sit in column one's places (a second
+page). A bar `cursor` 368×20 at 84,184 under the first row. Buttons 188×56 at y 648: `prev` 48, `stop` 244, `play` 440, `next`
+636; page arrows as on CG. No track plays on open. 65 draws.
+
+Not seen in this run: an unlocked scene tile, a CG opened, a movie played, a track played, the volume, the locked CG and movie
+looks.
+
 ## Backlog (`config/backlog.svg`)
 
 | Fact | Value | Source |
