@@ -1722,10 +1722,11 @@ impl<'a> Engine<'a> {
 
     /// Reads what the Save and Load screen waits for from `store`: the page it turned to, or, once its black is whole,
     /// the slot it loads. Back gives the title back with Load focused once the mask has closed. The platform calls
-    /// it after each input and step.
+    /// it after each input and step. A store that fails shows an empty page and joins `missing`, and the screen still
+    /// closes: a slot that cannot be read gives the title back as Back does.
     ///
     /// # Errors
-    /// When the store cannot be listed, or the picked slot cannot be loaded.
+    /// When the read slot cannot be applied.
     pub fn file_io(
         &mut self,
         store: &impl saves::slot::Store,
@@ -1737,8 +1738,15 @@ impl<'a> Engine<'a> {
         };
         if let Some(page) = page.take() {
             let slots = FileScreen::page_slots(page);
-            let states = saves::slot::page(store, saves::slot::Kind::Save, slots)?;
-            file.newest = saves::slot::newest(store, saves::slot::Kind::Save)?;
+            let read = saves::slot::page(store, saves::slot::Kind::Save, slots.clone()).and_then(
+                |states| Ok((states, saves::slot::newest(store, saves::slot::Kind::Save)?)),
+            );
+            let (states, newest) = read.unwrap_or_else(|error| {
+                self.missing
+                    .push((self.frame, format!("save store: {error}")));
+                (slots.map(|_| saves::slot::State::Empty).collect(), None)
+            });
+            file.newest = newest;
             file.show(time, page, states, pictures);
         }
         if !file.done(time) {
@@ -1748,7 +1756,12 @@ impl<'a> Engine<'a> {
         file.free(pictures);
         self.file = None;
         if let Some(file_screen::Command::Load(slot)) = picked {
-            return self.load_slot(store, slot, pictures);
+            match saves::slot::load(store, slot) {
+                Ok((_, save)) => return self.load(save, pictures),
+                Err(error) => self
+                    .missing
+                    .push((self.frame, format!("save store: {error}"))),
+            }
         }
         if let Some(title) = &mut self.title {
             title.focus_on(time, title::Button::Load);

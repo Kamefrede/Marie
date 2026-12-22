@@ -64,6 +64,7 @@ mod vita {
 
     const DIR: &str = "ux0:data/marie-bench";
     const OUT: &str = "ux0:data/marie-bench/out";
+    const SAVES: &str = "ux0:data/marie/saves";
     const DEFAULT_FRAMES: u64 = 3000;
     const LEVEL: usize = 0;
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
@@ -281,6 +282,9 @@ mod vita {
         /// Movies waiting for their first frame, by key, with the time they opened: the frame thread polls them so
         /// the decode worker never waits on one.
         opening: HashMap<String, Opening>,
+        /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame
+        /// ends.
+        freed: Vec<(u64, TextureId)>,
     }
 
     impl Loader {
@@ -404,6 +408,15 @@ mod vita {
                     .free(texture)
                     .map_err(|error| error.to_string())?;
                 self.movies.remove(&texture);
+            }
+            let (done, drawing) = std::mem::take(&mut self.freed)
+                .into_iter()
+                .partition(|(frame, _)| *frame <= completed);
+            self.freed = drawing;
+            for (_, texture) in done {
+                self.renderer
+                    .free(texture)
+                    .map_err(|error| error.to_string())?;
             }
             Ok(())
         }
@@ -773,6 +786,16 @@ mod vita {
 
         fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
             self.layer(Job::Story(path.to_owned()))
+        }
+
+        fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
+            self.renderer
+                .upload(width, height, rgba)
+                .map_err(|error| error.to_string())
+        }
+
+        fn free(&mut self, texture: TextureId) {
+            self.freed.push((self.frame, texture));
         }
 
         fn look_ahead(&mut self, on: bool) {
@@ -1337,6 +1360,7 @@ mod vita {
             drawn: None,
             movies: HashMap::new(),
             opening: HashMap::new(),
+            freed: Vec::new(),
         };
         Ok((loader, white, vfs))
     }
@@ -1822,8 +1846,7 @@ mod vita {
         let (mut loader, white, vfs) = new_loader()?;
         let exec = load_exec(&vfs)?;
         site(c"trace and text");
-        let mut writer = trace_writer(spool, &exec)?;
-        let mut times = frames_csv(spool)?;
+        let (mut writer, mut times) = (trace_writer(spool, &exec)?, frames_csv(spool)?);
         let mut text = Text::new(&vfs, &mut loader.renderer)?;
         let mut changes = spooled(spool, &format!("{OUT}/changes.txt"))?;
         let (mut underruns, mut movies) = (underruns_csv(spool)?, movies_csv(spool)?);
@@ -1833,11 +1856,10 @@ mod vita {
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
         site(c"sound");
         let mut sound = start_sound(&vfs, spool)?;
-        let max_frames = max_frames();
         site(c"frame loop");
-        let mut ppms = compares()?.then_some(0);
+        let (max_frames, mut ppms) = (max_frames(), compares()?.then_some(0));
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
-        let mut worked = 0;
+        let (mut worked, store) = (0, saves::dir::Dir::new(SAVES));
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -1855,9 +1877,11 @@ mod vita {
             for input in player.inputs(frame) {
                 engine.input(input, &mut writer)?;
             }
+            engine.file_io(&store, &mut loader)?;
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
+            engine.file_io(&store, &mut loader)?;
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
             loader.end_frame(frame, engine.textures())?;

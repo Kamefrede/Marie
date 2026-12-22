@@ -611,6 +611,44 @@ fn a_tap_on_load_opens_the_load_screen_and_back_gives_the_title_load_focused() {
     );
 }
 
+/// A store that cannot list (no folder, a locked card) shows an empty page and logs a line; Back still closes it.
+#[test]
+fn a_failing_store_logs_and_back_still_closes_the_screen() {
+    struct Broken;
+    impl saves::slot::Store for Broken {
+        fn list(&self) -> Result<Vec<saves::slot::Entry>, String> {
+            Err("locked".into())
+        }
+        fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, String> {
+            Err("locked".into())
+        }
+        fn write(&mut self, _: &str, _: &[u8]) -> Result<(), String> {
+            Err("locked".into())
+        }
+        fn thumbnail(&mut self) -> Result<saves::slot::Thumbnail, String> {
+            Err("locked".into())
+        }
+    }
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    until_ready(&mut engine, &mut WithFile::default());
+    tap_load(&mut engine);
+    engine.file_io(&Broken, &mut WithFile::default()).unwrap();
+    assert!(
+        engine
+            .missing
+            .iter()
+            .any(|(_, line)| line.contains("locked"))
+    );
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    for _ in 0..=MASK_FRAMES {
+        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+        engine.file_io(&Broken, &mut WithFile::default()).unwrap();
+    }
+    assert!(engine.file.is_none());
+}
+
 /// Save in the saving, go back to the title, Load: the slot's 500 ms black over everything, then the page whole,
 /// as it stood at the save.
 #[test]

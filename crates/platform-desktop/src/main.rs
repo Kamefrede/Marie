@@ -143,6 +143,8 @@ struct Loader {
     movies: HashMap<TextureId, Player>,
     /// Every uploaded texture's [`Pixels::name`] and [`Pixels::cell`].
     names: HashMap<TextureId, trace::drawlist::Named>,
+    /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame ends.
+    freed: Vec<(u64, TextureId)>,
 }
 
 impl Loader {
@@ -190,6 +192,7 @@ impl Loader {
             frame: 0,
             movies: HashMap::new(),
             names: HashMap::new(),
+            freed: Vec::new(),
         }
     }
 
@@ -254,6 +257,13 @@ impl Loader {
         for texture in self.residency.fenced(completed) {
             self.movies.remove(&texture);
             self.names.remove(&texture);
+            self.renderer.free(texture);
+        }
+        let (done, drawing) = std::mem::take(&mut self.freed)
+            .into_iter()
+            .partition(|(frame, _)| *frame <= completed);
+        self.freed = drawing;
+        for (_, texture) in done {
             self.renderer.free(texture);
         }
     }
@@ -866,6 +876,14 @@ impl Pictures for Loader {
         self.layer(Job::Story(path.to_owned()))
     }
 
+    fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
+        self.renderer.upload(width, height, rgba)
+    }
+
+    fn free(&mut self, texture: TextureId) {
+        self.freed.push((self.frame, texture));
+    }
+
     fn look_ahead(&mut self, on: bool) {
         if on {
             self.residency.begin_look_ahead();
@@ -943,6 +961,7 @@ fn run(
     let mut frames = frames_csv(out)?;
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
     let mut written = 0;
+    let store = saves::dir::Dir::new(out.join("saves"));
     let end = loop {
         if engine.frame >= max_frames {
             break "frame limit".to_owned();
@@ -962,8 +981,10 @@ fn run(
             }
             break "unanswered choice".to_owned();
         }
+        engine.file_io(&store, &mut loader)?;
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
+        engine.file_io(&store, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
         loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
@@ -1008,10 +1029,7 @@ fn run(
         write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
         write_shots(options, frame, &at_lists, &mut loader.renderer, out)?;
     };
-    let boxes = engine.text_boxes();
-    engine
-        .pages
-        .push((std::mem::take(&mut engine.page), engine.align, boxes));
+    keep_last_page(&mut engine);
     text.pages(&exec, &mut engine.pages)?;
     writer.finish().map_err(|error| error.to_string())?;
     if let Some(recorder) = recorder {
@@ -1491,6 +1509,14 @@ impl Choices {
 }
 
 /// Writes a save to the file in `save_at` once its frame is reached and the engine takes one, then clears it.
+/// Ends the run's text log with the page on show.
+fn keep_last_page(engine: &mut Engine<'_>) {
+    let boxes = engine.text_boxes();
+    engine
+        .pages
+        .push((std::mem::take(&mut engine.page), engine.align, boxes));
+}
+
 fn try_save(engine: &Engine<'_>, save_at: &mut Option<(u64, PathBuf)>) -> Result<(), String> {
     if save_at.as_ref().is_none_or(|(at, _)| engine.frame < *at) || engine.save().is_err() {
         return Ok(());

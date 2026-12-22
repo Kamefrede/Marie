@@ -1,5 +1,5 @@
-//! A save: where the script is and what the screen shows, to bytes and back. The bytes go to the platform; this crate
-//! does no I/O.
+//! A save: where the script is and what the screen shows, to bytes and back. The bytes go to a [`slot::Store`]; the
+//! one that touches files is [`dir::Dir`].
 //!
 //! The format is ours, little-endian and versioned: `MRSV`, a `u32` version, then the fields in [`Save`]'s order.
 //! Strings and lists carry a `u32` length, options a `0`/`1` byte. The screen is kept as the scene commands that build
@@ -7,6 +7,7 @@
 
 use natives::{ChoiceOption, Command, Curve, LayerSource, Record};
 
+pub mod dir;
 pub mod slot;
 
 const MAGIC: &[u8; 4] = b"MRSV";
