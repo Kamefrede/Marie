@@ -50,6 +50,11 @@
 //! Differences are exact but for one: a dest edge within one 1/256 px step ([`SUBPIXEL`]) of the PC's is the same edge,
 //! since the PC's projected edges are snapped to that grid ([`POSITION_TOLERANCE`]). Equal findings on consecutive
 //! frames merge into one span.
+//!
+//! The PC's clock reads whole ms, so a PC value may be marie's at up to 1 ms either side of the frame's time. A
+//! finding whose PC value lies between marie's records one ms before and one ms after (`--times` names both for every
+//! time) is listed in its own class, "within the PC clock's 1 ms", with its count on every run; it still fails the run.
+//! A tween whose every frame is such a finding, all leading one way, is a steady lead, not the clock: ordinary.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -88,7 +93,7 @@ struct Quad {
     texture: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Frame {
     /// Engine time in us.
     us: i64,
@@ -1467,8 +1472,17 @@ fn movie_frame(name: &str) -> Option<(&str, i64)> {
     Some((file, frame.parse().ok()?))
 }
 
-/// What differs between a PC quad and marie's, as finding texts (marie minus PC).
-fn compare(pc: &Quad, marie: &Quad) -> Vec<String> {
+/// The part of a quad a finding is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Dest,
+    Fill,
+    Edge,
+    Other,
+}
+
+/// What differs between a PC quad and marie's, as findings with their texts (marie minus PC).
+fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
     let mut out = Vec::new();
     let same = |a: [f64; 4], b: [f64; 4]| {
         a.iter()
@@ -1494,40 +1508,46 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<String> {
         && !same(a, b)
     {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2], b[3] - a[3]];
-        out.push(format!(
-            "dest {:?} vs PC {:?}: l{:+} t{:+} r{:+} b{:+} px",
-            b, a, d[0], d[1], d[2], d[3]
+        out.push((
+            Field::Dest,
+            format!(
+                "dest {:?} vs PC {:?}: l{:+} t{:+} r{:+} b{:+} px",
+                b, a, d[0], d[1], d[2], d[3]
+            ),
         ));
     }
     if let (Some(a), Some(b)) = (pc.fill, marie.fill)
         && a != b
     {
-        out.push(format!(
-            "fill {b:#010x} vs PC {a:#010x}: {}",
-            channels(a, b)
+        out.push((
+            Field::Fill,
+            format!("fill {b:#010x} vs PC {a:#010x}: {}", channels(a, b)),
         ));
     }
     if let (Some(a), Some(b)) = (pc.edge, marie.edge)
         && a != b
     {
-        out.push(format!(
-            "edge {b:#010x} vs PC {a:#010x}: {}",
-            channels(a, b)
+        out.push((
+            Field::Edge,
+            format!("edge {b:#010x} vs PC {a:#010x}: {}", channels(a, b)),
         ));
     }
     if let (Some(a), Some(b)) = (pc.blend, marie.blend)
         && a != b
     {
-        out.push(format!("blend {b:?} vs PC {a:?}"));
+        out.push((Field::Other, format!("blend {b:?} vs PC {a:?}")));
     }
     if let (Some(a), Some(b)) = (&pc.texture, &marie.texture)
         && a != b
     {
         match (movie_frame(a), movie_frame(b)) {
             (Some((pc_file, pc_frame)), Some((file, frame))) if pc_file == file => {
-                out.push(format!("movie frame marie minus PC {:+}", frame - pc_frame));
+                out.push((
+                    Field::Other,
+                    format!("movie frame marie minus PC {:+}", frame - pc_frame),
+                ));
             }
-            _ => out.push(format!("texture {b} vs PC {a}")),
+            _ => out.push((Field::Other, format!("texture {b} vs PC {a}"))),
         }
     }
     out
@@ -1570,8 +1590,15 @@ fn nearest(candidates: &[(usize, &Quad)], quad: &Quad) -> Option<usize> {
     closest.or_else(|| (!candidates.is_empty()).then_some(0))
 }
 
-/// Per-frame finding texts, each keyed by the quad it is about (kind and index within its kind).
-fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
+/// A frame's pairing: a PC quad and marie's it pairs with, named by kind and the PC quad's index within that kind, or
+/// a finding about quads that do not pair.
+enum Paired<'a> {
+    Quads(String, &'a Quad, &'a Quad),
+    Unpaired(String),
+}
+
+/// Pairs a PC frame's quads with marie's record's, in finding order.
+fn pair_frame<'a>(pc: &'a Frame, marie: &'a Frame) -> Vec<Paired<'a>> {
     let mut out = Vec::new();
     let kinds = |frame: &Frame| -> Vec<Kind> { frame.quads.iter().map(|quad| quad.kind).collect() };
     let mut by_kind: BTreeMap<Kind, (Vec<&Quad>, Vec<&Quad>)> = BTreeMap::new();
@@ -1581,12 +1608,11 @@ fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
     for quad in &marie.quads {
         by_kind.entry(quad.kind).or_default().1.push(quad);
     }
-    out.extend(
-        marie
-            .unmerged
-            .iter()
-            .map(|file| format!("picture: tiles of {file} do not tile one rect seamlessly")),
-    );
+    out.extend(marie.unmerged.iter().map(|file| {
+        Paired::Unpaired(format!(
+            "picture: tiles of {file} do not tile one rect seamlessly"
+        ))
+    }));
     let mut counts_differ = false;
     for (kind, (pcs, maries)) in &by_kind {
         let name = kind_name(*kind);
@@ -1594,7 +1620,10 @@ fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
         let mut unmatched: Vec<(usize, &Quad)> = pcs.iter().copied().enumerate().collect();
         for theirs in maries {
             let Some(at) = nearest(&unmatched, theirs) else {
-                out.push(format!("{name}: only in marie, {}", describe(theirs)));
+                out.push(Paired::Unpaired(format!(
+                    "{name}: only in marie, {}",
+                    describe(theirs)
+                )));
                 continue;
             };
             let (pc_index, ours) = unmatched.remove(at);
@@ -1603,37 +1632,42 @@ fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
                 (Kind::Picture, Some(texture)) => format!("{name} {pc_index} ({texture})"),
                 _ => format!("{name} {pc_index}"),
             };
-            out.extend(
-                compare(ours, theirs)
-                    .into_iter()
-                    .map(|finding| format!("{quad}: {finding}")),
-            );
+            out.push(Paired::Quads(quad, ours, theirs));
         }
         for (pc_index, ours) in unmatched {
-            out.push(format!(
+            out.push(Paired::Unpaired(format!(
                 "{name} {pc_index}: only on the PC, {}",
                 describe(ours)
-            ));
+            )));
         }
     }
     if !counts_differ && kinds(pc) != kinds(marie) {
-        out.push("order: the kinds are drawn in another sequence".to_owned());
+        out.push(Paired::Unpaired(
+            "order: the kinds are drawn in another sequence".to_owned(),
+        ));
     }
     out
+}
+
+/// Per-frame finding texts, each keyed by the quad it is about (kind and index within its kind).
+#[cfg(test)]
+fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
+    pair_frame(pc, marie)
+        .into_iter()
+        .flat_map(|paired| match paired {
+            Paired::Quads(quad, ours, theirs) => compare(ours, theirs)
+                .into_iter()
+                .map(|(_, finding)| format!("{quad}: {finding}"))
+                .collect(),
+            Paired::Unpaired(finding) => vec![finding],
+        })
+        .collect()
 }
 
 /// Marie's record shown at `us`.
 fn record_at(marie: &[Frame], us: i64) -> Option<&Frame> {
     let at = marie.partition_point(|frame| frame.us <= us);
     at.checked_sub(1).and_then(|at| marie.get(at))
-}
-
-/// A PC frame against marie's record at its aligned time: the gap between the two times, the record's quads and the
-/// differences.
-struct Compared {
-    gap: i64,
-    marie_quads: usize,
-    findings: Vec<String>,
 }
 
 /// The marie time the PC frame at `index`, aligned to `us`, shows its scene pictures at: `us` plus its picture shift
@@ -1650,18 +1684,251 @@ fn picture_us(pc: &[Frame], anchors: &[Anchor], index: usize, us: i64) -> Option
     Some(before_next)
 }
 
-/// Compares the PC frame `ours`, aligned to `us`, with marie's record at `us`, its scene quads with the record at
-/// `picture_us` ([`picture_us`]).
-fn diff_at(ours: &Frame, marie: &[Frame], us: i64, picture_us: Option<i64>) -> Option<Compared> {
-    let page = record_at(marie, us)?;
-    let pictures = picture_us.and_then(|picture_us| record_at(marie, picture_us));
-    let merged = pictures.map(|pictures| on_picture_clock(page, pictures));
-    let theirs = merged.as_ref().unwrap_or(page);
-    Some(Compared {
-        gap: us - page.us,
-        marie_quads: theirs.quads.len(),
-        findings: diff_frame(ours, theirs),
+/// Marie's quads in `record` by the name of the PC quad in `pc` each pairs with ([`pair_frame`]).
+fn named(pc: &Frame, record: Option<Frame>) -> BTreeMap<String, Quad> {
+    record.map_or_else(BTreeMap::new, |record| {
+        pair_frame(pc, &record)
+            .into_iter()
+            .filter_map(|paired| match paired {
+                Paired::Quads(name, _, theirs) => Some((name, theirs.clone())),
+                Paired::Unpaired(_) => None,
+            })
+            .collect()
     })
+}
+
+/// One tick of the PC's clock, in us: it reads whole ms.
+const CLOCK_TICK: i64 = 1000;
+
+/// Marie's record a PC frame aligned to `us` is compared with: the record shown at `us`, its scene quads taken from
+/// the record at `picture_us` ([`picture_us`]). With `exact` only records written at exactly those times count.
+fn shown(marie: &[Frame], us: i64, picture_us: Option<i64>, exact: bool) -> Option<Frame> {
+    let at = |us: i64| record_at(marie, us).filter(|record| !exact || record.us == us);
+    let page = at(us)?;
+    let pictures = picture_us.and_then(at);
+    if exact && picture_us.is_some() && pictures.is_none() {
+        return None;
+    }
+    Some(pictures.map_or_else(|| page.clone(), |pictures| on_picture_clock(page, pictures)))
+}
+
+/// A field's values to weigh against a clock tick: a dest's four edges, a colour's four channels.
+fn values(field: Field, quad: &Quad) -> Option<Vec<f64>> {
+    let channels = |colour: u32| {
+        [24, 16, 8, 0]
+            .map(|shift| f64::from((colour >> shift) & 0xff))
+            .to_vec()
+    };
+    match field {
+        Field::Dest => quad.dest.map(|dest| dest.to_vec()),
+        Field::Fill => quad.fill.map(channels),
+        Field::Edge => quad.edge.map(channels),
+        Field::Other => None,
+    }
+}
+
+/// Where the PC's value of a field sits within marie's one clock tick before and after the frame: `Some(lead)` when
+/// every value lies between the two, both included, `lead` +1 where the PC is on the after side of marie's value at
+/// the frame, -1 on the before side.
+fn within_a_tick(field: Field, pc: &Quad, quads: [&Quad; 3]) -> Option<i8> {
+    let slack = if field == Field::Dest {
+        POSITION_TOLERANCE
+    } else {
+        0.0
+    };
+    let ours = values(field, pc)?;
+    let [before, at, after] = quads.map(|quad| values(field, quad));
+    let (before, at, after) = (before?, at?, after?);
+    let between = ours.iter().enumerate().all(|(i, value)| {
+        *value >= before[i].min(after[i]) - slack && *value <= before[i].max(after[i]) + slack
+    });
+    if !between {
+        return None;
+    }
+    let differing = (0..ours.len()).find(|&i| (ours[i] - at[i]).abs() > slack)?;
+    let toward_after = (ours[differing] - at[differing]) * (after[differing] - before[differing]);
+    Some(if toward_after > 0.0 { 1 } else { -1 })
+}
+
+/// A finding on one compared frame.
+struct Finding {
+    position: usize,
+    us: i64,
+    text: String,
+    /// The PC's value lies within marie's one clock tick before and after ([`within_a_tick`]).
+    within_tick: bool,
+}
+
+/// A frame of a quad's field while marie's value moves: the PC's value is the same, a finding within the PC clock's
+/// tick with its lead, or another finding.
+enum Step {
+    Same,
+    Within(usize, i8),
+    Other,
+}
+
+/// A quad's field over consecutive compared frames: the last frame seen, marie's value there, and the steps of the
+/// tween it is in. A frame is in a tween while marie's value moves: since the frame before, or within its own clock
+/// tick, as every finding within the tick does.
+struct Tween {
+    last: usize,
+    values: Option<Vec<f64>>,
+    steps: Vec<Step>,
+}
+
+impl Tween {
+    /// Adds the frame at `position` to the tween when marie's value moves on from the tween's last frame, else
+    /// settles the tween and starts the next one.
+    fn track(
+        &mut self,
+        position: usize,
+        step: Step,
+        current: Option<Vec<f64>>,
+        findings: &mut [Finding],
+    ) {
+        let follows = self.last + 1 == position;
+        let moving = (follows && self.values != current) || matches!(step, Step::Within(..));
+        if !(moving && follows && !self.steps.is_empty()) {
+            settle(&self.steps, findings);
+            self.steps.clear();
+        }
+        if moving {
+            self.steps.push(step);
+        }
+        self.last = position;
+        self.values = current;
+    }
+}
+
+/// A tween whose every frame is a finding within the clock tick, all with one lead, is not the PC's clock reading
+/// 1 ms off: its findings are ordinary.
+fn settle(steps: &[Step], findings: &mut [Finding]) {
+    let leads: Vec<(usize, i8)> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Within(finding, lead) => Some((*finding, *lead)),
+            _ => None,
+        })
+        .collect();
+    let steady = steps.len() >= 2
+        && leads.len() == steps.len()
+        && leads.iter().all(|(_, lead)| *lead == leads[0].1);
+    if steady {
+        for (finding, _) in leads {
+            findings[finding].within_tick = false;
+        }
+    }
+}
+
+/// The findings of every compared pair, in order, each weighed against marie's records one clock tick before and
+/// after ([`within_a_tick`], [`settle`]); with the time gaps to marie's records, the quad counts and how many frames
+/// differ.
+struct Compared {
+    findings: Vec<Finding>,
+    gaps: Vec<i64>,
+    counts: [usize; 2],
+    frames_differing: usize,
+}
+
+fn findings(
+    pc: &[Frame],
+    marie: &[Frame],
+    anchors: &[Anchor],
+    pairs: &[(usize, i64, String)],
+) -> Compared {
+    let mut out = Compared {
+        findings: Vec::new(),
+        gaps: Vec::new(),
+        counts: [0; 2],
+        frames_differing: 0,
+    };
+    let mut tweens: BTreeMap<String, Tween> = BTreeMap::new();
+    for (position, (index, us, label)) in pairs.iter().enumerate() {
+        let (index, us) = (*index, *us);
+        let ours = &pc[index];
+        let picture = picture_us(pc, anchors, index, us);
+        let (Some(page), Some(theirs)) = (record_at(marie, us), shown(marie, us, picture, false))
+        else {
+            continue;
+        };
+        out.gaps.push(us - page.us);
+        out.counts[0] += ours.quads.len();
+        out.counts[1] += theirs.quads.len();
+        let ticked = |by: i64| shown(marie, us + by, picture.map(|picture| picture + by), true);
+        let (before, after) = (ticked(-CLOCK_TICK), ticked(CLOCK_TICK));
+        let (before, after) = (named(ours, before), named(ours, after));
+        let labelled = |finding: String| {
+            if label.is_empty() {
+                finding
+            } else {
+                format!("[{label}] {finding}")
+            }
+        };
+        let first = out.findings.len();
+        for paired in pair_frame(ours, &theirs) {
+            let (name, pc_quad, marie_quad) = match paired {
+                Paired::Unpaired(finding) => {
+                    out.findings.push(Finding {
+                        position,
+                        us,
+                        text: labelled(finding),
+                        within_tick: false,
+                    });
+                    continue;
+                }
+                Paired::Quads(name, pc_quad, marie_quad) => (name, pc_quad, marie_quad),
+            };
+            let differences = compare(pc_quad, marie_quad);
+            for (field, finding) in &differences {
+                if *field == Field::Other {
+                    out.findings.push(Finding {
+                        position,
+                        us,
+                        text: labelled(format!("{name}: {finding}")),
+                        within_tick: false,
+                    });
+                }
+            }
+            for field in [Field::Dest, Field::Fill, Field::Edge] {
+                let finding = differences.iter().find(|(found, _)| *found == field);
+                let step =
+                    match finding {
+                        None => Step::Same,
+                        Some((_, finding)) => {
+                            let lead = before.get(&name).zip(after.get(&name)).and_then(
+                                |(before, after)| {
+                                    within_a_tick(field, pc_quad, [before, marie_quad, after])
+                                },
+                            );
+                            out.findings.push(Finding {
+                                position,
+                                us,
+                                text: labelled(format!("{name}: {finding}")),
+                                within_tick: lead.is_some(),
+                            });
+                            let at = out.findings.len() - 1;
+                            lead.map_or(Step::Other, |lead| Step::Within(at, lead))
+                        }
+                    };
+                let current = values(field, marie_quad);
+                let tween = tweens
+                    .entry(labelled(format!("{name} {field:?}")))
+                    .or_insert_with(|| Tween {
+                        last: position,
+                        values: current.clone(),
+                        steps: Vec::new(),
+                    });
+                tween.track(position, step, current, &mut out.findings);
+            }
+        }
+        if out.findings.len() > first {
+            out.frames_differing += 1;
+        }
+    }
+    for tween in tweens.values() {
+        settle(&tween.steps, &mut out.findings);
+    }
+    out
 }
 
 /// Whether a quad runs on the scene's picture clock: a picture or movie of the scene's (`data/picture`), or a
@@ -1762,47 +2029,33 @@ fn run(
 ) -> Result<(), String> {
     let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace, partial)?;
     let pairs = aligned(&pc, &marie, &anchors, offset)?;
-    let mut spans: BTreeMap<String, Vec<Span>> = BTreeMap::new();
-    let mut gaps: Vec<i64> = Vec::new();
-    let mut frames_differing = 0;
-    let mut counts = [0usize; 2];
-    for (position, (index, us, label)) in pairs.iter().enumerate() {
-        let (index, us) = (*index, *us);
-        let ours = &pc[index];
-        let Some(Compared {
-            gap,
-            marie_quads,
-            findings,
-        }) = diff_at(ours, &marie, us, picture_us(&pc, &anchors, index, us))
-        else {
-            continue;
-        };
-        gaps.push(gap);
-        counts[0] += ours.quads.len();
-        counts[1] += marie_quads;
-        if !findings.is_empty() {
-            frames_differing += 1;
-        }
-        for finding in findings {
-            let finding = if label.is_empty() {
-                finding
-            } else {
-                format!("[{label}] {finding}")
-            };
-            let list = spans.entry(finding).or_default();
-            match list.last_mut() {
-                Some(span) if span.last + 1 == position => {
-                    span.last_us = us;
-                    span.frames += 1;
-                    span.last = position;
-                }
-                _ => list.push(Span {
-                    first_us: us,
-                    last_us: us,
-                    frames: 1,
-                    last: position,
-                }),
+    let Compared {
+        findings,
+        mut gaps,
+        counts,
+        frames_differing,
+    } = findings(&pc, &marie, &anchors, &pairs);
+    let mut spans: [BTreeMap<String, Vec<Span>>; 2] = Default::default();
+    for Finding {
+        position,
+        us,
+        text,
+        within_tick,
+    } in findings
+    {
+        let list = spans[usize::from(within_tick)].entry(text).or_default();
+        match list.last_mut() {
+            Some(span) if span.last + 1 == position => {
+                span.last_us = us;
+                span.frames += 1;
+                span.last = position;
             }
+            _ => list.push(Span {
+                first_us: us,
+                last_us: us,
+                frames: 1,
+                last: position,
+            }),
         }
     }
     gaps.sort_unstable();
@@ -1839,17 +2092,30 @@ fn run(
         ms_text(gaps.get(gaps.len() / 2).copied().unwrap_or(0)),
         ms_text(gaps.last().copied().unwrap_or(0))
     );
-    let count = write_spans(&mut report, &spans, all);
+    let count = write_spans(&mut report, "difference spans", &spans[0], all);
+    let within = write_spans(
+        &mut report,
+        "within the PC clock's 1 ms (the PC's value lies between marie's 1 ms before and 1 ms after)",
+        &spans[1],
+        all,
+    );
     print!("{report}");
-    if count == 0 {
+    if count == 0 && within == 0 {
         Ok(())
     } else {
-        Err(format!("{count} difference spans"))
+        Err(format!(
+            "{count} difference spans, {within} within the PC clock's 1 ms"
+        ))
     }
 }
 
 /// Lists the difference spans by first time, every one with `all`, else the first [`SHOWN`]; returns how many there are.
-fn write_spans(report: &mut String, spans: &BTreeMap<String, Vec<Span>>, all: bool) -> usize {
+fn write_spans(
+    report: &mut String,
+    heading: &str,
+    spans: &BTreeMap<String, Vec<Span>>,
+    all: bool,
+) -> usize {
     let mut rows: Vec<(&String, &Span)> = spans
         .iter()
         .flat_map(|(finding, list)| list.iter().map(move |span| (finding, span)))
@@ -1857,7 +2123,7 @@ fn write_spans(report: &mut String, spans: &BTreeMap<String, Vec<Span>>, all: bo
     rows.sort_by_key(|(finding, span)| (span.first_us, (*finding).clone()));
     let _ = writeln!(
         report,
-        "difference spans {} (marie ms first..last, frames, finding):",
+        "{heading} {} (marie ms first..last, frames, finding):",
         rows.len()
     );
     let shown = if all { rows.len() } else { SHOWN };
@@ -1961,7 +2227,9 @@ fn times(
 /// Each aligned time once, ascending, as `ms@prev@prevprev` with the PC's two frames before it, fewer where the PC
 /// has fewer, then `@reveal`, the frame's reveal clock, when it has both and the trace logs the clock. A frame whose
 /// pictures run ahead after a resource cache wait names its picture clock's time ([`picture_us`]) too, in
-/// `picture_times`, alone: only its scene quads are compared, and a frame's own time wins where the two meet.
+/// `picture_times`, alone: only its scene quads are compared, and a frame's own time wins where the two meet. Each
+/// time is named again one PC clock tick before and after, its passes moved with it ([`within_a_tick`]); a time named
+/// for itself wins where a tick's lands on it.
 fn paired_times(
     pc: &[Frame],
     aligned: &[(usize, i64, String)],
@@ -1979,11 +2247,23 @@ fn paired_times(
         (us, false, before)
     });
     let picture_times = picture_times.iter().map(|&us| (us, true, Vec::new()));
-    let mut list: Vec<(i64, bool, Vec<i64>)> = frame_times.chain(picture_times).collect();
+    let named: Vec<(i64, bool, Vec<i64>)> = frame_times.chain(picture_times).collect();
+    let ticked = [-CLOCK_TICK, CLOCK_TICK].into_iter().flat_map(|by| {
+        named.iter().map(move |(us, picture, before)| {
+            let before = before.iter().map(|us| (us + by).max(0)).collect();
+            (us + by, *picture, before)
+        })
+    });
+    let mut list: Vec<(i64, bool, bool, Vec<i64>)> = named
+        .iter()
+        .map(|(us, picture, before)| (*us, false, *picture, before.clone()))
+        .chain(ticked.map(|(us, picture, before)| (us, true, picture, before)))
+        .filter(|(us, ..)| *us >= 0)
+        .collect();
     list.sort_unstable();
-    list.dedup_by_key(|(us, _, _)| *us);
+    list.dedup_by_key(|(us, ..)| *us);
     list.into_iter()
-        .map(|(us, _, before)| {
+        .map(|(us, _, _, before)| {
             std::iter::once(us)
                 .chain(before)
                 .map(ms_text)
@@ -2554,8 +2834,8 @@ mod tests {
                 "the frame after _ms_out pairs at its anchor"
             );
             let picture = picture_us(&pc_frames, &anchors, *index, *us);
-            diff_at(&pc_frames[*index], &marie_frames, *us, picture)
-                .map_or_else(Vec::new, |compared| compared.findings)
+            shown(&marie_frames, *us, picture, false)
+                .map_or_else(Vec::new, |theirs| diff_frame(&pc_frames[*index], &theirs))
         };
         let wait = r#"{"ev":"log","text":"ResourceCache_wait 2"}"#;
         assert_eq!(
@@ -2744,7 +3024,9 @@ mod tests {
         ];
         assert_eq!(
             paired_times(&frames, &aligned, &[]),
-            ["5", "16@5", "35@16@5"],
+            [
+                "4", "5", "6", "15@4", "16@5", "17@6", "34@15@4", "35@16@5", "36@17@6"
+            ],
             "each record names the PC's two passes before it, at the PC's own gaps"
         );
     }
@@ -2838,7 +3120,17 @@ mod tests {
         ];
         assert_eq!(
             paired_times(&frames, &aligned, &[]),
-            ["5", "25@3", "125@25@3@123"],
+            [
+                "4",
+                "5",
+                "6",
+                "24@2",
+                "25@3",
+                "26@4",
+                "124@24@2@122",
+                "125@25@3@123",
+                "126@26@4@124"
+            ],
             "a frame with its two passes before names its reveal time, at its gap from the frame"
         );
     }
@@ -3033,7 +3325,10 @@ mod tests {
             blend: None,
             texture: None,
         };
-        assert_eq!(compare(&quad(-0.0), &quad(0.0)), Vec::<String>::new());
+        assert_eq!(
+            compare(&quad(-0.0), &quad(0.0)),
+            Vec::<(Field, String)>::new()
+        );
         assert_eq!(compare(&quad(-0.5), &quad(0.0)).len(), 1);
     }
 
@@ -3050,10 +3345,13 @@ mod tests {
             texture: None,
         };
         let pc = quad(-8.906_25);
-        assert_eq!(compare(&pc, &quad(-8.906_006)), Vec::<String>::new());
+        assert_eq!(
+            compare(&pc, &quad(-8.906_006)),
+            Vec::<(Field, String)>::new()
+        );
         assert_eq!(
             compare(&pc, &quad(-8.906_25 + 1.0 / 256.0)),
-            Vec::<String>::new()
+            Vec::<(Field, String)>::new()
         );
         assert_eq!(compare(&pc, &quad(-8.906_25 + 2.0 / 256.0)).len(), 1);
     }
@@ -3072,7 +3370,7 @@ mod tests {
         let pc = quad([0.0, -120.0, 1280.0, 840.0]);
         assert_eq!(
             compare(&pc, &quad([0.0, -2.667, 1280.0, 722.667])),
-            Vec::<String>::new()
+            Vec::<(Field, String)>::new()
         );
         assert_eq!(compare(&pc, &quad([0.0, 10.0, 1280.0, 720.0])).len(), 1);
     }
@@ -3295,5 +3593,126 @@ mod tests {
         assert_eq!(refused(&pc_boot, &from_boot), None);
         let partial = load(&pc, &marie, Some(&from_save), true).unwrap_or_default();
         assert_eq!(partial.anchors.len(), 1);
+    }
+
+    /// A glyph whose fill alpha is `alpha`, for the clock tick tests.
+    fn glyph(alpha: u32) -> Quad {
+        Quad {
+            kind: Kind::Glyph,
+            dest: Some([10.0, 20.0, 28.0, 39.0]),
+            fill: Some(alpha << 24 | 0x00ff_ffff),
+            edge: None,
+            blend: None,
+            texture: None,
+        }
+    }
+
+    fn frame(us: i64, quad: Quad) -> Frame {
+        Frame {
+            us,
+            quads: vec![quad],
+            ..Frame::default()
+        }
+    }
+
+    /// Marie's records one tick before, at and after each time, a glyph fading in by 2 alpha per ms from 0x10 at
+    /// 100 ms, with a record at 102 ms too.
+    fn fading(times: &[i64]) -> Vec<Frame> {
+        let mut records: Vec<i64> = times
+            .iter()
+            .flat_map(|&us| [us - CLOCK_TICK, us, us + CLOCK_TICK, us + 2 * CLOCK_TICK])
+            .collect();
+        records.sort_unstable();
+        records.dedup();
+        let alpha = |us: i64| u32::try_from(0x10 + 2 * (us - 100_000) / 1000).unwrap_or(0);
+        records
+            .into_iter()
+            .map(|us| frame(us, glyph(alpha(us))))
+            .collect()
+    }
+
+    fn within_and_ordinary(pc: &[Frame], marie: &[Frame]) -> (Vec<String>, Vec<String>) {
+        let pairs: Vec<(usize, i64, String)> = pc
+            .iter()
+            .enumerate()
+            .map(|(index, frame)| (index, frame.us, String::new()))
+            .collect();
+        let Compared { findings, .. } = findings(pc, marie, &[], &pairs);
+        let (within, ordinary): (Vec<Finding>, Vec<Finding>) = findings
+            .into_iter()
+            .partition(|finding| finding.within_tick);
+        let texts = |list: Vec<Finding>| list.into_iter().map(|finding| finding.text).collect();
+        (texts(within), texts(ordinary))
+    }
+
+    /// The PC's clock reads whole ms: a fade's value between marie's 1 ms before and 1 ms after is its own class, a
+    /// value 2 ms on is an ordinary difference.
+    #[test]
+    fn a_value_within_the_pcs_clock_tick_is_its_own_class() {
+        let marie = fading(&[100_000]);
+        let one_ms_on = [frame(100_000, glyph(0x12))];
+        assert_eq!(
+            within_and_ordinary(&one_ms_on, &marie),
+            (
+                vec!["glyph 0: fill 0x10ffffff vs PC 0x12ffffff: a-2 r+0 g+0 b+0".to_owned()],
+                Vec::new()
+            )
+        );
+        let two_ms_on = [frame(100_000, glyph(0x14))];
+        assert_eq!(
+            within_and_ordinary(&two_ms_on, &marie),
+            (
+                Vec::new(),
+                vec!["glyph 0: fill 0x10ffffff vs PC 0x14ffffff: a-4 r+0 g+0 b+0".to_owned()]
+            )
+        );
+    }
+
+    /// An alpha that rounds one step off while marie's value holds still is no clock reading: ordinary.
+    #[test]
+    fn a_rounding_error_no_tick_explains_is_ordinary() {
+        let marie = [99_000, 100_000, 101_000].map(|us| frame(us, glyph(0xff)));
+        let pc = [frame(100_000, glyph(0xfe))];
+        assert_eq!(
+            within_and_ordinary(&pc, &marie),
+            (
+                Vec::new(),
+                vec!["glyph 0: fill 0xffffffff vs PC 0xfeffffff: a+1 r+0 g+0 b+0".to_owned()]
+            )
+        );
+    }
+
+    /// A PC 1 ms ahead on every frame of a tween is a steady lead, not its clock: ordinary. One frame of the tween on
+    /// marie's value keeps the others in the class.
+    #[test]
+    fn a_steady_lead_across_a_tween_is_ordinary() {
+        let times = [100_000, 133_000, 166_000];
+        let marie = fading(&times);
+        let alpha = |us: i64| u32::try_from(0x10 + 2 * (us - 100_000) / 1000).unwrap_or(0);
+        let ahead: Vec<Frame> = times
+            .iter()
+            .map(|&us| frame(us, glyph(alpha(us + CLOCK_TICK))))
+            .collect();
+        let (within, ordinary) = within_and_ordinary(&ahead, &marie);
+        assert_eq!((within.len(), ordinary.len()), (0, 3));
+
+        let mut one_on_time = ahead;
+        one_on_time[1] = frame(133_000, glyph(alpha(133_000)));
+        let (within, ordinary) = within_and_ordinary(&one_on_time, &marie);
+        assert_eq!((within.len(), ordinary.len()), (2, 0));
+    }
+
+    /// A tick's time that lands on a frame's own time gives way to it.
+    #[test]
+    fn a_frames_own_time_wins_over_a_tick() {
+        let frames = [0, 1_000].map(|us| Frame {
+            us,
+            ..Frame::default()
+        });
+        let aligned = [(0, 5_000, String::new()), (1, 6_000, String::new())];
+        assert_eq!(
+            paired_times(&frames, &aligned, &[]),
+            ["4", "5", "6@5", "7@6"]
+        );
     }
 }

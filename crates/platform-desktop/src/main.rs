@@ -17,7 +17,8 @@
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
-//! `--drawlist <file> --at-ms <times>` writes the draw list at each engine time in the PC recorder's `dl_quad` and
+//! `--drawlist <file> --at-ms <times>` (or `--at-ms-file <file>`, the same list in a file: a list past 128 KiB, one
+//! argument's limit on Linux) writes the draw list at each engine time in the PC recorder's `dl_quad` and
 //! `dl_frame` records (research/drawlist.md), with every picture load finished on the frame that asks for it so the
 //! same time gives the same list on every run; the run stops after the last time. With `--at-shots` each time's list is
 //! also drawn and written as `at-<us>.ppm`, the frame at that exact engine time; the run then draws every frame on the
@@ -1454,7 +1455,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]> [--at-shots]] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1535,6 +1536,13 @@ fn cli(mut args: &[String]) -> Result<(), String> {
             }
             [flag, path, at, times, rest @ ..] if flag == "--drawlist" && at == "--at-ms" => {
                 options.drawlist = Some((PathBuf::from(path), drawlist::parse_times(times)?));
+                args = rest;
+            }
+            [flag, path, at, file, rest @ ..] if flag == "--drawlist" && at == "--at-ms-file" => {
+                let times = std::fs::read_to_string(file)
+                    .map_err(|error| format!("--at-ms-file {file}: {error}"))?;
+                options.drawlist =
+                    Some((PathBuf::from(path), drawlist::parse_times(times.trim())?));
                 args = rest;
             }
             [flag, path, rest @ ..] if flag == "--load" => {
