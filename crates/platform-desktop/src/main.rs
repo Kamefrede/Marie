@@ -983,14 +983,13 @@ fn run(
             break "unanswered choice".to_owned();
         }
         capture_and_file_io(&mut engine, &mut store, &mut loader)?;
-        engine.voice = sound.voice();
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
         engine.file_io(&mut store, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
         loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
-        sound.frame(frame, std::mem::take(&mut engine.audio))?;
+        engine.voice = sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
         let scene_quads = display_quads(&list);
         let window_quads = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;

@@ -46,7 +46,7 @@ impl System {
         }
         let mut out = MAGIC.to_vec();
         out.extend(VERSION.to_le_bytes());
-        let sections = [(GLOBALS, globals.as_slice())].into_iter().chain(
+        let sections = std::iter::once((GLOBALS, globals.as_slice())).chain(
             self.unknown
                 .iter()
                 .map(|(name, body)| (name.as_str(), body.as_slice())),
@@ -107,7 +107,8 @@ pub fn load(store: &mut impl Store) -> Result<Found, String> {
         Ok(system) => return Ok(Found::Read(system)),
         Err(error) => error,
     };
-    let set_aside = (1..)
+    // One more name than the store holds always leaves one free.
+    let set_aside = (1..=names.len() + 1)
         .map(|number| format!("system-damaged-{number}.msy"))
         .find(|name| !names.contains(name))
         .ok_or("no name left to set the damaged system file aside")?;

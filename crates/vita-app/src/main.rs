@@ -1608,6 +1608,23 @@ mod vita {
         }
     }
 
+    /// Hands the frame's sound commands to the mixer, and tells the engine whether the voice channel sounds for the
+    /// next step: a voice still to open counts as sounding. Without sound the commands go and no voice sounds.
+    fn hand_sound(
+        sound: Option<&crate::sound::Sound>,
+        engine: &mut Engine,
+        frame: u64,
+    ) -> Result<(), String> {
+        let audio = std::mem::take(&mut engine.audio);
+        let Some(sound) = sound else {
+            return Ok(());
+        };
+        let frame = u32::try_from(frame).map_err(|error| error.to_string())?;
+        sound.play(frame, audio);
+        engine.voice = sound.voice();
+        Ok(())
+    }
+
     /// Loads `global.dat` (a PC global save) into the script's globals; a first boot has none.
     fn load_global(engine: &mut Engine) -> Result<(), String> {
         let path = format!("{DIR}/global.dat");
@@ -1899,7 +1916,6 @@ mod vita {
             }
             capture_and_file_io(&mut engine, &mut store, &mut loader)?;
             loader.load_us = 0;
-            engine.voice = sound.as_ref().is_some_and(crate::sound::Sound::voice);
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
             engine.file_io(&mut store, &mut loader)?;
@@ -1909,11 +1925,7 @@ mod vita {
             loader.play_movies(&engine.scene, frame, &mut movies)?;
             let stepped = process_time_us();
             worked = stepped - started;
-            let audio = std::mem::take(&mut engine.audio);
-            if let Some(sound) = &sound {
-                let frame = u32::try_from(frame).map_err(|error| error.to_string())?;
-                sound.play(frame, audio);
-            }
+            hand_sound(sound.as_ref(), &mut engine, frame)?;
             text.typeset(&exec, &engine)?;
             let typeset = process_time_us();
             if draw {

@@ -92,8 +92,9 @@ impl Sound {
         })
     }
 
-    /// Applies `commands`, then mixes one frame of output into the WAV.
-    pub fn frame(&mut self, frame: u64, commands: Vec<Audio>) -> Result<(), String> {
+    /// Applies `commands`, then mixes one frame of output into the WAV. Returns whether the voice channel still sounds,
+    /// for the next step: the mixer runs one frame per engine frame, so the answer is the same on every run.
+    pub fn frame(&mut self, frame: u64, commands: Vec<Audio>) -> Result<bool, String> {
         for command in commands {
             self.apply(frame, command)?;
         }
@@ -115,7 +116,7 @@ impl Sound {
             .write_all(&bytes)
             .map_err(|error| error.to_string())?;
         self.frames += FRAMES_PER_FRAME as u64;
-        Ok(())
+        Ok(self.feeder.sounds(Channel::Voice))
     }
 
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
@@ -267,11 +268,6 @@ impl Sound {
                 }
             }
         }
-    }
-
-    /// Whether the voice channel sounds. The mixer runs one frame per engine frame, so the answer is the same on every run.
-    pub fn voice(&self) -> bool {
-        self.feeder.sounds(Channel::Voice)
     }
 
     /// Finishes the WAV header and prints the run's sound summary.

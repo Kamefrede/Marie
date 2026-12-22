@@ -777,6 +777,10 @@ const TITLE_PROMPT: u64 = 0x6ae4_28f9_9475_eedc;
 /// box's 500 ms close and a frame, then `App_EndModal 0` 495 ms on).
 const QUIT_FADE: Micros = 500_000;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the engine's flags stand apart: a thumbnail's request, a return's two stages, auto, the voice and the system file's write"
+)]
 pub struct Engine<'a> {
     exec: &'a Exec,
     vm: Vm<'a>,
@@ -1475,6 +1479,11 @@ impl<'a> Engine<'a> {
             self.advance();
             return Ok(());
         }
+        self.title_input(input, sink)
+    }
+
+    /// The title screen's own input, once it is ready: hover, taps, the focus's moves and its buttons.
+    fn title_input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
         let time = frame_time(self.frame);
         self.first_focus(time, sink);
         let Some(title) = self.title.as_mut().filter(|title| title.ready(time)) else {
