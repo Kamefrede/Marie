@@ -41,6 +41,7 @@ pub fn play(screen: &Screen, seconds: f32) -> Vec<Placed<'_>> {
         all: &screen.nodes,
         states: Vec::new(),
         state: &state,
+        value: &|_| None,
         placed: Vec::new(),
     };
     walk.nodes(&screen.nodes, Transform::IDENTITY, 1.0, seconds);
@@ -53,10 +54,22 @@ pub fn play(screen: &Screen, seconds: f32) -> Vec<Placed<'_>> {
 /// read as the moment the state group shows; not traced on the PC).
 #[must_use]
 pub fn resolve(screen: &Screen, state: impl Fn(&str) -> (&'static str, f32)) -> Vec<Placed<'_>> {
+    resolve_sliders(screen, state, |_| None)
+}
+
+/// What `screen` shows as [`resolve`] does, each `ui:scrollbar` with its `slider-normal` knob centred at the place of
+/// `value(slider id)`, held in the slider's range. A slider with no value draws no knob.
+#[must_use]
+pub fn resolve_sliders(
+    screen: &Screen,
+    state: impl Fn(&str) -> (&'static str, f32),
+    value: impl Fn(&str) -> Option<f32>,
+) -> Vec<Placed<'_>> {
     let mut walk = Walk {
         all: &screen.nodes,
         states: Vec::new(),
         state: &state,
+        value: &value,
         placed: Vec::new(),
     };
     walk.collect_states(&screen.nodes);
@@ -140,6 +153,8 @@ struct Walk<'s, 'a, F> {
     /// The ids a button state names: drawn only by their button.
     states: Vec<&'a str>,
     state: &'s F,
+    /// A slider's value by its id.
+    value: &'s dyn Fn(&str) -> Option<f32>,
     placed: Vec<Placed<'a>>,
 }
 
@@ -150,6 +165,9 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 Kind::Button { states, .. } => self
                     .states
                     .extend(states.iter().filter_map(|(_, href)| href.strip_prefix('#'))),
+                Kind::Scrollbar { knobs, .. } => self
+                    .states
+                    .extend(knobs.iter().map(|(_, href)| href.trim_start_matches('#'))),
                 Kind::Group { children, .. } => self.collect_states(children),
                 _ => {}
             }
@@ -263,8 +281,40 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             | Kind::Opacity(_)
             | Kind::Translate { .. }
             | Kind::Audio(_)
-            | Kind::Custom { .. }
-            | Kind::Scrollbar { .. } => {}
+            | Kind::Custom { .. } => {}
+            Kind::Scrollbar {
+                rect: [x, y, width, height],
+                min,
+                max,
+                bar,
+                knobs,
+                ..
+            } => {
+                let Some(value) = node.id.as_deref().and_then(self.value) else {
+                    return;
+                };
+                let Some(used) = knobs
+                    .iter()
+                    .find(|(name, _)| *name == "slider-normal")
+                    .and_then(|(_, href)| find(all, href.trim_start_matches('#')))
+                else {
+                    return;
+                };
+                let along = if max > min {
+                    ((value - min) / (max - min)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let centre = Transform {
+                    scale: [1.0; 2],
+                    offset: [along.mul_add(width - bar, x + bar / 2.0), y + height / 2.0],
+                };
+                let first = self.placed.len();
+                self.node(used, then(at, centre), opacity, clock);
+                for placed in &mut self.placed[first..] {
+                    placed.button = node.id.as_deref();
+                }
+            }
             Kind::Button { states, .. } => {
                 let (wanted, since) = (self.state)(node.id.as_deref().unwrap_or_default());
                 let shown = states
@@ -407,7 +457,7 @@ const fn apply(transform: Transform, [x, y]: [f32; 2]) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paint, Placed, play, resolve};
+    use super::{Paint, Placed, play, resolve, resolve_sliders};
 
     const SCREEN: &str = "<svg width='640px' height='360px'>
         <g transform='scale(0.5)'>
@@ -438,6 +488,35 @@ mod tests {
           <ui:button id='a_btn' x='0' y='0' width='8' height='8' off_focus='#a_focus' off_over='#a_over'/>
         </g>
         </svg>";
+
+    /// A slider's knob, loose in the page and centred on 0,0, leaves the page's corner and centres on the value's place:
+    /// the knob's centre runs from half a knob inside the left end to half a knob inside the right.
+    #[test]
+    fn a_slider_draws_its_knob_at_its_value_and_never_at_the_corner() {
+        let screen = format::screen::parse(
+            "<svg width='640px' height='360px'><g transform='scale(0.5)'>
+            <defs><image id='knob' x='-10' y='-10' width='20' height='20' xlink:href='./knob.png'/></defs>
+            <use id='v_knob_normal' xlink:href='#knob'/>
+            <ui:scrollbar id='v_vol' x='100' y='200' width='420' height='40' min='0' max='100' page='10' bar='20'
+              slider-normal='v_knob_normal'/>
+            </g></svg>",
+        )
+        .unwrap();
+        assert_eq!(resolve(&screen, |_| ("off", 0.0)), []);
+        let knob = |value| {
+            resolve_sliders(
+                &screen,
+                |_| ("off", 0.0),
+                |id| (id == "v_vol").then_some(value),
+            )
+            .into_iter()
+            .map(|placed| (placed.rect, placed.button))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(knob(0.0), [([50.0, 105.0, 60.0, 115.0], Some("v_vol"))]);
+        assert_eq!(knob(50.0), [([150.0, 105.0, 160.0, 115.0], Some("v_vol"))]);
+        assert_eq!(knob(250.0), [([250.0, 105.0, 260.0, 115.0], Some("v_vol"))]);
+    }
 
     #[test]
     fn a_button_shows_its_state_group_through_the_scale_wrapper() {

@@ -36,6 +36,38 @@ const DEFAULTS: [(&str, &str); 25] = [
     ("SystemVoice", "0"),
 ];
 
+/// The voice page's 27 boxes, `chara01_chk` on, by ours: the PC keeps each in a script global `g_cv<nn>` whose
+/// values are unread. Each is on until the player turns it off.
+pub const CHARAS: [&str; 27] = [
+    "Voice/CHARA01",
+    "Voice/CHARA02",
+    "Voice/CHARA03",
+    "Voice/CHARA04",
+    "Voice/CHARA05",
+    "Voice/CHARA06",
+    "Voice/CHARA07",
+    "Voice/CHARA08",
+    "Voice/CHARA09",
+    "Voice/CHARA10",
+    "Voice/CHARA11",
+    "Voice/CHARA12",
+    "Voice/CHARA13",
+    "Voice/CHARA14",
+    "Voice/CHARA15",
+    "Voice/CHARA16",
+    "Voice/CHARA17",
+    "Voice/CHARA18",
+    "Voice/CHARA19",
+    "Voice/CHARA20",
+    "Voice/CHARA21",
+    "Voice/CHARA22",
+    "Voice/CHARA23",
+    "Voice/CHARA24",
+    "Voice/CHARA25",
+    "Voice/CHARA26",
+    "Voice/CHARA27",
+];
+
 /// Item `key`'s value: the player's, else the default; an unknown key reads empty.
 #[must_use]
 pub fn get<'s>(system: &'s System, key: &str) -> &'s str {
@@ -50,6 +82,7 @@ pub fn get<'s>(system: &'s System, key: &str) -> &'s str {
                 .find(|(each, _)| *each == key)
                 .map(|(_, value)| *value)
         })
+        .or_else(|| CHARAS.contains(&key).then_some("TRUE"))
         .unwrap_or("")
 }
 

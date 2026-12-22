@@ -58,6 +58,15 @@ impl Dialog {
         scene::screen::resolve(&self.screen, state)
     }
 
+    /// What the dialog shows as [`Self::resolve`] does, each slider's knob at `value(slider id)`.
+    pub fn resolve_sliders(
+        &self,
+        state: impl Fn(&str) -> (&'static str, f32),
+        value: impl Fn(&str) -> Option<f32>,
+    ) -> Vec<Placed<'_>> {
+        scene::screen::resolve_sliders(&self.screen, state, value)
+    }
+
     /// The `<image>` or `<rect>` `id`'s place in the root's units: left, top, right, bottom.
     #[must_use]
     pub fn rect(&self, id: &str) -> Option<[f32; 4]> {

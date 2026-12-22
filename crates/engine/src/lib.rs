@@ -1564,6 +1564,14 @@ impl<'a> Engine<'a> {
                 Some(config_screen::Command::Set { key, value }) => {
                     self.set_config(key, value.to_owned());
                 }
+                Some(config_screen::Command::Toggle { key }) => {
+                    let value = if config::flag(&self.run.system, key) {
+                        "FALSE"
+                    } else {
+                        "TRUE"
+                    };
+                    self.set_config(key, value.to_owned());
+                }
                 Some(config_screen::Command::Slide { key, value }) => self.set_config(key, value),
                 Some(config_screen::Command::Close) => self.config = None,
                 None => {}

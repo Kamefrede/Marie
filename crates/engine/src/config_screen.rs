@@ -59,11 +59,28 @@ impl Page {
     }
 }
 
-/// Option `id` (`<item>_<value>_opt`) as the Config item it sets and the value it stores. The game and voice pages'
-/// items are not mapped yet.
+/// Option `id` (`<item>_<value>_opt`) as the Config item it sets and the value it stores.
 fn option(id: &str) -> Option<(&'static str, &'static str)> {
     let item = id.strip_suffix("_opt")?;
     Some(match item {
+        "screen_window" => ("FullScreen", "FALSE"),
+        "screen_full" => ("FullScreen", "TRUE"),
+        // The handler stores `high` as 1 (`0x57db92`, `0x57dbd2`).
+        "cheffect_normal" => ("CharaEffectSkip", "FALSE"),
+        "cheffect_high" => ("CharaEffectSkip", "TRUE"),
+        "cgeffect_normal" => ("CGEffectSkip", "FALSE"),
+        "cgeffect_high" => ("CGEffectSkip", "TRUE"),
+        // Assumed: `normal` shows the window's animation, the default 1; its command map is unread.
+        "mweffect_normal" => ("EnableShowAnimation", "TRUE"),
+        "mweffect_high" => ("EnableShowAnimation", "FALSE"),
+        "aspect_16_9" => ("AspectRatio", "16:9"),
+        "aspect_4_3" => ("AspectRatio", "4:3"),
+        "voicecut_yes" => ("VoiceCut", "TRUE"),
+        "voicecut_no" => ("VoiceCut", "FALSE"),
+        "savecomment_yes" => ("InputComment", "TRUE"),
+        "savecomment_no" => ("InputComment", "FALSE"),
+        "autosave_yes" => ("AutoSave", "TRUE"),
+        "autosave_no" => ("AutoSave", "FALSE"),
         "openface_yes" => ("OpenFace", "TRUE"),
         "openface_no" => ("OpenFace", "FALSE"),
         "autovoice_yes" => ("IsAutoMSG", "TRUE"),
@@ -79,6 +96,16 @@ fn option(id: &str) -> Option<(&'static str, &'static str)> {
         "fadebgm_no" => ("FadeBGM", "FALSE"),
         _ => return None,
     })
+}
+
+/// The voice page's checkbox `id` (`chara<nn>_chk`) as its item: on unless the player turned it off.
+fn chara(id: &str) -> Option<&'static str> {
+    let number: usize = id
+        .strip_prefix("chara")?
+        .strip_suffix("_chk")?
+        .parse()
+        .ok()?;
+    config::CHARAS.get(number.checked_sub(1)?).copied()
 }
 
 /// The Config item slider `id` (`<item>_vol`) sets.
@@ -122,6 +149,10 @@ pub enum Command {
         key: &'static str,
         value: &'static str,
     },
+    /// A voice page item turns over now.
+    Toggle {
+        key: &'static str,
+    },
     /// A slider's item takes `value` now.
     Slide {
         key: &'static str,
@@ -134,6 +165,8 @@ pub struct ConfigScreen {
     pub page: Page,
     /// The page shown before the last tab switch and when the switch started: the two crossfade from there.
     pub switched: Option<(Page, Micros)>,
+    /// The switch waits for the new page's first whole frame: its crossfade starts there.
+    fade_waits: bool,
     frame: Option<Dialog>,
     /// Each page as it loads, kept while the screen is open.
     pages: Vec<(Page, Dialog)>,
@@ -151,6 +184,7 @@ impl ConfigScreen {
         Self {
             page,
             switched: None,
+            fade_waits: false,
             frame: None,
             pages: Vec::new(),
             buttons: Buttons::new([], None, 0),
@@ -212,6 +246,9 @@ impl ConfigScreen {
         if let Some(page) = Page::of_tab(id) {
             return page == self.page;
         }
+        if let Some(key) = chara(id) {
+            return config::flag(system, key);
+        }
         option(id).is_some_and(|(key, value)| config::get(system, key) == value)
     }
 
@@ -263,6 +300,11 @@ impl ConfigScreen {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> Vec<Layer> {
+        if self.fade_waits {
+            if let Some((_, at)) = &mut self.switched {
+                *at = time;
+            }
+        }
         let mut failed = Vec::new();
         match self.load(pictures) {
             Ok(true) => {}
@@ -274,6 +316,13 @@ impl ConfigScreen {
             return self.drawn.clone();
         };
         let frame_placed = frame_dialog.resolve(|id| (self.state(system, id), 0.0));
+        let value = |id: &str| {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a slider's value is at most 100"
+            )]
+            slider(id).map(|key| config::int(system, key) as f32)
+        };
         let (buttons, background): (Vec<_>, Vec<_>) = frame_placed
             .iter()
             .partition(|placed| placed.button.is_some());
@@ -284,7 +333,7 @@ impl ConfigScreen {
                 let dialog = self.dialog(page)?;
                 Some((
                     dialog,
-                    dialog.resolve(|id| (self.state(system, id), 0.0)),
+                    dialog.resolve_sliders(|id| (self.state(system, id), 0.0), value),
                     alpha,
                 ))
             })
@@ -328,6 +377,7 @@ impl ConfigScreen {
         if loading && !self.drawn.is_empty() {
             return self.drawn.clone();
         }
+        self.fade_waits = false;
         self.drawn.clone_from(&layers);
         layers
     }
@@ -361,9 +411,14 @@ impl ConfigScreen {
                 return (None, None);
             }
             self.switched = Some((self.page, time));
+            self.fade_waits = true;
             self.page = page;
             // The PC plays sound 5 only when the switch fails (`0x57f34b`-`0x57f3a4`): a switch is silent.
             return (None, None);
+        }
+        if let Some(key) = chara(id) {
+            // Assumed: a checkbox plays an option's `check`; the voice page's handler is unread.
+            return (Some(SystemSe::Check), Some(Command::Toggle { key }));
         }
         let Some((key, value)) = option(id) else {
             return (None, None);
@@ -401,7 +456,9 @@ mod tests {
                     "<image x='0' y='100' width='1280' height='520' xlink:href='./page.png'/>
                     <ui:button id='skspeed_normal_opt' tabstop='true' x='696' y='461' width='238' height='55' off='#a'/>
                     <ui:button id='skspeed_high_opt' tabstop='true' x='947' y='461' width='238' height='55' off='#a'/>
-                    <ui:scrollbar id='autospeed_vol' tabstop='true' x='100' y='349' width='493' height='36' min='0' max='100' page='10' bar='29'/>"
+                    <ui:scrollbar id='autospeed_vol' tabstop='true' x='100' y='349' width='493' height='36' min='0' max='100' page='10' bar='29' slider-normal='knob'/>
+                    <use id='knob' xlink:href='#a'/>
+                    <ui:button id='chara02_chk' x='50' y='171' width='121' height='151' off='#a'/>"
                 }
                 _ => return Err(format!("no screen {path}")),
             };
@@ -447,12 +504,70 @@ mod tests {
         let system = System::default();
         let mut missing = Vec::new();
         let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
-        assert_eq!(shades(&layers), [0, 1, 2, 3, 3, 3, 3, 3]);
+        // The slider's knob draws once, in the page, at its value, and never at the page's corner.
+        assert_eq!(shades(&layers), [0, 1, 2, 3, 3, 3, 3, 3, 3, 3]);
         assert!(missing.is_empty(), "{missing:?}");
 
         screen.input(1, centre(51.0, 0.0, 286.0, 68.0));
         let loading = screen.draw(1, CROSSFADE * 2, &system, &mut Svg(true), &mut missing);
         assert_eq!(shades(&loading), shades(&layers));
+    }
+
+    /// Every option pair shows its item's value on: the game page's at their defaults, the voice page's boxes on until
+    /// a click turns one off.
+    #[test]
+    fn the_game_and_voice_pages_show_their_values() {
+        let mut system = System::default();
+        let screen = ConfigScreen::new(Page::Game);
+        for (item, on, off) in [
+            ("screen", "window", "full"),
+            ("cheffect", "normal", "high"),
+            ("cgeffect", "normal", "high"),
+            ("mweffect", "normal", "high"),
+            ("aspect", "16_9", "4_3"),
+            ("voicecut", "yes", "no"),
+            ("savecomment", "yes", "no"),
+            ("autosave", "yes", "no"),
+        ] {
+            assert!(
+                screen.checked(&system, &format!("{item}_{on}_opt")),
+                "{item}"
+            );
+            assert!(
+                !screen.checked(&system, &format!("{item}_{off}_opt")),
+                "{item}"
+            );
+        }
+        assert!(screen.checked(&system, "chara01_chk"));
+        assert!(screen.checked(&system, "chara27_chk"));
+
+        let mut screen = ConfigScreen::new(Page::Text);
+        assert!(screen.load(&mut Svg(false)).unwrap());
+        let (sound, command) = screen.input(1, centre(50.0, 171.0, 121.0, 151.0));
+        assert_eq!(sound, Some(SystemSe::Check));
+        assert_eq!(
+            command,
+            Some(Command::Toggle {
+                key: "Voice/CHARA02"
+            })
+        );
+        config::set(&mut system, "Voice/CHARA02", "FALSE".to_owned());
+        assert!(!screen.checked(&system, "chara02_chk"));
+        assert!(screen.checked(&system, "chara01_chk"));
+    }
+
+    /// A page still loading holds the last frame, and its crossfade starts on its own first whole frame.
+    #[test]
+    fn a_crossfade_starts_on_the_new_pages_first_whole_frame() {
+        let mut screen = ConfigScreen::new(Page::Text);
+        let system = System::default();
+        let mut missing = Vec::new();
+        screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
+        screen.input(1_000, centre(51.0, 0.0, 286.0, 68.0));
+        screen.draw(1, 500_000, &system, &mut Svg(true), &mut missing);
+        screen.draw(2, 900_000, &system, &mut Svg(false), &mut missing);
+        assert_eq!(screen.crossfade(900_000), (0.0, Some((Page::Text, 1.0))));
+        assert_eq!(screen.crossfade(900_000 + CROSSFADE), (1.0, None));
     }
 
     /// The display point at the centre of a box at 1280x720 point `x`, `y`, `width` by `height`.
