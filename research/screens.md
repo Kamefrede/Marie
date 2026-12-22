@@ -619,3 +619,28 @@ The plan's Up, Up, Up, Down and Escape (82806-91808) all landed **before** the s
 in the log. So scrolling by keys, wheel and bar, the voice buttons, how it closes and its sounds are **not measured**: the
 next run must wait for `setFocus 4007 MalieSystem_Backlog` (an `on-log` trigger) before its keys. The recorder has no wheel
 input.
+
+## Skip over read pages, from the menu and by Ctrl (screens-11, Wine runs at clock 1)
+
+Evidence: `~/.cache/marie/evidence/screens-11/` (`scripts/plan-read.txt`, `plan-skip.txt`, `plan-ctrl.txt`). The read marks
+came from a read run on a fresh save tree: 18 segment waits and the page waits clicked, then two quick saves (`WM_COMMAND`
+40040). That tree then held `appdata/.../save/read.dat` (absent after a run with no quick save) and `Quick Save 1`/`2`. The
+skip run (menu skip at the first page wait, pointer moved 400 ms before) and the Ctrl run (Ctrl held 40 s real from the first
+page wait) each ran on a copy of it. Times are each run's trace ms.
+
+| Fact | Skip from the menu | Ctrl held |
+|---|---|---|
+| Start | click 29417.7, `App_EndModal 1022` 347 ms later, the next page's music and picture at once | Ctrl down about 27447; the page turns 20 ms later (music open 27467.7) |
+| Pages passed | 5 (541, 696, 420, 459 and 291 letters), 20 segment turns | the same 5 pages, 20 turns |
+| A segment's text | **shown whole at once**: its `text_fade` reaches 1 within 1 ms of `text_range` (every segment of the 20) | the same |
+| Time a segment (`_ms_out` to `_ms_out`) | 36-1608 ms, sum 15,056 ms for 20 (mean 753) | 33-1630 ms, sum 14,712 ms (mean 736) |
+| Where it stops | at the **first unread segment** (page 291's 0-51): `_ms_out` 45093.4, then nothing to the trace's end (98812): no reveal, no page wait call, no further turn | at the same segment (`_ms_out` 42628.0), **although Ctrl was still held** for 25 s more |
+| Sounds | none of its own; the pages' music plays | the same |
+
+The two columns match turn for turn (each pair of segment times within 40 ms), so the per-segment time is the script's own
+work under Wine, not a skip rate: the draw list ran at a median 214 ms a frame in the skip run (75 frames in 15 s). A Windows
+run is needed for the real pace. In this stretch: no transition besides the first page's (its mask ended at 30291, before the
+first turn), no voice, no movie, no timed wait; so skip's effect on fades, movies, voices, waits and effects is **not
+measured** here. The mark skip shows: **unread** (the draw list was off in the Ctrl run, and the skip run's windows were not
+read). With the default config, both skip and Ctrl stop on unread text, and skip on an unread page does nothing at all
+(screens-10).
