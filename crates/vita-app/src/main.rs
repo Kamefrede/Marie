@@ -253,6 +253,8 @@ mod vita {
         slots: HashMap<String, Slot>,
         jobs: mpsc::Sender<Job>,
         done: mpsc::Receiver<(String, Result<Decoded, String>)>,
+        /// Decodes received by [`Loader::receive_movies`], uploaded by the next [`Loader::poll`].
+        finished: Vec<(String, Result<Decoded, String>)>,
         /// Microseconds the frame thread spent making textures in the current frame.
         load_us: u64,
         residency: Residency,
@@ -267,25 +269,35 @@ mod vita {
     }
 
     impl Loader {
-        /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new. None when a
-        /// lookahead asks for a new picture past the budget.
-        fn poll(&mut self, job: Job) -> Option<&Slot> {
-            let started = process_time_us();
+        /// Holds each movie the worker opened for its first frame, every frame: `SceAvPlayer` plays from its open, so
+        /// a movie the lookahead opened must reach [`Loader::open_movies`] before its layer shows. Other results wait
+        /// in `finished` for [`Loader::poll`], which uploads them where it always has: an upload after the engine's
+        /// step made the renderer refuse a capture slot ("sampled before it was drawn", frame-pace-9).
+        fn receive_movies(&mut self) {
             while let Ok((key, decoded)) = self.done.try_recv() {
-                if let Ok(Decoded::Movie(movie, size, length, packets)) = decoded {
-                    let opened_us = process_time_us();
-                    self.opening.insert(
-                        key,
-                        Opening {
-                            movie,
-                            size,
-                            length,
-                            packets,
-                            opened_us,
-                        },
-                    );
+                let Ok(Decoded::Movie(movie, size, length, packets)) = decoded else {
+                    self.finished.push((key, decoded));
                     continue;
-                }
+                };
+                let opened_us = process_time_us();
+                self.opening.insert(
+                    key,
+                    Opening {
+                        movie,
+                        size,
+                        length,
+                        packets,
+                        opened_us,
+                    },
+                );
+            }
+        }
+
+        /// Uploads every finished decode.
+        fn receive(&mut self) {
+            let started = process_time_us();
+            self.receive_movies();
+            for (key, decoded) in std::mem::take(&mut self.finished) {
                 let slot = match decoded.and_then(|decoded| self.upload(&key, decoded)) {
                     Ok(slot) => slot,
                     Err(error) => {
@@ -296,6 +308,12 @@ mod vita {
                 self.slots.insert(key, slot);
             }
             self.load_us += process_time_us() - started;
+        }
+
+        /// Returns `job`'s slot after [`Loader::receive`], queueing it first if it is new. None when a lookahead asks
+        /// for a new picture past the budget.
+        fn poll(&mut self, job: Job) -> Option<&Slot> {
+            self.receive();
             let key = job.key();
             if self.ahead {
                 if !self.residency.admit_ahead(&key, PICTURE_ESTIMATE) {
@@ -373,6 +391,7 @@ mod vita {
             frame: u64,
             movies: &mut Spooled,
         ) -> Result<(), String> {
+            self.receive_movies();
             self.open_movies();
             for (texture, clock, once) in scene.movie_clocks(engine::frame_time(frame)) {
                 let Some(playing) = self.movies.get_mut(&texture) else {
@@ -1210,6 +1229,7 @@ mod vita {
             slots: HashMap::new(),
             jobs,
             done,
+            finished: Vec::new(),
             load_us: 0,
             residency: Residency::new(PICTURE_BUDGET),
             ahead: false,
