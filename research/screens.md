@@ -71,6 +71,72 @@ Script messages 102, 103, 109 and 210 (the brief's list): **unread** here. No sc
 | Music under it | `[SYSTEMBGM] CGMODE=58 SCENEMODE=58`; the title's track fades 300 ms on open | `malie.ini`; `title-flow.md` |
 | Fades | `overlap`, masks `center1`/`center2`, 0.5 s (no `type='system'`) | `exe+0x318c08`, `0x318c70` |
 
+## Extra, read for the build (extra-1, static read of `malie_fabula.exe`, `data4` and kept PC save trees)
+
+Evidence: `~/.cache/marie/evidence/extra-1/` (`svg-inventory.txt`, `csv-shapes.txt`, `fn-strings.txt`, `dis-cgmode.txt`,
+`cgmode-files.txt`, `scripts/`). Addresses are VAs; `.rdata` strings sit at file offset + `0x401000`. Ids and counts only.
+
+### The host and its four tabs
+
+| Fact | Value | Source |
+|---|---|---|
+| Host | `extra/extra.svg` (640×360 root): `tab_{cg,movie,scene,music}_opt` 288×73 at x 49/347/645/943, y 0, each with `on*` looks; `close_btn` 941,672 290×48; 4 empty `ui:include` (`movie scene music cg`) | `svg-inventory.txt` |
+| Opened by | `openDialog` (`0x620350`) takes `extra`, `extra2`, `cg`, `movie`, `scene`, `scenerestore` | `fn-strings.txt` |
+| Page builders | CG `0x5684f0` (`#cg_text`, `thumbnl_%02d`, `diff_%02d`, `percent`, `slider_sb`), movie `0x56d0d0` (`movie_%02d_opt`), scene `0x4f5e30` (`scene_%02d_opt`, `comment`), music `0x4f9040` (`title_%02d_opt`, `t%02d`, `play_chk pause_chk stop_btn sound_vol prev_btn next_btn`) | `fn-strings.txt` |
+| CG tab | `extra/cg.svg` holds only `page` (`ui:custom` 449,671 384×24) and `pageprev_btn`/`pagenext_btn` 25/1214,380 42×62; the tiles are built by the exe from `<image … thumbnl/%s.png>`, locked ones show `./cg_none.png`; the number of tiles a page is **unread** | `svg-inventory.txt`; `exe+0x3187e8` |
+| Movie tab | `extra/movie.svg` (960×540 root): `ui:listbox list` 568,170 1282×717, `column 3 row 3 align horizontal`, 9 `ui:item` 382×217 on a 450×250 pitch; `page_01_opt`, `page_02_opt` 97×97 | `svg-inventory.txt` |
+| Scene tab | `story/story.svg`: `ui:listbox list` 50,86 1181×564, 5 `ui:item` 225×564 on a 239 pitch; `back_btn` 941,672 | `svg-inventory.txt` |
+| Music tab | `extra/music.svg`: 6 buttons (`prev stop play_chk next` 182×50 at y 650, page arrows), 95 `<image>`; the track rows are built (`title_%02d_opt`) | `svg-inventory.txt` |
+
+### The lists (`data4` `data/extra/`, shapes only)
+
+| File | Rows | Columns | Loaded by |
+|---|---|---|---|
+| `cg.csv` | 213 | a constant category word, then 1 to 10 picture variants (69 rows of 1 … 1 of 10): 566 variants | `0x648420` (called at `0x61f595`) |
+| `movie.csv` | 58 | one movie id | `0x66ef90` |
+| `scene.csv` | 14 | a constant word, an id, two picture ids, an order number (1-13, one repeated) | `0x6484c0` (called at `0x61f58b`) |
+| `music.csv` | 1 | 40 track numbers: 1-30, then 51, 52, 54, 53, 31, 55-59 | `0x6483a0` (called at `0x61f59a`) |
+
+`story.csv` (`0x4f2460`, with a `route` column) is not in `data4`'s `extra/`: where it is read from is **unread**.
+
+### What unlocks an entry, and where the PC keeps it
+
+| Fact | Value | Source |
+|---|---|---|
+| One table for CGs and movies | `save\cgmode.dat` beside `global.dat`: `u32` SaveDataCode, `u32` count, then per entry `u32` (byte length \| `0x80000000`), the UTF-16 name with its NUL, `u32` seen. It lists **every** entry, seen or not: 624 = 566 variants + 58 movies | `cgmode-files.txt` (4 kept trees parse to the byte); `0x67f060`, `0x67f150` |
+| The code | differs per save tree (4 values in 4 trees), checked at load (`SaveDataCode Error`) | `cgmode-files.txt`; `0x67f060` |
+| Mark | `0x647d40(name)`: only while `*0x61e910() == 0`; when the name is newly set (`0x67efe0`), the whole file is rewritten at once (`0x67f150`, `wb`) | `dis-cgmode.txt` |
+| Who marks | the `<cg>` tag's `src` (`0x659db0`); a layer's `src` (`0x51d6f0`, after `0x649d50` finds the picture); the movie tag's `src` (`0x64ca30`); the bg and movie handlers via `0x61fcc0` | `fn-strings.txt` |
+| A movie seen by the title | `openDialog("title")` calls `0x571eb0`, which marks `mv_101`. All 4 kept trees hold exactly one seen entry, `mv_101`. Android's rule (`research/feature-gaps.md`: `mv_101` stays locked) is not the PC's | `dis-cgmode.txt`; `cgmode-files.txt` |
+| Seen test | `0x647ed0(name)`: true when the debug flag `0x88f3e8` is set, else the table's bit | `dis-cgmode.txt` |
+| Debug unlock | a tag attribute `extra-debug='true'` (`0x505290`) sets `0x88f3e8`: every entry shows. No script use is **read** | `fn-strings.txt` |
+| CG percent | `0x647cc0`: seen × 100 / total, floored, over every variant of every row; 1 when at least one is seen and the floor is 0 | `dis-cgmode.txt` |
+| Scenes | `scene.dat` (`SCEN`/`ENTR`), appended by `<scene caption>` (row 90); the scene tab's test against it is **unread** | `0x648730` |
+| Music | none of the three music builders (`0x4f9040`, `0x4f9a90`, `0x4f8bb0`) calls the seen test; a track lock, if any, is **unread** | `fn-strings.txt` |
+| The Extra button | `g_ex` in `global.dat` (`research/extra-cgs.md`) | |
+
+**Ours:** two more sections in `system.msy` (`crates/saves/src/system.rs`, which already keeps unknown sections): `seen`, the
+names marked (CG variants and movies, one set as the PC's), and `scenes`, the captions or `scene.csv` rows seen. Only seen names
+are stored; the lists come from the csv files. Written with the system file's other writes, not per mark.
+
+### A PC run with everything unlocked: not started
+
+A run needs three things first: `g_ex` in the global save (`tools global-save` has only `--g-pro`), a `cgmode.dat` with every
+seen word 1 under the tree's own code (the format above makes this a copy with the words flipped), and a `scene.dat` with every
+caption (format in row 90, the captions are game text and must stay out of git).
+
+### The build, one hour a slice, riskiest first
+
+| # | Slice | Reuses |
+|---|---|---|
+| 1 | The PC run above: tools for `g_ex`, `cgmode.dat` and `scene.dat`; each tab opened, its draw list, the fades, a CG opened and closed, a track played | the recorder, `tools global-save` |
+| 2 | `seen` and `scenes` in `system.msy`, marks from `<cg>`, layer `src`, movies and the title; the percent | `saves::system` |
+| 3 | `extra.svg` host with its four tabs and `ui:include` | Config's frame (`config_screen.rs`) |
+| 4 | CG tab: tiles, `cg_none`, pages, `percent`; a CG opened full screen and its variants stepped | `file_screen.rs`'s grid and pages |
+| 5 | Movie tab: the 3×3 `ui:listbox`, two pages, a movie played | the grid; the movie player |
+| 6 | Scene tab: the 5-column list and a replay from its label, back to Extra | the grid; the title's New Game path |
+| 7 | Music tab: rows, play/pause/stop, prev/next, volume | the backlog's scroll; Config's slider |
+
 ## Backlog (`config/backlog.svg`)
 
 | Fact | Value | Source |
