@@ -60,6 +60,12 @@
 //! finding whose PC value lies between marie's records one ms before and one ms after (`--times` names both for every
 //! time) is listed in its own class, "within the PC clock's 1 ms", with its count on every run; it still fails the run.
 //! A tween whose every frame is such a finding, all leading one way, is a steady lead, not the clock: ordinary.
+//!
+//! The PC reads its camera's clock once a frame, between its previous `Present` and its tween pass, so a camera-drawn
+//! quad (marie's scene pictures, movies and transitions) may show the camera up to that window's length behind the
+//! frame's time. A frame whose quads moved since the PC's frame before, where one whole ms in that window puts every
+//! one of its camera-drawn quads on the PC's, lists their position findings in a third class, "within the PC camera's
+//! window", with its count; `--times` names those ms. It still fails the run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -137,6 +143,9 @@ struct Frame {
     /// How far the PC's pictures run ahead of the frame's anchored time after a resource cache wait, in us
     /// ([`PcCalls::picture_shift`]).
     picture_shift: Option<i64>,
+    /// How long before the frame's time the PC's previous `Present` ran, in us: the PC reads its camera's clock
+    /// somewhere in that window, not at the tween pass ([`camera_time`]).
+    camera_window: Option<i64>,
 }
 
 fn hex(value: &Value) -> Option<u32> {
@@ -564,6 +573,8 @@ struct PcCalls {
     /// The time of the last presented frame's tween pass, from its `clock`: a script call after its `Present` reads
     /// that clock.
     last_pass_clock: Option<i64>,
+    /// The last presented frame's `Present` time.
+    last_present: Option<i64>,
     /// Inside a resource cache wait ([`RESOURCE_WAIT`]), which the next call ends.
     loading: bool,
 }
@@ -692,14 +703,27 @@ impl PcCalls {
 
     /// A `Present` at `us`, of a frame whose tween pass ran (or would have) at `pass_clock`. A call before it with no
     /// tween pass between ran on the last frame's clock (window-fade-10: a `_ms_out` after a stalled frame starts its
-    /// segment there), timed as that frame's pass.
-    fn present(&mut self, us: i64, pass_clock: Option<i64>) {
+    /// segment there), timed as that frame's pass. Returns the frame, timed at `frame_us`, with what the calls know of
+    /// it and no quads.
+    fn present(&mut self, us: i64, pass_clock: Option<i64>, frame_us: i64) -> Frame {
         let built = std::mem::take(&mut self.built);
         self.keep(built);
         let timed = self.timed(self.last_pass_clock.unwrap_or(us));
         self.keep(timed);
         self.last_pass_clock = pass_clock;
         self.frames += 1;
+        let window = self
+            .last_present
+            .map(|last| frame_us - last)
+            .filter(|window| *window > 0);
+        self.last_present = Some(us);
+        Frame {
+            us: frame_us,
+            loading: self.loading,
+            picture_shift: self.picture_shift(),
+            camera_window: window,
+            ..Frame::default()
+        }
     }
 }
 
@@ -793,10 +817,10 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
             Some("dl_frame") => {
                 let present = event["ms"].as_i64().unwrap_or(0) * 1000;
                 let pass_clock = micros(&event["clock"]).map(|clock| clock + pass_lag);
-                calls.present(present, pass_clock);
                 let us = updates.remove(&frame).or(pass_clock).unwrap_or(present);
-                let loading = calls.loading || tag_load.loading();
-                frames.push((frame, us, loading, calls.picture_shift()));
+                let mut shell = calls.present(present, pass_clock, us);
+                shell.loading |= tag_load.loading();
+                frames.push((frame, shell));
             }
             _ => {}
         }
@@ -804,7 +828,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     let frames = frames
         .into_iter()
         .zip(reveal_times(&clocks, &segments, pass_lag, &calls))
-        .map(|((frame, us, loading, picture_shift), reveal_us)| {
+        .map(|((frame, shell), reveal_us)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
             let mut movie_names = movies.remove(&frame).unwrap_or_default().into_iter();
@@ -818,14 +842,10 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 )?;
                 Some((draw, pc_filtered(quad, draw, &pictures)))
             });
-            let quads = pc_crossfades(quads, &pictures);
             Frame {
-                us,
                 reveal_us,
-                quads,
-                loading,
-                picture_shift,
-                ..Frame::default()
+                quads: pc_crossfades(quads, &pictures),
+                ..shell
             }
         })
         .collect();
@@ -2381,13 +2401,56 @@ fn within_a_tick(field: Field, pc: &Quad, quads: [&Quad; 3]) -> Option<i8> {
     Some(if toward_after > 0.0 { 1 } else { -1 })
 }
 
+/// The PC reads its camera's clock once a frame, between its previous `Present` and its tween pass, not at the pass
+/// the frame is timed by (layer-camera-9: 0-5 ms behind the pass on all 161 frames of `r_6_6_i`'s turn, zoom and turn
+/// agreeing to 0.00 ms). The time in the frame's [`Frame::camera_window`], on whole ms before `us`, at which marie's
+/// record puts every camera-drawn quad of the frame (marie's [`scene_clocked`] quads) where the PC drew it; `None`
+/// when no one time does, or marie has no record at those times (`--times` names them).
+fn camera_time(pc: &Frame, marie: &[Frame], us: i64, picture_us: Option<i64>) -> Option<i64> {
+    let window = pc.camera_window?;
+    (1..=window / CLOCK_TICK)
+        .map(|back| us - back * CLOCK_TICK)
+        .find(|&at| {
+            let picture_at = picture_us.map(|picture| picture - (us - at));
+            shown(marie, at, picture_at, true).is_some_and(|record| {
+                pair_frame(pc, &record).iter().all(|paired| match paired {
+                    Paired::Quads(_, ours, theirs) => {
+                        !scene_clocked(theirs)
+                            || compare(ours, theirs)
+                                .iter()
+                                .all(|(field, _)| *field != Field::Dest)
+                    }
+                    Paired::Unpaired(_) => true,
+                })
+            })
+        })
+}
+
+/// What a finding reads as: an ordinary difference, a value within the PC clock's tick ([`within_a_tick`]), or a
+/// camera-drawn quad the PC drew at one time in its camera's window ([`camera_time`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Ordinary,
+    Tick,
+    Camera,
+}
+
+impl Class {
+    const fn of(camera: bool, lead: Option<i8>) -> Self {
+        match (camera, lead) {
+            (true, _) => Self::Camera,
+            (false, Some(_)) => Self::Tick,
+            (false, None) => Self::Ordinary,
+        }
+    }
+}
+
 /// A finding on one compared frame.
 struct Finding {
     position: usize,
     us: i64,
     text: String,
-    /// The PC's value lies within marie's one clock tick before and after ([`within_a_tick`]).
-    within_tick: bool,
+    class: Class,
 }
 
 /// A frame of a quad's field while marie's value moves: the PC's value is the same, a finding within the PC clock's
@@ -2446,7 +2509,7 @@ fn settle(steps: &[Step], findings: &mut [Finding]) {
         && leads.iter().all(|(_, lead)| *lead == leads[0].1);
     if steady {
         for (finding, _) in leads {
-            findings[finding].within_tick = false;
+            findings[finding].class = Class::Ordinary;
         }
     }
 }
@@ -2496,6 +2559,9 @@ fn findings(
             }
         };
         let first = out.findings.len();
+        let on_camera_time = index > 0
+            && scene_moves(&pc[index - 1], ours)
+            && camera_time(ours, marie, us, picture).is_some();
         for paired in pair_frame(ours, &theirs) {
             let (name, pc_quad, marie_quad) = match paired {
                 Paired::Unpaired(finding) => {
@@ -2503,7 +2569,7 @@ fn findings(
                         position,
                         us,
                         text: labelled(finding),
-                        within_tick: false,
+                        class: Class::Ordinary,
                     });
                     continue;
                 }
@@ -2516,31 +2582,34 @@ fn findings(
                         position,
                         us,
                         text: labelled(format!("{name}: {finding}")),
-                        within_tick: false,
+                        class: Class::Ordinary,
                     });
                 }
             }
             for field in [Field::Dest, Field::Fill, Field::Edge] {
                 let finding = differences.iter().find(|(found, _)| *found == field);
-                let step =
-                    match finding {
-                        None => Step::Same,
-                        Some((_, finding)) => {
-                            let lead = before.get(&name).zip(after.get(&name)).and_then(
-                                |(before, after)| {
-                                    within_a_tick(field, pc_quad, [before, marie_quad, after])
-                                },
-                            );
-                            out.findings.push(Finding {
-                                position,
-                                us,
-                                text: labelled(format!("{name}: {finding}")),
-                                within_tick: lead.is_some(),
+                let step = match finding {
+                    None => Step::Same,
+                    Some((_, finding)) => {
+                        let camera =
+                            field == Field::Dest && scene_clocked(marie_quad) && on_camera_time;
+                        let lead = before
+                            .get(&name)
+                            .zip(after.get(&name))
+                            .filter(|_| !camera)
+                            .and_then(|(before, after)| {
+                                within_a_tick(field, pc_quad, [before, marie_quad, after])
                             });
-                            let at = out.findings.len() - 1;
-                            lead.map_or(Step::Other, |lead| Step::Within(at, lead))
-                        }
-                    };
+                        out.findings.push(Finding {
+                            position,
+                            us,
+                            text: labelled(format!("{name}: {finding}")),
+                            class: Class::of(camera, lead),
+                        });
+                        let at = out.findings.len() - 1;
+                        lead.map_or(Step::Other, |lead| Step::Within(at, lead))
+                    }
+                };
                 let current = values(field, marie_quad);
                 let tween = tweens
                     .entry(labelled(format!("{name} {field:?}")))
@@ -2675,15 +2744,15 @@ fn run(
         counts,
         frames_differing,
     } = findings(&pc, &marie, &anchors, &pairs);
-    let mut spans: [BTreeMap<String, Vec<Span>>; 2] = Default::default();
+    let mut spans: [BTreeMap<String, Vec<Span>>; 3] = Default::default();
     for Finding {
         position,
         us,
         text,
-        within_tick,
+        class,
     } in findings
     {
-        let list = spans[usize::from(within_tick)].entry(text).or_default();
+        let list = spans[class as usize].entry(text).or_default();
         match list.last_mut() {
             Some(span) if span.last + 1 == position => {
                 span.last_us = us;
@@ -2739,12 +2808,18 @@ fn run(
         &spans[1],
         all,
     );
+    let camera = write_spans(
+        &mut report,
+        "within the PC camera's window (one time between the PC's previous Present and the frame's tween pass puts every camera-drawn quad on the PC's)",
+        &spans[2],
+        all,
+    );
     print!("{report}");
-    if count == 0 && within == 0 {
+    if count == 0 && within == 0 && camera == 0 {
         Ok(())
     } else {
         Err(format!(
-            "{count} difference spans, {within} within the PC clock's 1 ms"
+            "{count} difference spans, {within} within the PC clock's 1 ms, {camera} within the PC camera's window"
         ))
     }
 }
@@ -2859,9 +2934,41 @@ fn times(
         .iter()
         .filter_map(|&(index, us, _)| picture_us(&pc, &anchors, index, us))
         .collect();
-    let list = paired_times(&pc, &aligned, &picture_times);
+    let camera_times: Vec<i64> = aligned
+        .iter()
+        .filter(|&&(index, ..)| index > 0 && scene_moves(&pc[index - 1], &pc[index]))
+        .flat_map(|&(index, us, _)| {
+            let window = pc[index].camera_window.unwrap_or(0);
+            let picture = picture_us(&pc, &anchors, index, us);
+            (1..=window / CLOCK_TICK).flat_map(move |back| {
+                std::iter::once(us - back * CLOCK_TICK)
+                    .chain(picture.map(|picture| picture - back * CLOCK_TICK))
+            })
+        })
+        .collect();
+    let list = paired_times(&pc, &aligned, &picture_times, &camera_times);
     println!("{}", list.join(","));
     Ok(())
+}
+
+/// Whether a quad that may be camera-drawn sits elsewhere in `frame` than in `previous`, the PC frame before: only
+/// then can the time the PC read its camera at ([`camera_time`]) show. The PC's pictures carry no stable name, so
+/// every picture, movie and transition counts.
+fn scene_moves(previous: &Frame, frame: &Frame) -> bool {
+    let places = |frame: &Frame| -> Vec<Option<Vec<f64>>> {
+        frame
+            .quads
+            .iter()
+            .filter(|quad| {
+                matches!(
+                    quad.kind,
+                    Kind::Picture | Kind::Movie | Kind::Transition | Kind::Crossfade
+                )
+            })
+            .map(|quad| values(Field::Dest, quad))
+            .collect()
+    };
+    places(previous) != places(frame)
 }
 
 /// Each aligned time once, ascending, as `ms@prev@prevprev` with the PC's two frames before it, fewer where the PC
@@ -2871,11 +2978,13 @@ fn times(
 /// time is named again one PC clock tick before and after, its passes moved with it ([`within_a_tick`]); a frame's own
 /// time wins where a tick's lands on it. A picture time only needs marie's scene at that time, which no pass or reveal
 /// moves, so a frame's tick wins where it lands on one (window-fade-20: glyphs 56 at 49,424.333 and 25 at 58,107.333
-/// were weighed against a bare picture time's record 1 ms before, its page revealed at another time).
+/// were weighed against a bare picture time's record 1 ms before, its page revealed at another time). The whole ms
+/// in a moving frame's camera window, `camera_times` ([`camera_time`]), are named bare and give way to every other time.
 fn paired_times(
     pc: &[Frame],
     aligned: &[(usize, i64, String)],
     picture_times: &[i64],
+    camera_times: &[i64],
 ) -> Vec<String> {
     let frame_times = aligned.iter().map(|&(index, us, _)| {
         let frame = &pc[index];
@@ -2900,6 +3009,7 @@ fn paired_times(
         .iter()
         .map(|(us, picture, before)| (*us, *picture, false, before.clone()))
         .chain(ticked.map(|(us, picture, before)| (us, picture, true, before)))
+        .chain(camera_times.iter().map(|&us| (us, true, true, Vec::new())))
         .filter(|(us, ..)| *us >= 0)
         .collect();
     list.sort_unstable();
@@ -3949,7 +4059,7 @@ mod tests {
             (2, 35_000, String::new()),
         ];
         assert_eq!(
-            paired_times(&frames, &aligned, &[]),
+            paired_times(&frames, &aligned, &[], &[]),
             [
                 "4", "5", "6", "15@4", "16@5", "17@6", "34@15@4", "35@16@5", "36@17@6"
             ],
@@ -4066,7 +4176,7 @@ mod tests {
             (2, 125_000, String::new()),
         ];
         assert_eq!(
-            paired_times(&frames, &aligned, &[]),
+            paired_times(&frames, &aligned, &[], &[]),
             [
                 "4",
                 "5",
@@ -4904,7 +5014,7 @@ mod tests {
         let Compared { findings, .. } = findings(pc, marie, &[], &pairs);
         let (within, ordinary): (Vec<Finding>, Vec<Finding>) = findings
             .into_iter()
-            .partition(|finding| finding.within_tick);
+            .partition(|finding| finding.class == Class::Tick);
         let texts = |list: Vec<Finding>| list.into_iter().map(|finding| finding.text).collect();
         (texts(within), texts(ordinary))
     }
@@ -4975,7 +5085,7 @@ mod tests {
         });
         let aligned = [(0, 5_000, String::new()), (1, 6_000, String::new())];
         assert_eq!(
-            paired_times(&frames, &aligned, &[]),
+            paired_times(&frames, &aligned, &[], &[]),
             ["4", "5", "6@5", "7@6"]
         );
     }
@@ -4995,7 +5105,7 @@ mod tests {
             (2, 7_000, String::new()),
         ];
         assert_eq!(
-            paired_times(&frames, &aligned, &[8_000]),
+            paired_times(&frames, &aligned, &[8_000], &[]),
             ["4", "5", "6@5", "7@6@5@6.500", "8@7@6@7.500", "9"]
         );
     }
@@ -5030,6 +5140,93 @@ mod tests {
         assert_eq!(
             diff_frame(&pc_frames[1], &alpha[0]),
             ["picture 0 (dzi:end_o.dzi#0): blend [1, 5, 6, 1] vs PC [1, 10, 2, 1]"]
+        );
+    }
+
+    /// A scene picture panned by the camera 1 px right per ms from x 0 at 90 ms, `width` wide.
+    fn panned(name: &str, at_ms: f64, width: f64) -> Quad {
+        let x = at_ms - 90.0;
+        Quad {
+            kind: Kind::Picture,
+            dest: Some([x, 0.0, x + width, 100.0]),
+            fill: Some(0xffff_ffff),
+            edge: None,
+            blend: None,
+            texture: Some(format!("dzi:data/picture/{name}.dzi#0")),
+            filter: None,
+            corners: None,
+            cell: None,
+        }
+    }
+
+    /// Marie's records on every whole ms from 90 to 101 ms: two pictures on one camera.
+    fn panning() -> Vec<Frame> {
+        (90..=101)
+            .map(|ms: i32| Frame {
+                us: i64::from(ms) * 1000,
+                quads: vec![
+                    panned("a", f64::from(ms), 50.0),
+                    panned("b", f64::from(ms), 80.0),
+                ],
+                ..Frame::default()
+            })
+            .collect()
+    }
+
+    /// The classes of the findings for a PC frame at 100 ms whose previous `Present` was 5 ms before, the camera moving
+    /// since the PC's frame before.
+    fn camera_classes(a_ms: f64, b_ms: f64) -> Vec<Class> {
+        let at = |a_ms: f64, b_ms: f64| vec![panned("a", a_ms, 50.0), panned("b", b_ms, 80.0)];
+        let pc = [
+            Frame {
+                us: 95_000,
+                quads: at(91.0, 91.0),
+                ..Frame::default()
+            },
+            Frame {
+                us: 100_000,
+                quads: at(a_ms, b_ms),
+                camera_window: Some(5_000),
+                ..Frame::default()
+            },
+        ];
+        let pairs = [(1, 100_000, String::new())];
+        let Compared { findings, .. } = findings(&pc, &panning(), &[], &pairs);
+        findings.into_iter().map(|finding| finding.class).collect()
+    }
+
+    /// The PC reads its camera's clock between its previous `Present` and its tween pass (layer-camera-9): a quad the
+    /// PC drew 3 ms behind, with the rest of its camera, is in the camera's window. A value between two whole ms (a
+    /// wrong curve, though inside the window's size), two quads needing two times, or a lag past the window stay
+    /// ordinary.
+    #[test]
+    fn one_time_in_the_cameras_window_must_place_every_camera_quad() {
+        assert_eq!(camera_classes(97.0, 97.0), [Class::Camera, Class::Camera]);
+        assert_eq!(
+            camera_classes(97.5, 97.5),
+            [Class::Ordinary, Class::Ordinary]
+        );
+        assert_eq!(
+            camera_classes(97.0, 98.0),
+            [Class::Ordinary, Class::Ordinary]
+        );
+        assert_eq!(
+            camera_classes(94.0, 94.0),
+            [Class::Ordinary, Class::Ordinary]
+        );
+    }
+
+    /// `--times` names the whole ms of a moving frame's camera window, after every other time there.
+    #[test]
+    fn a_moving_frames_camera_window_is_named() {
+        let frames = [0, 1_000].map(|us| Frame {
+            us,
+            ..Frame::default()
+        });
+        let aligned = [(0, 5_000, String::new()), (1, 9_000, String::new())];
+        assert_eq!(
+            paired_times(&frames, &aligned, &[], &[7_000, 6_000]),
+            ["4", "5", "6", "7", "8@7", "9@8", "10@9"]
         );
     }
 }

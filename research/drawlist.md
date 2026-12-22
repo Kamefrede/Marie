@@ -282,6 +282,11 @@ Then two lists, each line `marie ms first..last xN: [label] finding`:
   Glyph lines name the glyph's place on its page.
 - "within the PC clock's 1 ms": a value marie had 1 ms before or after. The PC's clock reads whole ms, so these are
   read as timing, not error, but they still count.
+- "within the PC camera's window": a camera-drawn quad's position (marie's scene pictures, movies and transitions)
+  that marie had at one whole ms between the PC's previous Present and the frame's tween pass, where that one ms puts
+  every camera-drawn quad of the frame on the PC's. The PC reads its camera's clock somewhere in that window, not at the
+  pass (layer-camera-9: 0-5 ms behind on all 161 frames of r_6_6_i's turn, zoom and turn agreeing to 0.00 ms). Only
+  frames whose pictures moved since the PC's frame before are weighed, and `--times` names those ms. They still count.
 
 Read it from the top: the first line of a cause usually explains the ones after. Split by `[label]`: lines under
 `main` and `main@title` are boot and title, not the label. Check each line against "Known differences from the PC"
