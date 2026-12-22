@@ -31,6 +31,64 @@ const PLAY_PASSES: u32 = 8;
 /// `(kind, name)` of a gap.
 type Gap = (String, String);
 
+/// The time an untimed wait stands for on an [`EffectClock`]: longer than any effect fade.
+const BREAK_MS: u64 = 1_000_000;
+/// The fade a played effect gives the one before it (`0x6277d0` -> `0x627850(ch, 0x12c)`).
+const EFFECT_CUT_MS: u64 = 300;
+
+/// One branch's script clock and `<se>` channel, to find a third effect inside a set-aside effect's fade: marie keeps
+/// two effect lanes, the PC a growing list. Waits end at once in the walks, so durations come from the waits:
+/// `loose` counts only key waits as a break (transitions, layer waits and `<ef>` count 0 ms: an upper bound),
+/// `strict` every untimed wait.
+#[derive(Clone, Default)]
+struct EffectClock {
+    loose: u64,
+    strict: u64,
+    sounding: bool,
+    /// The clock readings when the last effect set one aside.
+    aside: Option<(u64, u64)>,
+}
+
+impl EffectClock {
+    fn wait(&mut self, wait: Wait) {
+        match wait {
+            Wait::Time(ms) => {
+                self.loose += u64::from(ms);
+                self.strict += u64::from(ms);
+            }
+            Wait::Key => {
+                self.loose += BREAK_MS;
+                self.strict += BREAK_MS;
+            }
+            _ => self.strict += BREAK_MS,
+        }
+    }
+
+    /// Takes one command. When it sets an effect aside, returns the ms since the set-aside before, `[loose,
+    /// strict]` (`BREAK_MS` when there was none).
+    fn take(&mut self, command: &natives::Command) -> Option<[u64; 2]> {
+        match command {
+            natives::Command::Se { cut_ms, .. } => {
+                let cuts = *cut_ms > 0 && self.sounding;
+                self.sounding = true;
+                if !cuts {
+                    return None;
+                }
+                let since = self.aside.map_or([BREAK_MS; 2], |(loose, strict)| {
+                    [self.loose - loose, self.strict - strict]
+                });
+                self.aside = Some((self.loose, self.strict));
+                Some(since)
+            }
+            natives::Command::SeStop { ms: 0 } => {
+                self.sounding = false;
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Tally {
     /// The label the branch is in now.
@@ -39,6 +97,11 @@ struct Tally {
     entered: Option<String>,
     /// Gap -> label -> count.
     gaps: BTreeMap<Gap, BTreeMap<String, u64>>,
+    /// Label -> effects that crowd a fading effect, `[loose, strict]` (see [`EffectClock`]).
+    crowded: BTreeMap<String, [u64; 2]>,
+    /// Effects set aside, and the shortest loose time between two set-asides.
+    asides: u64,
+    closest: Option<u64>,
 }
 
 impl Sink for Tally {
@@ -78,9 +141,36 @@ enum Next {
     Done(String),
 }
 
-fn step(vm: &mut Vm<'_>, natives: &mut Natives<'_>, tally: &mut Tally, cuts: &mut Cuts) -> Next {
+fn step(
+    vm: &mut Vm<'_>,
+    natives: &mut Natives<'_>,
+    clock: &mut EffectClock,
+    tally: &mut Tally,
+    cuts: &mut Cuts,
+) -> Next {
     let stop = vm.run(natives, tally, 1);
-    natives.commands.clear();
+    for command in natives.commands.drain(..) {
+        let Some(since) = clock.take(&command) else {
+            continue;
+        };
+        tally.asides += 1;
+        if since[0] < BREAK_MS {
+            tally.closest = Some(
+                tally
+                    .closest
+                    .map_or(since[0], |closest| closest.min(since[0])),
+            );
+        }
+        let crowds = since.map(|ms| u64::from(ms < EFFECT_CUT_MS));
+        if crowds.contains(&1) {
+            let counts = tally.crowded.entry(tally.label.clone()).or_default();
+            counts[0] += crowds[0];
+            counts[1] += crowds[1];
+        }
+    }
+    if let Ok(Stop::Wait(wait)) = &stop {
+        clock.wait(*wait);
+    }
     match stop {
         Ok(
             Stop::Budget
@@ -120,6 +210,7 @@ struct Branch<'a> {
     natives: Natives<'a>,
     label: String,
     pass: u32,
+    clock: EffectClock,
 }
 
 fn forks<'a>(branch: &Branch<'a>, picks: &[u32], tally: &mut Tally) -> Vec<Branch<'a>> {
@@ -135,6 +226,7 @@ fn forks<'a>(branch: &Branch<'a>, picks: &[u32], tally: &mut Tally) -> Vec<Branc
                 natives,
                 label: branch.label.clone(),
                 pass: branch.pass,
+                clock: branch.clock.clone(),
             })
         })
         .collect()
@@ -159,7 +251,13 @@ fn walk<'a>(
                 break;
             }
             steps += 1;
-            let next = step(&mut branch.vm, &mut branch.natives, tally, cuts);
+            let next = step(
+                &mut branch.vm,
+                &mut branch.natives,
+                &mut branch.clock,
+                tally,
+                cuts,
+            );
             if let Some(label) = tally.entered.take() {
                 if label != branch.label && cross(&branch, &label) {
                     *cuts.ends.entry("crossed".to_owned()).or_default() += 1;
@@ -245,6 +343,7 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
             natives: Natives::new(&exec, Vec::new()),
             label: label.to_owned(),
             pass: 0,
+            clock: EffectClock::default(),
         };
         walk(first, &exec, &mut all, &mut label_cuts, |_, _| true);
     }
@@ -261,6 +360,7 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
             natives: Natives::new(&exec, Vec::new()),
             label: title::SCENARIO.to_owned(),
             pass: 1,
+            clock: EffectClock::default(),
         };
         walk(first, &exec, &mut play, &mut play_cuts, |branch, label| {
             let states = reached.entry(label.to_owned()).or_default();
@@ -351,6 +451,19 @@ fn render(
             first.join(",")
         );
     }
+    for (walk, tally) in [("all starts", all), ("play walk", play)] {
+        let loose: u64 = tally.crowded.values().map(|counts| counts[0]).sum();
+        let strict: u64 = tally.crowded.values().map(|counts| counts[1]).sum();
+        let labels: Vec<&str> = tally.crowded.keys().map(String::as_str).collect();
+        let _ = writeln!(
+            text,
+            "effects set aside ({walk}): {}, closest two {:?} ms apart (loose); inside a set-aside effect's 300 ms: loose {loose}, strict {strict}, labels {}: {}",
+            tally.asides,
+            tally.closest,
+            labels.len(),
+            labels.join(",")
+        );
+    }
     for (gap, by_label) in &play.gaps {
         if !all.gaps.contains_key(gap) {
             let calls: u64 = by_label.values().sum();
@@ -364,4 +477,38 @@ fn render(
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use natives::{Command, Wait};
+
+    use super::{BREAK_MS, EffectClock};
+
+    fn effect(cut_ms: u32) -> Command {
+        Command::Se {
+            src: "s".to_owned(),
+            volume: 1.0,
+            looping: false,
+            cut_ms,
+            rise_ms: 0,
+        }
+    }
+
+    #[test]
+    fn an_effect_over_a_sounding_one_reports_the_time_since_the_last_set_aside() {
+        let mut clock = EffectClock::default();
+        assert_eq!(clock.take(&effect(300)), None, "nothing sounds yet");
+        assert_eq!(clock.take(&effect(300)), Some([BREAK_MS; 2]));
+        clock.wait(Wait::Time(100));
+        clock.wait(Wait::Transition);
+        assert_eq!(clock.take(&effect(300)), Some([100, 100 + BREAK_MS]));
+        assert_eq!(clock.take(&effect(0)), None, "<se> sets nothing aside");
+        assert_eq!(clock.take(&Command::SeStop { ms: 0 }), None);
+        assert_eq!(
+            clock.take(&effect(300)),
+            None,
+            "the stop left nothing sounding"
+        );
+    }
 }
