@@ -29,7 +29,7 @@ const DECODE_PRIORITY: i32 = 120;
 /// Every file is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
 const CHUNK: u64 = 16 * 1024;
 /// A started file plays once this much is queued, a tenth of a second, and fills on to [`AHEAD`] from there. Holding it
-/// for a whole second started a track 551 ms late in the emulator (evidence frame-pace-16); a tenth decodes in about 6 ms on the Vita.
+/// until the whole second was decoded started every track late by that decode.
 const OPEN_AT: usize = RATE as usize / 10;
 /// The frames a playing channel is kept ahead by.
 const AHEAD: usize = RATE as usize;
