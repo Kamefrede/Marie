@@ -73,6 +73,9 @@ enum Kind {
     Picture,
     Fill,
     Transition,
+    /// A character's picture change (research/layers-and-characters.md): `dest` the area, `fill`'s alpha the progress
+    /// p, `texture` the old and new pictures' files ([`crossfade`]).
+    Crossfade,
     /// An `<ef>` effect pass over the captured screen (`EFFECT_ef` on the PC).
     Effect,
     Movie,
@@ -658,6 +661,7 @@ fn read_pc(path: &Path) -> Result<PcRun, String> {
 fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     let mut glyph_quads: BTreeMap<(i64, i64), Value> = BTreeMap::new();
     let mut windows: BTreeMap<String, Value> = BTreeMap::new();
+    let mut pictures: BTreeMap<String, String> = BTreeMap::new();
     let mut transforms: BTreeMap<i64, Transform> = BTreeMap::new();
     let mut draws: BTreeMap<i64, Vec<(Value, Option<u32>)>> = BTreeMap::new();
     let mut movies: BTreeMap<i64, Vec<String>> = BTreeMap::new();
@@ -697,6 +701,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                     transforms.insert(id, matrices);
                 }
             }
+            Some("dl_picture") => pictures.extend(picture_name(&event)),
             Some("dl_window") => {
                 windows.insert(event["window"].as_str().unwrap_or("").to_owned(), event);
             }
@@ -732,18 +737,17 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
             let mut movie_names = movies.remove(&frame).unwrap_or_default().into_iter();
-            let quads = list
-                .iter()
-                .filter_map(|(draw, window_fill)| {
-                    pc_quad(
-                        draw,
-                        *window_fill,
-                        draw["xform"].as_i64().and_then(|id| transforms.get(&id)),
-                        || movie_names.next(),
-                        |order| glyph_quads.get(&(frame, order)),
-                    )
-                })
-                .collect();
+            let quads = list.iter().filter_map(|(draw, window_fill)| {
+                let quad = pc_quad(
+                    draw,
+                    *window_fill,
+                    draw["xform"].as_i64().and_then(|id| transforms.get(&id)),
+                    || movie_names.next(),
+                    |order| glyph_quads.get(&(frame, order)),
+                )?;
+                Some((draw, quad))
+            });
+            let quads = pc_crossfades(quads, &pictures);
             Frame {
                 us,
                 reveal_us,
@@ -755,6 +759,81 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
         })
         .collect();
     (frames, calls.calls)
+}
+
+/// A `dl_picture` line's texture and the picture file it holds.
+fn picture_name(event: &Value) -> Option<(String, String)> {
+    Some((
+        event["tex"].as_str()?.to_owned(),
+        event["name"].as_str()?.to_owned(),
+    ))
+}
+
+/// A draw's part in an `OL3D` window's crossfade (exe `0x51e250`, research/layers-and-characters.md), by its class or
+/// the callback's return address in its stack: the old pictures drawn onto the screen at their own alpha, the new
+/// pictures drawn into slot `OL3D_0$`, and that slot's quad over the area at p.
+#[derive(Clone, Copy)]
+enum Ol3d {
+    Old,
+    New,
+    Progress,
+}
+
+const OL3D_OLD: &str = "0x51eada";
+const OL3D_NEW: &str = "0x51eb81";
+
+fn ol3d_role(draw: &Value) -> Option<Ol3d> {
+    if draw["class"] == "OL3D" && draw["call"] == "dpup" {
+        return Some(Ol3d::Progress);
+    }
+    let stack = draw["stack"].as_array()?;
+    let calls = |address: &str| stack.iter().any(|at| at == address);
+    if calls(OL3D_OLD) {
+        Some(Ol3d::Old)
+    } else if calls(OL3D_NEW) {
+        Some(Ol3d::New)
+    } else {
+        None
+    }
+}
+
+/// A PC frame's quads with each `OL3D` window's old pictures, new pictures and slot quad folded into its [`crossfade`]
+/// at the slot quad's place. A picture is weighted by its own alpha and the slot quad's p: the old shows at
+/// (1 - p) x its alpha, the new at p x its alpha.
+/// `pictures` names each texture, from the trace's `dl_picture` lines.
+fn pc_crossfades<'a>(
+    drawn: impl Iterator<Item = (&'a Value, Quad)>,
+    pictures: &BTreeMap<String, String>,
+) -> Vec<Quad> {
+    let mut out = Vec::new();
+    let (mut old, mut new) = (None, None);
+    for (draw, quad) in drawn {
+        let file = draw["tex"]
+            .as_str()
+            .and_then(|tex| pictures.get(tex))
+            .map(|name| name.replace('\\', "/"));
+        match ol3d_role(draw) {
+            None => out.push(quad),
+            Some(Ol3d::Old) => old = Some((quad, file)),
+            Some(Ol3d::New) => new = Some((quad, file)),
+            Some(Ol3d::Progress) => {
+                let progress = quad.fill.map_or(0, |fill| fill >> 24);
+                let faded = |(picture, file): (Quad, Option<String>), weight: u32| {
+                    let alpha = picture.fill.map_or(0xff, |fill| fill >> 24);
+                    Faded {
+                        picture,
+                        file,
+                        weight: alpha * weight / 0xff,
+                    }
+                };
+                let old = old.take().map(|side| faded(side, 0xff - progress));
+                let new = new.take().map(|side| faded(side, progress));
+                out.extend(crossfade(old, new, progress, quad.dest));
+            }
+        }
+    }
+    out.extend(old.into_iter().chain(new).map(|(quad, _)| quad));
+    out
 }
 
 /// A `tween_tick`'s tweener base and its update time, base + now, in us.
@@ -997,6 +1076,45 @@ fn pc_quad<'a>(
     })
 }
 
+/// One side of a character's crossfade: the picture and the weight, a byte, it reaches the screen with.
+struct Faded {
+    picture: Quad,
+    /// The picture's file, `data/...`.
+    file: Option<String>,
+    weight: u32,
+}
+
+/// A character's crossfade as one quad, the same on both sides: the screen shows (1 - p) x (under + old) +
+/// p x (under + new) over `area` (research/layers-and-characters.md). With both pictures showing it is a
+/// [`Kind::Crossfade`]; with one, or one at weight 0, that picture at its weight, which is what the screen shows.
+fn crossfade(
+    old: Option<Faded>,
+    new: Option<Faded>,
+    progress: u32,
+    area: Option<[f64; 4]>,
+) -> Option<Quad> {
+    let showing = |side: Option<Faded>| side.filter(|side| side.weight > 0);
+    let at_weight = |side: Faded| Quad {
+        fill: Some(side.weight << 24 | side.picture.fill.unwrap_or(0xffff_ffff) & 0x00ff_ffff),
+        ..side.picture
+    };
+    match (showing(old), showing(new)) {
+        (Some(old), Some(new)) => {
+            let file = |side: &Faded| side.file.clone().unwrap_or_else(|| "?".to_owned());
+            Some(Quad {
+                kind: Kind::Crossfade,
+                dest: area,
+                fill: Some(progress << 24 | 0x00ff_ffff),
+                edge: None,
+                blend: None,
+                texture: Some(format!("old {} new {}", file(&old), file(&new))),
+            })
+        }
+        (Some(side), None) | (None, Some(side)) => Some(at_weight(side)),
+        (None, None) => None,
+    }
+}
+
 fn marie_kind(texture: &str) -> Kind {
     if texture == "capture:1" {
         return Kind::Effect;
@@ -1042,11 +1160,27 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                 let mut edge: Option<u32> = None;
                 let mut drawn: Vec<Value> = std::mem::take(&mut quads);
                 drawn.sort_by_key(|quad| quad["order"].as_i64());
+                let mut slots: BTreeMap<String, Vec<Quad>> = BTreeMap::new();
                 for (index, quad) in drawn.iter().enumerate() {
-                    if quad["target"].as_str() != Some("display") {
+                    let target = quad["target"].as_str().unwrap_or("");
+                    if crossfade_slot(target) {
+                        slots
+                            .entry(target.to_owned())
+                            .or_default()
+                            .push(marie_quad(quad));
+                        continue;
+                    }
+                    if target != "display" {
                         continue;
                     }
                     let texture = quad["texture"].as_str().unwrap_or("").to_owned();
+                    if crossfade_slot(&texture) {
+                        let pictures = slots.remove(&texture).unwrap_or_default();
+                        frame
+                            .quads
+                            .extend(marie_crossfade(pictures, floats::<4>(&quad["dest"])));
+                        continue;
+                    }
                     let kind = marie_kind(&texture);
                     let fill = hex(&quad["fill"]);
                     let mut dest = floats::<4>(&quad["dest"]);
@@ -1086,6 +1220,52 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
         }
     }
     Ok(frames)
+}
+
+/// Marie's crossfades fill capture slots 2 and up; 0 and 1 hold the screen captures of transitions and effects.
+fn crossfade_slot(name: &str) -> bool {
+    name.strip_prefix("capture:")
+        .and_then(|slot| slot.parse::<u32>().ok())
+        .is_some_and(|slot| slot >= 2)
+}
+
+fn marie_quad(quad: &Value) -> Quad {
+    let texture = quad["texture"].as_str().unwrap_or("").to_owned();
+    Quad {
+        kind: marie_kind(&texture),
+        dest: floats::<4>(&quad["dest"]),
+        fill: hex(&quad["fill"]),
+        edge: None,
+        blend: blend(&quad["blend"]),
+        texture: Some(texture),
+    }
+}
+
+/// A crossfade slot's pass, its old pictures then its new ones each weighted in its alpha, as the [`crossfade`] its quad
+/// over the display at `area` shows: p is the new pictures' weight.
+fn marie_crossfade(pictures: Vec<Quad>, area: Option<[f64; 4]>) -> Option<Quad> {
+    let mut slot = Frame {
+        quads: pictures,
+        ..Frame::default()
+    };
+    merge_tiles(&mut slot);
+    // The slot's sum blend is no screen blend: the screen blends the slot over itself, as the PC blends its pictures.
+    let mut sides = slot.quads.into_iter().map(|picture| Faded {
+        weight: picture.fill.map_or(0, |fill| fill >> 24),
+        file: dzi_file(&picture).map(|file| {
+            let file = file.strip_prefix("dzi:").unwrap_or(file);
+            file.split_once('#')
+                .map_or(file, |(file, _)| file)
+                .to_owned()
+        }),
+        picture: Quad {
+            blend: None,
+            ..picture
+        },
+    });
+    let (old, new) = (sides.next(), sides.next());
+    let progress = new.as_ref().map_or(0, |new| new.weight);
+    crossfade(old, new, progress, area)
 }
 
 /// A DZI tile's file and level, `dzi:<file>#<level>`, from its texture name `dzi:<file>#<level>/<tile>`.
@@ -1542,6 +1722,7 @@ const fn kind_name(kind: Kind) -> &'static str {
         Kind::Picture => "picture",
         Kind::Fill => "fill",
         Kind::Transition => "transition",
+        Kind::Crossfade => "crossfade",
         Kind::Effect => "effect",
         Kind::Movie => "movie",
         Kind::Mask => "mask",
@@ -1662,10 +1843,11 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
 
 /// A quad's texture and box; a movie's frame number is dropped so one movie's frames read as one span.
 fn describe(quad: &Quad) -> String {
-    let texture = quad
-        .texture
-        .as_deref()
-        .map(|name| name.split_once('@').map_or(name, |(movie, _)| movie));
+    let texture = quad.texture.as_deref().map(|name| {
+        movie_frame(name).map_or(name, |_| {
+            name.split_once('@').map_or(name, |(movie, _)| movie)
+        })
+    });
     match (texture, quad.dest) {
         (Some(texture), Some(dest)) => format!("{texture} at {dest:?}"),
         (None, Some(dest)) => format!("at {dest:?}"),
@@ -2042,7 +2224,7 @@ fn findings(
 /// transition. The message window's art (`data/screen`) and the glyphs run on the page's.
 fn scene_clocked(quad: &Quad) -> bool {
     match quad.kind {
-        Kind::Transition => true,
+        Kind::Transition | Kind::Crossfade => true,
         Kind::Picture | Kind::Movie => quad
             .texture
             .as_deref()
@@ -3654,6 +3836,124 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(marie_kind("capture:0"), Kind::Transition);
+    }
+
+    /// One PC frame of a character's change: old drawn onto the screen, new into `OL3D_0$`, the slot's quad at p 0x7a;
+    /// `old` None leaves the old out (a leave of `new` None, an entrance of `old` None).
+    fn pc_crossfade(name: &str, old: bool, new: bool) -> Frame {
+        let mut lines = vec![
+            r#"{"ev":"dl_picture","frame":0,"tex":"0x1","name":"data\\picture\\chara\\a.dzi"}"#,
+            r#"{"ev":"dl_picture","frame":0,"tex":"0x2","name":"data\\picture\\chara\\b.dzi"}"#,
+            r#"{"ev":"dl_picture","frame":0,"tex":"0x3","name":"OL3D_0$"}"#,
+        ];
+        if old {
+            lines.push(r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","class":"Sprite3D","tex":"0x1","stack":["0x62cfd1","0x76f4f0d2","0x621155","0x51d25b","0x51eada"],"fvf":"0x102","blend":[1,5,6,1],"v":[[100,0,0,0,0],[500,720,0,1,1]]}"#);
+        }
+        if new {
+            lines.push(r#"{"ev":"dl_draw","frame":0,"order":2,"call":"dpup","ret":"0x510352","class":"Sprite3D","tex":"0x2","stack":["0x62cfd1","0x76f4f0d2","0x621155","0x51d25b","0x51eb81"],"fvf":"0x102","blend":[1,5,6,1],"v":[[200,0,0,0,0],[600,720,0,1,1]]}"#);
+        }
+        lines.extend([
+            r#"{"ev":"dl_draw","frame":0,"order":3,"call":"dpup","ret":"0x510352","class":"OL3D","tex":"0x3","stack":["0x51ed88"],"fvf":"0x102","blend":[1,5,6,1],"stage0":[4,2,3,4,2,3],"tfactor":"0x7affffff","v":[[100,0,0,0,0],[600,720,0,1,1]]}"#,
+            r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+        ]);
+        let PcRun { mut frames, .. } = read_pc(&write(name, &lines)).unwrap_or_default();
+        frames.remove(0)
+    }
+
+    /// Marie's frame of the change: slot 2 filled with `old` then `new` (each `None` to leave it out), slot 2's quad
+    /// over the display at `area`.
+    fn marie_crossfade_frame(
+        name: &str,
+        old: Option<&str>,
+        new: Option<&str>,
+        area: &str,
+    ) -> Frame {
+        let old = old.map(|fill| format!(r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"capture:2","dest":[100,0,500,720],"src":[0,0,1,1],"texture":"dzi:data/picture/chara/a.dzi#0/0","fill":"{fill}","blend":[1,2,2,1]}}"#));
+        let new = new.map(|fill| format!(r#"{{"ev":"dl_quad","frame":0,"order":1,"target":"capture:2","dest":[200,0,600,720],"src":[0,0,1,1],"texture":"dzi:data/picture/chara/b.dzi#0/0","fill":"{fill}","blend":[1,2,2,1]}}"#));
+        let slot = format!(
+            r#"{{"ev":"dl_quad","frame":0,"order":2,"target":"display","dest":{area},"src":[0,0,1,1],"texture":"capture:2","fill":"0xffffffff","blend":[1,2,6,1]}}"#
+        );
+        let lines: Vec<String> = old
+            .into_iter()
+            .chain(new)
+            .chain([
+                slot,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":3}"#.to_owned(),
+            ])
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        read_marie(&write(name, &lines))
+            .unwrap_or_default()
+            .remove(0)
+    }
+
+    /// The PC's `OL3D` change reads as one crossfade of its old and new pictures at p over its area, as marie's slot 2
+    /// does; a wrong p, a missing old picture and a wrong place are each reported.
+    #[test]
+    fn crossfades_compare_p_pictures_and_area() {
+        let pc = pc_crossfade("pc-crossfade.jsonl", true, true);
+        assert_eq!(pc.quads.len(), 1);
+        assert_eq!(pc.quads[0].kind, Kind::Crossfade);
+        let area = "[100,0,600,720]";
+        let same = marie_crossfade_frame(
+            "marie-crossfade.jsonl",
+            Some("0x85ffffff"),
+            Some("0x7affffff"),
+            area,
+        );
+        assert_eq!(diff_frame(&pc, &same), Vec::<String>::new());
+        let late = marie_crossfade_frame(
+            "marie-late.jsonl",
+            Some("0x8fffffff"),
+            Some("0x70ffffff"),
+            area,
+        );
+        assert_eq!(
+            diff_frame(&pc, &late),
+            ["crossfade 0: fill 0x70ffffff vs PC 0x7affffff: a-10 r+0 g+0 b+0"]
+        );
+        let no_old = marie_crossfade_frame("marie-no-old.jsonl", None, Some("0x7affffff"), area);
+        assert_eq!(
+            diff_frame(&pc, &no_old),
+            [
+                "picture: only in marie, dzi:data/picture/chara/b.dzi#0/0 at [200.0, 0.0, 600.0, 720.0]",
+                "crossfade 0: only on the PC, old data/picture/chara/a.dzi new data/picture/chara/b.dzi at [100.0, 0.0, 600.0, 720.0]",
+            ]
+        );
+        let moved = marie_crossfade_frame(
+            "marie-moved.jsonl",
+            Some("0x85ffffff"),
+            Some("0x7affffff"),
+            "[200,0,600,720]",
+        );
+        assert_eq!(
+            diff_frame(&pc, &moved),
+            [
+                "crossfade 0: dest [200.0, 0.0, 600.0, 720.0] vs PC [100.0, 0.0, 600.0, 720.0]: l+100 t+0 r+0 b+0 px"
+            ]
+        );
+        let old_only =
+            marie_crossfade_frame("marie-old-only.jsonl", Some("0x85ffffff"), None, area);
+        assert_eq!(old_only.quads[0].kind, Kind::Picture);
+    }
+
+    /// A change with one side is that picture at its weight on both sides: the PC's leave shows the old at 1 - p, its
+    /// entrance the new at p.
+    #[test]
+    fn a_one_sided_crossfade_is_its_picture_at_its_weight() {
+        let leave = pc_crossfade("pc-leave.jsonl", true, false);
+        assert_eq!(leave.quads[0].kind, Kind::Picture);
+        assert_eq!(leave.quads[0].fill, Some(0x85ff_ffff));
+        assert_eq!(leave.quads[0].dest, Some([100.0, 0.0, 500.0, 720.0]));
+        let entrance = pc_crossfade("pc-entrance.jsonl", false, true);
+        assert_eq!(entrance.quads[0].fill, Some(0x7aff_ffff));
+        let marie = marie_crossfade_frame(
+            "marie-leave.jsonl",
+            Some("0x85ffffff"),
+            None,
+            "[100,0,600,720]",
+        );
+        assert_eq!(diff_frame(&leave, &marie), Vec::<String>::new());
     }
 
     /// A dest edge the PC projects to -0 is marie's 0: no finding.
