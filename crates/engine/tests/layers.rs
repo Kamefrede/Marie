@@ -323,6 +323,41 @@ fn charclear_fades_the_characters_out_over_half_a_second() {
     assert_eq!(textures(&after), [(FROWN, 10.0, 1.0)]);
 }
 
+/// A bare `<layerwait>` after a timed `<charclear>`, as `re_9_9_b` puts it: the clear returns at once, and the wait
+/// holds the script until the 500 ms leave (and a story layer's 500 ms fade begun with it) ends. The PC, clock 1, went
+/// on 471 ms after the `<charclear>` tag, 29 ms before the 500 ms mark on Wine's uneven frames; the next 700 ms
+/// `<layerwait>` took 706 ms (script-fixes-47 run 1, `pair-times.txt`).
+#[test]
+fn a_bare_layerwait_after_a_timed_charclear_waits_out_the_leave() {
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='c' tm='0'>",
+        "<charclear>",
+        "<layer id='1' src='p' opacity='0'>",
+        "<layer id='1' opacity='0.8' time='500ms'>",
+        "<layerwait>",
+        "<layer id='1' opacity='0' time='700ms'>",
+        "<layerwait>",
+        "<char na='a' dr='d' ex='frown' pl='' tm='0'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let mut resumes = Vec::new();
+    while tags.0.len() < 8 {
+        let before = tags.0.len();
+        engine.step(&mut tags, &mut Fixed).unwrap();
+        if before > 0 && tags.0.len() > before {
+            resumes.push((engine.frame - 1, tags.0.len()));
+        }
+        assert!(engine.frame < 100, "the script never resumed");
+    }
+    assert_eq!(
+        tags.0[..5],
+        ["char", "charclear", "layer", "layer", "layerwait"]
+    );
+    // 500 ms is frame 15 and 700 ms 21 frames more.
+    assert_eq!(resumes, [(15, 7), (36, 8)]);
+}
+
 /// `<charclear na>` takes only that character off: another name leaves character a standing, undimmed.
 #[test]
 fn a_named_charclear_leaves_the_other_characters() {
