@@ -811,6 +811,22 @@ holds the plan, the run and the two readers). The trace is deleted. Config's pic
 | Test buttons | `playvoice_n` at 528,516 68x44 and 528,636; `playse_n` at 1120,276, 1120,396, 1120,516: the SVG's places (530,518 etc.) less the picture's 2 px border. The SVG's place is the PC's | frame 5647 |
 | Drag | a drag from the master knob's centre to its middle moved nothing (knob still at 575): how the PC takes a drag is **unread** | frames 5647, 6178 |
 
+## How the PC's slider takes the mouse (dialog-20, static read of `ScrollBar3D`)
+
+`ScrollBar3D` registers at `0x66b490` (name `0x76b5f4`); its mouse callback `0x66a890` switches on the event kind (table
+`0x66a91c`): 0 move `0x66aa70`, 1 down `0x66a940`, 2 up `0x66aa10`, 5 `0x66a8ed`, 6 wheel `0x66acc0`. The bar's state
+is at `[window+0x1c]`: value `+0x8`, part under the pointer `+0x1c` (-1 none), flags `+0x10` (2 dragging, 4 repeating).
+
+| Fact | Value | Source |
+|---|---|---|
+| Hover first | only a move sets the part under the pointer (`0x66a550`, the hit test, at `0x66ac52`); a down acts on that stored part, never hit-tests itself | `0x66ac4d`-`0x66ac8c`, `0x66a973` |
+| Down on the knob (part 1) | starts a drag: flag 2, the pointer and its offset from the knob kept (`0x891a2c`, `0x891a28`), the value at the down kept (`0x891a24`), the pointer captured (`0x621ab0`) | `0x66a99d`-`0x66a9fd` |
+| Move while dragging | value = from the pointer less the kept offset, over the travel (width less knob); a move back to the down's exact place gives the kept value; a change notifies 4 with the value | `0x66aa8b`-`0x66ac3d` |
+| Up | ends the repeat and the capture, clears the drag, notifies 5 with the value | `0x66aa10` |
+| Down on the track or an arrow (parts 2-5) | a step, not a jump: notifies 0-3 (`0x66a490`; by Win32's scroll codes, 2/3 a line, 4/5 a page), then repeats it every 500 ms while held, captured (`0x66a520`) | `0x66a986`, `0x66a490`, `0x66a520` |
+| Wheel | a line step: up part 2 or 3, down 3 or 2, by the bar's flag 4 | `0x66acc0` |
+| Why dialog-19's drag moved nothing | **open**. Not a missing hover: the recorder's `drag` posts a move at the press point just before the down, then a move per step (`recorder/proxy/src/input.rs` `drag`). Untested: whether the engine's dispatcher sees posted moves before the down, and whether the capture (`0x621ab0`) routes the posted moves back to the bar. A player's real drag is the standard path; no PC run was made | dialog-19 `scripts/plan.txt` line 12 |
+
 ## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
 
 Evidence: `~/.cache/marie/evidence/screens-15/` (`bl-events.txt`, `bl-windows.txt`: the trace's events from 52,000 ms without the per-quad
