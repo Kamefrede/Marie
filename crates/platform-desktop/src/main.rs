@@ -143,9 +143,6 @@ struct Loader {
     movies: HashMap<TextureId, Player>,
     /// Every uploaded texture's [`Pixels::name`] and [`Pixels::cell`].
     names: HashMap<TextureId, trace::drawlist::Named>,
-    /// Set when a load must finish on the frame that asks for it, so every run of the same engine time draws the same
-    /// list.
-    sync: bool,
 }
 
 impl Loader {
@@ -193,11 +190,11 @@ impl Loader {
             frame: 0,
             movies: HashMap::new(),
             names: HashMap::new(),
-            sync: false,
         }
     }
 
-    /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new. None when a
+    /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new and waiting for it, so
+    /// a load finishes on the frame that asks and every run of the same engine time draws the same list. None when a
     /// lookahead asks for a new picture past the budget.
     fn poll(&mut self, job: Job) -> Option<&Slot> {
         while let Ok(done) = self.done.try_recv() {
@@ -220,7 +217,7 @@ impl Loader {
             };
             self.slots.insert(key.clone(), slot);
         }
-        while self.sync && matches!(self.slots.get(&key), Some(Slot::Loading)) {
+        while matches!(self.slots.get(&key), Some(Slot::Loading)) {
             let Ok(done) = self.done.recv() else {
                 self.slots.insert(
                     key.clone(),
@@ -935,7 +932,6 @@ fn run(
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let mut text = TextLog::new(read(&vfs, FONT)?.into(), out, &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
-    loader.sync = options.drawlist.is_some();
     let mut recorder = options
         .drawlist
         .as_ref()
