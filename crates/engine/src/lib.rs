@@ -10,6 +10,7 @@ pub mod message_window;
 pub mod residency;
 mod save;
 pub mod title_screen;
+pub mod translation;
 pub mod yes_no;
 
 use std::collections::{BTreeMap, VecDeque};
