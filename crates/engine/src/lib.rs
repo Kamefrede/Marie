@@ -1288,25 +1288,19 @@ impl<'a> Engine<'a> {
         let mut sound = None;
         let pressed = match input {
             Input::Hover { x, y } => {
-                let focus = title.focus;
-                let over = title.at(x, y);
-                if over.is_some() && over != title.over {
+                if title.hover(time, x, y) {
                     sound = Some(SystemSe::Mouseover);
                 }
-                title.set(time, focus, over);
                 None
             }
             Input::Tap { x, y } => title.at(x, y),
             Input::Back | Input::Forward => {
-                let focus = title.step_focus(input == Input::Forward);
-                if focus != title.focus {
+                if title.step_focus(time, input == Input::Forward) {
                     sound = Some(SystemSe::Focus);
                 }
-                let over = title.over;
-                title.set(time, focus, over);
                 None
             }
-            Input::Confirm => Some(title.focus),
+            Input::Confirm => Some(title.focus()),
             Input::Skip | Input::Cancel => None,
         };
         if let Some(sound) = sound {

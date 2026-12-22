@@ -8,7 +8,7 @@ use scene::text::Label;
 use scene::{Layer, Tween};
 
 use crate::Pictures;
-use crate::dialog::{Dialog, SCALE, TOP};
+use crate::dialog::{Buttons, Dialog, SCALE, TOP};
 
 const SVG: &str = "screen/select/select.svg";
 /// Where the stack of options ends on the page.
@@ -27,14 +27,13 @@ const ANSWER_FADE_FRAMES: u64 = 15;
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
 
-#[derive(Default)]
 pub struct ChoiceScreen {
     /// `select.svg`, loaded once.
     dialog: Option<Dialog>,
     /// The option under the pointer, an index into the enabled options.
     pub over: Option<usize>,
-    /// Each option's focus and over flags and the frame it entered them on; its animates run from there.
-    entered: Vec<((bool, bool), u64)>,
+    /// Each option's state and the frame it entered it on, set as a frame is drawn; its animates run from there.
+    buttons: Buttons<usize>,
     /// The frame the options were first drawn on; their fade in runs from the frame before.
     shown: Option<u64>,
     /// The answered choice's option texts, the picked option and the frame of the pick; its fade out runs from there.
@@ -45,6 +44,21 @@ pub struct ChoiceScreen {
     pub layers: Vec<Layer>,
     /// The option texts last drawn, for the platform to typeset.
     pub labels: Vec<Label>,
+}
+
+impl Default for ChoiceScreen {
+    fn default() -> Self {
+        Self {
+            dialog: None,
+            over: None,
+            buttons: Buttons::new([], None, 0),
+            shown: None,
+            answered: None,
+            reported: Vec::new(),
+            layers: Vec::new(),
+            labels: Vec::new(),
+        }
+    }
 }
 
 impl ChoiceScreen {
@@ -60,13 +74,8 @@ impl ChoiceScreen {
     ) -> &[Layer] {
         self.layers.clear();
         self.labels.clear();
-        self.entered.resize(texts.len(), ((false, false), frame));
-        for (index, entered) in self.entered.iter_mut().enumerate() {
-            let now = (focus == Some(index), self.over == Some(index));
-            if entered.0 != now {
-                *entered = (now, frame);
-            }
-        }
+        self.buttons.resize(0..texts.len(), frame);
+        self.buttons.set(frame, focus, self.over);
         let mut report = |reported: &mut Vec<String>, error: String| {
             if !reported.contains(&error) {
                 missing.push((frame, format!("choice screen: {error}")));
@@ -84,20 +93,13 @@ impl ChoiceScreen {
         };
         let shown = self.shown.unwrap_or(frame);
         let opacity = fade_in(to_f32(frame + 1 - shown) / FPS) * self.fade_out(frame);
-        for (index, (&text, &((focused, over), since))) in
-            texts.iter().zip(&self.entered).enumerate()
-        {
+        for (index, &text) in texts.iter().enumerate() {
             let [x, y] = place(dialog.size(), index, texts.len());
-            let state = match (focused, over) {
-                (false, false) => "off",
-                (true, false) => "off_focus",
-                (false, true) => "off_over",
-                (true, true) => "off_focusover",
-            };
+            let (state, since) = self.buttons.state(index, frame, true);
             // As the show fade, a state's animates run from the tween pass before the frame it entered on: the PC's
             // hover fade drew alpha 0x3d, 0x88, 0xc5, 0xff at 120, 268, 388 and 508 ms past that pass (choice-opacity
             // run 2), `button_over`'s linear 0.5 s.
-            let seconds = to_f32(frame + 1 - since) / FPS;
+            let seconds = to_f32(since + 1) / FPS;
             let mut colour = None;
             for placed in dialog.resolve(|_| (state, seconds)) {
                 let href = match placed.paint {

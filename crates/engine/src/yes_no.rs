@@ -4,7 +4,7 @@
 use scene::screen::Paint;
 use scene::{Ease, Layer, Micros, Tween};
 
-use crate::dialog::Dialog;
+use crate::dialog::{Buttons, Dialog};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
@@ -34,11 +34,8 @@ impl Answer {
 
 pub struct YesNo {
     dialog: Option<Dialog>,
-    /// The id of the focused button; `None` until the file has loaded, then its first tab stop.
-    focus: Option<String>,
-    over: Option<String>,
-    /// When each button last changed state, by id: its animates run from there.
-    entered: Vec<(String, Micros)>,
+    /// The focus, from the file's load its first tab stop, and the pointer's button.
+    buttons: Buttons<Answer>,
     /// When the open fade started: on the first frame every picture of the box was loaded.
     opened: Option<Micros>,
     /// The answer and when its close fade started.
@@ -56,12 +53,10 @@ impl Default for YesNo {
 
 impl YesNo {
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             dialog: None,
-            focus: None,
-            over: None,
-            entered: Vec::new(),
+            buttons: Buttons::new([], None, 0),
             opened: None,
             answer: None,
             resident: Vec::new(),
@@ -109,30 +104,22 @@ impl YesNo {
             return None;
         }
         let dialog = self.dialog.as_ref()?;
-        let focus = self.focus.clone()?;
+        let focus = self.buttons.focus()?;
         let answered = match input {
             Input::Hover { x, y } => {
-                let over = dialog.hits(ORIGIN, x, y).next().map(str::to_owned);
-                let enters = over.is_some() && over != self.over;
-                self.set(time, focus, over);
-                return enters.then_some(SystemSe::Mouseover);
+                let over = dialog.hits(ORIGIN, x, y).find_map(Answer::of);
+                return self
+                    .buttons
+                    .hover(time, over)
+                    .then_some(SystemSe::Mouseover);
             }
             Input::Back | Input::Forward => {
-                let stops: Vec<&str> = dialog.tab_stops().collect();
-                let at = stops.iter().position(|id| *id == focus).unwrap_or(0);
-                let step = if input == Input::Forward {
-                    1
-                } else {
-                    stops.len() - 1
-                };
-                let next = stops[(at + step) % stops.len()].to_owned();
-                let moves = next != focus;
-                let over = self.over.clone();
-                self.set(time, next, over);
+                let stops: Vec<Answer> = dialog.tab_stops().filter_map(Answer::of).collect();
+                let moves = self.buttons.step(time, &stops, input == Input::Forward);
                 return moves.then_some(SystemSe::Focus);
             }
             Input::Tap { x, y } => dialog.hits(ORIGIN, x, y).find_map(Answer::of)?,
-            Input::Confirm => Answer::of(&focus)?,
+            Input::Confirm => focus,
             Input::Cancel => Answer::No,
             Input::Skip => return None,
         };
@@ -143,47 +130,12 @@ impl YesNo {
         })
     }
 
-    fn set(&mut self, time: Micros, focus: String, over: Option<String>) {
-        let ids: Vec<String> = self.entered.iter().map(|(id, _)| id.clone()).collect();
-        for id in ids {
-            let was = (
-                self.focus.as_deref() == Some(&id),
-                self.over.as_deref() == Some(&id),
-            );
-            let now = (focus == id, over.as_deref() == Some(&id));
-            if was != now
-                && let Some(at) = self.entered_mut(&id)
-            {
-                *at = time;
-            }
-        }
-        self.focus = Some(focus);
-        self.over = over;
-    }
-
-    fn entered_mut(&mut self, id: &str) -> Option<&mut Micros> {
-        self.entered
-            .iter_mut()
-            .find(|(each, _)| each == id)
-            .map(|(_, at)| at)
-    }
-
     /// Button `id`'s state at `time`, with the seconds since it entered it.
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
-        let name = match (
-            self.focus.as_deref() == Some(id),
-            self.over.as_deref() == Some(id),
-        ) {
-            (false, false) => "off",
-            (true, false) => "off_focus",
-            (false, true) => "off_over",
-            (true, true) => "off_focusover",
+        let Some(answer) = Answer::of(id) else {
+            return ("off", 0.0);
         };
-        let since = self
-            .entered
-            .iter()
-            .find(|(each, _)| each == id)
-            .map_or(0, |(_, at)| time.saturating_sub(*at));
+        let (name, since) = self.buttons.state(answer, time, true);
         #[expect(
             clippy::cast_precision_loss,
             reason = "an animate's seconds, far below 2^24 us"
@@ -210,8 +162,9 @@ impl YesNo {
         if self.dialog.is_none() {
             match Dialog::load(pictures, SVG) {
                 Ok(Some(dialog)) => {
-                    self.focus = dialog.tab_stops().next().map(str::to_owned);
-                    self.entered = dialog.tab_stops().map(|id| (id.to_owned(), time)).collect();
+                    let stops: Vec<Answer> = dialog.tab_stops().filter_map(Answer::of).collect();
+                    self.buttons =
+                        Buttons::new(stops.iter().copied(), stops.first().copied(), time);
                     self.dialog = Some(dialog);
                     // screens-8: the PC looks the prompt up by the key `end1`; where its text lives is unread.
                     report(

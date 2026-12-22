@@ -5,7 +5,7 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine::title_screen::Sweep;
+use engine::title_screen::{Sweep, TitleScreen};
 use engine::{Audio, Engine, Input, MaskError, Pictures, SystemSe};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::{Blend, TextureId};
@@ -561,7 +561,7 @@ fn input_before_on_complete_does_nothing() {
         );
     }
     assert_eq!(
-        engine.title.as_ref().map(|title| title.focus),
+        engine.title.as_ref().map(TitleScreen::focus),
         Some(title::Button::NewGame),
         "the arrows did not move the focus"
     );
@@ -598,7 +598,7 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
     engine.input(Input::Forward, &mut Ignore).unwrap();
     engine.input(Input::Back, &mut Ignore).unwrap();
     assert_eq!(
-        engine.title.as_ref().map(|title| title.focus),
+        engine.title.as_ref().map(TitleScreen::focus),
         Some(title::Button::NewGame)
     );
     engine.input(Input::Confirm, &mut Ignore).unwrap();
@@ -621,7 +621,7 @@ fn the_focus_wraps_at_both_ends_of_the_buttons() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&PROLOGUE_SEEN).unwrap();
     until_ready(&mut engine, &mut Title);
-    let focus = |engine: &Engine| engine.title.as_ref().map(|title| title.focus);
+    let focus = |engine: &Engine| engine.title.as_ref().map(TitleScreen::focus);
 
     engine.input(Input::Back, &mut Ignore).unwrap();
     assert_eq!(focus(&engine), Some(title::Button::Prologue));

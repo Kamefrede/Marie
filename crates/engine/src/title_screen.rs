@@ -7,7 +7,7 @@ use scene::{Ease, Layer, Micros, Tween};
 use title::{BUTTONS, Button};
 
 use crate::Pictures;
-use crate::dialog::{Dialog, SCALE, TOP};
+use crate::dialog::{Buttons, Dialog, SCALE, TOP};
 
 const SVG: &str = "screen/title/title.svg";
 /// The page point the title dialog sits at.
@@ -250,12 +250,8 @@ pub struct TitleScreen {
     dialog: Option<Dialog>,
     /// When `showTitle` ran: the entrance's times count from this PC step.
     start: Micros,
-    /// The button the pad and Return act on, from `onComplete`.
-    pub focus: Button,
-    /// The button under the pointer.
-    pub over: Option<Button>,
-    /// When each button of [`BUTTONS`] entered its state; its animates run from there.
-    entered: [Micros; BUTTONS.len()],
+    /// The focus, the pad's and Return's button from `onComplete`, and the pointer's button.
+    buttons: Buttons<Button>,
     /// The pictures the last frame asked for and got, by path, each as its picture's layer.
     resident: Vec<(String, Layer)>,
     /// What failed to load, reported once each.
@@ -274,15 +270,17 @@ impl TitleScreen {
     /// The title as `showTitle` starts it at `start`, after `showLogo` when `logo`: New Game takes the focus at
     /// `onComplete`.
     #[must_use]
-    pub const fn new(start: Micros, g_ex: bool, logo: bool) -> Self {
+    pub fn new(start: Micros, g_ex: bool, logo: bool) -> Self {
         Self {
             g_ex,
             brand_logo: if logo { 0.0 } else { title::HIDDEN },
             dialog: None,
             start,
-            focus: title::FOCUSED,
-            over: None,
-            entered: [start + ms(title::COMPLETE_MS); BUTTONS.len()],
+            buttons: Buttons::new(
+                BUTTONS,
+                Some(title::FOCUSED),
+                start + ms(title::COMPLETE_MS),
+            ),
             resident: Vec::new(),
             reported: Vec::new(),
             layers: Vec::new(),
@@ -473,18 +471,7 @@ impl TitleScreen {
         let Some(button) = Button::from_id(id) else {
             return ("off", 0.0);
         };
-        let index = index_of(button);
-        let ready = self.ready(time);
-        let name = match (
-            ready && self.focus == button,
-            ready && self.over == Some(button),
-        ) {
-            (false, false) => "off",
-            (true, false) => "off_focus",
-            (false, true) => "off_over",
-            (true, true) => "off_focusover",
-        };
-        let since = time.saturating_sub(self.entered[index]);
+        let (name, since) = self.buttons.state(button, time, self.ready(time));
         (name, to_f32(since) / 1_000_000.0)
     }
 
@@ -498,39 +485,34 @@ impl TitleScreen {
             .find(|button| button.enabled(self.g_ex))
     }
 
-    /// The enabled tab stop one place from the focus in `title.svg`'s order, wrapping at both ends as the PC's
-    /// arrows do (logo-fix-24 run 1: Up from Prologue focuses End, Down from End focuses Prologue).
+    /// The button the pad and Return act on.
     #[must_use]
-    pub fn step_focus(&self, forward: bool) -> Button {
-        let enabled: Vec<Button> = self
-            .dialog
+    pub fn focus(&self) -> Button {
+        self.buttons.focus().unwrap_or(title::FOCUSED)
+    }
+
+    /// Puts the pointer at display point `x`, `y` at `time`; true when it entered a new button.
+    pub fn hover(&mut self, time: Micros, x: f32, y: f32) -> bool {
+        let over = self.at(x, y);
+        self.buttons.hover(time, over)
+    }
+
+    /// Moves the focus one enabled tab stop at `time`; true when it moved.
+    pub fn step_focus(&mut self, time: Micros, forward: bool) -> bool {
+        let stops = self.tab_stops();
+        self.buttons.step(time, &stops, forward)
+    }
+
+    /// The enabled tab stops in `title.svg`'s order: the PC's arrows wrap at both ends (logo-fix-24 run 1: Up from
+    /// Prologue focuses End, Down from End focuses Prologue).
+    #[must_use]
+    pub fn tab_stops(&self) -> Vec<Button> {
+        self.dialog
             .iter()
             .flat_map(Dialog::tab_stops)
             .filter_map(Button::from_id)
             .filter(|button| button.enabled(self.g_ex))
-            .collect();
-        if enabled.is_empty() {
-            return self.focus;
-        }
-        let at = enabled
-            .iter()
-            .position(|button| *button == self.focus)
-            .unwrap_or(0);
-        let step = if forward { 1 } else { enabled.len() - 1 };
-        enabled[(at + step) % enabled.len()]
-    }
-
-    /// Moves the focus or the pointer's button; a button whose state changes restarts its animates at `time`.
-    pub fn set(&mut self, time: Micros, focus: Button, over: Option<Button>) {
-        for (index, button) in BUTTONS.into_iter().enumerate() {
-            let was = (self.focus == button, self.over == Some(button));
-            let now = (focus == button, over == Some(button));
-            if was != now {
-                self.entered[index] = time;
-            }
-        }
-        self.focus = focus;
-        self.over = over;
+            .collect()
     }
 }
 

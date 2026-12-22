@@ -97,3 +97,111 @@ impl Dialog {
             .map(|(_, (id, _, _))| id.as_str())
     }
 }
+
+/// A screen's buttons as the pad and the pointer see them.
+///
+/// It holds the focused button, the one under the pointer, and when each entered its state, in the screen's own clock
+/// (microseconds or frames): its animates run from there.
+pub struct Buttons<K> {
+    focus: Option<K>,
+    over: Option<K>,
+    /// Each button known so far, its focus and over flags and when it entered them.
+    entered: Vec<(K, (bool, bool), u64)>,
+}
+
+impl<K: Copy + PartialEq> Buttons<K> {
+    /// `keys` at rest since `at`, `focus` focused.
+    pub fn new(keys: impl IntoIterator<Item = K>, focus: Option<K>, at: u64) -> Self {
+        let entered = keys
+            .into_iter()
+            .map(|key| (key, (focus == Some(key), false), at))
+            .collect();
+        Self {
+            focus,
+            over: None,
+            entered,
+        }
+    }
+
+    #[must_use]
+    pub const fn focus(&self) -> Option<K> {
+        self.focus
+    }
+
+    #[must_use]
+    pub const fn over(&self) -> Option<K> {
+        self.over
+    }
+
+    /// Moves the focus and the pointer's button at `at`; a button whose state changes restarts its animates there.
+    pub fn set(&mut self, at: u64, focus: Option<K>, over: Option<K>) {
+        for (key, flags, since) in &mut self.entered {
+            let now = (focus == Some(*key), over == Some(*key));
+            if *flags != now {
+                *flags = now;
+                *since = at;
+            }
+        }
+        self.focus = focus;
+        self.over = over;
+    }
+
+    /// Puts the pointer over `over` at `at`; true when it entered a new button, which plays `mouseover`.
+    pub fn hover(&mut self, at: u64, over: Option<K>) -> bool {
+        let enters = over.is_some() && over != self.over;
+        self.set(at, self.focus, over);
+        enters
+    }
+
+    /// Moves the focus one place along `stops`, wrapping at both ends as the PC's arrows do, at `at`; with no focus,
+    /// Forward takes the first stop and Back the last. True when the focus moved, which plays `focus`.
+    pub fn step(&mut self, at: u64, stops: &[K], forward: bool) -> bool {
+        let Some(last) = stops.len().checked_sub(1) else {
+            return false;
+        };
+        let next = match self
+            .focus
+            .and_then(|focus| stops.iter().position(|key| *key == focus))
+        {
+            Some(index) if forward => (index + 1) % stops.len(),
+            Some(index) => (index + last) % stops.len(),
+            None if forward => 0,
+            None => last,
+        };
+        let moves = self.focus != Some(stops[next]);
+        self.set(at, Some(stops[next]), self.over);
+        moves
+    }
+
+    /// Button `key`'s state name and how long it has been in it at `at`. A screen that is not yet `live` shows every
+    /// button at rest.
+    #[must_use]
+    pub fn state(&self, key: K, at: u64, live: bool) -> (&'static str, u64) {
+        let name = match (
+            live && self.focus == Some(key),
+            live && self.over == Some(key),
+        ) {
+            (false, false) => "off",
+            (true, false) => "off_focus",
+            (false, true) => "off_over",
+            (true, true) => "off_focusover",
+        };
+        let since = self
+            .entered
+            .iter()
+            .find(|(each, _, _)| *each == key)
+            .map_or(0, |(_, _, since)| at.saturating_sub(*since));
+        (name, since)
+    }
+
+    /// Keeps only `keys`, adding the new ones at rest since `at`: a screen whose buttons change.
+    pub fn resize(&mut self, keys: impl IntoIterator<Item = K>, at: u64) {
+        let keys: Vec<K> = keys.into_iter().collect();
+        self.entered.retain(|(key, _, _)| keys.contains(key));
+        for key in keys {
+            if !self.entered.iter().any(|(each, _, _)| *each == key) {
+                self.entered.push((key, (false, false), at));
+            }
+        }
+    }
+}
