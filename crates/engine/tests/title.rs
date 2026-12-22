@@ -1348,7 +1348,11 @@ fn escape_closes_the_box_and_gives_back_the_title_with_end_focused_and_it_opens_
     engine.input(Input::Cancel, &mut Ignore).unwrap();
     assert_eq!(engine.audio, [Audio::System(SystemSe::Cancel)]);
     engine.audio.clear();
-    assert!(steps(&mut engine, BOX_CLOSE_FRAMES).is_empty());
+    assert_eq!(
+        steps(&mut engine, BOX_CLOSE_FRAMES),
+        [],
+        "the close plays nothing"
+    );
     assert!(engine.yes_no.is_none(), "the box is gone after its close");
     assert!(!shows(&engine, BOX_FRAME_TEXTURE));
     assert_eq!(engine.end, None);
