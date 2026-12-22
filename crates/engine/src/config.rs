@@ -150,6 +150,25 @@ pub fn character(codes: &[String], name: &str) -> Option<usize> {
         .or_else(|| codes.len().checked_sub(1))
 }
 
+/// `malie.ini [CONFIG] VoiceTest`, the voice the sound page's voice speaker plays.
+#[must_use]
+pub fn voice_test(ini: &str) -> Option<String> {
+    let mut in_section = false;
+    for line in ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = line.eq_ignore_ascii_case("[CONFIG]");
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        if in_section && name.trim().eq_ignore_ascii_case("VoiceTest") && !value.trim().is_empty() {
+            return Some(value.trim().to_owned());
+        }
+    }
+    None
+}
+
 /// Item `key`'s value: the player's, else the default; an unknown key reads empty.
 #[must_use]
 pub fn get<'s>(system: &'s System, key: &str) -> &'s str {

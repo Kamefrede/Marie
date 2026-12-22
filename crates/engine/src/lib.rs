@@ -92,6 +92,8 @@ const SLOT_LEAVE_MS: u32 = 350;
 /// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
 /// (script-fixes-34 run 1, `voice-1.txt`: 4 fades, each on a click, none without one).
 const VOICE_CUT_MS: u32 = 300;
+/// A speaker test's stop fades it over this long (`0x581ab0`: `0x64a9f0(handle, 0x12c)`).
+const TEST_FADE_MS: u32 = 300;
 
 /// The time of frame `frame`.
 #[must_use]
@@ -994,6 +996,9 @@ pub struct Run {
     /// `malie.ini [CONFIG] CHARA<nn>`'s codes ([`config::characters`]), the voice boxes' characters: set by the
     /// platform before the first step. Empty: every voice sounds.
     pub characters: Vec<String>,
+    /// `malie.ini [CONFIG] VoiceTest`, the voice the sound page's voice speaker plays: set by the platform with
+    /// [`Self::characters`]. None: the speaker plays nothing.
+    pub voice_test: Option<String>,
     /// The character of the voice last started, whose box sets the voice lane's volume.
     pub(crate) voice_character: Option<usize>,
     /// The character of the voice before it, which may still fade out under it: its own box sets its volume.
@@ -1582,6 +1587,56 @@ impl<'a> Engine<'a> {
         self.vm.set_result(value).map_err(|error| error.to_string())
     }
 
+    /// A speaker button's press (`0x580040`): a test still playing stops with a 300 ms fade and its button goes off
+    /// (`0x581410`, `0x581ab0`); a press on that same button ends there. Otherwise the button's test starts and the
+    /// button shows on while it plays. Only the voice and the system SE have a lane here.
+    fn test_speaker(&mut self, speaker: config_screen::Speaker, sink: &mut impl Sink) {
+        let stopped = self.stop_test(sink);
+        if stopped == Some(speaker) {
+            return;
+        }
+        match speaker {
+            config_screen::Speaker::Voice => {
+                let Some(name) = self.run.voice_test.clone() else {
+                    return;
+                };
+                if let Some(screen) = &mut self.config {
+                    screen.testing = Some(speaker);
+                }
+                self.play(Audio::Voice { name }, sink);
+            }
+            // Sound 0 by `0x6262a0` leaves no handle, so the button never shows on (`0x5801f0`).
+            config_screen::Speaker::SystemSe => self.play(Audio::System(SystemSe::Ok), sink),
+            config_screen::Speaker::Se
+            | config_screen::Speaker::Env
+            | config_screen::Speaker::Movie => {}
+        }
+    }
+
+    /// Turns the speaker button off once its test ended (`0x581580`, the dialog's tick). A voice still waiting in
+    /// [`Self::audio`] has not reached the platform, so it has not ended.
+    fn end_test(&mut self) {
+        let sent = !self
+            .audio
+            .iter()
+            .any(|audio| matches!(audio, Audio::Voice { .. }));
+        let Some(screen) = &mut self.config else {
+            return;
+        };
+        if screen.testing == Some(config_screen::Speaker::Voice) && sent && !self.voice {
+            screen.testing = None;
+        }
+    }
+
+    /// Stops the speaker test playing with the PC's 300 ms fade, its button off; returns which it was.
+    fn stop_test(&mut self, sink: &mut impl Sink) -> Option<config_screen::Speaker> {
+        let speaker = self.config.as_mut()?.testing.take()?;
+        if speaker == config_screen::Speaker::Voice {
+            self.play(Audio::VoiceStop { ms: TEST_FADE_MS }, sink);
+        }
+        Some(speaker)
+    }
+
     /// Takes one input before the next step: the title's buttons, the open choice's focus and pick, or the reader's
     /// advance at a key wait in play mode. Elsewhere input is ignored.
     ///
@@ -1616,7 +1671,9 @@ impl<'a> Engine<'a> {
                     self.set_config(key, value.to_owned());
                 }
                 Some(config_screen::Command::Slide { key, value }) => self.set_config(key, value),
+                Some(config_screen::Command::Test(speaker)) => self.test_speaker(speaker, sink),
                 Some(config_screen::Command::Close) => {
+                    self.stop_test(sink);
                     self.config = None;
                     let time = frame_time(self.frame);
                     if let Some(title) = &mut self.title {
@@ -1825,6 +1882,7 @@ impl<'a> Engine<'a> {
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
         self.close_menu(time);
+        self.end_test();
         let resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
         self.skip_read(time);
@@ -3825,7 +3883,16 @@ impl<'a> Engine<'a> {
         });
         if let Audio::Voice { name } = &audio {
             self.voice_uncut = true;
-            let character = config::character(&self.run.characters, name);
+            // The voice test plays under the voice's kind with no character (`0x5801b2`).
+            let testing = self
+                .config
+                .as_ref()
+                .is_some_and(|screen| screen.testing == Some(config_screen::Speaker::Voice));
+            let character = if testing {
+                None
+            } else {
+                config::character(&self.run.characters, name)
+            };
             let fading = self.run.voice_character;
             let volumes = config::volumes(&self.run.system, character, fading);
             let before = config::volumes(

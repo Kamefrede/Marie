@@ -130,6 +130,35 @@ fn slider(id: &str) -> Option<&'static str> {
     })
 }
 
+/// The sound page's speaker buttons, each playing its lane's test (`0x580040`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speaker {
+    /// `malie.ini [CONFIG] VoiceTest`, under the voice's kind with no character.
+    Voice,
+    /// `SeTest`.
+    Se,
+    /// Sound 0, `ok`: the button never stays on.
+    SystemSe,
+    /// `EnvTest`.
+    Env,
+    /// `preview.webm` in the page's preview.
+    Movie,
+}
+
+impl Speaker {
+    /// The speaker button `id` (`play<lane>_chk`).
+    fn of(id: &str) -> Option<Self> {
+        Some(match id.strip_prefix("play")?.strip_suffix("_chk")? {
+            "voice" => Self::Voice,
+            "se" => Self::Se,
+            "systemse" => Self::SystemSe,
+            "env" => Self::Env,
+            "movie" => Self::Movie,
+            _ => return None,
+        })
+    }
+}
+
 /// Black over the whole display.
 const fn black() -> Layer {
     Layer {
@@ -163,6 +192,8 @@ pub enum Command {
         key: &'static str,
         value: String,
     },
+    /// A speaker button's press: it stops the test playing, and starts its own unless it was that one.
+    Test(Speaker),
     Close,
 }
 
@@ -189,6 +220,8 @@ pub struct ConfigScreen {
     drag: Option<(String, f32, f32)>,
     /// A press held on a slider's track: its id, the pointer's display x, the side it steps toward, and when it steps next.
     held_step: Option<(String, f32, bool, Micros)>,
+    /// The speaker whose test plays: its button shows on until the test ends or another press stops it.
+    pub testing: Option<Speaker>,
 }
 
 /// A held track steps again this long after the press (`ScrollBar3D`'s timer, `0x66a52a`)...
@@ -212,6 +245,7 @@ impl ConfigScreen {
             held: false,
             drag: None,
             held_step: None,
+            testing: None,
         }
     }
 
@@ -318,6 +352,9 @@ impl ConfigScreen {
         }
         if let Some(key) = chara(id) {
             return config::flag(system, key);
+        }
+        if let Some(speaker) = Speaker::of(id) {
+            return self.testing == Some(speaker);
         }
         option(id).is_some_and(|(key, value)| config::get(system, key) == value)
     }
@@ -657,6 +694,10 @@ impl ConfigScreen {
             self.page = page;
             // The PC plays sound 5 only when the switch fails (`0x57f34b`-`0x57f3a4`): a switch is silent.
             return (None, None);
+        }
+        if let Some(speaker) = Speaker::of(id) {
+            // No click sound of its own besides the test (`0x580082`-`0x580261`).
+            return (None, Some(Command::Test(speaker)));
         }
         if let Some(key) = chara(id) {
             // The handler flips the character's flag, then plays sound 6, `check` (`0x57d42e`-`0x57d538`).

@@ -50,6 +50,11 @@ const GAME_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <ui:button id='voicecut_no_opt' tabstop='true' x='947' y='341' width='238' height='55'/>
     </g></svg>";
 
+const SOUND_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <ui:button id='playvoice_chk' x='500' y='500' width='60' height='60'/>
+    <ui:button id='playsystemse_chk' x='1100' y='380' width='60' height='60'/>
+    </g></svg>";
+
 struct Menu;
 
 impl Pictures for Menu {
@@ -68,6 +73,7 @@ impl Pictures for Menu {
             engine::yes_no::NOTICE_SVG => Ok(Some(NOTICE_SVG.to_owned())),
             engine::config_screen::SVG => Ok(Some(CONFIG_SVG.to_owned())),
             "screen/config/game.svg" => Ok(Some(GAME_SVG.to_owned())),
+            "screen/config/sound.svg" => Ok(Some(SOUND_SVG.to_owned())),
             _ => Err(format!("no screen {path}")),
         }
     }
@@ -795,4 +801,75 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
     assert_eq!(engine.page, [7, 8], "the next advance turns it");
+}
+
+/// The sound page's speaker buttons (`0x580040`): the voice speaker plays `VoiceTest` under the voice's volume with no
+/// character, its button on while it plays and off once it ends (`0x581580`); a second press stops it with a 300 ms
+/// fade (`0x581ab0`), and a slider moved while it plays reaches it at once. The system SE speaker plays `ok`, its button
+/// never on. Close stops a test still playing.
+#[test]
+fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    engine.run.characters = vec!["aa".into(), "others".into()];
+    engine.run.voice_test = Some("v_aa_test".into());
+    engine.set_config("Voice/CHARA01", "FALSE".to_owned());
+    engine.config = Some(engine::config_screen::ConfigScreen::new(
+        engine::config_screen::Page::Sound,
+    ));
+    steps(&mut engine, 2);
+    let on = |engine: &Engine<'_>| {
+        let screen = engine.config.as_ref().unwrap();
+        screen.checked(&saves::system::System::default(), "playvoice_chk")
+    };
+    let voice = at(530.0, 530.0);
+
+    let played = input(&mut engine, voice);
+    assert_eq!(
+        played,
+        vec![Audio::Voice {
+            name: "v_aa_test".into()
+        }],
+        "no click sound; the test is no character's, so the box off leaves its volume alone"
+    );
+    assert!(on(&engine));
+    engine.voice = true;
+    steps(&mut engine, 3);
+    assert!(on(&engine), "on while it plays");
+
+    engine.set_config("Sound/Voice", "50".to_owned());
+    let [Audio::Volumes(volumes)] = engine.audio[..] else {
+        panic!("one volumes command: {:?}", engine.audio);
+    };
+    assert_eq!(volumes.voice, 40.0, "the slider reaches the test at once");
+    engine.audio.clear();
+
+    assert_eq!(
+        input(&mut engine, voice),
+        vec![Audio::VoiceStop { ms: 300 }],
+        "a second press stops it"
+    );
+    assert!(!on(&engine));
+
+    input(&mut engine, voice);
+    assert!(on(&engine));
+    engine.voice = false;
+    steps(&mut engine, 1);
+    assert!(!on(&engine), "off once the test ended");
+
+    assert_eq!(input(&mut engine, at(1130.0, 410.0)), system(SystemSe::Ok));
+    let screen = engine.config.as_ref().unwrap();
+    assert!(!screen.checked(&saves::system::System::default(), "playsystemse_chk"));
+
+    input(&mut engine, voice);
+    engine.voice = true;
+    steps(&mut engine, 1);
+    assert_eq!(
+        input(&mut engine, at(1000.0, 690.0)),
+        vec![
+            Audio::System(SystemSe::Cancel),
+            Audio::VoiceStop { ms: 300 }
+        ],
+        "close stops the test"
+    );
 }
