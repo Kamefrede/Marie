@@ -5,9 +5,11 @@
 //! crossfades the two over 300 ms. A touch on a slider (`ui:scrollbar`) sets the step under it.
 
 use saves::system::System;
-use scene::Micros;
+use scene::screen::Paint;
+use scene::{Layer, Micros, Tween};
 
 use crate::dialog::{Buttons, Dialog};
+use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe, config};
 
 pub const SVG: &str = "screen/config/config.svg";
@@ -119,6 +121,10 @@ pub struct ConfigScreen {
     pages: Vec<(Page, Dialog)>,
     /// The focus and the pointer, by button id over the frame and the page on show.
     buttons: Buttons<&'static str>,
+    /// The layers last drawn, so their pictures stay resident while the screen is open.
+    drawn: Vec<Layer>,
+    /// What failed to load, reported once each.
+    reported: Vec<String>,
 }
 
 impl ConfigScreen {
@@ -130,6 +136,8 @@ impl ConfigScreen {
             frame: None,
             pages: Vec::new(),
             buttons: Buttons::new([], None, 0),
+            drawn: Vec::new(),
+            reported: Vec::new(),
         }
     }
 
@@ -218,6 +226,72 @@ impl ConfigScreen {
             return (None, None);
         };
         self.press(time, &id)
+    }
+
+    /// The layers last drawn: [`crate::Engine::textures`] keeps their pictures resident.
+    #[must_use]
+    pub fn drawn(&self) -> &[Layer] {
+        &self.drawn
+    }
+
+    /// Loads what `time` shows and returns the frame's layers over the page's, the page replaced crossfading under it,
+    /// each option in the state `system` gives it. Failures join `missing` once.
+    pub fn draw(
+        &mut self,
+        frame: u64,
+        time: Micros,
+        system: &System,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> Vec<Layer> {
+        let mut failed = Vec::new();
+        match self.load(pictures) {
+            Ok(true) => {}
+            Ok(false) => return self.drawn.clone(),
+            Err(error) => failed.push(error),
+        }
+        let (alpha, old) = self.crossfade(time);
+        let pages = old
+            .into_iter()
+            .chain([(self.page, alpha)])
+            .filter_map(|(page, alpha)| Some((self.dialog(page)?, alpha)));
+        let dialogs = pages.chain(self.frame.as_ref().map(|frame| (frame, 1.0)));
+        let mut layers = Vec::new();
+        for (dialog, alpha) in dialogs {
+            let placed = dialog.resolve(|id| (self.state(system, id), 0.0));
+            for placed in &placed {
+                let Paint::Picture(href) = placed.paint else {
+                    continue;
+                };
+                match pictures.screen_picture(&dialog.picture(href)) {
+                    Ok(Some(picture)) => layers.push(layer(
+                        placed,
+                        placed.rect,
+                        Tween::constant(placed.opacity * alpha),
+                        picture,
+                    )),
+                    Ok(None) => {}
+                    Err(error) => failed.push(error),
+                }
+            }
+        }
+        for error in failed {
+            if !self.reported.contains(&error) {
+                missing.push((frame, format!("config screen: {error}")));
+                self.reported.push(error);
+            }
+        }
+        self.drawn.clone_from(&layers);
+        layers
+    }
+
+    /// Button `id`'s state name: `on` when it is checked. Focus and hover are not drawn yet.
+    fn state(&self, system: &System, id: &str) -> &'static str {
+        if self.checked(system, id) {
+            "on"
+        } else {
+            "off"
+        }
     }
 
     /// A touch at display x `x` on slider `id`: the item it sets and the value under the touch.

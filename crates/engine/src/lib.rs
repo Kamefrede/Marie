@@ -827,6 +827,8 @@ pub struct Engine<'a> {
     pub yes_no: Option<YesNo>,
     /// The Save and Load screen, and the page it waits for [`Engine::file_io`] to read.
     pub file: Option<(FileScreen, Option<u32>)>,
+    /// The Config screen, over the story.
+    pub config: Option<config_screen::ConfigScreen>,
     /// What the open yes/no box asks.
     asking: Ask,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
@@ -1318,6 +1320,7 @@ impl<'a> Engine<'a> {
             title: None,
             yes_no: None,
             file: None,
+            config: None,
             asking: Ask::Quit,
             quick: None,
             wants_thumbnail: false,
@@ -1445,6 +1448,12 @@ impl<'a> Engine<'a> {
         Ok(false)
     }
 
+    /// Config item `key`'s value: the player's, else the PC's default.
+    #[must_use]
+    pub fn config(&self, key: &str) -> &str {
+        config::get(&self.run.system, key)
+    }
+
     /// Sets Config item `key` to `value` as the Config screen's click does: it applies at once and the system file
     /// carries it from the next write.
     pub fn set_config(&mut self, key: &str, value: String) {
@@ -1541,6 +1550,21 @@ impl<'a> Engine<'a> {
         if let Some(yes_no) = &mut self.yes_no {
             if let Some(sound) = yes_no.input(frame_time(self.frame), input) {
                 self.play(Audio::System(sound), sink);
+            }
+            return Ok(());
+        }
+        if let Some(screen) = &mut self.config {
+            let (sound, command) = screen.input(frame_time(self.frame), input);
+            if let Some(sound) = sound {
+                self.play(Audio::System(sound), sink);
+            }
+            match command {
+                Some(config_screen::Command::Set { key, value }) => {
+                    self.set_config(key, value.to_owned());
+                }
+                Some(config_screen::Command::Slide { key, value }) => self.set_config(key, value),
+                Some(config_screen::Command::Close) => self.config = None,
+                None => {}
             }
             return Ok(());
         }
@@ -1732,6 +1756,7 @@ impl<'a> Engine<'a> {
             || self.dialog_sweep.is_some()
             || self.title.is_some()
             || self.menu.is_some()
+            || self.config.is_some()
             || self.reader_wait == ReaderWait::Advance;
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
             self.resume_at = None;
@@ -1946,7 +1971,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let voiced = *self.auto.page_wait_voice.get_or_insert(self.voice);
-        if !self.auto.on || self.menu.is_some() || self.yes_no.is_some() {
+        if !self.auto.on || self.menu.is_some() || self.yes_no.is_some() || self.config.is_some() {
             return;
         }
         if voiced {
@@ -1972,7 +1997,12 @@ impl<'a> Engine<'a> {
         if pressed {
             self.skip.on = true;
         }
-        if !self.skip.on || self.menu.is_some() || self.yes_no.is_some() || self.file.is_some() {
+        if !self.skip.on
+            || self.menu.is_some()
+            || self.yes_no.is_some()
+            || self.file.is_some()
+            || self.config.is_some()
+        {
             return;
         }
         if self.choice().is_some() {
@@ -2052,6 +2082,10 @@ impl<'a> Engine<'a> {
             }
             Some(menu::Command::Save) => self.open_file(file_screen::Mode::Save, time),
             Some(menu::Command::Load) => self.open_file(file_screen::Mode::Load, time),
+            // How the PC brings Config in is unread: it shows at once, on the text page.
+            Some(menu::Command::Config) => {
+                self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Text));
+            }
             Some(menu::Command::QSave) => self.quick = Some(Quick::Save),
             Some(menu::Command::QLoad) => self.quick = Some(Quick::Ask),
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
@@ -2283,6 +2317,16 @@ impl<'a> Engine<'a> {
         }
         if let Some((file, _)) = &mut self.file {
             let shown = file.draw(self.frame, time, pictures, &mut self.run.missing);
+            self.scene.layers.extend(shown);
+        }
+        if let Some(screen) = &mut self.config {
+            let shown = screen.draw(
+                self.frame,
+                time,
+                &self.run.system,
+                pictures,
+                &mut self.run.missing,
+            );
             self.scene.layers.extend(shown);
         }
         if let Some(yes_no) = &mut self.yes_no {
@@ -2841,7 +2885,12 @@ impl<'a> Engine<'a> {
             .flat_map(|title| &title.layers)
             .chain(self.yes_no.iter().flat_map(YesNo::layers))
             .chain(self.menu.iter().flat_map(Menu::layers))
-            .chain(self.file.iter().flat_map(|(file, _)| file.drawn()));
+            .chain(self.file.iter().flat_map(|(file, _)| file.drawn()))
+            .chain(
+                self.config
+                    .iter()
+                    .flat_map(config_screen::ConfigScreen::drawn),
+            );
         let logo = self.logo.iter().flat_map(|logo| &logo.layers);
         let rules = self
             .stories

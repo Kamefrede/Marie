@@ -28,6 +28,7 @@ const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <ui:button tabstop='' id='auto_btn' x='458' y='0' width='65' height='77'/>
     <ui:button tabstop='' id='qsave_btn' x='329' y='0' width='92' height='77'/>
     <ui:button tabstop='' id='qload_btn' x='600' y='0' width='80' height='77'/>
+    <ui:button tabstop='' id='config_btn' x='900' y='0' width='76' height='77'/>
     <ui:button tabstop='' id='close_btn' x='0' y='77' width='1280' height='643'/>
     </g></svg>";
 
@@ -38,6 +39,14 @@ const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(
 
 const NOTICE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <ui:button tabstop='true' id='ok_btn' x='486' y='295' width='310' height='69'/>
+    </g></svg>";
+
+const CONFIG_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <ui:button id='close_btn' x='944' y='673' width='284' height='47'/>
+    </g></svg>";
+
+const TEXT_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <ui:button id='skspeed_high_opt' tabstop='true' x='947' y='461' width='238' height='55'/>
     </g></svg>";
 
 struct Menu;
@@ -56,6 +65,8 @@ impl Pictures for Menu {
             engine::menu::SVG => Ok(Some(MENU_SVG.to_owned())),
             engine::yes_no::SVG => Ok(Some(YES_NO_SVG.to_owned())),
             engine::yes_no::NOTICE_SVG => Ok(Some(NOTICE_SVG.to_owned())),
+            engine::config_screen::SVG => Ok(Some(CONFIG_SVG.to_owned())),
+            "screen/config/text.svg" => Ok(Some(TEXT_SVG.to_owned())),
             _ => Err(format!("no screen {path}")),
         }
     }
@@ -652,4 +663,44 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     engine.file_io(&mut store, &mut pictures).unwrap();
     steps(&mut engine, 15);
     assert_eq!(engine.page, [7], "Yes loads the quick slot's page");
+}
+
+/// The display point at page point `x`, `y` of a file under `scale(0.8)`.
+fn at(x: f32, y: f32) -> Input {
+    let [x, y] = engine::dialog::to_display([x * 0.8, y * 0.8]);
+    Input::Tap { x, y }
+}
+
+/// Config from the menu opens over the page, which waits under it; an option applies on its click with `check` and
+/// close gives the page back as it stood.
+#[test]
+fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the_page_back() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    input(&mut engine, Input::Menu);
+    steps(&mut engine, 2);
+    input(&mut engine, at(938.0, 30.0));
+    steps(&mut engine, CLOSE_FRAMES);
+    assert!(engine.menu.is_none());
+    assert!(engine.config.is_some(), "Config opens");
+
+    assert_eq!(engine.config("SkipSpeedHigh"), "FALSE");
+    assert_eq!(
+        input(&mut engine, at(1000.0, 480.0)),
+        system(SystemSe::Check)
+    );
+    assert_eq!(
+        engine.config("SkipSpeedHigh"),
+        "TRUE",
+        "applied on the click"
+    );
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 3);
+    assert_eq!(engine.page, [7], "the page waits under Config");
+
+    assert_eq!(input(&mut engine, at(1000.0, 690.0)), system(SystemSe::Ok));
+    assert!(engine.config.is_none());
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 3);
+    assert_eq!(engine.page, [7, 8], "the next advance turns it");
 }
