@@ -223,13 +223,18 @@ impl ConfigScreen {
         self.know_ids(self.page);
         // The PC opens with the focus on the first page's first stop: dialog-19 frame 3743 draws `screen_window_o`.
         if self.buttons.focus().is_none() {
-            let first = self
-                .dialog(self.page)
-                .and_then(|page| page.tab_stops().next());
-            let focus = first.and_then(|id| self.key(id));
-            self.buttons.set(0, focus, None);
+            self.focus_first(0);
         }
         Ok(true)
+    }
+
+    /// Puts the focus on the page's first stop; on none while the page still loads, so its load puts it there.
+    fn focus_first(&mut self, time: Micros) {
+        let first = self
+            .dialog(self.page)
+            .and_then(|page| page.tab_stops().next());
+        let focus = first.and_then(|id| self.key(id));
+        self.buttons.set(time, focus, self.buttons.over());
     }
 
     /// Adds the frame's and page `page`'s button ids to `ids`, each at rest.
@@ -337,7 +342,11 @@ impl ConfigScreen {
             }
             Input::PagePrev | Input::PageNext => {
                 let turned = self.turned(input == Input::PageNext);
-                return self.press(time, &format!("tab_{}_opt", turned.name()));
+                let pressed = self.press(time, &format!("tab_{}_opt", turned.name()));
+                // L and R are ours, the PC has none: the focus goes to the new page's first stop, as when Config
+                // opens. On the PC a page's turn leaves the focus on nothing of the new page.
+                self.focus_first(time);
+                return pressed;
             }
             Input::Tap { x, y } => {
                 let id = self.hit(x, y);
@@ -803,11 +812,24 @@ mod tests {
         assert_eq!(focused(&screen).as_deref(), Some("tab_game_opt"));
         assert_eq!(screen.state(&system, "tab_game_opt", 6).0, "off_focus");
 
-        screen.input(7, Input::PageNext, &system);
-        assert_eq!(screen.page, Page::Sound);
-        screen.input(8, Input::PagePrev, &system);
+        assert_eq!(screen.turned(true), Page::Sound);
+        screen.input(7, Input::PagePrev, &system);
+        assert_eq!(screen.page, Page::Game);
+        assert!(screen.load(&mut Svg(false)).unwrap());
+        assert_eq!(
+            focused(&screen).as_deref(),
+            Some("skspeed_normal_opt"),
+            "L puts the focus on the new page's first stop"
+        );
+        screen.input(8, Input::Back, &system);
+        screen.input(9, Input::PageNext, &system);
         assert_eq!(screen.page, Page::Text);
-        assert_eq!(screen.state(&system, "tab_text_opt", 8).0, "on");
+        assert_eq!(screen.state(&system, "tab_text_opt", 9).0, "on");
+        assert_eq!(
+            focused(&screen).as_deref(),
+            Some("skspeed_normal_opt"),
+            "R too, on a page already read"
+        );
     }
 
     /// A tab on another page switches to it and the two pages crossfade linearly over 300 ms; the tab on show does
