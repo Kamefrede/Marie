@@ -770,3 +770,34 @@ fn a_slot_saved_lists_and_loads_as_the_unbroken_run() {
     assert_eq!(loaded.scene.layers.len(), unbroken.scene.layers.len());
     assert_eq!(shown(loaded.reveal()), shown(unbroken.reveal()));
 }
+
+/// Auto runs through a timed wait and turns every page to the choice, then leaves the choice to the reader, still on.
+#[test]
+fn auto_turns_through_a_timed_wait_and_waits_at_a_choice() {
+    let exec = script(&["<wait time='1'>", "<layerwait>"]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    engine.auto.on = true;
+    let mut log = Log::default();
+    while engine.choice().is_none() && engine.frame < 900 {
+        engine.step(&mut log, &mut Fixed).unwrap();
+    }
+    assert!(
+        engine.choice().is_some(),
+        "auto reached the choice by frame 900"
+    );
+    let at_choice = engine.frame;
+    while engine.frame < at_choice + 300 {
+        engine.step(&mut log, &mut Fixed).unwrap();
+    }
+    assert!(engine.choice().is_some(), "auto picks nothing");
+    assert!(engine.auto.on);
+    engine.answer(PICK, &mut log).unwrap();
+    while engine.end.is_none() && engine.frame < at_choice + 600 {
+        engine.step(&mut log, &mut Fixed).unwrap();
+    }
+    assert!(
+        engine.end.is_some(),
+        "the script runs on to its end after the pick"
+    );
+}

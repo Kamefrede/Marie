@@ -128,6 +128,11 @@ const MOVIE_TEXTURE: u32 = 30;
 const CLOSE_FRAMES: usize = 16;
 
 /// `mb_yesno.svg`'s two buttons and their pictures, under its root scale.
+/// A made-up menu bar of the Title button alone.
+const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <ui:button tabstop='true' id='title_btn' x='1031' y='0' width='76' height='77'/>
+    </g></svg>";
+
 const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <image id='frame' x='0' y='0' width='1280' height='720' xlink:href='./frame.png'/>
     <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69' off='#yes'/>
@@ -211,6 +216,9 @@ impl Pictures for Title {
         }
         if path == engine::yes_no::SVG {
             return Ok(Some(YES_NO_SVG.to_owned()));
+        }
+        if path == engine::menu::SVG {
+            return Ok(Some(MENU_SVG.to_owned()));
         }
         assert_eq!(path, "screen/title/title.svg");
         Ok(Some(SVG.to_owned()))
@@ -1665,4 +1673,64 @@ fn a_scenario_end_wipes_to_black_hides_the_window_and_holds_before_the_title() {
         sweep(&engine).map(|sweep| (sweep.0, sweep.2)),
         Some((CENTER1, 1_000_000))
     );
+}
+
+/// Auto turns the prologue's page, and the scenario's end that follows returns to the title with auto off.
+#[test]
+fn auto_over_a_scenarios_end_returns_to_the_title_with_auto_off() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    while engine.frame < SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.auto.on = true;
+    let mut pages = Vec::new();
+    while engine.title.is_none() && engine.frame < SCENARIO_FRAME + 600 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        pages.push(engine.page.clone());
+    }
+    assert!(pages.contains(&vec![7]), "the prologue's message");
+    assert!(
+        engine.title.is_some(),
+        "auto turned the page to the scenario's end"
+    );
+    assert!(!engine.auto.on);
+}
+
+/// The menu's Title asks yes or no over the page; Yes returns to the title as a scenario's end does, auto off.
+#[test]
+fn the_menus_title_and_yes_return_to_the_title() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    while engine.page != [7] && engine.frame < SCENARIO_FRAME + 60 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    steps(&mut engine, 10);
+    engine.input(Input::Menu, &mut Ignore).unwrap();
+    steps(&mut engine, 1);
+    engine.input(Input::Forward, &mut Ignore).unwrap();
+    engine.audio.clear();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Ok)], "Title's press");
+    steps(&mut engine, 10);
+    assert!(
+        engine.yes_no.is_some(),
+        "the box opens after the menu's close"
+    );
+    steps(&mut engine, 2);
+    let yes = Input::Tap {
+        x: (325.0_f32 + 155.0) * 0.75,
+        y: (295.0_f32 + 34.5).mul_add(0.75, 2.0),
+    };
+    engine.input(yes, &mut Ignore).unwrap();
+    let mut frames = 0;
+    while engine.title.is_none() && frames < 300 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        frames += 1;
+    }
+    assert!(engine.title.is_some(), "Yes returned to the title");
+    assert!(engine.end.is_none(), "the run goes on");
+    assert!(!engine.auto.on);
 }
