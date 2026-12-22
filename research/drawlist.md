@@ -210,3 +210,14 @@ the key: frame counts differ by machine.
   The PC's `dl_quad.dest` is the glyph rect before `0x513c20` moves the fill one unit right and down; marie's
   fill quad is already moved, so `drawlist-diff` moves it back one 1280x720 pixel before comparing (text-offset: the
   +1 px on every glyph, 3,247 spans, was this; 0 after).
+
+## Known differences from the PC
+
+Lines the diff prints that are true differences, kept in the diff on purpose:
+
+- A page's last glyph held one step short (window-fade-20, prologue glyph 137 edge and fill a+1 at 17,109.666): the PC
+  draws the page's last record (`dl_quad` order 306, a 4x4 px quad) at 0xfe on frames 837-843, at text_fade progress
+  1, and 0xff from frame 844; marie draws 0xff. The frames sit in a load stall (835-838 take 70-145 ms each), and
+  timing frames with no tween pass at their clock plus the pass lag is what brings frame 837 before the next anchor.
+  An f32 emulation of `scene::text::reveal_alpha`'s end clamp never leaves the last record below 1.0 at progress 1,
+  so the PC's cause is still open (its alpha path `0x62e2cd`-`0x62e35e`).

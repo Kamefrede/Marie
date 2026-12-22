@@ -23,6 +23,8 @@
 //! and frames fall between (frame 226 is at 7,533.333 ms), and a marie call's time is its frame's exact time.
 //! A PC frame with a `tween_tick` (the recorder logs the PC's tween pass in draw-list runs) takes that pass's update
 //! time, base + now, instead of its `Present` ms: the PC evaluates every tween of the frame at that time.
+//! A frame with no `tween_tick` but a `clock` is at its clock plus the pass lag, where its pass would run
+//! ([`reveal_clock`]): its pictures fade on to that time, not to its `Present`.
 //! `--all` prints every difference span, not only the first [`SHOWN`].
 //!
 //! Anchoring needs both runs to start at the same point ([`same_start`]): the PC at its `label_jump` label, else
@@ -702,7 +704,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 let present = event["ms"].as_i64().unwrap_or(0) * 1000;
                 let pass_clock = micros(&event["clock"]).map(|clock| clock + pass_lag);
                 calls.present(present, pass_clock);
-                let us = updates.remove(&frame).unwrap_or(present);
+                let us = updates.remove(&frame).or(pass_clock).unwrap_or(present);
                 let loading = calls.loading || tag_load.loading();
                 frames.push((frame, us, loading, calls.picture_shift()));
             }
@@ -3060,6 +3062,24 @@ mod tests {
         assert_eq!(names, [(SWEEP, 1), ("_hide", 1), ("_cg", 1)]);
     }
 
+    /// cut01's fade after the PC's tween passes stop logging (window-fade-17, frame 1695: `clock` 127291333, Present
+    /// 127291353, alpha fits the clock plus the pass lag): a frame with no tween pass is at its clock plus the lag
+    /// (3 ms, from frame 1), not its Present ms.
+    #[test]
+    fn frames_without_a_tween_pass_take_their_clock() {
+        let pc = write(
+            "pc-clock-frames.jsonl",
+            &[
+                r#"{"ev":"tween_tick","frame":1,"ms":1003,"base":1000,"now":3}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1005,"clock":1000,"now":100}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":1040,"clock":1020,"now":120}"#,
+            ],
+        );
+        let PcRun { frames, .. } = read_pc(&pc).unwrap_or_default();
+        let times: Vec<i64> = frames.iter().map(|frame| frame.us).collect();
+        assert_eq!(times, [1_003_000, 1_023_000]);
+    }
+
     /// effect2's two tags (ef-12 run 1): the first builds on an idle tweener, which takes the build's ms as its base;
     /// the second builds while the tweener runs, after a stalled frame, so its tweens start at the last pass, 75 ms
     /// before the tag.
@@ -3091,8 +3111,9 @@ mod tests {
 
     /// A `_ms_out` after a frame, before a frame stalled 100 ms (window-fade-10, frames 2132-2134): the PC starts the
     /// segment at the clock the last frame latched, so the call is at that frame's clock plus the pass lag (3 ms, from
-    /// frame 1). Each frame's reveal time is its `now` on the median origin around it, the lag added: frame 2's `now`
-    /// latched 2 ms late, and `--times` names it as the fourth value.
+    /// frame 1). Each frame's reveal time is its `now` on the median origin around it, the lag added: frame 3's `now`
+    /// latched 2 ms off its clock, and `--times` names it as the fourth value. Frames 2 and 3 have no tween pass, so
+    /// each is at its clock plus the lag.
     #[test]
     fn calls_after_a_present_take_the_last_frames_clock() {
         let pc = write(
@@ -3102,7 +3123,7 @@ mod tests {
                 r#"{"ev":"dl_frame","frame":1,"ms":1005,"clock":1000,"now":100}"#,
                 r#"{"ev":"dl_frame","frame":2,"ms":1025,"clock":1020,"now":122}"#,
                 r#"{"ev":"script_call","name":"_ms_out"}"#,
-                r#"{"ev":"dl_frame","frame":3,"ms":1125,"clock":1120,"now":220}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":1125,"clock":1120,"now":218}"#,
             ],
         );
         let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
@@ -3114,8 +3135,10 @@ mod tests {
                 frame: 2
             }]
         );
+        let times: Vec<i64> = frames.iter().map(|frame| frame.us).collect();
+        assert_eq!(times, [1_003_000, 1_023_000, 1_123_000]);
         let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
-        assert_eq!(reveals, [Some(1_003_000), Some(1_025_000), Some(1_123_000)]);
+        assert_eq!(reveals, [Some(1_003_000), Some(1_025_000), Some(1_121_000)]);
 
         let aligned = [
             (0, 5_000, String::new()),
@@ -3128,12 +3151,12 @@ mod tests {
                 "4",
                 "5",
                 "6",
-                "24@2",
-                "25@3",
-                "26@4",
-                "124@24@2@122",
-                "125@25@3@123",
-                "126@26@4@124"
+                "24@4",
+                "25@5",
+                "26@6",
+                "124@24@4@122",
+                "125@25@5@123",
+                "126@26@6@124"
             ],
             "a frame with its two passes before names its reveal time, at its gap from the frame"
         );
