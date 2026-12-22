@@ -677,3 +677,44 @@ fn a_load_keeps_a_layer_char_src() {
     }
     assert_eq!(pictures(&loaded), kept);
 }
+
+/// A save during a story layer's picture change loads at the change's end: the new picture alone, as the standing
+/// `<layer>` keeps no time.
+#[test]
+fn a_save_mid_change_loads_the_new_picture_alone() {
+    let exec = script(&[
+        "<msgframe src='novel'>",
+        "<layer id='1' src='p'>",
+        "<layer id='1' src='p' time='10'>",
+        "<char na='a' dr='d' ex='frown' pl='c' tm='0'>",
+    ]);
+    let crossfading = |engine: &Engine<'_>| {
+        engine
+            .scene
+            .layers
+            .iter()
+            .any(|layer| matches!(layer.content, Content::Crossfade(_)))
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+    };
+    assert!(crossfading(&engine), "the save is taken mid-change");
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded
+        .load(
+            saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),
+            &mut Fixed,
+        )
+        .unwrap();
+    loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    assert!(!crossfading(&loaded));
+    assert!(loaded.scene.layers.iter().any(|layer| matches!(
+        &layer.content,
+        Content::Picture(tiles) if tiles[0].texture == STORY
+    )));
+}

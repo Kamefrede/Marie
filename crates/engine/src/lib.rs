@@ -364,6 +364,17 @@ struct Story {
     opacity: Tween,
     /// A `<layerclear>` with a time: the layer leaves as a character does, through a slot, p running 0 to 1.
     leave: Option<Tween>,
+    /// A `<layer src>` with a time on a layer that showed a picture: the old picture, crossfaded into the new by the
+    /// change's own progress, as a character's change (`0x51e2xx` to `0x51ed88`; script-fixes-24).
+    change: Option<StoryChange>,
+}
+
+/// A story layer's picture change: the picture it showed and the change's progress, p running 0 to 1 from the frame
+/// the new picture loaded. The layer's own tweens place both pictures.
+struct StoryChange {
+    base: Option<Layer>,
+    svg: Option<StorySvg>,
+    progress: Tween,
 }
 
 impl Story {
@@ -378,11 +389,17 @@ impl Story {
             rotate: Tween::constant(0.0),
             opacity: Tween::constant(1.0),
             leave: None,
+            change: None,
         }
     }
 
     fn end(&self) -> Micros {
         let leave = self.leave.map(|leave| leave.start + leave.duration);
+        // Assumed: a `<layerwait>` waits for the change as for the layer's tweens (no PC run of one yet).
+        let change = self
+            .change
+            .as_ref()
+            .map(|change| change.progress.start + change.progress.duration);
         [
             &self.center[0],
             &self.center[1],
@@ -395,6 +412,7 @@ impl Story {
         .iter()
         .map(|tween| tween.start + tween.duration)
         .chain(leave)
+        .chain(change)
         .max()
         .unwrap_or(0)
     }
@@ -422,8 +440,13 @@ impl Story {
     }
 
     fn layers(&self, time: Micros) -> Vec<Layer> {
-        let Some(svg) = &self.svg else {
-            return self.layer(time).into_iter().collect();
+        self.drawn(self.base.as_ref(), self.svg.as_ref(), time)
+    }
+
+    /// What picture `base` or `svg` draws at `time`, placed by the layer's tweens.
+    fn drawn(&self, base: Option<&Layer>, svg: Option<&StorySvg>, time: Micros) -> Vec<Layer> {
+        let Some(svg) = svg else {
+            return self.layer(base, time).into_iter().collect();
         };
         let scale = self.scale.at(time);
         let turn = self.turn(time);
@@ -489,8 +512,8 @@ impl Story {
         layers
     }
 
-    fn layer(&self, time: Micros) -> Option<Layer> {
-        let base = self.base.as_ref()?;
+    fn layer(&self, base: Option<&Layer>, time: Micros) -> Option<Layer> {
+        let base = base?;
         let scale = self.scale.at(time);
         Some(Layer {
             content: base.content.clone(),
@@ -1946,8 +1969,12 @@ impl<'a> Engine<'a> {
     /// pictures, and the running transition's old layers and mask.
     pub fn textures(&self) -> impl Iterator<Item = TextureId> + '_ {
         let stories = self.stories.values().flat_map(|story| {
+            let old = story.change.iter().flat_map(|change| {
+                let pictures = change.svg.iter().flat_map(|svg| svg.pictures.values());
+                change.base.iter().chain(pictures)
+            });
             let pictures = story.svg.iter().flat_map(|svg| svg.pictures.values());
-            story.base.iter().chain(pictures)
+            story.base.iter().chain(pictures).chain(old)
         });
         let charas = self
             .charas
@@ -2054,6 +2081,11 @@ impl<'a> Engine<'a> {
                 .leave
                 .is_none_or(|leave| time < leave.start + leave.duration)
         });
+        for story in self.stories.values_mut() {
+            story
+                .change
+                .take_if(|change| time >= change.progress.start + change.progress.duration);
+        }
         self.shake
             .take_if(|shake| time.saturating_sub(shake.start) >= shake.duration);
         let tail_start = frame_time(self.frame.saturating_sub(EFFECT_TAIL));
@@ -2083,6 +2115,13 @@ impl<'a> Engine<'a> {
         let mut stories = Vec::new();
         for story in self.stories.values() {
             let shown = story.layers(time);
+            if let Some(change) = &story.change
+                && let Some(slot) = slots.next()
+            {
+                let old = story.drawn(change.base.as_ref(), change.svg.as_ref(), time);
+                stories.push(crossfade(slot, change.progress, old, shown));
+                continue;
+            }
             let (Some(progress), Some(slot)) =
                 (story.leave, story.leave.and_then(|_| slots.next()))
             else {
@@ -2218,16 +2257,26 @@ impl<'a> Engine<'a> {
             .stories
             .entry(key)
             .or_insert_with(|| Story::at(center.unwrap_or([0.0, 0.0])));
-        match shown {
-            Some(Shown::Flat(layer)) => {
-                story.base = Some(layer);
-                story.svg = None;
-            }
-            Some(Shown::Svg(svg, _)) => {
-                story.base = None;
-                story.svg = Some(svg);
-            }
-            None => {}
+        if let Some(shown) = shown {
+            let (base, svg) = match shown {
+                Shown::Flat(layer) => (Some(layer), None),
+                Shown::Svg(svg, _) => (None, Some(svg)),
+            };
+            // A change ends the running one first, its new picture becoming the old at full alpha (`0x51ef80`). An
+            // empty layer has no old picture, so the new fades in over what lies under it.
+            let old_base = std::mem::replace(&mut story.base, base);
+            let old_svg = std::mem::replace(&mut story.svg, svg);
+            story.change = (*ms > 0).then(|| StoryChange {
+                base: old_base,
+                svg: old_svg,
+                progress: Tween {
+                    start: time,
+                    duration: Micros::from(*ms) * 1000,
+                    from: 0.0,
+                    to: 1.0,
+                    ease: Ease::Linear,
+                },
+            });
         }
         if let Some([x, y]) = *center {
             story.center = [
@@ -2427,6 +2476,8 @@ impl<'a> Engine<'a> {
             ease: Ease::Linear,
         };
         for (_, story) in self.stories.iter_mut().filter(|(key, _)| cleared(key)) {
+            // A leave ends a running change first, as every `OL3D` start does (`0x51ef80`).
+            story.change = None;
             story.leave.get_or_insert(leave);
         }
     }
