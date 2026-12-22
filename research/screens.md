@@ -100,13 +100,33 @@ The auto wait's formula and the skip's per-page work: **unread**.
 
 ## Unread, in the order the build needs it
 
-1. Whether the story's clock runs under a modal screen on the PC (tweens, movies, a running `MALIE_WAIT`). Android's dialogs run a
+1. Whether the story's clock runs under a modal screen on the PC (tweens, movies, a running `MALIE_WAIT`). screens-2 opened
+   no screen (see "The PC with a screen open"): first read which text-screen command opens one. Android's dialogs run a
    nested `App_MessageLoop`, so tweens keep running and the script is blocked (`controls.md`). A PC recorder run with the menu
    open over a running change settles it.
 2. `FILELIST`'s slots per page and step; the slot files' names and the thumbnail's size and format.
 3. Which system sound each screen action plays.
 4. Messages 102, 103, 109, 210.
 5. The backlog's entries and the auto wait.
+
+## The PC with a screen open (screens-2, two Wine runs at clock 1)
+
+Evidence: `~/.cache/marie/evidence/screens-2/` (`report.md`, `run-a.out`, `run-b.out`, `accel-text.txt`, `scripts/`).
+**Not settled: whether the story's clock runs under a screen.** No input the recorder posted opened a screen inside the
+story, so the design keeps `story_clock_runs_under_modal` until a run opens one.
+
+| Fact | Value | Source |
+|---|---|---|
+| Text screen accelerators | 26 entries at `0x7aff90`: Escape, Backspace, `X`, Num0 -> `0x3f2`; `B`, PageUp -> `0x3ea`; `L` `0x404`, `S` `0x405`, `C` `0x406`; `A` `0x41b`, `M` `0x41c`, `T`/`E` `0x409`, `V` `0x41a`; F8 `0x3fe`, F9 `0x3fc`, F10 `0x3fb`; `H`/Space `0x3ec`; Return/`Z`/PageDown `0x3f1`; arrows `0x1f40`/`0x1f41` | `accel-text.txt` |
+| Escape in the story | 12 presses reached the window (over a masked `<cg>`, while typing, at a page wait): no `screen\menu` SVG loaded, no draw class beyond the story's | run a, `input` and `log` events |
+| Escape at a page wait | ends the wait: `_ms_page` 35.660 s, Escape 35.666 s, `_ms_clear` 36.004 s, the plan's click only at 36.063 s | run a |
+| A `<cg>` change under Escape | runs on: `mask_tick` 0 -> 1 over 1 s of clock (F1037-F1190); no screen was open, so this says nothing about a modal | run a |
+| Pointer at the top bar | (512, 20) during a change: no menu loaded | run b, 21.50 s |
+| Quick load (`WM_COMMAND` 40039) with no quick save | no `screen\messagebox` SVG loaded | run b, 24.18 and 26.39 s |
+
+**What it changes in the design:** the shortcut image's "Escape opens the menu" is not what this build's text screen does
+when sent a key (it maps Escape to `0x3f2`, which ends a page wait). Marie's Circle/Escape mapping must not be copied from
+the image; it waits for a read of the text screen's handler for `0x3f2` and `0x404`-`0x406` (next slice, first).
 
 ## The design: one dialog, driven by the SVG
 
