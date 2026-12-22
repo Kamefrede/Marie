@@ -782,6 +782,21 @@ enum Ask {
     Title,
     /// The Save screen's pick of a filled slot: Yes saves over it.
     Overwrite(saves::slot::Slot),
+    /// A notice with one button: its answer does nothing.
+    Notice,
+}
+
+/// The menu's quick slot: the PC writes `Quick Save 1` (screens-8 run 1).
+const QUICK_SLOT: saves::slot::Slot = saves::slot::Slot {
+    kind: saves::slot::Kind::Quick,
+    number: 1,
+};
+
+/// What the menu's quick buttons leave for the next [`Engine::file_io`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Quick {
+    Save,
+    Load,
 }
 
 /// The menu's Title prompt: `translation.csv` row 12 (screens-11, matched by length).
@@ -810,6 +825,8 @@ pub struct Engine<'a> {
     pub file: Option<(FileScreen, Option<u32>)>,
     /// What the open yes/no box asks.
     asking: Ask,
+    /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
+    quick: Option<Quick>,
     /// Set by the input that opens the menu, while the display still holds the story's frame: the platform captures
     /// that frame for a save's thumbnail before the next step, then clears it.
     pub wants_thumbnail: bool,
@@ -1298,6 +1315,7 @@ impl<'a> Engine<'a> {
             yes_no: None,
             file: None,
             asking: Ask::Quit,
+            quick: None,
             wants_thumbnail: false,
             menu: None,
             quitting: None,
@@ -1900,6 +1918,7 @@ impl<'a> Engine<'a> {
                     file.picked = Some((file_screen::Command::Save(slot), time));
                 }
             }
+            Ask::Notice => {}
         }
         Ok(())
     }
@@ -2017,6 +2036,8 @@ impl<'a> Engine<'a> {
             }
             Some(menu::Command::Save) => self.open_file(file_screen::Mode::Save, time),
             Some(menu::Command::Load) => self.open_file(file_screen::Mode::Load, time),
+            Some(menu::Command::QSave) => self.quick = Some(Quick::Save),
+            Some(menu::Command::QLoad) => self.quick = Some(Quick::Load),
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
             // is assumed, as `0x662600` is unread.
             Some(menu::Command::Skip) => self.skip.on = true,
@@ -2028,6 +2049,56 @@ impl<'a> Engine<'a> {
                 .run
                 .missing
                 .push((self.frame, format!("menu: {} not yet", command.id()))),
+        }
+    }
+
+    /// The menu's quick save: the slot, the system file, then a notice with one button, as the PC's run 1 did
+    /// (research/screens.md, "The menu, drawn"). A failed write joins `missing` and opens no notice.
+    fn quick_save(&mut self, store: &mut impl saves::slot::Store) {
+        if let Err(error) = self.save_slot(store, QUICK_SLOT) {
+            self.run
+                .missing
+                .push((self.frame, format!("save store: {error}")));
+            return;
+        }
+        if let Err(error) = self.store_system(store) {
+            self.run
+                .missing
+                .push((self.frame, format!("system file: {error}")));
+        }
+        let prompt = self.prompt(translation::QUICK_SAVED);
+        self.yes_no = Some(YesNo::notice(prompt));
+        self.asking = Ask::Notice;
+    }
+
+    /// The menu's quick load: with no quick slot nothing opens (screens-2). Assumed, as the PC's load path from the
+    /// button is unread: with one, the story loads at once, with no question and no fade.
+    fn quick_load(
+        &mut self,
+        store: &impl saves::slot::Store,
+        pictures: &mut impl Pictures,
+    ) -> Result<(), String> {
+        let state = saves::slot::page(
+            store,
+            QUICK_SLOT.kind,
+            QUICK_SLOT.number..QUICK_SLOT.number + 1,
+        );
+        let Ok([saves::slot::State::Filled { .. }]) = state.as_deref() else {
+            if let Err(error) = state {
+                self.run
+                    .missing
+                    .push((self.frame, format!("save store: {error}")));
+            }
+            return Ok(());
+        };
+        match saves::slot::load(store, QUICK_SLOT) {
+            Ok((_, save)) => self.load(save, pictures),
+            Err(error) => {
+                self.run
+                    .missing
+                    .push((self.frame, format!("save store: {error}")));
+                Ok(())
+            }
         }
     }
 
@@ -2061,6 +2132,11 @@ impl<'a> Engine<'a> {
             self.run
                 .missing
                 .push((self.frame, format!("system file: {error}")));
+        }
+        match self.quick.take() {
+            Some(Quick::Save) => self.quick_save(store),
+            Some(Quick::Load) => return self.quick_load(store, pictures),
+            None => {}
         }
         let time = frame_time(self.frame);
         let Some((file, _)) = &mut self.file else {

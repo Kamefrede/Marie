@@ -9,6 +9,11 @@ pub const END: u64 = 0x2405_66da_0f30_4e86;
 /// The key of the Save screen's overwrite prompt (row 2), which names the slot at [`SLOT_NUMBER`]: the PC looks the
 /// text up, then prints the number into it (`0x4efde5`-`0x4efdfa`).
 pub const OVERWRITE: u64 = 0xa554_7ef2_d4a8_67d1;
+/// The key of the menu's quick save notice.
+///
+/// It is the literal `0x720710` the exe's `0x53d2e0` hands to the `mb_yes` box (screens-8). Assumed: that this handler
+/// is the one the quick save reaches, as its message `0xb26e` is not traced.
+pub const QUICK_SAVED: u64 = 0xa42a_5ab8_76bd_5128;
 /// The English's own mark: the Japanese key pads the number to three digits, the English does not.
 pub const SLOT_NUMBER: &str = "%d";
 

@@ -1,5 +1,8 @@
-//! The yes/no box, `messagebox/mb_yesno.svg`, as the PC's End opens it (research/screens.md, "The yes/no box from the
-//! title's End"): it answers yes or no, and what an answer does is the caller's.
+//! The yes/no box, `messagebox/mb_yesno.svg`, as the PC's End opens it.
+//!
+//! It answers yes or no, and what an answer does is the caller's (research/screens.md, "The yes/no box from the
+//! title's End"). Its one-button kin, `mb_yes.svg`, is a notice: any click, Return or Escape closes it (research/screens.md,
+//! "The menu, drawn": the quick save's). Escape is assumed.
 
 use scene::screen::Paint;
 use scene::text::Label;
@@ -10,6 +13,7 @@ use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/messagebox/mb_yesno.svg";
+pub const NOTICE_SVG: &str = "screen/messagebox/mb_yes.svg";
 /// Both fades, open and close (screens-6, frames 1726-1742 and 1946-1961).
 const FADE: Micros = 500_000;
 /// The page units the box rises as it fades in, and sinks again as it fades out: its place is `SLIDE * (1 - alpha)` below
@@ -37,6 +41,8 @@ impl Answer {
 }
 
 pub struct YesNo {
+    /// `mb_yes.svg`, one button, rather than `mb_yesno.svg`.
+    notice: bool,
     /// The caller's question, drawn in the file's `message` richtext.
     prompt: String,
     dialog: Option<Dialog>,
@@ -56,7 +62,18 @@ pub struct YesNo {
 impl YesNo {
     #[must_use]
     pub fn new(prompt: String) -> Self {
+        Self::of(prompt, false)
+    }
+
+    /// A notice with one button: every way of closing it answers [`Answer::Yes`].
+    #[must_use]
+    pub fn notice(prompt: String) -> Self {
+        Self::of(prompt, true)
+    }
+
+    fn of(prompt: String, notice: bool) -> Self {
         Self {
+            notice,
             prompt,
             labels: Vec::new(),
             dialog: None,
@@ -106,6 +123,19 @@ impl YesNo {
         open_alpha(opened, time)
     }
 
+    /// The answer button `id` gives: a notice's every tab stop is its one button.
+    fn answer_of(&self, id: &str) -> Option<Answer> {
+        if self.notice {
+            return self
+                .dialog
+                .as_ref()?
+                .tab_stops()
+                .any(|stop| stop == id)
+                .then_some(Answer::Yes);
+        }
+        Answer::of(id)
+    }
+
     /// Takes one input at `time`; returns the sound it plays. Input before the file has loaded or after the answer
     /// is dropped.
     pub fn input(&mut self, time: Micros, input: Input) -> Option<SystemSe> {
@@ -116,17 +146,21 @@ impl YesNo {
         let focus = self.buttons.focus()?;
         let answered = match input {
             Input::Hover { x, y } => {
-                let over = dialog.hits(ORIGIN, x, y).find_map(Answer::of);
+                let over = dialog.hits(ORIGIN, x, y).find_map(|id| self.answer_of(id));
                 return self
                     .buttons
                     .hover(time, over)
                     .then_some(SystemSe::Mouseover);
             }
             Input::Back | Input::Forward => {
-                let stops: Vec<Answer> = dialog.tab_stops().filter_map(Answer::of).collect();
+                let stops: Vec<Answer> = dialog
+                    .tab_stops()
+                    .filter_map(|id| self.answer_of(id))
+                    .collect();
                 let moves = self.buttons.step(time, &stops, input == Input::Forward);
                 return moves.then_some(SystemSe::Focus);
             }
+            Input::Tap { .. } | Input::Confirm | Input::Cancel if self.notice => Answer::Yes,
             Input::Tap { x, y } => dialog.hits(ORIGIN, x, y).find_map(Answer::of)?,
             Input::Confirm => focus,
             Input::Cancel => Answer::No,
@@ -141,7 +175,7 @@ impl YesNo {
 
     /// Button `id`'s state at `time`, with the seconds since it entered it.
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
-        let Some(answer) = Answer::of(id) else {
+        let Some(answer) = self.answer_of(id) else {
             return ("off", 0.0);
         };
         let (name, since) = self.buttons.state(answer, time, true);
@@ -169,12 +203,17 @@ impl YesNo {
             }
         };
         if self.dialog.is_none() {
-            match Dialog::load(pictures, SVG) {
+            let svg = if self.notice { NOTICE_SVG } else { SVG };
+            match Dialog::load(pictures, svg) {
                 Ok(Some(dialog)) => {
-                    let stops: Vec<Answer> = dialog.tab_stops().filter_map(Answer::of).collect();
+                    self.dialog = Some(dialog);
+                    let dialog = self.dialog.as_ref().into_iter();
+                    let stops: Vec<Answer> = dialog
+                        .flat_map(Dialog::tab_stops)
+                        .filter_map(|id| self.answer_of(id))
+                        .collect();
                     self.buttons =
                         Buttons::new(stops.iter().copied(), stops.first().copied(), time);
-                    self.dialog = Some(dialog);
                 }
                 Ok(None) => return Vec::new(),
                 Err(error) => {
@@ -301,6 +340,40 @@ mod tests {
     /// The centre of the button at 1280x720 point `x`, `y`, on the display.
     fn centre(x: f32) -> [f32; 2] {
         to_display([(x + 155.0) * 0.8, (295.0 + 34.5) * 0.8])
+    }
+
+    struct NoticeSvg;
+
+    impl Pictures for NoticeSvg {
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            Err(format!("no picture {name}"))
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
+            Err(crate::MaskError::Failed(format!("no mask {name}")))
+        }
+
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            assert_eq!(path, NOTICE_SVG);
+            Ok(Some(
+                "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+                <ui:button tabstop='true' id='ok_btn' x='486' y='295' width='310' height='69' off='#o'/>
+                </g></svg>"
+                    .to_owned(),
+            ))
+        }
+    }
+
+    /// The quick save's notice closes on a click anywhere, on Return and on Escape, each with `ok.ogg`.
+    #[test]
+    fn a_notice_closes_on_any_click_return_or_escape() {
+        let inputs = [Input::Tap { x: 1.0, y: 1.0 }, Input::Confirm, Input::Cancel];
+        for input in inputs {
+            let mut notice = YesNo::notice("prompt".to_owned());
+            notice.draw(0, 0, &mut NoticeSvg, &mut Vec::new());
+            assert_eq!(notice.input(1, input), Some(SystemSe::Ok));
+            assert_eq!(notice.answer(), Some(Answer::Yes));
+        }
     }
 
     const YES: f32 = 325.0;

@@ -26,12 +26,18 @@ const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <g id='title'><g id='title_normal'/><g id='title_focus'><use xlink:href='#title_o'/></g>
     <ui:button tabstop='true' id='title_btn' x='1031' y='0' width='76' height='77' off='#title_normal' off_focus='#title_focus'/></g>
     <ui:button tabstop='' id='auto_btn' x='458' y='0' width='65' height='77'/>
+    <ui:button tabstop='' id='qsave_btn' x='329' y='0' width='92' height='77'/>
+    <ui:button tabstop='' id='qload_btn' x='600' y='0' width='80' height='77'/>
     <ui:button tabstop='' id='close_btn' x='0' y='77' width='1280' height='643'/>
     </g></svg>";
 
 const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69'/>
     <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69'/>
+    </g></svg>";
+
+const NOTICE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <ui:button tabstop='true' id='ok_btn' x='486' y='295' width='310' height='69'/>
     </g></svg>";
 
 struct Menu;
@@ -49,6 +55,7 @@ impl Pictures for Menu {
         match path {
             engine::menu::SVG => Ok(Some(MENU_SVG.to_owned())),
             engine::yes_no::SVG => Ok(Some(YES_NO_SVG.to_owned())),
+            engine::yes_no::NOTICE_SVG => Ok(Some(NOTICE_SVG.to_owned())),
             _ => Err(format!("no screen {path}")),
         }
     }
@@ -567,4 +574,66 @@ fn a_page_after_a_voice_cut_by_a_click_waits_the_letters_time() {
     );
     steps(&mut engine, 8);
     assert!(engine.end.is_some());
+}
+
+/// Quick load with no quick slot does nothing; quick save writes `Quick Save 1` and shows a notice a click closes;
+/// quick load then gives the page back as it stood at the save.
+#[test]
+fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_reads_it() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory {
+        frame: Some(saves::slot::Thumbnail(vec![
+            7;
+            usize::from(
+                saves::slot::THUMB_WIDTH
+            ) * usize::from(
+                saves::slot::THUMB_HEIGHT
+            ) * 4
+        ])),
+        ..saves::slot::Memory::default()
+    };
+    let qsave = Input::Tap { x: 280.0, y: 30.0 };
+    let qload = Input::Tap { x: 480.0, y: 30.0 };
+    let mut quick = |engine: &mut Engine<'_>, store: &mut saves::slot::Memory, tap: Input| {
+        input(engine, Input::Menu);
+        steps(engine, 1);
+        input(engine, tap);
+        for _ in 0..CLOSE_FRAMES {
+            engine.step(&mut Ignore, &mut pictures).unwrap();
+            engine.file_io(store, &mut pictures).unwrap();
+        }
+        assert!(engine.menu.is_none());
+    };
+    quick(&mut engine, &mut store, qload);
+    assert!(engine.yes_no.is_none(), "no quick slot: nothing opens");
+    assert_eq!(slots(&store), 0);
+
+    quick(&mut engine, &mut store, qsave);
+    let quick_slot = saves::slot::Slot {
+        kind: saves::slot::Kind::Quick,
+        number: 1,
+    };
+    assert!(
+        saves::slot::load(&store, quick_slot).is_ok(),
+        "{:?}",
+        engine.run.missing
+    );
+    assert_eq!(slots(&store), 1);
+    assert!(engine.yes_no.is_some(), "the notice opens after the save");
+    steps(&mut engine, 16);
+    assert_eq!(
+        input(&mut engine, Input::Tap { x: 5.0, y: 5.0 }),
+        system(SystemSe::Ok)
+    );
+    steps(&mut engine, 16);
+    assert!(engine.yes_no.is_none());
+
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 3);
+    assert_eq!(engine.page, [7, 8]);
+    quick(&mut engine, &mut store, qload);
+    steps(&mut engine, 15);
+    assert_eq!(engine.page, [7], "the quick slot's page");
 }
