@@ -425,6 +425,9 @@ pub struct Overlap {
     /// `shade`: the capture blurs once each 60 Hz step from `captured`, ping-ponging between `slot` and this slot, and
     /// shows evenly faded, unmasked (research/scoreboard row 85).
     pub blur: Option<CaptureSlot>,
+    /// A screen's sweep: the page and its message window go with the pictures both ways, the old as the last frame
+    /// showed them, this window included. `None` for a story change, which sweeps the pictures under the page.
+    pub window: Option<Vec<Layer>>,
 }
 
 /// An `<ef>` effect: the display, captured into `slot` on the frame at `start`, drawn by `layers` over everything else.
@@ -472,7 +475,25 @@ impl Scene {
             },
             old: core::mem::take(&mut self.layers),
             blur: None,
+            window: None,
         });
+    }
+
+    /// Schedules a screen's sweep, as [`Self::begin_overlap`] but with the page and its message window under the
+    /// sweep both ways: the current layers and window become the old picture.
+    pub fn begin_sweep(
+        &mut self,
+        captured: Micros,
+        start: Micros,
+        duration: Micros,
+        slot: CaptureSlot,
+        mask: Option<Mask>,
+    ) {
+        let window = self.window.clone();
+        self.begin_overlap(captured, start, duration, slot, mask);
+        if let Some(overlap) = &mut self.overlap {
+            overlap.window = Some(window);
+        }
     }
 
     /// Schedules a `shade`: an even overlap whose capture blurs each 60 Hz step, between `slot` and `blur`.
@@ -576,6 +597,7 @@ impl Scene {
     fn shown(
         &self,
         layers: &[Layer],
+        window: &[Layer],
         time: Micros,
         target: Target,
         pass: usize,
@@ -594,7 +616,7 @@ impl Scene {
             match &layer.content {
                 Content::Window => {
                     windowed = true;
-                    quads.extend(layer_quads(&self.window, self.white, time, window_drawn));
+                    quads.extend(layer_quads(window, self.white, time, window_drawn));
                     mark(&quads, Text::Page);
                 }
                 Content::Labels(labels) => mark(&quads, Text::Labels(labels.clone())),
@@ -615,7 +637,7 @@ impl Scene {
             }
         }
         if !windowed {
-            quads.extend(layer_quads(&self.window, self.white, time, window_drawn));
+            quads.extend(layer_quads(window, self.white, time, window_drawn));
             mark(&quads, Text::Page);
         }
         Pass {
@@ -636,6 +658,7 @@ impl Scene {
             let mut passes = crossfade_passes(&self.layers, self.white, time);
             passes.push(self.shown(
                 &self.layers,
+                &self.window,
                 time,
                 Target::Display,
                 passes.len(),
@@ -647,6 +670,7 @@ impl Scene {
             let mut passes = crossfade_passes(&overlap.old, self.white, time);
             passes.push(self.shown(
                 &overlap.old,
+                &self.window,
                 time,
                 Target::Display,
                 passes.len(),
@@ -658,9 +682,12 @@ impl Scene {
         if time == overlap.captured {
             passes.extend(crossfade_passes(&overlap.old, self.white, time));
             let target = Target::Capture(overlap.slot);
-            let mut capture = self.shown(&overlap.old, time, target, passes.len(), &mut marks);
-            // A story change sweeps the pictures under the page; a screen's sweep takes the page under it along.
-            if !screened(&overlap.old) {
+            let window = overlap.window.as_deref().unwrap_or(&self.window);
+            let mut capture =
+                self.shown(&overlap.old, window, time, target, passes.len(), &mut marks);
+            // A story change sweeps the pictures under the page. A screen's sweep takes the page along with the story
+            // it shows, and a screen covers the page whole.
+            if overlap.window.is_none() || screened(&overlap.old) {
                 marks.retain(|mark| mark.pass != passes.len() || mark.text != Text::Page);
             }
             capture.quads.extend(overlap.mask.map(|mask| {
@@ -676,6 +703,7 @@ impl Scene {
         }
         let mut display = self.shown(
             &self.layers,
+            &self.window,
             time,
             Target::Display,
             passes.len(),
@@ -704,14 +732,16 @@ impl Scene {
                 pc_alpha(1.0 - progress),
             )),
         }
-        if !screened(&self.layers) {
-            let shown = passes.len();
+        let shown = passes.len();
+        if overlap.window.is_none() {
             for mark in marks
                 .iter_mut()
                 .filter(|mark| mark.pass == shown && mark.text == Text::Page)
             {
                 mark.index = display.quads.len();
             }
+        } else if screened(&self.layers) {
+            marks.retain(|mark| mark.pass != shown || mark.text != Text::Page);
         }
         passes.push(display);
         (DrawList { passes }, marks)

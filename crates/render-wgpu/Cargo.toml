@@ -42,3 +42,6 @@ harness = false
 [[test]]
 name = "backlog_crossfade"
 harness = false
+[[test]]
+name = "sweep_window"
+harness = false

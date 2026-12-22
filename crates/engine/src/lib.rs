@@ -2155,10 +2155,7 @@ impl<'a> Engine<'a> {
             frame_time(self.frame.saturating_sub(1)),
             prevprev,
             &self.window,
-            self.title.is_none()
-                && self.logo.is_none()
-                && !self.story_covered()
-                && self.dialog_sweep.is_none(),
+            self.title.is_none() && self.logo.is_none() && !self.story_covered(),
             pictures,
             &mut self.run.missing,
         );
@@ -2225,7 +2222,7 @@ impl<'a> Engine<'a> {
         }
         let duration = Micros::from(ms) * 1000;
         self.scene
-            .begin_overlap(time, start, duration, OVERLAP_SLOT, mask);
+            .begin_sweep(time, start, duration, OVERLAP_SLOT, mask);
         self.dialog_sweep = Some(Sweep::Running {
             end: title_screen::pc_step(start, title_screen::pc_steps(ms) + 1),
         });
@@ -3204,10 +3201,10 @@ impl<'a> Engine<'a> {
     }
 
     /// The page text's alpha for a record whose two tween passes before ran at `prev` and `prevprev`: none under the
-    /// Save and Load screen and under Config.
+    /// Save and Load screen and under Config. A screen's sweep keeps it, as the page sweeps with the story it shows.
     #[must_use]
     pub fn text_alpha_at(&self, prev: Micros, prevprev: Micros) -> f32 {
-        if self.story_covered() {
+        if self.story_covered() && !matches!(self.dialog_sweep, Some(Sweep::Running { .. })) {
             return 0.0;
         }
         self.message_window.text_alpha(prev, prevprev)

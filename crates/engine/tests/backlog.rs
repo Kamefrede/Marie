@@ -378,6 +378,22 @@ fn holds_backlog(layers: &[Layer]) -> bool {
 }
 
 /// The scene's running overlap: whether it has a mask, its length, and whether the screen it captured held the backlog.
+/// Where the sweep's first frame puts the page, and its alpha: the target of each pass with a page mark.
+fn sweeps_page(engine: &Engine<'_>) -> (Vec<gfx::Target>, f32) {
+    let captured = engine
+        .scene
+        .overlap
+        .as_ref()
+        .map_or(0, |overlap| overlap.captured);
+    let (list, marks) = engine.scene.marked_frame(captured);
+    let targets = marks
+        .iter()
+        .filter(|mark| mark.text == scene::Text::Page)
+        .map(|mark| list.passes[mark.pass].target)
+        .collect();
+    (targets, engine.text_alpha())
+}
+
 fn overlap(engine: &Engine<'_>) -> Option<(bool, scene::Micros, bool)> {
     engine.scene.overlap.as_ref().map(|overlap| {
         (
@@ -408,6 +424,12 @@ fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out()
         Some((false, 300_000, false)),
         "one plain 300 ms overlap from the story"
     );
+    let (targets, alpha) = sweeps_page(&engine);
+    assert!(
+        matches!(targets[..], [gfx::Target::Capture(_)]),
+        "the page goes away in the story's capture, none under the backlog: {targets:?}"
+    );
+    assert!(alpha > 0.99, "the page whole in the capture: {alpha}");
     let layers = backlog_layers(&engine);
     let order: Vec<u8> = layers.iter().map(|(shade, _)| *shade).collect();
     // Black under all, Config's frame, the black sheet, panel, track, caption, close, the entries, the knob.
@@ -448,6 +470,15 @@ fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out()
         overlap(&engine),
         Some((false, 300_000, true)),
         "the close blends the backlog out over the story"
+    );
+    let (targets, alpha) = sweeps_page(&engine);
+    assert!(
+        matches!(targets[..], [gfx::Target::Display]),
+        "the page comes in with the story, none in the backlog's capture: {targets:?}"
+    );
+    assert!(
+        alpha > 0.99,
+        "the page whole from the close's first frame: {alpha}"
     );
     assert_eq!(backlog_layers(&engine), []);
 }

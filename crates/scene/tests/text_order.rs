@@ -124,14 +124,40 @@ fn sweeps_a_screens_labels_away_with_it() {
         texture: TextureId(9),
         size: [640, 480],
     };
-    scene.begin_overlap(FRAME, FRAME, 15 * FRAME, SLOT, Some(mask));
+    scene.begin_sweep(FRAME, FRAME, 15 * FRAME, SLOT, Some(mask));
     scene.layers = vec![fill(1), layer(Content::Window)];
     let (list, _) = placed(&scene, FRAME);
     assert_eq!(list.passes.len(), 2);
-    // The capture holds the closing screens with their texts, then the mask into its alpha.
-    assert_eq!(names(&list, 0), [1, 2, 1001, 3, 4, 1002, 5, 1003, 6, 1009]);
-    // The story under the sweep: its page draws over the sweep, as before any screen.
-    assert_eq!(names(&list, 1), [1, 2, 999, 999, 1001]);
+    // The capture holds the closing screens with their texts, the page they cover left out, then the mask into its
+    // alpha.
+    assert_eq!(names(&list, 0), [1, 2, 3, 4, 1002, 5, 1003, 6, 1009]);
+    // The story under the sweep: its window and page draw under it, as the story they belong to.
+    assert_eq!(names(&list, 1), [1, 2, 1001, 999, 999]);
+}
+
+#[test]
+fn sweeps_the_page_and_its_window_away_as_the_last_frame_showed_them() {
+    let mask = Mask {
+        texture: TextureId(9),
+        size: [640, 480],
+    };
+    let mut scene = Scene {
+        layers: vec![fill(1), layer(Content::Window)],
+        ..screens()
+    };
+    scene.begin_sweep(FRAME, FRAME, 15 * FRAME, SLOT, Some(mask));
+    scene.layers = vec![layer(Content::Window), fill(4), labels(1)];
+    scene.window.clear();
+    let (list, marks) = placed(&scene, FRAME);
+    // The capture: the story, its window as last shown and its page, then the mask.
+    assert_eq!(names(&list, 0), [1, 2, 1001, 1009]);
+    assert!(
+        marks
+            .iter()
+            .any(|mark| mark.pass == 0 && mark.text == Text::Page)
+    );
+    // The screen under the sweep, no page under it.
+    assert_eq!(names(&list, 1), [4, 1002, 999, 999]);
 }
 
 #[test]
@@ -140,8 +166,8 @@ fn opens_a_screen_with_its_labels_under_the_sweep() {
         layers: vec![fill(1), layer(Content::Window), fill(3)],
         ..screens()
     };
-    scene.begin_overlap(FRAME, FRAME, 15 * FRAME, SLOT, None);
+    scene.begin_sweep(FRAME, FRAME, 15 * FRAME, SLOT, None);
     scene.layers = vec![layer(Content::Window), fill(4), labels(1)];
     let (list, _) = placed(&scene, 2 * FRAME);
-    assert_eq!(names(&list, 0), [2, 1001, 4, 1002, 999]);
+    assert_eq!(names(&list, 0), [2, 4, 1002, 999]);
 }
