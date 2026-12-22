@@ -179,7 +179,6 @@ fn a_page_files_one_entry_at_its_clear_with_its_speaker_and_voice() {
     read_to_end(&mut engine);
     let page = Entry {
         messages: vec![0],
-        records: (0, 2),
         speaker: Some("A".into()),
         voices: vec!["v".into()],
     };
@@ -215,7 +214,10 @@ fn the_log_keeps_the_last_32_pages() {
     read_to_end(&mut engine);
     let log = entries(&engine);
     assert_eq!(log.len(), CAP);
-    assert_eq!(log.last().map(|entry| entry.records), Some((0, 2)));
+    assert_eq!(
+        log.last().map(|entry| entry.messages.as_slice()),
+        Some([0].as_slice())
+    );
 }
 
 /// Steps to the next point a save can be taken at: a key wait with its segment whole.
@@ -324,10 +326,7 @@ fn a_full_log_adds_its_entries_to_a_slot() {
     let added = full.to_bytes().unwrap().len() - bare.to_bytes().unwrap().len();
     println!("a full log of {CAP} one-message entries adds {added} bytes");
     let voices: usize = full.log.iter().map(|entry| entry.voices.len()).sum();
-    assert_eq!(
-        added,
-        CAP * (4 + 4 + 4 + 4 + 1 + 4 + 1 + 4) + voices * (4 + 1)
-    );
+    assert_eq!(added, CAP * (4 + 4 + 1 + 4 + 1 + 4) + voices * (4 + 1));
 }
 
 #[test]
@@ -351,19 +350,19 @@ fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::Bac
     };
     let texts: Vec<_> = entries
         .map(|entry| {
-            scene::text::BacklogText::segment(
-                exec,
-                &entry.messages,
-                entry.records,
-                entry.speaker.as_deref(),
-            )
-            .unwrap()
+            scene::text::BacklogText::page(exec, &entry.messages, entry.speaker.as_deref()).unwrap()
         })
         .collect();
     engine.show_backlog(
         &vec![64.0; texts.len()],
         &vec![vec![[275.0, 12.0, 1129.0, 37.0]]; texts.len()],
-        &vec![vec![[0, 0]]; texts.len()],
+        &vec![
+            vec![scene::text::BacklogItem {
+                lines: [0, 0],
+                voice: Some(0),
+            }];
+            texts.len()
+        ],
     );
     texts
 }
@@ -400,7 +399,10 @@ fn up_at_a_page_wait_opens_the_backlog_on_each_page_and_escape_closes_it() {
         "the open is silent"
     );
     let texts = lay_out_backlog(&mut engine, &exec);
-    let letters: Vec<usize> = texts.iter().map(|text| text.items.len()).collect();
+    let letters: Vec<usize> = texts
+        .iter()
+        .filter_map(|text| text.ranges.last().map(|range| range.letters[1]))
+        .collect();
     assert_eq!(
         letters,
         [2],
@@ -798,4 +800,44 @@ fn a_load_does_not_make_the_next_open_the_first_again() {
     lay_out_backlog(&mut engine, &exec);
     step(&mut engine, &mut pictures, 14);
     assert_eq!(view(&engine), Some(2..12));
+}
+
+/// reader-1 `hide1`: at a page wait the hide takes the window down with `check`; a confirm brings it back with `check`
+/// and is used up, so only the next one turns the page; a hide or a cancel while hidden brings it back too (reader-2
+/// `hide2`: Escape), and the backlog and skip wait.
+#[test]
+fn a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_back() {
+    let exec = exec(3);
+    let mut engine = at_second_wait(&exec);
+    let check = [engine::Audio::System(engine::SystemSe::Check)];
+    let shown = |engine: &Engine<'_>| engine.message_window.shown();
+    assert!(shown(&engine));
+    assert_eq!(input(&mut engine, engine::Input::Hide), check);
+    assert!(!shown(&engine), "hidden");
+    for ignored in [
+        engine::Input::Back,
+        engine::Input::Skip,
+        engine::Input::PageNext,
+    ] {
+        assert_eq!(input(&mut engine, ignored), [], "{ignored:?} waits");
+    }
+    assert!(engine.backlog_wanted().is_none());
+    assert_eq!(input(&mut engine, engine::Input::Confirm), check);
+    assert!(shown(&engine), "back");
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(entries(&engine).len(), 1, "the confirm turned no page");
+
+    for back in [engine::Input::Hide, engine::Input::Cancel] {
+        assert_eq!(input(&mut engine, engine::Input::Hide), check);
+        assert_eq!(input(&mut engine, back), check, "{back:?} brings it back");
+        assert!(shown(&engine));
+        assert!(engine.menu.is_none(), "and opens no menu");
+    }
+    engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(entries(&engine).len(), 2, "the next confirm turns the page");
 }

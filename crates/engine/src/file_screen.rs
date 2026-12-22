@@ -298,7 +298,7 @@ impl FileScreen {
                 self.refocus(time);
                 return (moves.then_some(SystemSe::Focus), None);
             }
-            Input::Skip | Input::Press { .. } => return (None, None),
+            Input::Skip | Input::Hide | Input::Press { .. } => return (None, None),
             Input::PagePrev => Target::Prev,
             Input::PageNext => Target::Next,
             // A right click closes the PC's screen, with no sound (screens-8 run 4, 75460.7).

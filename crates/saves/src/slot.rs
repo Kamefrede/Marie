@@ -379,7 +379,6 @@ mod tests {
     fn a_log_with_an_odd_entry_is_an_error() {
         let entry = crate::LogEntry {
             messages: vec![3],
-            records: (0, 2),
             speaker: Some("A".into()),
             voices: vec!["v".into()],
         };
@@ -395,20 +394,12 @@ mod tests {
             log: vec![entry.clone(); crate::LOG_CAP + 1],
             ..whole.clone()
         };
-        let empty = crate::LogEntry {
-            records: (2, 2),
-            ..entry.clone()
-        };
         let no_message = crate::LogEntry {
             messages: Vec::new(),
             ..entry
         };
         for odd in [
             long,
-            Save {
-                log: vec![empty],
-                ..whole.clone()
-            },
             Save {
                 log: vec![no_message],
                 ..whole

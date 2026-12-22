@@ -733,6 +733,8 @@ pub enum Input {
     PagePrev,
     /// R on the Vita, `PageDown` on the desktop: a paged screen's next page.
     PageNext,
+    /// Hides the window at a page wait, or brings it back: Space and `H` on the PC (`0x3ec`), Square on the Vita.
+    Hide,
 }
 
 impl Input {
@@ -751,6 +753,7 @@ impl Input {
             ["right"] => Self::Right,
             ["skip"] => Self::Skip,
             ["menu"] => Self::Menu,
+            ["hide"] => Self::Hide,
             ["pageprev"] => Self::PagePrev,
             ["pagenext"] => Self::PageNext,
             ["hover", x, y] => {
@@ -910,6 +913,8 @@ pub struct Engine<'a> {
     pub backlog_screen: Option<backlog_screen::Open>,
     /// Which open of the process the backlog's next is.
     backlog_opening: backlog_screen::Opening,
+    /// The reader hid the window at a page wait ([`Input::Hide`]): the next hide, click or confirm brings it back.
+    reader_hidden: bool,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1475,6 +1480,7 @@ impl<'a> Engine<'a> {
             wants_thumbnail: false,
             backlog_screen: None,
             backlog_opening: backlog_screen::Opening::First,
+            reader_hidden: false,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -1860,6 +1866,19 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        if self.reader_hidden {
+            self.unhide(input, sink);
+            return Ok(());
+        }
+        if input == Input::Hide {
+            if self.at_page_wait() {
+                self.reader_hidden = true;
+                self.message_window
+                    .show(false, frame_time(self.frame), false);
+                self.play(Audio::System(SystemSe::Check), sink);
+            }
+            return Ok(());
+        }
         if self.skip.on && !matches!(input, Input::Hover { .. }) {
             self.skip.on = false;
             // Escape leaves skip with sound 6, as it leaves auto (`0x53c5f0`); another press is assumed silent.
@@ -1903,6 +1922,22 @@ impl<'a> Engine<'a> {
 
     /// Extra's input: a tab's change fades the new page in, and its close sweeps back to the title, Extra focused,
     /// with the title's track again.
+    /// The window the reader hid comes back on a hide, a click, a confirm or a cancel, with `check` over the window's
+    /// 300 ms easeOutSine, and that input does nothing more (reader-1 `hide1`: the page turned only on the next click;
+    /// reader-2 `hide2`: Escape brings it back with `check`, A and Right do nothing while hidden).
+    fn unhide(&mut self, input: Input, sink: &mut impl Sink) {
+        if !matches!(
+            input,
+            Input::Hide | Input::Confirm | Input::Tap { .. } | Input::Cancel
+        ) {
+            return;
+        }
+        self.reader_hidden = false;
+        self.message_window
+            .show(true, frame_time(self.frame), false);
+        self.play(Audio::System(SystemSe::Check), sink);
+    }
+
     fn extra_input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
         let Some(screen) = &mut self.extra else {
             return Ok(());
@@ -2086,6 +2121,7 @@ impl<'a> Engine<'a> {
             }
             Input::Confirm => Some(title.focus()),
             Input::Skip
+            | Input::Hide
             | Input::Press { .. }
             | Input::Cancel
             | Input::Menu
@@ -2204,6 +2240,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Input::Skip
+            | Input::Hide
             | Input::Press { .. }
             | Input::Cancel
             | Input::Menu
@@ -2395,7 +2432,7 @@ impl<'a> Engine<'a> {
         &mut self,
         heights: &[f32],
         lines: &[Vec<[f32; 4]>],
-        items: &[Vec<[usize; 2]>],
+        items: &[Vec<scene::text::BacklogItem>],
     ) {
         self.backlog_screen = Some(backlog_screen::Open::Shown(Box::new(
             backlog_screen::BacklogScreen::new(heights, lines, items, self.backlog_opening),
@@ -2420,7 +2457,7 @@ impl<'a> Engine<'a> {
             }
             // The story's own path for a voice: its kind, its character's volume, the voice slot's channel; a voice
             // playing, the same one too, starts over (backlog-14), and the close leaves it playing (leftovers-2). An item is
-            // one of the entry's voices, as the PC's (leftovers-3).
+            // one of the PC's ranges, replaying the voice sounding at its start (reader-2).
             Some(backlog_screen::Command::Replay(index, voice)) => {
                 let voice = self
                     .run
@@ -3481,7 +3518,7 @@ impl<'a> Engine<'a> {
     fn clear_page(&mut self) {
         self.run
             .backlog
-            .file(&self.page, (0, self.page_records), self.speaker.as_deref());
+            .file(&self.page, self.page_records, self.speaker.as_deref());
         self.speaker = None;
         self.voice_slot = None;
         self.page_records = 0;

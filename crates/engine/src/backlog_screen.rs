@@ -6,6 +6,7 @@
 
 use gfx::Blend;
 use scene::screen::Paint;
+use scene::text::BacklogItem;
 use scene::{Content, Layer, Micros, Tween};
 
 use crate::dialog::{Buttons, Dialog, KnobOver, SCALE, TOP};
@@ -76,8 +77,8 @@ pub struct BacklogScreen {
     heights: Vec<f32>,
     /// Each entry's lines on the page, `[left, top, right, bottom]` from the entry's top.
     lines: Vec<Vec<[f32; 4]>>,
-    /// Each entry's items, one a voice as the PC's (leftovers-3): the first and last of its lines.
-    items: Vec<Vec<[usize; 2]>>,
+    /// Each entry's items, the PC's ranges (reader-2): the first and last of their lines, and their voices.
+    items: Vec<Vec<BacklogItem>>,
     /// The selected item, entry and voice, the last at the open (backlog-14, f284).
     selected: Option<(usize, usize)>,
     /// The item under the pointer.
@@ -102,7 +103,7 @@ impl BacklogScreen {
     pub fn new(
         svg_heights: &[f32],
         svg_lines: &[Vec<[f32; 4]>],
-        items: &[Vec<[usize; 2]>],
+        items: &[Vec<BacklogItem>],
         opening: Opening,
     ) -> Self {
         let heights: Vec<f32> = svg_heights
@@ -275,8 +276,20 @@ impl BacklogScreen {
 
     /// Item `voice` of entry `entry`'s lines.
     fn item_lines(&self, entry: usize, voice: usize) -> &[[f32; 4]] {
-        let [first, last] = self.items[entry][voice];
+        let Some(&BacklogItem {
+            lines: [first, last],
+            ..
+        }) = self.items[entry].get(voice)
+        else {
+            return &[];
+        };
         self.lines[entry].get(first..=last).unwrap_or_default()
+    }
+
+    /// The replay of item `item`'s voice, none for an item without one.
+    fn replay(&self, (entry, item): (usize, usize)) -> Option<Command> {
+        let voice = self.items[entry].get(item)?.voice?;
+        Some(Command::Replay(entry, voice))
     }
 
     /// The item whose lines hold page point `x`, `y`, or the box between two of its lines (`0x673d20`).
@@ -317,11 +330,7 @@ impl BacklogScreen {
             Input::Back | Input::PagePrev => self.step(false),
             Input::Forward | Input::PageNext => self.step(true),
             Input::Confirm => {
-                return (
-                    None,
-                    self.selected
-                        .map(|(entry, voice)| Command::Replay(entry, voice)),
-                );
+                return (None, self.selected.and_then(|item| self.replay(item)));
             }
             Input::Cancel => return (Some(SystemSe::Cancel), Some(Command::Close)),
             Input::Press { x, y } => {
@@ -350,9 +359,9 @@ impl BacklogScreen {
                 if !held && inside(CLOSE, x, y) {
                     return (Some(SystemSe::Cancel), Some(Command::Close));
                 }
-                if let Some((entry, voice)) = self.hit(x, y).filter(|_| !held) {
-                    self.select((entry, voice));
-                    return (None, Some(Command::Replay(entry, voice)));
+                if let Some(item) = self.hit(x, y).filter(|_| !held) {
+                    self.select(item);
+                    return (None, self.replay(item));
                 }
             }
             _ => {}
@@ -559,6 +568,10 @@ mod tests {
     use super::*;
     use crate::dialog::to_display;
 
+    const fn item(lines: [usize; 2], voice: Option<usize>) -> BacklogItem {
+        BacklogItem { lines, voice }
+    }
+
     /// A screen on entries `heights` tall in SVG px, each with the lines its height holds, full width.
     fn open(heights: &[f32]) -> BacklogScreen {
         let lines: Vec<Vec<[f32; 4]>> = heights
@@ -573,9 +586,9 @@ mod tests {
                 lines
             })
             .collect();
-        let items: Vec<Vec<[usize; 2]>> = lines
+        let items: Vec<Vec<BacklogItem>> = lines
             .iter()
-            .map(|lines: &Vec<[f32; 4]>| vec![[0, lines.len() - 1]])
+            .map(|lines: &Vec<[f32; 4]>| vec![item([0, lines.len() - 1], Some(0))])
             .collect();
         BacklogScreen::new(heights, &lines, &items, Opening::First)
     }
@@ -799,7 +812,10 @@ mod tests {
         let mut screen = BacklogScreen::new(
             &[64.0, 101.0],
             &[vec![line(12.0)], vec![line(12.0), line(49.0)]],
-            &[vec![[0, 0]], vec![[0, 0], [1, 1]]],
+            &[
+                vec![item([0, 0], Some(0))],
+                vec![item([0, 0], Some(0)), item([1, 1], Some(1))],
+            ],
             Opening::First,
         );
         assert_eq!(
@@ -837,6 +853,29 @@ mod tests {
         assert_eq!(
             screen.input(0, Input::Confirm),
             (None, Some(Command::Replay(1, 1)))
+        );
+    }
+
+    /// reader-2: an item is one of the PC's ranges, and one with no voice sounding at its start selects on a tap and
+    /// replays nothing.
+    #[test]
+    fn an_item_without_a_voice_selects_and_replays_nothing() {
+        let line = |top: f32| [275.0, top, 1129.0, top + 25.0];
+        let mut screen = BacklogScreen::new(
+            &[101.0],
+            &[vec![line(12.0), line(49.0)]],
+            &[vec![item([0, 0], None), item([1, 1], Some(0))]],
+            Opening::First,
+        );
+        let (_, top) = screen.in_view()[0];
+        let first = top + screen.lines[0][0][1] + 5.0;
+        assert_eq!(screen.input(0, tap([400.0, first])), (None, None));
+        assert_eq!(screen.selected(), Some((0, 0)));
+        assert_eq!(screen.input(0, Input::Confirm), (None, None));
+        screen.input(0, Input::Forward);
+        assert_eq!(
+            screen.input(0, Input::Confirm),
+            (None, Some(Command::Replay(0, 0)))
         );
     }
 

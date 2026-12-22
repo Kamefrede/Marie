@@ -2,7 +2,7 @@
 //! game's font, kept out of git: `MARIE_GLYPH_FONT` names it; the tests skip without it.
 
 use gfx::TextureId;
-use scene::text::{Backlog, BacklogText, Item};
+use scene::text::{Backlog, BacklogItem, BacklogRange, BacklogText, Item};
 
 struct NoRenderer;
 
@@ -44,11 +44,7 @@ fn text(count: usize, from: u32, pool: u32) -> BacklogText {
             Item::Char(0x3041 + (from + index) % pool)
         })
         .collect();
-    BacklogText {
-        items,
-        name: None,
-        voices: Vec::new(),
-    }
+    BacklogText::of_page(items, &[], &[], None)
 }
 
 #[test]
@@ -185,27 +181,71 @@ fn each_entrys_lines_are_boxed_from_the_layout() {
     assert_eq!(lines[1].len(), 1);
 }
 
-/// An entry with two voices (leftovers-3: message 6584, the one such segment): each voice's text is an item of its own,
-/// its lines from the line of its first letter to that of its last.
+/// An entry's items are the PC's ranges (reader-2, walker `0x69a720` in mode 5): a range ends at a `0A` and at a voice
+/// code, not at a `07 04` line break or a click pause, one holding only U+3000 is none, and each replays the voice
+/// sounding at its start.
 #[test]
-fn an_entry_with_two_voices_is_one_item_a_voice() {
-    let page: Vec<Item> = (0..5)
-        .map(|_| Item::Char(u32::from('a')))
+fn an_entrys_items_end_at_a_0a_and_at_a_voice() {
+    let chars = |c: char, n| (0..n).map(move |_| Item::Char(u32::from(c)));
+    // Voice, a a a, 0A, b b, 07 04, b b, pause, b, voice, c c, 0A, U+3000, 0A, d.
+    let page: Vec<Item> = chars('a', 3)
         .chain([Item::Newline])
-        .chain((0..5).map(|_| Item::Char(u32::from('b'))))
+        .chain(chars('b', 2))
+        .chain([Item::Newline])
+        .chain(chars('b', 2))
+        .chain([Item::Pause])
+        .chain(chars('b', 1))
+        .chain(chars('c', 2))
+        .chain([Item::Newline])
+        .chain(chars('\u{3000}', 1))
+        .chain([Item::Newline])
+        .chain(chars('d', 1))
         .collect();
-    let two = BacklogText::of_page(&page, &[0, 6], (0, 10), None);
+    let range = |letters, voice| BacklogRange { letters, voice };
+    let page = BacklogText::of_page(page, &[0, 11], &[3, 13, 15], None);
     assert_eq!(
-        two.voices,
-        [5],
-        "the second voice starts on the sixth letter"
+        page.ranges,
+        [
+            range([0, 3], Some(0)),
+            range([3, 8], Some(0)),
+            range([8, 10], Some(1)),
+            range([11, 12], Some(1)),
+        ]
     );
     let Some(mut backlog) = backlog() else {
         return;
     };
+    backlog.lay_out(&[page], &mut NoRenderer).expect("lays out");
+    let item = |lines, voice| BacklogItem { lines, voice };
+    assert_eq!(
+        backlog.items(),
+        [vec![
+            item([0, 0], Some(0)),
+            item([1, 2], Some(0)),
+            item([2, 2], Some(1)),
+            item([4, 4], Some(1)),
+        ]]
+    );
+}
+
+/// reader-1 a: the PC marks a line holding a reading as one box from the reading's top to the base's bottom.
+#[test]
+fn a_line_with_a_reading_is_one_line_with_its_room() {
+    let kana = |code: u32| Item::Char(code);
+    let mut items = vec![kana(0x3042), Item::Ruby, kana(0x3044), kana(0x3046)];
+    items.extend([0x3048, 0x304A].map(Item::Reading));
+    items.extend([kana(0x304B), kana(0x304D)]);
+    let page = BacklogText::of_page(items, &[], &[], None);
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    let plain = text(6, 0, 50);
     backlog
-        .lay_out(&[two, text(10, 0, 50)], &mut NoRenderer)
+        .lay_out(&[page, plain], &mut NoRenderer)
         .expect("lays out");
-    assert_eq!(backlog.lines()[0].len(), 2);
-    assert_eq!(backlog.items(), [vec![[0, 0], [1, 1]], vec![[0, 0]]]);
+    let [with, without] = [&backlog.lines()[0], &backlog.lines()[1]];
+    assert_eq!((with.len(), without.len()), (1, 1));
+    assert_eq!(with[0][3], without[0][3], "the base's bottom");
+    assert!(with[0][1] < without[0][1], "the reading's room above");
+    assert_eq!(backlog.items()[0][0].lines, [0, 0]);
 }

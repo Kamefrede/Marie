@@ -202,6 +202,8 @@ fn key(name: &str) -> Option<(u16, u16)> {
         "home" => (0x24, 0x47),
         "end" => (0x23, 0x4f),
         "j" => (0x4a, 0x24),
+        "a" => (0x41, 0x1e),
+        "h" => (0x48, 0x23),
         "shift" => (0x10, 0x2a),
         "control" => (0x11, 0x1d),
         _ => return None,

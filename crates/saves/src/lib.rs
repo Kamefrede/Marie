@@ -12,7 +12,7 @@ pub mod slot;
 pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 24;
+pub const VERSION: u32 = 25;
 
 /// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
 #[must_use]
@@ -28,8 +28,6 @@ pub const LOG_CAP: usize = 32;
 pub struct LogEntry {
     /// The page's message indices, in arrival order: the text lays out as the page did.
     pub messages: Vec<u32>,
-    /// The records filed, the first and one past the last: the whole page, as `_ms_clear` files it.
-    pub records: (usize, usize),
     /// Who spoke, message 172's name.
     pub speaker: Option<String>,
     /// The voices started since the entry before was filed, in order: the backlog replays the first.
@@ -85,8 +83,6 @@ impl Save {
         out.len(self.log.len());
         for entry in &self.log {
             out.u32s(&entry.messages);
-            out.len(entry.records.0);
-            out.len(entry.records.1);
             out.option(entry.speaker.as_deref(), Writer::str);
             out.len(entry.voices.len());
             for voice in &entry.voices {
@@ -455,7 +451,7 @@ impl<'a> Reader<'a> {
         (0..len).map(|_| self.str()).collect()
     }
 
-    /// At most [`LOG_CAP`] entries, each with a message and a segment of at least one record, as the log files them.
+    /// At most [`LOG_CAP`] entries, each with a message, as the log files them.
     fn log(&mut self) -> Result<Vec<LogEntry>, String> {
         let count = self.u32()? as usize;
         if count > LOG_CAP {
@@ -465,11 +461,10 @@ impl<'a> Reader<'a> {
             .map(|at| {
                 let entry = LogEntry {
                     messages: self.u32s()?,
-                    records: (self.u32()? as usize, self.u32()? as usize),
                     speaker: self.option(Self::str)?,
                     voices: self.strs()?,
                 };
-                if entry.messages.is_empty() || entry.records.0 >= entry.records.1 {
+                if entry.messages.is_empty() {
                     return Err(format!("log entry {at} has no text"));
                 }
                 Ok(entry)

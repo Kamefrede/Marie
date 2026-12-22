@@ -1672,6 +1672,10 @@ mod vita {
             if pressed.has(Buttons::TRIANGLE) {
                 inputs.push(Input::Menu);
             }
+            // Square hides the window and brings it back (research/controls.md), the PC's `H`.
+            if pressed.has(Buttons::SQUARE) {
+                inputs.push(Input::Hide);
+            }
             if pressed.has(Buttons::UP) {
                 inputs.push(Input::Back);
             }
@@ -1913,14 +1917,7 @@ mod vita {
                 return Ok(());
             };
             let texts = entries
-                .map(|entry| {
-                    BacklogText::segment(
-                        exec,
-                        &entry.messages,
-                        entry.records,
-                        entry.speaker.as_deref(),
-                    )
-                })
+                .map(|entry| BacklogText::page(exec, &entry.messages, entry.speaker.as_deref()))
                 .collect::<Result<Vec<_>, _>>()?;
             let backlog = match &mut self.backlog {
                 Some(backlog) => backlog,

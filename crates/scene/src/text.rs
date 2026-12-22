@@ -1631,20 +1631,24 @@ const fn to_f32_signed(value: i32) -> f32 {
 /// Voice names and other codes are skipped; their count is returned so a caller can log what the layout does not draw.
 #[must_use]
 pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
-    let (out, skipped, _) = items_and_voices(units);
+    let (out, skipped, _, _) = items_and_voices(units);
     (out, skipped)
 }
 
-/// [`items`], and where each voice code stands: the count of items before it.
-fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>) {
+/// [`items`], and where each voice code and each `0A` (not `07 04`) stands: the count of items before it.
+fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>, Vec<usize>) {
     let mut out = Vec::new();
     let mut skipped = 0;
     let mut voices = Vec::new();
+    let mut breaks = Vec::new();
     let mut chars = char::decode_utf16(units.iter().copied()).map(|c| c.map_or(0xFFFD, u32::from));
     while let Some(code) = chars.next() {
         match code {
             0 => break,
-            0x0A => out.push(Item::Newline),
+            0x0A => {
+                breaks.push(out.len());
+                out.push(Item::Newline);
+            }
             0x07 => match chars.next() {
                 Some(0x04) => out.push(Item::Newline),
                 Some(0x06) => out.push(Item::Pause),
@@ -1688,7 +1692,7 @@ fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>) {
             code => out.push(Item::Char(code)),
         }
     }
-    (out, skipped, voices)
+    (out, skipped, voices, breaks)
 }
 
 /// The backlog's `log` view, `config/backlog.svg`: its `name` column at x 118 and its `message` column at x 275, 869
@@ -1714,83 +1718,118 @@ const BACKLOG_ATLAS_SIZE: u32 = 512;
 pub struct BacklogText {
     pub items: Vec<Item>,
     pub name: Option<String>,
-    /// The letter each voice after the segment's first starts on, from the segment's start: each voice's text is an
-    /// item of its own, as the PC's (leftovers-3, message 6584).
-    pub voices: Vec<usize>,
+    /// The backlog's items, each its letters (first, one past the last) and the voice sounding at its start, as the PC's
+    /// ranges (`0x69ab50` counts them, `0x69aa80` gives each): a range ends at a `0A` and at a voice code (`07 08`),
+    /// neither `07 04` nor a click pause, and one holding no letter but U+3000 is none (walker `0x69a720` in mode 5).
+    pub ranges: Vec<BacklogRange>,
+}
+
+/// One item of a backlog entry: its letters, first and one past the last, and the entry's voice sounding at its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BacklogRange {
+    pub letters: [usize; 2],
+    pub voice: Option<usize>,
+}
+
+/// One item of a laid-out backlog entry: the first and last of its lines, and its voice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BacklogItem {
+    pub lines: [usize; 2],
+    pub voice: Option<usize>,
 }
 
 impl BacklogText {
-    /// The segment `records` of the page of `messages`, first and one past the last, said by `name`: the page's
-    /// letters in that range and the paragraph ends between them.
+    /// The page of `messages`, said by `name`.
     ///
     /// # Errors
     /// When a message is not in the table.
-    pub fn segment(
+    pub fn page(
         exec: &format::exec::Exec,
         messages: &[u32],
-        records: (usize, usize),
         name: Option<&str>,
     ) -> Result<Self, String> {
         let mut page = Vec::new();
-        let mut voice_items = Vec::new();
+        let mut voices = Vec::new();
+        let mut breaks = Vec::new();
         for &index in messages {
             let units = exec
                 .message_utf16(index)
                 .ok_or_else(|| format!("message {index} is not in the table"))?;
-            let (message, _, voices) = items_and_voices(&units);
-            voice_items.extend(voices.into_iter().map(|at| page.len() + at));
+            let (message, _, message_voices, message_breaks) = items_and_voices(&units);
+            voices.extend(message_voices.into_iter().map(|at| page.len() + at));
+            breaks.extend(message_breaks.into_iter().map(|at| page.len() + at));
             page.extend(message);
         }
-        Ok(Self::of_page(&page, &voice_items, records, name))
+        Ok(Self::of_page(page, &voices, &breaks, name))
     }
 
-    /// The segment `records` of a page of `page` items with voice codes before the items `voice_items`.
+    /// The page of `page` items with voice codes before the items `voices` and `0A`s at the items `breaks`.
     #[must_use]
     pub fn of_page(
-        page: &[Item],
-        voice_items: &[usize],
-        records: (usize, usize),
+        page: Vec<Item>,
+        voices: &[usize],
+        breaks: &[usize],
         name: Option<&str>,
     ) -> Self {
+        let mut ranges = Vec::new();
         let mut letters = 0;
-        let mut kept = Vec::new();
-        let mut voices = Vec::new();
+        let mut start = 0;
+        let mut shown = false;
+        let mut sounding = None;
+        let mut started = 0;
+        let mut voice_at_start = None;
+        let close = |ranges: &mut Vec<BacklogRange>, letters: [usize; 2], shown: bool, voice| {
+            if shown {
+                ranges.push(BacklogRange { letters, voice });
+            }
+        };
         for (at, &item) in page.iter().enumerate() {
-            if voice_items.contains(&at) && letters > records.0 && letters < records.1 {
-                voices.push(letters - records.0);
+            let voice = voices.contains(&at);
+            if voice || breaks.contains(&at) {
+                close(&mut ranges, [start, letters], shown, voice_at_start);
+                start = letters;
+                shown = false;
+                if voice {
+                    sounding = Some(started);
+                    started += 1;
+                }
+                voice_at_start = sounding;
             }
             match item {
-                Item::Char(_) | Item::Reading(_) | Item::Picture(_) => {
-                    if (records.0..records.1).contains(&letters) {
-                        kept.push(item);
-                    }
+                Item::Char(code) | Item::Reading(code) => {
+                    shown |= code != 0x3000;
                     letters += 1;
                 }
-                Item::Newline if letters > records.0 && letters < records.1 => kept.push(item),
-                Item::Ruby if (records.0..records.1).contains(&letters) => kept.push(item),
-                Item::Italic(_) => kept.push(item),
-                Item::Newline | Item::Pause | Item::Ruby => {}
+                Item::Picture(_) => {
+                    shown = true;
+                    letters += 1;
+                }
+                Item::Newline | Item::Pause | Item::Ruby | Item::Italic(_) => {}
             }
         }
+        close(&mut ranges, [start, letters], shown, voice_at_start);
         Self {
-            items: kept,
+            items: page,
             name: name.map(str::to_owned),
-            voices,
+            ranges,
         }
     }
 }
 
-/// Each voice's first and last line of an entry of `lines` lines, its voices after the first starting on the letters
-/// `voices`, the letters on the lines `line_of`.
-fn voice_items(line_of: &[usize], voices: &[usize], lines: usize) -> Vec<[usize; 2]> {
-    let last_line = lines.saturating_sub(1);
+/// Each range's first and last line, the letters on the lines `line_of`.
+fn backlog_items(line_of: &[usize], ranges: &[BacklogRange]) -> Vec<BacklogItem> {
+    let last_line = line_of.last().copied().unwrap_or(0);
     let line = |letter: usize| line_of.get(letter).copied().unwrap_or(last_line);
-    let starts = std::iter::once(0).chain(voices.iter().map(|&letter| line(letter)));
-    let ends = voices
+    ranges
         .iter()
-        .map(|&letter| letter.checked_sub(1).map_or(0, line))
-        .chain(std::iter::once(last_line));
-    starts.zip(ends).map(<[usize; 2]>::from).collect()
+        .map(|range| BacklogItem {
+            lines: [
+                line(range.letters[0]),
+                line(range.letters[1].saturating_sub(1)),
+            ],
+            voice: range.voice,
+        })
+        .collect()
 }
 
 /// The backlog's entries, laid out once when the screen opens: each entry's height and its glyphs from the entry's
@@ -1802,8 +1841,8 @@ pub struct Backlog {
     heights: Vec<f32>,
     /// Each entry's lines, `[left, top, right, bottom]` in SVG px from the entry's top: the backlog's marks and hit test.
     lines: Vec<Vec<[f32; 4]>>,
-    /// Each entry's items, one a voice: the first and last of its lines.
-    items: Vec<Vec<[usize; 2]>>,
+    /// Each entry's items: the first and last of its lines, and its voice.
+    items: Vec<Vec<BacklogItem>>,
     /// Each entry's glyph quads in display pixels, its top at y 0.
     glyphs: Vec<Vec<Quad>>,
 }
@@ -1882,12 +1921,14 @@ impl Backlog {
                         line[0] = line[0].min(record.pen[0]);
                         line[2] = line[2].max(record.pen[2]);
                     }
+                    // A reading, after its line's base and above it: the PC's mark is one box, the reading's room
+                    // included (reader-1 a: 431 to 468).
+                    Some(line) if record.pen[3] <= line[1] => line[1] = line[1].min(record.pen[1]),
                     _ => lines.push(record.pen),
                 }
                 line_of.push(lines.len() - 1);
             }
-            self.items
-                .push(voice_items(&line_of, &entry.voices, lines.len()));
+            self.items.push(backlog_items(&line_of, &entry.ranges));
             self.lines
                 .push(lines.iter().map(|line| line.map(to_f32_signed)).collect());
             let past_lines = if index + 1 == entries.len() {
@@ -1948,10 +1989,10 @@ impl Backlog {
         &self.lines
     }
 
-    /// Each entry's items as the last [`Self::lay_out`] placed them, one a voice (one for an entry with none): the
-    /// first and last of the entry's [`Self::lines`] its letters stand on.
+    /// Each entry's items as the last [`Self::lay_out`] placed them: the first and last of the entry's
+    /// [`Self::lines`] their letters stand on, and their voices.
     #[must_use]
-    pub fn items(&self) -> &[Vec<[usize; 2]>] {
+    pub fn items(&self) -> &[Vec<BacklogItem>] {
         &self.items
     }
 

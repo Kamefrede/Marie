@@ -1279,7 +1279,7 @@ What the draws say:
   at 21,074; the three waits' voices after it are absent. So the PC's slot carries its log's entries, and a load from the
   title after a restart gets them back too. The `>>>> voice` and `insertLog` lines at the load are the restored entries
   formatted for the screen, as at each opening. Ours: the slot holds up to 32 entries (`saves::VERSION` 19; 21 with the voices); a full log of
-  one-message entries adds 704 bytes (22 an entry; `crates/engine/tests/backlog.rs` `a_full_log_adds_its_entries_to_a_slot`).
+  one-message entries adds 736 bytes (18 an entry and 5 a voice since `saves::VERSION` 25 dropped the filed records; `crates/engine/tests/backlog.rs` `a_full_log_adds_its_entries_to_a_slot`).
 
 ## The backlog's voice replay, marks and quick jump: the exe (backlog-14, static read of `malie_fabula.exe`)
 

@@ -158,10 +158,24 @@ Quick save and quick load stay on the menu's `qsave_btn` and `qload_btn`. Front 
   from each input's post). Space (`0x3ec`): `check.ogg` (kind 3, volume 40) and `setFocus 0 PSP_HIDE` at +0 ms, and
   a 300 ms tween on curve `0x63f280` fades the window out (its frame at alpha 0.70 about 90 ms in). Space again:
   `check.ogg` and a 300 ms tween on curve `0x640080`, easeOutSine (`b` 1, `c` -1, `d` 300), brings it back. A
-  left click while hidden does the same and is eaten: the page turned only on the next click, 3 s later. Not run:
-  what hides with the window (name, buttons), auto, skip, a voice and the menu while hidden, where it is refused.
+  left click while hidden does the same and is eaten: the page turned only on the next click, 3 s later.
+- **Hide, second PC run** (reader-2 `hide2`, `scripts/plan-hide2.txt`, the same place, 1.5 s apart). Hidden by Space:
+  `A` (auto) and Right (skip) play nothing and log nothing; Escape plays `check.ogg` and the window comes back, so
+  Escape brings it back as Space and a click do. The right click after it opened the menu (its `auto_*` options
+  loaded, `check.ogg`): the window was shown by then, so the right click while hidden is still unread, as are the
+  wheel (the proxy has no wheel input), a sounding voice, what hides with the window and where hiding is refused.
+  Ours (`Input::Hide`, Square on the Vita, `hide` in an inputs file): hides at a page wait only (`at_page_wait`:
+  no reveal, choice, movie, script lock or title), `check` both ways over the window's 300 ms easeOutSine; hidden,
+  a hide, confirm, tap or cancel brings it back and does nothing more, every other input does nothing
+  (`a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_back`). The PC's hide curve
+  `0x63f280` is not ours yet: ours hides on the same easeOutSine.
 - **The PC's pad repeat** (reader-1, static read of `malie_fabula.exe`). The pad poller `0x4ff890` walks a 6-entry
-  table at `0x7ae1c8` (12 bytes each: button, key, held flag; the table's contents are not read). A newly held button
+  table at `0x7ae1c8` (12 bytes each: button, key, held flag). reader-2 read it: buttons 0 to 5 post `VK_UP`,
+  `VK_LEFT`, `VK_RIGHT`, `VK_DOWN`, `VK_RETURN` and `VK_ESCAPE`. The test `0x4e86a0` reads the DirectInput
+  `DIJOYSTATE` at `0x914528`: 0 is `lY < -800`, 1 `lX < -800`, 2 `lX > 800`, 3 `lY > 800` (the stick, not the
+  hat), 4 and 5 `rgbButtons[0]` and `[1]`. So the PC's pad is the stick as arrows, button 1 confirm, button 2
+  cancel, and nothing more: the Vita map's Triangle, Square, L, R, Start and Select have no PC pad counterpart and
+  follow the keyboard's commands instead. A newly held button
   posts `WM_KEYDOWN` with its key and arms a repeat after `(SPI_GETKEYBOARDDELAY + 1) * 250` ms (500 ms when the call
   fails; Windows' default delay 1 gives 500 too). Only the button pressed last repeats: its key again every
   `(31 - SPI_GETKEYBOARDSPEED) * 367 / 31 + 33` ms, 33 ms at Windows' default speed 31. The port repeats a held D-pad

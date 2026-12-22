@@ -2,11 +2,11 @@
 
 use vitasdk_sys::{
     SCE_CTRL_CIRCLE, SCE_CTRL_CROSS, SCE_CTRL_DOWN, SCE_CTRL_LEFT, SCE_CTRL_LTRIGGER,
-    SCE_CTRL_MODE_DIGITAL, SCE_CTRL_RIGHT, SCE_CTRL_RTRIGGER, SCE_CTRL_TRIANGLE, SCE_CTRL_UP,
-    SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE, SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, SCE_TOUCH_PORT_FRONT,
-    SCE_TOUCH_SAMPLING_STATE_START, SceAppUtilBootParam, SceAppUtilInitParam, SceCtrlData,
-    SceTouchData, sceAppUtilInit, sceAppUtilSystemParamGetInt, sceCtrlPeekBufferPositive,
-    sceCtrlSetSamplingMode, sceTouchPeek, sceTouchSetSamplingState,
+    SCE_CTRL_MODE_DIGITAL, SCE_CTRL_RIGHT, SCE_CTRL_RTRIGGER, SCE_CTRL_SQUARE, SCE_CTRL_TRIANGLE,
+    SCE_CTRL_UP, SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE, SCE_SYSTEM_PARAM_ID_ENTER_BUTTON,
+    SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START, SceAppUtilBootParam, SceAppUtilInitParam,
+    SceCtrlData, SceTouchData, sceAppUtilInit, sceAppUtilSystemParamGetInt,
+    sceCtrlPeekBufferPositive, sceCtrlSetSamplingMode, sceTouchPeek, sceTouchSetSamplingState,
 };
 
 use crate::{Error, check};
@@ -22,6 +22,7 @@ impl Buttons {
     pub const CROSS: Self = Self(SCE_CTRL_CROSS);
     pub const CIRCLE: Self = Self(SCE_CTRL_CIRCLE);
     pub const TRIANGLE: Self = Self(SCE_CTRL_TRIANGLE);
+    pub const SQUARE: Self = Self(SCE_CTRL_SQUARE);
     pub const UP: Self = Self(SCE_CTRL_UP);
     pub const DOWN: Self = Self(SCE_CTRL_DOWN);
     pub const LEFT: Self = Self(SCE_CTRL_LEFT);
