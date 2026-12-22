@@ -1127,7 +1127,7 @@ impl<'a> Engine<'a> {
         let drawing = Instant::now();
         self.end_finished(time);
         self.ask_close_mask(pictures);
-        self.start_dialog_sweep(time, pictures);
+        self.start_dialog_sweep(time, sink, pictures);
         self.scene.layers = self.stage_layers(time);
         self.staged = self.scene.layers.len();
         let prevprev = frame_time(self.frame.saturating_sub(2));
@@ -1159,7 +1159,12 @@ impl<'a> Engine<'a> {
 
     /// Starts a due dialog sweep once its mask has loaded, from the screen the last frame showed, as the PC captures
     /// it.
-    fn start_dialog_sweep(&mut self, time: Micros, pictures: &mut impl Pictures) {
+    fn start_dialog_sweep(
+        &mut self,
+        time: Micros,
+        sink: &mut impl Sink,
+        pictures: &mut impl Pictures,
+    ) {
         let Some(Sweep::Due { mask: name, ms, at }) = self.dialog_sweep else {
             return;
         };
@@ -1179,6 +1184,9 @@ impl<'a> Engine<'a> {
                 None
             }
         };
+        if mask.is_some() {
+            sink.event(&Event::Sweep { start });
+        }
         let duration = Micros::from(ms) * 1000;
         self.scene
             .begin_overlap(time, start, duration, OVERLAP_SLOT, mask);

@@ -64,8 +64,8 @@ pub enum Event<'a> {
         change: u32,
         frames: u32,
     },
-    /// A masked picture change's sweep starts at engine time `start` us, as the PC's `mask_tick` logs its `start`: the
-    /// time its progress is 0, after any window hide.
+    /// A masked picture change's or the title dialog's sweep starts at engine time `start` us, as the PC's `mask_tick`
+    /// logs its `start`: the time its progress is 0, after any window hide.
     Sweep {
         start: u64,
     },

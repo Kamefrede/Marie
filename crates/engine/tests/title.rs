@@ -167,6 +167,18 @@ impl Sink for DialogCalls {
     }
 }
 
+/// The sweep starts a step traced.
+#[derive(Default)]
+struct Sweeps(Vec<u64>);
+
+impl Sink for Sweeps {
+    fn event(&mut self, event: &Event<'_>) {
+        if let Event::Sweep { start } = event {
+            self.0.push(*start);
+        }
+    }
+}
+
 fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     // The VM's stack grows down, so the last argument is pushed first.
     for arg in args.iter().rev() {
@@ -583,6 +595,17 @@ fn the_dialog_opens_and_closes_through_its_mask_sweeps_and_the_close_holds_input
     engine.step(&mut Ignore, &mut Title).unwrap();
     assert_eq!(engine.page, [7], "the prologue starts on the close's end");
     assert_eq!(engine.missing_masks, []);
+}
+
+#[test]
+fn the_dialog_sweeps_trace_their_starts_as_the_pc_logs_mask_tick() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let mut sweeps = Sweeps::default();
+    while engine.frame <= SCENARIO_FRAME {
+        engine.step(&mut sweeps, &mut Title).unwrap();
+    }
+    assert_eq!(sweeps.0, [0, engine::frame_time(LOGO_END_FRAME)]);
 }
 
 #[test]
