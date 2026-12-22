@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command, Curve};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -20,7 +20,7 @@ pub struct Save {
     /// The page's records before the shown segment and at its end: the segment shows whole.
     pub reveal: [u32; 2],
     pub speaker: Option<String>,
-    /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, message 173, `<msgframe>` and `<message color>` commands that rebuild the
+    /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, messages 104 and 173, `<msgframe>` and `<message color>` commands that rebuild the
     /// screen, the music, the text block's place and the window's look, in order, with their durations at 0.
     pub scene: Vec<Command>,
 }
@@ -238,6 +238,10 @@ impl Writer {
                 self.0.push(u8::from(*character));
                 self.str(text);
             }
+            Command::TextSpeed { ms } => {
+                self.0.push(10);
+                self.option(ms.as_ref(), |out, ms| out.u32(*ms));
+            }
             Command::Camera { .. } => self.camera(command),
             Command::Se { .. } => self.effect(command),
             other => return Err(format!("not a screen command: {other:?}")),
@@ -441,6 +445,9 @@ impl<'a> Reader<'a> {
                 looping: self.flag()?,
                 cut_ms: self.u32()?,
                 rise_ms: self.u32()?,
+            },
+            10 => Command::TextSpeed {
+                ms: self.option(Self::u32)?,
             },
             other => return Err(format!("command tag {other}")),
         })

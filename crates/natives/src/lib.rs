@@ -64,6 +64,18 @@ const MESSAGE_CHAR_FILTER: u32 = 191;
 const MESSAGE_TAG_NAME: u32 = 230;
 const MESSAGE_TAG_ATTRIBUTE: u32 = 231;
 const MESSAGE_TAG_RUN: u32 = 232;
+/// The text speed override (`0x660090`): a first argument above 0 types the text at the second's ms per glyph, 0
+/// goes back to the player's speed (`0x65f8a0`).
+const MESSAGE_TEXT_SPEED: u32 = 104;
+
+fn text_speed(rest: &[u32]) -> Command {
+    Command::TextSpeed {
+        ms: rest
+            .first()
+            .filter(|&&on| on != 0)
+            .map(|_| rest.get(1).copied().unwrap_or(0)),
+    }
+}
 
 fn align_flags(position: u32) -> Option<u8> {
     const FLAGS: [u8; 10] = [0x00, 0x10, 0x20, 0x01, 0x11, 0x21, 0x02, 0x12, 0x00, 0x22];
@@ -156,6 +168,9 @@ pub enum Command {
     MessageClear,
     /// `_ms_out`: the page's next segment starts its reveal.
     MessageOut,
+    /// Message 104: the next segments type at `ms` per glyph, or at the player's speed when `None`. The PC reads the
+    /// speed as a segment starts (`0x650150`); a saved field (`0x65fe75`).
+    TextSpeed { ms: Option<u32> },
     /// Message 173: the window places its text block by `flags`, the PC's `0x65ffa0` byte (high nibble vertical, low
     /// nibble horizontal), until the next message 173.
     MessageAlign { flags: u8 },
@@ -708,6 +723,33 @@ impl<'a> Natives<'a> {
         });
     }
 
+    /// Messages 230, 231 and 232: a tag named, given an attribute, and run.
+    fn build_tag(&mut self, code: u32, rest: &[u32], sink: &mut impl Sink) -> Option<Wait> {
+        match code {
+            MESSAGE_TAG_NAME => {
+                self.built = rest
+                    .first()
+                    .and_then(|&name| self.data(name))
+                    .map(|name| format!("<{name}"));
+            }
+            MESSAGE_TAG_ATTRIBUTE => {
+                let key = rest.first().and_then(|&key| self.data(key));
+                let value = rest.get(1).and_then(|&value| self.data(value));
+                match (&mut self.built, key, value) {
+                    (Some(built), Some(key), Some(value)) => {
+                        built.extend([" ", key.as_str(), "='", value.as_str(), "'"]);
+                    }
+                    _ => self.count(Unknown::Message(MESSAGE_TAG_ATTRIBUTE), sink),
+                }
+            }
+            _ => match self.built.take() {
+                Some(built) => return self.tag(&format!("{built}>"), sink),
+                None => self.count(Unknown::Message(MESSAGE_TAG_RUN), sink),
+            },
+        }
+        None
+    }
+
     /// `FrameLayer_SendMessage` to the `malie` frame layer (handler `0x64af30`): its message `code` with the arguments after it.
     fn message(&mut self, code: u32, rest: &[u32], sink: &mut impl Sink) -> Option<Wait> {
         match code {
@@ -769,6 +811,7 @@ impl<'a> Natives<'a> {
                 }),
                 _ => self.count(Unknown::Message(MESSAGE_EFFECT), sink),
             },
+            MESSAGE_TEXT_SPEED => self.commands.push(text_speed(rest)),
             MESSAGE_MUSIC_STOP => {
                 self.track = 0;
                 self.commands.push(Command::MusicStop {
@@ -779,26 +822,9 @@ impl<'a> Natives<'a> {
                 Some(name) => return self.tag(&format!("<movie src='{name}'>"), sink),
                 None => self.count(Unknown::Message(MESSAGE_MOVIE), sink),
             },
-            MESSAGE_TAG_NAME => {
-                self.built = rest
-                    .first()
-                    .and_then(|&name| self.data(name))
-                    .map(|name| format!("<{name}"));
+            MESSAGE_TAG_NAME | MESSAGE_TAG_ATTRIBUTE | MESSAGE_TAG_RUN => {
+                return self.build_tag(code, rest, sink);
             }
-            MESSAGE_TAG_ATTRIBUTE => {
-                let key = rest.first().and_then(|&key| self.data(key));
-                let value = rest.get(1).and_then(|&value| self.data(value));
-                match (&mut self.built, key, value) {
-                    (Some(built), Some(key), Some(value)) => {
-                        built.extend([" ", key.as_str(), "='", value.as_str(), "'"]);
-                    }
-                    _ => self.count(Unknown::Message(MESSAGE_TAG_ATTRIBUTE), sink),
-                }
-            }
-            MESSAGE_TAG_RUN => match self.built.take() {
-                Some(built) => return self.tag(&format!("{built}>"), sink),
-                None => self.count(Unknown::Message(MESSAGE_TAG_RUN), sink),
-            },
             MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
                 Some(name) => self.commands.push(Command::Speaker { name }),
                 None => self.count(Unknown::Message(MESSAGE_SPEAKER), sink),

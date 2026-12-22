@@ -83,8 +83,9 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
             return;
         }
-        Command::MessageAlign { .. } => {
-            standing.retain(|kept| !matches!(kept, Command::MessageAlign { .. }));
+        Command::MessageAlign { .. } | Command::MessageColor { .. } | Command::TextSpeed { .. } => {
+            let kind = std::mem::discriminant(command);
+            standing.retain(|kept| std::mem::discriminant(kept) != kind);
             command.clone()
         }
         Command::MessageFrame { src, visible } => {
@@ -101,10 +102,6 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             });
             let (src, visible) = folded;
             Command::MessageFrame { src, visible }
-        }
-        Command::MessageColor { .. } => {
-            standing.retain(|kept| !matches!(kept, Command::MessageColor { .. }));
-            command.clone()
         }
         Command::Filter { character, .. } => {
             standing.retain(|kept| !matches!(kept, Command::Filter { character: other, .. } if other == character));

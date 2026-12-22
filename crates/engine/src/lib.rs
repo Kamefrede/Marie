@@ -651,6 +651,10 @@ pub struct Engine<'a> {
     reveal_start: Micros,
     /// When a click completed the segment before its reveal ran out, as the PC's click does.
     reveal_cut: Option<Micros>,
+    /// The last message 104's ms per glyph, `None` for the player's speed.
+    text_speed: Option<u32>,
+    /// The ms per glyph the segment being revealed took as it started (`0x650150`).
+    reveal_speed: u32,
     /// Who speaks on the page, for its backlog entry: the PC keeps the last message 172 until `_ms_clear` files the
     /// entry (`0x652530`).
     pub speaker: Option<String>,
@@ -1004,6 +1008,8 @@ impl<'a> Engine<'a> {
             reveal_to: 0,
             reveal_start: 0,
             reveal_cut: None,
+            text_speed: None,
+            reveal_speed: scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED],
             speaker: None,
             pages: Vec::new(),
             ahead: Vec::new(),
@@ -1502,8 +1508,7 @@ impl<'a> Engine<'a> {
         if self.reveal_to == self.reveal_from {
             return self.reveal_start;
         }
-        let speed = scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED];
-        let ms = scene::text::reveal_ms(self.reveal_to - self.reveal_from, speed);
+        let ms = scene::text::reveal_ms(self.reveal_to - self.reveal_from, self.reveal_speed);
         let natural = self.reveal_start + ms * 1000;
         // A click during the window's show fade cuts the reveal as it starts: the PC shows the segment whole on the
         // fade's last frame and the key wait still holds (click-in-fade, 10 of 10 clicks under Wine).
@@ -1623,6 +1628,9 @@ impl<'a> Engine<'a> {
         self.reveal_to = to;
         self.reveal_start = shown;
         self.reveal_cut = None;
+        self.reveal_speed = self
+            .text_speed
+            .unwrap_or(scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED]);
     }
 
     /// The end of a load's restore at `time`: the window shows with its fade, the saved speaker's name with it, and the saved
@@ -1747,6 +1755,7 @@ impl<'a> Engine<'a> {
                 | Command::MessageClear
                 | Command::MessageOut
                 | Command::MessageAlign { .. }
+                | Command::TextSpeed { .. }
                 | Command::Filter { .. }
                 | Command::SeStop { .. }
                 | Command::MessageFrame { .. }
@@ -2542,6 +2551,10 @@ impl<'a> Engine<'a> {
                 self.align = scene::text::Align::from_flags(*flags);
                 true
             }
+            Command::TextSpeed { ms } => {
+                self.text_speed = *ms;
+                true
+            }
             Command::Speaker { name } => {
                 self.speaker = Some(name.clone());
                 true
@@ -2655,6 +2668,7 @@ impl<'a> Engine<'a> {
             | Command::MessageClear
             | Command::MessageOut
             | Command::MessageAlign { .. }
+            | Command::TextSpeed { .. }
             | Command::Filter { .. }
             | Command::SeStop { .. }
             | Command::MessageFrame { .. }

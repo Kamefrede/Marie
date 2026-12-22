@@ -222,3 +222,107 @@ fn a_click_during_the_window_show_fade_shows_the_segment_whole_when_the_fade_end
     }
     assert_eq!(engine.reveal(), whole, "the key wait holds");
 }
+
+/// `main`: message 0 (segments of 4, 6 and 6 glyphs) twice. Message 104 types the first segment at once and the next
+/// two at 20 ms per glyph; after `104(0)` the second page types at the player's speed.
+fn speed_exec() -> Exec {
+    let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
+    text.extend([0x07, 0x06]);
+    text.extend("yyyyyy".encode_utf16());
+    text.extend([0x07, 0x06]);
+    text.extend("zzzzzz\0".encode_utf16());
+    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    let mut code = Vec::new();
+    for speed in [[1, 0], [0, 0]] {
+        send(&mut code, &[0, 104, speed[0], speed[1]]);
+        send(&mut code, &[0, 224, 0, 0]);
+        for segment in 0..3 {
+            if speed[0] == 1 && segment == 1 {
+                send(&mut code, &[0, 104, 1, 20]);
+            }
+            send(&mut code, &[0, 223]);
+            send(&mut code, &[0, 221]);
+        }
+        send(&mut code, &[0, 222]);
+    }
+    code.push(0x05);
+    Exec {
+        code,
+        message_index: std::iter::once(0..u32::try_from(messages.len()).unwrap()).collect(),
+        messages,
+        ..exec()
+    }
+}
+
+/// Steps `engine` until its second page clears: per segment in order, the frames it showed partly typed.
+fn typing_frames(engine: &mut Engine<'_>) -> Vec<((usize, usize), u32)> {
+    let mut segments: Vec<((usize, usize), u32)> = Vec::new();
+    while engine.pages.len() < 2 {
+        assert!(engine.frame < 200, "the pages never clear");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        let reveal = engine.reveal();
+        if segments
+            .last()
+            .is_none_or(|&(span, _)| span != (reveal.from, reveal.to))
+        {
+            segments.push(((reveal.from, reveal.to), 0));
+        }
+        if reveal.progress > 0.0
+            && reveal.progress < 1.0
+            && let Some((_, frames)) = segments.last_mut()
+        {
+            *frames += 1;
+        }
+    }
+    segments
+}
+
+#[test]
+fn message_104_types_at_its_ms_per_glyph_until_104_0_restores_the_players_speed() {
+    let exec = speed_exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    // 0 ms: whole at once. 20 ms x (1 + 0.5 x 5) = 70 ms: two frames part-typed. 50 ms x (1 + 0.5 x 3) = 125 ms: three,
+    // and 50 ms x 3.5 = 175 ms: five.
+    assert_eq!(
+        typing_frames(&mut engine),
+        [
+            ((0, 4), 0),
+            ((4, 10), 2),
+            ((10, 16), 2),
+            ((0, 4), 3),
+            ((4, 10), 5),
+            ((10, 16), 5),
+            ((0, 0), 0),
+        ]
+    );
+    assert!(engine.natives.unknown.is_empty());
+}
+
+#[test]
+fn a_load_keeps_message_104s_speed() {
+    let exec = speed_exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        let reveal = engine.reveal();
+        if (reveal.from, reveal.to) == (4, 10)
+            && let Ok(save) = engine.save()
+        {
+            break save;
+        }
+        assert!(engine.frame < 100, "no save at the second segment");
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded
+        .load(
+            saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),
+            &mut NoPictures,
+        )
+        .unwrap();
+    let typed = typing_frames(&mut loaded);
+    assert_eq!(
+        typed.iter().find(|&&(span, _)| span == (10, 16)),
+        Some(&((10, 16), 2)),
+        "the third segment types at 20 ms per glyph: {typed:?}"
+    );
+}
