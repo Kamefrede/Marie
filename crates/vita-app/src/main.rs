@@ -1700,8 +1700,7 @@ mod vita {
                 engine::message_window::text_colour(engine.window.color.as_deref());
             self.window
                 .extend(list, engine.reveal(), engine.text_alpha());
-            self.labels
-                .draw(&engine.choice_screen.labels, list, renderer)
+            self.labels.draw(&engine.labels(), list, renderer)
         }
     }
 
@@ -1731,6 +1730,10 @@ mod vita {
         loader: &mut Loader,
     ) -> Result<Engine<'a>, String> {
         let mut engine = Engine::new(exec, Vec::new(), white)?;
+        match read(&loader.vfs, engine::translation::PATH) {
+            Ok(table) => engine.translation = table,
+            Err(error) => engine.missing.push((0, error)),
+        }
         load_global(&mut engine)?;
         if plays(player)? {
             engine.mode = engine::Mode::Play;

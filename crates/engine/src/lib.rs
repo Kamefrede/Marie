@@ -478,7 +478,7 @@ impl Story {
                 gfx::Blend::Alpha
             };
             match placed.paint {
-                scene::screen::Paint::Text(_) => {}
+                scene::screen::Paint::Text { .. } => {}
                 scene::screen::Paint::Fill(colour) => layers.push(Layer {
                     content: Content::Fill {
                         colour,
@@ -751,6 +751,8 @@ pub struct Engine<'a> {
     pub title: Option<TitleScreen>,
     /// End's yes/no box over the title: the title draws on under it and takes no input.
     pub yes_no: Option<YesNo>,
+    /// [`translation::PATH`]'s bytes, the boxes' prompts: set by the platform before the first step.
+    pub translation: Vec<u8>,
     /// When the screen's fade to black after End's yes started.
     quitting: Option<Micros>,
     /// Chosen by the platform before the first step.
@@ -1156,6 +1158,7 @@ impl<'a> Engine<'a> {
             dialog_sweep: None,
             title: None,
             yes_no: None,
+            translation: Vec::new(),
             quitting: None,
             mode: Mode::Compare,
             jump: None,
@@ -1344,7 +1347,8 @@ impl<'a> Engine<'a> {
             }
             title::Action::End => {
                 self.play(Audio::System(SystemSe::Ok), sink);
-                self.yes_no = Some(YesNo::new());
+                let prompt = self.prompt(translation::END);
+                self.yes_no = Some(YesNo::new(prompt));
             }
             title::Action::NotYet(button) => self
                 .missing
@@ -1903,6 +1907,30 @@ impl<'a> Engine<'a> {
             self.reader_wait = ReaderWait::Reveal;
             self.resume_at = Some(first_frame_at(shown) + 1);
         }
+    }
+
+    /// The richtexts the open screens draw: the choice's options and the yes/no box's prompt.
+    #[must_use]
+    pub fn labels(&self) -> Vec<scene::text::Label> {
+        let prompt = self.yes_no.iter().flat_map(|yes_no| &yes_no.labels);
+        self.choice_screen
+            .labels
+            .iter()
+            .chain(prompt)
+            .cloned()
+            .collect()
+    }
+
+    /// The prompt [`translation`] holds under `key`; a missing row is reported and the box asks nothing.
+    fn prompt(&mut self, key: u64) -> String {
+        if let Some(english) = translation::english(&self.translation, key) {
+            return english.to_owned();
+        }
+        self.missing.push((
+            self.frame,
+            format!("{}: no prompt row {key:#018x}", translation::PATH),
+        ));
+        String::new()
     }
 
     /// The speaker's name the window shows in its name box, from message 172 until `_ms_clear`, as the page text at

@@ -104,8 +104,9 @@ impl ChoiceScreen {
             for placed in dialog.resolve(|_| (state, seconds)) {
                 let href = match placed.paint {
                     scene::screen::Paint::Picture(href) => href,
-                    scene::screen::Paint::Text(text) => {
-                        colour = text.map(|text| text.map(|value| f32::from(value) / 255.0));
+                    scene::screen::Paint::Text { colour: text, size } => {
+                        colour =
+                            text.map(|text| (text.map(|value| f32::from(value) / 255.0), size));
                         continue;
                     }
                     scene::screen::Paint::Fill(_) => continue,
@@ -135,9 +136,10 @@ impl ChoiceScreen {
                 });
             }
             self.shown.get_or_insert(frame);
-            if let (Some(colour), Some(rect)) = (colour, dialog.button_box([x, y], 0)) {
+            if let (Some((colour, size)), Some(rect)) = (colour, dialog.button_box([x, y], 0)) {
                 self.labels.push(Label {
                     text: text.to_owned(),
+                    size,
                     rect,
                     colour,
                     opacity,

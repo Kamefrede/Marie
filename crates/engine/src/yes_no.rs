@@ -2,9 +2,10 @@
 //! title's End"): it answers yes or no, and what an answer does is the caller's.
 
 use scene::screen::Paint;
+use scene::text::Label;
 use scene::{Ease, Layer, Micros, Tween};
 
-use crate::dialog::{Buttons, Dialog};
+use crate::dialog::{Buttons, Dialog, to_display};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
@@ -33,6 +34,8 @@ impl Answer {
 }
 
 pub struct YesNo {
+    /// The caller's question, drawn in the file's `message` richtext.
+    prompt: String,
     dialog: Option<Dialog>,
     /// The focus, from the file's load its first tab stop, and the pointer's button.
     buttons: Buttons<Answer>,
@@ -41,20 +44,18 @@ pub struct YesNo {
     /// The answer and when its close fade started.
     answer: Option<(Answer, Micros)>,
     resident: Vec<(String, Layer)>,
+    /// The prompt as the last frame drew it.
+    pub labels: Vec<Label>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
 }
 
-impl Default for YesNo {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl YesNo {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(prompt: String) -> Self {
         Self {
+            prompt,
+            labels: Vec::new(),
             dialog: None,
             buttons: Buttons::new([], None, 0),
             opened: None,
@@ -171,11 +172,6 @@ impl YesNo {
                     self.buttons =
                         Buttons::new(stops.iter().copied(), stops.first().copied(), time);
                     self.dialog = Some(dialog);
-                    // screens-8: the PC looks the prompt up by the key `end1`; where its text lives is unread.
-                    report(
-                        &mut self.reported,
-                        "prompt `end1`: its source is unread, the box shows none".to_owned(),
-                    );
                 }
                 Ok(None) => return Vec::new(),
                 Err(error) => {
@@ -209,6 +205,28 @@ impl YesNo {
         }
         self.resident = resident;
         let alpha = self.alpha(time);
+        self.labels = placed
+            .iter()
+            .filter_map(|placed| {
+                let Paint::Text { colour, size } = placed.paint else {
+                    return None;
+                };
+                // The file's `color=''`: the PC draws the prompt white (screens-6).
+                let colour = colour.map_or([1.0; 4], |colour| {
+                    colour.map(|value| f32::from(value) / 255.0)
+                });
+                let [left, top, right, bottom] = placed.rect;
+                let [left, top] = to_display([ORIGIN[0] + left, ORIGIN[1] + top]);
+                let [right, bottom] = to_display([ORIGIN[0] + right, ORIGIN[1] + bottom]);
+                Some(Label {
+                    text: self.prompt.clone(),
+                    size,
+                    rect: [left, top, right, bottom],
+                    colour,
+                    opacity: placed.opacity * alpha,
+                })
+            })
+            .collect();
         placed
             .iter()
             .filter_map(|placed| {
@@ -248,6 +266,7 @@ mod tests {
     const BUTTONS_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
         <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69' off='#y'/>
         <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69' off='#n'/>
+        <ui:richtext id='message' x='325' y='102' width='632' height='176' fontsize='24' color=''/>
         </g></svg>";
 
     struct Svg;
@@ -268,7 +287,7 @@ mod tests {
     }
 
     fn opened() -> YesNo {
-        let mut yes_no = YesNo::new();
+        let mut yes_no = YesNo::new("prompt".to_owned());
         yes_no.draw(0, 0, &mut Svg, &mut Vec::new());
         yes_no
     }
@@ -280,6 +299,26 @@ mod tests {
 
     const YES: f32 = 325.0;
     const NO: f32 = 647.0;
+
+    /// The caller's prompt fills the file's richtext, white at its size, at the box's alpha.
+    #[test]
+    fn the_prompt_draws_in_the_message_box_at_the_boxs_alpha() {
+        let mut yes_no = opened();
+        let time = FADE / 2;
+        yes_no.draw(1, time, &mut Svg, &mut Vec::new());
+        let [left, top] = to_display([325.0 * 0.8, 102.0 * 0.8]);
+        let [right, bottom] = to_display([957.0 * 0.8, 278.0 * 0.8]);
+        assert_eq!(
+            yes_no.labels,
+            [Label {
+                text: "prompt".to_owned(),
+                size: 24,
+                rect: [left, top, right, bottom],
+                colour: [1.0; 4],
+                opacity: yes_no.alpha(time),
+            }]
+        );
+    }
 
     #[test]
     fn return_at_open_answers_yes() {

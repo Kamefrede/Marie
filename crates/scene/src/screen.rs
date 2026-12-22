@@ -26,8 +26,11 @@ pub enum Paint<'a> {
     /// The picture's href as written, `./name.png` for `name.dzi`.
     Picture(&'a str),
     Fill([u8; 4]),
-    /// A `ui:richtext` box in its colour, for the engine's text; `None` when the file gives none.
-    Text(Option<[u8; 4]>),
+    /// A `ui:richtext` box for the engine's text: its colour, `None` when the file gives none, and its `fontsize`.
+    Text {
+        colour: Option<[u8; 4]>,
+        size: u32,
+    },
 }
 
 /// What story picture `screen` shows `seconds` after it showed.
@@ -132,6 +135,25 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         }
     }
 
+    /// Places a richtext's `paint` over page rect `x`, `y`, `width`, `height` under `at`.
+    fn text(
+        &mut self,
+        at: Transform,
+        [x, y, width, height]: [f32; 4],
+        paint: Paint<'a>,
+        opacity: f32,
+    ) {
+        let [left, top] = apply(at, [x, y]);
+        let [right, bottom] = apply(at, [x + width, y + height]);
+        self.placed.push(Placed {
+            paint,
+            rect: [left, top, right, bottom],
+            opacity,
+            add: false,
+            button: None,
+        });
+    }
+
     fn node(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
         let all = self.all;
         let target = |href: &str| href.strip_prefix('#').and_then(|id| find(all, id));
@@ -197,19 +219,8 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 let (inner, own) = animated(children, *transform, *own, clock);
                 self.nodes(children, then(at, inner), opacity * own, clock);
             }
-            Kind::Text {
-                rect: [x, y, width, height],
-                colour,
-            } => {
-                let [left, top] = apply(at, [*x, *y]);
-                let [right, bottom] = apply(at, [x + width, y + height]);
-                self.placed.push(Placed {
-                    paint: Paint::Text(*colour),
-                    rect: [left, top, right, bottom],
-                    opacity,
-                    add: false,
-                    button: None,
-                });
+            &Kind::Text { rect, colour, size } => {
+                self.text(at, rect, Paint::Text { colour, size }, opacity);
             }
             Kind::Scale(_)
             | Kind::Opacity(_)

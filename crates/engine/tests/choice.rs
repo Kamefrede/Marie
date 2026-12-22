@@ -37,8 +37,8 @@ impl Pictures for None_ {
 /// A made-up option template with `select.svg`'s geometry: the root's size, the art's `scale(0.8)`, one tab-stop
 /// button and a white and a red text box.
 const SELECT: &str = "<svg width='749px' height='58px'><g transform='scale(0.8)'><defs>\
-    <ui:richtext id='plain' x='2' y='10' width='931' height='69' color='white'>a</ui:richtext>\
-    <ui:richtext id='lit' x='2' y='10' width='931' height='69' color='red'>b</ui:richtext></defs>\
+    <ui:richtext id='plain' x='2' y='10' width='931' height='69' fontsize='24' color='white'>a</ui:richtext>\
+    <ui:richtext id='lit' x='2' y='10' width='931' height='69' fontsize='24 ' color='red'>b</ui:richtext></defs>\
     <g id='off'><use xlink:href='#plain'/></g><g id='focused'><use xlink:href='#lit'/></g>\
     <ui:button tabstop='true' id='button' x='2' y='10' width='931' height='69' off='#off' off_focus='#focused'/>\
     </g></svg>";

@@ -328,7 +328,7 @@ impl TitleScreen {
             .into_iter()
             .filter_map(|placed| match placed.paint {
                 Paint::Picture(href) => Some(dialog.picture(href)),
-                Paint::Fill(_) | Paint::Text(_) => None,
+                Paint::Fill(_) | Paint::Text { .. } => None,
             })
             .collect();
         // Asked for every frame: an unasked picture may be freed, so no layer outlives the frame that asked for it.

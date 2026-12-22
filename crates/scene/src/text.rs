@@ -1000,10 +1000,12 @@ fn push_edged(out: &mut Vec<Quad>, glyph: &Quad, fill: [f32; 4], edge: [f32; 4],
     }
 }
 
-/// A line of text centred in a box with a black edge: a choice option's richtext.
+/// A line of text centred in a box with a black edge: a screen's richtext.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub text: String,
+    /// The richtext's `fontsize`: the layout font's pixels in PC widget units, as [`LABEL_PPEM`] is.
+    pub size: u32,
     /// Left, top, right, bottom of the box in display pixels.
     pub rect: [f32; 4],
     /// The fill colour, each channel 0 to 1.
@@ -1011,12 +1013,12 @@ pub struct Label {
     pub opacity: f32,
 }
 
-/// The open choice's option texts, typeset at [`LABEL_PPEM`] into their own atlas.
+/// The open screen's richtexts, typeset at their sizes into their own atlas.
 pub struct Labels {
     typesetter: Typesetter,
     texture: TextureId,
-    /// The labels the glyphs were placed for: their text and box.
-    placed: Vec<(String, [f32; 4])>,
+    /// The labels the glyphs were placed for: their text, size and box.
+    placed: Vec<(String, u32, [f32; 4])>,
     /// Each placed label's glyph quads, before colour and edge.
     glyphs: Vec<Vec<Quad>>,
 }
@@ -1061,9 +1063,9 @@ impl Labels {
     where
         R::Error: core::fmt::Debug,
     {
-        let placed: Vec<(String, [f32; 4])> = labels
+        let placed: Vec<(String, u32, [f32; 4])> = labels
             .iter()
-            .map(|label| (label.text.clone(), label.rect))
+            .map(|label| (label.text.clone(), label.size, label.rect))
             .collect();
         if placed != self.placed {
             self.typeset(&placed)?;
@@ -1090,23 +1092,23 @@ impl Labels {
 
     /// Lays each label out on one line and centres its pen boxes in its box, as the PC's richtext with no `align`
     /// or `valign` (**assumed** centred both ways: not traced).
-    fn typeset(&mut self, placed: &[(String, [f32; 4])]) -> Result<(), String> {
-        let line = to_f32(LABEL_PPEM);
-        let frame = Frame {
-            left: 0,
-            top: 0,
-            wrap: i32::MAX / 2,
-            line_height: i32::try_from(LABEL_PPEM).unwrap_or(i32::MAX),
-            height: 0,
-        };
-        // A choice's options share the atlas, so a later option must not evict an earlier one's glyphs.
+    fn typeset(&mut self, placed: &[(String, u32, [f32; 4])]) -> Result<(), String> {
+        // A screen's labels share the atlas, so a later label must not evict an earlier one's glyphs.
         self.typesetter.atlas.clear();
         self.glyphs.clear();
-        for (text, [left, top, right, bottom]) in placed {
+        for (text, size, [left, top, right, bottom]) in placed {
+            let line = to_f32(*size);
+            let frame = Frame {
+                left: 0,
+                top: 0,
+                wrap: i32::MAX / 2,
+                line_height: size.cast_signed(),
+                height: 0,
+            };
             let items: Vec<Item> = text.chars().map(|c| Item::Char(u32::from(c))).collect();
             let records = self
                 .typesetter
-                .page(&items, frame, Align::Top)
+                .page_at(&items, frame, Align::Top, label_sizes(*size))
                 .map_err(|error| format!("label {text:?}: {error:?}"))?;
             let width = to_f32_signed(
                 records
@@ -1126,6 +1128,16 @@ impl Labels {
             self.glyphs.push(glyphs);
         }
         Ok(())
+    }
+}
+
+/// A label's sizes at `size`: its bitmaps at the display's scale, and the baseline [`BASELINE`] scaled from
+/// [`LABEL_PPEM`] (**assumed** for any size but 24, the only one drawn so far).
+const fn label_sizes(size: u32) -> Sizes {
+    Sizes {
+        layout_ppem: size,
+        draw_ppem: (size * LABEL_DRAW_PPEM).div_ceil(LABEL_PPEM),
+        baseline: BASELINE * size.cast_signed() / LABEL_PPEM.cast_signed(),
     }
 }
 

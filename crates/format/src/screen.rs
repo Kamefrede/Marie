@@ -83,6 +83,8 @@ pub enum Kind {
     Text {
         rect: [f32; 4],
         colour: Option<[u8; 4]>,
+        /// `fontsize`, in the file's own units.
+        size: u32,
     },
     /// `ui:custom`: a box the engine fills, such as a message frame's `message` and `name` text boxes.
     Custom { rect: [f32; 4] },
@@ -323,9 +325,15 @@ fn rich_text(body: &str) -> Result<Kind, String> {
     } else {
         Some(colour(written).ok_or("a ui:richtext with an unreadable colour")?)
     };
+    let size = attribute(body, "fontsize")
+        .ok_or("a ui:richtext without a fontsize")?
+        .trim()
+        .parse()
+        .map_err(|_| "a ui:richtext with an unreadable fontsize")?;
     Ok(Kind::Text {
         rect: rect(body)?,
         colour: text_colour,
+        size,
     })
 }
 
@@ -661,7 +669,7 @@ mod tests {
     fn an_empty_text_colour_is_none_and_an_unreadable_one_fails() {
         let svg = |colour: &str| {
             format!(
-                "<svg width='10' height='10'><ui:richtext id='t' x='1' y='2' width='3' height='4' color='{colour}'/></svg>"
+                "<svg width='10' height='10'><ui:richtext id='t' x='1' y='2' width='3' height='4' fontsize='21 ' color='{colour}'/></svg>"
             )
         };
         let screen = parse(&svg("")).unwrap();
@@ -670,6 +678,7 @@ mod tests {
             Some(&Kind::Text {
                 rect: [1.0, 2.0, 3.0, 4.0],
                 colour: None,
+                size: 21,
             })
         );
         assert!(parse(&svg("not a colour")).is_err());

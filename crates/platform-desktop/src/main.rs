@@ -1139,6 +1139,10 @@ fn start<'a>(
     loader: &mut Loader,
 ) -> Result<Engine<'a>, String> {
     let mut engine = Engine::new(exec, Vec::new(), white)?;
+    match read(&loader.vfs, engine::translation::PATH) {
+        Ok(table) => engine.translation = table,
+        Err(error) => engine.missing.push((0, error)),
+    }
     if options.play {
         engine.mode = engine::Mode::Play;
     }
@@ -1354,8 +1358,7 @@ impl TextLog {
         let before = display_quads(list);
         self.window.extend(list, reveal, engine.text_alpha());
         let window_quads = display_quads(list) - before;
-        self.labels
-            .draw(&engine.choice_screen.labels, list, renderer)?;
+        self.labels.draw(&engine.labels(), list, renderer)?;
         let records = if page.is_empty() {
             0
         } else {
