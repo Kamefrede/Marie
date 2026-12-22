@@ -31,7 +31,7 @@
 //!
 //! `tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
 //! one per DZI level, and their SHA-256 manifest; a rerun skips packs already written. `--every <n>` takes every n-th
-//! DZI only; `--picture <dzi>` (repeatable) takes only those DZIs. `--check` instead decodes each pack and compares it byte for byte with texpresso's decode of the source.
+//! DZI only; `--picture <dzi>` (repeatable) takes only those DZIs. `--check` instead decodes each pack and compares it byte for byte with the source encoded and decoded without a pack.
 //!
 //! `tools replay <data4.dat> <out-dir> <frame>...` builds the draw list of build step 3's scene change from `data4`,
 //! draws it through wgpu and writes the asked frames, their edge bands and the art benchmark's data folder for the

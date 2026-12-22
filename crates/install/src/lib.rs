@@ -144,8 +144,8 @@ pub fn convert(
     Ok(summary)
 }
 
-/// Decodes each job's pack and compares every slot, byte for byte, with what texpresso alone makes of the source
-/// tile ([`level::reference`]).
+/// Decodes each job's pack and compares every slot, byte for byte, with the source tile encoded and decoded without
+/// a pack ([`level::reference`]).
 #[must_use]
 pub fn check(vfs: &Vfs<impl Storage>, jobs: &[Job], out: &Path, threads: usize) -> Summary {
     for_each_job(jobs, threads, |job| {
@@ -159,7 +159,7 @@ pub fn check(vfs: &Vfs<impl Storage>, jobs: &[Job], out: &Path, threads: usize) 
         for (n, (slot, &source)) in slots.iter().zip(&grid).enumerate() {
             let expected = (source != EMPTY).then(|| level::reference(&tiles[usize::from(source)]));
             if slot.as_ref().map(|tile| &tile.texels) != expected.as_ref() {
-                return Err(format!("slot {n} differs from the texpresso decode"));
+                return Err(format!("slot {n} differs from the reference decode"));
             }
         }
         Ok(Some(tiles.len()))

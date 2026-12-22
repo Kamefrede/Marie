@@ -1,5 +1,7 @@
 //! One picture level to a pack and back: BC1/BC3 encode, GXM swizzle, LZ4.
 
+use std::sync::LazyLock;
+
 use format::pack::{BlockFormat, EMPTY, Pack, Tile};
 use texpresso::{COLOUR_WEIGHTS_UNIFORM, Params};
 
@@ -37,18 +39,14 @@ pub fn encode(cols: u16, rows: u16, grid: Vec<u16>, tiles: &[Rgba]) -> Result<Ve
     let mut records = Vec::with_capacity(tiles.len());
     let mut blocks = Vec::with_capacity(tiles.len());
     for tile in tiles {
-        let translucent = tile
-            .texels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|texel| texel[3] != 255);
-        let format = if translucent {
-            BlockFormat::Bc3
-        } else {
-            BlockFormat::Bc1
-        };
-        let compressed = lz4_flex::block::compress(&swizzled_blocks(tile, format));
+        let (format, linear) = tile_blocks(tile);
+        let swizzled = swizzle_blocks(
+            &linear,
+            format.block_bytes(),
+            usize::from(tile.width).div_ceil(4),
+            usize::from(tile.height).div_ceil(4),
+        );
+        let compressed = lz4_flex::block::compress(&swizzled);
         let record = Tile {
             width: tile.width,
             height: tile.height,
@@ -74,17 +72,125 @@ pub fn encode(cols: u16, rows: u16, grid: Vec<u16>, tiles: &[Rgba]) -> Result<Ve
     Ok(file)
 }
 
-fn swizzled_blocks(tile: &Rgba, format: BlockFormat) -> Vec<u8> {
+/// The tile's blocks, rows packed: BC3 when any texel is translucent, BC1 otherwise. Texpresso encodes them, then
+/// each block of one colour gets [`flat_colour`]'s encoding.
+#[must_use]
+pub fn tile_blocks(tile: &Rgba) -> (BlockFormat, Vec<u8>) {
     let (width, height) = (usize::from(tile.width), usize::from(tile.height));
+    let texels = tile.texels.as_chunks::<4>().0;
+    let format = if texels.iter().any(|texel| texel[3] != 255) {
+        BlockFormat::Bc3
+    } else {
+        BlockFormat::Bc1
+    };
     let codec = codec(format);
     let mut linear = vec![0; codec.compressed_size(width, height)];
     codec.compress(&tile.texels, width, height, PARAMS, &mut linear);
-    swizzle_blocks(
-        &linear,
-        format.block_bytes(),
-        width.div_ceil(4),
-        height.div_ceil(4),
-    )
+    let block_bytes = format.block_bytes();
+    let columns = width.div_ceil(4);
+    for (n, block) in linear.chunks_exact_mut(block_bytes).enumerate() {
+        let (left, top) = ((n % columns) * 4, (n / columns) * 4);
+        let mut rgbs = (top..height.min(top + 4)).flat_map(|y| {
+            (left..width.min(left + 4)).map(move |x| {
+                let [r, g, b, _] = texels[y * width + x];
+                [r, g, b]
+            })
+        });
+        let Some(first) = rgbs.next() else { continue };
+        if rgbs.all(|rgb| rgb == first) {
+            block[block_bytes - 8..].copy_from_slice(&flat_colour(first));
+        }
+    }
+    (format, linear)
+}
+
+/// The BC1 colour block (also BC3's colour half) that every known decoder turns into a colour closest to `rgb`.
+///
+/// Decoders round the two interpolated colours differently: texpresso truncates (2a+b)/3, an exact decoder rounds it,
+/// and NVIDIA and AMD GPUs use their own approximations (bc7enc's rgbcx, `interp_5_nv`, `interp_6_nv`,
+/// `interp_5_6_amd`). texpresso's choice for one colour can be far-apart endpoints, which NVIDIA decodes up to 4 off.
+/// So per channel this picks the endpoint pair whose worst decode is closest, among one repeated endpoint and the
+/// pairs whose third texpresso and an exact decoder agree on; a tie keeps the repeated endpoint, then the nearer
+/// pair.
+#[must_use]
+pub fn flat_colour(rgb: [u8; 3]) -> [u8; 8] {
+    let [five, six] = &*FLAT_CHANNELS;
+    let [(r_near, r_far), (g_near, g_far), (b_near, b_far)] = [
+        five[usize::from(rgb[0])],
+        six[usize::from(rgb[1])],
+        five[usize::from(rgb[2])],
+    ];
+    let near = (r_near << 11) | (g_near << 5) | b_near;
+    let far = (r_far << 11) | (g_far << 5) | b_far;
+    let (first, second, indices) = match near.cmp(&far) {
+        std::cmp::Ordering::Equal => (near, far, 0),
+        std::cmp::Ordering::Greater => (near, far, 0xaaaa_aaaa_u32),
+        std::cmp::Ordering::Less => (far, near, 0xffff_ffff_u32),
+    };
+    let mut block = [0; 8];
+    block[..2].copy_from_slice(&first.to_le_bytes());
+    block[2..4].copy_from_slice(&second.to_le_bytes());
+    block[4..].copy_from_slice(&indices.to_le_bytes());
+    block
+}
+
+/// [`flat_channel`] for every value, 5-bit then 6-bit: a search per flat block made a pack's install 30x slower.
+static FLAT_CHANNELS: LazyLock<[[(u16, u16); 256]; 2]> = LazyLock::new(|| {
+    [5, 6].map(|bits| {
+        let mut table = [(0, 0); 256];
+        for value in 0..=u8::MAX {
+            table[usize::from(value)] = flat_channel(value, bits);
+        }
+        table
+    })
+});
+
+/// The `bits`-wide codes (near, far) whose colour a third of the way from near to far is closest to `value` in every
+/// decoder; near equals far when the endpoint alone is closest.
+fn flat_channel(value: u8, bits: u32) -> (u16, u16) {
+    let codes = 0..1_u16 << bits;
+    codes
+        .clone()
+        .flat_map(|near| codes.clone().map(move |far| (near, far)))
+        .filter_map(|(near, far)| {
+            let decoded = third(near, far, bits)?;
+            let error = decoded
+                .iter()
+                .map(|&got| got.abs_diff(i32::from(value)))
+                .max()?;
+            Some(((error, near != far, near.abs_diff(far)), (near, far)))
+        })
+        .min()
+        .map_or((0, 0), |(_, pair)| pair)
+}
+
+/// The colour a third of the way from code `near` to code `far` as texpresso truncates it, which equals the rounded
+/// colour here, then NVIDIA's and AMD's; `None` when truncating and rounding disagree. Equal codes give the endpoint
+/// itself, as index 0 decodes it.
+fn third(near: u16, far: u16, bits: u32) -> Option<[i32; 3]> {
+    let expand = |code: u16| {
+        let code = i32::from(code);
+        if bits == 5 {
+            (code << 3) | (code >> 2)
+        } else {
+            (code << 2) | (code >> 4)
+        }
+    };
+    let (a, b) = (expand(near), expand(far));
+    if near == far {
+        return Some([a; 3]);
+    }
+    if (2 * a + b) % 3 == 2 {
+        return None;
+    }
+    let nvidia = if bits == 5 {
+        (2 * i32::from(near) + i32::from(far)) * 22 / 8
+    } else {
+        let difference = b - a;
+        (256 * a + difference / 4 + 128 + difference * 80) / 256
+    };
+    let amd = (a * 43 + b * 21 + 32) >> 6;
+    Some([(2 * a + b) / 3, nvidia, amd])
 }
 
 /// What the GPU will sample from a pack: each grid slot's tile, BC-decoded to RGBA8, or `None` for an empty slot.
@@ -133,26 +239,18 @@ pub fn decode(file: &[u8]) -> Result<Vec<Option<Rgba>>, String> {
         .collect())
 }
 
-/// A tile as texpresso alone turns it back into texels: encode with [`PARAMS`], decode, no pack in between. A pack
-/// round trip must give these bytes exactly.
+/// A tile as [`tile_blocks`] encodes it and texpresso decodes it, no pack in between. A pack round trip must give these
+/// bytes exactly.
 #[must_use]
 pub fn reference(tile: &Rgba) -> Vec<u8> {
-    let (width, height) = (usize::from(tile.width), usize::from(tile.height));
-    let translucent = tile
-        .texels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|texel| texel[3] != 255);
-    let codec = codec(if translucent {
-        BlockFormat::Bc3
-    } else {
-        BlockFormat::Bc1
-    });
-    let mut blocks = vec![0; codec.compressed_size(width, height)];
-    codec.compress(&tile.texels, width, height, PARAMS, &mut blocks);
+    let (format, linear) = tile_blocks(tile);
     let mut texels = vec![0; tile.texels.len()];
-    codec.decompress(&blocks, width, height, &mut texels);
+    codec(format).decompress(
+        &linear,
+        usize::from(tile.width),
+        usize::from(tile.height),
+        &mut texels,
+    );
     texels
 }
 
@@ -209,7 +307,7 @@ const fn swizzled_index(x: usize, y: usize, columns: usize, rows: usize) -> usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{Rgba, decode, encode, reference, swizzle_blocks, unswizzle_blocks};
+    use super::{Rgba, decode, encode, reference, swizzle_blocks, tile_blocks, unswizzle_blocks};
     use format::pack::EMPTY;
 
     fn byte(value: usize) -> u8 {
@@ -244,6 +342,60 @@ mod tests {
         assert_eq!(slots.len(), 3);
         for (slot, expected) in slots.iter().zip(expected) {
             assert_eq!(slot.as_ref().map(|tile| tile.texels.clone()), expected);
+        }
+    }
+
+    /// The first texel of a BC1 colour block in 4-colour mode, interpolating as an exact decoder: rounded thirds.
+    fn rounded_first_texel(block: &[u8]) -> [u8; 3] {
+        let first = u16::from_le_bytes([block[0], block[1]]);
+        let second = u16::from_le_bytes([block[2], block[3]]);
+        let expand = |colour: u16| {
+            let (r, g, b) = (colour >> 11, (colour >> 5) & 63, colour & 31);
+            [
+                (r << 3) | (r >> 2),
+                (g << 2) | (g >> 4),
+                (b << 3) | (b >> 2),
+            ]
+        };
+        let (c0, c1) = (expand(first), expand(second));
+        let weight = match block[4] & 3 {
+            0 => return c0.map(|value| u8::try_from(value).unwrap()),
+            1 => return c1.map(|value| u8::try_from(value).unwrap()),
+            2 => (2, 1),
+            _ => (1, 2),
+        };
+        std::array::from_fn(|n| {
+            let sum = weight.0 * c0[n] + weight.1 * c1[n];
+            u8::try_from((sum + 1) / 3).unwrap()
+        })
+    }
+
+    #[test]
+    fn flat_block_decodes_alike_with_either_rounding() {
+        for value in 0..=255 {
+            let other = 255 - value;
+            for rgb in [
+                [value; 3],
+                [value, other, value / 2],
+                [other, value, other / 3],
+            ] {
+                for alpha in [255, 128] {
+                    let tile = Rgba {
+                        width: 4,
+                        height: 4,
+                        texels: [rgb[0], rgb[1], rgb[2], alpha].repeat(16),
+                    };
+                    let (_, block) = tile_blocks(&tile);
+                    let colour = &block[block.len() - 8..];
+                    let truncated = reference(&tile);
+                    let rounded = rounded_first_texel(colour);
+                    assert_eq!(truncated[..3], rounded, "{rgb:?} alpha {alpha}");
+                    for (n, (&got, &want)) in rounded.iter().zip(&rgb).enumerate() {
+                        let quantum = if n == 1 { 2 } else { 4 };
+                        assert!(got.abs_diff(want) <= quantum, "{rgb:?}: {rounded:?}");
+                    }
+                }
+            }
         }
     }
 
