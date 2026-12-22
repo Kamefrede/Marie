@@ -5,6 +5,8 @@
 //! does no I/O, starts no threads and reads no clock: a channel's position is the number of frames mixed since it
 //! started.
 
+pub mod system_se;
+
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
@@ -401,15 +403,18 @@ impl Feeder {
         self.lane(channel).queued()
     }
 
-    /// Plays clip `index` once from the next grain, over whatever plays.
+    /// Plays clip `index` once from the next grain, over whatever plays. An empty clip plays nothing and takes no lane.
     ///
     /// # Errors
     ///
     /// When no clip has this index, or [`SHOT_QUEUE`] plays already wait for the next grain.
     pub fn one_shot(&mut self, index: usize) -> Result<(), Error> {
         let shared = &self.shared;
-        if index >= shared.clips.len() {
+        let Some(clip) = shared.clips.get(index) else {
             return Err(Error::Clip(index));
+        };
+        if clip.frames() == 0 {
+            return Ok(());
         }
         let tail = shared.shot_tail.load(Ordering::Relaxed);
         if tail.wrapping_sub(shared.shot_head.load(Ordering::Acquire)) == SHOT_QUEUE {

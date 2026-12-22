@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use audio::{Channel, Feeder, Mixer};
 use codec::Decoded;
-use engine::Audio;
+use engine::{Audio, SystemSe};
 use format::libp::Entry;
 use res::{Source as _, Vfs};
 
@@ -65,7 +65,14 @@ impl Sound {
             "frame,wav_frame,channel,path,volume,fade_frames,decoded_frames"
         )
         .map_err(|error| error.to_string())?;
-        let (feeder, mixer) = audio::mixer(RATE, Vec::new(), audio::Volumes::PC);
+        let keys = SystemSe::ALL.map(SystemSe::key);
+        let (clips, missing) = audio::system_se::load(&keys, RATE, |path| {
+            let entry = vfs
+                .lookup(path)
+                .ok_or_else(|| format!("{path} is not mounted"))?;
+            whole(&vfs, entry)
+        });
+        let (feeder, mixer) = audio::mixer(RATE, clips, audio::Volumes::PC);
         Ok(Self {
             vfs,
             feeder,
@@ -76,7 +83,7 @@ impl Sound {
             events,
             frames: 0,
             grain: vec![0; FRAMES_PER_FRAME * 2],
-            missing: Vec::new(),
+            missing,
         })
     }
 
@@ -103,6 +110,18 @@ impl Sound {
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
         let stop = matches!(command, Audio::MusicStop { .. } | Audio::SeStop { .. });
         let (channel, path, volume, fade) = match command {
+            Audio::System(sound) => {
+                self.feeder
+                    .one_shot(sound as usize)
+                    .map_err(|error| error.to_string())?;
+                return writeln!(
+                    self.events,
+                    "{frame},{},System,{},,0,0",
+                    self.frames,
+                    sound.name()
+                )
+                .map_err(|error| error.to_string());
+            }
             Audio::SeStop { ms } => (Channel::Se, None, Some(0.0), audio::millis_frames(ms, RATE)),
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),

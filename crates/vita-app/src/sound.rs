@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use audio::{Channel, Feeder, Meter};
 use codec::Decoded;
-use engine::Audio;
+use engine::{Audio, SystemSe};
 use format::libp::Entry;
 use platform_vita::{Archives, AudioOut, log, place_current_thread};
 use res::{Source as _, Vfs};
@@ -40,7 +40,21 @@ impl Sound {
             std::fs::metadata(&path).map_err(|error| format!("{path}: {error}"))?;
         }
 
-        let (feeder, mut mixer) = audio::mixer(RATE, Vec::new(), audio::Volumes::PC);
+        let keys = SystemSe::ALL.map(SystemSe::key);
+        let (clips, problems) = audio::system_se::load(&keys, RATE, |path| {
+            let entry = vfs
+                .lookup(path)
+                .ok_or_else(|| format!("{path} is not mounted"))?;
+            vfs.read(
+                entry,
+                0,
+                usize::try_from(entry.read_len()).map_err(|error| error.to_string())?,
+            )
+        });
+        for problem in problems {
+            log(&format!("marie: system sound: {problem}"));
+        }
+        let (feeder, mut mixer) = audio::mixer(RATE, clips, audio::Volumes::PC);
         let meter = feeder.meter();
         let (commands, received) = mpsc::channel();
         let mut decoder = Decoder {
@@ -166,6 +180,12 @@ impl Decoder {
 
     fn apply(&mut self, command: Audio) -> Result<(), String> {
         let (channel, path, volume, fade) = match command {
+            Audio::System(sound) => {
+                return self
+                    .feeder
+                    .one_shot(sound as usize)
+                    .map_err(|error| error.to_string());
+            }
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
             Audio::Se { src, volume } => (
