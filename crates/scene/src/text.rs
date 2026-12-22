@@ -1505,8 +1505,15 @@ const fn to_f32_signed(value: i32) -> f32 {
 /// Voice names and other codes are skipped; their count is returned so a caller can log what the layout does not draw.
 #[must_use]
 pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
+    let (out, skipped, _) = items_and_voices(units);
+    (out, skipped)
+}
+
+/// [`items`], and where each voice code stands: the count of items before it.
+fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>) {
     let mut out = Vec::new();
     let mut skipped = 0;
+    let mut voices = Vec::new();
     let mut chars = char::decode_utf16(units.iter().copied()).map(|c| c.map_or(0xFFFD, u32::from));
     while let Some(code) = chars.next() {
         match code {
@@ -1520,6 +1527,7 @@ pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
                 // Voice: a name up to the next NUL.
                 Some(0x08) => {
                     skipped += 1;
+                    voices.push(out.len());
                     for code in chars.by_ref() {
                         if code == 0 {
                             break;
@@ -1553,7 +1561,7 @@ pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
             code => out.push(Item::Char(code)),
         }
     }
-    (out, skipped)
+    (out, skipped, voices)
 }
 
 /// The backlog's `log` view, `config/backlog.svg`: its `name` column at x 118 and its `message` column at x 275, 869
@@ -1579,6 +1587,9 @@ const BACKLOG_ATLAS_SIZE: u32 = 512;
 pub struct BacklogText {
     pub items: Vec<Item>,
     pub name: Option<String>,
+    /// The letter each voice after the segment's first starts on, from the segment's start: each voice's text is an
+    /// item of its own, as the PC's (leftovers-3, message 6584).
+    pub voices: Vec<usize>,
 }
 
 impl BacklogText {
@@ -1594,15 +1605,33 @@ impl BacklogText {
         name: Option<&str>,
     ) -> Result<Self, String> {
         let mut page = Vec::new();
+        let mut voice_items = Vec::new();
         for &index in messages {
             let units = exec
                 .message_utf16(index)
                 .ok_or_else(|| format!("message {index} is not in the table"))?;
-            page.extend(items(&units).0);
+            let (message, _, voices) = items_and_voices(&units);
+            voice_items.extend(voices.into_iter().map(|at| page.len() + at));
+            page.extend(message);
         }
+        Ok(Self::of_page(&page, &voice_items, records, name))
+    }
+
+    /// The segment `records` of a page of `page` items with voice codes before the items `voice_items`.
+    #[must_use]
+    pub fn of_page(
+        page: &[Item],
+        voice_items: &[usize],
+        records: (usize, usize),
+        name: Option<&str>,
+    ) -> Self {
         let mut letters = 0;
         let mut kept = Vec::new();
-        for item in page {
+        let mut voices = Vec::new();
+        for (at, &item) in page.iter().enumerate() {
+            if voice_items.contains(&at) && letters > records.0 && letters < records.1 {
+                voices.push(letters - records.0);
+            }
             match item {
                 Item::Char(_) | Item::Reading(_) => {
                     if (records.0..records.1).contains(&letters) {
@@ -1616,11 +1645,25 @@ impl BacklogText {
                 Item::Newline | Item::Pause | Item::Ruby => {}
             }
         }
-        Ok(Self {
+        Self {
             items: kept,
             name: name.map(str::to_owned),
-        })
+            voices,
+        }
     }
+}
+
+/// Each voice's first and last line of an entry of `lines` lines, its voices after the first starting on the letters
+/// `voices`, the letters on the lines `line_of`.
+fn voice_items(line_of: &[usize], voices: &[usize], lines: usize) -> Vec<[usize; 2]> {
+    let last_line = lines.saturating_sub(1);
+    let line = |letter: usize| line_of.get(letter).copied().unwrap_or(last_line);
+    let starts = std::iter::once(0).chain(voices.iter().map(|&letter| line(letter)));
+    let ends = voices
+        .iter()
+        .map(|&letter| letter.checked_sub(1).map_or(0, line))
+        .chain(std::iter::once(last_line));
+    starts.zip(ends).map(<[usize; 2]>::from).collect()
 }
 
 /// The backlog's entries, laid out once when the screen opens: each entry's height and its glyphs from the entry's
@@ -1632,6 +1675,8 @@ pub struct Backlog {
     heights: Vec<f32>,
     /// Each entry's lines, `[left, top, right, bottom]` in SVG px from the entry's top: the backlog's marks and hit test.
     lines: Vec<Vec<[f32; 4]>>,
+    /// Each entry's items, one a voice: the first and last of its lines.
+    items: Vec<Vec<[usize; 2]>>,
     /// Each entry's glyph quads in display pixels, its top at y 0.
     glyphs: Vec<Vec<Quad>>,
 }
@@ -1658,6 +1703,7 @@ impl Backlog {
             laid_out: Vec::new(),
             heights: Vec::new(),
             lines: Vec::new(),
+            items: Vec::new(),
             glyphs: Vec::new(),
         })
     }
@@ -1680,6 +1726,7 @@ impl Backlog {
         self.typesetter.atlas.clear();
         self.heights.clear();
         self.lines.clear();
+        self.items.clear();
         self.glyphs.clear();
         let mut records = Vec::new();
         let mut lengths = Vec::with_capacity(entries.len());
@@ -1696,6 +1743,7 @@ impl Backlog {
                 .page(&entry.items, column(BACKLOG_MESSAGE), Align::Top)
                 .map_err(|error| format!("backlog entry {index}: {error:?}"))?;
             let mut lines: Vec<[i32; 4]> = Vec::new();
+            let mut line_of = Vec::with_capacity(message.len());
             for record in &message {
                 match lines.last_mut() {
                     Some(line) if line[1] == record.pen[1] => {
@@ -1704,7 +1752,10 @@ impl Backlog {
                     }
                     _ => lines.push(record.pen),
                 }
+                line_of.push(lines.len() - 1);
             }
+            self.items
+                .push(voice_items(&line_of, &entry.voices, lines.len()));
             self.lines
                 .push(lines.iter().map(|line| line.map(to_f32_signed)).collect());
             let past_lines = if index + 1 == entries.len() {
@@ -1763,6 +1814,13 @@ impl Backlog {
     #[must_use]
     pub fn lines(&self) -> &[Vec<[f32; 4]>] {
         &self.lines
+    }
+
+    /// Each entry's items as the last [`Self::lay_out`] placed them, one a voice (one for an entry with none): the
+    /// first and last of the entry's [`Self::lines`] its letters stand on.
+    #[must_use]
+    pub fn items(&self) -> &[Vec<[usize; 2]>] {
+        &self.items
     }
 
     /// The glyphs of `entries`, stacked from the first one's top at display y `shift`, each [`edged`] white over black at

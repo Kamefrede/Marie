@@ -47,8 +47,8 @@ const SELECTED_MARK: [u8; 4] = [0xff, 0xa5, 0xb5, 0x80];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Close,
-    /// Plays entry `0`'s voice from its start, a voice it already plays too (backlog-14).
-    Replay(usize),
+    /// Plays entry `0`'s voice `1` from its start, a voice it already plays too (backlog-14).
+    Replay(usize, usize),
 }
 
 /// The backlog while it stands open.
@@ -71,10 +71,12 @@ pub struct BacklogScreen {
     heights: Vec<f32>,
     /// Each entry's lines on the page, `[left, top, right, bottom]` from the entry's top.
     lines: Vec<Vec<[f32; 4]>>,
-    /// The selected entry, the last at the open (backlog-14, f284).
-    selected: Option<usize>,
-    /// The entry under the pointer.
-    hover: Option<usize>,
+    /// Each entry's items, one a voice as the PC's (leftovers-3): the first and last of its lines.
+    items: Vec<Vec<[usize; 2]>>,
+    /// The selected item, entry and voice, the last at the open (backlog-14, f284).
+    selected: Option<(usize, usize)>,
+    /// The item under the pointer.
+    hover: Option<(usize, usize)>,
     /// The bar's value: the entry at the view's top, or at [`Self::last`] the list's end at the view's bottom.
     value: usize,
     /// Since when the pointer stands on the knob: `knob_bl_over`'s second, additive `knob_bl` fades in over 0.2 s.
@@ -85,10 +87,14 @@ pub struct BacklogScreen {
 
 impl BacklogScreen {
     /// Opens on entries `svg_heights` tall in SVG px with their `svg_lines` (`[left, top, right, bottom]` from each
-    /// entry's top), as the platform lays them out, at the list's end with the last entry selected, as the PC does
-    /// (frame 3189: the knob at the bar's bottom; backlog-14 f284).
+    /// entry's top) and their `items` (each voice's first and last line), as the platform lays them out, at the list's
+    /// end with the last item selected, as the PC does (frame 3189: the knob at the bar's bottom; backlog-14 f284).
     #[must_use]
-    pub fn new(svg_heights: &[f32], svg_lines: &[Vec<[f32; 4]>]) -> Self {
+    pub fn new(
+        svg_heights: &[f32],
+        svg_lines: &[Vec<[f32; 4]>],
+        items: &[Vec<[usize; 2]>],
+    ) -> Self {
         let heights: Vec<f32> = svg_heights
             .iter()
             .map(|height| height * SVG_SCALE)
@@ -107,9 +113,13 @@ impl BacklogScreen {
             close: Buttons::new([()], None, 0),
             drawn: Vec::new(),
             reported: Vec::new(),
-            selected: heights.len().checked_sub(1),
+            selected: items
+                .len()
+                .checked_sub(1)
+                .map(|entry| (entry, items[entry].len().saturating_sub(1))),
             heights,
             lines,
+            items: items.to_vec(),
             hover: None,
             knob_over: KnobOver::default(),
             value: 0,
@@ -194,14 +204,15 @@ impl BacklogScreen {
     }
 
     #[must_use]
-    pub const fn selected(&self) -> Option<usize> {
+    pub const fn selected(&self) -> Option<(usize, usize)> {
         self.selected
     }
 
     /// Selects entry `index` and scrolls the least that shows it whole: up to its top when it starts above the view,
     /// down to its end when it ends below (`0x674e60` read in part: one branch for each side).
-    fn select(&mut self, index: usize) {
-        self.selected = Some(index);
+    fn select(&mut self, item: (usize, usize)) {
+        self.selected = Some(item);
+        let index = item.0;
         let above: f32 = self.heights[..index].iter().sum();
         let bottom = above + self.heights[index];
         if above < self.offset() {
@@ -216,25 +227,38 @@ impl BacklogScreen {
     /// Up and Down, and on the pad L and R as the PC's Page Up and Page Down keys did (backlog-14, f352 and f358): the entry
     /// before or after the selected one.
     fn step(&mut self, down: bool) {
-        let Some(selected) = self.selected else {
+        let Some((entry, voice)) = self.selected else {
             return;
         };
-        let index = if down {
-            (selected + 1).min(self.heights.len() - 1)
+        let item = if down {
+            if voice + 1 < self.items[entry].len() {
+                (entry, voice + 1)
+            } else if entry + 1 < self.items.len() {
+                (entry + 1, 0)
+            } else {
+                (entry, voice)
+            }
+        } else if voice > 0 {
+            (entry, voice - 1)
+        } else if entry > 0 {
+            (entry - 1, self.items[entry - 1].len().saturating_sub(1))
         } else {
-            selected.saturating_sub(1)
+            (entry, voice)
         };
-        self.select(index);
+        self.select(item);
     }
 
     /// The selected entry's pink bars, then the pointer's yellow ones, one a line, of the entries `shown`.
     fn marks(&self, shown: &[(usize, f32)]) -> Vec<Layer> {
         let mut marks = Vec::new();
-        for (entry, colour) in [(self.selected, SELECTED_MARK), (self.hover, HOVER_MARK)] {
-            let Some(&(index, top)) = shown.iter().find(|(index, _)| Some(*index) == entry) else {
+        for (item, colour) in [(self.selected, SELECTED_MARK), (self.hover, HOVER_MARK)] {
+            let Some((entry, voice)) = item else {
                 continue;
             };
-            for &[left, a, right, b] in &self.lines[index] {
+            let Some(&(_, top)) = shown.iter().find(|(index, _)| *index == entry) else {
+                continue;
+            };
+            for &[left, a, right, b] in self.item_lines(entry, voice) {
                 marks.push(paint(
                     [left, top + a, right, top + b],
                     colour,
@@ -245,38 +269,56 @@ impl BacklogScreen {
         marks
     }
 
-    /// The entry whose lines hold page point `x`, `y`, or the box between two of its lines (`0x673d20`).
-    fn hit(&self, x: f32, y: f32) -> Option<usize> {
+    /// Item `voice` of entry `entry`'s lines.
+    fn item_lines(&self, entry: usize, voice: usize) -> &[[f32; 4]] {
+        let [first, last] = self.items[entry][voice];
+        self.lines[entry].get(first..=last).unwrap_or_default()
+    }
+
+    /// The item whose lines hold page point `x`, `y`, or the box between two of its lines (`0x673d20`).
+    fn hit(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         self.in_view().into_iter().find_map(|(index, top)| {
-            let lines = &self.lines[index];
-            let on_a_line = lines
-                .iter()
-                .any(|&[left, a, right, b]| inside([left, top + a, right, top + b], x, y));
-            let between = lines.windows(2).any(|pair| {
-                let [left, _, right, upper] = pair[0];
-                let [next_left, lower, next_right, _] = pair[1];
-                inside(
-                    [
-                        left.max(next_left),
-                        top + upper,
-                        right.min(next_right),
-                        top + lower,
-                    ],
-                    x,
-                    y,
-                )
-            });
-            (on_a_line || between).then_some(index)
+            (0..self.items[index].len()).find_map(|voice| {
+                self.item_hit(index, voice, top, x, y)
+                    .then_some((index, voice))
+            })
         })
+    }
+
+    fn item_hit(&self, index: usize, voice: usize, top: f32, x: f32, y: f32) -> bool {
+        let lines = self.item_lines(index, voice);
+        let on_a_line = lines
+            .iter()
+            .any(|&[left, a, right, b]| inside([left, top + a, right, top + b], x, y));
+        let between = lines.windows(2).any(|pair| {
+            let [left, _, right, upper] = pair[0];
+            let [next_left, lower, next_right, _] = pair[1];
+            inside(
+                [
+                    left.max(next_left),
+                    top + upper,
+                    right.min(next_right),
+                    top + lower,
+                ],
+                x,
+                y,
+            )
+        });
+        on_a_line || between
     }
 
     /// Takes one input in display px: the sound it plays and what it asks of the caller.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         match input {
-            // The PC ignores the keys (backlog-2); the pad's Up and Down step an entry, L and R a page: ours.
             Input::Back | Input::PagePrev => self.step(false),
             Input::Forward | Input::PageNext => self.step(true),
-            Input::Confirm => return (None, self.selected.map(Command::Replay)),
+            Input::Confirm => {
+                return (
+                    None,
+                    self.selected
+                        .map(|(entry, voice)| Command::Replay(entry, voice)),
+                );
+            }
             Input::Cancel => return (Some(SystemSe::Cancel), Some(Command::Close)),
             Input::Press { x, y } => {
                 let [x, y] = from_display(x, y);
@@ -304,9 +346,9 @@ impl BacklogScreen {
                 if !held && inside(CLOSE, x, y) {
                     return (Some(SystemSe::Cancel), Some(Command::Close));
                 }
-                if let Some(index) = self.hit(x, y).filter(|_| !held) {
-                    self.select(index);
-                    return (None, Some(Command::Replay(index)));
+                if let Some((entry, voice)) = self.hit(x, y).filter(|_| !held) {
+                    self.select((entry, voice));
+                    return (None, Some(Command::Replay(entry, voice)));
                 }
             }
             _ => {}
@@ -536,7 +578,11 @@ mod tests {
                 lines
             })
             .collect();
-        BacklogScreen::new(heights, &lines)
+        let items: Vec<Vec<[usize; 2]>> = lines
+            .iter()
+            .map(|lines: &Vec<[f32; 4]>| vec![[0, lines.len() - 1]])
+            .collect();
+        BacklogScreen::new(heights, &lines, &items)
     }
 
     /// Twelve entries of the heights backlog-1's run drew at its top and at its end (`cut.txt`).
@@ -662,19 +708,19 @@ mod tests {
         let end = screen.value();
         assert_eq!(
             screen.selected(),
-            Some(11),
+            Some((11, 0)),
             "the last entry selected at the open"
         );
         screen.input(0, Input::Back);
         assert_eq!(
             (screen.selected(), screen.value()),
-            (Some(10), end),
+            (Some((10, 0)), end),
             "in view: no scroll"
         );
         for _ in 0..4 {
             screen.input(0, Input::PagePrev);
         }
-        assert_eq!(screen.selected(), Some(6));
+        assert_eq!(screen.selected(), Some((6, 0)));
         assert_eq!(tops(&screen)[0], (6, VIEW[0]), "scrolled up to its top");
         screen.input(0, Input::Forward);
         for _ in 0..6 {
@@ -682,12 +728,12 @@ mod tests {
         }
         assert_eq!(
             (screen.selected(), screen.value()),
-            (Some(11), end),
+            (Some((11, 0)), end),
             "down to its end"
         );
         assert_eq!(
             screen.input(0, Input::Confirm),
-            (None, Some(Command::Replay(11)))
+            (None, Some(Command::Replay(11, 0)))
         );
         let knob = screen.knob();
         screen.input(0, press([932.8, knob]));
@@ -719,22 +765,70 @@ mod tests {
             screen.input(0, Input::Hover { x, y })
         };
         assert_eq!(hover(&mut screen, [400.0, top + 10.0]), (None, None));
-        assert_eq!(screen.hover, Some(10));
+        assert_eq!(screen.hover, Some((10, 0)));
         hover(&mut screen, [400.0, top + 24.8]);
         assert_eq!(
             screen.hover,
-            Some(10),
+            Some((10, 0)),
             "between two of its lines: 31 SVG px down"
         );
         hover(&mut screen, [100.0, top + 10.0]);
         assert_eq!(screen.hover, None, "beside its text");
         assert_eq!(screen.input(0, tap([100.0, top + 10.0])), (None, None));
-        assert_eq!(screen.selected(), Some(11));
+        assert_eq!(screen.selected(), Some((11, 0)));
         assert_eq!(
             screen.input(0, tap([400.0, top + 10.0])),
-            (None, Some(Command::Replay(10)))
+            (None, Some(Command::Replay(10, 0)))
         );
-        assert_eq!(screen.selected(), Some(10));
+        assert_eq!(screen.selected(), Some((10, 0)));
+    }
+
+    /// leftovers-3: an entry with two voices (message 6584 on the PC) is two items: each marks, selects and replays
+    /// alone, the open selects the last one, and the pad steps through both.
+    #[test]
+    fn an_entry_with_two_voices_is_an_item_a_voice() {
+        let line = |top: f32| [275.0, top, 1129.0, top + 25.0];
+        let mut screen = BacklogScreen::new(
+            &[64.0, 101.0],
+            &[vec![line(12.0)], vec![line(12.0), line(49.0)]],
+            &[vec![[0, 0]], vec![[0, 0], [1, 1]]],
+        );
+        assert_eq!(
+            screen.selected(),
+            Some((1, 1)),
+            "the last voice at the open"
+        );
+        let (entry, top) = screen.in_view()[1];
+        assert_eq!(entry, 1);
+        let [first, second] =
+            [&screen.lines[1][0], &screen.lines[1][1]].map(|line| top + line[1] + 5.0);
+        let hover = |screen: &mut BacklogScreen, y| {
+            let [x, y] = to_display([400.0, y]);
+            screen.input(0, Input::Hover { x, y })
+        };
+        hover(&mut screen, second);
+        assert_eq!(screen.hover, Some((1, 1)));
+        let marks = screen.marks(&screen.in_view());
+        assert_eq!(
+            marks.len(),
+            2,
+            "the selected voice's one line, then the pointer's"
+        );
+        hover(&mut screen, first);
+        assert_eq!(screen.hover, Some((1, 0)));
+        assert_eq!(
+            screen.input(0, tap([400.0, first])),
+            (None, Some(Command::Replay(1, 0)))
+        );
+        assert_eq!(screen.selected(), Some((1, 0)));
+        screen.input(0, Input::Back);
+        assert_eq!(screen.selected(), Some((0, 0)));
+        screen.input(0, Input::Forward);
+        screen.input(0, Input::Forward);
+        assert_eq!(
+            screen.input(0, Input::Confirm),
+            (None, Some(Command::Replay(1, 1)))
+        );
     }
 
     /// run4 f3115: the pointer arriving on the knob plays `mouseover` and starts its glow, which goes when the pointer

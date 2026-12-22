@@ -1855,7 +1855,7 @@ mod vita {
                 empty => empty.insert(Backlog::new(Arc::clone(&self.font), renderer)?),
             };
             let heights = backlog.lay_out(&texts, renderer)?.to_vec();
-            engine.show_backlog(&heights, backlog.lines());
+            engine.show_backlog(&heights, backlog.lines(), backlog.items());
             Ok(())
         }
 

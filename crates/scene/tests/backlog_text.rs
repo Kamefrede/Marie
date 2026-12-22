@@ -44,7 +44,11 @@ fn text(count: usize, from: u32, pool: u32) -> BacklogText {
             Item::Char(0x3041 + (from + index) % pool)
         })
         .collect();
-    BacklogText { items, name: None }
+    BacklogText {
+        items,
+        name: None,
+        voices: Vec::new(),
+    }
 }
 
 #[test]
@@ -179,4 +183,29 @@ fn each_entrys_lines_are_boxed_from_the_layout() {
     assert_eq!([second[0], second[1], second[3]], [275.0, 49.0, 74.0]);
     assert!(first[2] <= 275.0 + 869.0 && first[2] > second[2]);
     assert_eq!(lines[1].len(), 1);
+}
+
+/// An entry with two voices (leftovers-3: message 6584, the one such segment): each voice's text is an item of its own,
+/// its lines from the line of its first letter to that of its last.
+#[test]
+fn an_entry_with_two_voices_is_one_item_a_voice() {
+    let page: Vec<Item> = (0..5)
+        .map(|_| Item::Char(u32::from('a')))
+        .chain([Item::Newline])
+        .chain((0..5).map(|_| Item::Char(u32::from('b'))))
+        .collect();
+    let two = BacklogText::of_page(&page, &[0, 6], (0, 10), None);
+    assert_eq!(
+        two.voices,
+        [5],
+        "the second voice starts on the sixth letter"
+    );
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    backlog
+        .lay_out(&[two, text(10, 0, 50)], &mut NoRenderer)
+        .expect("lays out");
+    assert_eq!(backlog.lines()[0].len(), 2);
+    assert_eq!(backlog.items(), [vec![[0, 0], [1, 1]], vec![[0, 0]]]);
 }

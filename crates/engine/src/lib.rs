@@ -2239,10 +2239,15 @@ impl<'a> Engine<'a> {
     }
 
     /// Shows the open backlog on its entries' `heights` in SVG px and their `lines` (`[left, top, right, bottom]` from
-    /// each entry's top), laid out by the platform.
-    pub fn show_backlog(&mut self, heights: &[f32], lines: &[Vec<[f32; 4]>]) {
+    /// each entry's top) with their `items` (each voice's first and last line), laid out by the platform.
+    pub fn show_backlog(
+        &mut self,
+        heights: &[f32],
+        lines: &[Vec<[f32; 4]>],
+        items: &[Vec<[usize; 2]>],
+    ) {
         self.backlog_screen = Some(backlog_screen::Open::Shown(Box::new(
-            backlog_screen::BacklogScreen::new(heights, lines),
+            backlog_screen::BacklogScreen::new(heights, lines, items),
         )));
     }
 
@@ -2262,15 +2267,15 @@ impl<'a> Engine<'a> {
                 self.dialog_sweep = Some(BACKLOG_SWEEP);
             }
             // The story's own path for a voice: its kind, its character's volume, the voice slot's channel; a voice
-            // playing, the same one too, starts over (backlog-14), and the close leaves it playing (leftovers-2). An entry's first voice: the PC's items are its
-            // voice ranges, ours one an entry.
-            Some(backlog_screen::Command::Replay(index)) => {
+            // playing, the same one too, starts over (backlog-14), and the close leaves it playing (leftovers-2). An item is
+            // one of the entry's voices, as the PC's (leftovers-3).
+            Some(backlog_screen::Command::Replay(index, voice)) => {
                 let voice = self
                     .run
                     .backlog
                     .entries()
                     .nth(index)
-                    .and_then(|entry| entry.voices.first().cloned());
+                    .and_then(|entry| entry.voices.get(voice).cloned());
                 if let Some(name) = voice {
                     self.voice_uncut = true;
                     self.play(
@@ -2486,7 +2491,10 @@ impl<'a> Engine<'a> {
             return;
         }
         match self.rest {
-            Some(Wait::Time(_)) => self.resume_at = Some(self.frame),
+            // The PC's skip passes `<layerwait>` at once too (leftovers-3: 25 in 0.72 s of its frames).
+            Some(Wait::Time(_) | Wait::Layers | Wait::Layer { .. }) => {
+                self.resume_at = Some(self.frame);
+            }
             Some(Wait::Movie) => self.skip_movie(),
             _ => {}
         }

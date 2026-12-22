@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::{iat, input, reference, reveal, startup, trace};
 
 /// Name and VA of each watched `u32`, all in `.data` (VA `0x7ae000`, virtual size `0x168aa8`).
-const FLAGS: [(&str, usize); 9] = [
+const FLAGS: [(&str, usize); 12] = [
     // `ImageWnd`'s dispatcher `0x62c160` drops mouse and key messages while this is 0.
     ("input_on", 0x007a_eb60),
     // Set to 1 by "enable cancel" (`0x65b6c0`) when the movie wait starts waiting on the skip check.
@@ -29,6 +29,10 @@ const FLAGS: [(&str, usize); 9] = [
     ("skip_mode", 0x0087_6088),
     // `0x62c160` returns early unless this is non-zero (recorder 20): a candidate gate on the message wait's click.
     ("gate_914288", 0x0091_4288),
+    // The backlog's scroll, content height and view height, ints `BacklogLayer_UpdateLog` (`0x673270`) reads.
+    ("backlog_scroll", 0x008a_f70c),
+    ("backlog_content", 0x008a_f728),
+    ("backlog_view", 0x008a_f714),
 ];
 
 pub fn attach() {

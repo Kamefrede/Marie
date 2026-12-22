@@ -1415,7 +1415,7 @@ impl TextLog {
             ),
         };
         let heights = backlog.lay_out(&texts, renderer)?.to_vec();
-        engine.show_backlog(&heights, backlog.lines());
+        engine.show_backlog(&heights, backlog.lines(), backlog.items());
         Ok(())
     }
 

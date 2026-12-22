@@ -109,6 +109,55 @@ struct Tally {
     /// Effects set aside, and the shortest loose time between two set-asides.
     asides: u64,
     closest: Option<u64>,
+    /// Label -> the rarer tags a skip passes ([`RARE`]), counted before the branch's [`EARLY_WAITS`]th key wait.
+    rare: BTreeMap<String, [u64; RARE.len()]>,
+    /// Key waits since the branch started.
+    waits: u32,
+}
+
+/// The tags skip's leftovers name (scoreboard row 41), in the order the report gives them.
+const RARE: [&str; 8] = [
+    "layerwait",
+    "cg msg-hide",
+    "window hide",
+    "char fade",
+    "layer tween",
+    "ef",
+    "shake",
+    "voice",
+];
+/// The key waits a label's start counts as early: about a minute of skip at the PC's speeds.
+const EARLY_WAITS: u32 = 60;
+
+impl Tally {
+    fn rare(&mut self, kind: usize) {
+        if self.waits < EARLY_WAITS {
+            self.rare.entry(self.label.clone()).or_default()[kind] += 1;
+        }
+    }
+
+    fn rare_command(&mut self, command: &natives::Command) {
+        if let Some(kind) = rare_kind(command) {
+            self.rare(kind);
+        }
+    }
+}
+
+const fn rare_kind(command: &natives::Command) -> Option<usize> {
+    use natives::Command;
+    match command {
+        Command::Cg { hide: true, ms, .. } if *ms > 0 => Some(1),
+        Command::MessageFrame {
+            visible: Some(false),
+            ..
+        } => Some(2),
+        Command::Char { ms, .. } if *ms > 0 => Some(3),
+        Command::Layer { ms, .. } if *ms > 0 => Some(4),
+        Command::Effect { .. } => Some(5),
+        Command::Shake { .. } => Some(6),
+        Command::Voice { .. } => Some(7),
+        _ => None,
+    }
 }
 
 impl Sink for Tally {
@@ -157,6 +206,7 @@ fn step(
 ) -> Next {
     let stop = vm.run(natives, tally, 1);
     for command in natives.commands.drain(..) {
+        tally.rare_command(&command);
         for asked in crate::script_assets::requests(&command) {
             *tally
                 .asked
@@ -214,6 +264,11 @@ fn step(
     }
     if let Ok(Stop::Wait(wait)) = &stop {
         clock.wait(wait);
+        match wait {
+            Wait::Key => tally.waits += 1,
+            Wait::Layers | Wait::Layer { .. } => tally.rare(0),
+            _ => {}
+        }
     }
     match stop {
         Ok(
@@ -289,6 +344,7 @@ fn walk<'a>(
     let mut made = 1;
     while let Some(mut branch) = queue.pop() {
         tally.label.clone_from(&branch.label);
+        tally.waits = 0;
         let mut steps = 0;
         loop {
             if steps >= BRANCH_STEPS {
@@ -435,6 +491,7 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
         &play_cuts,
         &reached_labels,
     );
+    report += &render_rare(&all);
     let files = crate::script_assets::Files::new(archives.paths());
     report += &crate::script_assets::render(
         &files,
@@ -452,6 +509,29 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
         out.display()
     );
     Ok(())
+}
+
+/// The labels holding the most rarer tags early, by kinds present then total.
+fn render_rare(all: &Tally) -> String {
+    let mut ranked: Vec<(&String, &[u64; RARE.len()])> = all.rare.iter().collect();
+    ranked.sort_by_key(|(label, counts)| {
+        let kinds = counts.iter().filter(|&&count| count > 0).count();
+        let total: u64 = counts.iter().sum();
+        (
+            std::cmp::Reverse(kinds),
+            std::cmp::Reverse(total),
+            (*label).clone(),
+        )
+    });
+    let mut text = format!(
+        "\nrarer tags before each label walk branch's {EARLY_WAITS}th key wait\nlabel\t{}\n",
+        RARE.join("\t")
+    );
+    for (label, counts) in ranked.iter().take(40) {
+        let counts: Vec<String> = counts.iter().map(u64::to_string).collect();
+        let _ = writeln!(text, "{label}\t{}", counts.join("\t"));
+    }
+    text
 }
 
 fn render(

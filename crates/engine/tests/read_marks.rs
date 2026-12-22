@@ -12,8 +12,28 @@ const SEND_MESSAGE: u8 = 0;
 struct None_;
 
 impl Pictures for None_ {
+    /// Picture `p`, the layer-wait test's, is one 100 px tile; any other is missing.
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
-        Err(format!("no picture {name}"))
+        if name != "p" {
+            return Err(format!("no picture {name}"));
+        }
+        Ok(Some(Layer {
+            content: scene::Content::Picture(vec![scene::Tile {
+                texture: TextureId(1),
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 100,
+                shown: [100, 100],
+                border: 0,
+            }]),
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [0.0; 2],
+            opacity: scene::Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+            filter: None,
+        }))
     }
 
     fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
@@ -272,4 +292,55 @@ fn skip_turns_a_typed_page_a_frame() {
     }
     assert_eq!(turns, [0, 2], "a page each 41.6 ms");
     assert_eq!(engine.page, [7, 8, 9]);
+}
+
+/// The script function the tags go through.
+const TAG: u8 = 1;
+
+/// `main`: message 7, a story layer fading in over 2 s and `<layerwait>`, then messages 8 and 9.
+fn exec_layer_wait() -> Exec {
+    let mut code = Vec::new();
+    let mut data = Vec::new();
+    for message in [7, 8, 9] {
+        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
+        call(&mut code, SEND_MESSAGE, &[0, 221]);
+        if message != 7 {
+            continue;
+        }
+        for text in [
+            "<layer id='1' src='p' opacity='0'>",
+            "<layer id='1' opacity='1' time='2000ms'>",
+            "<layerwait>",
+        ] {
+            let offset = u16::try_from(data.len()).unwrap();
+            data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            code.push(0x0A);
+            code.extend(offset.to_le_bytes());
+            code.extend([0x04, TAG, 1, 0x0E]);
+        }
+    }
+    code.push(0x05);
+    let mut exec = exec_waiting(None);
+    exec.functions.push(Function {
+        name: "tag".into(),
+        id: TAG.into(),
+        offset: 0,
+    });
+    Exec { data, code, ..exec }
+}
+
+/// Skip ends a `<layerwait>` at once, as the PC's does (leftovers-3, `ma_11_11_d`: 25 of them in 0.72 s of its frames,
+/// ours 12.53 s, each waiting out its tween).
+#[test]
+fn skip_ends_a_layer_wait_at_once() {
+    let exec = exec_layer_wait();
+    let mut store = saves::slot::Memory::default();
+    let mut first = boot(&exec, &mut store);
+    first.set_config("SkipMode", "all".to_owned());
+    first.store_system(&mut store).unwrap();
+
+    let mut engine = boot(&exec, &mut store);
+    engine.skip.held = true;
+    steps(&mut engine, 20);
+    assert_eq!(engine.page, [7, 8, 9], "the 2 s layer wait passed");
 }

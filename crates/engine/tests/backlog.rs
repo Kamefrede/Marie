@@ -369,6 +369,7 @@ fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::Bac
     engine.show_backlog(
         &vec![64.0; texts.len()],
         &vec![vec![[275.0, 12.0, 1129.0, 37.0]]; texts.len()],
+        &vec![vec![[0, 0]]; texts.len()],
     );
     texts
 }
