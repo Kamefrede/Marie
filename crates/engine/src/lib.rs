@@ -84,6 +84,33 @@ pub const fn frame_at(time: Micros) -> u64 {
     ((time + 1) * 30 - 1) / 1_000_000
 }
 
+/// What a device's frame loop does with `frame` when `elapsed` has passed on its clock since frame 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// The frame is early: wait this long, then step and draw it.
+    Wait(Micros),
+    /// The clock is past the frame's end: step it without drawing, to catch up.
+    Skip,
+    /// The clock is within the frame: step and draw it.
+    Draw,
+}
+
+/// What to do with `frame` after `elapsed`: the frame shown is always [`frame_at`] `elapsed`.
+///
+/// The PC's engine evaluates every tween at the wall clock (`timeGetTime`), with no cap after a stall, so frames the
+/// clock has passed are stepped, not drawn.
+#[must_use]
+pub const fn pace(frame: u64, elapsed: Micros) -> Pace {
+    let start = frame_time(frame);
+    if elapsed < start {
+        Pace::Wait(start - elapsed)
+    } else if frame < frame_at(elapsed) {
+        Pace::Skip
+    } else {
+        Pace::Draw
+    }
+}
+
 /// The first frame whose time is `time` or later.
 #[must_use]
 pub const fn first_frame_at(time: Micros) -> u64 {

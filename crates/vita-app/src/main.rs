@@ -1,6 +1,7 @@
 //! Marie on the Vita: the engine runs the 18+ script from first boot, as the desktop's headless `marie` does,
 //! and draws each frame with GXM. Key waits wait for the reader (play mode) unless `inputs.txt` scripts the run, which
-//! advances every key wait on the next frame as `marie` does, or `play.txt` is present too.
+//! advances every key wait on the next frame as `marie` does, or `play.txt` is present too. Frame N runs at N/30 s on the process
+//! clock ([`engine::pace`]): an early frame waits, and frames the clock has passed are stepped without drawing.
 //!
 //! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
 //! copy's `data1.dat`-`data3.dat` under it when all three are there), and the picture packs
@@ -1622,6 +1623,40 @@ mod vita {
         Exec::parse(&read(vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())
     }
 
+    /// The process clock the frame loop runs on ([`engine::pace`]).
+    struct Clock {
+        /// The process time of frame 0.
+        origin: u64,
+        next: u64,
+    }
+
+    impl Clock {
+        /// A clock at `frame`'s time now: a save's frame starts it there.
+        fn start(frame: u64) -> Self {
+            Self {
+                origin: process_time_us() - engine::frame_time(frame),
+                next: frame,
+            }
+        }
+
+        /// Waits for `frame` when it is early; whether the clock is still within it. A frame the engine jumped to
+        /// restarts the clock at it.
+        fn draws(&mut self, frame: u64) -> bool {
+            if frame != self.next {
+                *self = Self::start(frame);
+            }
+            self.next = frame + 1;
+            match engine::pace(frame, process_time_us() - self.origin) {
+                engine::Pace::Wait(us) => {
+                    std::thread::sleep(std::time::Duration::from_micros(us));
+                    true
+                }
+                engine::Pace::Draw => true,
+                engine::Pace::Skip => false,
+            }
+        }
+    }
+
     fn run(spool: &mut Spool) -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv(spool)?;
@@ -1643,6 +1678,7 @@ mod vita {
         let max_frames = max_frames();
         site(c"frame loop");
         let mut ppms = compares()?.then_some(0);
+        let mut clock = Clock::start(engine.frame);
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -1652,6 +1688,8 @@ mod vita {
             if let Some(end) = &engine.end {
                 break format!("{end:?}");
             }
+            // A change frame or a shot is benchmark output, so it is drawn even when the clock has passed it.
+            let draw = clock.draws(frame) || ppms.is_some() || shots.contains(&frame);
             sample_memory(&mut memory, frame, &loader)?;
             try_save(&engine, &mut save_at)?;
             for input in player.inputs(frame) {
@@ -1672,9 +1710,13 @@ mod vita {
             }
             text.typeset(&exec, &engine)?;
             let typeset = process_time_us();
-            text.show(&engine, &mut list, &mut loader.renderer)?;
+            if draw {
+                text.show(&engine, &mut list, &mut loader.renderer)?;
+            }
             let texted = process_time_us();
-            loader.submit(frame, &list)?;
+            if draw {
+                loader.submit(frame, &list)?;
+            }
             let submitted = process_time_us();
             let step_us = stepped - started - loader.load_us;
             let submit_us = submitted - texted;
@@ -1703,7 +1745,9 @@ mod vita {
                     .log_underruns(&mut underruns, frame, step_us, submit_us)
                     .map_err(|error| error.to_string())?;
             }
-            write_ended_changes(&mut changes, &mut ppms, frame, &engine, &mut loader, &list)?;
+            if draw {
+                write_ended_changes(&mut changes, &mut ppms, frame, &engine, &mut loader, &list)?;
+            }
         };
         writer
             .finish()
@@ -1714,14 +1758,18 @@ mod vita {
         times.flush().map_err(|error| error.to_string())?;
         underruns.flush().map_err(|error| error.to_string())?;
         changes.flush().map_err(|error| error.to_string())?;
-        Ok(format!(
+        Ok(summary(&engine, &end))
+    }
+
+    fn summary(engine: &Engine<'_>, end: &str) -> String {
+        format!(
             "stopped at frame {}: {end}; {} picture changes, {} missing, {} late starts, {} late layers",
             engine.frame,
             engine.changes.len(),
             engine.missing.len(),
             engine.late_starts.len(),
             engine.late_layers.len()
-        ))
+        )
     }
 }
 

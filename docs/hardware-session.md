@@ -53,3 +53,9 @@ Checked on 2026-12-22 against main 7733ef76:
 
 Saves first: a version-5 `load.dat` fails to load (`save version 5, this build reads 9`), so no segment past the first runs
 until the chain is remade. Segment 1 and the title run start from a first boot and need no save.
+
+## A play segment: pace check (row 98)
+
+Run any play segment with `grains.txt` in its folder, then `python3 -I evidence/frame-pace/scripts/pace.py <run>/out`. The pass mark,
+after its first second: process time 30.00 fps (29.97-30.03), 2.871 grains a frame (2.85-2.89, the sound card's own clock), and 0
+drawn frames more than one frame late outside loads. Before the fix the Vita drew 6,170 frames within 167 s (hw-proto-run1).
