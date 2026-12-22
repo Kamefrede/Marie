@@ -2170,8 +2170,8 @@ impl<'a> Engine<'a> {
         if self.rest != Some(Wait::Key) || self.stopped.is_some() || self.run.mode != Mode::Play {
             return;
         }
-        // Config's skip `all` (`SkipMode` 1) passes unread text too; the PC's `0x629720` tests it. What `auto` does
-        // is unread: it stops as `readonly` does.
+        // Config's skip `all` (`SkipMode` 1) passes unread text too; the PC's `0x629720` tests it. `auto` jumps to the
+        // next choice on reaching read text (`0x620130`), not built: it stops as `readonly` does.
         if !self.segment_read() && config::get(&self.run.system, "SkipMode") != "all" {
             self.skip.on = false;
             return;
