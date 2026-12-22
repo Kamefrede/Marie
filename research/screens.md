@@ -212,7 +212,7 @@ volume is **not seen**. On a locked scene tab a click on a frame plays `error.og
 |---|---|---|
 | Elements | `bl_close_btn` 916,40 225×45; `ui:custom` `log` 1026×573, `name` 118,98 157×573, `message` 275,98 869×573; `slider_sb` 1159,98 14×573 (0-100, page 10, not a tabstop) | `inv-data4.txt` |
 | Entries | one a segment, ring of 32; a save holds them and a load gives them back, a label's start empties them | "The backlog's record" |
-| Voice replay per entry, read colour | **unread** |  |
+| Voice replay per entry, read colour | replay by entry read and run (backlog-14: click, Return, keys, marks); read colour unread | "The backlog's voice replay and marks, run" |
 
 ## Dialogs (`messagebox/`)
 
@@ -1171,7 +1171,7 @@ signatures f3114-f3262). Events: `backlog-9/ev4.txt`. Times are trace ms; pointe
 
 What the draws say:
 
-- **No replay by entry.** At the top (f3130) an entry draws only its text: a name `RICHTEXT3D` (entries 0, 1, 3 and 6 of the seven in
+- **No replay by entry** (overturned by backlog-14: these clicks fell outside the items, see "The backlog's voice replay and marks, run"). At the top (f3130) an entry draws only its text: a name `RICHTEXT3D` (entries 0, 1, 3 and 6 of the seven in
   view, x 95.2) and its message `RICHTEXT3D` (x 220.8). The frame's only sprites are the screen's own (black, frame, sheet, panel,
   track, caption, close, knob twice). A voiced entry (0 to 2 carry `v_rn2114`-`2116`) draws nothing an unvoiced one lacks, and
   nothing changed while the pointer stood on an entry or clicked it.
@@ -1190,3 +1190,80 @@ What the draws say:
   title after a restart gets them back too. The `>>>> voice` and `insertLog` lines at the load are the restored entries
   formatted for the screen, as at each opening. Ours: the slot holds up to 32 entries (`saves::VERSION` 19); a full log of
   one-message entries adds 704 bytes (22 an entry; `crates/engine/tests/backlog.rs` `a_full_log_adds_its_entries_to_a_slot`).
+
+## The backlog's voice replay, marks and quick jump: the exe (backlog-14, static read of `malie_fabula.exe`)
+
+Source: `files-8/exe.dis`. Window units are the backlog window's own (its transform: 0.8 plus 94.4,78.4 on the 1024x576
+logical screen, 1:1 with 1280x720 px less 118,98).
+
+- **Spans.** Building an entry (`0x674390`-`0x674512`) asks the entry's laid-out text (`0x652e30`) for a count of ranges
+  (`0x69ab50`), kept at the entry's +0x50. For each range `0x69aa80` returns its start and end characters; a non-empty one is laid
+  out (`0x652980`) and gets one rect a line (16 bytes, `0x673830`), the rect list going into the entry's list at +0x54. The run
+  (next section) finds these items on voiced entries: a click on one plays that entry's voice.
+- **Hit test** `0x673d20(window, entry, point)`: the point must fall in the entry's row (its y and height in the row list
+  `0x8af704`), then in one of an item's rects (`0x511c70`) or in the box between two rects of the same item. It returns the item,
+  else -1.
+- **The two icons.** `0x675570` and `0x675500` test the point (`PtInRect`, `0x718390`) against each entry's rect at +0x28 (voice)
+  and +0x40 (quick jump); `0x675350` tests only when `0x621480(window)` says so. Neither `config/backlog.svg` (data3, data4) names
+  an icon: its ids are `knob_bl_*` and `bl_close_*` only. The `i hitVoice` and `i hitQJump` lines go through `0x4b7830`, and no run
+  logged any line of that form.
+- **Keys** (`0x674790`, a switch on the virtual key): Left and Right only for vertical text; PageUp and PageDown scroll; Up and
+  Down select the previous or next voiced item (`0x673b60`, then `0x674e60`, which scrolls it into view) and otherwise scroll
+  (`0x676530`); the rest go to the default handler `0x62c020`. Command 0x4a (`0x57cdf0`) asks the quick jump's yes or no
+  (`0x5829e0`) as 0x6f does; it is a command id, not the key J.
+- **Why the earlier clicks missed.** The plans placed points on a 1024x576 screen, but the proxy's `ImageWnd` points are 1024x600
+  (`recorder/proxy/src/input.rs`): y maps to 720 by x1.2. run1's `input_state` cursor: logical 400,375 lands at 820,652 on the
+  1920x1080 screen and 500,495 at 945,796 (x 1.25x+320, y 1.2y+202). In window units, x = 1.25x - 118 and y = 1.2y - 98. So
+  backlog-10's 400,196 fell at window y 137, above entry 2's text, and the brief's 500,495 at window y 496, the gap above the last
+  entry's first line (509). Nothing was wrong with the window or the message: the points were off.
+- **The last entry's 2 px.** The open draws the last entry's mark at window y 509 and 546; the End key draws it at 511 and 548
+  (run1 f284 against f376), and run2's reopen without a load draws it at 511 and 548 too. So the reopen's 2 px (f4232) is the
+  scroll the first open picks, not a load or a different `UpdateLog` height: End and every later open sit at the scroll's end, the
+  first open 2 px short of it. What sets the first open's value is unread.
+
+## The backlog's voice replay and marks, run (backlog-14, r_1_1_e, two Wine runs, clock 1, draw list on)
+
+Evidence: `~/.cache/marie/evidence/backlog-14/`. Both runs boot-load backlog-9 run4's quick save (`scripts/qs.DFXSave`, the 13th
+wait) and open the backlog from the menu (`scripts/plan.txt`, `plan2.txt`, `run.sh`). Events: `ev1.txt`, `ev2.txt`
+(`scripts/ev.py`); marks per frame: `marks1.txt`, `marks2.txt` (`scripts/marks.py`: the backlog window's untextured `dpup` draws,
+box in window units); the marks' draw records of the frames named below: `marks-frames-run1.jsonl`, `marks-frames-run2.jsonl`.
+Pointer places are `ImageWnd` points on the 1024x600 screen (window units: x 1.25x-118, y 1.2y-98). Times are trace ms.
+
+| Input (ms) | What happened | Sound | Source |
+|---|---|---|---|
+| Open (run1 focus 15,792) | pink mark on the last entry's two lines, 854x25 at 157,509 and 90x25 at 157,546 (f284) | none | marks1 |
+| Move 500,495 (18,796), click (20,896) | nothing: window y 496 is the gap above the last entry's text | none | ev1, marks1 |
+| Move 400,375 (22,797) | yellow mark on item 10's four lines, window y 334 to 470 (f304) | none | marks1 |
+| Click there (24,896), again (26,399) | `hit = 10` each; the pink mark moves to item 10 (f311); no voice file opened, no sound | none | ev1, marks1 |
+| Move 400,254 (28,798), then 400,196 (30,799) | yellow moves to item 8 (two lines, y 169 and 206, f321), then off: y 137 holds no item (f327) | none | marks1 |
+| Return (32,959) | nothing: the selected item 10 has no voice to play (its click played none either) | none | ev1 |
+| Up (34,940), Down (36,901) | pink moves to the voiced item above (one line, y 270, f340), then back to item 10 (f345) | none | marks1 |
+| PageUp (38,901), PageDown (40,904) | the same as Up and Down here (f352, f358) | none | marks1 |
+| Home (42,904) | the view rebuilds at the top (`insertLog 0:5` to `0:0`), pink on the first item, y 12 (f366) | none | ev1, marks1 |
+| End (44,905) | back to the end, pink on the last item at y 511 and 548, 2 px below the open (f376) | none | ev1, marks1 |
+| J (46,906) | nothing | none | ev1 |
+| Click item 8 (run1 50,827; run2 19,391) | `hit = 8`, its voice (`v_ka` id 0118) opens and plays at once; pink moves to item 8 | the voice | ev1, ev2 |
+| Second click while it plays (run2 20,089) | the same voice stops (`ds_stop`) and starts again from its start, same buffer | the voice | ev2 |
+| A click after it ended (22,349) | plays it again, a new buffer | the voice | ev2 |
+| Right click while it plays (22,993) | the backlog closes (`App_EndModal 1`); the replayed voice stops 1,128 ms after the close's sound | kind 3, volume 40 | ev2 |
+| Reopen without a load (run2 focus 30,531), click 500,516 | the last entry's mark at y 511 and 548; `hit = 11`, its voice (`v_rn` id 2118) plays | the voice | ev2, marks2 |
+| `WM_COMMAND` 74 (0x4a) and 111 (0x6f) to `ImageWnd` (37,536 and 45,535) | nothing: no yes or no box | none | ev2 |
+
+The replayed voice goes through the same path as the story's: kind 9 for one speaker's voice and kind 65545 (0x10009) for the
+other's, logical volume 90 (`set_volume` -40), as the story's voices on this save. What the 0x10000 bit selects (the character's box)
+is unread. Item 10 (four lines) is hit, selected and marked but plays nothing: which of its entry's ranges is voiceless is unread.
+
+**Quick jump: not reached.** Neither J, the commands 0x4a and 0x6f posted to the main window, nor any click opened its yes or no. The
+exe reaches 0x6f only through the quick jump icon's hit and 0x4a only through `0x57cdf0`, whose sender is unread; this game's
+`config/backlog.svg` names no icon. So what a quick jump restores and what the log holds after it are not measured.
+
+What the PC's backlog does with its voices (backlog-14), in short:
+
+- A voiced entry's text is a click target per voice range, line by line. The pointer over one draws a half-alpha yellow bar
+  (`0x80ffff00`) behind each of its lines; the selected one a half-alpha pink bar (`0x80ffa5b5`). At the open the last item is
+  selected. Both marks show only while the backlog is open; neither sounds.
+- A click selects the item, scrolls it into view and plays its voice at once, at the voice's own kind and volume. A second click
+  restarts it. Closing the backlog stops it after about a second, at full volume to the end.
+- Up and Down (and here PageUp and PageDown) move the selection between voiced items; Home and End go to the first and last.
+  Return sends the replay command 0x64 (exe, `0x6747da`; run1's Return fell on the voiceless item 10). No key sounds.
+- The earlier "no replay by entry" was wrong: its clicks fell outside the items (the 1024x576 against 1024x600 slip above).
