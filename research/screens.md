@@ -225,3 +225,18 @@ window (the recorder found no window, `ok:false`). `WM_COMMAND 0x404` posted to 
 `0x9c41` and two id ranges, and drops `0x404`. The clock under a screen stays **open**; the next ways are Escape at a page
 wait with no skip, auto or timed wait running, or a click on the message window's `load_btn`/`config_btn`. How the text
 screen's accelerators reach `0x53c810`, and with which notify word, is unread.
+
+## When a screen may not open, and the window's buttons (screens-4, static read)
+
+Evidence: `~/.cache/marie/evidence/screens-4/report.md`. Addresses are VAs of `malie_fabula.exe`.
+
+| Fact | Value | Source |
+|---|---|---|
+| The story's message window has no screen buttons | `messageframe/normal.svg` and `novel.svg`, in data3 and data4 alike, name one button: `close_btn`. `0x651010` binds `save_btn`, `load_btn`, `config_btn` and the rest only when a window's SVG has them, so in this game no window click opens Load, Save or Config | the four SVGs' `id`s |
+| `0x88f978`: script menu lock | set by `0x64ec30` (logs `i MalieSystem_Menu_disable`), cleared by `0x64ec50` (`i MalieSystem_Menu_enable`); both then run `0x506e60`. Load, Save and Config refuse while it is set | `0x64ec3d`, `0x64ec5d`, `0x64ecb0` |
+| `0x88f9a0`: skip to the next choice running | set by `0x64f620` when it starts (after `0x64f560` and `0x651fd0` say no), cleared by `0x64f820`, which logs `stop : gotoNextSelect : %d` with the run's length in ms (`0x718510` time minus `0x88f9a4`) | `0x64f64b`, `0x64f82a` |
+| `0x7e4b60`: busy flag | set on entry to `0x5062f0` (which returns at once when it is already set; its only caller `0x53e27c`), cleared at its end. What `0x5062f0` does: **unread** | `0x5062f9`, `0x506337` |
+| `0x7bd348`: save allowed | written only by `0x61ff20` from its argument; callers pass 1 (`0x61e451`, `0x64e40e`), 0 (`0x64e3ae`) or a script argument (`0x64b6e9`); read by `0x61ebe0`, which the save gate `0x64ec00` uses. Which native `0x64b6e9` serves: **unread** | `0x61ff26`, `0x61ebe0` |
+
+So Load and Config stay closed while the script has the menu disabled, while skip-to-next-choice runs, and while `0x5062f0`
+runs; Save also needs the save-allowed flag.

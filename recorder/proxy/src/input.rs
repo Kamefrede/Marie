@@ -98,11 +98,12 @@ use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
-use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
+use windows_sys::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetClientRect, GetParent, GetWindowThreadProcessId, PostMessageW,
-    WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+    WM_RBUTTONUP,
 };
 
 use crate::{iat, reveal, trace};
@@ -114,6 +115,7 @@ const LOGICAL_HEIGHT: i32 = 600;
 /// `WM_KEYUP`'s lParam high-word flags: previous key state down (bit 30) and transition up (bit 31).
 const KEY_UP_FLAGS: u16 = 0xc000;
 const VK_LBUTTON: u16 = 0x01;
+const VK_RBUTTON: u16 = 0x02;
 /// How long a click's button or a key stays held: several engine frames at any clock scale.
 const HOLD: Duration = Duration::from_millis(100);
 /// How often a hold with `until` checks for its log line: well under one engine frame.
@@ -146,6 +148,8 @@ enum Action {
     Click {
         x: i32,
         y: i32,
+        /// `rclick`: malie.ini's `[SHORTCUT]` binds the right button to Config.
+        right: bool,
     },
     /// The pointer moves there with no button pressed: the title's buttons show their hover state.
     Move {
@@ -189,12 +193,13 @@ fn parse_line(line: &str) -> Result<Input, String> {
             .map_err(|_| format!("not a number: {word}"))
     };
     let (scaled_ms, window, action) = match words.as_slice() {
-        [time, "click", window, x, y] => (
+        [time, button @ ("click" | "rclick"), window, x, y] => (
             time,
             window,
             Action::Click {
                 x: number(x)?,
                 y: number(y)?,
+                right: *button == "rclick",
             },
         ),
         [time, "move", window, x, y] => (
@@ -233,7 +238,7 @@ fn parse_line(line: &str) -> Result<Input, String> {
         ),
         _ => {
             return Err(
-                "expected `<ms> click <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> key <class> <key>[+<key>...] [hold ms]` or `<ms> command <class> <id>`"
+                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> key <class> <key>[+<key>...] [hold ms]` or `<ms> command <class> <id>`"
                     .to_owned(),
             );
         }
@@ -888,7 +893,12 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
         return;
     }
     match action {
-        Action::Click { x, y } => {
+        Action::Click { x, y, right } => {
+            let (button, down, up, held, name) = if *right {
+                (VK_RBUTTON, WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON, "rclick")
+            } else {
+                (VK_LBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON, "click")
+            };
             let (width, height) = client_size(window);
             let px = x * width / LOGICAL_WIDTH;
             let py = y * height / LOGICAL_HEIGHT;
@@ -900,20 +910,15 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
                 u16::try_from(px).unwrap_or(0),
                 u16::try_from(py).unwrap_or(0),
             );
-            set_held(VK_LBUTTON, true);
+            set_held(button, true);
             let pressed = send(window, WM_MOUSEMOVE, 0, position)
-                & send(
-                    window,
-                    WM_LBUTTONDOWN,
-                    usize::try_from(MK_LBUTTON).unwrap_or(1),
-                    position,
-                );
+                & send(window, down, usize::try_from(held).unwrap_or(1), position);
             std::thread::sleep(HOLD);
-            let released = send(window, WM_LBUTTONUP, 0, position);
-            set_held(VK_LBUTTON, false);
+            let released = send(window, up, 0, position);
+            set_held(button, false);
             let ok = pressed & released;
             trace::event(&format!(
-                "{head},\"action\":\"click\",\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"screen\":[{},{}],\"ok\":{ok}",
+                "{head},\"action\":\"{name}\",\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"screen\":[{},{}],\"ok\":{ok}",
                 screen.x, screen.y
             ));
         }
@@ -982,7 +987,7 @@ mod tests {
         let inputs = parse(plan).expect("valid plan").timed;
         let times: Vec<u64> = inputs.iter().map(|input| input.scaled_ms).collect();
         assert_eq!(times, [4000, 9000, 12000]);
-        assert!(matches!(inputs[0].action, Action::Click { x: 512, y: 300 }));
+        assert!(matches!(inputs[0].action, Action::Click { x: 512, y: 300, right: false }));
         assert_eq!(inputs[0].window, "ImageWnd");
         let Action::Keys { keys, hold, .. } = &inputs[1].action else {
             panic!("a key input")
@@ -1013,7 +1018,7 @@ mod tests {
         let inputs = parse(plan).expect("valid plan").timed;
         let times: Vec<u64> = inputs.iter().map(|input| input.scaled_ms).collect();
         assert_eq!(times, [20000, 28000, 36000, 44000, 52000]);
-        assert!(matches!(inputs[4].action, Action::Click { x: 512, y: 300 }));
+        assert!(matches!(inputs[4].action, Action::Click { x: 512, y: 300, right: false }));
 
         let error = parse("every 0 1000 2000 click APP 1 1\n").err();
         assert_eq!(
@@ -1071,7 +1076,7 @@ mod tests {
                 "ImageWnd"
             )
         );
-        assert!(matches!(pause.action, Action::Click { x: 512, y: 300 }));
+        assert!(matches!(pause.action, Action::Click { x: 512, y: 300, right: false }));
         assert_eq!(
             (&tag.on, tag.after, tag.max),
             (&On::Tag("layerwait".to_owned()), Duration::ZERO, None)
@@ -1159,7 +1164,7 @@ mod tests {
                 Some(2)
             )
         );
-        assert!(matches!(wait.action, Action::Click { x: 512, y: 300 }));
+        assert!(matches!(wait.action, Action::Click { x: 512, y: 300, right: false }));
         assert_eq!(shake.on, On::Hook("shake_build".to_owned()));
 
         let error = parse("on-hook\n").err();
