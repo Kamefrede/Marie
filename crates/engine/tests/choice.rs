@@ -1,7 +1,8 @@
 //! A choice end to end: the script holds at an open choice until the player's pick reaches [`Engine::answer`], then
 //! takes the picked branch. A disabled option or a pick with no choice open is refused.
 
-use engine::{Engine, MaskError, Pictures};
+use engine::choice_screen::ChoiceScreen;
+use engine::{Audio, Engine, Input, MaskError, Pictures, SystemSe};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -174,4 +175,57 @@ fn a_disabled_option_or_no_open_choice_is_refused() {
     engine.answer(2, &mut log).unwrap();
     run_to_end(&mut engine, &mut log);
     assert_eq!(log.0, ["choice 2 of 3", "tag two"]);
+}
+
+/// The choice's screen sounds as on the PC (choice-4 run 1): focus on each key move, mouseover when the pointer
+/// enters an option, ok on a clicked pick. A move within an option or off them, Return's pick, and a restored pick
+/// play nothing.
+#[test]
+fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_click() {
+    let exec = exec();
+    let point = |option: usize| {
+        (0..544)
+            .map(|y: u16| (480.0, f32::from(y)))
+            .find(|&(x, y)| ChoiceScreen::at(x, y, 2) == Some(option))
+            .map(|(x, y)| (x, y + 4.0))
+            .unwrap()
+    };
+    let open = || {
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        for _ in 0..3 {
+            engine.step(&mut Log::default(), &mut None_).unwrap();
+        }
+        assert!(engine.choice().is_some());
+        engine
+    };
+    let sounds = |engine: &mut Engine| std::mem::take(&mut engine.audio);
+    let system = |sound| vec![Audio::System(sound)];
+
+    let mut engine = open();
+    let (x, y) = point(1);
+    for (input, heard) in [
+        (Input::Forward, system(SystemSe::Focus)),
+        (Input::Forward, system(SystemSe::Focus)),
+        (Input::Back, system(SystemSe::Focus)),
+        (Input::Hover { x, y }, system(SystemSe::Mouseover)),
+        (Input::Hover { x: x + 4.0, y }, Vec::new()),
+        (Input::Hover { x: 0.0, y: 0.0 }, Vec::new()),
+        (Input::Hover { x, y }, system(SystemSe::Mouseover)),
+        (Input::Tap { x, y }, system(SystemSe::Ok)),
+    ] {
+        engine.input(input, &mut Log::default()).unwrap();
+        assert_eq!(sounds(&mut engine), heard, "{input:?}");
+    }
+    assert_eq!(engine.choice(), None, "the click picked");
+
+    let mut engine = open();
+    engine.input(Input::Forward, &mut Log::default()).unwrap();
+    sounds(&mut engine);
+    engine.input(Input::Confirm, &mut Log::default()).unwrap();
+    assert_eq!(engine.choice(), None, "Return picked");
+    assert_eq!(sounds(&mut engine), [], "Return's pick");
+
+    let mut engine = open();
+    engine.answer(1, &mut Log::default()).unwrap();
+    assert_eq!(sounds(&mut engine), [], "a restored pick");
 }

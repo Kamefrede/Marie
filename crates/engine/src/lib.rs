@@ -815,6 +815,40 @@ pub enum Audio {
     /// A story SVG's `<a:audio>` at archive path `path` plays once when the picture shows, on the effect channel
     /// (**assumed**: the PC's channel for it is not read).
     Picture { path: String },
+    /// A screen sound plays once over whatever plays, cutting nothing (research/system-screens.md, System sounds).
+    System(SystemSe),
+}
+
+/// The screen sounds marie's screens play, in clip order: `malie.ini`'s `[SYSTEMSE]` key names each one's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemSe {
+    Ok,
+    Focus,
+    Mouseover,
+}
+
+impl SystemSe {
+    pub const ALL: [Self; 3] = [Self::Ok, Self::Focus, Self::Mouseover];
+
+    /// The `[SYSTEMSE]` key, upper case as in the ini.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::Focus => "FOCUS",
+            Self::Mouseover => "MOUSEOVER",
+        }
+    }
+
+    /// The name the trace carries, the `<systemse src>` spelling.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Focus => "focus",
+            Self::Mouseover => "mouseover",
+        }
+    }
 }
 
 impl<'a> Engine<'a> {
@@ -973,19 +1007,27 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         let time = frame_time(self.frame);
+        self.first_focus(time, sink);
         let Some(title) = self.title.as_mut().filter(|title| title.ready(time)) else {
             return Ok(());
         };
+        let mut sound = None;
         let pressed = match input {
             Input::Hover { x, y } => {
                 let focus = title.focus;
                 let over = title.at(x, y);
+                if over.is_some() && over != title.over {
+                    sound = Some(SystemSe::Mouseover);
+                }
                 title.set(time, focus, over);
                 None
             }
             Input::Tap { x, y } => title.at(x, y),
             Input::Back | Input::Forward => {
                 let focus = title.step_focus(input == Input::Forward);
+                if focus != title.focus {
+                    sound = Some(SystemSe::Focus);
+                }
                 let over = title.over;
                 title.set(time, focus, over);
                 None
@@ -993,11 +1035,18 @@ impl<'a> Engine<'a> {
             Input::Confirm => Some(title.focus),
             Input::Skip => None,
         };
+        if let Some(sound) = sound {
+            self.play(Audio::System(sound), sink);
+        }
         let Some(button) = pressed else {
             return Ok(());
         };
         match title::press(button) {
             title::Action::PlayLabel { label, f } => {
+                // Return on a focused button plays nothing on the PC; only a click plays ok (system-se-2 report).
+                if matches!(input, Input::Tap { .. }) {
+                    self.play(Audio::System(SystemSe::Ok), sink);
+                }
                 self.title = None;
                 self.dialog_sweep = Some(Sweep::CLOSE);
                 self.play_label(label, f)?;
@@ -1019,14 +1068,17 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         match input {
-            Input::Back => {
-                self.choice_focus = Some(
+            Input::Back | Input::Forward => {
+                let focus = if input == Input::Back {
                     self.choice_focus
-                        .map_or(count - 1, |focus| (focus + count - 1) % count),
-                );
-            }
-            Input::Forward => {
-                self.choice_focus = Some(self.choice_focus.map_or(0, |focus| (focus + 1) % count));
+                        .map_or(count - 1, |focus| (focus + count - 1) % count)
+                } else {
+                    self.choice_focus.map_or(0, |focus| (focus + 1) % count)
+                };
+                if self.choice_focus != Some(focus) {
+                    self.play(Audio::System(SystemSe::Focus), sink);
+                }
+                self.choice_focus = Some(focus);
             }
             Input::Confirm => {
                 let picked = self.choice_focus.and_then(|focus| {
@@ -1037,13 +1089,20 @@ impl<'a> Engine<'a> {
                     self.answer(picked, sink)?;
                 }
             }
-            Input::Hover { x, y } => self.choice_screen.over = ChoiceScreen::at(x, y, count),
+            Input::Hover { x, y } => {
+                let over = ChoiceScreen::at(x, y, count);
+                if over.is_some() && over != self.choice_screen.over {
+                    self.play(Audio::System(SystemSe::Mouseover), sink);
+                }
+                self.choice_screen.over = over;
+            }
             Input::Tap { x, y } => {
                 let picked = ChoiceScreen::at(x, y, count).and_then(|index| {
                     self.choice()
                         .and_then(|enabled| enabled.get(index).copied())
                 });
                 if let Some(picked) = picked {
+                    self.play(Audio::System(SystemSe::Ok), sink);
                     self.answer(picked, sink)?;
                 }
             }
@@ -1065,17 +1124,7 @@ impl<'a> Engine<'a> {
         self.times = StepTimes::default();
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
-        if let Some(logo) = self.logo.take_if(|logo| time >= logo.end) {
-            if logo.scenario {
-                self.dialog_sweep = Some(Sweep::close_at(logo.close()));
-            } else {
-                self.title = Some(TitleScreen::new(
-                    logo.end,
-                    self.flag("g_ex"),
-                    logo.shows_logo(),
-                ));
-            }
-        }
+        self.end_logo(time, sink);
         let resumed = match self.dialog_sweep {
             Some(Sweep::Running { end }) if time >= end => Some(end),
             _ => None,
@@ -2075,6 +2124,7 @@ impl<'a> Engine<'a> {
             Audio::SeStop { ms } => ("se", None, Some(0.0), Some(*ms as f32 / 1000.0)),
             Audio::Voice { name } => ("voice", Some(name.as_str()), None, None),
             Audio::Picture { path } => ("se", Some(path.as_str()), None, None),
+            Audio::System(sound) => ("system", Some(sound.name()), None, None),
         };
         sink.event(&Event::Audio {
             channel,
@@ -2083,6 +2133,34 @@ impl<'a> Engine<'a> {
             fade,
         });
         self.audio.push(audio);
+    }
+
+    /// Ends the logo at its time: the scenario's close starts, or the title opens.
+    fn end_logo(&mut self, time: Micros, sink: &mut impl Sink) {
+        if let Some(logo) = self.logo.take_if(|logo| time >= logo.end) {
+            if logo.scenario {
+                self.dialog_sweep = Some(Sweep::close_at(logo.close()));
+            } else {
+                self.title = Some(TitleScreen::new(
+                    logo.end,
+                    self.flag("g_ex"),
+                    logo.shows_logo(),
+                ));
+            }
+        }
+        self.first_focus(time, sink);
+    }
+
+    /// Plays focus as the title takes input, `onComplete`'s `newgame_btn.focus()` (logo-fix-24 run 1: 46 ms after it),
+    /// before any input of that frame.
+    fn first_focus(&mut self, time: Micros, sink: &mut impl Sink) {
+        if self
+            .title
+            .as_mut()
+            .is_some_and(|title| title.take_first_focus(time))
+        {
+            self.play(Audio::System(SystemSe::Focus), sink);
+        }
     }
 
     /// Applies held commands in order until one waits for its pictures, counting each late one.

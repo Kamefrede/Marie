@@ -229,6 +229,8 @@ pub struct TitleScreen {
     g_ex: bool,
     /// `brand_logo`'s alpha: 0 after `showLogo`, `initItem`'s [`title::HIDDEN`] on a return from a scenario.
     brand_logo: f32,
+    /// Whether `onComplete`'s first focus has played its sound.
+    first_focus: bool,
 }
 
 impl TitleScreen {
@@ -247,7 +249,15 @@ impl TitleScreen {
             resident: Vec::new(),
             reported: Vec::new(),
             layers: Vec::new(),
+            first_focus: false,
         }
+    }
+
+    /// True once, at the first `time` the title is [`ready`](Self::ready): New Game takes the focus then.
+    pub const fn take_first_focus(&mut self, time: Micros) -> bool {
+        let first = !self.first_focus && self.ready(time);
+        self.first_focus |= first;
+        first
     }
 
     /// Whether `onComplete` has run by `time`: hit boxes and the focus are live, and input is taken.

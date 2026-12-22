@@ -6,7 +6,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::title_screen::Sweep;
-use engine::{Audio, Engine, Input, MaskError, Pictures};
+use engine::{Audio, Engine, Input, MaskError, Pictures, SystemSe};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
@@ -622,8 +622,11 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     assert!(engine.page.contains(&8), "New Game runs the story");
     assert_eq!(
         played,
-        [Audio::MusicStop { fade: 0.0 }],
-        "the clear's <soundstop> stops the music at once"
+        [
+            Audio::MusicStop { fade: 0.0 },
+            Audio::System(SystemSe::Focus)
+        ],
+        "the clear's <soundstop> stops the music at once; the title's first focus plays focus, Return nothing"
     );
     assert_eq!(
         engine.window.frame.as_deref(),
@@ -1032,4 +1035,96 @@ fn the_title_draws_the_textures_its_pictures_have_now() {
         };
         assert_eq!(tiles[0].texture, TextureId(200), "a freed texture draws");
     }
+}
+
+/// The title's screen sounds as on the PC (logo-fix-24 run 1, choice-4 run 1): focus as the title takes input and on
+/// each arrow, mouseover when the pointer enters a button, ok on a click that starts the game, nothing on Return,
+/// on a move within a button or off them, or on input before `onComplete`. Each sound comes on its input's frame.
+#[test]
+fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
+    let exec = exec();
+    // New Game's and Prologue's hit box centres on the display (640, 430.5 and 640, 380.5 of 1280x720).
+    let new_game = (640.0 * 0.75, 430.5f32.mul_add(0.75, 2.0));
+    let prologue = (640.0 * 0.75, 380.5f32.mul_add(0.75, 2.0));
+    let run = |confirm: bool| {
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.load_global(&PROLOGUE_SEEN).unwrap();
+        let mut played = Vec::new();
+        let step = |engine: &mut Engine, played: &mut Vec<(u64, Audio)>| {
+            let frame = engine.frame;
+            engine.step(&mut Ignore, &mut Title).unwrap();
+            played.extend(engine.audio.drain(..).map(|audio| (frame, audio)));
+        };
+        while played.is_empty() {
+            engine.input(Input::Forward, &mut Ignore).unwrap();
+            step(&mut engine, &mut played);
+        }
+        let ready = engine.frame - 1;
+        // The loop's last Forward came on the ready frame and focused Load; these come back to New Game.
+        let inputs = [
+            Input::Back,
+            Input::Back,
+            Input::Forward,
+            Input::Hover {
+                x: new_game.0,
+                y: new_game.1,
+            },
+            Input::Hover {
+                x: new_game.0 + 4.0,
+                y: new_game.1,
+            },
+            Input::Hover { x: 0.0, y: 0.0 },
+            Input::Hover {
+                x: prologue.0,
+                y: prologue.1,
+            },
+            Input::Hover {
+                x: new_game.0,
+                y: new_game.1,
+            },
+        ];
+        for input in inputs {
+            engine.input(input, &mut Ignore).unwrap();
+            step(&mut engine, &mut played);
+        }
+        let press = engine.frame;
+        let press_input = if confirm {
+            Input::Confirm
+        } else {
+            Input::Tap {
+                x: new_game.0,
+                y: new_game.1,
+            }
+        };
+        engine.input(press_input, &mut Ignore).unwrap();
+        step(&mut engine, &mut played);
+        assert!(engine.title.is_none(), "the press starts the game");
+        (ready, press, played)
+    };
+
+    let (ready, press, played) = run(false);
+    assert!(
+        (COMPLETE..COMPLETE + 33_334).contains(&engine::frame_time(ready)),
+        "the first focus at onComplete's frame, {ready}"
+    );
+    let after = |offset: u64| ready + 1 + offset;
+    let mut expected = vec![
+        (ready, Audio::System(SystemSe::Focus)),
+        (ready, Audio::System(SystemSe::Focus)),
+        (after(0), Audio::System(SystemSe::Focus)),
+        (after(1), Audio::System(SystemSe::Focus)),
+        (after(2), Audio::System(SystemSe::Focus)),
+        (after(3), Audio::System(SystemSe::Mouseover)),
+        (after(6), Audio::System(SystemSe::Mouseover)),
+        (after(7), Audio::System(SystemSe::Mouseover)),
+        (press, Audio::System(SystemSe::Ok)),
+    ];
+    assert_eq!(played, expected, "a click on New Game");
+    assert_eq!(
+        run(false).2,
+        played,
+        "the same inputs give the same sounds on the same frames"
+    );
+    expected.pop();
+    assert_eq!(run(true).2, expected, "Return on New Game plays nothing");
 }
