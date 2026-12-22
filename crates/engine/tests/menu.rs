@@ -26,6 +26,7 @@ const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <g id='title'><g id='title_normal'/><g id='title_focus'><use xlink:href='#title_o'/></g>
     <ui:button tabstop='true' id='title_btn' x='1031' y='0' width='76' height='77' off='#title_normal' off_focus='#title_focus'/></g>
     <ui:button tabstop='' id='auto_btn' x='458' y='0' width='65' height='77'/>
+    <ui:button tabstop='' id='load_btn' x='239' y='0' width='77' height='77'/>
     <ui:button tabstop='' id='qsave_btn' x='329' y='0' width='92' height='77'/>
     <ui:button tabstop='' id='qload_btn' x='600' y='0' width='80' height='77'/>
     <ui:button tabstop='' id='config_btn' x='900' y='0' width='76' height='77'/>
@@ -429,7 +430,7 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
 /// Steps `frames` frames, the store read before and after each as a platform does.
 fn step(
     engine: &mut Engine<'_>,
-    store: &mut saves::dir::Dir,
+    store: &mut impl saves::slot::Store,
     pictures: &mut WithFile,
     frames: u64,
 ) {
@@ -692,6 +693,65 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     engine.file_io(&mut store, &mut pictures).unwrap();
     steps(&mut engine, 15);
     assert_eq!(engine.page, [7], "Yes loads the quick slot's page");
+}
+
+/// A quick save, then the menu's Load: it opens on page 1, prev turns to the auto page and then the quick page,
+/// whose slot 1 holds the save, and its pick gives the page back as it stood at the save (files-11 run 1: prev from
+/// the auto page shows the quick slots; files-10 run 2: Load opens on page 1).
+#[test]
+fn load_turns_to_the_quick_page_and_loads_the_quick_save() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory {
+        frame: Some(saves::slot::Thumbnail(vec![
+            7;
+            usize::from(
+                saves::slot::THUMB_WIDTH
+            ) * usize::from(
+                saves::slot::THUMB_HEIGHT
+            ) * 4
+        ])),
+        ..saves::slot::Memory::default()
+    };
+    input(&mut engine, Input::Menu);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Tap { x: 280.0, y: 30.0 });
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES),
+    );
+    assert_eq!(slots(&store), 1, "the quick slot written");
+    step(&mut engine, &mut store, &mut pictures, 16);
+    input(&mut engine, Input::Tap { x: 5.0, y: 5.0 });
+    step(&mut engine, &mut store, &mut pictures, 16);
+    assert!(engine.yes_no.is_none());
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 3);
+    assert_eq!(engine.page, [7, 8]);
+
+    input(&mut engine, Input::Menu);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Tap { x: 222.0, y: 30.0 });
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+    );
+    let page = |engine: &Engine<'_>| engine.file.as_ref().map(|(file, _)| file.page);
+    assert_eq!(page(&engine), Some(0), "Load opens on page 1");
+    for want in [9, 8] {
+        input(&mut engine, Input::PagePrev);
+        step(&mut engine, &mut store, &mut pictures, 1);
+        assert_eq!(page(&engine), Some(want));
+    }
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 40);
+    assert!(engine.file.is_none(), "the pick closes the screen");
+    assert_eq!(engine.page, [7], "the quick slot's page");
 }
 
 /// The display point at page point `x`, `y` of a file under `scale(0.8)`.
