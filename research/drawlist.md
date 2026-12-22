@@ -279,6 +279,10 @@ The anchors are script calls, dialog calls, sweep starts, window fades and the `
 tag pairs by all its attributes, so the PC's `<layer>` tags a `<char>` or `<cg>` makes pair with nothing. Each tag's tween
 keeps its time since its own tag: the PC's decode hold on a `<layer>` (151 ms in re_9_9_f) and its late end of a `<wait>`
 (4 ms before r_6_6_i's `<shake>`) are machine time, not behaviour (layer-camera-11).
+A `<layer>` tag with a `time` is a tween on the reveal clock `now`: the PC starts it at the `now` of the last frame
+presented before the tag (8 of 8 `<layerwait>`s after one wait from it), so the diff times the tag there, on the median
+`clock - now` plus the pass lag. A frame the PC presents inside a `<layer src>` load latches `now` 16-18 ms after its
+`clock`; the tag's `clock` would put marie's tween that far ahead (re_9_9_f's 150 ms turn: 28 corner spans, layer-camera-12).
 Then two lists, each line `marie ms first..last xN: [label] finding`:
 
 - "difference spans": ordinary differences. `only in marie` or `only on the PC` is a quad on one side; `fill A vs PC B:

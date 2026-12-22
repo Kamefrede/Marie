@@ -859,9 +859,12 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
             _ => {}
         }
     }
+    let reveal = reveal_times(&clocks, &segments, pass_lag, &calls);
+    let mut calls = calls.calls;
+    time_layer_tweens(&mut calls, &clocks, pass_lag);
     let frames = frames
         .into_iter()
-        .zip(reveal_times(&clocks, &segments, pass_lag, &calls))
+        .zip(reveal)
         .map(|((frame, shell), reveal_us)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
@@ -883,7 +886,24 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
             }
         })
         .collect();
-    (frames, calls.calls)
+    (frames, calls)
+}
+
+/// Times each `<layer>` tag with a `time`, a tween on the PC's reveal clock `now`, at the `now` of the last frame
+/// presented before it: the tween starts there (layer-camera-12: 8 of 8 `<layerwait>`s after one wait from that `now`).
+/// Behind a picture load that frame latches `now` 16-18 ms after its `clock` (`re_9_9_f` frame 6733: 17 ms), so the
+/// `clock` other calls after a `Present` read would start the tween that much early.
+fn time_layer_tweens(calls: &mut [PcCall], clocks: &[Option<(i64, i64)>], pass_lag: i64) {
+    let tweens = calls
+        .iter_mut()
+        .filter(|call| call.name.starts_with(LAYER_TAG) && call.name.contains(" time="));
+    for call in tweens {
+        let started = call.frame.checked_sub(1).and_then(|last| {
+            let (_, now) = clocks.get(last).copied().flatten()?;
+            Some(now_us(clocks, last, now, pass_lag))
+        });
+        call.us = started.unwrap_or(call.us);
+    }
 }
 
 /// `quad` with its filter, when it draws a picture whose name carries one after its `@`.
@@ -1138,16 +1158,14 @@ fn segment_start(
 /// from the show's `tween_build` on too: their `now` lies before the segment's start, so they reveal before marie's
 /// page starts, as the PC draws none of its glyphs (window-fade-20: frame 2057, 7 ms before the start, was timed on
 /// the median origin 1 ms into marie's page). A frame with no segment, or one whose start frame is not in the trace,
-/// is timed on its `now` at the median `clock - now` of the frames around it (the origin moves when the reveal clock
-/// pauses: window-fade-11 run 1, +100 ms at frame 590), plus `pass_lag`, the median time from a frame's `clock` to
-/// its tween pass (run 1: 3 ms), as script calls are timed on the pass ([`PcCalls`]).
+/// is timed on its `now` ([`now_us`]); `pass_lag` is the median time from a frame's `clock` to its tween pass (run 1:
+/// 3 ms).
 fn reveal_times(
     clocks: &[Option<(i64, i64)>],
     segments: &[Option<(i64, SegmentStart)>],
     pass_lag: i64,
     calls: &PcCalls,
 ) -> Vec<Option<i64>> {
-    const AROUND: usize = 8;
     clocks
         .iter()
         .zip(segments)
@@ -1169,16 +1187,24 @@ fn reveal_times(
                 }
                 None => {}
             }
-            let mut origins: Vec<i64> = clocks
-                [index.saturating_sub(AROUND)..clocks.len().min(index + AROUND + 1)]
-                .iter()
-                .flatten()
-                .map(|(clock, now)| clock - now)
-                .collect();
-            origins.sort_unstable();
-            Some(origins[origins.len() / 2] + now + pass_lag)
+            Some(now_us(clocks, index, now, pass_lag))
         })
         .collect()
+}
+
+/// The engine time in us of the `now` frame `index` latched: on the median `clock - now` of the frames around it (the
+/// reveal clock's origin moves when it pauses: window-fade-11 run 1, +100 ms at frame 590), plus `pass_lag`, as script
+/// calls are timed on the tween pass ([`PcCalls`]).
+fn now_us(clocks: &[Option<(i64, i64)>], index: usize, now: i64, pass_lag: i64) -> i64 {
+    const AROUND: usize = 8;
+    let mut origins: Vec<i64> = clocks
+        [index.saturating_sub(AROUND)..clocks.len().min(index + AROUND + 1)]
+        .iter()
+        .flatten()
+        .map(|(clock, now)| clock - now)
+        .collect();
+    origins.sort_unstable();
+    origins[origins.len() / 2] + now + pass_lag
 }
 
 /// One PC draw as a quad: `next_movie` names a movie draw, `glyph_quad` finds a glyph draw's `dl_quad` by its order.
@@ -3845,6 +3871,35 @@ mod tests {
                 (0, 0, "main".to_owned()),
                 (3, 2_000_000, "main".to_owned()),
                 (4, 2_100_000, "main".to_owned())
+            ]
+        );
+    }
+
+    /// A `<layer>` tween starts at the `now` of the frame presented before its tag, not at that frame's `clock`: behind
+    /// a picture load the frame latches `now` 17 ms after `clock`. A `<layer>` tag with no `time` keeps the `clock`.
+    #[test]
+    fn layer_tweens_start_at_the_last_frames_now() {
+        let pc = write(
+            "pc-layer-now.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":5000,"clock":4990,"now":3990}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":5020,"clock":5000,"now":4000}"#,
+                r#"{"ev":"tag","source":"log","text":"<layer id='03' scale='5' rotate='20'>"}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":5050,"clock":5020,"now":4037}"#,
+                r#"{"ev":"tag","source":"log","text":"<layer id='03' rotate='0' scale='1' time='150ms'>"}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":5060,"clock":5050,"now":4050}"#,
+                r#"{"ev":"dl_frame","frame":4,"ms":5080,"clock":5060,"now":4060}"#,
+            ],
+        );
+        let PcRun { calls, .. } = read_pc(&pc).unwrap_or_default();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| (call.name.as_str(), call.us))
+                .collect::<Vec<_>>(),
+            [
+                ("<layer id=03 rotate=20 scale=5>", 5_000_000),
+                ("<layer id=03 rotate=0 scale=1 time=150ms>", 5_037_000)
             ]
         );
     }
