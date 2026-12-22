@@ -59,7 +59,15 @@ In choice-4's trace, 33 changes follow a char layer with time 0.35 s (one, a `<l
 changes without a load stall are linear in the frame's `clock` over the tag's time. Stalled frames do not follow
 `clock` yet (chara-fade's fit-all.txt).
 
+## `<charclear>`: a leave
+
+The PC's handler (`0x65ed50`, chara-fade-4) takes `na` (none or empty: every character) and a time from `tm` in ms,
+else `time` in seconds, 0.5 s by default. It expands into one `<layerclear parent='chara' id='<na>' ...
+time='<t>s'>` per character (`0x65e100`, `0x65d670`), which `OL3D` runs as a change with no new picture: the screen
+shows the old at 1 - p. choice-4's one bare `<charclear>` fades its character over 500 ms. Marie keeps the leaving
+picture until its time ends, through its own slot, and `<layerwait>` waits for it.
+
 ## Not settled
 
 - Draw order among characters (the expansion's third `position` value: `c` 0, `l` 2, `r` 4) and among `cutin` layers.
-- Whether `<charclear>` fades.
+- The PC's load during a change or leave (marie starts fresh and shows the saved characters at once).
