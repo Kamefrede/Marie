@@ -299,8 +299,20 @@ pub struct State {
     pub unanswered: Option<Vec<u32>>,
     pub track: u32,
     pub effect_loop: bool,
-    /// Each character's own slot, by page x: see [`Natives::slots`].
-    pub slots: Vec<(String, i16)>,
+    /// Each character's record: see [`Natives::records`].
+    pub records: Vec<Record>,
+}
+
+/// What the PC's record of a character (array `0x8911b4`, made by `0x65bb70`) keeps between its `<char>`s.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Record {
+    pub name: String,
+    /// The character's own slot, by page x: the last a `<char pl>` or message 162 put it in (`0x65c9a0` sets the
+    /// record's `+0x14`). A `<char>` without `pl` goes back to it (`0x65c6c0`); none: the record's centre (-1).
+    pub slot: Option<i16>,
+    /// The last dress a `<char dr>` named (`0x65c880` sets `+0xc` only from a dress that is not empty). A `<char>`
+    /// without `dr` wears it (`0x6517cc`, `0x6596de`).
+    pub dress: Option<String>,
 }
 
 /// Message 162's slide: the character (`None` until message 158 names one), its slot, accel and time in ms.
@@ -402,10 +414,9 @@ pub struct Natives<'a> {
     pub standing: Standing,
     /// What the next `System_GetResult` outside a choice returns.
     pub result: u32,
-    /// Each character's own slot, by page x: the last a `<char pl>` or message 162 put it in (`0x65c9a0` sets the
-    /// record's `+0x14`). A `<char>` without `pl` goes back to it (`0x65c6c0`); a `<charclear>` or a `<cg>` keeps it,
-    /// only a new record forgets it (`0x65bb70` starts at -1: the record's centre), and a save keeps the records.
-    slots: Vec<(String, i16)>,
+    /// Each character's record. A `<charclear>` or a `<cg>` keeps it; only the game reset (`0x61ea00` ->
+    /// `0x65c230`) forgets it, and a save keeps the records (`0x65d570`).
+    records: Vec<Record>,
 }
 
 impl<'a> Natives<'a> {
@@ -427,7 +438,7 @@ impl<'a> Natives<'a> {
             slide: Slide::default(),
             standing: Standing::default(),
             result: 0,
-            slots: Vec::new(),
+            records: Vec::new(),
         }
     }
 
@@ -439,7 +450,7 @@ impl<'a> Natives<'a> {
             unanswered: self.unanswered.clone(),
             track: self.track,
             effect_loop: self.effect_loop,
-            slots: self.slots.clone(),
+            records: self.records.clone(),
         }
     }
 
@@ -449,7 +460,7 @@ impl<'a> Natives<'a> {
         self.unanswered = state.unanswered;
         self.track = state.track;
         self.effect_loop = state.effect_loop;
-        self.slots = state.slots;
+        self.records = state.records;
     }
 
     /// The natives of a fresh start, keeping the run's own: the picks not used yet and the unknown counts.
@@ -633,7 +644,7 @@ impl<'a> Natives<'a> {
     }
 
     /// `<char>`. Without `pl` the character goes back to its own slot (`0x65c6c0`), or stands where it stands (the
-    /// centre when it never stood). Into a slot another character stands in, the PC's handler (`0x65eb30`-`0x65ebc9`) first runs
+    /// centre when it never stood); without `dr` it wears its record's dress. Into a slot another character stands in, the PC's handler (`0x65eb30`-`0x65ebc9`) first runs
     /// `<charclear src='other' time='T'>` and `<wait time='T'>`, T `tm` in ms or else `time` in seconds (0.5 s by
     /// default), so the other fades out as this one fades in, and the script waits T.
     fn char(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) -> Option<Wait> {
@@ -654,14 +665,31 @@ impl<'a> Natives<'a> {
         };
         let ms = attr("tm").map_or(0, tag::millis);
         let wait = place.and_then(|x| self.clear_slot(name, x, attr("tm"), attr("time")));
+        let dress = self.dress(name, attr("dr"));
         self.commands.push(Command::Char {
             name: name.to_owned(),
-            dress: attr("dr").map(str::to_owned),
+            dress,
             expression: expression.to_owned(),
             place,
             ms,
         });
         wait
+    }
+
+    /// Character `name`'s record, made when it has none (`0x65c2b0`).
+    fn record(&mut self, name: &str) -> &mut Record {
+        let at = self
+            .records
+            .iter()
+            .position(|record| record.name == name)
+            .unwrap_or_else(|| {
+                self.records.push(Record {
+                    name: name.to_owned(),
+                    ..Record::default()
+                });
+                self.records.len() - 1
+            });
+        &mut self.records[at]
     }
 
     /// Keeps page x `x` as character `name`'s own slot.
@@ -672,18 +700,21 @@ impl<'a> Natives<'a> {
         else {
             return;
         };
-        match self.slots.iter_mut().find(|(kept, _)| kept == name) {
-            Some(kept) => kept.1 = slot,
-            None => self.slots.push((name.to_owned(), slot)),
-        }
+        self.record(name).slot = Some(slot);
     }
 
     /// The page x of character `name`'s own slot, if it has one.
-    fn slot_of(&self, name: &str) -> Option<f32> {
-        self.slots
-            .iter()
-            .find(|(kept, _)| kept == name)
-            .map(|&(_, slot)| f32::from(slot))
+    fn slot_of(&mut self, name: &str) -> Option<f32> {
+        self.record(name).slot.map(f32::from)
+    }
+
+    /// The dress character `name` wears: `dr`, kept as its record's, or else the record's.
+    fn dress(&mut self, name: &str, dr: Option<&str>) -> Option<String> {
+        let record = self.record(name);
+        if let Some(dress) = dr {
+            record.dress = Some(dress.to_owned());
+        }
+        record.dress.clone()
     }
 
     /// The other character standing at page x `x`, once the commands issued so far apply, leaves over `tm` or `time`.

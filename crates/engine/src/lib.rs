@@ -1542,9 +1542,9 @@ impl<'a> Engine<'a> {
                 self.natives.restore(natives::State {
                     track: 0,
                     effect_loop: false,
-                    // Assumed: the title's next start runs the PC's game reset (`0x61e990`), which drops every
-                    // character record (`0x65c230`) and so each one's slot.
-                    slots: Vec::new(),
+                    // Assumed: the title's next start runs the PC's game reset (`0x61ea00`), which drops every
+                    // character record (`0x65c230`): each one's slot and dress.
+                    records: Vec::new(),
                     ..self.natives.state()
                 });
                 // The PC's message 1000 (`0x61e3c0`) fades the music (`0x6269d0(0x1f4)`) and the `<se>` channel
@@ -2255,8 +2255,7 @@ impl<'a> Engine<'a> {
             return true;
         };
         let at = self.charas.iter().position(|chara| chara.name == *name);
-        let worn = at.map(|at| self.charas[at].dress.clone());
-        let Some(dress) = dress.clone().or(worn) else {
+        let Some(dress) = dress.clone() else {
             self.missing
                 .push((self.frame, format!("character {name}: no dress yet")));
             return true;

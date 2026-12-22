@@ -5,10 +5,10 @@
 //! Strings and lists carry a `u32` length, options a `0`/`1` byte. The screen is kept as the scene commands that build
 //! it, so a load asks the platform for its pictures by name like the script does.
 
-use natives::{ChoiceOption, Command, Curve};
+use natives::{ChoiceOption, Command, Curve, Record};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -43,10 +43,13 @@ impl Save {
         out.option(self.natives.unanswered.as_ref(), |out, list| out.u32s(list));
         out.u32(self.natives.track);
         out.0.push(u8::from(self.natives.effect_loop));
-        out.len(self.natives.slots.len());
-        for (name, x) in &self.natives.slots {
-            out.str(name);
-            out.0.extend_from_slice(&x.to_le_bytes());
+        out.len(self.natives.records.len());
+        for record in &self.natives.records {
+            out.str(&record.name);
+            out.option(record.slot.as_ref(), |out, x| {
+                out.0.extend_from_slice(&x.to_le_bytes());
+            });
+            out.option(record.dress.as_deref(), Writer::str);
         }
         out.u32s(&self.page);
         out.u32s(&self.reveal);
@@ -85,15 +88,19 @@ impl Save {
             unanswered: input.option(Reader::u32s)?,
             track: input.u32()?,
             effect_loop: input.flag()?,
-            slots: {
+            records: {
                 let count = input.u32()?;
                 (0..count)
                     .map(|_| {
-                        let name = input.str()?;
-                        let x = i16::from_le_bytes(
-                            input.take(2)?.try_into().map_err(|_| "short slot")?,
-                        );
-                        Ok((name, x))
+                        Ok(Record {
+                            name: input.str()?,
+                            slot: input.option(|input| {
+                                Ok(i16::from_le_bytes(
+                                    input.take(2)?.try_into().map_err(|_| "short slot")?,
+                                ))
+                            })?,
+                            dress: input.option(Reader::str)?,
+                        })
                     })
                     .collect::<Result<_, String>>()?
             },

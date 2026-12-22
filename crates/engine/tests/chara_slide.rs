@@ -392,3 +392,46 @@ fn a_save_keeps_each_characters_own_slot() {
     }
     assert_eq!(drawn(&last.unwrap()), [(A, edge(600.0))]);
 }
+
+/// A `<char>` without `dr` wears the dress its record keeps, the last a `dr` named (`0x65c880`), even after a
+/// `<charclear>` took the character off the screen (`0x6517cc`).
+#[test]
+fn a_character_without_a_dress_wears_its_last_after_a_clear() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<charclear na='a' tm='0'>"),
+        Step::Tag("<char na='a' ex='f' tm='0'>"),
+        Step::Tag("<wait time='1'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let shown = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(drawn(&shown), [(A, edge(600.0))]);
+}
+
+/// A save keeps each character's dress, as the PC's saves keep the character records (`0x65d570`).
+#[test]
+fn a_save_keeps_each_characters_dress() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<charclear na='a' tm='0'>"),
+        Step::Send(&[Arg::Int(0), Arg::Int(220)]),
+        Step::Tag("<char na='a' ex='f' tm='0'>"),
+        Step::Tag("<wait time='1'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut save = None;
+    while engine.frame < 30 && save.is_none() {
+        engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+        save = engine.save().ok();
+    }
+    let save = save.expect("a save at the key wait").to_bytes().unwrap();
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
+        .unwrap();
+    let mut last = None;
+    for _ in 0..20 {
+        last = Some(loaded.step(&mut Tags::default(), &mut Fixed).unwrap());
+    }
+    assert_eq!(drawn(&last.unwrap()), [(A, edge(600.0))]);
+}
