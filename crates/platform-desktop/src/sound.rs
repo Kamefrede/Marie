@@ -193,6 +193,9 @@ impl Sound {
         if music && path.is_some() && self.feeder.set_music_aside() {
             self.fading = self.bgm.take();
         }
+        if channel == Channel::Voice && path.is_some() && self.feeder.set_voice_aside() {
+            self.set_pending_aside(Channel::Voice, Channel::FadingVoice);
+        }
         if stop {
             self.feeder.fade_out(channel, fade);
             if music && self.feeder.closed(channel) {
@@ -270,12 +273,17 @@ impl Sound {
                 .feeder
                 .set_effect_aside(audio::millis_frames(cut_ms, RATE));
         if set_aside {
-            self.pending
-                .retain(|pending| pending.channel != Channel::FadingSe);
-            for pending in &mut self.pending {
-                if pending.channel == Channel::Se {
-                    pending.channel = Channel::FadingSe;
-                }
+            self.set_pending_aside(Channel::Se, Channel::FadingSe);
+        }
+    }
+
+    /// Follows the mixer's swap of `current` to `fading`: the sound left on `fading` goes, the one on `current`
+    /// moves there.
+    fn set_pending_aside(&mut self, current: Channel, fading: Channel) {
+        self.pending.retain(|pending| pending.channel != fading);
+        for pending in &mut self.pending {
+            if pending.channel == current {
+                pending.channel = fading;
             }
         }
     }

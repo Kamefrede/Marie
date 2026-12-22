@@ -326,14 +326,14 @@ impl Decoder {
                 return Ok(());
             }
         };
-        if channel == Channel::Bgm && path.is_some() && self.feeder.set_music_aside() {
-            for stream in &mut self.streams {
-                stream.channel = match stream.channel {
-                    Channel::Bgm => Channel::FadingBgm,
-                    Channel::FadingBgm => Channel::Bgm,
-                    other => other,
-                };
-            }
+        let set_aside = path.is_some()
+            && match channel {
+                Channel::Bgm => self.feeder.set_music_aside(),
+                Channel::Voice => self.feeder.set_voice_aside(),
+                _ => false,
+            };
+        if set_aside {
+            self.swap_streams(channel);
         }
         match volume {
             Some(volume) if rises => self.feeder.rise(channel, volume, fade),
@@ -387,12 +387,23 @@ impl Decoder {
                 .feeder
                 .set_effect_aside(audio::millis_frames(cut_ms, RATE));
         if set_aside {
-            for stream in &mut self.streams {
-                stream.channel = match stream.channel {
-                    Channel::Se => Channel::FadingSe,
-                    Channel::FadingSe => Channel::Se,
-                    other => other,
-                };
+            self.swap_streams(Channel::Se);
+        }
+    }
+
+    /// Follows the mixer's swap of `current` with its fading lane: the streams trade channels, so the set-aside
+    /// file decodes on under the fade and the new file reuses the other stream's tables.
+    fn swap_streams(&mut self, current: Channel) {
+        let fading = match current {
+            Channel::Bgm => Channel::FadingBgm,
+            Channel::Se => Channel::FadingSe,
+            _ => Channel::FadingVoice,
+        };
+        for stream in &mut self.streams {
+            if stream.channel == current {
+                stream.channel = fading;
+            } else if stream.channel == fading {
+                stream.channel = current;
             }
         }
     }
