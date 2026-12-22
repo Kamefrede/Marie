@@ -285,6 +285,10 @@ impl FileScreen {
         let pages = Self::pages(self.mode);
         let command = match picked {
             Target::Prev => return (None, Some((self.page + pages - 1) % pages)),
+            // The PC's next arrow does nothing on Load's auto page, the last (files-12, run 1 of files-11).
+            Target::Next if self.mode == Mode::Load && self.page + 1 == pages => {
+                return (None, None);
+            }
             Target::Next => return (None, Some((self.page + 1) % pages)),
             Target::Page(page) => return (None, Some(page)),
             Target::Back => Command::Back,
@@ -482,8 +486,10 @@ impl FileScreen {
             let Paint::Picture(href) = each.paint else {
                 continue;
             };
-            // The PC draws neither the quick nor the auto page's button at rest (screens-9, frame 2140); why is unread.
-            if href == CURSOR || href.contains("page_quick") || href.contains("page_auto") {
+            // Save draws neither the quick nor the auto page's tab (screens-9, frame 2140). Load loads both at its
+            // open and the lit one's `_c` picture on turning to its page (files-11 run 1, frames 2331, 2444, 2606).
+            let tab = href.contains("page_quick") || href.contains("page_auto");
+            if href == CURSOR || (tab && self.mode == Mode::Save) {
                 continue;
             }
             if let Some(found) = picture(href) {
@@ -764,6 +770,7 @@ mod tests {
         <ui:button tabstop='' id='pagenext_btn' x='1214' y='380' width='42' height='62' off='#n'/>
         <ui:button tabstop='' id='pageprev_btn' x='25' y='380' width='42' height='62' off='#p'/>
         <ui:button tabstop='' id='back_btn' x='944' y='673' width='284' height='47' off='#b'/>
+        <image id='q' x='4' y='673' width='214' height='47' xlink:href='./page_quick_c.png'/>
         <ui:button id='page_quick_opt' tabstop='' x='4' y='673' width='214' height='47' on='#q'/>
         <ui:button id='page_auto_opt' tabstop='' x='224' y='673' width='214' height='47' on='#a'/>
         </g></svg>";
@@ -955,7 +962,7 @@ mod tests {
             vec![State::Empty, filled()],
             &mut Svg::default(),
         );
-        assert_eq!(load.input(3, Input::PageNext).1, Some(0));
+        assert_eq!(load.input(3, Input::PageNext).1, None);
         load.input(3, Input::Forward);
         load.input(4, Input::Confirm);
         let auto_2 = Slot {
@@ -1039,6 +1046,18 @@ mod tests {
         assert_eq!(pictures.uploads, 1, "a thumbnail uploads once a page");
         file.show(time, 1, Vec::new(), &mut pictures);
         assert_eq!(pictures.freed, [TextureId(101)]);
+    }
+
+    /// Load draws its lit quick tab on the quick page (files-11 run 1, frame 2444); Save draws no tab.
+    #[test]
+    fn load_draws_the_lit_quick_tab_and_save_no_tab() {
+        let drawn = |mode, page| {
+            let mut file = screen(mode);
+            let mut pictures = Svg::default();
+            file.show(0, page, Vec::new(), &mut pictures);
+            file.draw(0, 0, &mut pictures, &mut Vec::new()).len()
+        };
+        assert_eq!(drawn(Mode::Load, QUICK_PAGE), drawn(Mode::Save, 0) + 1);
     }
 
     /// Slot numbers on every slot, a date on the filled one, a mark on the unreadable one.
