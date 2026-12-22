@@ -15,7 +15,9 @@ use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
+mod blur;
 mod resample;
+pub use blur::blur;
 use resample::Resampler;
 
 /// The size of a decoded picture. Its pixels are RGBA8, rows packed, `width * 4` bytes per row.
