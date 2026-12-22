@@ -734,8 +734,8 @@ The saver: `i saveConfig` at `0x766928`, **unread**.
 | `window_vol` | slider 100,469 | 0-100, 10 | `0x88bfd0` | `MessageOpacity` int | `malie.ini` `MessageOpacity` (70 as shipped), else 80 | built (dialog-21): the message window's frame art (plate, name plate, frame) takes it over 100 at the next draw by `0x6201c0` (getter `0x629550`); the page text and the choice's options do not (choice-opacity: options at alpha 1) |
 | `openface` | option `yes` 101, `no` 352, y 581 | | `0x88bfe4` | `OpenFace` bool | `malie.ini` `OpenFace` (`TRUE`) gives 1 | no |
 | `autovoice` | option `yes` 696, `no` 947, y 221 | | `0x88c010` | `IsAutoMSG` bool | 1 | no |
-| `skip` | option `readonly` 696, `all` 862, `auto` 1027, y 341, 158 wide | | `0x88bfec` | `SkipMode` string: `all` 1, `auto` 2, else 0 | 0 (`readonly`) | no |
-| `skspeed` | option `normal` 696, `high` 947, y 461 | | `0x88c01c` | `SkipSpeedHigh` bool | 0 (normal) | no |
+| `skip` | option `readonly` 696, `all` 862, `auto` 1027, y 341, 158 wide | | `0x88bfec` | `SkipMode` string: `all` 1, `auto` 2, else 0 | 0 (`readonly`) | `all` built (dialog-21): skip passes unread text; `0x629720` returns `SkipMode != 1`, read at `0x506782` for a menu check; what `auto` does: **unread**, ours stops as `readonly` |
+| `skspeed` | option `normal` 696, `high` 947, y 461 | | `0x88c01c` | `SkipSpeedHigh` bool | 0 (normal) | no. Getter `0x629700`, read by the frame loop at `0x53e2a0` and `0x53e2e7`: when it is 0 the loop calls `0x53eaa0` (unread; most likely the frame's present or its wait), when 1 it skips that call, so high skip runs frames without it. Its effect on a skip's pace: **unmeasured** |
 | `readcolor` | option `yes` 696, `no` 947, y 581 | | `0x88bfd4` | `EnableReadColor` bool | 0 (no) | no |
 
 **Sound page (`sound.svg`)**: seven sliders 0-100, step 10, knob `bar` 36, five test buttons and one option. Each channel is a key in the

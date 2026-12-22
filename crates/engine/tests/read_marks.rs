@@ -172,3 +172,20 @@ fn a_press_stops_the_skip() {
     assert_eq!(engine.page, at_press, "no page turned after the press");
     assert_ne!(engine.page, [7, 8, 9], "the read page 8 waits for a click");
 }
+
+/// Config's skip `all` passes unread pages too, and the setting stands at the next boot.
+#[test]
+fn skip_mode_all_turns_unread_pages_too() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let mut first = boot(&exec, &mut store);
+    first.set_config("SkipMode", "all".to_owned());
+    first.store_system(&mut store).unwrap();
+
+    let mut engine = boot(&exec, &mut store);
+    assert_eq!(engine.read_mark(), None, "nothing read");
+    engine.skip.held = true;
+    steps(&mut engine, 30);
+    assert_eq!(engine.page, [7, 8, 9], "the unread pages turned");
+    assert!(engine.skip.on);
+}
