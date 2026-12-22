@@ -26,6 +26,15 @@ pub const ATLAS_SIZE: u32 = 256;
 pub const GLYPHS_AHEAD: usize = 4;
 /// The baseline below a line's top. The PC's ink boxes hang off it.
 pub const BASELINE: i32 = 22;
+/// The name plate's sizes, [`FONT_SIZE`]'s whatever message 105 sets the page to.
+///
+/// choice-4 run 1, PC seq 473640-473683: the page at 15, 18 px, the plate at 20, 25 px, its glyphs 25 px against the
+/// page's 19.
+pub const PLATE: Sizes = Sizes {
+    layout_ppem: LAYOUT_PPEM,
+    draw_ppem: DRAW_PPEM,
+    baseline: BASELINE,
+};
 /// The glyphs [`Window::new`] typesets once at boot: hiragana, katakana, a kanji and a Latin letter, which every
 /// Japanese font maps.
 const WARM_CODES: [u32; 4] = [0x3042, 0x30A2, 0x6F22, 0x0041];
@@ -353,6 +362,8 @@ pub struct Record {
     pub code: u32,
     pub pen: [i32; 4],
     pub ink: [i32; 4],
+    /// The pixel size its glyph is drawn at.
+    pub draw_ppem: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,15 +375,22 @@ pub enum Error {
     AtlasFull,
 }
 
+/// A font's sizes: the layout font's and the glyph bitmaps' in pixels, and the baseline below a pen box's top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sizes {
+    pub layout_ppem: u32,
+    pub draw_ppem: u32,
+    pub baseline: i32,
+}
+
 /// Lays pages out on the layout font and draws them from a glyph atlas whose bitmaps are rasterised at the draw size.
 pub struct Typesetter {
     face: glyph::Face,
-    layout_ppem: u32,
-    draw_ppem: u32,
-    /// The baseline below a pen box's top.
-    baseline: i32,
-    /// Pen width and ink box `[left, top, right, bottom]` from the pen origin on the baseline, per code point.
-    metrics: HashMap<u32, (i32, [i32; 4])>,
+    /// The page's sizes.
+    sizes: Sizes,
+    /// Pen width and ink box `[left, top, right, bottom]` from the pen origin on the baseline, per layout size and
+    /// code point.
+    metrics: HashMap<(u32, u32), (i32, [i32; 4])>,
     pub atlas: glyph::Atlas,
 }
 
@@ -387,9 +405,11 @@ impl Typesetter {
     ) -> Result<Self, Error> {
         Ok(Self {
             face: glyph::Face::new(font).map_err(Error::Glyph)?,
-            layout_ppem,
-            draw_ppem,
-            baseline: BASELINE,
+            sizes: Sizes {
+                layout_ppem,
+                draw_ppem,
+                baseline: BASELINE,
+            },
             metrics: HashMap::new(),
             atlas: glyph::Atlas::new(atlas_size),
         })
@@ -398,12 +418,12 @@ impl Typesetter {
     /// Pen width and ink box of `code` at the layout size, as the PC's measure (`0x50cbf0`) and ink box (`0x50d3b0`)
     /// round FreeType's unhinted metrics. The PC's slot holds the font's `hmtx` side bearing, unscaled, as its
     /// `horiBearingX` (66 of 66 glyphs logged at `0x50d3b0`), so the box's left reads font units as 26.6 pixels.
-    fn metrics(&mut self, code: u32) -> Result<(i32, [i32; 4]), Error> {
-        if let Some(&metrics) = self.metrics.get(&code) {
+    fn metrics(&mut self, code: u32, layout_ppem: u32) -> Result<(i32, [i32; 4]), Error> {
+        if let Some(&metrics) = self.metrics.get(&(layout_ppem, code)) {
             return Ok(metrics);
         }
         self.face
-            .set_pixel_size(self.layout_ppem)
+            .set_pixel_size(layout_ppem)
             .map_err(Error::Glyph)?;
         let loaded = self.face.load(code).map_err(Error::Glyph)?;
         let bearing_x = i32::from(loaded.side_bearing);
@@ -414,7 +434,7 @@ impl Typesetter {
             (loaded.height - loaded.bearing_y + 63) >> 6,
         ];
         let metrics = ((loaded.advance + 63) >> 6, ink);
-        self.metrics.insert(code, metrics);
+        self.metrics.insert((layout_ppem, code), metrics);
         Ok(metrics)
     }
 
@@ -424,15 +444,16 @@ impl Typesetter {
     /// empties the atlas. Returns whether the size changed.
     pub fn set_font_size(&mut self, size: u32) -> bool {
         let layout_ppem = size * 5 / 4;
-        if layout_ppem == self.layout_ppem {
+        if layout_ppem == self.sizes.layout_ppem {
             return false;
         }
         let (ascender, units_per_em) = self.face.ascender();
-        self.layout_ppem = layout_ppem;
-        self.draw_ppem = (size * 15).div_ceil(16);
-        self.baseline =
-            i32::from(ascender) * layout_ppem.cast_signed() / i32::from(units_per_em.max(1));
-        self.metrics.clear();
+        self.sizes = Sizes {
+            layout_ppem,
+            draw_ppem: (size * 15).div_ceil(16),
+            baseline: i32::from(ascender) * layout_ppem.cast_signed()
+                / i32::from(units_per_em.max(1)),
+        };
         self.atlas.clear();
         true
     }
@@ -447,27 +468,43 @@ impl Typesetter {
         frame: Frame,
         align: Align,
     ) -> Result<Vec<Record>, Error> {
+        self.page_at(items, frame, align, self.sizes)
+    }
+
+    /// [`Typesetter::page`] at `sizes` in place of the page's.
+    ///
+    /// # Errors
+    /// When a character has no glyph.
+    pub fn page_at(
+        &mut self,
+        items: &[Item],
+        frame: Frame,
+        align: Align,
+        sizes: Sizes,
+    ) -> Result<Vec<Record>, Error> {
         for item in items {
             if let Item::Char(code) = *item {
-                self.metrics(code)?;
+                self.metrics(code, sizes.layout_ppem)?;
             }
         }
         let frame = Frame {
-            line_height: self.layout_ppem.cast_signed(),
+            line_height: sizes.layout_ppem.cast_signed(),
             ..frame
         };
         let placed = layout(items, frame, align, |code| {
-            self.metrics.get(&code).map_or(0, |metrics| metrics.0)
+            self.metrics
+                .get(&(sizes.layout_ppem, code))
+                .map_or(0, |metrics| metrics.0)
         });
         Ok(placed
             .iter()
             .map(|place| {
                 let [ink_left, ink_top, ink_right, ink_bottom] = self
                     .metrics
-                    .get(&place.code)
+                    .get(&(sizes.layout_ppem, place.code))
                     .map_or([0, -1, 0, 0], |metrics| metrics.1);
                 let [left, top, ..] = place.pen;
-                let baseline = top + self.baseline;
+                let baseline = top + sizes.baseline;
                 Record {
                     code: place.code,
                     pen: place.pen,
@@ -477,6 +514,7 @@ impl Typesetter {
                         left + ink_right,
                         baseline + ink_bottom,
                     ],
+                    draw_ppem: sizes.draw_ppem,
                 }
             })
             .collect())
@@ -511,7 +549,7 @@ impl Typesetter {
         Ok(inked
             .iter()
             .filter_map(|record| {
-                let slot = self.atlas.get(record.code)?;
+                let slot = self.atlas.get(key(record))?;
                 let [left, top, right, bottom] = record.ink;
                 Some(Quad {
                     source: Source::Texture(texture),
@@ -539,7 +577,7 @@ impl Typesetter {
     /// Rasterises and packs every record's glyph not yet in the atlas. False when the atlas filled up.
     fn pack(&mut self, records: &[&Record]) -> Result<bool, Error> {
         for record in records {
-            if self.atlas.get(record.code).is_none() && !self.rasterise(record.code)? {
+            if self.atlas.get(key(record)).is_none() && !self.rasterise(key(record))? {
                 return Ok(false);
             }
         }
@@ -561,14 +599,18 @@ impl Typesetter {
             if done == budget {
                 break;
             }
-            if self.atlas.get(code).is_some() {
+            let key = glyph::Key {
+                code,
+                ppem: self.sizes.draw_ppem,
+            };
+            if self.atlas.get(key).is_some() {
                 continue;
             }
-            let [left, top, right, bottom] = self.metrics(code)?.1;
+            let [left, top, right, bottom] = self.metrics(code, self.sizes.layout_ppem)?.1;
             if right <= left || bottom <= top {
                 continue;
             }
-            if !self.rasterise(code)? {
+            if !self.rasterise(key)? {
                 break;
             }
             done += 1;
@@ -576,14 +618,22 @@ impl Typesetter {
         Ok(done)
     }
 
-    /// Rasterises `code` at the draw size into the atlas. False when it does not fit.
-    fn rasterise(&mut self, code: u32) -> Result<bool, Error> {
-        self.face
-            .set_pixel_size(self.draw_ppem)
-            .map_err(Error::Glyph)?;
-        let loaded = self.face.load(code).map_err(Error::Glyph)?;
-        let bitmap = glyph::raster::render(&loaded.outline()).map_err(|_| Error::Raster(code))?;
-        Ok(self.atlas.insert(code, &bitmap).is_some())
+    /// Rasterises `key`'s code at its size into the atlas. False when it does not fit.
+    fn rasterise(&mut self, key: glyph::Key) -> Result<bool, Error> {
+        self.face.set_pixel_size(key.ppem).map_err(Error::Glyph)?;
+        let loaded = self.face.load(key.code).map_err(Error::Glyph)?;
+        let bitmap =
+            glyph::raster::render(&loaded.outline()).map_err(|_| Error::Raster(key.code))?;
+        Ok(self.atlas.insert(key, &bitmap).is_some())
+    }
+}
+
+/// Where `record`'s glyph lies in a [`Typesetter`]'s atlas.
+#[must_use]
+pub const fn key(record: &Record) -> glyph::Key {
+    glyph::Key {
+        code: record.code,
+        ppem: record.draw_ppem,
     }
 }
 
@@ -695,7 +745,8 @@ impl Window {
     }
 
     /// Lays out the speaker `name` in the name box `frame`, the block centred in its width: the PC's block sat at the
-    /// box's middle for the one name width recorder-wine-14 saw, so centring is **assumed**.
+    /// box's middle for the one name width recorder-wine-14 saw, so centring is **assumed**. The plate keeps
+    /// [`PLATE`]'s sizes whatever message 105 sets the page to.
     ///
     /// # Errors
     /// When a character has no glyph.
@@ -703,7 +754,7 @@ impl Window {
         let items: Vec<Item> = name.chars().map(|c| Item::Char(u32::from(c))).collect();
         let mut records = self
             .typesetter
-            .page(&items, frame, Align::Top)
+            .page_at(&items, frame, Align::Top, PLATE)
             .map_err(|error| format!("name plate: {error:?}"))?;
         let right = records.iter().map(|record| record.pen[2]).max();
         let width = right.map_or(0, |right| right - frame.left);
@@ -1169,8 +1220,8 @@ mod tests {
             (
                 last[1] - first[1],
                 first[3] - first[1],
-                typesetter.baseline,
-                typesetter.draw_ppem,
+                typesetter.sizes.baseline,
+                typesetter.sizes.draw_ppem,
             )
         };
         assert_eq!(lines(&mut typesetter), (37, 25, BASELINE, DRAW_PPEM));
@@ -1178,6 +1229,58 @@ mod tests {
         assert_eq!(lines(&mut typesetter), (27, 18, 15, 15));
         assert!(typesetter.set_font_size(FONT_SIZE));
         assert_eq!(lines(&mut typesetter), (37, 25, BASELINE, DRAW_PPEM));
+    }
+
+    /// Holds nothing: [`Window`]'s layout never draws.
+    struct NoRenderer;
+
+    impl gfx::Renderer for NoRenderer {
+        type Error = ();
+
+        fn upload(&mut self, _: u32, _: u32, _: &[u8]) -> Result<TextureId, ()> {
+            Ok(TextureId(0))
+        }
+
+        fn update(&mut self, _: TextureId, _: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn submit(&mut self, _: &gfx::DrawList) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn read_frame(&mut self) -> Result<Vec<u8>, ()> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// The PC at message 105(15) (choice-4 run 1, seq 473625-473682): the page's lines 18 px on 19 px bitmaps at
+    /// 1280x720, the plate's 25 px on 25 px bitmaps, as at size 20. Needs `MARIE_GLYPH_FONT`, as above.
+    #[test]
+    fn the_name_plate_stays_at_font_size_20_when_message_105_shrinks_the_page() {
+        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
+            eprintln!("skipped: set MARIE_GLYPH_FONT to lay the plate out beside a size-15 page");
+            return;
+        };
+        let font = std::fs::read(font).expect("the font reads");
+        let mut window =
+            Window::new(font.into(), [0.0; 2], &mut NoRenderer).expect("the window opens");
+        window.set_font_size(15);
+        let heights = |records: &[Record]| {
+            records
+                .iter()
+                .map(|record| (record.pen[3] - record.pen[1], record.draw_ppem))
+                .collect::<Vec<_>>()
+        };
+        let page = window
+            .typesetter
+            .page(&chars("ab"), MESSAGE, Align::Top)
+            .expect("a page");
+        let plate = window
+            .name_records("ab", Frame::from_box([203, 444, 290, 27]))
+            .expect("a plate");
+        assert_eq!(heights(&page), [(18, 15); 2]);
+        assert_eq!(heights(&plate), [(LAYOUT_PPEM.cast_signed(), DRAW_PPEM); 2]);
     }
 
     #[test]

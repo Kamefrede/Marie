@@ -11,5 +11,5 @@ mod atlas;
 mod face;
 pub mod raster;
 
-pub use atlas::{Atlas, Slot};
+pub use atlas::{Atlas, Key, Slot};
 pub use face::{Error, Face, Glyph};

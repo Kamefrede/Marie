@@ -1254,7 +1254,7 @@ impl TextLog {
             .flat_map(|(texture, atlas)| {
                 atlas
                     .slots()
-                    .map(move |(code, slot)| ((texture, [slot.x, slot.y]), code))
+                    .map(move |(key, slot)| ((texture, [slot.x, slot.y]), key.code))
             })
             .collect()
     }
@@ -1279,7 +1279,7 @@ impl TextLog {
     ) -> Result<(), String> {
         let records = self.window.records(exec, messages, align, frame)?;
         self.pages += 1;
-        self.write_page(self.pages, &records, frame)?;
+        self.write_page(self.pages, &records, frame, self.font_size)?;
         for line in self.reveal.finish(self.pages, records.len()) {
             writeln!(self.out, "{line}").map_err(|error| error.to_string())?;
         }
@@ -1296,12 +1296,18 @@ impl TextLog {
             return Ok(());
         }
         let records = self.window.name_records(name, frame)?;
-        self.write_page(self.pages, &records, frame)?;
+        self.write_page(self.pages, &records, frame, scene::text::FONT_SIZE)?;
         self.logged_name = Some(name.to_owned());
         Ok(())
     }
 
-    fn write_page(&mut self, page: u32, records: &[Record], frame: Frame) -> Result<(), String> {
+    fn write_page(
+        &mut self,
+        page: u32,
+        records: &[Record],
+        frame: Frame,
+        font_size: u32,
+    ) -> Result<(), String> {
         let glyphs: Vec<String> = records
             .iter()
             .map(|record| {
@@ -1309,7 +1315,7 @@ impl TextLog {
                 let [ink_left, ink_top, ink_right, ink_bottom] = record.ink;
                 format!(
                     "[{},{left},{top},{right},{bottom},{ink_left},{ink_top},{ink_right},{ink_bottom},{}]",
-                    record.code, self.font_size
+                    record.code, font_size
                 )
             })
             .collect();
@@ -1364,7 +1370,7 @@ impl TextLog {
             return Ok(window_quads);
         }
         for (index, record) in self.window.records.iter().enumerate() {
-            let Some(slot) = self.window.typesetter.atlas.get(record.code) else {
+            let Some(slot) = self.window.typesetter.atlas.get(scene::text::key(record)) else {
                 continue;
             };
             if record.ink[2] <= record.ink[0] || record.ink[3] <= record.ink[1] {

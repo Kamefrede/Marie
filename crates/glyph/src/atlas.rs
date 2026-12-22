@@ -19,10 +19,17 @@ pub struct Slot {
     pub height: u32,
 }
 
+/// A glyph as the atlas holds it: a code point rasterised at a pixel size, so one atlas can hold a code at two sizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub code: u32,
+    pub ppem: u32,
+}
+
 pub struct Atlas {
     size: u32,
     rgba: Vec<u8>,
-    slots: HashMap<u32, Slot>,
+    slots: HashMap<Key, Slot>,
     shelf_top: u32,
     shelf_height: u32,
     pen: u32,
@@ -56,18 +63,18 @@ impl Atlas {
     }
 
     #[must_use]
-    pub fn get(&self, code: u32) -> Option<Slot> {
-        self.slots.get(&code).copied()
+    pub fn get(&self, key: Key) -> Option<Slot> {
+        self.slots.get(&key).copied()
     }
 
-    /// Every packed glyph's code point and slot.
-    pub fn slots(&self) -> impl Iterator<Item = (u32, Slot)> + '_ {
-        self.slots.iter().map(|(&code, &slot)| (code, slot))
+    /// Every packed glyph's key and slot.
+    pub fn slots(&self) -> impl Iterator<Item = (Key, Slot)> + '_ {
+        self.slots.iter().map(|(&key, &slot)| (key, slot))
     }
 
-    /// Packs `code`'s bitmap, or returns `None` when the atlas has no room left for it.
-    pub fn insert(&mut self, code: u32, bitmap: &Bitmap) -> Option<Slot> {
-        if let Some(slot) = self.get(code) {
+    /// Packs `key`'s bitmap, or returns `None` when the atlas has no room left for it.
+    pub fn insert(&mut self, key: Key, bitmap: &Bitmap) -> Option<Slot> {
+        if let Some(slot) = self.get(key) {
             return Some(slot);
         }
         let (width, height) = (bitmap.width, bitmap.rows);
@@ -101,7 +108,7 @@ impl Atlas {
         }
         self.pen += width + GAP;
         self.shelf_height = self.shelf_height.max(height);
-        self.slots.insert(code, slot);
+        self.slots.insert(key, slot);
         self.dirty = true;
         Some(slot)
     }
@@ -144,25 +151,29 @@ mod tests {
         }
     }
 
+    const fn key(code: u32) -> Key {
+        Key { code, ppem: 19 }
+    }
+
     #[test]
     fn glyphs_pack_in_shelves_until_the_atlas_is_full() {
         let mut atlas = Atlas::new(8);
-        let first = atlas.insert(1, &bitmap(3, 2));
-        let second = atlas.insert(2, &bitmap(3, 3));
-        let third = atlas.insert(3, &bitmap(3, 2));
+        let first = atlas.insert(key(1), &bitmap(3, 2));
+        let second = atlas.insert(key(2), &bitmap(3, 3));
+        let third = atlas.insert(key(3), &bitmap(3, 2));
         assert_eq!(first.map(|slot| [slot.x, slot.y]), Some([0, 0]));
         assert_eq!(second.map(|slot| [slot.x, slot.y]), Some([4, 0]));
         assert_eq!(third.map(|slot| [slot.x, slot.y]), Some([0, 4]));
-        assert_eq!(atlas.insert(4, &bitmap(8, 2)), None);
+        assert_eq!(atlas.insert(key(4), &bitmap(8, 2)), None);
         // Texel (5, 1) is the second glyph's fourth coverage value.
         assert_eq!(
             atlas.rgba()[(8 + 5) * 4..(8 + 5) * 4 + 4],
             [255, 255, 255, 5]
         );
         atlas.clear();
-        assert_eq!(atlas.get(1), None);
+        assert_eq!(atlas.get(key(1)), None);
         assert_eq!(
-            atlas.insert(4, &bitmap(8, 2)).map(|slot| slot.width),
+            atlas.insert(key(4), &bitmap(8, 2)).map(|slot| slot.width),
             Some(8)
         );
     }
