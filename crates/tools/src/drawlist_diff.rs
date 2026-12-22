@@ -125,6 +125,9 @@ struct Quad {
 struct MaskSweep {
     file: Option<String>,
     sweep: i16,
+    /// Marie's engine frame whose recorded capture pass names `file`. None on the PC, and on a marie draw whose
+    /// change's capture is not in the list ([`forget_stale_masks`]): its mask is unknown.
+    captured: Option<u64>,
 }
 
 /// marie's `dl_quad.picture`: a tile's shown texels in its picture, left, top, right, bottom, the picture's width and
@@ -1004,6 +1007,7 @@ fn pc_mask(draw: &Value, pictures: &BTreeMap<String, String>) -> Option<MaskSwee
     Some(MaskSweep {
         file,
         sweep: sign * byte,
+        captured: None,
     })
 }
 
@@ -1425,7 +1429,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
     let mut quads: Vec<Value> = Vec::new();
     let mut clears: Vec<Quad> = Vec::new();
     // A capture keeps the mask its pass drew, while marie records only some frames: each slot's last pass names it.
-    let mut capture_masks: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut capture_masks: BTreeMap<String, (u64, Option<String>)> = BTreeMap::new();
     for event in read_lines(path)? {
         match event["ev"].as_str() {
             Some("dl_quad") => quads.push(event),
@@ -1452,7 +1456,8 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                 let mut drawn: Vec<Value> = std::mem::take(&mut quads);
                 drawn.sort_by_key(|quad| quad["order"].as_i64());
                 let mut slots: BTreeMap<String, Vec<Quad>> = BTreeMap::new();
-                note_capture_masks(&drawn, &mut capture_masks);
+                let engine_frame = event["frame"].as_u64().unwrap_or(0);
+                note_capture_masks(&drawn, engine_frame, &mut capture_masks);
                 for (index, quad) in drawn.iter().enumerate() {
                     let target = quad["target"].as_str().unwrap_or("");
                     if crossfade_slot(target) {
@@ -1523,8 +1528,12 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
     Ok(frames)
 }
 
-/// Records, for each capture slot a frame paints, the mask its pass draws there, or none.
-fn note_capture_masks(drawn: &[Value], capture_masks: &mut BTreeMap<String, Option<String>>) {
+/// Records, for each capture slot a frame paints, the engine frame and the mask its pass draws there, or none.
+fn note_capture_masks(
+    drawn: &[Value],
+    engine_frame: u64,
+    capture_masks: &mut BTreeMap<String, (u64, Option<String>)>,
+) {
     let painted: BTreeSet<&str> = drawn
         .iter()
         .filter_map(|quad| quad["target"].as_str())
@@ -1536,7 +1545,7 @@ fn note_capture_masks(drawn: &[Value], capture_masks: &mut BTreeMap<String, Opti
                 .then(|| quad["texture"].as_str()?.strip_prefix("mask:"))
                 .flatten()
         });
-        capture_masks.insert(target.to_owned(), mask.map(str::to_owned));
+        capture_masks.insert(target.to_owned(), (engine_frame, mask.map(str::to_owned)));
     }
 }
 
@@ -1568,17 +1577,59 @@ fn marie_quad(quad: &Value) -> Quad {
 }
 
 /// A marie masked change draw's sweep, from its program `["mask_weight", sweep]` or `["mask", sweep]`, and the mask
-/// its capture slot's last pass drew.
-fn marie_mask(quad: &Value, capture_masks: &BTreeMap<String, Option<String>>) -> Option<MaskSweep> {
+/// its capture slot's last recorded pass drew.
+fn marie_mask(
+    quad: &Value,
+    capture_masks: &BTreeMap<String, (u64, Option<String>)>,
+) -> Option<MaskSweep> {
     let program = &quad["program"];
     if !matches!(program[0].as_str(), Some("mask_weight" | "mask")) {
         return None;
     }
     let sweep = i16::try_from(program[1].as_i64()?).ok()?;
-    let file = quad["texture"]
+    let (captured, file) = quad["texture"]
         .as_str()
-        .and_then(|slot| capture_masks.get(slot).cloned().flatten());
-    Some(MaskSweep { file, sweep })
+        .and_then(|slot| capture_masks.get(slot).cloned())
+        .map_or((None, None), |(frame, file)| (Some(frame), file));
+    Some(MaskSweep {
+        file,
+        sweep,
+        captured,
+    })
+}
+
+/// Marie records only the requested times, so a change's capture frame is in the list only when a time falls in it.
+/// A masked draw whose slot's last recorded capture is older than a change marie's trace started at or before the
+/// draw (`changes`, the engine frames of its `sweep` events) names an earlier change's mask: it becomes unknown.
+fn forget_stale_masks(frames: &mut [Frame], changes: &[u64]) {
+    for frame in frames {
+        let us = frame.us;
+        for mask in frame.quads.iter_mut().filter_map(|quad| quad.mask.as_mut()) {
+            let Some(captured) = mask.captured else {
+                continue;
+            };
+            let later_change = changes.iter().any(|&change| {
+                change > captured
+                    && i64::try_from(engine::frame_time(change)).is_ok_and(|start| start <= us)
+            });
+            if later_change {
+                mask.file = None;
+                mask.captured = None;
+            }
+        }
+    }
+}
+
+/// The engine frames of the scene changes in marie's trace: its `sweep` events' `f`.
+fn read_marie_changes(path: &Path) -> Result<Vec<u64>, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["k"].as_str() == Some("sweep"))
+        .filter_map(|event| event["f"].as_u64())
+        .collect())
 }
 
 /// Marie's `dl_quad.corners`, in [`Quad::corners`]'s order.
@@ -2423,11 +2474,16 @@ fn compare_masks(pc: Option<&MaskSweep>, marie: Option<&MaskSweep>) -> Vec<(Fiel
                     ),
                 ));
             }
-            if a.file != b.file {
+            let marie_file = if b.captured.is_some() {
+                b.file.clone().unwrap_or_else(|| "?".to_owned())
+            } else {
+                "unknown".to_owned()
+            };
+            if b.captured.is_none() || a.file != b.file {
                 let name = |file: &Option<String>| file.clone().unwrap_or_else(|| "?".to_owned());
                 out.push((
                     Field::Other,
-                    format!("mask {} vs PC {}", name(&b.file), name(&a.file)),
+                    format!("mask {marie_file} vs PC {}", name(&a.file)),
                 ));
             }
         }
@@ -2994,6 +3050,7 @@ fn load(
         Some(trace) => {
             let (marie_start, marie_calls) = read_marie_calls(trace)?;
             same_start((&pc_start, pc_path), (&marie_start, trace), partial)?;
+            forget_stale_masks(&mut marie, &read_marie_changes(trace)?);
             anchors(&pc_calls, &marie_calls)
         }
         None => Vec::new(),
@@ -3584,17 +3641,70 @@ mod tests {
         let sweeps = |frame: &Frame| -> Vec<Option<MaskSweep>> {
             frame.quads.iter().map(|quad| quad.mask.clone()).collect()
         };
-        let mask4 = |sweep| {
+        let mask4 = |sweep, captured| {
             Some(MaskSweep {
                 file: Some("data/picture/mask/mask4.png".to_owned()),
                 sweep,
+                captured,
             })
         };
-        assert_eq!(sweeps(&pc_frames[0]), [None, mask4(247), mask4(247)]);
-        assert_eq!(sweeps(&marie_frames[1]), [None, mask4(247), mask4(240)]);
+        assert_eq!(
+            sweeps(&pc_frames[0]),
+            [None, mask4(247, None), mask4(247, None)]
+        );
+        assert_eq!(
+            sweeps(&marie_frames[1]),
+            [None, mask4(247, Some(0)), mask4(240, Some(0))]
+        );
         assert_eq!(
             diff_frame(&pc_frames[0], &marie_frames[1]),
             ["transition 1: mask sweep 240 vs PC 247: -7"]
+        );
+    }
+
+    /// `r_6_6_i`'s change at 126,066 ms (frame 3782) under times that start at 126,302: marie's list holds no capture
+    /// of that change, only the one an earlier change took (54,250 ms, `rotate2`). The draw's mask is unknown, not the
+    /// earlier change's.
+    #[test]
+    fn a_change_whose_capture_is_not_recorded_has_an_unknown_mask() {
+        let marie = write(
+            "marie-stale-mask.jsonl",
+            &[
+                r#"{"ev":"dl_quad","frame":10,"order":0,"target":"capture:0","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"mask:data/picture/mask/rotate2.png","fill":"0xffffffff","blend":[1,1,2,1],"program":"red_as_alpha"}"#,
+                r#"{"ev":"dl_frame","frame":10,"ms":333,"quads":1}"#,
+                r#"{"ev":"dl_quad","frame":11,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"capture:0","fill":"0xffffffff","blend":[1,1,4,1],"program":["mask_weight",200]}"#,
+                r#"{"ev":"dl_frame","frame":11,"ms":366,"quads":1}"#,
+                r#"{"ev":"dl_quad","frame":40,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"capture:0","fill":"0xffffffff","blend":[1,1,4,1],"program":["mask_weight",100]}"#,
+                r#"{"ev":"dl_frame","frame":40,"ms":1333,"quads":1}"#,
+            ],
+        );
+        let mut frames = read_marie(&marie).unwrap_or_default();
+        forget_stale_masks(&mut frames, &[10, 30]);
+        let files: Vec<_> = frames
+            .iter()
+            .flat_map(|frame| &frame.quads)
+            .filter_map(|quad| quad.mask.as_ref())
+            .map(|mask| (mask.file.as_deref(), mask.captured))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (Some("data/picture/mask/rotate2.png"), Some(10)),
+                (None, None)
+            ]
+        );
+        let pc = MaskSweep {
+            file: Some("data/picture/mask/center1.png".to_owned()),
+            sweep: 100,
+            captured: None,
+        };
+        let stale = frames[2].quads[0].mask.as_ref();
+        assert_eq!(
+            compare_masks(Some(&pc), stale),
+            [(
+                Field::Other,
+                "mask unknown vs PC data/picture/mask/center1.png".to_owned()
+            )]
         );
     }
 
