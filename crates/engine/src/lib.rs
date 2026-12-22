@@ -2133,6 +2133,11 @@ impl<'a> Engine<'a> {
                 look_ahead = matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
                     && !waits_for_title;
             }
+            if self.skip_passes_wait(page, time) {
+                resumed = None;
+                lap = Instant::now();
+                continue;
+            }
             // A high skip runs on past the page it just reached, nothing of it drawn, up to the frame's budget.
             let reached = self.reader_wait;
             if page == SKIP_HIGH_PAGES
@@ -2553,6 +2558,21 @@ impl<'a> Engine<'a> {
             self.skip.due = from + SKIP_NORMAL_PAGE_US;
         }
         self.advance();
+    }
+
+    /// Whether skip ends the wait the script just stopped on within this frame, so the script runs on: as the PC
+    /// passes 44 `MALIE_WAIT`s in 0.33 s of its 60 Hz frames (leftovers-5, `ma_11_11_d`), where ours had paid a
+    /// 30 fps frame for each. `page` counts the runs this frame, bounded as high skip's pages are.
+    fn skip_passes_wait(&mut self, page: u32, time: Micros) -> bool {
+        let passable = matches!(
+            self.rest,
+            Some(Wait::Time(_) | Wait::Layers | Wait::Layer { .. } | Wait::Effect)
+        );
+        if !self.skip.on || page >= SKIP_HIGH_PAGES || !passable {
+            return false;
+        }
+        self.skip_read(time);
+        self.resume_at == Some(self.frame)
     }
 
     /// Whether the label's read mark covers the message the shown segment ends in.

@@ -361,3 +361,24 @@ fn skip_ends_an_effect_at_once() {
     steps(&mut engine, 20);
     assert_eq!(engine.page, [7, 8, 9], "the 1 s effect passed");
 }
+
+/// Skip passes a timed wait within the frame it starts in: the PC passes 44 `MALIE_WAIT`s in 0.33 s of its 60 Hz
+/// frames (leftovers-5, `ma_11_11_d`), where ours had paid a 30 fps frame for each.
+#[test]
+fn skip_passes_a_timed_wait_within_its_frame() {
+    let exec = exec_waiting(Some(1000));
+    let mut store = saves::slot::Memory::default();
+    let mut first = boot(&exec, &mut store);
+    first.set_config("SkipMode", "all".to_owned());
+    first.set_config("SkipSpeedHigh", "FALSE".to_owned());
+    first.store_system(&mut store).unwrap();
+
+    let mut engine = boot(&exec, &mut store);
+    engine.skip.held = true;
+    steps(&mut engine, 1);
+    assert_eq!(
+        engine.page,
+        [7, 8],
+        "the page turned and the wait after it passed in one frame"
+    );
+}
