@@ -53,6 +53,27 @@ fn weight(amount: Option<&str>) -> Option<u8> {
     u8::try_from(amount.checked_mul(255)? / 100).ok()
 }
 
+/// The filter as the PC names its filtered picture after the `@`: `inv <amount>` or `col <name> <amount>`, the
+/// smallest amount that gives the weight, a colour outside [`COLOURS`] by its bytes.
+#[must_use]
+pub fn describe(filter: Filter) -> String {
+    let amount = |weight: u8| {
+        (0..=100)
+            .find(|amount| amount * 255 / 100 == u32::from(weight))
+            .unwrap_or(100)
+    };
+    match filter {
+        Filter::Inv { weight } => format!("inv {}", amount(weight)),
+        Filter::Col { weight, hls } => {
+            let name = COLOURS
+                .iter()
+                .find(|&&(_, bytes)| bytes == hls)
+                .map_or_else(|| format!("{hls:?}"), |(name, _)| (*name).to_owned());
+            format!("col {name} {}", amount(weight))
+        }
+    }
+}
+
 /// A colour name's bytes, looked up case-insensitively; the PC turns an unknown name into black.
 fn hls(name: &str) -> [u8; 3] {
     COLOURS
@@ -93,5 +114,20 @@ mod tests {
         assert_eq!(parse(""), Setting::Clear);
         assert_eq!(parse("blur 3"), Setting::Unknown);
         assert_eq!(parse("inv 200"), Setting::Unknown);
+    }
+
+    #[test]
+    fn describes_a_filter_as_the_pc_names_it() {
+        for text in [
+            "inv 100",
+            "col darkslategray 20",
+            "col darkred 15",
+            "col white 50",
+        ] {
+            let Setting::Set(filter) = parse(text) else {
+                panic!("{text} sets a filter");
+            };
+            assert_eq!(describe(filter), text);
+        }
     }
 }

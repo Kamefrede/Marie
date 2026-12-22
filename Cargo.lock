@@ -1293,6 +1293,7 @@ dependencies = [
  "natives",
  "render-wgpu",
  "res",
+ "scene",
  "serde_json",
  "texpresso",
  "title",

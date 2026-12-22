@@ -97,6 +97,9 @@ struct Quad {
     blend: Option<[i64; 4]>,
     /// The stable texture name; the PC has one only from drawlist-3 on.
     texture: Option<String>,
+    /// A picture's filter as the PC names it, `inv 100`: the PC's from its picture's name after the `@`, marie's
+    /// from its program.
+    filter: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -745,7 +748,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                     || movie_names.next(),
                     |order| glyph_quads.get(&(frame, order)),
                 )?;
-                Some((draw, quad))
+                Some((draw, pc_filtered(quad, draw, &pictures)))
             });
             let quads = pc_crossfades(quads, &pictures);
             Frame {
@@ -759,6 +762,33 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
         })
         .collect();
     (frames, calls.calls)
+}
+
+/// `quad` with its filter, when it draws a picture whose name carries one after its `@`.
+fn pc_filtered(mut quad: Quad, draw: &Value, pictures: &BTreeMap<String, String>) -> Quad {
+    if quad.kind == Kind::Picture {
+        let name = draw["tex"].as_str().and_then(|tex| pictures.get(tex));
+        quad.filter = name
+            .and_then(|name| name.rsplit_once('@'))
+            .map(|(_, filter)| filter.to_owned());
+    }
+    quad
+}
+
+/// Marie's filter as the PC names it, from a quad's `program`: `["filtered", "inv", weight, premultiply]` or
+/// `["filtered", "col", weight, [h, l, s], premultiply]`.
+fn marie_filter(program: &Value) -> Option<String> {
+    let byte = |value: &Value| value.as_u64().and_then(|value| u8::try_from(value).ok());
+    let weight = byte(&program[2])?;
+    let filter = match program[1].as_str()? {
+        "inv" => gfx::Filter::Inv { weight },
+        "col" => gfx::Filter::Col {
+            weight,
+            hls: [0, 1, 2].map(|at| byte(&program[3][at]).unwrap_or(0)),
+        },
+        _ => return None,
+    };
+    (program[0] == "filtered").then(|| scene::filter::describe(filter))
 }
 
 /// A `dl_picture` line's texture and the picture file it holds.
@@ -1046,6 +1076,7 @@ fn pc_quad<'a>(
             edge: None,
             blend: None,
             texture: None,
+            filter: None,
         });
     }
     let texture = if kind == Kind::Movie {
@@ -1063,6 +1094,7 @@ fn pc_quad<'a>(
             edge: hex(&quad["edge"]),
             blend,
             texture,
+            filter: None,
         });
     }
     let (dest, diffuse) = vertices(draw, transform);
@@ -1073,6 +1105,7 @@ fn pc_quad<'a>(
         edge: None,
         blend,
         texture,
+        filter: None,
     })
 }
 
@@ -1108,6 +1141,7 @@ fn crossfade(
                 edge: None,
                 blend: None,
                 texture: Some(format!("old {} new {}", file(&old), file(&new))),
+                filter: None,
             })
         }
         (Some(side), None) | (None, Some(side)) => Some(at_weight(side)),
@@ -1149,6 +1183,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                 edge: None,
                 blend: None,
                 texture: None,
+                filter: None,
             }),
             Some("dl_frame") => {
                 let mut frame = Frame {
@@ -1211,6 +1246,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                         },
                         blend: blend(&quad["blend"]),
                         texture: Some(texture),
+                        filter: marie_filter(&quad["program"]),
                     });
                 }
                 merge_tiles(&mut frame);
@@ -1238,6 +1274,7 @@ fn marie_quad(quad: &Value) -> Quad {
         edge: None,
         blend: blend(&quad["blend"]),
         texture: Some(texture),
+        filter: marie_filter(&quad["program"]),
     }
 }
 
@@ -1824,6 +1861,13 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
         && canonical_blend(a) != canonical_blend(b)
     {
         out.push((Field::Other, format!("blend {b:?} vs PC {a:?}")));
+    }
+    if pc.kind == Kind::Picture && pc.filter != marie.filter {
+        let name = |filter: &Option<String>| filter.clone().unwrap_or_else(|| "none".to_owned());
+        out.push((
+            Field::Other,
+            format!("filter {} vs PC {}", name(&marie.filter), name(&pc.filter)),
+        ));
     }
     if let (Some(a), Some(b)) = (&pc.texture, &marie.texture)
         && a != b
@@ -3179,6 +3223,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn picture_findings_compare_the_filter_by_name_and_amount() {
+        let pc = write(
+            "pc-filter.jsonl",
+            &[
+                r#"{"ev":"dl_picture","frame":0,"name":"data\\picture\\bg\\a.dzi@inv 100","tex":"0x7"}"#,
+                r#"{"ev":"dl_window","frame":0,"window":"0x9","class":"Sprite3D","alpha":1.0,"color":"0xffffffff"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"dpup","ret":"0x510352","window":"0x9","tex":"0x7","fvf":"0x102","blend":[1,5,6,1],"v":[[564,328,0,0,0],[716,392,0,1,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0}"#,
+            ],
+        );
+        let marie = |name: &str, program: &str| {
+            write(
+                name,
+                &[
+                    &format!(
+                        r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[564,328,716,392],"src":[0,0,1,1],"texture":"dzi:a.dzi#0/0","fill":"0xffffffff","blend":[1,5,6,1],"program":{program}}}"#
+                    ),
+                    r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+                ],
+            )
+        };
+        let findings = |program: &str| {
+            let Loaded {
+                pc: pc_frames,
+                marie: marie_frames,
+                ..
+            } = load(&pc, &marie("marie-filter.jsonl", program), None, false).unwrap_or_default();
+            diff_frame(&pc_frames[0], &marie_frames[0])
+        };
+        assert_eq!(
+            findings(r#"["filtered","inv",255,false]"#),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            findings(r#"["filtered","inv",127,false]"#),
+            ["picture 0 (dzi:a.dzi#0): filter inv 50 vs PC inv 100"]
+        );
+        assert_eq!(
+            findings(r#"["filtered","col",51,[127,63,64],false]"#),
+            ["picture 0 (dzi:a.dzi#0): filter col darkslategray 20 vs PC inv 100"]
+        );
+        assert_eq!(
+            findings(r#""texture""#),
+            ["picture 0 (dzi:a.dzi#0): filter none vs PC inv 100"]
+        );
+    }
+
     /// The `<ef>` tag is an anchor of its own: the PC's frames after `<ef src='effect2'>` (logged twice, `native` and
     /// `log`) keep their distance from marie's `ef` tag frame, not from the script call before it. A tag of another
     /// effect does not pair with it.
@@ -3966,6 +4058,7 @@ mod tests {
             edge: None,
             blend: None,
             texture: None,
+            filter: None,
         };
         assert_eq!(
             compare(&quad(-0.0), &quad(0.0)),
@@ -3985,6 +4078,7 @@ mod tests {
             edge: None,
             blend: None,
             texture: None,
+            filter: None,
         };
         let pc = quad(-8.906_25);
         assert_eq!(
@@ -4008,6 +4102,7 @@ mod tests {
             edge: None,
             blend: None,
             texture: None,
+            filter: None,
         };
         let pc = quad([0.0, -120.0, 1280.0, 840.0]);
         assert_eq!(
@@ -4267,6 +4362,7 @@ mod tests {
             edge: None,
             blend: None,
             texture: None,
+            filter: None,
         }
     }
 
