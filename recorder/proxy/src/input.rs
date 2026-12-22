@@ -34,7 +34,9 @@
 //! - `after <real ms>`: the delay from the event to the input (default 0).
 //! - `max <n>`: fire only the first n times.
 //! - `from <n>`: skip the first n - 1 times; with `max <n>` too, only the nth event fires (one input per page wait).
-//! - `until "<engine log line>"`: a key input stays held until that line is logged, its hold time being the cap.
+//! - `until "<engine log line>" [<n>]` or `until-call <function> [<n>]`: a key input stays held until that line is
+//!   logged, or the VM calls that script function, the nth time since the input fired (default 1), its hold time being
+//!   the cap. Under skip each `_ms_page` is still called, so `until-call _ms_page 48` releases skip at the 48th page.
 //! - `repeat <real ms>`: a click repeats at that period until the script moves on, a `_ms_*` call or a new page. A
 //!   message wait ignores a click for an unknown time after it starts (recorder 20: 1.5 s ignored, 2.5 s taken), so
 //!   the plan clicks until one lands. Each click is an `input` event with its `repeat` number; a click due after the
@@ -312,6 +314,14 @@ enum On {
     Hook(String),
 }
 
+/// The nth log line or script call that ends a key hold.
+#[derive(Debug, PartialEq)]
+struct Until {
+    /// `On::Log` or `On::Call`.
+    on: On,
+    count: u32,
+}
+
 /// A plan line that fires on an engine event instead of at a time.
 struct Trigger {
     line: usize,
@@ -321,8 +331,10 @@ struct Trigger {
     max: Option<u32>,
     /// The first event count that fires.
     from: u32,
-    /// A log line that ends a key hold early; the key's hold time is then its cap.
-    until: Option<String>,
+    /// The event that ends a key hold early; the key's hold time is then its cap.
+    until: Option<Until>,
+    /// `until` events seen since the trigger last fired.
+    until_seen: AtomicU32,
     /// A click's period while the script stays on the step that fired it.
     repeat: Option<Duration>,
     /// Each click waits for the current segment to finish fading in.
@@ -359,9 +371,33 @@ fn words(line: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
+/// `until "<log line>" [<n>]` or `until-call <function> [<n>]`, and the words after it.
+fn parse_until<'a>(
+    option: &str,
+    value: &str,
+    tail: &'a [String],
+) -> Result<(Until, &'a [String]), String> {
+    let on = if option == "until" {
+        On::Log(value.to_owned())
+    } else {
+        On::Call(value.to_owned())
+    };
+    let (count, tail) = match tail {
+        [count, after @ ..] if count.bytes().all(|byte| byte.is_ascii_digit()) => (
+            count.parse().map_err(|_| format!("not a count: {count}"))?,
+            after,
+        ),
+        _ => (1, tail),
+    };
+    if count == 0 {
+        return Err(format!("`{option}` needs a count above 0"));
+    }
+    Ok((Until { on, count }, tail))
+}
+
 fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
     const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>`, `on-call <function>`, `on-message <code>` or `on-hook <event>`, then \
-                         [after <real ms>] [max <n>] [from <n>] [until \"<log text>\"] [repeat <real ms> | stall <real ms>] [revealed] and a click or key input";
+                         [after <real ms>] [max <n>] [from <n>] [until \"<log text>\" [<n>] | until-call <function> [<n>]] [repeat <real ms> | stall <real ms>] [revealed] and a click or key input";
     let words = words(text)?;
     let [kind, subject, rest @ ..] = words.as_slice() else {
         return Err(USAGE.to_owned());
@@ -398,8 +434,12 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
                 from = value.parse().map_err(|_| format!("not a count: {value}"))?;
                 rest = tail;
             }
-            [option, value, tail @ ..] if option == "until" => {
-                until = Some(value.clone());
+            [option, value, tail @ ..] if option == "until" || option == "until-call" => {
+                if until.is_some() {
+                    return Err("one `until` per line".to_owned());
+                }
+                let (parsed, tail) = parse_until(option, value, tail)?;
+                until = Some(parsed);
                 rest = tail;
             }
             [option, value, tail @ ..] if option == "repeat" || option == "stall" => {
@@ -442,6 +482,7 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         max,
         from,
         until,
+        until_seen: AtomicU32::new(0),
         repeat,
         revealed,
         stall,
@@ -537,8 +578,8 @@ pub fn on_log(text: &str, tag_kind: Option<&str>) {
         return;
     };
     for trigger in triggers {
-        if trigger.until.as_deref() == Some(text) {
-            trigger.released.store(true, Ordering::Relaxed);
+        if matches!(&trigger.until, Some(Until { on: On::Log(line), .. }) if line == text) {
+            count_until(trigger);
         }
         let hit = match &trigger.on {
             On::Log(line) => line == text,
@@ -561,9 +602,25 @@ pub fn on_call(name: &str) {
         SCRIPT_STEP.fetch_add(1, Ordering::Relaxed);
     }
     for trigger in triggers {
+        if matches!(&trigger.until, Some(Until { on: On::Call(function), .. }) if function == name)
+        {
+            count_until(trigger);
+        }
         if matches!(&trigger.on, On::Call(function) if function == name) {
             fire(trigger, name);
         }
+    }
+}
+
+/// One more `until` event: releases the hold at its count.
+fn count_until(trigger: &Trigger) {
+    let seen = trigger.until_seen.fetch_add(1, Ordering::Relaxed) + 1;
+    if trigger
+        .until
+        .as_ref()
+        .is_some_and(|until| seen >= until.count)
+    {
+        trigger.released.store(true, Ordering::Relaxed);
     }
 }
 
@@ -610,6 +667,7 @@ fn fire(trigger: &'static Trigger, event: &str) {
     if !within {
         return;
     }
+    trigger.until_seen.store(0, Ordering::Relaxed);
     trigger.released.store(false, Ordering::Relaxed);
     let step = SCRIPT_STEP.load(Ordering::Relaxed);
     spawn(move || {
@@ -1133,12 +1191,15 @@ mod tests {
             )
         );
         assert_eq!(
-            (&chord.on, chord.line, chord.max, chord.until.as_deref()),
+            (&chord.on, chord.line, chord.max, chord.until.as_ref()),
             (
                 &On::Log("enable cancel".to_owned()),
                 1,
                 Some(3),
-                Some("disable cancel")
+                Some(&Until {
+                    on: On::Log("disable cancel".to_owned()),
+                    count: 1
+                })
             )
         );
         assert!(
@@ -1279,6 +1340,31 @@ mod tests {
         assert!(hold_keys(Duration::from_secs(5), Some(&released)));
         released.store(false, Ordering::Relaxed);
         assert!(!hold_keys(Duration::from_millis(5), Some(&released)));
+    }
+
+    #[test]
+    fn an_until_count_releases_at_the_nth_event_since_the_trigger_fired() {
+        let plan = parse("on-call _ms_pause until-call _ms_page 3 key APP control 1000\n")
+            .expect("valid plan");
+        let trigger = &plan.triggers[0];
+        assert_eq!(
+            trigger.until,
+            Some(Until {
+                on: On::Call("_ms_page".to_owned()),
+                count: 3
+            })
+        );
+        count_until(trigger);
+        count_until(trigger);
+        assert!(!trigger.released.load(Ordering::Relaxed));
+        count_until(trigger);
+        assert!(trigger.released.load(Ordering::Relaxed));
+
+        let error = parse("on-call _ms_pause until-call _ms_page 0 key APP control 1000\n").err();
+        assert_eq!(
+            error.as_deref(),
+            Some("line 1: `until-call` needs a count above 0")
+        );
     }
 
     #[test]
