@@ -395,7 +395,8 @@ impl Story {
 
     fn end(&self) -> Micros {
         let leave = self.leave.map(|leave| leave.start + leave.duration);
-        // Assumed: a `<layerwait>` waits for the change as for the layer's tweens (no PC run of one yet).
+        // A `<layerwait>` waits for the change as for the layer's tweens: on a PC run (script-fixes-28, r_6_6_z) it slept
+        // the change's 1,000 ms from the frame the new picture loaded, up to the change's last blend frame.
         let change = self
             .change
             .as_ref()

@@ -153,7 +153,8 @@ fn frames(tags: &[&str], to: u64) -> Vec<(Shown, Shown)> {
 }
 
 /// Over 300 ms the old picture runs from 255 down as the new runs up from 0, trunc(255 p) summing to 255 with the
-/// old; at the end the new stands alone, out of the slot, and `<layerwait>` waits for it (assumed: no PC run of one).
+/// old; at the end the new stands alone, out of the slot, and `<layerwait>` waits for it, as the PC's did on a run
+/// (script-fixes-28).
 #[test]
 fn a_timed_src_crossfades_the_old_picture_into_the_new() {
     let shown = frames(
