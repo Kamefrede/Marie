@@ -325,8 +325,8 @@ fn a_masked_src_wipes_the_new_picture_in_through_its_rule() {
     let mut lists = Vec::new();
     while engine.frame < 10 {
         lists.push(engine.step(&mut Quiet, &mut pictures).unwrap());
-        assert_eq!(engine.missing, []);
-        assert_eq!(engine.missing_masks, []);
+        assert_eq!(engine.run.missing, []);
+        assert_eq!(engine.run.missing_masks, []);
         if engine.frame == 5 {
             assert!(
                 engine.textures().any(|texture| texture == MASK),

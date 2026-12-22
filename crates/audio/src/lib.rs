@@ -301,7 +301,7 @@ impl Shared {
             Channel::FadingSe => EFFECT_LANES[0] + EFFECT_LANES[1] - effects,
             Channel::Voice => voices,
             Channel::FadingVoice => VOICE_LANES[0] + VOICE_LANES[1] - voices,
-            other => other as usize,
+            Channel::SystemVoice => channel as usize,
         }
     }
 }
