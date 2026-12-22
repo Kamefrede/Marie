@@ -211,6 +211,88 @@ the key: frame counts differ by machine.
   fill quad is already moved, so `drawlist-diff` moves it back one 1280x720 pixel before comparing (text-offset: the
   +1 px on every glyph, 3,247 spans, was this; 0 after).
 
+## Comparing a label, start to finish
+
+This compares what marie draws with what the PC draws over one script label. It needs a PC trace with the draw list,
+marie's draw list at the PC's own frame times, and `tools drawlist-diff`. Build first:
+`cargo build --release -p platform-desktop -p tools` (binaries `target/release/marie` and `target/release/tools`).
+
+### 1. The PC trace
+
+When a trace with the draw list already covers the label, reuse it: draw-list traces are 0.2-0.6 GB and take a Wine
+run to make. When none does, record one with `recorder/run-reference.sh <seconds>` under Wine:
+
+- `MARIE_RECORDER_WINE=1`, `MARIE_RECORDER_DRAWLIST=1`, `MARIE_RECORDER_LABEL=<label>` (the label plays where the
+  title starts the story), `MARIE_RECORDER_CLOCK_SCALE=4` (the game clock runs 4x, so a 800 s scene records in 200 s).
+- `MARIE_RECORDER_SAVES=<name>` on a fresh save tree (`MARIE_RECORDER_G_PRO=1` to skip the first-boot prologue), and
+  `MARIE_RECORDER_INPUT_PLAN=<plan>` for the clicks and keys that move the pages (format in
+  `recorder/proxy/src/input.rs`; choice-4/plan.txt is a worked example).
+- The script's header lists every variable. The trace lands as `run-<n>-trace.jsonl` in `$MARIE_EVIDENCE`. Keep the
+  save tree's `global.dat`: marie needs the same global flags.
+
+### 2. Marie's inputs
+
+Marie must see the same clicks at the same story points. Turn the trace's `input` events into a `marie --inputs` file
+(one `<frame> <word>` line each: `confirm`, `forward`, `back`, `tap x y`, `hover x y`). choice-4/scripts/pc-inputs.py
+does it: each input's ms is the last `dl_frame` before it, counted from the PC's first `MALIE_LABLE` call to marie's
+frame of that call (run marie once without inputs and read its trace for that frame).
+
+### 3. A first marie run over the span
+
+    marie --pc <game dir> [--global <global.dat>] --label <label> --play --inputs <inputs> \
+      --drawlist first.jsonl --at-ms <from>..<to>:100 <game dir>/data4.dat first <frames>
+
+Run it with the game folder as the working directory. `--play` makes marie wait for the inputs at each page, as the
+PC does. `<frames>` must reach the span's end at 30 fps. Marie runs every frame from the label's start even when
+only a late span is recorded, so a span deep into a label costs the whole run up to it (step 7).
+
+### 4. The PC's times
+
+    tools drawlist-diff --times --trace first/trace.jsonl <pc trace> first.jsonl > times-1.txt
+
+This prints one `--at-ms` entry per PC frame, aligned on the script calls both runs made: the frame's time, its two
+tween passes before (the message window draws two passes late), its glyph reveal time and, where needed, its picture
+time, each with the times 1 ms before and after. Keep only the span you want: the entries are in time order, so cut
+the comma list by its leading ms.
+
+### 5. Marie at the PC's times, to the fixpoint
+
+Run step 3 again with `--at-ms-file times-1.txt` in place of `--at-ms`, writing `second.jsonl`, then step 4 on it
+(`times-2.txt`). When `times-2.txt` equals `times-1.txt` the times are a fixpoint: marie's records sit at the PC's own
+frame times. Otherwise run again on `times-2.txt`. Entries past marie's last frame drop out of the second list; when the rest are equal, the times are already a fixpoint (drawlist-pilot: 1,065 of 1,092 equal, the 27 others after the choice). A run whose anchors moved (a different marie build) needs one more
+round; never feed a run's own output file back as its input in the same command.
+
+### 6. The diff
+
+    tools drawlist-diff --all --trace second/trace.jsonl <pc trace> second.jsonl > diff.txt
+
+Exit 1 means differences were found. The header gives the frames compared, the anchors (shared script calls, as
+`label@PC ms/marie ms`) and the time gap to marie's record (0 at the fixpoint; a large max means a record is missing).
+Then two lists, each line `marie ms first..last xN: [label] finding`:
+
+- "difference spans": ordinary differences. `only in marie` or `only on the PC` is a quad on one side; `fill A vs PC B:
+  a+n` an ARGB difference (marie minus PC); `dest` a position; `movie frame marie minus PC +n` a movie frame offset.
+  Glyph lines name the glyph's place on its page.
+- "within the PC clock's 1 ms": a value marie had 1 ms before or after. The PC's clock reads whole ms, so these are
+  read as timing, not error, but they still count.
+
+Read it from the top: the first line of a cause usually explains the ones after. Split by `[label]`: lines under
+`main` and `main@title` are boot and title, not the label. Check each line against "Known differences from the PC"
+below before calling it a marie bug.
+
+### 7. Known limits
+
+- The span costs the whole label up to it: marie runs every frame from the label's start (drawlist-pilot: 23,720
+  frames to r_1_1_b's first choice in 225-234 s, about 101 frames a second), and a run is capped at 270 s, so one
+  label of about 13 minutes of engine time is the most one run reaches.
+- Character pictures: marie's base and expression tiles do not merge into one rect yet (choice-7), so each tile is a
+  line, and the window frame that pairs against a tile shows as `only in marie`.
+- Starting from a save (`--load`) instead of the label gives a different first anchor: the diff refuses it, and
+  `--partial` compares it anyway at the risk of pairing calls with the wrong scene.
+- A PC trace's frame times come from Wine; a Wine stall puts frames between two 60 Hz steps a real PC never draws
+  (logo-fix-14).
+- cut01's slide (prologue, 47.7 s) runs on a clock the recorder does not log; its two 1-2 ms lines stay.
+
 ## Known differences from the PC
 
 Lines the diff prints that are true differences, kept in the diff on purpose:
