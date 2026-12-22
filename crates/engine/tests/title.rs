@@ -39,8 +39,13 @@ struct Title;
 const LOGO_TEXTURE: u32 = 4;
 /// `showLogo` starts 1 s after the dialog opens on frame 0 and ends 6 s later.
 const LOGO_END_FRAME: u64 = 210;
-/// The first frame at or after 7.508 s: the logo's end and the dialog's 508 ms close.
-const SCENARIO_FRAME: u64 = 226;
+/// The first frame at or after 7.5 s: the logo's end and the dialog's 500 ms close.
+const SCENARIO_FRAME: u64 = 225;
+/// The dialog's sweep masks.
+const CENTER1: u32 = 20;
+const CENTER2: u32 = 21;
+/// From a start button's press to the scenario's first frame: the 500 ms close, the first frame at or after it.
+const CLOSE_FRAMES: usize = 15;
 
 impl Pictures for Title {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
@@ -48,7 +53,15 @@ impl Pictures for Title {
     }
 
     fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
-        Err(MaskError::Failed(format!("no mask {name}")))
+        let texture = match name {
+            "center1" => CENTER1,
+            "center2" => CENTER2,
+            _ => return Err(MaskError::Failed(format!("no mask {name}"))),
+        };
+        Ok(Some(scene::Mask {
+            texture: TextureId(texture),
+            size: [640, 480],
+        }))
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
@@ -286,7 +299,7 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
         Some(title::Button::NewGame)
     );
     engine.input(Input::Confirm, &mut Ignore).unwrap();
-    for _ in 0..3 {
+    for _ in 0..=CLOSE_FRAMES {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
     assert!(engine.title.is_none());
@@ -335,7 +348,7 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     );
 
     engine.input(Input::Confirm, &mut Ignore).unwrap();
-    for _ in 0..3 {
+    for _ in 0..=CLOSE_FRAMES {
         engine.step(&mut Ignore, &mut Title).unwrap();
         played.append(&mut engine.audio);
     }
@@ -381,8 +394,8 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
         "the dialog opens on frame 0 and showLogo starts once, 1 s later"
     );
     // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it through the 1 s opening and showLogo's first
-    // second, half in 100 ms into its easeOutExpo fade from 2 s, whole, half out 100 ms after 5 s, 0 from 6 s
-    // through the close.
+    // second, half in 100 ms into its easeOutExpo fade from 2 s, whole, half out 100 ms after 5 s, 0 from 6 s,
+    // gone in the close.
     let at = |frame: usize| opacities[frame].map(|opacity| (opacity * 1000.0).round() / 1000.0);
     assert_eq!(at(0), Some(0.01));
     assert_eq!(at(60), Some(0.01));
@@ -391,7 +404,8 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     assert_eq!(at(150), Some(1.0));
     assert_eq!(at(153), Some(0.499));
     assert_eq!(at(180), Some(0.0));
-    assert_eq!(at(225), Some(0.0));
+    assert_eq!(at(209), Some(0.0));
+    assert_eq!(at(224), None);
     // The PC's draw order: frame, the logo, title, the six buttons' normal art top to bottom, every one but the logo
     // at initItem's alpha.
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
@@ -429,4 +443,81 @@ fn a_label_jump_enters_its_label_where_the_first_boot_starts_the_scenario() {
     assert_eq!(engine.page, [9], "the jump plays its label instead of r_0");
     assert_eq!(engine.jump, None, "only the first start jumps");
     assert_eq!(engine.missing, []);
+}
+
+/// The sweep the last step drew: its mask texture, progress start and duration, and how many layers it covers.
+fn sweep(engine: &Engine<'_>) -> Option<(u32, u64, u64, usize)> {
+    engine.scene.overlap.as_ref().map(|overlap| {
+        (
+            overlap.mask.map_or(0, |mask| mask.texture.0),
+            overlap.progress.start,
+            overlap.progress.duration,
+            overlap.old.len(),
+        )
+    })
+}
+
+#[test]
+fn the_dialog_opens_and_closes_through_its_mask_sweeps_and_the_close_holds_input_and_the_scenario()
+{
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    // The opening sweeps 1 s through center1 from the empty screen before the dialog.
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    assert_eq!(sweep(&engine), Some((CENTER1, 0, 1_000_000, 0)));
+    while engine.frame < LOGO_END_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+
+    // The logo's end closes the dialog: 500 ms through center2 from its last frame, the frame and its 8 pictures.
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    let closed = engine::frame_time(LOGO_END_FRAME);
+    assert_eq!(sweep(&engine), Some((CENTER2, closed, 500_000, 9)));
+    assert!(engine.logo.is_none());
+    while engine.frame < SCENARIO_FRAME {
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        assert_eq!(
+            engine.page,
+            [],
+            "frame {}: the scenario and input wait for the close",
+            engine.frame - 1
+        );
+    }
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    assert_eq!(engine.page, [7], "the prologue starts on the close's end");
+    assert_eq!(engine.missing_masks, []);
+}
+
+#[test]
+fn new_game_closes_the_dialog_through_center2_before_the_story() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.g_pro = true;
+    past_logo(&mut engine);
+    engine.step(&mut Ignore, &mut Title).unwrap();
+
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    let pressed = engine.frame;
+    for _ in 0..CLOSE_FRAMES {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        engine.input(Input::Back, &mut Ignore).unwrap();
+        assert_eq!(
+            engine.page,
+            [],
+            "frame {}: the story waits for the close",
+            engine.frame - 1
+        );
+    }
+    assert_eq!(
+        sweep(&engine).map(|(mask, start, duration, _)| (mask, start, duration)),
+        Some((CENTER2, engine::frame_time(pressed), 500_000))
+    );
+    engine.step(&mut Ignore, &mut Title).unwrap();
+    assert_eq!(
+        engine.page,
+        [8],
+        "New Game's story starts on the close's end"
+    );
 }

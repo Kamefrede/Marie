@@ -26,7 +26,7 @@ const FPS: f32 = 30.0;
 pub struct Logo {
     /// When the dialog opened; `showLogo` starts [`title::OPEN_MS`] later.
     start: Micros,
-    /// When the script resumes, or the title shows.
+    /// When `showLogo` ends: the title shows, or the dialog closes into the scenario.
     pub end: Micros,
     /// Whether the opening has been reported, as the PC logs `setFocus` on the dialog's first frame.
     opened: bool,
@@ -43,10 +43,9 @@ pub struct Logo {
 impl Logo {
     #[must_use]
     pub fn new(start: Micros, scenario: bool) -> Self {
-        let close = if scenario { title::LOGO_CLOSE_MS } else { 0 };
         Self {
             start,
-            end: start + Micros::from(title::OPEN_MS + title::LOGO_END_MS + close) * 1000,
+            end: start + ms(title::OPEN_MS + title::LOGO_END_MS),
             scenario,
             opened: false,
             called: false,
@@ -133,6 +132,26 @@ fn logo_tween(show_logo: Micros, time: Micros) -> Tween {
         to: 0.0,
         ..fade_in
     }
+}
+
+/// The title dialog's opening or closing mask sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sweep {
+    /// Starts once its mask has loaded.
+    Due { mask: &'static str, ms: u32 },
+    /// Draws until `end`.
+    Running { end: Micros },
+}
+
+impl Sweep {
+    pub const OPEN: Self = Self::Due {
+        mask: title::OPEN_MASK,
+        ms: title::OPEN_MS,
+    };
+    pub const CLOSE: Self = Self::Due {
+        mask: title::CLOSE_MASK,
+        ms: title::CLOSE_MS,
+    };
 }
 
 pub struct TitleScreen {

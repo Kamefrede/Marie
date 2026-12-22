@@ -19,7 +19,7 @@ use gfx::{CaptureSlot, DrawList, TextureId};
 use message_window::MessageWindow;
 use natives::{Command, Natives, Wait};
 use scene::{AREA_HEIGHT, AREA_TOP, Content, Ease, Layer, Mask, Micros, Scene, Tween};
-use title_screen::{Logo, TitleScreen};
+use title_screen::{Logo, Sweep, TitleScreen};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
 
@@ -492,6 +492,8 @@ pub struct Engine<'a> {
     pub g_pro: bool,
     /// The title dialog's `showLogo` while it runs.
     pub logo: Option<Logo>,
+    /// The title dialog's opening or closing sweep: the script and input wait for it.
+    pub dialog_sweep: Option<Sweep>,
     /// The title dialog while it waits for a press.
     pub title: Option<TitleScreen>,
     /// Chosen by the platform before the first step.
@@ -824,6 +826,7 @@ impl<'a> Engine<'a> {
             resume_at: None,
             g_pro: false,
             logo: None,
+            dialog_sweep: None,
             title: None,
             mode: Mode::Compare,
             jump: None,
@@ -894,6 +897,9 @@ impl<'a> Engine<'a> {
     /// # Errors
     /// When a pressed button's label does not exist.
     pub fn input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
+        if self.dialog_sweep.is_some() {
+            return Ok(());
+        }
         if let Some(enabled) = self.choice() {
             return self.choose(input, enabled.len(), sink);
         }
@@ -931,6 +937,7 @@ impl<'a> Engine<'a> {
         match title::press(button) {
             title::Action::PlayLabel { label, f } => {
                 self.title = None;
+                self.dialog_sweep = Some(Sweep::CLOSE);
                 self.play_label(label, f)?;
             }
             title::Action::NotYet(button) => self
@@ -996,13 +1003,18 @@ impl<'a> Engine<'a> {
         self.times = StepTimes::default();
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
-        if let Some(logo) = self.logo.take_if(|logo| time >= logo.end)
-            && !logo.scenario
-        {
-            self.title = Some(TitleScreen::new(self.frame));
+        if let Some(logo) = self.logo.take_if(|logo| time >= logo.end) {
+            if logo.scenario {
+                self.dialog_sweep = Some(Sweep::CLOSE);
+            } else {
+                self.title = Some(TitleScreen::new(self.frame));
+            }
         }
+        self.dialog_sweep
+            .take_if(|sweep| matches!(*sweep, Sweep::Running { end } if time >= end));
         let waiting = self.choice().is_some()
             || self.logo.is_some()
+            || self.dialog_sweep.is_some()
             || self.title.is_some()
             || self.reader_wait == ReaderWait::Advance;
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
@@ -1051,6 +1063,7 @@ impl<'a> Engine<'a> {
         }
         let drawing = Instant::now();
         self.end_finished(time);
+        self.start_dialog_sweep(time, pictures);
         self.scene.layers = self.stage_layers(time);
         self.staged = self.scene.layers.len();
         let prevprev = frame_time(self.frame.saturating_sub(2));
@@ -1059,7 +1072,7 @@ impl<'a> Engine<'a> {
             frame_time(self.frame.saturating_sub(1)),
             prevprev,
             &self.window,
-            self.title.is_none() && self.logo.is_none(),
+            self.title.is_none() && self.logo.is_none() && self.dialog_sweep.is_none(),
             pictures,
             &mut self.missing,
         );
@@ -1070,6 +1083,32 @@ impl<'a> Engine<'a> {
         self.times.draw_us = micros(drawing.elapsed());
         self.frame += 1;
         Ok(list)
+    }
+
+    /// Starts a due dialog sweep once its mask has loaded, from the screen the last frame showed, as the PC captures
+    /// it.
+    fn start_dialog_sweep(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        let Some(Sweep::Due { mask: name, ms }) = self.dialog_sweep else {
+            return;
+        };
+        let mask = match pictures.mask(name) {
+            Ok(None) => return,
+            Ok(Some(mask)) => Some(mask),
+            Err(MaskError::Absent) => {
+                self.absent_masks.push((self.frame, name.to_owned()));
+                None
+            }
+            Err(MaskError::Failed(error)) => {
+                self.missing_masks.push((self.frame, error));
+                None
+            }
+        };
+        let duration = Micros::from(ms) * 1000;
+        self.scene
+            .begin_overlap(time, time, duration, OVERLAP_SLOT, mask);
+        self.dialog_sweep = Some(Sweep::Running {
+            end: time + duration,
+        });
     }
 
     /// Lays the logo, title and choice dialogs over the scene's layers.
@@ -1149,6 +1188,7 @@ impl<'a> Engine<'a> {
                     Some(title::Action::NotYet(_)) | None => false,
                 };
                 self.logo = Some(Logo::new(frame_time(self.frame), scenario));
+                self.dialog_sweep = Some(Sweep::OPEN);
             }
             Stop::Wait(Wait::ScenarioEnd) => {
                 self.natives.result = return_to_title(&mut self.vm, self.exec)?;

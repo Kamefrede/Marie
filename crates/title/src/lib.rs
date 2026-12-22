@@ -133,20 +133,24 @@ const fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     }
 }
 
-/// From the dialog's opening to `showLogo`, in ms.
+/// The dialog's opening: a mask sweep through `mask\center1.png`, over this many ms.
 ///
-/// The engine's opening transition (`EFFECT_overlap`) runs this long once `title.svg` is loaded, then calls
-/// `showLogo` (PC drawlist-1/3/4 runs: `setFocus` to `showLogo` 1,008-1,030 ms).
+/// The sweep is a story `<cg>`'s `EFFECT_overlap`, linear, from the screen the frame before showed to the dialog.
+/// `showLogo` follows on the first frame after it (window-fade-11 run 1: `mask_tick` time 1 s, frames 61-64; `showLogo`'s tweens on frame 65).
+pub const OPEN_MASK: &str = "center1";
 pub const OPEN_MS: u32 = 1000;
 
 /// When `showLogo` ends, in ms from its start.
 pub const LOGO_END_MS: u32 = 6000;
 
-/// From `showLogo`'s end to the scenario's first command, in ms.
+/// The dialog's close into the scenario: a mask sweep through `mask\center2.png`, over this many ms.
 ///
-/// The dialog closes through mask `center2` over a black screen (PC trace movies-gate-2 run-1, seq 3217 to 3247).
-/// Showing the title instead follows at once.
-pub const LOGO_CLOSE_MS: u32 = 508;
+/// It runs after the logo on a first boot or on a start button, linear, from the dialog's last frame to black. The
+/// scenario's first command and input wait for it (window-fade-11 run 1: `mask_tick` time 0.5 s from `play_label`'s
+/// frame 241, frames 242-267, `MALIE_LABLE` on frame 268; choice-4 run 1: the same after a New Game click). Showing
+/// the title instead follows the logo at once.
+pub const CLOSE_MASK: &str = "center2";
+pub const CLOSE_MS: u32 = 500;
 
 /// The alpha `initItem` gives every picture: 0 would skip loading it.
 pub const HIDDEN: f32 = 0.01;
