@@ -289,6 +289,11 @@ frame clear; then each frame draws the new scene and the capture over it through
 `EFFECT_overlap`, the alpha in `TFACTOR`). The diff leaves the capture's draws out and types that quad a transition, as
 marie's `capture:0`; marie traces this change's sweep start too, and the PC logs `mask_tick` for it. Its alpha is
 `floor(255 x (1 - (clock - start) / time))` on the mask's `clock`, 119 of 119 frames (`overlap-clock.py`).
+Every sweep, masked or not, reads that clock: `mask_tick`'s progress is `(clock - start) / time` in 1,232 of 1,232
+ticks of r_6_6_i's 14 timed sweeps (layer-camera-14, `mask-clock.py`). The clock is not the frame's tween pass (frame
+6252: 16 ms before it), so the diff compares a frame's transition quads with marie's record at that clock's time, and
+`--times` names it. At the fixpoint marie's unmasked fade matches in 119 of 119 frames, once it truncates its alpha to
+the PC's byte as crossfades do (`effect-alpha.py`).
 Then two lists, each line `marie ms first..last xN: [label] finding`:
 
 - "difference spans": ordinary differences. `only in marie` or `only on the PC` is a quad on one side; `fill A vs PC B:
