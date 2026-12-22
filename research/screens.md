@@ -731,7 +731,7 @@ The saver: `i saveConfig` at `0x766928`, **unread**.
 |---|---|---|---|---|---|---|
 | `textspeed_vol` | slider 100,229 | 1-9, 1 | `0x88bfc8` | `MessageSpeed` int | 5 | speed read in marie (row 95); slider no |
 | `autospeed_vol` | slider 100,349 | 0-100, 10 | `0x88bfcc` | `AutoSpeed` int | 50 | no |
-| `window_vol` | slider 100,469 | 0-100, 10 | `0x88bfd0` | `MessageOpacity` int | `malie.ini` `MessageOpacity` (70 as shipped), else 80 | marie assumes 80 (the choice row); no |
+| `window_vol` | slider 100,469 | 0-100, 10 | `0x88bfd0` | `MessageOpacity` int | `malie.ini` `MessageOpacity` (70 as shipped), else 80 | built (dialog-21): the message window's frame art (plate, name plate, frame) takes it over 100 at the next draw by `0x6201c0` (getter `0x629550`); the page text and the choice's options do not (choice-opacity: options at alpha 1) |
 | `openface` | option `yes` 101, `no` 352, y 581 | | `0x88bfe4` | `OpenFace` bool | `malie.ini` `OpenFace` (`TRUE`) gives 1 | no |
 | `autovoice` | option `yes` 696, `no` 947, y 221 | | `0x88c010` | `IsAutoMSG` bool | 1 | no |
 | `skip` | option `readonly` 696, `all` 862, `auto` 1027, y 341, 158 wide | | `0x88bfec` | `SkipMode` string: `all` 1, `auto` 2, else 0 | 0 (`readonly`) | no |

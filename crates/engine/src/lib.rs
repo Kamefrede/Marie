@@ -1879,6 +1879,8 @@ impl<'a> Engine<'a> {
 
     /// Sets the message window's frame art, as the passes before ran at `prevprev` and the one after.
     fn draw_window(&mut self, prevprev: Micros, pictures: &mut impl Pictures) {
+        self.message_window
+            .set_opacity(config::int(&self.run.system, "MessageOpacity"));
         let framed = self.message_window.draw(
             self.frame,
             frame_time(self.frame.saturating_sub(1)),

@@ -17,14 +17,15 @@ pub const DEFAULT_FRAME: &str = "normal";
 /// The page's logical width and the display's scale and bar, as the choice screen's (architecture §2.5).
 const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;
-/// The frame art's opacity once shown: `0x6505c0` sets frame element 4 to the window's alpha times `0x6201c0()`, 0.7
+/// The frame art's opacity once shown at a fresh install: `0x6505c0` sets frame element 4 to the window's alpha times
+/// `0x6201c0()`, Config's `MessageOpacity` (getter `0x629550`) over 100, 70 as data4's `malie.ini` ships it
 /// (drawlist-4 run-1 `frame_alpha`: element 4 over element 5 is 0.7 on every fade frame; the shown `novel_base` draws at
-/// `dl_window` alpha 0.7).
+/// `dl_window` alpha 0.7). `0x6201c0` returns a float at `0x7bd318` instead when it is at least the one at `0x7a3170`:
+/// what sets it is unread.
 const OPACITY: f32 = 0.7;
 /// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
 pub const FADE: Micros = 300_000;
 
-#[derive(Default)]
 pub struct MessageWindow {
     /// Each frame's SVG by name, parsed once, and its text boxes; `None` when it failed.
     screens: Vec<(String, Option<(screen::Screen, Boxes)>)>,
@@ -39,6 +40,22 @@ pub struct MessageWindow {
     /// The window's alpha tween, as `0x661df0` builds it: from the alpha it had, to 1 (shown) or 0 (hidden), from
     /// engine time `start`, easeOutSine.
     fade: Fade,
+    /// The frame art's opacity once shown, Config's `MessageOpacity` over 100.
+    opacity: f32,
+}
+
+impl Default for MessageWindow {
+    fn default() -> Self {
+        Self {
+            screens: Vec::new(),
+            reported: Vec::new(),
+            layers: Vec::new(),
+            complete: None,
+            faded: Vec::new(),
+            fade: Fade::default(),
+            opacity: OPACITY,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -121,6 +138,17 @@ impl MessageWindow {
             opacity: Tween::constant(layer.opacity.to * alpha),
             ..layer.clone()
         })
+    }
+
+    /// Sets the frame art's opacity to Config's `MessageOpacity` `percent`, from the next draw: the PC reads it on every
+    /// tween pass (`0x6505c0`). The page text and the choice's options keep theirs (choice-opacity: options at alpha 1).
+    pub fn set_opacity(&mut self, percent: u32) {
+        #[expect(clippy::cast_precision_loss, reason = "at most 100")]
+        let opacity = percent.min(100) as f32 / 100.0;
+        if opacity.to_bits() != self.opacity.to_bits() {
+            self.opacity = opacity;
+            self.complete = None;
+        }
     }
 
     /// When the window's latest show or hide started.
@@ -277,7 +305,7 @@ impl MessageWindow {
                 scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
                 turn: 0.0,
                 offset: [left * SCALE, top.mul_add(SCALE, TOP)],
-                opacity: Tween::constant(opacity * OPACITY),
+                opacity: Tween::constant(opacity * self.opacity),
                 blend: if add { Blend::Screen } else { Blend::Alpha },
                 content: picture.content,
                 filter: None,
@@ -516,8 +544,12 @@ mod tests {
             (whole - 0.7).abs() < 1e-6,
             "drawlist-4 run-1 frame 994: 0.70000"
         );
+        // Config's window slider moves the shown art at the next draw.
+        window.set_opacity(40);
+        let lighter = opacity(&mut window, 3, 366_667, 333_333, &mut pictures);
+        assert!((lighter - 0.4).abs() < 1e-6, "MessageOpacity 40: {lighter}");
         let refused = window.draw(
-            3,
+            4,
             333_333,
             300_000,
             &look,
