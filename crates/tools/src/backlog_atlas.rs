@@ -42,11 +42,7 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
                 .into_iter()
                 .filter_map(|item| match item {
                     Item::Char(code) => Some(code),
-                    Item::Newline
-                    | Item::Pause
-                    | Item::Italic(_)
-                    | Item::Ruby
-                    | Item::Reading(_) => None,
+                    _ => None,
                 })
                 .collect()
         })

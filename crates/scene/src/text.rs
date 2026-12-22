@@ -207,6 +207,40 @@ pub enum Item {
     Ruby,
     /// A character of the reading drawn over the latest [`Item::Ruby`]'s base.
     Reading(u32),
+    /// `06 n`: picture `n`, `screen/char/NN.png`, set in the line as a character (research/inline-images.md).
+    Picture(u32),
+}
+
+/// Where the layout's codes for [`Item::Picture`] start: past Unicode, so a picture is no word character, no kinsoku
+/// entry and a token of its own, as the PC's lexer makes `06 n` (`0x671dff`).
+const PICTURE: u32 = 0x11_0000;
+
+/// An inline picture as the PC's `@font` load leaves it (`0x50b2d0`): white, its green channel the coverage, so a glyph
+/// like any other.
+pub type Picture = glyph::raster::Bitmap;
+
+/// The [`Picture`] of `width` x `height` RGBA texels, row by row.
+#[must_use]
+pub fn picture(width: u32, height: u32, rgba: &[u8]) -> Picture {
+    Picture {
+        width,
+        rows: height,
+        buffer: rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|texel| texel[1])
+            .collect(),
+        ..Picture::default()
+    }
+}
+
+/// The pictures `06 n` draws, by `n`: the PC loads `char\NN.png` for n = 0 to 99 once at start (`0x62bbc0`). `load`
+/// reads and decodes one screen path, `None` when it is missing.
+pub fn pictures(mut load: impl FnMut(&str) -> Option<Picture>) -> Arc<[Option<Picture>]> {
+    (0..100)
+        .map(|n| load(&format!("screen/char/{n:02}.png")))
+        .collect()
 }
 
 fn is_word(code: u32) -> bool {
@@ -259,9 +293,11 @@ const NO_END: [u32; 19] = [
 /// One-character tokens a line may end on even when the next token may not start one (`0x67176c`).
 const BREAK_AFTER: [u32; 8] = [0x3001, 0x3002, 0x300b, 0x300d, 0x300f, 0x3011, 0x22, 0x20];
 
-/// Where the PC's breaker `0x671290` ends a line that overflows at token `overflow`: it walks back one token at a time
-/// until the next line's first token may start a line and the line's last token may end one, each judged by the
-/// token's first character. A one-character token from [`BREAK_AFTER`] ends a line whatever follows.
+/// Where the PC's breaker `0x671290` ends a line that overflows at token `overflow` (`0x67170b`-`0x671848`), each token
+/// judged by its first character. The walk starts past the line's leading spaces (`0x6716a7`). From `overflow` back, a
+/// one-character token from [`BREAK_AFTER`] stays on the line, even the overflowing one, and the line ends after it; a
+/// token that may not start a line is passed; else the line ends before the token when the token before it may end a
+/// line or is the line's first. A walk that reaches the line's first token ends the line at `overflow` instead.
 fn break_at(
     codes: &[u32],
     tokens: &[std::ops::Range<usize>],
@@ -269,19 +305,26 @@ fn break_at(
     overflow: usize,
 ) -> usize {
     let first_code = |token: usize| codes[tokens[token].start];
-    let allowed = |at: usize| {
-        let last = &tokens[at - 1];
-        if last.len() == 1 && BREAK_AFTER.contains(&codes[last.start]) {
-            return true;
-        }
-        !NO_HEAD.contains(&first_code(at))
-            && (at - 1 == first || !NO_END.contains(&first_code(at - 1)))
-    };
+    let start = (first..overflow)
+        .find(|&token| !matches!(first_code(token), 0x20 | 0x3000))
+        .unwrap_or(overflow);
     let mut at = overflow;
-    while at > first + 1 && !allowed(at) {
+    loop {
+        if at > start {
+            if tokens[at].len() == 1 && BREAK_AFTER.contains(&first_code(at)) {
+                return at + 1;
+            }
+            if NO_HEAD.contains(&first_code(at)) {
+                at -= 1;
+                continue;
+            }
+        }
+        if at <= start + 1 || !NO_END.contains(&first_code(at - 1)) {
+            break;
+        }
         at -= 1;
     }
-    at
+    if at == start { overflow } else { at }
 }
 
 /// Lays `items` into `frame`, the block of lines placed by `align`.
@@ -326,11 +369,15 @@ pub fn layout(
                 let at = break_at(&codes, &tokens, first, index);
                 lines.push(first..at);
                 first = at;
-                run_width = tokens[at..index].iter().map(token_width).sum();
+                run_width = tokens[at.min(index)..index].iter().map(token_width).sum();
             }
-            run_width += token_px;
+            if index >= first {
+                run_width += token_px;
+            }
         }
-        lines.push(first..tokens.len());
+        if first < tokens.len() {
+            lines.push(first..tokens.len());
+        }
         let last = lines.len() - 1;
         // Per line, its base characters' places and, per group on it, the base's left and right.
         let mut line_places: Vec<Vec<Placed>> = Vec::new();
@@ -432,6 +479,13 @@ impl Paragraph {
                     if let Some(reading) = paragraph.readings.last_mut() {
                         reading.push((code, *italic));
                     }
+                }
+                Item::Picture(n) => {
+                    paragraph.codes.push(PICTURE + n);
+                    paragraph.italics.push(*italic);
+                    paragraph
+                        .groups
+                        .push(in_base.then(|| paragraph.readings.len() - 1));
                 }
                 Item::Newline | Item::Pause => {}
             }
@@ -550,6 +604,7 @@ pub struct Typesetter {
     /// code point.
     metrics: HashMap<(u32, u32), (i32, [i32; 4])>,
     pub atlas: glyph::Atlas,
+    pictures: Arc<[Option<Picture>]>,
 }
 
 impl Typesetter {
@@ -570,14 +625,36 @@ impl Typesetter {
             },
             metrics: HashMap::new(),
             atlas: glyph::Atlas::new(atlas_size),
+            pictures: Arc::new([]),
         })
+    }
+
+    /// Sets the pictures [`Item::Picture`] draws, as [`pictures`] loads them.
+    pub fn set_pictures(&mut self, pictures: Arc<[Option<Picture>]>) {
+        self.pictures = pictures;
+        self.metrics.retain(|&(_, code), _| code < PICTURE);
+    }
+
+    fn picture(&self, code: u32) -> Option<&Picture> {
+        let n = usize::try_from(code.checked_sub(PICTURE)?).ok()?;
+        self.pictures.get(n)?.as_ref()
     }
 
     /// Pen width and ink box of `code` at the layout size, as the PC's measure (`0x50cbf0`) and ink box (`0x50d3b0`)
     /// round FreeType's unhinted metrics. The PC's slot holds the font's `hmtx` side bearing, unscaled, as its
     /// `horiBearingX` (66 of 66 glyphs logged at `0x50d3b0`), so the box's left reads font units as 26.6 pixels.
+    ///
+    /// A picture's pen width is its own width whatever the size (`0x671d30`), its box its own size from the pen's top.
     fn metrics(&mut self, code: u32, layout_ppem: u32) -> Result<(i32, [i32; 4]), Error> {
         if let Some(&metrics) = self.metrics.get(&(layout_ppem, code)) {
+            return Ok(metrics);
+        }
+        if code >= PICTURE {
+            let [width, height] = self.picture(code).map_or([0, 0], |picture| {
+                [picture.width, picture.rows].map(u32::cast_signed)
+            });
+            let metrics = (width, [0, 0, width, height]);
+            self.metrics.insert((layout_ppem, code), metrics);
             return Ok(metrics);
         }
         self.face
@@ -661,6 +738,9 @@ impl Typesetter {
                 Item::Char(code) => {
                     self.metrics(code, sizes.layout_ppem)?;
                 }
+                Item::Picture(n) => {
+                    self.metrics(PICTURE + n, sizes.layout_ppem)?;
+                }
                 Item::Reading(code) => {
                     self.metrics(code, ruby.layout_ppem)?;
                 }
@@ -690,15 +770,20 @@ impl Typesetter {
                     .get(&(sizes.layout_ppem, place.code))
                     .map_or([0, -1, 0, 0], |metrics| metrics.1);
                 let [left, top, ..] = place.pen;
-                let baseline = top + sizes.baseline;
+                // The PC's picture box is `SetRect(0, -A, w, h - A)` from the baseline A below the pen's top (`0x6726fc`).
+                let origin = if place.code >= PICTURE {
+                    top
+                } else {
+                    top + sizes.baseline
+                };
                 Record {
                     code: place.code,
                     pen: place.pen,
                     ink: [
                         left + ink_left,
-                        baseline + ink_top,
+                        origin + ink_top,
                         left + ink_right,
-                        baseline + ink_bottom,
+                        origin + ink_bottom,
                     ],
                     draw_ppem: sizes.draw_ppem,
                     italic: place.italic,
@@ -792,10 +877,7 @@ impl Typesetter {
                 break;
             }
             let sizes = if reading { ruby } else { self.sizes };
-            let key = glyph::Key {
-                code,
-                ppem: sizes.draw_ppem,
-            };
+            let key = key_of(code, sizes.draw_ppem);
             if self.atlas.get(key).is_some() {
                 continue;
             }
@@ -811,8 +893,20 @@ impl Typesetter {
         Ok(done)
     }
 
-    /// Rasterises `key`'s code at its size into the atlas. False when it does not fit.
+    /// Rasterises `key`'s code at its size into the atlas, or copies its picture's texels in. False when it does not
+    /// fit.
     fn rasterise(&mut self, key: glyph::Key) -> Result<bool, Error> {
+        if key.ppem == PICTURE_PPEM {
+            let pictures = Arc::clone(&self.pictures);
+            let Some(picture) = usize::try_from(key.code)
+                .ok()
+                .and_then(|n| pictures.get(n))
+                .and_then(Option::as_ref)
+            else {
+                return Ok(true);
+            };
+            return Ok(self.atlas.insert(key, picture).is_some());
+        }
         self.face.set_pixel_size(key.ppem).map_err(Error::Glyph)?;
         let loaded = self.face.load(key.code).map_err(Error::Glyph)?;
         let bitmap =
@@ -824,10 +918,30 @@ impl Typesetter {
 /// Where `record`'s glyph lies in a [`Typesetter`]'s atlas.
 #[must_use]
 pub const fn key(record: &Record) -> glyph::Key {
-    glyph::Key {
-        code: record.code,
-        ppem: record.draw_ppem,
+    key_of(record.code, record.draw_ppem)
+}
+
+/// The atlas size a picture is keyed at: no glyph is drawn at 0 px, so a picture's key is its own `n`, not a code point.
+const PICTURE_PPEM: u32 = 0;
+
+const fn key_of(code: u32, draw_ppem: u32) -> glyph::Key {
+    if code >= PICTURE {
+        glyph::Key {
+            code: code - PICTURE,
+            ppem: PICTURE_PPEM,
+        }
+    } else {
+        glyph::Key {
+            code,
+            ppem: draw_ppem,
+        }
     }
+}
+
+/// Whether `record` draws a picture.
+#[must_use]
+pub const fn is_picture(record: &Record) -> bool {
+    record.code >= PICTURE
 }
 
 /// The message window as the player sees it: the shown page's glyphs over the frame, faded in as the engine's
@@ -902,6 +1016,11 @@ impl Window {
             name_quads: Vec::new(),
             colour: [1.0; 3],
         })
+    }
+
+    /// Sets the pictures [`Item::Picture`] draws, as [`pictures`] loads them.
+    pub fn set_pictures(&mut self, pictures: Arc<[Option<Picture>]>) {
+        self.typesetter.set_pictures(pictures);
     }
 
     /// Lays the text out at the PC's `FontSize` `size` from the next [`Window::typeset`] on, as message 105 sets it
@@ -1035,6 +1154,7 @@ impl Window {
             codes.extend(items(&units).0.into_iter().filter_map(|item| match item {
                 Item::Char(code) => Some((code, false)),
                 Item::Reading(code) => Some((code, true)),
+                Item::Picture(n) => Some((PICTURE + n, false)),
                 Item::Newline | Item::Pause | Item::Italic(_) | Item::Ruby => None,
             }));
         }
@@ -1084,7 +1204,13 @@ impl Window {
     pub fn extend(&self, display: &mut Vec<Quad>, reveal: Reveal, window_alpha: f32) {
         display.reserve((self.name_quads.len() + self.quads.len()) * (EDGE.len() + 1));
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
-            if let Some((fill, edge)) = colours(self.colour, reveal.alpha(record) * window_alpha) {
+            // A picture's fill is white whatever `<message color>` says (text-forms-3 run1: fill 0xffffffff).
+            let fill = if is_picture(&self.records[record]) {
+                [1.0; 3]
+            } else {
+                self.colour
+            };
+            if let Some((fill, edge)) = colours(fill, reveal.alpha(record) * window_alpha) {
                 push_edged(display, quad, fill, edge, DISPLAY_SCALE);
             }
         }
@@ -1554,8 +1680,9 @@ fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>) {
                 _ => skipped += 1,
             },
             0x06 => {
-                skipped += 1;
-                chars.next();
+                if let Some(n) = chars.next() {
+                    out.push(Item::Picture(n));
+                }
             }
             code if code < 0x20 => skipped += 1,
             code => out.push(Item::Char(code)),
@@ -1633,7 +1760,7 @@ impl BacklogText {
                 voices.push(letters - records.0);
             }
             match item {
-                Item::Char(_) | Item::Reading(_) => {
+                Item::Char(_) | Item::Reading(_) | Item::Picture(_) => {
                     if (records.0..records.1).contains(&letters) {
                         kept.push(item);
                     }
@@ -1706,6 +1833,11 @@ impl Backlog {
             items: Vec::new(),
             glyphs: Vec::new(),
         })
+    }
+
+    /// Sets the pictures [`Item::Picture`] draws, as [`pictures`] loads them.
+    pub fn set_pictures(&mut self, pictures: Arc<[Option<Picture>]>) {
+        self.typesetter.set_pictures(pictures);
     }
 
     /// Each entry's height in SVG px, laying `entries` out and rasterising their glyphs when they changed.
@@ -2205,6 +2337,46 @@ mod tests {
         );
     }
 
+    /// Each line's characters, for a 4 px advance and a wrap of `wrap`.
+    fn lines_of(text: &str, wrap: i32) -> Vec<String> {
+        let frame = Frame {
+            left: 0,
+            top: -1,
+            height: 1000,
+            wrap,
+            line_height: 2,
+        };
+        let mut lines: Vec<String> = Vec::new();
+        let mut top = None;
+        for placed in layout(&chars(text), frame, Align::Top, |_, _| 4) {
+            if top != Some(placed.pen[1]) {
+                lines.push(String::new());
+                top = Some(placed.pen[1]);
+            }
+            let line = lines.last_mut().expect("a line was pushed");
+            line.push(char::from_u32(placed.code).expect("a char"));
+        }
+        lines
+    }
+
+    #[test]
+    fn a_closing_mark_that_overflows_hangs_on_its_line() {
+        assert_eq!(lines_of("aa bb\u{3002}cc", 20), ["aa bb\u{3002}", "cc"]);
+    }
+
+    #[test]
+    fn a_walk_back_to_the_lines_first_token_breaks_at_the_overflow() {
+        assert_eq!(
+            lines_of("aaaa\u{3001}\u{3005}", 20),
+            ["aaaa\u{3001}", "\u{3005}"]
+        );
+        assert_eq!(lines_of("aaaaa(\u{3005}", 20), ["aaaaa", "(\u{3005}"]);
+        assert_eq!(
+            lines_of("aaaa\u{3005}\u{3005}", 20),
+            ["aaaa\u{3005}", "\u{3005}"]
+        );
+    }
+
     #[test]
     fn a_wrapped_line_spreads_its_slack_between_tokens_and_the_last_line_does_not() {
         let frame = Frame {
@@ -2379,5 +2551,98 @@ mod tests {
             tops(Align::Bottom),
             [58 + 607 - 74 + 12, 58 + 607 - 37 + 12]
         );
+    }
+
+    /// A made-up 3x2 picture: each texel's green ten times its index, red 7, blue 9, alpha 255.
+    fn made_up_picture() -> Picture {
+        let rgba: Vec<u8> = (0..6).flat_map(|index| [7, index * 10, 9, 255]).collect();
+        super::picture(3, 2, &rgba)
+    }
+
+    #[test]
+    fn a_picture_code_reads_as_its_own_item() {
+        let units = [u16::from(b'a'), 0x06, 12, u16::from(b'b')];
+        assert_eq!(
+            items(&units),
+            (
+                vec![Item::Char(0x61), Item::Picture(12), Item::Char(0x62)],
+                0
+            )
+        );
+    }
+
+    #[test]
+    fn a_picture_is_a_token_of_its_own_that_breaks_a_word() {
+        let mut items = chars("ab");
+        items.push(Item::Picture(3));
+        items.extend(chars("cd"));
+        let width = |code: u32, _| if code >= PICTURE { 18 } else { 10 };
+        let wrap = |wrap| Frame { wrap, ..MESSAGE };
+        let placed = layout(&items, wrap(1000), Align::Top, width);
+        let lefts: Vec<i32> = placed
+            .iter()
+            .map(|place| place.pen[0] - MESSAGE.left)
+            .collect();
+        assert_eq!(lefts, [0, 10, 20, 38, 48]);
+        // "ab" and the picture fill 38; "cd" no longer fits and moves alone, though it follows the picture unbroken.
+        let placed = layout(&items, wrap(40), Align::Top, width);
+        let tops: Vec<i32> = placed.iter().map(|place| place.pen[1]).collect();
+        assert_eq!(tops[..3], [tops[0]; 3]);
+        assert!(tops[3] > tops[0] && tops[3] == tops[4]);
+    }
+
+    /// Needs `MARIE_GLYPH_FONT`, as above.
+    #[test]
+    fn a_picture_is_measured_placed_and_packed_as_the_pc_does() {
+        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
+            eprintln!("skipped: set MARIE_GLYPH_FONT to set a picture in a line");
+            return;
+        };
+        let font = std::fs::read(font).expect("the font reads");
+        let mut typesetter = Typesetter::new(font.into(), LAYOUT_PPEM, DRAW_PPEM, ATLAS_SIZE)
+            .expect("the font opens");
+        let mut pictures: Vec<Option<Picture>> = (0..100).map(|_| None).collect();
+        pictures[5] = Some(made_up_picture());
+        typesetter.set_pictures(pictures.into());
+        let mut line = chars("a");
+        line.push(Item::Picture(5));
+        line.extend(chars("a"));
+        let records = typesetter.page(&line, MESSAGE, Align::Top).expect("a page");
+        let picture = records[1];
+        assert!(is_picture(&picture));
+        // Its advance is its width, its box its own size from the pen box's top.
+        assert_eq!(picture.pen[2] - picture.pen[0], 3);
+        assert_eq!(records[2].pen[0], picture.pen[2]);
+        assert_eq!(
+            picture.ink,
+            [
+                picture.pen[0],
+                picture.pen[1],
+                picture.pen[0] + 3,
+                picture.pen[1] + 2
+            ]
+        );
+        let quads = typesetter
+            .quads(&records, TextureId(0), 1.0, [0.0; 2])
+            .expect("quads");
+        assert_eq!(quads.len(), 3);
+        let slot = typesetter
+            .atlas
+            .get(key(&picture))
+            .expect("the picture is packed");
+        assert_eq!((slot.width, slot.height), (3, 2));
+        let size = typesetter.atlas.size() as usize;
+        let texel = |atlas: &glyph::Atlas, x: u32, y: u32| {
+            let at = ((slot.y + y) as usize * size + (slot.x + x) as usize) * 4;
+            atlas.rgba()[at..at + 4].to_vec()
+        };
+        assert_eq!(texel(&typesetter.atlas, 0, 0), [255, 255, 255, 0]);
+        assert_eq!(texel(&typesetter.atlas, 2, 1), [255, 255, 255, 50]);
+        // Cleared for a full page, the atlas takes the picture back from the pictures, not a glyph.
+        typesetter.atlas.clear();
+        typesetter
+            .quads(&records, TextureId(0), 1.0, [0.0; 2])
+            .expect("quads");
+        assert_eq!(texel(&typesetter.atlas, 2, 1), [255, 255, 255, 50]);
     }
 }

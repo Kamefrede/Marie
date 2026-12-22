@@ -3301,7 +3301,9 @@ impl<'a> Engine<'a> {
         let units = self.exec.message_utf16(index).unwrap_or_default();
         for item in scene::text::items(&units).0 {
             match item {
-                scene::text::Item::Char(_) | scene::text::Item::Reading(_) => {
+                scene::text::Item::Char(_)
+                | scene::text::Item::Reading(_)
+                | scene::text::Item::Picture(_) => {
                     self.page_records += 1;
                 }
                 scene::text::Item::Pause => self.page_pauses.push(self.page_records),

@@ -51,7 +51,7 @@ use gfx::{DrawList, Renderer as _, Target, TextureId};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
 use scene::text::{
-    Align, Backlog, BacklogText, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Record, Window,
+    Align, Backlog, BacklogText, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Picture, Record, Window,
 };
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
@@ -377,6 +377,16 @@ impl Loader {
         }
         std::mem::take(&mut *self.dzis.lock().unwrap_or_else(PoisonError::into_inner))
     }
+}
+
+/// The pictures message text draws inline, loaded once as the PC loads them at start.
+fn text_pictures(vfs: &Vfs<Archives>) -> Arc<[Option<Picture>]> {
+    scene::text::pictures(|path| {
+        let file = read(vfs, &format!("data/{path}")).ok()?;
+        let mut rgba = Vec::new();
+        let image = codec::decode_png(&file, &mut rgba).ok()?;
+        Some(scene::text::picture(image.width, image.height, &rgba))
+    })
 }
 
 fn mask_path(name: &str) -> String {
@@ -1000,7 +1010,7 @@ fn run(
     let exec =
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
-    let mut text = TextLog::new(read(&vfs, FONT)?.into(), out, &mut renderer)?;
+    let mut text = TextLog::new(&vfs, out, &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut recorder = options
         .drawlist
@@ -1359,6 +1369,7 @@ struct TextLog {
     window: Window,
     labels: Labels,
     font: Arc<[u8]>,
+    pictures: Arc<[Option<Picture>]>,
     /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
     backlog: Option<Backlog>,
     out: BufWriter<File>,
@@ -1371,12 +1382,15 @@ struct TextLog {
 
 impl TextLog {
     fn new(
-        font: Arc<[u8]>,
+        vfs: &Vfs<Archives>,
         dir: &Path,
         renderer: &mut render_wgpu::Renderer,
     ) -> Result<Self, String> {
-        let window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)
+        let font: Arc<[u8]> = read(vfs, FONT)?.into();
+        let pictures = text_pictures(vfs);
+        let mut window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)
             .map_err(|error| format!("{FONT}: {error}"))?;
+        window.set_pictures(Arc::clone(&pictures));
         let labels =
             Labels::new(Arc::clone(&font), renderer).map_err(|error| format!("{FONT}: {error}"))?;
         let path = dir.join("text.jsonl");
@@ -1385,6 +1399,7 @@ impl TextLog {
             window,
             labels,
             font,
+            pictures,
             backlog: None,
             out: BufWriter::new(file),
             pages: 0,
@@ -1416,10 +1431,12 @@ impl TextLog {
             .collect::<Result<Vec<_>, _>>()?;
         let backlog = match &mut self.backlog {
             Some(backlog) => backlog,
-            empty => empty.insert(
-                Backlog::new(Arc::clone(&self.font), renderer)
-                    .map_err(|error| format!("{FONT}: {error}"))?,
-            ),
+            empty => {
+                let mut backlog = Backlog::new(Arc::clone(&self.font), renderer)
+                    .map_err(|error| format!("{FONT}: {error}"))?;
+                backlog.set_pictures(Arc::clone(&self.pictures));
+                empty.insert(backlog)
+            }
         };
         let heights = backlog.lay_out(&texts, renderer)?.to_vec();
         engine.show_backlog(&heights, backlog.lines(), backlog.items());

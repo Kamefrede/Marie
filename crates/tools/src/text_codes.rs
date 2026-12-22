@@ -1,3 +1,5 @@
+//! `tools text-codes <data-dir> <message>...`: each message's label and its place in that label, nothing else.
+//!
 //! `tools text-codes <data-dir>`: how often each inline text code the scene does not draw yet appears in data4's
 //! exec, and where a run of the PC can meet it soonest.
 //!
@@ -5,7 +7,9 @@
 //! fewest messages from the label's start: that message's place in its label, and the label. A message belongs to the
 //! label whose code calls `_ms_message` with its index: `push index; call _ms_message`, found by a byte scan of the
 //! code (`0D u32` or `11 u8`, then `2D u32`). Then the label where an italic run and a ruby reading both show soonest.
-//! Last, every `r_` and `re_` label holding a ruby reading (the recorder starts those), by its first such message.
+//! Last, every `r_` and `re_` label holding a ruby reading (the recorder starts those), by its first such message,
+//! and each `<message color>` value in the exec's string constants with the strings that hold it. Then each inline
+//! image `06 n` the messages name, with its runs and the bytes and pixel size of the picture the PC loads for it.
 //! Labels, indexes and counts only, never game text.
 
 use std::collections::BTreeMap;
@@ -116,6 +120,24 @@ fn message_places(exec: &Exec) -> BTreeMap<u32, (String, usize)> {
     places
 }
 
+pub fn places(data_dir: &Path, messages: &[String]) -> Result<(), String> {
+    let archives = crate::archives::Archives::open(data_dir)?;
+    let exec =
+        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let places = message_places(&exec);
+    for message in messages {
+        let index: u32 = message
+            .parse()
+            .map_err(|error| format!("message {message}: {error}"))?;
+        let place = places.get(&index).map_or_else(
+            || "in no label".to_owned(),
+            |(label, place)| format!("{label}, its label's message {place}"),
+        );
+        println!("message {index}: {place}");
+    }
+    Ok(())
+}
+
 pub fn run(data_dir: &Path) -> Result<(), String> {
     let archives = crate::archives::Archives::open(data_dir)?;
     let exec =
@@ -195,7 +217,83 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
         "ruby in r_ and re_ labels, label@its label's message#message: {}",
         listed.join(" ")
     );
+    print_images(&exec, &archives);
+    let colours: Vec<String> = message_colours(&exec.data)
+        .iter()
+        .map(|(colour, strings)| format!("{colour}: {strings}"))
+        .collect();
+    println!(
+        "<message color> values, value: string constants: {}",
+        colours.join(", ")
+    );
     Ok(())
+}
+
+/// Each inline image `06 n` the messages name, with its runs, and the bytes, PNG size, depth and colour type of `screen/char/NN.png`, the
+/// picture the PC loads for it at start (`0x62bbc0`).
+fn print_images(exec: &Exec, archives: &crate::archives::Archives) {
+    let mut images: BTreeMap<u16, usize> = BTreeMap::new();
+    for index in 0..exec.message_index.len() {
+        let units = exec
+            .message_utf16(u32::try_from(index).unwrap_or(u32::MAX))
+            .unwrap_or_default();
+        let mut at = 0;
+        while at < units.len() {
+            let Some((code, span)) = code_at(&units, at) else {
+                at += 1;
+                continue;
+            };
+            if code == 3
+                && let Some(&number) = units.get(at + 1)
+            {
+                *images.entry(number).or_default() += 1;
+            }
+            at += span.max(1);
+        }
+    }
+    for (number, runs) in &images {
+        let path = format!("data/screen/char/{number:02}.png");
+        let picture = archives.read(&path).map_or_else(
+            |error| format!("unread: {error}"),
+            |bytes| {
+                let size = bytes.get(16..26).map_or_else(String::new, |header| {
+                    let width = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+                    let height = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+                    let (depth, colour) = (header[8], header[9]);
+                    format!("{width}x{height}, depth {depth}, colour type {colour}")
+                });
+                format!("{} bytes, {size}", bytes.len())
+            },
+        );
+        println!("inline image {number}: {runs} runs; {path}: {picture}");
+    }
+}
+
+/// Each `<message color='…'>` value in the UTF-16LE constants of `data`, with how many constants carry it.
+fn message_colours(data: &[u8]) -> BTreeMap<String, usize> {
+    let opening: Vec<u8> = "<message "
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut colours = BTreeMap::new();
+    for at in 0..data.len().saturating_sub(opening.len()) {
+        if !data[at..].starts_with(&opening) {
+            continue;
+        }
+        let units: Vec<u16> = data[at..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .take_while(|&unit| unit != 0 && unit != u16::from(b'>'))
+            .collect();
+        let tag = format!("{}>", String::from_utf16_lossy(&units));
+        let (_, attrs) = crate::tag_text::parse(&tag);
+        if let Some((_, colour)) = attrs.iter().find(|(key, _)| *key == "color") {
+            *colours.entry((*colour).to_owned()).or_default() += 1;
+        }
+    }
+    colours
 }
 
 #[cfg(test)]
@@ -206,5 +304,19 @@ mod tests {
             .encode_utf16()
             .collect();
         assert_eq!(super::runs(&text), [1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn counts_message_colours_in_the_string_constants() {
+        let data: Vec<u8> =
+            "x<message color='red'>\0<message color=\"white\">\0<message color='red'>\0<msgframe>"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+        let colours = super::message_colours(&data);
+        assert_eq!(
+            colours.into_iter().collect::<Vec<_>>(),
+            [("red".to_owned(), 2), ("white".to_owned(), 1)]
+        );
     }
 }

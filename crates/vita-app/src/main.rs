@@ -57,7 +57,7 @@ mod vita {
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
-    use scene::text::{Backlog, BacklogText, FONT, GLYPHS_AHEAD, Labels, Window};
+    use scene::text::{Backlog, BacklogText, FONT, GLYPHS_AHEAD, Labels, Picture, Window};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -1815,6 +1815,7 @@ mod vita {
         window: Window,
         labels: Labels,
         font: Arc<[u8]>,
+        pictures: Arc<[Option<Picture>]>,
         /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
         backlog: Option<Backlog>,
     }
@@ -1822,10 +1823,20 @@ mod vita {
     impl Text {
         fn new(vfs: &Vfs<Archives>, renderer: &mut Renderer) -> Result<Self, String> {
             let font: Arc<[u8]> = read(vfs, FONT)?.into();
+            // The pictures message text draws inline, loaded once as the PC loads them at start.
+            let pictures = scene::text::pictures(|path| {
+                let file = read(vfs, &format!("data/{path}")).ok()?;
+                let mut rgba = Vec::new();
+                let image = codec::decode_png(&file, &mut rgba).ok()?;
+                Some(scene::text::picture(image.width, image.height, &rgba))
+            });
+            let mut window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)?;
+            window.set_pictures(Arc::clone(&pictures));
             Ok(Self {
-                window: Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)?,
+                window,
                 labels: Labels::new(Arc::clone(&font), renderer)?,
                 font,
+                pictures,
                 backlog: None,
             })
         }
@@ -1852,7 +1863,11 @@ mod vita {
                 .collect::<Result<Vec<_>, _>>()?;
             let backlog = match &mut self.backlog {
                 Some(backlog) => backlog,
-                empty => empty.insert(Backlog::new(Arc::clone(&self.font), renderer)?),
+                empty => {
+                    let mut backlog = Backlog::new(Arc::clone(&self.font), renderer)?;
+                    backlog.set_pictures(Arc::clone(&self.pictures));
+                    empty.insert(backlog)
+                }
             };
             let heights = backlog.lay_out(&texts, renderer)?.to_vec();
             engine.show_backlog(&heights, backlog.lines(), backlog.items());

@@ -39,6 +39,8 @@
 //! `tools backlog-atlas <data-dir>` counts the most distinct glyphs any 32 messages in a row need and packs them into
 //! the backlog's atlas at 512 and 1024 px.
 //!
+//! `tools line-breaks <data-dir> <out.txt>` writes where every message's lines start, to diff two line breakers.
+//!
 //! `tools texture-compare <steam-data-dir> <data4.dat> <pictures.txt> <out.csv>` compares candidate texture formats
 //! decoded texels with each listed DZI's source, per picture (`texture_compare`).
 //! `tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
@@ -75,6 +77,7 @@ mod extra_lists;
 mod extra_save;
 mod frame_compare;
 mod global_save;
+mod line_breaks;
 mod replay;
 mod scene_frame;
 mod script_assets;
@@ -167,9 +170,7 @@ fn main() -> ExitCode {
         {
             chapter_sweep::run(&PathBuf::from(trace), from, to)
         }
-        Some((command, [dir, out])) if command == "script-sweep" => {
-            script_sweep::run(&PathBuf::from(dir), &PathBuf::from(out))
-        }
+        Some((command, [dir, out])) if command == "script-sweep" => script_sweep::run(dir.as_ref(), out.as_ref()),
         Some((command, [steam, data4, list, out])) if command == "texture-compare" => texture_compare::run(
             &PathBuf::from(steam),
             &PathBuf::from(data4),
@@ -178,13 +179,17 @@ fn main() -> ExitCode {
         ),
         Some((command, [dir])) if command == "backlog-atlas" => backlog_atlas::run(&PathBuf::from(dir)),
         Some((command, [dir])) if command == "text-codes" => text_codes::run(&PathBuf::from(dir)),
+        Some((command, [dir, messages @ ..])) if command == "text-codes" => {
+            text_codes::places(&PathBuf::from(dir), messages)
+        }
+        Some((command, [dir, out])) if command == "line-breaks" => line_breaks::run(dir, out),
         Some((command, args)) if command == "sound-rates" => sound_rates::run(args),
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> | tools backlog-atlas <data-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
