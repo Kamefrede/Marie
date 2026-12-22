@@ -1,5 +1,8 @@
-//! Slot files in one folder, on the desktop and the Vita alike: each write goes to a `.new` file, flushed, then renamed
-//! over the slot's, so a write that fails (a full card) keeps the old save.
+//! Slot files in one folder, on the desktop and the Vita alike.
+//!
+//! A write goes to a `.new` file, flushed, then the old save steps aside as `.old` before `.new` takes the slot's name:
+//! no step leaves the slot without a whole save, whether the write fails (a full card) or the power goes. The step aside is ours because the Vita's newlib `rename` removes an
+//! existing target before `sceIoRename`, which refuses one: a crash between the two would lose the save.
 
 use std::fs;
 use std::io::Write as _;
@@ -23,6 +26,75 @@ impl Dir {
     }
 }
 
+/// The steps of a write, in order: a test stops after one to stand in for a crash there.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    New,
+    OldAside,
+    Renamed,
+    Done,
+}
+
+impl Dir {
+    /// Puts back a slot whose write stopped with the old save set aside, or drops the `.old` once the new one stands.
+    fn restore(&self, name: &str) -> std::io::Result<()> {
+        let old = self.path.join(format!("{name}.old"));
+        if !old.exists() {
+            return Ok(());
+        }
+        if self.path.join(name).exists() {
+            fs::remove_file(old)
+        } else {
+            fs::rename(old, self.path.join(name))
+        }
+    }
+
+    fn write_steps(&self, name: &str, bytes: &[u8], stop: Step) -> Result<(), String> {
+        let path = self.path.join(name);
+        let new = self.path.join(format!("{name}.new"));
+        let old = self.path.join(format!("{name}.old"));
+        fs::create_dir_all(&self.path).map_err(at(&self.path))?;
+        self.restore(name).map_err(at(&old))?;
+        let mut file = fs::File::create(&new).map_err(at(&new))?;
+        // On the Vita, newlib's `fsync` is `sceIoSyncByFd`.
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(at(&new))?;
+        drop(file);
+        if stop == Step::New {
+            return Ok(());
+        }
+        match fs::rename(&path, &old) {
+            Err(first) if first.kind() == std::io::ErrorKind::NotFound => {}
+            set_aside => set_aside.map_err(at(&path))?,
+        }
+        if stop == Step::OldAside {
+            return Ok(());
+        }
+        if let Err(failed) = fs::rename(&new, &path) {
+            self.restore(name).map_err(at(&old))?;
+            return Err(at(&path)(failed));
+        }
+        if stop == Step::Renamed {
+            return Ok(());
+        }
+        match fs::remove_file(&old) {
+            Err(first) if first.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            removed => removed.map_err(at(&old)),
+        }
+    }
+}
+
+/// A name and its last extension, as this store writes them: the stand-ins' are lower case.
+fn split(name: &str) -> (&str, Option<&str>) {
+    name.rsplit_once('.')
+        .map_or((name, None), |(slot, extension)| (slot, Some(extension)))
+}
+
+fn at(path: &std::path::Path) -> impl Fn(std::io::Error) -> String + '_ {
+    move |error| format!("{}: {error}", path.display())
+}
+
 impl Store for Dir {
     fn list(&self) -> Result<Vec<Entry>, String> {
         let error = |error| format!("{}: {error}", self.path.display());
@@ -31,14 +103,23 @@ impl Store for Dir {
             Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(other) => return Err(error(other)),
         };
+        let names = entries
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?;
+        for name in &names {
+            let (slot, extension) = split(name);
+            if extension == Some("old") {
+                self.restore(slot).map_err(error)?;
+            } else if extension == Some("new") {
+                fs::remove_file(self.path.join(name)).map_err(error)?;
+            }
+        }
         let mut out = Vec::new();
-        for entry in entries {
+        for entry in fs::read_dir(&self.path).map_err(error)? {
             let entry = entry.map_err(error)?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if std::path::Path::new(&name)
-                .extension()
-                .is_some_and(|extension| extension == "new")
-            {
+            if matches!(split(&name).1, Some("new" | "old")) {
                 continue;
             }
             let modified = entry
@@ -58,6 +139,7 @@ impl Store for Dir {
     fn read(&self, name: &str, len: usize) -> Result<Vec<u8>, String> {
         let path = self.path.join(name);
         let error = |error| format!("{}: {error}", path.display());
+        self.restore(name).map_err(error)?;
         let file = fs::File::open(&path).map_err(error)?;
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(
@@ -69,19 +151,7 @@ impl Store for Dir {
     }
 
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let path = self.path.join(name);
-        let new = self.path.join(format!("{name}.new"));
-        let error = |error| format!("{}: {error}", new.display());
-        fs::create_dir_all(&self.path).map_err(error)?;
-        let mut file = fs::File::create(&new).map_err(error)?;
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(error)?;
-        let renamed = fs::rename(&new, &path).or_else(|_| {
-            // The Vita's sceIoRename refuses an existing target, where POSIX replaces it.
-            fs::remove_file(&path).and_then(|()| fs::rename(&new, &path))
-        });
-        renamed.map_err(|error| format!("{}: {error}", path.display()))
+        self.write_steps(name, bytes, Step::Done)
     }
 
     fn thumbnail(&mut self) -> Result<Thumbnail, String> {
@@ -122,7 +192,50 @@ mod tests {
         fs::create_dir_all(dir.path.join("save-02.msv.new")).unwrap();
         assert!(dir.write("save-02.msv", b"new").is_err());
         assert_eq!(dir.read("save-02.msv", usize::MAX).unwrap(), b"old");
+        fs::remove_dir(dir.path.join("save-02.msv.new")).unwrap();
         assert_eq!(dir.list().unwrap().len(), 1);
+        fs::remove_dir_all(&dir.path).unwrap();
+    }
+
+    /// A crash after each step of a write, the folder listed again: never fewer saves, and the slot reads whole.
+    #[test]
+    fn a_crash_at_any_step_keeps_a_whole_save() {
+        for (index, stop) in [Step::New, Step::OldAside, Step::Renamed, Step::Done]
+            .into_iter()
+            .enumerate()
+        {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../target/slots-crash-{}-{index}",
+                std::process::id()
+            ));
+            let mut dir = Dir::new(path);
+            dir.write("save-03.msv", b"old").unwrap();
+            dir.write_steps("save-03.msv", b"new", stop).unwrap();
+            let crashed = Dir::new(dir.path.clone());
+            let listed = crashed.list().unwrap();
+            assert_eq!(listed.len(), 1, "step {index}");
+            let kept = crashed.read("save-03.msv", usize::MAX).unwrap();
+            let expected: &[u8] = if stop >= Step::Renamed {
+                b"new"
+            } else {
+                b"old"
+            };
+            assert_eq!(kept, expected, "step {index}");
+            assert_eq!(fs::read_dir(&dir.path).unwrap().count(), 1, "step {index}");
+            fs::remove_dir_all(&dir.path).unwrap();
+        }
+    }
+
+    /// A read before any list finds the save a crash set aside.
+    #[test]
+    fn a_read_before_a_list_restores_the_set_aside_save() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/slots-read-{}", std::process::id()));
+        let mut dir = Dir::new(path);
+        dir.write("save-04.msv", b"old").unwrap();
+        dir.write_steps("save-04.msv", b"new", Step::OldAside)
+            .unwrap();
+        assert_eq!(dir.read("save-04.msv", usize::MAX).unwrap(), b"old");
         fs::remove_dir_all(&dir.path).unwrap();
     }
 }
