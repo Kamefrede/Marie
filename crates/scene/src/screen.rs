@@ -26,8 +26,8 @@ pub enum Paint<'a> {
     /// The picture's href as written, `./name.png` for `name.dzi`.
     Picture(&'a str),
     Fill([u8; 4]),
-    /// A `ui:richtext` box in its colour, for the engine's text.
-    Text([u8; 4]),
+    /// A `ui:richtext` box in its colour, for the engine's text; `None` when the file gives none.
+    Text(Option<[u8; 4]>),
 }
 
 /// What story picture `screen` shows `seconds` after it showed.

@@ -79,8 +79,11 @@ pub enum Kind {
         /// `tabstop='true'`: the pad's focus reaches it, in document order.
         tabstop: bool,
     },
-    /// `ui:richtext`: a text box the engine fills, in its `color`.
-    Text { rect: [f32; 4], colour: [u8; 4] },
+    /// `ui:richtext`: a text box the engine fills, in its `color`; `None` when the file writes `color=''`.
+    Text {
+        rect: [f32; 4],
+        colour: Option<[u8; 4]>,
+    },
     /// `ui:custom`: a box the engine fills, such as a message frame's `message` and `name` text boxes.
     Custom { rect: [f32; 4] },
 }
@@ -312,9 +315,14 @@ fn use_animation(tag: &str) -> Result<Option<Kind>, String> {
 }
 
 fn rich_text(body: &str) -> Result<Kind, String> {
-    let text_colour = attribute(body, "color")
-        .and_then(|value| colour(value.trim()))
-        .ok_or("a ui:richtext without a colour")?;
+    let written = attribute(body, "color")
+        .ok_or("a ui:richtext without a colour")?
+        .trim();
+    let text_colour = if written.is_empty() {
+        None
+    } else {
+        Some(colour(written).ok_or("a ui:richtext with an unreadable colour")?)
+    };
     Ok(Kind::Text {
         rect: rect(body)?,
         colour: text_colour,
@@ -647,6 +655,24 @@ mod tests {
                 calc: Calc::Linear,
             }))
         );
+    }
+
+    #[test]
+    fn an_empty_text_colour_is_none_and_an_unreadable_one_fails() {
+        let svg = |colour: &str| {
+            format!(
+                "<svg width='10' height='10'><ui:richtext id='t' x='1' y='2' width='3' height='4' color='{colour}'/></svg>"
+            )
+        };
+        let screen = parse(&svg("")).unwrap();
+        assert_eq!(
+            find(&screen.nodes, "t").map(|node| &node.kind),
+            Some(&Kind::Text {
+                rect: [1.0, 2.0, 3.0, 4.0],
+                colour: None,
+            })
+        );
+        assert!(parse(&svg("not a colour")).is_err());
     }
 
     #[test]

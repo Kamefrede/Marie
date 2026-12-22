@@ -103,7 +103,7 @@ impl ChoiceScreen {
                 let href = match placed.paint {
                     scene::screen::Paint::Picture(href) => href,
                     scene::screen::Paint::Text(text) => {
-                        colour = Some(text.map(|value| f32::from(value) / 255.0));
+                        colour = text.map(|text| text.map(|value| f32::from(value) / 255.0));
                         continue;
                     }
                     scene::screen::Paint::Fill(_) => continue,
