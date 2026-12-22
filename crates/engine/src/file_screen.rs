@@ -317,13 +317,12 @@ impl FileScreen {
                 self.turn = Some(-1.0);
                 return (None, Some(self.page - 1));
             }
-            // The PC's next arrow does nothing on Load's auto page, the last (files-12, run 1 of files-11).
-            Target::Next if self.mode == Mode::Load && self.page + 1 == pages => {
-                return (None, None);
-            }
+            // The PC's next arrow does nothing on Load's auto page, the last (files-12, run 1 of files-11). Save's last
+            // is unread: taken as Load's.
+            Target::Next if self.page + 1 == pages => return (None, None),
             Target::Next => {
                 self.turn = Some(1.0);
-                return (None, Some((self.page + 1) % pages));
+                return (None, Some(self.page + 1));
             }
             Target::Page(page) => {
                 self.turn =
@@ -976,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn the_arrows_turn_the_page_and_prev_stops_at_page_1() {
+    fn the_arrows_turn_the_page_and_stop_at_both_ends() {
         let mut file = screen(Mode::Save);
         let (x, y) = px_centre(25.0, 380.0, 42.0, 62.0);
         assert_eq!(file.input(1, Input::Tap { x, y }).1, None);
@@ -984,6 +983,8 @@ mod tests {
         let (x, y) = px_centre(1214.0, 380.0, 42.0, 62.0);
         assert_eq!(file.input(1, Input::Tap { x, y }).1, Some(1));
         assert_eq!(file.input(1, Input::PageNext).1, Some(1));
+        file.show(1, PAGES - 1, Vec::new(), &mut Svg::default());
+        assert_eq!(file.input(1, Input::PageNext).1, None);
         file.show(1, 1, Vec::new(), &mut Svg::default());
         assert_eq!(file.input(1, Input::PagePrev).1, Some(0));
         let (x, y) = px_centre(944.0, 673.0, 284.0, 47.0);
