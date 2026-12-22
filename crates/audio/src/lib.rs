@@ -401,6 +401,12 @@ impl Feeder {
         self.lane(channel).held.store(false, Ordering::Release);
     }
 
+    /// Holds `channel` silent where it is, its queue kept, or lets it play on from there: a paused track keeps its
+    /// place. A fade runs on while it is held.
+    pub fn hold(&mut self, channel: Channel, held: bool) {
+        self.lane(channel).held.store(held, Ordering::Release);
+    }
+
     /// Appends decoded PCM to `channel`. Mono is spread to both sides. During a fade-out, frames past its end are
     /// dropped, and the channel ends with the fade's last frame.
     ///

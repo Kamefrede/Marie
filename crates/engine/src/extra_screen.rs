@@ -14,8 +14,9 @@ use scene::{Content, Ease, Layer, Micros, Tween};
 use crate::dialog::{Buttons, Dialog, SCALE, to_display};
 use crate::extra::{self, Gallery};
 use crate::extra_grid::{self, Entry, Grid, Pick, Picture, Quad, Slide};
+use crate::extra_music::Music;
 use crate::title_screen::layer;
-use crate::{Input, Pictures, SystemSe};
+use crate::{Audio, Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/extra/extra.svg";
 /// The CG and movie tabs' page: the arrows (the movie tab opens it again, extra-2).
@@ -133,7 +134,21 @@ struct Viewer {
     variants: Vec<String>,
     shown: usize,
     since: Micros,
+    /// How far the picture is moved up, in 1280x720 frame units: [`PAN_REST`] at the open, 0 to [`PAN_MAX`].
+    pan: f32,
+    /// A press's display y and the pan then, while the button is down; whether the pointer has moved since.
+    drag: Option<(f32, f32, bool)>,
 }
+
+/// The viewer's 4:3 picture, 1280x960 in the 1280x720 frame, drawn from y -76.8 at the open (extra-3 unlocked-2,
+/// draws 10 and 11).
+const PAN_REST: f32 = 76.8;
+/// The drag's clamp: 0 to the picture's height less the view's (`0x66ff20`).
+const PAN_MAX: f32 = 960.0 - 720.0;
+/// A pad press's move: a quarter of the range. The PC's handler takes no keys (`0x66f5b0`), so the step is ours.
+const PAN_STEP: f32 = PAN_MAX / 4.0;
+/// Display pixels to 1280x720 frame units.
+const TO_FRAME: f32 = 1280.0 / 960.0;
 
 /// A page turn: its start, the page it left, and whether it went to the next.
 #[derive(Clone, Copy)]
@@ -173,6 +188,7 @@ pub struct ExtraScreen {
     /// The movie tab's names, in its tiles' order.
     movies: Vec<String>,
     playing: Option<Playing>,
+    music: Music,
 }
 
 impl ExtraScreen {
@@ -228,10 +244,14 @@ impl ExtraScreen {
             viewer: None,
             movies: gallery.movies.clone(),
             playing: None,
+            music: Music::new(gallery.music.clone()),
         }
     }
 
     fn load(&mut self, pictures: &mut impl Pictures) -> Result<bool, String> {
+        if self.tab == Tab::Music && !self.music.load(pictures)? {
+            return Ok(false);
+        }
         if self.frame.is_some() && self.arrows.is_some() {
             return Ok(true);
         }
@@ -299,6 +319,14 @@ impl ExtraScreen {
         }
         if self.playing.is_some() {
             return (None, self.play_input(input));
+        }
+        if self.tab == Tab::Music
+            && let Some(sound) = self.music.input(time, input)
+        {
+            if !matches!(input, Input::Hover { .. }) {
+                self.buttons.set(time, None, None);
+            }
+            return (sound, None);
         }
         let id = match input {
             Input::Hover { x, y } => {
@@ -426,6 +454,8 @@ impl ExtraScreen {
             variants,
             shown: 0,
             since: time,
+            pan: PAN_REST,
+            drag: None,
         });
         (Some(SystemSe::Ok), Some(Command::View))
     }
@@ -438,7 +468,33 @@ impl ExtraScreen {
             return (None, None);
         };
         let running = time < viewer.since + Micros::from(MASK_MS) * 1_000;
+        let dragged = match input {
+            Input::Tap { .. } => viewer.drag.take().is_some_and(|(.., moved)| moved),
+            _ => false,
+        };
         match input {
+            Input::Press { y, .. } => {
+                viewer.drag = Some((y, viewer.pan, false));
+                (None, None)
+            }
+            Input::Hover { y, .. } => {
+                if let Some((from, pan, moved)) = &mut viewer.drag {
+                    *moved |= (y - *from).abs() > 0.0;
+                    viewer.pan = (*from - y).mul_add(TO_FRAME, *pan).clamp(0.0, PAN_MAX);
+                }
+                (None, None)
+            }
+            // A drag's lift is no step (`0x66fec0` and `0x66ff20` take the drag apart from the click's code 11).
+            Input::Tap { .. } if dragged => (None, None),
+            Input::Back | Input::Forward => {
+                let step = if input == Input::Back {
+                    -PAN_STEP
+                } else {
+                    PAN_STEP
+                };
+                viewer.pan = (viewer.pan + step).clamp(0.0, PAN_MAX);
+                (None, None)
+            }
             Input::Cancel | Input::Menu if !running => {
                 self.viewer = None;
                 (Some(SystemSe::Cancel), Some(Command::Unview))
@@ -447,6 +503,7 @@ impl ExtraScreen {
                 if viewer.shown + 1 < viewer.variants.len() {
                     viewer.shown += 1;
                     viewer.since = time;
+                    viewer.pan = PAN_REST;
                     return (Some(SystemSe::Ok), Some(Command::Stepped));
                 }
                 self.viewer = None;
@@ -522,6 +579,11 @@ impl ExtraScreen {
             Some(id) => Tab::of(id).is_some() && rows == 1,
             None => false,
         };
+        if back_to_grid && self.tab == Tab::Music && focus.is_some_and(|id| Tab::of(id).is_some()) {
+            self.buttons.set(time, None, self.buttons.over());
+            self.music.enter();
+            return true;
+        }
         if back_to_grid && self.grid().is_some() {
             self.buttons.set(time, None, self.buttons.over());
             self.cursor = Some(time);
@@ -600,6 +662,11 @@ impl ExtraScreen {
         (name, seconds)
     }
 
+    /// What the music tab asks of the mixer by `time`.
+    pub fn audio(&mut self, time: Micros) -> Vec<Audio> {
+        self.music.audio(time)
+    }
+
     /// The layers last drawn and the thumbnails asked ahead: [`crate::Engine::textures`] keeps their pictures resident.
     pub fn drawn(&self) -> impl Iterator<Item = &Layer> {
         self.drawn.iter().chain(&self.ahead)
@@ -656,7 +723,8 @@ impl ExtraScreen {
         }
         if let Some(viewer) = &self.viewer {
             let shown = viewer.variants[viewer.shown].clone();
-            return self.draw_viewer(frame, shown, pictures, missing);
+            let pan = viewer.pan;
+            return self.draw_viewer(frame, shown, pan, pictures, missing);
         }
         let mut failed = Vec::new();
         let mut layers = vec![black()];
@@ -733,6 +801,10 @@ impl ExtraScreen {
                 }
             }
         }
+        if self.tab == Tab::Music {
+            let mut picture = |path: &str| found(pictures.screen_picture(path));
+            layers.extend(self.music.draw(time, &mut picture));
+        }
         layers.extend(buttons);
         self.ask_ahead(pictures);
         for error in failed {
@@ -789,12 +861,13 @@ fn pulse(since: Micros) -> f32 {
 }
 
 impl ExtraScreen {
-    /// The viewer's variant `name` over a black quad, Extra not drawn under it (the title is, as the PC's draws 1 to 9), 1280 wide from y -76.8 in the 1280x720 frame as the PC places
-    /// its 4:3 picture (extra-3 unlocked-2, draws 10 and 11).
+    /// The viewer's variant `name` over a black quad, Extra not drawn under it (the title is, as the PC's draws 1 to 9),
+    /// 1280 wide from y `-pan` in the 1280x720 frame.
     fn draw_viewer(
         &mut self,
         frame: u64,
         name: String,
+        pan: f32,
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> Vec<Layer> {
@@ -814,7 +887,7 @@ impl ExtraScreen {
             Ok(Some(picture)) => {
                 let quad = Quad {
                     picture: Picture::Thumbnail(name),
-                    rect: [0.0, -76.8, 1280.0, 960.0],
+                    rect: [0.0, -pan, 1280.0, 960.0],
                     alpha: 1.0,
                 };
                 let layers = vec![black(), quad_layer(&quad, picture)];
@@ -1024,6 +1097,7 @@ mod tests {
                 .map(|row| vec![format!("c{row}_a"), format!("c{row}_b")])
                 .collect(),
             movies: vec!["m1".to_owned(), "m2".to_owned(), "m3".to_owned()],
+            music: Vec::new(),
         };
         let mut system = System::default();
         system.seen.push("c0_b".to_owned());
@@ -1246,6 +1320,7 @@ mod tests {
         let gallery = Gallery {
             cgs: vec![vec!["c0_a".to_owned()]],
             movies: Vec::new(),
+            music: Vec::new(),
         };
         let screen = ExtraScreen::new(18_700_000, &gallery, &System::default());
         let cursor = screen
@@ -1267,6 +1342,7 @@ mod tests {
                 "c0_c".to_owned(),
             ]],
             movies: Vec::new(),
+            music: Vec::new(),
         };
         let mut system = System::default();
         system.seen.extend(["c0_a".to_owned(), "c0_c".to_owned()]);
@@ -1372,5 +1448,46 @@ mod tests {
         fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
             Svg.mask(name)
         }
+    }
+
+    /// A drag pans the 4:3 picture from its rest at -76.8, clamped to 0 .. 240, and its lift is no step; a lift with
+    /// no move steps; Up and Down pan a quarter of the range; a step puts the next variant at rest.
+    #[test]
+    fn a_drag_pans_the_viewer_and_its_lift_is_no_step() {
+        let gallery = Gallery {
+            cgs: vec![vec!["c0_a".to_owned(), "c0_b".to_owned()]],
+            movies: Vec::new(),
+            music: Vec::new(),
+        };
+        let mut system = System::default();
+        system.seen.extend(["c0_a".to_owned(), "c0_b".to_owned()]);
+        let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system);
+        assert_eq!(screen.input(0, tile(0)).1, Some(Command::View));
+        let pan = |screen: &ExtraScreen| screen.viewer.as_ref().map(|viewer| viewer.pan);
+        assert_eq!(pan(&screen), Some(PAN_REST));
+        let later = 1_000_000;
+        screen.input(later, Input::Press { x: 400.0, y: 300.0 });
+        screen.input(later, Input::Hover { x: 400.0, y: 270.0 });
+        assert!(pan(&screen).is_some_and(|pan| (pan - 116.8).abs() < 1e-3));
+        screen.input(later, Input::Hover { x: 400.0, y: 0.0 });
+        assert_eq!(pan(&screen), Some(PAN_MAX));
+        screen.input(later, Input::Hover { x: 400.0, y: 500.0 });
+        assert_eq!(pan(&screen), Some(0.0));
+        assert_eq!(
+            screen.input(later, Input::Tap { x: 400.0, y: 500.0 }),
+            (None, None)
+        );
+        assert_eq!(screen.viewer.as_ref().map(|viewer| viewer.shown), Some(0));
+        screen.input(later, Input::Forward);
+        assert_eq!(pan(&screen), Some(PAN_STEP));
+        screen.input(later, Input::Back);
+        screen.input(later, Input::Back);
+        assert_eq!(pan(&screen), Some(0.0));
+        screen.input(later, Input::Press { x: 400.0, y: 500.0 });
+        assert_eq!(
+            screen.input(later, Input::Tap { x: 400.0, y: 500.0 }),
+            (Some(SystemSe::Ok), Some(Command::Stepped))
+        );
+        assert_eq!(pan(&screen), Some(PAN_REST));
     }
 }

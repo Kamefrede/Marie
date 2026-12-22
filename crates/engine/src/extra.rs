@@ -8,6 +8,7 @@ use saves::system::System;
 
 pub const CG_LIST: &str = "data/extra/cg.csv";
 pub const MOVIE_LIST: &str = "data/extra/movie.csv";
+pub const MUSIC_LIST: &str = "data/extra/music.csv";
 /// The movie the title's opening marks (`openDialog("title")` -> `0x571eb0`).
 pub const TITLE_MOVIE: &str = "mv_101";
 
@@ -16,6 +17,8 @@ pub struct Gallery {
     /// Each `cg.csv` row's picture variants: the row's first word is its category, not a picture.
     pub cgs: Vec<Vec<String>>,
     pub movies: Vec<String>,
+    /// The music tab's `bgm/` tracks, `music.csv`'s fields in order.
+    pub music: Vec<String>,
 }
 
 impl Gallery {
@@ -29,7 +32,11 @@ impl Gallery {
         let movies = rows(movie_csv)
             .filter_map(|row| row.into_iter().next())
             .collect();
-        Self { cgs, movies }
+        Self {
+            cgs,
+            movies,
+            music: Vec::new(),
+        }
     }
 
     #[must_use]

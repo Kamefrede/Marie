@@ -276,6 +276,10 @@ impl Decoder {
                 self.feeder.set_volumes(volumes);
                 return Ok(());
             }
+            Audio::MusicHold { held } => {
+                self.feeder.hold(Channel::Bgm, held);
+                return Ok(());
+            }
             Audio::System(sound) => {
                 return self
                     .feeder

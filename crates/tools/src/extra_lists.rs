@@ -1,6 +1,6 @@
 //! `tools extra-lists <data dir>` counts what Extra's lists hold, no names printed: `cg.csv`'s rows with an empty
 //! variant before a later one and their repeated variants (the PC's `0x647e00` skips empty names), and where each of
-//! `movie.csv`'s movies resolves in the archives.
+//! `movie.csv`'s movies resolves in the archives, and how many of `music.csv`'s tracks resolve as `bgm/<nn>.ogg`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -91,5 +91,21 @@ pub fn run(dir: &Path) -> Result<(), String> {
         println!("  {dir}: {count}");
     }
     println!("movies with no file (row): {unresolved:?}");
+
+    let tracks = engine::extra_music::tracks(&text(engine::extra::MUSIC_LIST)?);
+    let missing: Vec<usize> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, track)| {
+            let wanted = format!("data/bgm/{track}.ogg");
+            !paths.iter().any(|path| path.eq_ignore_ascii_case(&wanted))
+        })
+        .map(|(at, _)| at)
+        .collect();
+    println!(
+        "music tracks {}, resolved {}, with no file (row): {missing:?}",
+        tracks.len(),
+        tracks.len() - missing.len()
+    );
     Ok(())
 }

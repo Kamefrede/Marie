@@ -1943,6 +1943,13 @@ mod vita {
             }
             (Err(error), _) | (_, Err(error)) => engine.run.missing.push((0, error)),
         }
+        match read(&loader.vfs, engine::extra::MUSIC_LIST) {
+            Ok(music) => {
+                engine.run.gallery.music =
+                    engine::extra_music::tracks(&String::from_utf8_lossy(&music));
+            }
+            Err(error) => engine.run.missing.push((0, error)),
+        }
         if engine.load_system(&mut saves::dir::Dir::new(SAVES))? {
             load_global(&mut engine)?;
         }

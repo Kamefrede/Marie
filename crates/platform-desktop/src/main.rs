@@ -1277,6 +1277,13 @@ fn start<'a>(
         }
         (Err(error), _) | (_, Err(error)) => engine.run.missing.push((0, error)),
     }
+    match read(&loader.vfs, engine::extra::MUSIC_LIST) {
+        Ok(music) => {
+            engine.run.gallery.music =
+                engine::extra_music::tracks(&String::from_utf8_lossy(&music));
+        }
+        Err(error) => engine.run.missing.push((0, error)),
+    }
     if options.play {
         engine.run.mode = engine::Mode::Play;
     }

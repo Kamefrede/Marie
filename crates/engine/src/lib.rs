@@ -12,6 +12,7 @@ pub mod config_screen;
 pub mod dialog;
 pub mod extra;
 pub mod extra_grid;
+pub mod extra_music;
 pub mod extra_screen;
 pub mod file_screen;
 pub mod menu;
@@ -1326,6 +1327,8 @@ pub enum Audio {
     },
     /// The music track fades to silence over `fade` seconds, then stops.
     MusicStop { fade: f32 },
+    /// The music track holds silent where it is, `held`, or plays on from there: Extra's music tab's pause.
+    MusicHold { held: bool },
     /// The sound effect fades to silence over `ms`, then stops.
     SeStop { ms: u32 },
     /// Voice line `name` (`voice/`) plays at play volume 1. The engine sets `volumes`, the kind volumes with this
@@ -1858,8 +1861,12 @@ impl<'a> Engine<'a> {
         };
         let time = frame_time(self.frame);
         let (sound, command) = screen.input(time, input);
+        let music = screen.audio(time);
         if let Some(sound) = sound {
             self.play(Audio::System(sound), sink);
+        }
+        for audio in music {
+            self.play(audio, sink);
         }
         match command {
             Some(extra_screen::Command::Switched) => {
@@ -1904,6 +1911,16 @@ impl<'a> Engine<'a> {
                 self.play_title_music(sink);
             }
             None => {}
+        }
+    }
+
+    /// What Extra's music tab asks of the mixer by `time`, a fade's end among it.
+    fn play_extra_music(&mut self, time: Micros, sink: &mut impl Sink) {
+        let Some(screen) = &mut self.extra else {
+            return;
+        };
+        for audio in screen.audio(time) {
+            self.play(audio, sink);
         }
     }
 
@@ -2907,6 +2924,7 @@ impl<'a> Engine<'a> {
         }
         self.titled = self.scene.layers.len() - self.staged;
         self.draw_title(time, pictures);
+        self.play_extra_music(time, sink);
         if let Some(menu) = &mut self.menu {
             let (shown, opens) = menu.draw(self.frame, time, pictures, &mut self.run.missing);
             self.menu_layers = (self.scene.layers.len(), shown.len());
@@ -4498,6 +4516,8 @@ impl<'a> Engine<'a> {
                 src, volume, fade, ..
             } => ("music", src.as_deref(), *volume, Some(*fade)),
             Audio::MusicStop { fade } => ("music", None, Some(0.0), Some(*fade)),
+            Audio::MusicHold { held: true } => ("music hold", None, None, None),
+            Audio::MusicHold { held: false } => ("music on", None, None, None),
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "a script fade is far below 2^24 ms"
