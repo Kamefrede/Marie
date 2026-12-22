@@ -1864,6 +1864,20 @@ impl<'a> Engine<'a> {
                     at: None,
                 });
             }
+            Some(extra_screen::Command::View | extra_screen::Command::Unview) => {
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: Some(extra_screen::VIEWER_MASK),
+                    ms: extra_screen::MASK_MS,
+                    at: None,
+                });
+            }
+            Some(extra_screen::Command::Stepped) => {
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: None,
+                    ms: extra_screen::MASK_MS,
+                    at: None,
+                });
+            }
             Some(extra_screen::Command::Close) => {
                 self.extra = None;
                 self.dialog_sweep = Some(Sweep::Due {
@@ -1958,6 +1972,7 @@ impl<'a> Engine<'a> {
                     sink,
                 );
                 self.extra = Some(extra_screen::ExtraScreen::new(
+                    frame_time(self.frame),
                     &self.run.gallery,
                     &self.run.system,
                 ));

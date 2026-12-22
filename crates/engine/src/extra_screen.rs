@@ -28,7 +28,10 @@ pub const TAB_FADE_MS: u32 = 300;
 pub const MUSIC_OUT_S: f32 = 0.3;
 /// A page turn's slide: `expo` (curve `0x63f860`) over 300 ms (extra-8).
 const SLIDE: Micros = 300_000;
-/// The cursor's pulse, 0x7f to 0xfe: each half a 1 s sine in-out, the file screen's, assumed.
+/// The pointer's tile's cursor: `expo` in over 300 ms (extra-3 locked, tween at frame 835), drawn over the focus's.
+const HOVER: Micros = 300_000;
+/// The cursor's pulse, 0x7f to 0xfe: each half a 1 s sine in-out, sampled a frame late, and running on across a tab's
+/// change (extra-2, frames 1150 to 1227: evidence/extra-10/pulse.txt).
 const PULSE_HALF: Micros = 1_000_000;
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 const CLOSE: &str = "close_btn";
@@ -95,6 +98,23 @@ pub enum Command {
     /// Another tab shows: the caller fades it in over [`TAB_FADE_MS`].
     Switched,
     Close,
+    /// The CG viewer opens over Extra: the caller sweeps it in through [`VIEWER_MASK`] over [`MASK_MS`].
+    View,
+    /// The viewer shows its next variant: the caller fades it in over [`MASK_MS`], no mask.
+    Stepped,
+    /// The viewer closes back to the grid through [`VIEWER_MASK`] over [`MASK_MS`].
+    Unview,
+}
+
+/// The CG viewer's open and close mask (extra-3 unlocked-1 and unlocked-2: `lrp`, 0.5 s each).
+pub const VIEWER_MASK: &str = "lrp";
+
+/// The CG viewer: a row's seen variants, the shown one, and when the last mask or fade began, during which a click
+/// is dropped.
+struct Viewer {
+    variants: Vec<String>,
+    shown: usize,
+    since: Micros,
 }
 
 /// A page turn: its start, the page it left, and whether it went to the next.
@@ -118,18 +138,24 @@ pub struct ExtraScreen {
     percents: [u32; 2],
     /// When the cursor's pulse starts, `None` while a button holds the focus.
     cursor: Option<Micros>,
+    /// The tile the pointer last entered on the shown page and when: its cursor stays as the pointer leaves for a
+    /// button (extra-3 locked, 43.8 s; unlocked-2, 39.9 s) and goes with the tab or the page.
+    hover: Option<(usize, Micros)>,
     turn: Option<Turn>,
     /// The layers last drawn, so their pictures stay resident while the screen is open.
     drawn: Vec<Layer>,
     /// The thumbnails of the shown page's neighbours, asked for ahead and kept resident so a slide never waits.
     ahead: Vec<Layer>,
     reported: Vec<String>,
+    /// Each CG row's seen variants, the viewer's steps.
+    seen_variants: Vec<Vec<String>>,
+    viewer: Option<Viewer>,
 }
 
 impl ExtraScreen {
     /// The CG tab shows first (extra-3), each grid from `gallery` and what `system` marks seen.
     #[must_use]
-    pub fn new(gallery: &Gallery, system: &System) -> Self {
+    pub fn new(time: Micros, gallery: &Gallery, system: &System) -> Self {
         let seen = |name: &String| system.seen.contains(name);
         let cgs = gallery
             .cgs
@@ -150,6 +176,11 @@ impl ExtraScreen {
             })
             .collect();
         let movies_seen = movies.iter().filter(|entry| entry.seen).count();
+        let seen_variants = gallery
+            .cgs
+            .iter()
+            .map(|variants| variants.iter().filter(|name| seen(name)).cloned().collect())
+            .collect();
         Self {
             tab: Tab::Cg,
             frame: None,
@@ -161,11 +192,16 @@ impl ExtraScreen {
                 percent(movies_seen, movies.len()),
             ],
             grids: [Grid::new(cgs), Grid::new(movies)],
-            cursor: Some(0),
+            // The PC's pulse at the grid's focus is at its peak, falling: its trough comes 0.8 to 1.0 s after
+            // `setFocus 0 CGLIST` (extra-2 and extra-3 locked; evidence/extra-10/report.md).
+            cursor: Some(time.saturating_sub(PULSE_HALF)),
+            hover: None,
             turn: None,
             drawn: Vec::new(),
             ahead: Vec::new(),
             reported: Vec::new(),
+            seen_variants,
+            viewer: None,
         }
     }
 
@@ -232,13 +268,16 @@ impl ExtraScreen {
 
     /// Takes one input at `time`: the sound it plays and what it asks of the caller.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
+        if self.viewer.is_some() {
+            return self.view_input(time, input);
+        }
         let id = match input {
             Input::Hover { x, y } => {
                 if let Some(tile) = self.tile(x, y) {
-                    let moved = self.cursor.is_none() || self.grid_cursor() != Some(tile);
                     self.buttons.hover(time, None);
-                    self.focus_tile(time, tile);
-                    return (moved.then_some(SystemSe::Mouseover), None);
+                    self.hover_tile(time, tile);
+                    // Silent, the focus left where it is (extra-3 locked, 39.67 s).
+                    return (None, None);
                 }
                 let over = self.hit(x, y).and_then(|id| self.key(&id));
                 // `mouseover.ogg` on the hover (extra-3).
@@ -258,12 +297,12 @@ impl ExtraScreen {
             Input::Tap { x, y } => {
                 if let Some(tile) = self.tile(x, y) {
                     self.focus_tile(time, tile);
-                    return (Some(self.pick()), None);
+                    return self.open_viewer(time);
                 }
                 self.hit(x, y)
             }
             Input::Confirm if self.cursor.is_some() && self.grid().is_some() => {
-                return (Some(self.pick()), None);
+                return self.open_viewer(time);
             }
             Input::Confirm => self
                 .buttons
@@ -286,6 +325,18 @@ impl ExtraScreen {
         self.tab.grid().map(|(at, ..)| &mut self.grids[at])
     }
 
+    /// Puts the pointer's cursor on tile `at` from `time` when it entered there; another tile than the focus's restarts
+    /// the focus's pulse (extra-3 locked: the pulse's tweens rebuilt at frame 835, the hover's).
+    fn hover_tile(&mut self, time: Micros, at: usize) {
+        if self.hover.is_some_and(|(tile, _)| tile == at) {
+            return;
+        }
+        self.hover = Some((at, time));
+        if self.cursor.is_some() && self.grid_cursor() != Some(at) {
+            self.cursor = Some(time);
+        }
+    }
+
     /// Puts the focus on tile `at`, its pulse from `time` when it moved there.
     fn focus_tile(&mut self, time: Micros, at: usize) {
         let moved = self.grid_cursor() != Some(at) || self.cursor.is_none();
@@ -299,6 +350,50 @@ impl ExtraScreen {
     }
 
     /// A pick on the cursor's tile: a locked one plays `error.ogg` and an unlocked one `ok.ogg` (extra-3).
+    /// A pick on the cursor's tile: an unlocked CG row opens the viewer on its first seen variant with `ok`; any
+    /// other pick sounds as [`Self::pick`] does.
+    fn open_viewer(&mut self, time: Micros) -> (Option<SystemSe>, Option<Command>) {
+        let sound = self.pick();
+        let (Tab::Cg, Some(Pick::Unlocked(row))) = (self.tab, self.grid().map(Grid::pick)) else {
+            return (Some(sound), None);
+        };
+        let variants = self.seen_variants.get(row).cloned().unwrap_or_default();
+        if variants.is_empty() {
+            return (Some(sound), None);
+        }
+        self.viewer = Some(Viewer {
+            variants,
+            shown: 0,
+            since: time,
+        });
+        (Some(SystemSe::Ok), Some(Command::View))
+    }
+
+    /// The viewer's input: a click or Confirm steps to the next variant with `ok` and closes after the last (assumed,
+    /// unread); a right click or Circle closes with `cancel`. Inside a running mask or fade a click is dropped.
+    fn view_input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
+        let Some(viewer) = &mut self.viewer else {
+            return (None, None);
+        };
+        let running = time < viewer.since + Micros::from(MASK_MS) * 1_000;
+        match input {
+            Input::Cancel if !running => {
+                self.viewer = None;
+                (Some(SystemSe::Cancel), Some(Command::Unview))
+            }
+            Input::Tap { .. } | Input::Confirm if !running => {
+                if viewer.shown + 1 < viewer.variants.len() {
+                    viewer.shown += 1;
+                    viewer.since = time;
+                    return (Some(SystemSe::Ok), Some(Command::Stepped));
+                }
+                self.viewer = None;
+                (Some(SystemSe::Cancel), Some(Command::Unview))
+            }
+            _ => (None, None),
+        }
+    }
+
     fn pick(&self) -> SystemSe {
         match self.grid().map(Grid::pick) {
             Some(Pick::Unlocked(_)) => SystemSe::Ok,
@@ -362,6 +457,7 @@ impl ExtraScreen {
         if grid.page == from {
             return;
         }
+        self.hover = None;
         self.turn = Some(Turn {
             start: time,
             from,
@@ -385,9 +481,10 @@ impl ExtraScreen {
         };
         self.tab = tab;
         self.turn = None;
+        self.hover = None;
         if tab.grid().is_some() {
             self.buttons.set(time, None, self.buttons.over());
-            self.cursor = Some(time);
+            self.cursor.get_or_insert(time);
         }
         // No sound on a tab's click (extra-3).
         (None, Some(Command::Switched))
@@ -444,7 +541,19 @@ impl ExtraScreen {
             .cursor
             .filter(|&from| slide.is_none() && time >= from)
             .map(|from| pulse(time - from));
-        self.grids[at].quads(self.percents[at], cursor, slide)
+        let hover = self.hover.filter(|_| slide.is_none()).map(|(tile, from)| {
+            let alpha = Tween {
+                start: from,
+                duration: HOVER,
+                from: 0.0,
+                to: 1.0,
+                ease: Ease::OutExpo,
+            }
+            .at(time)
+            .min(1.0);
+            (tile, alpha)
+        });
+        self.grids[at].quads(self.percents[at], cursor, hover, slide)
     }
 
     /// Loads what `time` shows and returns the black quad and the frame over the title, and on the CG and movie tabs
@@ -457,6 +566,20 @@ impl ExtraScreen {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> Vec<Layer> {
+        if let Some(viewer) = &self.viewer {
+            let next = viewer
+                .variants
+                .get(viewer.shown + 1)
+                .map(|name| variant(name));
+            let shown = viewer.variants[viewer.shown].clone();
+            // At most the shown variant and the next one resident: the next is asked for ahead, as the story's
+            // pictures are.
+            self.ahead = next
+                .and_then(|path| pictures.story_picture(&path).ok().flatten())
+                .into_iter()
+                .collect();
+            return self.draw_viewer(frame, shown, pictures, missing);
+        }
         let mut failed = Vec::new();
         let mut layers = vec![black()];
         let mut loading = false;
@@ -587,6 +710,44 @@ fn pulse(since: Micros) -> f32 {
     0.25f32.mul_add(-(std::f32::consts::PI * phase).cos(), 0.75)
 }
 
+impl ExtraScreen {
+    /// The viewer's variant `name` over a black quad, Extra not drawn under it (the title is, as the PC's draws 1 to 9), 1280 wide from y -76.8 in the 1280x720 frame as the PC places
+    /// its 4:3 picture (extra-3 unlocked-2, draws 10 and 11).
+    fn draw_viewer(
+        &mut self,
+        frame: u64,
+        name: String,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> Vec<Layer> {
+        match pictures.story_picture(&variant(&name)) {
+            Ok(Some(picture)) => {
+                let quad = Quad {
+                    picture: Picture::Thumbnail(name),
+                    rect: [0.0, -76.8, 1280.0, 960.0],
+                    alpha: 1.0,
+                };
+                let layers = vec![black(), quad_layer(&quad, picture)];
+                self.drawn.clone_from(&layers);
+                layers
+            }
+            Ok(None) => self.drawn.clone(),
+            Err(error) => {
+                if !self.reported.contains(&error) {
+                    self.reported.push(error.clone());
+                    missing.push((frame, error));
+                }
+                vec![black()]
+            }
+        }
+    }
+}
+
+/// A CG variant's picture, as the PC's viewer opens it (extra-3 unlocked-2's `dl_picture`).
+fn variant(name: &str) -> String {
+    format!("data/picture/event/{name}.dzi")
+}
+
 /// Thumbnail `name`'s archive path (`0x3187e8`).
 fn thumbnail(name: &str) -> String {
     format!("data/picture/event/thumbnl/{name}.png")
@@ -687,6 +848,32 @@ mod tests {
         }
     }
 
+    /// [`Svg`]'s pictures, the story pictures asked for in order.
+    struct Asked(Vec<String>);
+
+    impl Pictures for Asked {
+        fn picture(&mut self, name: &str) -> Result<Option<scene::Layer>, String> {
+            Svg.picture(name)
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
+            Svg.mask(name)
+        }
+
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            Svg.screen(path)
+        }
+
+        fn screen_picture(&mut self, path: &str) -> Result<Option<scene::Layer>, String> {
+            Svg.screen_picture(path)
+        }
+
+        fn story_picture(&mut self, path: &str) -> Result<Option<scene::Layer>, String> {
+            self.0.push(path.to_owned());
+            Ok(Some(fill(7)))
+        }
+    }
+
     fn fill(shade: u8) -> Layer {
         let mut layer = black();
         layer.content = Content::Fill {
@@ -717,7 +904,7 @@ mod tests {
         let mut system = System::default();
         system.seen.push("c0_b".to_owned());
         system.seen.push("m2".to_owned());
-        ExtraScreen::new(&gallery, &system)
+        ExtraScreen::new(PULSE_HALF, &gallery, &system)
     }
 
     /// Tile `at`'s middle on the display.
@@ -728,7 +915,8 @@ mod tests {
     }
 
     /// The CG tab opens on page 1: black, frame, header, footer, the tiles, the cursor, the page dots and the percent,
-    /// the arrows, then close and the tabs; a locked tile plays `error` and an unlocked one `ok`, and Escape closes.
+    /// the arrows, then close and the tabs; a locked tile plays `error`, an unlocked one opens the viewer with `ok`,
+    /// Escape closes the viewer and then Extra.
     #[test]
     fn the_grid_draws_and_a_pick_sounds_by_its_lock() {
         let mut screen = screen();
@@ -746,9 +934,16 @@ mod tests {
         assert_eq!(shown[shown.len() - 5..], [4, 4, 3, 2, 3]);
 
         assert_eq!(screen.input(0, tile(1)), (Some(SystemSe::Error), None));
-        assert_eq!(screen.input(0, tile(0)), (Some(SystemSe::Ok), None));
         assert_eq!(
-            screen.input(0, Input::Cancel),
+            screen.input(0, tile(0)),
+            (Some(SystemSe::Ok), Some(Command::View))
+        );
+        assert_eq!(
+            screen.input(600_000, Input::Cancel),
+            (Some(SystemSe::Cancel), Some(Command::Unview))
+        );
+        assert_eq!(
+            screen.input(600_000, Input::Cancel),
             (Some(SystemSe::Cancel), Some(Command::Close))
         );
     }
@@ -834,5 +1029,137 @@ mod tests {
             (None, Some(Command::Switched))
         );
         assert_eq!(screen.grids[0].page, 1);
+    }
+
+    /// A tab's click leaves the cursor's pulse running: extra-2's two clicks at 32.2 s and 34.7 s keep its 2 s period
+    /// from 29.0 s.
+    #[test]
+    fn a_tabs_change_keeps_the_cursors_pulse() {
+        let mut screen = screen();
+        let cursor = |screen: &ExtraScreen, time| {
+            screen
+                .quads(time)
+                .into_iter()
+                .find(|quad| quad.picture == Picture::Screen("cursor"))
+                .map(|quad| quad.alpha)
+        };
+        let before = cursor(&screen, 700_000);
+        assert_eq!(
+            screen.press(700_000, "tab_movie_opt"),
+            (None, Some(Command::Switched))
+        );
+        assert_eq!(cursor(&screen, 700_000), before);
+        screen.press(1_300_000, "tab_cg_opt");
+        assert!(
+            cursor(&screen, 1_300_000).is_some_and(|alpha| (alpha - pulse(1_300_000)).abs() < 1e-6)
+        );
+    }
+
+    /// The pointer on tile 1 draws a second cursor there, silent, `expo` in over 300 ms over the focus's, which stays
+    /// on tile 0; leaving for close keeps it; a click moves the focus there, its pulse from 0.5 (extra-3 locked,
+    /// frames 830 to 860).
+    #[test]
+    fn the_pointer_on_a_tile_draws_its_own_cursor_and_a_click_moves_the_focus() {
+        let mut screen = screen();
+        let cursors = |screen: &ExtraScreen, time| -> Vec<([f32; 2], f32)> {
+            screen
+                .quads(time)
+                .into_iter()
+                .filter(|quad| quad.picture == Picture::Screen("cursor"))
+                .map(|quad| ([quad.rect[0], quad.rect[1]], quad.alpha))
+                .collect()
+        };
+        let Input::Tap { x, y } = tile(1) else {
+            unreachable!()
+        };
+        assert_eq!(screen.input(1_000_000, Input::Hover { x, y }), (None, None));
+        let mid = cursors(&screen, 1_100_000);
+        assert_eq!(mid.len(), 2);
+        assert_eq!((mid[0].0, mid[1].0), ([124.0, 168.0], [333.0, 168.0]));
+        assert!(mid[1].1 > 0.5 && mid[1].1 < 1.0, "{mid:?}");
+        assert!((mid[0].1 - pulse(100_000)).abs() < 1e-6);
+
+        let [cx, cy] = to_display([1086.0 * TO_PAGE, 696.0 * TO_PAGE]);
+        screen.input(1_500_000, Input::Hover { x: cx, y: cy });
+        assert_eq!(cursors(&screen, 1_500_000)[1], ([333.0, 168.0], 1.0));
+
+        assert_eq!(
+            screen.input(2_000_000, tile(1)),
+            (Some(SystemSe::Error), None)
+        );
+        let clicked = cursors(&screen, 2_000_000);
+        assert_eq!(clicked[0], ([333.0, 168.0], 0.5));
+    }
+
+    /// The cursor opens at its pulse's peak whatever the engine's clock reads.
+    #[test]
+    fn the_pulse_opens_at_its_peak() {
+        let gallery = Gallery {
+            cgs: vec![vec!["c0_a".to_owned()]],
+            movies: Vec::new(),
+        };
+        let screen = ExtraScreen::new(18_700_000, &gallery, &System::default());
+        let cursor = screen
+            .quads(18_700_000)
+            .into_iter()
+            .find(|quad| quad.picture == Picture::Screen("cursor"));
+        assert!(cursor.is_some_and(|quad| (quad.alpha - 1.0).abs() < 1e-6));
+    }
+
+    /// An unlocked CG tile opens the viewer on its row's first seen variant with `ok`; a click inside the 0.5 s mask
+    /// is dropped; a click after it steps with `ok`; a click after the last seen variant closes with `cancel`, as
+    /// Circle does; the cursor stays on its tile (extra-3 unlocked-1 and unlocked-2).
+    #[test]
+    fn the_viewer_opens_steps_and_closes() {
+        let gallery = Gallery {
+            cgs: vec![vec![
+                "c0_a".to_owned(),
+                "c0_b".to_owned(),
+                "c0_c".to_owned(),
+            ]],
+            movies: Vec::new(),
+        };
+        let mut system = System::default();
+        system.seen.extend(["c0_a".to_owned(), "c0_c".to_owned()]);
+        let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system);
+        assert_eq!(
+            screen.input(0, tile(0)),
+            (Some(SystemSe::Ok), Some(Command::View))
+        );
+        assert_eq!(screen.input(400_000, tile(0)), (None, None));
+        let mut missing = Vec::new();
+        let mut asked = Asked(Vec::new());
+        screen.draw(0, 300_000, &mut asked, &mut missing);
+        assert_eq!(
+            asked.0,
+            ["data/picture/event/c0_c.dzi", "data/picture/event/c0_a.dzi"]
+        );
+        assert_eq!(
+            screen.drawn().count(),
+            3,
+            "black, the shown variant and the next"
+        );
+        assert_eq!(
+            screen.input(600_000, Input::Confirm),
+            (Some(SystemSe::Ok), Some(Command::Stepped))
+        );
+        assert!(
+            screen
+                .viewer
+                .as_ref()
+                .is_some_and(|viewer| viewer.variants[viewer.shown] == "c0_c")
+        );
+        assert_eq!(
+            screen.input(1_200_000, tile(3)),
+            (Some(SystemSe::Cancel), Some(Command::Unview))
+        );
+        assert_eq!(screen.grid_cursor(), Some(0));
+
+        screen.input(2_000_000, Input::Confirm);
+        assert_eq!(
+            screen.input(2_600_000, Input::Cancel),
+            (Some(SystemSe::Cancel), Some(Command::Unview))
+        );
+        assert!(screen.viewer.is_none());
     }
 }

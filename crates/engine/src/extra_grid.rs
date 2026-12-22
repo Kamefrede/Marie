@@ -48,33 +48,38 @@ const DOT_PITCH: f32 = 7.37;
 const PAGE_DOT: [f32; 2] = [24.0, 28.0];
 const PAGE_DOT_SMALL: f32 = 20.0 / 24.0;
 const PAGE_DOT_PITCH: f32 = 34.0;
+/// The row's middle: its first dot sits at 466 for the CG tab's 11 pages and at 602 for the movie tab's 3 (extra-10).
+const PAGE_DOTS_CENTRE: f32 = 648.0;
 const DIGITS: [&str; 10] = [
     "num_0", "num_1", "num_2", "num_3", "num_4", "num_5", "num_6", "num_7", "num_8", "num_9",
 ];
 
-/// The percent's digits, right to left from the ones at 258 on a 22 pitch, the hundreds at 218; `1` is 12 wide and the
-/// rest 24 (extra-2's `100`: 218, 236, 258, y 672). Fewer digits keep the ones' place: an assumption, unseen.
+/// The percent's digits, laid right to left from x 280: a `1` advances 18, any other 22, and a digit sits at the left of
+/// its advance; `1` is 12 wide and the rest 24 (extra-2's `100`: 218, 236, 258; extra-3's locked `1` at 262 and `0` at
+/// 258, y 672). The advance of 2 to 9 is the `0`'s, unseen.
 fn digits(percent: u32) -> Vec<Quad> {
-    let text = percent.to_string();
-    let count = text.len();
-    text.bytes()
-        .enumerate()
-        .map(|(at, digit)| {
+    let mut right = 280.0;
+    let mut quads: Vec<Quad> = percent
+        .to_string()
+        .bytes()
+        .rev()
+        .map(|digit| {
             let digit = usize::from(digit - b'0');
-            let from_right = u16::try_from(count - 1 - at).unwrap_or(0);
-            let width = if digit == 1 { 12.0 } else { 24.0 };
-            let x = if from_right == 2 {
-                218.0
+            let (width, advance) = if digit == 1 {
+                (12.0, 18.0)
             } else {
-                22.0f32.mul_add(-f32::from(from_right), 258.0)
+                (24.0, 22.0)
             };
+            right -= advance;
             Quad {
                 picture: Picture::Screen(DIGITS[digit]),
-                rect: [x, 672.0, width, 28.0],
+                rect: [right, 672.0, width, 28.0],
                 alpha: 1.0,
             }
         })
-        .collect()
+        .collect();
+    quads.reverse();
+    quads
 }
 
 /// What a press on the cursor's tile asks for.
@@ -166,15 +171,18 @@ pub struct Slide {
 const PAGE_WIDTH: f32 = 1280.0;
 
 impl Grid {
-    /// The shown page's quads in the PC's order, the cursor at `cursor_alpha` when it shows: the tiles last to first,
+    /// The shown page's quads in the PC's order, the cursor at `cursor_alpha` when it shows and the pointer's tile's
+    /// cursor over it at its alpha: the tiles last to first,
     /// each its frame, a seen one's thumbnail and its variant dots (one a variant); the cursor; one page dot a page,
     /// the current one full size with `p_on` over it; the percent's digits. During `slide` the page it leaves draws
-    /// first, the two 1280 apart, and the dots' sizes and `p_on` move with it.
+    /// first, the two 1280 apart; the dot it leaves shrinks and the one it enters grows, each with its own `p_on` at
+    /// its growth's alpha (extra-2 at 32.371 s: `p_on` 0x13 on a dot 0.075 grown, 0xeb on the other).
     #[must_use]
     pub fn quads(
         &self,
         percent: u32,
         cursor_alpha: Option<f32>,
+        hover: Option<(usize, f32)>,
         slide: Option<Slide>,
     ) -> Vec<Quad> {
         let mut quads = Vec::new();
@@ -189,8 +197,9 @@ impl Grid {
         } else {
             self.tiles(self.page, 0.0, &mut quads);
         }
-        if let Some(alpha) = cursor_alpha {
-            let [x, y, ..] = thumbnail(self.cursor);
+        let focus = cursor_alpha.map(|alpha| (self.cursor, alpha));
+        for (tile, alpha) in focus.into_iter().chain(hover) {
+            let [x, y, ..] = thumbnail(tile);
             quads.push(Quad {
                 picture: Picture::Screen("cursor"),
                 rect: [x - 1.0, y - 3.0, FRAME[0], FRAME[1]],
@@ -198,7 +207,10 @@ impl Grid {
             });
         }
         let (from, progress) = slide.map_or((self.page, 1.0), |slide| (slide.from, slide.progress));
-        let left = |page: usize| PAGE_DOT_PITCH * f32::from(u16::try_from(page).unwrap_or(0));
+        let count = |pages: usize| f32::from(u16::try_from(pages).unwrap_or(0));
+        let first = (count(self.pages()) - 1.0).mul_add(-PAGE_DOT_PITCH / 2.0, PAGE_DOTS_CENTRE)
+            - PAGE_DOT[0] / 2.0;
+        let left = |page: usize| PAGE_DOT_PITCH.mul_add(count(page), first);
         for page in 0..self.pages() {
             let grown = if page == self.page {
                 progress
@@ -208,23 +220,23 @@ impl Grid {
                 0.0
             };
             let small = [
-                468.0 + left(page),
+                2.0 + left(page),
                 670.3,
                 PAGE_DOT[0] * PAGE_DOT_SMALL,
                 PAGE_DOT[1] * PAGE_DOT_SMALL,
             ];
-            let full = [466.0 + left(page), 668.0, PAGE_DOT[0], PAGE_DOT[1]];
+            let full = [left(page), 668.0, PAGE_DOT[0], PAGE_DOT[1]];
+            let rect = lerp(small, full, grown);
             quads.push(Quad {
                 picture: Picture::Screen("p_off"),
-                rect: lerp(small, full, grown),
+                rect,
                 alpha: 1.0,
             });
-            if page == self.page {
-                let x = (left(self.page) - left(from)).mul_add(progress, 466.0 + left(from));
+            if grown > 0.0 {
                 quads.push(Quad {
                     picture: Picture::Screen("p_on"),
-                    rect: [x, 668.0, PAGE_DOT[0], PAGE_DOT[1]],
-                    alpha: 1.0,
+                    rect,
+                    alpha: grown,
                 });
             }
         }
@@ -323,7 +335,7 @@ mod tests {
         let mut entries = vec![entry(true, 3); 213];
         entries[0].variants = 8;
         let grid = Grid::new(entries);
-        let quads = grid.quads(100, Some(0.875), None);
+        let quads = grid.quads(100, Some(0.875), None, None);
         assert_eq!(quads.len(), 20 * 2 + 19 * 3 + 8 + 1 + 12 + 3);
         assert_eq!(quads[0].rect, [961.0, 540.0, 200.0, 116.0]);
         let dots: Vec<f32> = quads
@@ -359,11 +371,66 @@ mod tests {
         );
     }
 
+    /// A lone `1` and a lone `0` as extra-3's locked run draws them on its movie and CG tabs; `10` and `11` follow.
+    #[test]
+    fn the_percent_is_laid_from_the_right_by_each_digits_advance() {
+        let places =
+            |percent| -> Vec<[f32; 4]> { digits(percent).iter().map(|quad| quad.rect).collect() };
+        assert_eq!(places(1), [[262.0, 672.0, 12.0, 28.0]]);
+        assert_eq!(places(0), [[258.0, 672.0, 24.0, 28.0]]);
+        assert_eq!(
+            places(10),
+            [[240.0, 672.0, 12.0, 28.0], [258.0, 672.0, 24.0, 28.0]]
+        );
+        assert_eq!(
+            places(11),
+            [[244.0, 672.0, 12.0, 28.0], [262.0, 672.0, 12.0, 28.0]]
+        );
+    }
+
+    /// Mid-slide, each of the two dots wears its own `p_on` at its growth, over its `p_off` (extra-2 at 32.371 s).
+    #[test]
+    fn a_slide_fades_p_on_across_the_two_dots() {
+        let mut grid = Grid::new(vec![entry(true, 1); 213]);
+        grid.turn(true);
+        let slide = Slide {
+            from: 0,
+            next: true,
+            progress: 0.925,
+        };
+        let quads = grid.quads(100, None, None, Some(slide));
+        let on: Vec<(f32, f32)> = quads
+            .iter()
+            .filter(|quad| quad.picture == Picture::Screen("p_on"))
+            .map(|quad| (quad.rect[0], quad.alpha))
+            .collect();
+        assert_eq!(on.len(), 2);
+        assert!(
+            (on[0].0 - 467.85).abs() < 0.1 && (on[0].1 - 0.075).abs() < 1e-3,
+            "{on:?}"
+        );
+        assert!(
+            (on[1].0 - 500.15).abs() < 0.1 && (on[1].1 - 0.925).abs() < 1e-3,
+            "{on:?}"
+        );
+    }
+
     /// The PC's tile origins (extra-3): x 125 to 961 on a 209 pitch, y 171 to 540 on 123.
     #[test]
     fn the_tiles_sit_where_the_pc_draws_them() {
         assert_eq!(thumbnail(0), [125.0, 171.0, 197.0, 111.0]);
         assert_eq!(thumbnail(19), [961.0, 540.0, 197.0, 111.0]);
         assert_eq!(thumbnail(26), [334.0, 294.0, 197.0, 111.0]);
+    }
+
+    #[test]
+    fn the_page_dots_are_centred() {
+        for (entries, first) in [(213, 466.0), (58, 602.0)] {
+            let quads = Grid::new(vec![entry(false, 0); entries]).quads(0, None, None, None);
+            let dot = quads
+                .iter()
+                .find(|quad| quad.picture == Picture::Screen("p_on"));
+            assert_eq!(dot.map(|quad| quad.rect[0]), Some(first));
+        }
     }
 }

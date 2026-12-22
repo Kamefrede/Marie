@@ -954,6 +954,47 @@ fn extra_takes_a_tap_only_once_the_global_save_has_g_ex() {
     }
 }
 
+/// A tap on Extra's first tile, its row seen, opens the CG viewer with `ok`; Escape inside the viewer's 0.5 s sweep
+/// is dropped; after it, Escape closes the viewer with `cancel` and Extra stays open.
+#[test]
+fn an_unlocked_cg_tile_opens_the_viewer_and_escape_closes_it() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&ROUTE_CLEARED).unwrap();
+    engine.run.gallery = engine::extra::Gallery {
+        cgs: vec![vec!["c0_a".to_owned(), "c0_b".to_owned()]],
+        movies: Vec::new(),
+    };
+    assert!(engine.mark_gallery_seen("c0_a"));
+    until_ready(&mut engine, &mut Title);
+    let extra = Input::Tap {
+        x: 640.0 * 0.75,
+        y: 580.5f32.mul_add(0.75, 2.0),
+    };
+    engine.input(extra, &mut Ignore).unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.audio.clear();
+    // Tile 0's middle (223.5, 226.5 of 1280x720) on the display.
+    let tile = Input::Tap {
+        x: 223.5 * 0.75,
+        y: 226.5f32.mul_add(0.75, 2.0),
+    };
+    engine.input(tile, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Ok)]);
+    engine.audio.clear();
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [], "inside the sweep");
+    for _ in 0..40 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.audio.clear();
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Cancel)]);
+    assert!(engine.extra.is_some());
+}
+
 #[test]
 fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     let exec = exec();
