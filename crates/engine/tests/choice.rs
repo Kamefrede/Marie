@@ -1,7 +1,6 @@
 //! A choice end to end: the script holds at an open choice until the player's pick reaches [`Engine::answer`], then
 //! takes the picked branch. A disabled option or a pick with no choice open is refused.
 
-use engine::choice_screen::ChoiceScreen;
 use engine::{Audio, Engine, Input, MaskError, Pictures, SystemSe};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
@@ -26,7 +25,23 @@ impl Pictures for None_ {
     fn chara(&mut self, name: &str, _: &str, _: &str) -> Result<Option<Layer>, String> {
         Err(format!("no character {name}"))
     }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path != "screen/select/select.svg" {
+            return Err(format!("no screen {path}"));
+        }
+        Ok(Some(SELECT.to_owned()))
+    }
 }
+
+/// A made-up option template with `select.svg`'s geometry: the root's size, the art's `scale(0.8)`, one tab-stop
+/// button and a white and a red text box.
+const SELECT: &str = "<svg width='749px' height='58px'><g transform='scale(0.8)'><defs>\
+    <ui:richtext id='plain' x='2' y='10' width='931' height='69' color='white'>a</ui:richtext>\
+    <ui:richtext id='lit' x='2' y='10' width='931' height='69' color='red'>b</ui:richtext></defs>\
+    <g id='off'><use xlink:href='#plain'/></g><g id='focused'><use xlink:href='#lit'/></g>\
+    <ui:button tabstop='true' id='button' x='2' y='10' width='931' height='69' off='#off' off_focus='#focused'/>\
+    </g></svg>";
 
 #[derive(Default)]
 struct Log(Vec<String>);
@@ -183,10 +198,10 @@ fn a_disabled_option_or_no_open_choice_is_refused() {
 #[test]
 fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     let exec = exec();
-    let point = |option: usize| {
+    let point = |engine: &Engine, option: usize| {
         (0..544)
             .map(|y: u16| (480.0, f32::from(y)))
-            .find(|&(x, y)| ChoiceScreen::at(x, y, 2) == Some(option))
+            .find(|&(x, y)| engine.choice_screen.at(x, y, 2) == Some(option))
             .map(|(x, y)| (x, y + 4.0))
             .unwrap()
     };
@@ -202,7 +217,7 @@ fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     let system = |sound| vec![Audio::System(sound)];
 
     let mut engine = open();
-    let (x, y) = point(1);
+    let (x, y) = point(&engine, 1);
     for (input, heard) in [
         (Input::Forward, system(SystemSe::Focus)),
         (Input::Forward, system(SystemSe::Focus)),

@@ -7,13 +7,10 @@ use scene::{Ease, Layer, Micros, Tween};
 use title::{BUTTONS, Button};
 
 use crate::Pictures;
+use crate::dialog::{SCALE, TOP};
 
 const SVG: &str = "screen/title/title.svg";
 const DIR: &str = "screen/title";
-/// The title lays out in 1024x576 units (its 1280x720 art under the root's `scale(0.8)`), drawn at 960x540 below a
-/// 2 px bar (architecture §2.5, an assumption until the reference's title frame is captured).
-const SCALE: f32 = 960.0 / 1024.0;
-const TOP: f32 = 2.0;
 /// The root group's `scale(0.8)` over the 1280x720 art.
 const ART_SCALE: f32 = 0.8;
 
@@ -299,7 +296,7 @@ impl TitleScreen {
             .flat_map(|parsed| scene::screen::resolve(parsed, |id| (self.state(id, time).0, 0.0)))
             .filter_map(|placed| match placed.paint {
                 scene::screen::Paint::Picture(href) => Some(path(href)),
-                scene::screen::Paint::Fill(_) => None,
+                scene::screen::Paint::Fill(_) | scene::screen::Paint::Text(_) => None,
             })
             .collect();
         // Asked for every frame: an unasked picture may be freed, so no layer outlives the frame that asked for it.

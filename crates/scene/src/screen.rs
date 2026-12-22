@@ -26,6 +26,8 @@ pub enum Paint<'a> {
     /// The picture's href as written, `./name.png` for `name.dzi`.
     Picture(&'a str),
     Fill([u8; 4]),
+    /// A `ui:richtext` box in its colour, for the engine's text.
+    Text([u8; 4]),
 }
 
 /// What story picture `screen` shows `seconds` after it showed.
@@ -57,6 +59,40 @@ pub fn resolve(screen: &Screen, state: impl Fn(&str) -> (&'static str, f32)) -> 
     walk.collect_states(&screen.nodes);
     walk.nodes(&screen.nodes, Transform::IDENTITY, 1.0, 0.0);
     walk.placed
+}
+
+/// Each `ui:button` of `screen` drawn in place, in document order: its id, its hit box (left, top, right, bottom in the
+/// root's units, through its groups' own transforms) and whether it is a tab stop.
+#[must_use]
+pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
+    fn walk<'a>(nodes: &'a [Node], at: Transform, found: &mut Vec<(&'a str, [f32; 4], bool)>) {
+        for node in nodes.iter().filter(|node| !node.defined) {
+            match &node.kind {
+                Kind::Group {
+                    transform,
+                    children,
+                    ..
+                } => walk(children, then(at, *transform), found),
+                Kind::Button {
+                    rect: [x, y, width, height],
+                    tabstop,
+                    ..
+                } => {
+                    let [left, top] = apply(at, [*x, *y]);
+                    let [right, bottom] = apply(at, [x + width, y + height]);
+                    found.push((
+                        node.id.as_deref().unwrap_or_default(),
+                        [left, top, right, bottom],
+                        *tabstop,
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&screen.nodes, Transform::IDENTITY, &mut found);
+    found
 }
 
 struct Walk<'s, 'a, F> {
@@ -160,6 +196,20 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 let clock = fps.map_or(clock, |fps| (clock * fps).floor() / fps);
                 let (inner, own) = animated(children, *transform, *own, clock);
                 self.nodes(children, then(at, inner), opacity * own, clock);
+            }
+            Kind::Text {
+                rect: [x, y, width, height],
+                colour,
+            } => {
+                let [left, top] = apply(at, [*x, *y]);
+                let [right, bottom] = apply(at, [x + width, y + height]);
+                self.placed.push(Placed {
+                    paint: Paint::Text(*colour),
+                    rect: [left, top, right, bottom],
+                    opacity,
+                    add: false,
+                    button: None,
+                });
             }
             Kind::Scale(_)
             | Kind::Opacity(_)

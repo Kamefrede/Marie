@@ -144,6 +144,7 @@ pub(crate) fn colour(value: &str) -> Option<[u8; 4]> {
     match value {
         "black" => return Some([0, 0, 0, 255]),
         "white" => return Some([255, 255, 255, 255]),
+        "red" => return Some([255, 0, 0, 255]),
         _ => {}
     }
     let hex = value.strip_prefix('#')?;

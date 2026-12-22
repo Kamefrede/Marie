@@ -76,7 +76,11 @@ pub enum Kind {
     Button {
         rect: [f32; 4],
         states: Vec<(&'static str, String)>,
+        /// `tabstop='true'`: the pad's focus reaches it, in document order.
+        tabstop: bool,
     },
+    /// `ui:richtext`: a text box the engine fills, in its `color`.
+    Text { rect: [f32; 4], colour: [u8; 4] },
     /// `ui:custom`: a box the engine fills, such as a message frame's `message` and `name` text boxes.
     Custom { rect: [f32; 4] },
 }
@@ -232,6 +236,10 @@ pub fn parse(text: &str) -> Result<Screen, String> {
             }
             "image" | "rect" | "ui:button" => push(&mut open, leaf(name, body)?),
             "ui:custom" => push(&mut open, Kind::Custom { rect: rect(body)? }),
+            "ui:richtext" => {
+                push(&mut open, rich_text(body)?);
+                skipping = (!empty).then_some((name, 1));
+            }
             "a:audio" => push(&mut open, audio(body)?),
             "animate" if empty && attribute(body, "attributeName") == Some("opacity") => {
                 push(&mut open, Kind::Opacity(animate(body)?));
@@ -301,6 +309,16 @@ fn use_animation(tag: &str) -> Result<Option<Kind>, String> {
         _ => return Ok(None),
     };
     Ok(Some(kind))
+}
+
+fn rich_text(body: &str) -> Result<Kind, String> {
+    let text_colour = attribute(body, "color")
+        .and_then(|value| colour(value.trim()))
+        .ok_or("a ui:richtext without a colour")?;
+    Ok(Kind::Text {
+        rect: rect(body)?,
+        colour: text_colour,
+    })
 }
 
 fn audio(body: &str) -> Result<Kind, String> {
@@ -378,6 +396,7 @@ fn leaf(name: &str, body: &str) -> Result<Kind, String> {
             .into_iter()
             .filter_map(|state| Some((state, attribute(body, state)?.to_owned())))
             .collect(),
+        tabstop: attribute(body, "tabstop") == Some("true"),
     })
 }
 
@@ -607,6 +626,7 @@ mod tests {
                     ("off", "#a_normal".to_owned()),
                     ("off_over", "#a_over".to_owned())
                 ],
+                tabstop: false,
             }
         );
         let Kind::Group { children, .. } = &find(&screen.nodes, "a_over").unwrap().kind else {

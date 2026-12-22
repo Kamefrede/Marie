@@ -3,31 +3,18 @@
 //! One `screen/select/select.svg` per enabled option, stacked to end at page y 400, each button in its state, and the
 //! option's text over it for the platform to typeset (`research/system-screens.md`, "The choice screen").
 
-use format::screen;
 use gfx::Blend;
 use scene::text::Label;
 use scene::{Layer, Tween};
 
 use crate::Pictures;
+use crate::dialog::{Dialog, SCALE, TOP};
 
 const SVG: &str = "screen/select/select.svg";
-const DIR: &str = "screen/select";
-/// The page's logical width and the display's scale and bar, as the title's (architecture §2.5).
-const PAGE_WIDTH: f32 = 1024.0;
-const SCALE: f32 = 960.0 / PAGE_WIDTH;
-const TOP: f32 = 2.0;
-/// The template's `width` and `height`: an option's place and step on the page.
-const OPTION_WIDTH: f32 = 749.0;
-const OPTION_HEIGHT: f32 = 58.0;
 /// Where the stack of options ends on the page.
 const STACK_END: f32 = 400.0;
-/// The template's `scale(0.8)` over its 1280x720-scale art.
-const ART_SCALE: f32 = 0.8;
-/// The button and the richtext boxes in the art's units: x, y, width, height.
-const BOX: [f32; 4] = [2.0, 10.0, 931.0, 69.0];
-/// `text` and `text_focus`'s `color`: SVG white and red.
-const WHITE: [f32; 4] = [1.0; 4];
-const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+/// The page's logical width.
+const PAGE_WIDTH: f32 = 1024.0;
 /// The options' fade in, easeOutExpo over 0.5 s from the tween pass before their first drawn frame (choice-opacity
 /// run 2: the option windows' alpha 0.987, 0.999, 1 at 308, 448 and 608 ms of a 500 ms `0x63f860` tween). Shown, the
 /// option pictures and text draw at alpha 1: `MessageOpacity` does not reach them.
@@ -42,8 +29,8 @@ const FPS: f32 = 30.0;
 
 #[derive(Default)]
 pub struct ChoiceScreen {
-    /// `select.svg`, parsed once.
-    screen: Option<screen::Screen>,
+    /// `select.svg`, loaded once.
+    dialog: Option<Dialog>,
     /// The option under the pointer, an index into the enabled options.
     pub over: Option<usize>,
     /// Each option's focus and over flags and the frame it entered them on; its animates run from there.
@@ -86,17 +73,13 @@ impl ChoiceScreen {
                 reported.push(error);
             }
         };
-        if self.screen.is_none() {
-            match pictures.screen(SVG) {
-                Ok(Some(text)) => match screen::parse(&text) {
-                    Ok(parsed) => self.screen = Some(parsed),
-                    Err(error) => report(&mut self.reported, format!("{SVG}: {error}")),
-                },
-                Ok(None) => {}
+        if self.dialog.is_none() {
+            match Dialog::load(pictures, SVG) {
+                Ok(dialog) => self.dialog = dialog,
                 Err(error) => report(&mut self.reported, error),
             }
         }
-        let Some(parsed) = &self.screen else {
+        let Some(dialog) = &self.dialog else {
             return &self.layers;
         };
         let shown = self.shown.unwrap_or(frame);
@@ -104,7 +87,7 @@ impl ChoiceScreen {
         for (index, (&text, &((focused, over), since))) in
             texts.iter().zip(&self.entered).enumerate()
         {
-            let [x, y] = place(index, texts.len());
+            let [x, y] = place(dialog.size(), index, texts.len());
             let state = match (focused, over) {
                 (false, false) => "off",
                 (true, false) => "off_focus",
@@ -115,12 +98,17 @@ impl ChoiceScreen {
             // hover fade drew alpha 0x3d, 0x88, 0xc5, 0xff at 120, 268, 388 and 508 ms past that pass (choice-opacity
             // run 2), `button_over`'s linear 0.5 s.
             let seconds = to_f32(frame + 1 - since) / FPS;
-            for placed in scene::screen::resolve(parsed, |_| (state, seconds)) {
-                let scene::screen::Paint::Picture(href) = placed.paint else {
-                    continue;
+            let mut colour = None;
+            for placed in dialog.resolve(|_| (state, seconds)) {
+                let href = match placed.paint {
+                    scene::screen::Paint::Picture(href) => href,
+                    scene::screen::Paint::Text(text) => {
+                        colour = Some(text.map(|value| f32::from(value) / 255.0));
+                        continue;
+                    }
+                    scene::screen::Paint::Fill(_) => continue,
                 };
-                let name = href.trim_start_matches("./").trim_end_matches(".png");
-                let path = format!("{DIR}/{name}.dzi");
+                let path = dialog.picture(href);
                 let picture = match pictures.screen_picture(&path) {
                     Ok(Some(picture)) => picture,
                     Ok(None) => continue,
@@ -145,12 +133,14 @@ impl ChoiceScreen {
                 });
             }
             self.shown.get_or_insert(frame);
-            self.labels.push(Label {
-                text: text.to_owned(),
-                rect: display_box(x, y),
-                colour: if focused { RED } else { WHITE },
-                opacity,
-            });
+            if let (Some(colour), Some(rect)) = (colour, dialog.button_box([x, y])) {
+                self.labels.push(Label {
+                    text: text.to_owned(),
+                    rect,
+                    colour,
+                    opacity,
+                });
+            }
         }
         &self.layers
     }
@@ -182,14 +172,12 @@ impl ChoiceScreen {
         })
     }
 
-    /// The option of a choice of `count` whose button holds display point `x`, `y`.
+    /// The option of a choice of `count` whose button holds display point `x`, `y`; none before `select.svg` has
+    /// loaded.
     #[must_use]
-    pub fn at(x: f32, y: f32, count: usize) -> Option<usize> {
-        (0..count).find(|&index| {
-            let [px, py] = place(index, count);
-            let [left, top, right, bottom] = display_box(px, py);
-            (left..right).contains(&x) && (top..bottom).contains(&y)
-        })
+    pub fn at(&self, x: f32, y: f32, count: usize) -> Option<usize> {
+        let dialog = self.dialog.as_ref()?;
+        (0..count).find(|&index| dialog.hits(place(dialog.size(), index, count), x, y))
     }
 }
 
@@ -198,25 +186,12 @@ fn fade_in(seconds: f32) -> f32 {
     crate::message_window::out_expo(seconds / FADE_SECONDS).min(1.0)
 }
 
-/// Option `index`'s top-left on the page in a stack of `count`, truncated as the PC's `0x571140` does.
-fn place(index: usize, count: usize) -> [f32; 2] {
-    let x = ((PAGE_WIDTH - OPTION_WIDTH) / 2.0).trunc();
-    let top = OPTION_HEIGHT
-        .mul_add(-to_f32_usize(count), STACK_END)
-        .max(0.0);
-    [x, OPTION_HEIGHT.mul_add(to_f32_usize(index), top)]
-}
-
-/// [`BOX`] of the option at page point `x`, `y`, in display pixels. The over state's 1.01x grows the box about its
-/// own centre, (467.5, 44.5), so the centred text keeps its place; its glyphs are not grown (0.2 display pixels).
-fn display_box(x: f32, y: f32) -> [f32; 4] {
-    let [left, top, width, height] = BOX.map(|value| value * ART_SCALE);
-    [
-        (x + left) * SCALE,
-        (y + top).mul_add(SCALE, TOP),
-        (x + left + width) * SCALE,
-        (y + top + height).mul_add(SCALE, TOP),
-    ]
+/// Option `index`'s top-left on the page in a stack of `count` templates of `size`, truncated as the PC's `0x571140`
+/// does.
+fn place([width, height]: [f32; 2], index: usize, count: usize) -> [f32; 2] {
+    let x = ((PAGE_WIDTH - width) / 2.0).trunc();
+    let top = height.mul_add(-to_f32_usize(count), STACK_END).max(0.0);
+    [x, height.mul_add(to_f32_usize(index), top)]
 }
 
 #[allow(clippy::cast_precision_loss, reason = "values stay below 2^24")]
@@ -232,6 +207,8 @@ const fn to_f32_usize(value: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{ChoiceScreen, fade_in, place};
+
+    const SIZE: [f32; 2] = [749.0, 58.0];
 
     #[test]
     fn options_fade_in_on_the_pcs_out_expo() {
@@ -261,17 +238,8 @@ mod tests {
     }
 
     #[test]
-    fn two_options_stack_to_end_at_400_and_hit_their_own_boxes() {
-        assert_eq!(place(0, 2), [137.0, 284.0]);
-        assert_eq!(place(1, 2), [137.0, 342.0]);
-        let centre = |index: usize| {
-            let [x, y] = place(index, 2);
-            [(x + 374.0) * 0.9375, (y + 30.0).mul_add(0.9375, 2.0)]
-        };
-        for index in 0..2 {
-            let [x, y] = centre(index);
-            assert_eq!(ChoiceScreen::at(x, y, 2), Some(index));
-        }
-        assert_eq!(ChoiceScreen::at(10.0, 10.0, 2), None);
+    fn two_options_stack_to_end_at_400() {
+        assert_eq!(place(SIZE, 0, 2), [137.0, 284.0]);
+        assert_eq!(place(SIZE, 1, 2), [137.0, 342.0]);
     }
 }

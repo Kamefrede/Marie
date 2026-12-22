@@ -254,7 +254,7 @@ impl MessageWindow {
                     scene::screen::Paint::Picture(href) => {
                         Some((href.to_owned(), placed.rect, placed.opacity, placed.add))
                     }
-                    scene::screen::Paint::Fill(_) => None,
+                    scene::screen::Paint::Fill(_) | scene::screen::Paint::Text(_) => None,
                 })
                 .collect();
         let mut complete = true;

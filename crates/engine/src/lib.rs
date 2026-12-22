@@ -5,6 +5,7 @@
 
 mod camera;
 pub mod choice_screen;
+pub mod dialog;
 pub mod message_window;
 pub mod residency;
 mod save;
@@ -450,6 +451,7 @@ impl Story {
                 gfx::Blend::Alpha
             };
             match placed.paint {
+                scene::screen::Paint::Text(_) => {}
                 scene::screen::Paint::Fill(colour) => layers.push(Layer {
                     content: Content::Fill {
                         colour,
@@ -1335,14 +1337,14 @@ impl<'a> Engine<'a> {
                 }
             }
             Input::Hover { x, y } => {
-                let over = ChoiceScreen::at(x, y, count);
+                let over = self.choice_screen.at(x, y, count);
                 if over.is_some() && over != self.choice_screen.over {
                     self.play(Audio::System(SystemSe::Mouseover), sink);
                 }
                 self.choice_screen.over = over;
             }
             Input::Tap { x, y } => {
-                let picked = ChoiceScreen::at(x, y, count).and_then(|index| {
+                let picked = self.choice_screen.at(x, y, count).and_then(|index| {
                     self.choice()
                         .and_then(|enabled| enabled.get(index).copied())
                 });
