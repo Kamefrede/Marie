@@ -599,7 +599,6 @@ impl FileScreen {
         };
         (0..PER_PAGE)
             .flat_map(|index| {
-                let number = self.slot(index).number;
                 let second = match self.slots.get(index as usize) {
                     Some(State::Filled { time, .. }) => {
                         label("item_date", index, date(*time), DATE_SIZE)
@@ -610,12 +609,22 @@ impl FileScreen {
                     _ => None,
                 };
                 [
-                    label("item_num", index, format!("No.{number}"), NUM_SIZE),
+                    label("item_num", index, number_text(self.slot(index)), NUM_SIZE),
                     second,
                 ]
             })
             .flatten()
             .collect()
+    }
+}
+
+/// A slot's number as its page shows it: the quick slots carry their kind's word before it (files-10's
+/// `quick-page-glyphs.txt`, files-11's glyph test).
+fn number_text(slot: Slot) -> String {
+    let number = slot.number;
+    match slot.kind {
+        Kind::Quick => format!("Quick No.{number}"),
+        Kind::Auto | Kind::Save => format!("No.{number}"),
     }
 }
 
@@ -1092,48 +1101,12 @@ mod glyph_boxes {
     /// its `.otf`; skips when unset.
     #[test]
     fn the_slot_texts_stand_on_the_pcs_glyph_boxes() {
-        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
-            eprintln!(
-                "skipped: set MARIE_GLYPH_FONT to compare the slot texts with the PC's glyph boxes"
-            );
+        let Some(boxes) = glyph_boxes(&[
+            ("No.1", NUM_SIZE, [231.0, 15.0, 264.0, 27.0]),
+            ("12/22/2026 15:02", DATE_SIZE, [231.0, 46.0, 264.0, 18.0]),
+        ]) else {
             return;
         };
-        let font: std::sync::Arc<[u8]> = std::fs::read(font).expect("the font reads").into();
-        let mut labels = scene::text::Labels::new(font, &mut NoRenderer).expect("the font opens");
-        let slot = |left: f32, top: f32, width: f32, height: f32| {
-            [left, top, left + width, top + height].map(|side| side * scene::text::DISPLAY_SCALE)
-        };
-        let label = |text: &str, size: u32, rect: [f32; 4]| Label {
-            text: text.to_owned(),
-            size,
-            rect,
-            shift: [0.0; 2],
-            colour: [1.0; 4],
-            opacity: 1.0,
-            centred: false,
-        };
-        let texts = [
-            label("No.1", NUM_SIZE, slot(231.0, 15.0, 264.0, 27.0)),
-            label(
-                "12/22/2026 15:02",
-                DATE_SIZE,
-                slot(231.0, 46.0, 264.0, 18.0),
-            ),
-        ];
-        let quads = labels
-            .draw(&[&texts], &mut NoRenderer)
-            .expect("the labels lay out");
-        // Each glyph's first edge copy sits 1 unit below the glyph's own box.
-        let boxes: Vec<[f32; 4]> = quads[0]
-            .chunks(9)
-            .map(|copies| {
-                let [top_left, _, _, bottom_right] = copies[0].corners;
-                [top_left[0], top_left[1], bottom_right[0], bottom_right[1]]
-                    .map(|side| side / scene::text::DISPLAY_SCALE)
-                    .map(f32::round)
-            })
-            .map(|[left, top, right, bottom]| [left, top - 1.0, right, bottom - 1.0])
-            .collect();
         assert_eq!(
             boxes,
             [
@@ -1158,5 +1131,74 @@ mod glyph_boxes {
                 [391.0, 55.0, 401.0, 70.0],
             ]
         );
+    }
+
+    /// The quick page's first label against the PC's inked glyph boxes (files-10's `quick-page-glyphs.txt`, frame
+    /// 1562); the PC's zero-ink box for the space is not drawn by ours.
+    #[test]
+    fn the_quick_slot_label_stands_on_the_pcs_glyph_boxes() {
+        let quick = number_text(Slot {
+            kind: Kind::Quick,
+            number: 1,
+        });
+        let Some(boxes) = glyph_boxes(&[(&quick, NUM_SIZE, [231.0, 15.0, 264.0, 27.0])]) else {
+            return;
+        };
+        assert_eq!(
+            boxes,
+            [
+                [231.0, 30.0, 250.0, 55.0],
+                [252.0, 37.0, 264.0, 52.0],
+                [267.0, 32.0, 270.0, 51.0],
+                [273.0, 36.0, 287.0, 52.0],
+                [288.0, 30.0, 301.0, 51.0],
+                [312.0, 30.0, 327.0, 51.0],
+                [330.0, 36.0, 345.0, 52.0],
+                [347.0, 46.0, 351.0, 51.0],
+                [357.0, 30.0, 364.0, 51.0],
+            ]
+        );
+    }
+
+    /// The inked glyph boxes of `texts` (text, size, the slot's box as left, top, width, height) in the PC's px,
+    /// laid out with `MARIE_GLYPH_FONT`; none when the font is not set.
+    fn glyph_boxes(texts: &[(&str, u32, [f32; 4])]) -> Option<Vec<[f32; 4]>> {
+        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
+            eprintln!(
+                "skipped: set MARIE_GLYPH_FONT to compare the slot texts with the PC's glyph boxes"
+            );
+            return None;
+        };
+        let font: std::sync::Arc<[u8]> = std::fs::read(font).expect("the font reads").into();
+        let mut labels = scene::text::Labels::new(font, &mut NoRenderer).expect("the font opens");
+        let texts: Vec<Label> = texts
+            .iter()
+            .map(|&(text, size, [left, top, width, height])| Label {
+                text: text.to_owned(),
+                size,
+                rect: [left, top, left + width, top + height]
+                    .map(|side| side * scene::text::DISPLAY_SCALE),
+                shift: [0.0; 2],
+                colour: [1.0; 4],
+                opacity: 1.0,
+                centred: false,
+            })
+            .collect();
+        let quads = labels
+            .draw(&[&texts], &mut NoRenderer)
+            .expect("the labels lay out");
+        // Each glyph's first edge copy sits 1 unit below the glyph's own box.
+        Some(
+            quads[0]
+                .chunks(9)
+                .map(|copies| {
+                    let [top_left, _, _, bottom_right] = copies[0].corners;
+                    [top_left[0], top_left[1], bottom_right[0], bottom_right[1]]
+                        .map(|side| side / scene::text::DISPLAY_SCALE)
+                        .map(f32::round)
+                })
+                .map(|[left, top, right, bottom]| [left, top - 1.0, right, bottom - 1.0])
+                .collect(),
+        )
     }
 }
