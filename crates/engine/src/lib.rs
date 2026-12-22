@@ -27,6 +27,7 @@ use scene::{AREA_HEIGHT, AREA_TOP, Content, Crossfade, Ease, Layer, Mask, Micros
 use title_screen::{Logo, Sweep, TitleScreen};
 use trace::{Event, Sink};
 use vm::{Stop, Vm};
+use yes_no::YesNo;
 
 /// Instructions per frame before the VM yields to the frame step.
 const STEP_BUDGET: u32 = 200_000;
@@ -727,7 +728,13 @@ enum ReaderWait {
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
     Script,
+    /// The title's End answered yes, once the screen has faded to black: the player leaves the game.
+    Quit,
 }
+
+/// The screen's fade to black after End's yes (screens-6 run 1: `begin fade out 500` 519 ms after `App_EndModal 6`, the
+/// box's 500 ms close and a frame, then `App_EndModal 0` 495 ms on).
+const QUIT_FADE: Micros = 500_000;
 
 pub struct Engine<'a> {
     exec: &'a Exec,
@@ -742,6 +749,10 @@ pub struct Engine<'a> {
     pub dialog_sweep: Option<Sweep>,
     /// The title dialog while it waits for a press.
     pub title: Option<TitleScreen>,
+    /// End's yes/no box over the title: the title draws on under it and takes no input.
+    pub yes_no: Option<YesNo>,
+    /// When the screen's fade to black after End's yes started.
+    quitting: Option<Micros>,
     /// Chosen by the platform before the first step.
     pub mode: Mode,
     /// The label the story's first start plays instead of `maliescenario`, as the PC recorder's
@@ -1144,6 +1155,8 @@ impl<'a> Engine<'a> {
             logo: None,
             dialog_sweep: None,
             title: None,
+            yes_no: None,
+            quitting: None,
             mode: Mode::Compare,
             jump: None,
             reader_wait: ReaderWait::None,
@@ -1266,7 +1279,13 @@ impl<'a> Engine<'a> {
     /// # Errors
     /// When a pressed button's label does not exist.
     pub fn input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
-        if self.dialog_sweep.is_some() {
+        if self.dialog_sweep.is_some() || self.quitting.is_some() {
+            return Ok(());
+        }
+        if let Some(yes_no) = &mut self.yes_no {
+            if let Some(sound) = yes_no.input(frame_time(self.frame), input) {
+                self.play(Audio::System(sound), sink);
+            }
             return Ok(());
         }
         if let Some(enabled) = self.choice() {
@@ -1322,6 +1341,10 @@ impl<'a> Engine<'a> {
                 self.title = None;
                 self.dialog_sweep = Some(Sweep::CLOSE);
                 self.play_label(label, f)?;
+            }
+            title::Action::End => {
+                self.play(Audio::System(SystemSe::Ok), sink);
+                self.yes_no = Some(YesNo::new());
             }
             title::Action::NotYet(button) => self
                 .missing
@@ -1398,6 +1421,7 @@ impl<'a> Engine<'a> {
         let time = frame_time(self.frame);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
         self.end_logo(time, sink);
+        self.answer_yes_no(time, sink);
         let resumed = match self.dialog_sweep {
             Some(Sweep::Running { end }) if time >= end => Some(end),
             _ => None,
@@ -1532,6 +1556,31 @@ impl<'a> Engine<'a> {
         });
     }
 
+    /// Acts on End's yes/no box once its close fade has ended: No gives the title back with End still focused; Yes
+    /// fades the screen and the title's music out, then ends the run.
+    fn answer_yes_no(&mut self, time: Micros, sink: &mut impl Sink) {
+        if let Some(start) = self.quitting {
+            if time >= start + QUIT_FADE {
+                self.end = Some(End::Quit);
+            }
+            return;
+        }
+        let Some(yes_no) = self.yes_no.as_ref().filter(|yes_no| yes_no.closed(time)) else {
+            return;
+        };
+        let answer = yes_no.answer();
+        self.yes_no = None;
+        if answer == Some(yes_no::Answer::Yes) {
+            self.quitting = Some(time);
+            self.play(
+                Audio::MusicStop {
+                    fade: title::MUSIC_OUT_S,
+                },
+                sink,
+            );
+        }
+    }
+
     /// Lays the logo, title and choice dialogs over the scene's layers.
     fn draw_dialogs(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         if let Some(logo) = &mut self.logo {
@@ -1554,6 +1603,27 @@ impl<'a> Engine<'a> {
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, time, pictures, &mut self.missing);
             self.scene.layers.extend_from_slice(shown);
+        }
+        if let Some(yes_no) = &mut self.yes_no {
+            let shown = yes_no.draw(self.frame, time, pictures, &mut self.missing);
+            self.scene.layers.extend(shown);
+        }
+        if let Some(start) = self.quitting {
+            self.scene.layers.push(Layer {
+                content: Content::fill([0, 0, 0, 255]),
+                scale: [1.0; 2],
+                turn: 0.0,
+                offset: [0.0, 0.0],
+                opacity: Tween {
+                    start,
+                    duration: QUIT_FADE,
+                    from: 0.0,
+                    to: 1.0,
+                    ease: Ease::Linear,
+                },
+                blend: gfx::Blend::Alpha,
+                filter: None,
+            });
         }
         if self.choice().is_some() {
             let texts = self.natives.unanswered_texts();
@@ -1636,7 +1706,7 @@ impl<'a> Engine<'a> {
                         self.play_label(label, f)?;
                         true
                     }
-                    Some(title::Action::NotYet(_)) | None => false,
+                    Some(title::Action::End | title::Action::NotYet(_)) | None => false,
                 };
                 let logo = !std::mem::take(&mut self.returned);
                 self.logo = Some(Logo::new(frame_time(self.frame), scenario, logo));
@@ -1985,7 +2055,11 @@ impl<'a> Engine<'a> {
             .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]))
             .chain(self.exits.iter().map(|exit| &exit.old));
         let old = self.scene.overlap.iter().flat_map(|overlap| &overlap.old);
-        let title = self.title.iter().flat_map(|title| &title.layers);
+        let title = self
+            .title
+            .iter()
+            .flat_map(|title| &title.layers)
+            .chain(self.yes_no.iter().flat_map(YesNo::layers));
         let logo = self.logo.iter().flat_map(|logo| &logo.layers);
         let mask = self
             .scene

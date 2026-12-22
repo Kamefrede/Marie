@@ -60,7 +60,9 @@ impl Button {
 pub enum Action {
     /// `MalieSystem.setFlag("f", f)` then `MalieSystem.playLabel(label)`. `f` 0 runs the prologue, 1 the story.
     PlayLabel { label: &'static str, f: u32 },
-    /// A button whose dialog Marie lacks so far: Load, Config, Extra and End open their own dialogs.
+    /// End's `openDialog("end")`: the yes/no box, whose Yes ends the game.
+    End,
+    /// A button whose dialog Marie lacks so far: Load, Config and Extra open their own dialogs.
     NotYet(Button),
 }
 
@@ -157,7 +159,8 @@ pub const fn press(button: Button) -> Action {
             label: SCENARIO,
             f: 1,
         },
-        Button::Load | Button::Config | Button::Extra | Button::End => Action::NotYet(button),
+        Button::End => Action::End,
+        Button::Load | Button::Config | Button::Extra => Action::NotYet(button),
     }
 }
 

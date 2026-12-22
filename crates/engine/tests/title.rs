@@ -127,6 +127,16 @@ const MOVIE_TEXTURE: u32 = 30;
 /// From a start button's press to the scenario's first frame: the 500 ms close's 30 PC steps and one more, 516.7 ms.
 const CLOSE_FRAMES: usize = 16;
 
+/// `mb_yesno.svg`'s two buttons and their pictures, under its root scale.
+const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <image id='frame' x='0' y='0' width='1280' height='720' xlink:href='./frame.png'/>
+    <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69' off='#yes'/>
+    <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69' off='#no'/>
+    <image id='yes' x='324' y='292' width='312' height='72' xlink:href='./yes_n.png'/>
+    <image id='no' x='644' y='292' width='316' height='72' xlink:href='./no_n.png'/>
+    </g></svg>";
+const BOX_FRAME_TEXTURE: u32 = 40;
+
 /// [`Title`]'s pictures with every button but New Game still loading, so New Game's layers follow the title's.
 struct NewGameOnly;
 
@@ -199,6 +209,9 @@ impl Pictures for Title {
         if path == "screen/messageframe/normal.svg" {
             return Ok(Some(NORMAL_FRAME.to_owned()));
         }
+        if path == engine::yes_no::SVG {
+            return Ok(Some(YES_NO_SVG.to_owned()));
+        }
         assert_eq!(path, "screen/title/title.svg");
         Ok(Some(SVG.to_owned()))
     }
@@ -215,6 +228,9 @@ impl Pictures for Title {
             "screen/title/config_n.dzi" => 8,
             "screen/title/extra_n.dzi" => 9,
             "screen/title/end_n.dzi" => 10,
+            "screen/messagebox/frame.dzi" => BOX_FRAME_TEXTURE,
+            "screen/messagebox/yes_n.dzi" => 41,
+            "screen/messagebox/no_n.dzi" => 42,
             _ => return Err(format!("no screen picture {path}")),
         };
         Ok(Some(Layer {
@@ -1247,5 +1263,175 @@ fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
         run(true).2,
         expected,
         "Return on New Game plays ok and fades the music, as a click does"
+    );
+}
+
+/// The title, ready, with End focused and pressed: the yes/no box opens over it.
+fn end_pressed(engine: &mut Engine<'_>) {
+    until_ready(engine, &mut Title);
+    engine.input(Input::Back, &mut Ignore).unwrap();
+    engine.input(Input::Back, &mut Ignore).unwrap();
+    engine.audio.clear();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Ok)], "End's press");
+    engine.audio.clear();
+    assert!(engine.yes_no.is_some());
+}
+
+fn shows(engine: &Engine<'_>, texture: u32) -> bool {
+    engine.scene.layers.iter().any(|layer| {
+        layer
+            .tiles()
+            .iter()
+            .any(|tile| tile.texture == TextureId(texture))
+    })
+}
+
+/// Steps `frames` frames, collecting the audio each plays.
+fn steps(engine: &mut Engine<'_>, frames: u32) -> Vec<Audio> {
+    let mut played = Vec::new();
+    for _ in 0..frames {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        played.append(&mut engine.audio);
+    }
+    played
+}
+
+/// The box's 500 ms close fade and the frame that acts on it.
+const BOX_CLOSE_FRAMES: u32 = 16;
+
+#[test]
+fn end_opens_the_box_over_the_title_which_draws_on_and_takes_no_input() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    end_pressed(&mut engine);
+    let opened = engine.frame;
+    steps(&mut engine, 2);
+    assert!(shows(&engine, BOX_FRAME_TEXTURE), "the box draws");
+    assert!(shows(&engine, 1), "the title draws under it");
+    let glow = |engine: &Engine<'_>| {
+        let time = engine::frame_time(engine.frame - 1);
+        engine
+            .scene
+            .layers
+            .iter()
+            .filter(|layer| layer.tiles().first().map(|tile| tile.texture) == Some(TextureId(3)))
+            .map(|layer| layer.opacity.at(time))
+            .fold(0.0, f32::max)
+    };
+    let first = glow(&engine);
+    steps(&mut engine, 7);
+    assert_ne!(glow(&engine), first, "End's glow pulses on under the box");
+
+    engine.input(Input::Forward, &mut Ignore).unwrap();
+    assert_eq!(
+        engine.audio,
+        [Audio::System(SystemSe::Focus)],
+        "the box's focus moves, not the title's"
+    );
+    engine.audio.clear();
+    assert_eq!(
+        engine.title.as_ref().map(TitleScreen::focus),
+        Some(title::Button::End)
+    );
+    assert!(engine.frame > opened);
+}
+
+#[test]
+fn escape_closes_the_box_and_gives_back_the_title_with_end_focused_and_it_opens_again() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    end_pressed(&mut engine);
+    steps(&mut engine, 2);
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Cancel)]);
+    engine.audio.clear();
+    assert!(steps(&mut engine, BOX_CLOSE_FRAMES).is_empty());
+    assert!(engine.yes_no.is_none(), "the box is gone after its close");
+    assert!(!shows(&engine, BOX_FRAME_TEXTURE));
+    assert_eq!(engine.end, None);
+    assert_eq!(
+        engine.title.as_ref().map(TitleScreen::focus),
+        Some(title::Button::End)
+    );
+
+    engine.audio.clear();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Ok)], "a second open");
+    assert!(engine.yes_no.is_some());
+}
+
+#[test]
+fn a_tap_on_no_closes_the_box_and_a_tap_on_yes_ends_the_game() {
+    for (x, sound, quits) in [
+        (647.0_f32, SystemSe::Cancel, false),
+        (325.0, SystemSe::Ok, true),
+    ] {
+        let exec = exec();
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.load_global(&PROLOGUE_SEEN).unwrap();
+        end_pressed(&mut engine);
+        steps(&mut engine, 2);
+        // The button's centre in 1280x720 units, on the 960x544 display.
+        let tap = Input::Tap {
+            x: (x + 155.0) * 0.75,
+            y: (295.0_f32 + 34.5).mul_add(0.75, 2.0),
+        };
+        engine.input(tap, &mut Ignore).unwrap();
+        assert_eq!(engine.audio, [Audio::System(sound)], "tap at {x}");
+        engine.audio.clear();
+        steps(&mut engine, BOX_CLOSE_FRAMES + 16);
+        assert_eq!(engine.end.is_some(), quits, "tap at {x}");
+    }
+}
+
+#[test]
+fn yes_fades_the_box_then_the_screen_and_the_music_to_black_and_ends_the_run() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    end_pressed(&mut engine);
+    steps(&mut engine, 2);
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Ok)]);
+    engine.audio.clear();
+    let answered = engine::frame_time(engine.frame);
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    assert!(engine.audio.is_empty(), "nothing is taken after the answer");
+
+    let mut stopped = None;
+    while engine.end.is_none() {
+        assert!(
+            engine::frame_time(engine.frame) < answered + 2_000_000,
+            "the run never ends"
+        );
+        let frame_start = engine::frame_time(engine.frame);
+        let played = steps(&mut engine, 1);
+        if played.contains(&Audio::MusicStop {
+            fade: title::MUSIC_OUT_S,
+        }) {
+            stopped = Some(frame_start);
+        }
+    }
+    let stopped = stopped.expect("the title's music fades out");
+    assert!(
+        (500_000..=540_000).contains(&(stopped - answered)),
+        "fade out at {}",
+        stopped - answered
+    );
+    let ended = engine::frame_time(engine.frame - 1);
+    assert!(
+        (500_000..=534_000).contains(&(ended - stopped)),
+        "end at {}",
+        ended - stopped
+    );
+    assert_eq!(engine.end, Some(engine::End::Quit));
+    let black = engine.scene.layers.last().unwrap();
+    assert!(matches!(black.content, Content::Fill { .. }));
+    assert!(
+        black.opacity.at(stopped + 250_000) > 0.4,
+        "the screen fades to black"
     );
 }

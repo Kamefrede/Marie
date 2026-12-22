@@ -8,7 +8,7 @@ use crate::dialog::{Buttons, Dialog};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
-pub const SVG: &str = "data/screen/messagebox/mb_yesno.svg";
+pub const SVG: &str = "screen/messagebox/mb_yesno.svg";
 /// Both fades, open and close (screens-6, frames 1726-1742 and 1946-1961).
 const FADE: Micros = 500_000;
 /// The box sits at the page's origin, as the title does.
@@ -68,6 +68,11 @@ impl YesNo {
     #[must_use]
     pub fn answer(&self) -> Option<Answer> {
         self.answer.map(|(answer, _)| answer)
+    }
+
+    /// The pictures the box holds resident.
+    pub fn layers(&self) -> impl Iterator<Item = &Layer> {
+        self.resident.iter().map(|(_, layer)| layer)
     }
 
     /// Whether the close fade has ended by `time`.
