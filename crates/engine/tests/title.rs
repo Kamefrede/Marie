@@ -328,6 +328,15 @@ fn until_ready(engine: &mut Engine<'_>, pictures: &mut impl Pictures) {
     }
 }
 
+/// `showTitle`'s `<sound type='system' src='title'>`: `malie.ini` `[SYSTEMBGM] TITLE=14`, play volume 100, no fade-in.
+fn title_music() -> Audio {
+    Audio::Music {
+        src: Some("14".into()),
+        volume: Some(1.0),
+        fade: 0.0,
+    }
+}
+
 /// `showTitle` runs at the logo's end, PC step 421 from the dialog's open on frame 0.
 const SHOW_TITLE: u64 = 421 * 1_000_000 / 60;
 /// `onComplete`, 8.2 s into `showTitle`.
@@ -624,11 +633,7 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         played,
         [
             Audio::MusicStop { fade: 0.0 },
-            Audio::Music {
-                src: Some("14".into()),
-                volume: Some(1.0),
-                fade: 0.0
-            },
+            title_music(),
             Audio::System(SystemSe::Focus),
             Audio::MusicStop { fade: 0.3 },
         ],
@@ -1124,17 +1129,12 @@ fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
         "the first focus at onComplete's frame, {ready}"
     );
     let after = |offset: u64| ready + 1 + offset;
-    let show_title = (0..)
+    let show_title = (0..4 * SCENARIO_FRAME)
         .find(|&frame| engine::frame_time(frame) >= SHOW_TITLE)
         .unwrap();
-    let music = Audio::Music {
-        src: Some("14".into()),
-        volume: Some(1.0),
-        fade: 0.0,
-    };
     let fade_out = Audio::MusicStop { fade: 0.3 };
     let mut expected = vec![
-        (show_title, music),
+        (show_title, title_music()),
         (ready, Audio::System(SystemSe::Focus)),
         (ready, Audio::System(SystemSe::Focus)),
         (after(0), Audio::System(SystemSe::Focus)),
