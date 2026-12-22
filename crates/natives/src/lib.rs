@@ -98,8 +98,9 @@ pub enum Command {
         /// `msg-hide` (default 1): the message window hides before the transition, which waits for the hide's fade.
         hide: bool,
     },
-    /// `<layerclear>`: with an `id`, the story layer of that `parent` and `id` goes, as the PC keys its layers by both
-    /// (`0x64dfb6`, `0x64dfcb`); without one, every story layer and character goes.
+    /// `<layerclear>`: the story layer `id` under `parent` goes, or without an `id` every story layer under `parent`.
+    /// The PC's handler (`0x6586e0`) works in the container `parent` names (`0x51a750`: `back`, `chara`, `cutin`,
+    /// `front`, any other the story layers') and finds `id` there by name (`0x658a30`); characters are `chara`'s.
     LayerClear {
         parent: Option<String>,
         id: Option<String>,

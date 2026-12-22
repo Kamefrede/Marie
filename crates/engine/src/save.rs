@@ -28,16 +28,13 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
                 hide: false,
             }
         }
-        Command::LayerClear { id: None, .. } => {
-            standing.retain(|kept| !matches!(kept, Command::Layer { .. } | Command::Char { .. }));
-            return;
-        }
         Command::LayerClear {
             parent: cleared_parent,
-            id: Some(cleared),
+            id: cleared,
         } => {
             standing.retain(|kept| {
-                !matches!(kept, Command::Layer { parent, id, .. } if id == cleared && parent == cleared_parent)
+                !matches!(kept, Command::Layer { parent, id, .. }
+                    if parent == cleared_parent && cleared.as_ref().is_none_or(|cleared| cleared == id))
             });
             return;
         }

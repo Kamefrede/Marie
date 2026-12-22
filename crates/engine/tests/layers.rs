@@ -318,3 +318,19 @@ fn a_named_charclear_leaves_the_other_characters() {
     assert_eq!(gone.passes.len(), 1);
     assert_eq!(textures(&gone), []);
 }
+
+/// A bare `<layerclear>` empties the story layers' container alone, as the PC's handler does (`0x6586e0`): the
+/// characters (`chara`'s) and a `cutin` layer stay.
+#[test]
+fn a_bare_layerclear_leaves_the_characters_and_the_cutin_layers() {
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='c' tm='0'>",
+        "<layer id='1' src='p' position='50,0'>",
+        "<layer parent='cutin' id='2' src='p' position='100,0'>",
+        "<layerclear>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    let after = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(textures(&after), [(STORY, 130.0, 1.0), (SMILE, 10.0, 1.0)]);
+}

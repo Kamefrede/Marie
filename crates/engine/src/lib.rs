@@ -2023,13 +2023,12 @@ impl<'a> Engine<'a> {
     }
 
     /// Takes character `name` (none: every character) off the screen, fading it out over `ms` from `time`.
-    /// Applies a `<layerclear>`: the story layer of `parent` and `id` goes, or every story layer and character without
+    /// Applies a `<layerclear>`: the story layer of `parent` and `id` goes, or every story layer under `parent` without
     /// an `id`. A layer that is not shown leaves the screen as it is, counted as an unknown tag.
     fn clear_layers(&mut self, parent: Option<&str>, id: Option<&str>, sink: &mut impl Sink) {
         let Some(id) = id else {
-            self.stories.clear();
-            self.charas.clear();
-            self.exits.clear();
+            self.stories
+                .retain(|(_, kept), _| kept.as_deref() != parent);
             return;
         };
         if self
@@ -2050,6 +2049,11 @@ impl<'a> Engine<'a> {
             .partition(|chara| name.is_none_or(|name| name == chara.name));
         self.charas = kept;
         if ms == 0 {
+            // The clear handler's instant path empties its container at once (`0x6586e0` -> `0x65a540`, read for the
+            // story layers'), so the leaving pictures go too.
+            if name.is_none() {
+                self.exits.clear();
+            }
             return;
         }
         let progress = Tween {
@@ -2628,15 +2632,18 @@ fn clear_frame() -> Command {
 
 /// The PC's whole `clear` (`0x64e250`), as the return to the title runs it. `<soundstop>` stops the music at once
 /// and forgets its track (`0x627710` hands `0x6269d0` 0 ms, which zeroes `0x88bbb4`). Its five `<layerclear>`s
-/// (`back`, `chara`, bare, `cutin`, `front`) leave no story layer or character, which [`Command::LayerClear`]
-/// covers but for `back`: marie keeps the `<cg>` picture (scoreboard, known differences).
-fn clear() -> [Command; 3] {
+/// (`back`, `chara`, bare, `cutin`, `front`) leave no story layer or character, which the clears here cover but for
+/// `back`: marie keeps the `<cg>` picture (scoreboard, known differences). Marie shows no `front` layer.
+fn clear() -> [Command; 5] {
+    let layers = |parent: Option<&str>| Command::LayerClear {
+        parent: parent.map(str::to_owned),
+        id: None,
+    };
     [
         Command::MusicStop { fade: 0.0 },
-        Command::LayerClear {
-            parent: None,
-            id: None,
-        },
+        Command::CharClear { name: None, ms: 0 },
+        layers(None),
+        layers(Some("cutin")),
         clear_frame(),
     ]
 }

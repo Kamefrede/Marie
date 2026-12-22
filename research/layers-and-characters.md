@@ -30,6 +30,11 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
   point `center` is drawn at `position`, scaled by `scale` about it; `position`, `scale` and `opacity` tween over
   `time`. A new layer's centre and position default to `0,0`. `rotate` is counted, not drawn.
 - `<cg>` clears the characters, as its `layerclear parent='chara'` expansion does; story layers stay.
+- `<layerclear>` (`0x6586e0`) works in the container its `parent` names (`0x51a750`: `back`, `chara`, `cutin`,
+  `front`; any other value, or none, the story layers'). With an `id` it takes the layer of that name there
+  (`0x658a30`), and nothing when there is none; without one, every layer there. `time` defaults to 0: at 0 the
+  layers go at once (`0x65a810`; bare `0x65a540`), above 0 each leaves through `0x658900`, which reads `mask-src`
+  and `wipe-src`. A bare `<layerclear>` therefore leaves the characters and `cutin` layers standing.
 - `<layerwait>` holds the script until every running layer and character tween ends (architecture §2.3). This trace
   runs in skip mode, where 54 `<layerwait>` block 0.0-0.2 ms, so normal-pace blocking is still unmeasured.
 
