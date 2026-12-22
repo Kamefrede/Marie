@@ -470,14 +470,26 @@ fn decode_picture(
     name: &str,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
-    let (path, kind) = picture::find(name, |path| vfs.lookup(path).is_some())
+    let (sharp, blur) = scene::filter::unblurred(name);
+    let (path, kind) = picture::find(sharp, |path| vfs.lookup(path).is_some())
         .ok_or_else(|| format!("picture {name} not found"))?;
+    if blur.is_some() && kind == Kind::Movie {
+        return Err(format!("picture {name}: {path} is not blurred"));
+    }
     match kind {
-        Kind::Svg => decode_svg(vfs, packs, dzis, &path, rgba),
+        Kind::Svg => decode_svg_in(vfs, packs, dzis, &path, blur, rgba, false),
         Kind::Png => {
             let image = codec::decode_png(&read(vfs, &path)?, rgba)
                 .map_err(|error| format!("{path}: {error}"))?;
-            let tile = whole(format!("png:{path}"), rgba, image.width, image.height);
+            if let Some(amount) = blur {
+                codec::blur(rgba, image.width as usize, amount);
+            }
+            let tile = whole(
+                format!("png:{path}{}", &name[sharp.len()..]),
+                rgba,
+                image.width,
+                image.height,
+            );
             let bytes = vita_rgba_bytes(image.width, image.height);
             Ok(placed(
                 vec![tile],
@@ -486,7 +498,7 @@ fn decode_picture(
             ))
         }
         Kind::Dzi => {
-            let (tiles, bytes, width, _) = decode_dzi(vfs, packs, dzis, &path, rgba)?;
+            let (tiles, bytes, width, _) = decode_dzi_blurred(vfs, packs, dzis, &path, blur, rgba)?;
             Ok(placed(tiles, bytes, engine::place_picture(to_f32(width))))
         }
         Kind::Movie => {
@@ -515,15 +527,17 @@ fn decode_svg(
     path: &str,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
-    decode_svg_in(vfs, packs, dzis, path, rgba, false)
+    decode_svg_in(vfs, packs, dzis, path, None, rgba, false)
 }
 
-/// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
+/// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square. `blur` blurs its one
+/// image's DZI before the placement, as the PC blurs `<image>.dzi@filter` (a fill stays as it is).
 fn decode_svg_in(
     vfs: &Vfs<Archives>,
     packs: Option<&Path>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
+    blur: Option<f32>,
     rgba: &mut Vec<u8>,
     unit: bool,
 ) -> Result<Decoded, String> {
@@ -560,7 +574,7 @@ fn decode_svg_in(
     };
     let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
-    let (tiles, vita_bytes, _, _) = decode_dzi(vfs, packs, dzis, &image, rgba)?;
+    let (tiles, vita_bytes, _, _) = decode_dzi_blurred(vfs, packs, dzis, &image, blur, rgba)?;
     let ([page_x, page_y], origin) = if unit {
         ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
     } else {
@@ -603,7 +617,7 @@ fn decode_unit(
         offset: [0.0; 2],
     };
     match found.rsplit_once('.').map(|(_, extension)| extension) {
-        Some("svg") => decode_svg_in(vfs, packs, dzis, &found, rgba, true),
+        Some("svg") => decode_svg_in(vfs, packs, dzis, &found, None, rgba, true),
         Some("png") => {
             let image = codec::decode_png(&read(vfs, &found)?, rgba)
                 .map_err(|error| format!("{found}: {error}"))?;
@@ -626,6 +640,18 @@ fn decode_dzi(
     path: &str,
     rgba: &mut Vec<u8>,
 ) -> Result<(Vec<Pixels>, usize, u32, u32), String> {
+    decode_dzi_blurred(vfs, packs, dzis, path, None, rgba)
+}
+
+/// [`decode_dzi`], the assembled picture blurred by `blur` before it is cut, as the PC blurs its DIB at load.
+fn decode_dzi_blurred(
+    vfs: &Vfs<Archives>,
+    packs: Option<&Path>,
+    dzis: &Mutex<BTreeSet<String>>,
+    path: &str,
+    blur: Option<f32>,
+    rgba: &mut Vec<u8>,
+) -> Result<(Vec<Pixels>, usize, u32, u32), String> {
     let bytes = read(vfs, path)?;
     dzis.lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -637,7 +663,11 @@ fn decode_dzi(
         .ok_or_else(|| format!("{path} has no level {LEVEL}"))?;
     let picture = [dzi.width, dzi.height];
     if let Some(dir) = packs {
-        let (slots, cols, vita_bytes) = pack_tiles(dir, path)?;
+        let pack = blur.map_or_else(
+            || LEVEL.to_string(),
+            |amount| scene::filter::blurred(&LEVEL.to_string(), amount),
+        );
+        let (slots, cols, vita_bytes) = pack_tiles(dir, path, &pack)?;
         let empty: Arc<[u32]> = (0..)
             .zip(&slots)
             .filter_map(|(slot, levels)| levels.is_none().then_some(slot))
@@ -653,7 +683,7 @@ fn decode_dzi(
                     (picture[1] - y).min(codec::tiles::CONTENT),
                 ];
                 Pixels {
-                    name: format!("dzi:{path}#{LEVEL}/cut-{column}_{row}"),
+                    name: format!("dzi:{path}#{pack}/cut-{column}_{row}"),
                     rgba: level.rgba,
                     x,
                     y,
@@ -668,8 +698,6 @@ fn decode_dzi(
             .collect();
         return Ok((pixels, vita_bytes, dzi.width, dzi.height));
     }
-    let mut vita_bytes = 0;
-    let mut pixels = Vec::new();
     let mut whole_picture = codec::tiles::Level {
         width: dzi.width,
         height: dzi.height,
@@ -688,6 +716,28 @@ fn decode_dzi(
         .map_err(|error| format!("{stem}: {error}"))?;
         blit(&mut whole_picture, at, image.width, image.height, rgba);
     }
+    let (pixels, vita_bytes) = cut_assembled(whole_picture, path, blur);
+    Ok((pixels, vita_bytes, dzi.width, dzi.height))
+}
+
+/// `whole_picture`, picture `path` assembled, blurred by `blur` as the PC blurs its DIB at load, cut into tiles; with
+/// the bytes vita-app's texture memory for them takes.
+fn cut_assembled(
+    mut whole_picture: codec::tiles::Level,
+    path: &str,
+    blur: Option<f32>,
+) -> (Vec<Pixels>, usize) {
+    let suffix = blur.map_or_else(String::new, |amount| scene::filter::blurred("", amount));
+    let picture = [whole_picture.width, whole_picture.height];
+    let mut vita_bytes = 0;
+    let mut pixels = Vec::new();
+    if let Some(amount) = blur {
+        codec::blur(
+            &mut whole_picture.rgba,
+            whole_picture.width as usize,
+            amount,
+        );
+    }
     let tiles = codec::tiles::cut(&whole_picture);
     let empty: Arc<[u32]> = (0..)
         .zip(&tiles)
@@ -701,7 +751,7 @@ fn decode_dzi(
         vita_bytes += vita_levels_bytes(&[&level, &box_level]);
         let [column, row] = [tile.x, tile.y].map(|at| at / codec::tiles::CONTENT);
         pixels.push(Pixels {
-            name: format!("dzi:{path}#{LEVEL}/cut-{column}_{row}"),
+            name: format!("dzi:{path}#{LEVEL}/cut-{column}_{row}{suffix}"),
             rgba: level.rgba,
             x: tile.x,
             y: tile.y,
@@ -713,7 +763,7 @@ fn decode_dzi(
             cell: Some(cell([tile.x, tile.y], tile.shown, picture, &empty)),
         });
     }
-    Ok((pixels, vita_bytes, dzi.width, dzi.height))
+    (pixels, vita_bytes)
 }
 
 fn cell(
@@ -730,13 +780,13 @@ fn cell(
     }
 }
 
-/// The BC-decoded levels of `dzi`'s pack for level [`LEVEL`] in install folder `dir`, one per grid slot, the grid's
+/// The BC-decoded levels of `dzi`'s pack `level` (`0`, or `0@blur <n>`) in install folder `dir`, one per grid slot, the grid's
 /// columns, and the bytes vita-app's texture memory for the pack takes: each tile at 16-byte alignment, in one 4
 /// KiB-aligned block.
-fn pack_tiles(dir: &Path, dzi: &str) -> Result<PackTiles, String> {
+fn pack_tiles(dir: &Path, dzi: &str, level: &str) -> Result<PackTiles, String> {
     let pack = dir
         .join(dzi.trim_end_matches(".dzi"))
-        .join(format!("{LEVEL}.mpk"));
+        .join(format!("{level}.mpk"));
     let file = fs::read(&pack).map_err(|error| format!("{}: {error}", pack.display()))?;
     let header = format::pack::Pack::parse(&file, file.len())
         .map_err(|error| format!("{}: {error}", pack.display()))?;
@@ -1795,4 +1845,90 @@ fn cli(mut args: &[String]) -> Result<(), String> {
         choices,
         &options,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture wider and taller than one tile, so a blur that ran per tile would differ at the seams.
+    fn picture() -> codec::tiles::Level {
+        let [width, height] = [codec::tiles::CONTENT * 2 + 3, codec::tiles::CONTENT + 5];
+        let rgba = (0..width * height)
+            .flat_map(|texel| {
+                let [x, y] = [texel % width, texel / width];
+                let alpha = if (x / 7 + y / 5) % 3 == 0 { 0 } else { 255 };
+                [x * 3, y * 5, x ^ y, alpha].map(|byte| u8::try_from(byte % 256).unwrap())
+            })
+            .collect();
+        codec::tiles::Level {
+            width,
+            height,
+            rgba,
+        }
+    }
+
+    #[test]
+    fn a_blurred_picture_is_codec_blur_over_the_assembled_picture() {
+        let sharp = picture();
+        let mut want = sharp.clone();
+        codec::blur(&mut want.rgba, want.width as usize, 2.0);
+        let (tiles, _) = cut_assembled(sharp, "p.dzi", Some(2.0));
+        assert!(tiles.len() > 1);
+        assert!(tiles.iter().all(|tile| tile.name.ends_with("@blur 2")));
+        assert!(
+            assemble(&tiles).rgba == want.rgba,
+            "the tiles hold codec::blur of the whole picture"
+        );
+    }
+
+    /// The picture `tiles` cut, joined again from each tile's shown texels.
+    fn assemble(tiles: &[Pixels]) -> codec::tiles::Level {
+        let [width, height] = [0, 1].map(|axis| {
+            tiles
+                .iter()
+                .map(|tile| [tile.x, tile.y][axis] + tile.shown[axis])
+                .max()
+                .unwrap_or(0)
+        });
+        let mut rgba = vec![0; (width * height) as usize * 4];
+        for tile in tiles {
+            for row in 0..tile.shown[1] {
+                let from = ((row + tile.border) * tile.width + tile.border) as usize * 4;
+                let to = ((tile.y + row) * width + tile.x) as usize * 4;
+                let bytes = tile.shown[0] as usize * 4;
+                rgba[to..to + bytes].copy_from_slice(&tile.rgba[from..from + bytes]);
+            }
+        }
+        codec::tiles::Level {
+            width,
+            height,
+            rgba,
+        }
+    }
+
+    /// A blurred picture SVG the script shows (picture-filters-8's pair-kinds.txt), from `data4`.
+    #[test]
+    #[ignore = "needs the r18 data4.dat in MARIE_DATA4"]
+    fn a_picture_svg_under_a_blur_places_its_dzi_blurred() {
+        let data4 = std::env::var_os("MARIE_DATA4").expect("set MARIE_DATA4");
+        let vfs = Arc::new(archives::mount(Path::new(&data4), None).unwrap());
+        let dzis = Mutex::new(BTreeSet::new());
+        let mut rgba = Vec::new();
+        let sharp = decode_picture(&vfs, None, &dzis, "bg_30b", &mut rgba).unwrap();
+        let blurred = decode_picture(&vfs, None, &dzis, "bg_30b@blur 3", &mut rgba).unwrap();
+        assert_eq!((sharp.scale, sharp.offset), (blurred.scale, blurred.offset));
+        let mut want = assemble(&sharp.tiles);
+        codec::blur(&mut want.rgba, want.width as usize, 3.0);
+        assert!(
+            blurred
+                .tiles
+                .iter()
+                .all(|tile| tile.name.ends_with("@blur 3"))
+        );
+        assert!(
+            assemble(&blurred.tiles).rgba == want.rgba,
+            "the SVG's tiles hold codec::blur of its whole DZI"
+        );
+    }
 }

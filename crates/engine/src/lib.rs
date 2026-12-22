@@ -905,6 +905,10 @@ pub struct Engine<'a> {
     back: Option<Back>,
     /// The filters `MALIE_CGFILTER` and `MALIE_CHARFILTER` last set: on the `<cg>` picture and on each character.
     cg_filter: Option<gfx::Filter>,
+    /// `MALIE_CGFILTER`'s `blur` amount: the `<cg>` picture is shown as its [`scene::filter::blurred`] copy.
+    cg_blur: Option<f32>,
+    /// The shown `<cg>` picture's script name, which a blur set or clear swaps for its copy.
+    cg_src: Option<String>,
     chara_filter: Option<gfx::Filter>,
     /// Keyed by `id`, then `parent`, as the PC keys its layers by both (`0x64dfb6`, `0x64dfcb`): drawn in `id` order.
     stories: BTreeMap<(String, Option<String>), Story>,
@@ -1412,6 +1416,8 @@ impl<'a> Engine<'a> {
             choice_screen: ChoiceScreen::default(),
             back: None,
             cg_filter: None,
+            cg_blur: None,
+            cg_src: None,
             chara_filter: None,
             stories: BTreeMap::new(),
             charas: Vec::new(),
@@ -2918,6 +2924,7 @@ impl<'a> Engine<'a> {
         // sets) and the camera list rebuilt with one default camera (`0x6574a0`). New Game after an end or the menu's
         // Title so starts with none of them.
         self.cg_filter = None;
+        self.cg_blur = None;
         self.chara_filter = None;
         self.text_speed = None;
         self.camera = Camera::default();
@@ -3198,32 +3205,9 @@ impl<'a> Engine<'a> {
     /// a choice over every branch's next messages, so they are resident before the change (architecture §3.4).
     /// Returns the messages it ran past.
     fn look_ahead(&self, pictures: &mut impl Pictures) -> Vec<u32> {
-        let mut commands = Vec::new();
-        let mut title = false;
-        match self.run_ahead(Vec::new(), &mut commands) {
-            Ahead::Choice(options) => {
-                for pick in options {
-                    title |= matches!(self.run_ahead(vec![pick], &mut commands), Ahead::Title);
-                }
-            }
-            Ahead::Title => title = true,
-            Ahead::Other => {}
-        }
-        let mut dresses: BTreeMap<&str, &str> = self
-            .charas
-            .iter()
-            .map(|chara| (chara.name.as_str(), chara.dress.as_str()))
-            .collect();
-        for command in &self.held {
-            if let Command::Char {
-                name,
-                dress: Some(dress),
-                ..
-            } = command
-            {
-                dresses.insert(name, dress);
-            }
-        }
+        let (commands, title) = self.ahead_commands();
+        let mut dresses = self.held_dresses();
+        let (mut shown, mut blur) = self.held_cg();
         let mut requested = 0;
         pictures.look_ahead(true);
         if title {
@@ -3241,9 +3225,25 @@ impl<'a> Engine<'a> {
                     if let Some(mask) = mask {
                         let _ = pictures.mask(mask);
                     }
-                    back_source(src, 0, pictures).map(|_| None)
+                    shown = Some(src.clone());
+                    back_source(&cg_name(src, blur), 0, pictures).map(|_| None)
                 }
-                Command::Movie { src } => pictures.picture(src),
+                Command::Movie { src } => {
+                    shown = None;
+                    pictures.picture(src)
+                }
+                Command::Filter {
+                    character: false,
+                    text,
+                } => {
+                    let was = blur;
+                    blur = cg_blur(text, blur);
+                    let Some(src) = shown.as_deref().filter(|_| blur != was) else {
+                        requested -= 1;
+                        continue;
+                    };
+                    back_source(&cg_name(src, blur), 0, pictures).map(|_| None)
+                }
                 Command::Layer { src: Some(src), .. } => {
                     layer_source(src, None, 0, pictures).map(|_| None)
                 }
@@ -3300,6 +3300,61 @@ impl<'a> Engine<'a> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The scene commands the script issues over the next messages, every branch's at a choice, and whether one
+    /// path returns to the title.
+    fn ahead_commands(&self) -> (Vec<Command>, bool) {
+        let mut commands = Vec::new();
+        let mut title = false;
+        match self.run_ahead(Vec::new(), &mut commands) {
+            Ahead::Choice(options) => {
+                for pick in options {
+                    title |= matches!(self.run_ahead(vec![pick], &mut commands), Ahead::Title);
+                }
+            }
+            Ahead::Title => title = true,
+            Ahead::Other => {}
+        }
+        (commands, title)
+    }
+
+    /// Each character's dress once the held commands apply.
+    fn held_dresses(&self) -> BTreeMap<&str, &str> {
+        let mut dresses: BTreeMap<&str, &str> = self
+            .charas
+            .iter()
+            .map(|chara| (chara.name.as_str(), chara.dress.as_str()))
+            .collect();
+        for command in &self.held {
+            if let Command::Char {
+                name,
+                dress: Some(dress),
+                ..
+            } = command
+            {
+                dresses.insert(name, dress);
+            }
+        }
+        dresses
+    }
+
+    /// The `<cg>` picture shown and its blur once the held commands apply.
+    fn held_cg(&self) -> (Option<String>, Option<f32>) {
+        let mut shown = self.cg_src.clone();
+        let mut blur = self.cg_blur;
+        for command in &self.held {
+            match command {
+                Command::Cg { src, .. } => shown = Some(src.clone()),
+                Command::Movie { .. } => shown = None,
+                Command::Filter {
+                    character: false,
+                    text,
+                } => blur = cg_blur(text, blur),
+                _ => {}
+            }
+        }
+        (shown, blur)
     }
 
     /// Every texture the engine may still draw: the `<cg>` picture, story layers, characters with their leaving
@@ -3767,7 +3822,9 @@ impl<'a> Engine<'a> {
         let filter = match scene::filter::parse(text) {
             scene::filter::Setting::Clear => None,
             scene::filter::Setting::Set(filter) => Some(filter),
-            scene::filter::Setting::Unknown => {
+            // The `<cg>` picture's blur is a picture of its own, switched in by `cg_blur`.
+            scene::filter::Setting::Blur(_) if !character => None,
+            scene::filter::Setting::Blur(_) | scene::filter::Setting::Unknown => {
                 self.run
                     .missing
                     .push((self.frame, format!("filter '{text}'")));
@@ -3781,6 +3838,52 @@ impl<'a> Engine<'a> {
             }
         } else {
             self.cg_filter = filter;
+        }
+    }
+
+    /// Switches the shown `<cg>` picture to its copy blurred as `text` asks, or back to the sharp one; false while
+    /// that picture is not resident. The PC cuts to it in one frame (picture-filters-4), so the lookahead loads it
+    /// before the set comes.
+    fn cg_blur(&mut self, text: &str, time: Micros, pictures: &mut impl Pictures) -> bool {
+        let blur = cg_blur(text, self.cg_blur);
+        if blur == self.cg_blur {
+            return true;
+        }
+        if let Some(src) = self.cg_src.as_deref().filter(|&src| src != "black") {
+            let src = src.to_owned();
+            match self.cg_source(&src, blur, time, pictures) {
+                Ok(None) => return false,
+                Ok(Some((back, _))) => self.back = Some(back),
+                Err(error) => self.run.missing.push((self.frame, error)),
+            }
+        }
+        self.cg_blur = blur;
+        true
+    }
+
+    /// The `<cg>` picture of `src` under `blur`, as [`back_source`]; a blurred copy the platform does not have (an
+    /// older Vita install) is reported once in `missing` and the sharp picture shown in its place.
+    fn cg_source(
+        &mut self,
+        src: &str,
+        blur: Option<f32>,
+        time: Micros,
+        pictures: &mut impl Pictures,
+    ) -> Result<Option<(Back, Vec<String>)>, String> {
+        let name = cg_name(src, blur);
+        match back_source(&name, time, pictures) {
+            Err(error) if name != src => {
+                if !self
+                    .run
+                    .missing
+                    .iter()
+                    .any(|(_, reported)| *reported == error)
+                {
+                    self.run.missing.push((self.frame, error));
+                }
+                back_source(src, time, pictures)
+            }
+            found => found,
         }
     }
 
@@ -3964,7 +4067,10 @@ impl<'a> Engine<'a> {
             _ => return true,
         };
         let hide = hide && self.restoring == 0;
-        let (mut back, sounds) = match back_source(src, time, pictures) {
+        let blur = self
+            .cg_blur
+            .filter(|_| matches!(command, Command::Cg { .. }));
+        let (mut back, sounds) = match self.cg_source(src, blur, time, pictures) {
             Ok(Some(found)) => found,
             Ok(None) => return false,
             Err(error) => {
@@ -4011,6 +4117,7 @@ impl<'a> Engine<'a> {
             layer.start_movie(time);
         }
         self.back = Some(back);
+        self.cg_src = matches!(command, Command::Cg { .. }).then(|| src.clone());
         for path in sounds {
             self.play(Audio::Picture { path }, sink);
         }
@@ -4385,6 +4492,10 @@ impl<'a> Engine<'a> {
             {
                 false
             }
+            Command::Filter {
+                character: false,
+                text,
+            } if !self.cg_blur(text, time, pictures) => false,
             Command::MessageFrame { .. }
             | Command::MessageColor { .. }
             | Command::Shake { .. }
@@ -4553,6 +4664,23 @@ fn story_source(
         },
         sounds,
     )))
+}
+
+/// The `<cg>` picture's blur amount after filter string `text`, from `blur`: an unknown string leaves it.
+fn cg_blur(text: &str, blur: Option<f32>) -> Option<f32> {
+    match scene::filter::parse(text) {
+        scene::filter::Setting::Blur(amount) => Some(amount),
+        scene::filter::Setting::Clear | scene::filter::Setting::Set(_) => None,
+        scene::filter::Setting::Unknown => blur,
+    }
+}
+
+/// The picture a `<cg>` of `src` shows under `blur`: [`scene::filter::blurred`]'s copy, `black` never blurred.
+fn cg_name(src: &str, blur: Option<f32>) -> String {
+    match blur {
+        Some(amount) if src != "black" => scene::filter::blurred(src, amount),
+        _ => src.to_owned(),
+    }
 }
 
 /// `<cg>` picture `src` once it and every picture it names are resident, with the sounds a story SVG plays when it

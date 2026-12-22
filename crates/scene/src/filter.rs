@@ -22,21 +22,30 @@ const COLOURS: [(&str, [u8; 3]); 13] = [
 ];
 
 /// What a filter string asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Setting {
     /// The empty string.
     Clear,
     Set(Filter),
-    /// A kind the port does not draw yet (`blur`), or a string the PC's parser would reject.
+    /// `blur <n>`: a blurred copy of the picture, [`blurred`]'s name, in place of the picture.
+    Blur(f32),
+    /// A string the PC's parser would reject.
     Unknown,
 }
 
-/// The setting `text` asks for: empty, `inv [amount]` or `col <name> [amount]`, the amount 100 when absent.
+/// The setting `text` asks for: empty, `inv [amount]`, `col <name> [amount]` or `blur <n>`, an inv or col amount 100
+/// when absent.
 #[must_use]
 pub fn parse(text: &str) -> Setting {
     let mut words = text.split_whitespace();
     let filter = match words.next() {
         None => return Setting::Clear,
+        Some("blur") => {
+            return match words.next().map(str::parse::<f32>) {
+                Some(Ok(amount)) if amount >= 0.0 => Setting::Blur(amount),
+                _ => Setting::Unknown,
+            };
+        }
         Some("inv") => weight(words.next()).map(|weight| Filter::Inv { weight }),
         Some("col") => words.next().and_then(|name| {
             let hls = hls(name);
@@ -72,6 +81,22 @@ pub fn describe(filter: Filter) -> String {
             format!("col {name} {}", amount(weight))
         }
     }
+}
+
+const BLUR: &str = "@blur ";
+
+/// The name of picture `name` blurred by `amount`: a picture of its own, loaded, kept resident and crossfaded as any.
+#[must_use]
+pub fn blurred(name: &str, amount: f32) -> String {
+    format!("{name}{BLUR}{amount}")
+}
+
+/// A [`blurred`] name's picture and amount; any other name with no amount.
+#[must_use]
+pub fn unblurred(name: &str) -> (&str, Option<f32>) {
+    name.rsplit_once(BLUR)
+        .and_then(|(picture, amount)| Some((picture, Some(amount.parse().ok()?))))
+        .unwrap_or((name, None))
 }
 
 /// A colour name's bytes, looked up case-insensitively; the PC turns an unknown name into black.
@@ -112,8 +137,18 @@ mod tests {
             })
         );
         assert_eq!(parse(""), Setting::Clear);
-        assert_eq!(parse("blur 3"), Setting::Unknown);
+        assert_eq!(parse("blur 3"), Setting::Blur(3.0));
+        assert_eq!(parse("blur 2.5"), Setting::Blur(2.5));
+        assert_eq!(parse("blur"), Setting::Unknown);
         assert_eq!(parse("inv 200"), Setting::Unknown);
+    }
+
+    #[test]
+    fn names_a_blurred_picture_and_reads_it_back() {
+        assert_eq!(blurred("bg_02d", 4.0), "bg_02d@blur 4");
+        assert_eq!(unblurred("bg_02d@blur 4"), ("bg_02d", Some(4.0)));
+        assert_eq!(unblurred(&blurred("ev_x", 2.5)), ("ev_x", Some(2.5)));
+        assert_eq!(unblurred("bg_02d"), ("bg_02d", None));
     }
 
     #[test]

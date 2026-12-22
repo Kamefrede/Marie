@@ -86,6 +86,7 @@ pub fn run(steam: &Path, data4: &Path, list: &Path, out: &Path) -> Result<(), St
                     let job = install::Job {
                         dzi: dzi.clone(),
                         level: 0,
+                        blur: None,
                     };
                     let line = install::source_picture(&vfs, &job).map_or_else(
                         |error| {

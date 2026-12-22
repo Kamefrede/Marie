@@ -1149,7 +1149,7 @@ impl<'a> Natives<'a> {
             MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
             MESSAGE_CG_FILTER | MESSAGE_CHAR_FILTER => {
                 match rest.get(1).and_then(|&text| self.data(text)) {
-                    Some(text) if !text.starts_with("blur") => {
+                    Some(text) => {
                         let character = code == MESSAGE_CHAR_FILTER;
                         self.commands.push(Command::Filter { character, text });
                     }

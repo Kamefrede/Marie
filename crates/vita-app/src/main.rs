@@ -826,7 +826,7 @@ mod vita {
         fn decode(&self, job: &Job) -> Result<Decoded, String> {
             match job {
                 Job::Picture(name) => self.picture(name),
-                Job::Chara(path) => self.svg(path, false),
+                Job::Chara(path) => self.svg(path, &LEVEL.to_string(), false),
                 Job::Mask(name) => self.mask(&mask_path(name)),
                 Job::Svg(path) => String::from_utf8(read(&self.vfs, path)?)
                     .map(Decoded::Text)
@@ -884,11 +884,31 @@ mod vita {
             })
         }
 
+        /// Picture `name`; a `scene::filter::blurred` name loads its DZI's blurred pack, which `tools vita-install`
+        /// writes per pair the script asks for.
         fn picture(&self, name: &str) -> Result<Decoded, String> {
-            let (path, kind) = picture::find(name, |path| self.vfs.lookup(path).is_some())
+            let (sharp, blur) = scene::filter::unblurred(name);
+            let (path, kind) = picture::find(sharp, |path| self.vfs.lookup(path).is_some())
                 .ok_or_else(|| format!("picture {name} not found"))?;
+            if let Some(amount) = blur {
+                let level = scene::filter::blurred(&LEVEL.to_string(), amount);
+                return match kind {
+                    Kind::Svg => self.svg(&path, &level, false),
+                    Kind::Dzi => {
+                        let (inflated, width, height) = self.dzi_level(&path, &level)?;
+                        Ok(placed(
+                            inflated,
+                            [width, height],
+                            engine::place_picture(to_f32(width)),
+                        ))
+                    }
+                    Kind::Png | Kind::Movie => {
+                        Err(format!("picture {name}: {path} has no blurred pack"))
+                    }
+                };
+            }
             match kind {
-                Kind::Svg => self.svg(&path, false),
+                Kind::Svg => self.svg(&path, &LEVEL.to_string(), false),
                 Kind::Png => self.png(&path, true),
                 Kind::Dzi => {
                     let (inflated, width, height) = self.dzi(&path)?;
@@ -925,7 +945,8 @@ mod vita {
         }
 
         /// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
-        fn svg(&self, path: &str, unit: bool) -> Result<Decoded, String> {
+        /// A picture SVG from its image's pack `pack` (`0`, or `0@blur <n>` for a blur over it).
+        fn svg(&self, path: &str, pack: &str, unit: bool) -> Result<Decoded, String> {
             let bytes = read(&self.vfs, path)?;
             let framing = if unit {
                 Transform::IDENTITY
@@ -950,7 +971,7 @@ mod vita {
             };
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
-            let (inflated, width, height) = self.dzi(&image)?;
+            let (inflated, width, height) = self.dzi_level(&image, pack)?;
             let ([page_x, page_y], origin) = if unit {
                 ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
             } else {
@@ -977,7 +998,7 @@ mod vita {
                 .find(|candidate| self.vfs.lookup(candidate).is_some())
                 .ok_or_else(|| format!("story picture {path} not found"))?;
             match found.rsplit_once('.').map(|(_, extension)| extension) {
-                Some("svg") => self.svg(&found, true),
+                Some("svg") => self.svg(&found, &LEVEL.to_string(), true),
                 Some("png") => self.png(&found, false),
                 _ => {
                     let (inflated, width, height) = self.dzi(&found)?;
@@ -989,13 +1010,18 @@ mod vita {
 
         /// The level [`LEVEL`] pack of the DZI at `path`, inflated, and the picture's width and height.
         fn dzi(&self, path: &str) -> Result<(Inflated, u32, u32), String> {
+            self.dzi_level(path, &LEVEL.to_string())
+        }
+
+        /// [`Loader::dzi`] from the pack named `pack` in the DZI's install folder.
+        fn dzi_level(&self, path: &str, pack: &str) -> Result<(Inflated, u32, u32), String> {
             let bytes = read(&self.vfs, path)?;
             let dzi = Dzi::parse(&bytes).map_err(|error| format!("{path}: {error}"))?;
             if dzi.levels.get(LEVEL).is_none() {
                 return Err(format!("{path} has no level {LEVEL}"));
             }
             let stem = path.trim_end_matches(".dzi");
-            let pack_path = format!("{DIR}/install/{stem}/{LEVEL}.mpk");
+            let pack_path = format!("{DIR}/install/{stem}/{pack}.mpk");
             Ok((self.inflate(&pack_path)?, dzi.width, dzi.height))
         }
 

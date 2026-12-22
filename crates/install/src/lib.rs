@@ -55,10 +55,11 @@ pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage>, String
 /// (`research/screens.md`).
 const EXACT: &str = "data/screen/";
 
-/// One pack to write: a DZI level.
+/// One pack to write: a DZI level, or its copy blurred by `blur` (`MALIE_CGFILTER`'s `blur <n>`).
 pub struct Job {
     pub dzi: String,
     pub level: usize,
+    pub blur: Option<f32>,
 }
 
 impl Job {
@@ -70,12 +71,15 @@ impl Job {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(EXACT))
     }
 
-    /// `<dzi path without .dzi>/<level>.mpk` under the install folder.
+    /// `<dzi path without .dzi>/<level>.mpk` under the install folder; a blurred copy's `<level>@blur <n>.mpk`, its
+    /// level named as `scene::filter::blurred` names the picture.
     #[must_use]
     pub fn pack_path(&self, out: &Path) -> PathBuf {
-        out.join(&self.dzi)
-            .with_extension("")
-            .join(format!("{}.mpk", self.level))
+        let blur = self
+            .blur
+            .map_or_else(String::new, |amount| format!("@blur {amount}"));
+        let name = format!("{}{blur}.mpk", self.level);
+        out.join(&self.dzi).with_extension("").join(name)
     }
 }
 
@@ -114,6 +118,7 @@ pub fn jobs(
         jobs.push(Job {
             dzi: path.to_owned(),
             level: 0,
+            blur: None,
         });
     }
     Ok(jobs)
@@ -221,7 +226,7 @@ fn for_each_job(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The DZI level's tiles joined into one picture. Level `n` is the full size halved `n` times, rounded up; a cell
+/// The DZI level's tiles joined into one picture, blurred when the job asks, as the PC blurs its DIB at load. Level `n` is the full size halved `n` times, rounded up; a cell
 /// with no file stays alpha 0.
 ///
 /// # Errors
@@ -243,6 +248,9 @@ pub fn source_picture(vfs: &Vfs<impl Storage>, job: &Job) -> Result<Level, Strin
         let at = [cell % level.cols * PITCH, cell / level.cols * PITCH];
         let tile = source_tile(vfs, &dzi::tile_stem(&job.dzi, name))?;
         blit(&mut picture, at, &tile);
+    }
+    if let Some(amount) = job.blur {
+        codec::blur(&mut picture.rgba, picture.width as usize, amount);
     }
     Ok(picture)
 }
