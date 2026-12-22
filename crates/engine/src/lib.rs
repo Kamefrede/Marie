@@ -907,6 +907,8 @@ pub struct Engine<'a> {
     pub ahead: Vec<u32>,
     /// Audio commands since the platform last took them, in script order.
     pub audio: Vec<Audio>,
+    /// A voice started since the last voice cut: a key wait's end has one to cut.
+    voice_uncut: bool,
     /// The message window's look as `<msgframe>` and `<message>` last set it.
     pub window: Window,
     /// The window's frame art as drawn.
@@ -1302,6 +1304,7 @@ impl<'a> Engine<'a> {
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
+            voice_uncut: false,
             window: Window::default(),
             message_window: MessageWindow::default(),
             shake: None,
@@ -1654,7 +1657,7 @@ impl<'a> Engine<'a> {
             if self.rest == Some(Wait::Movie) {
                 self.natives.end_movie(sink);
             }
-            if VOICE_CUT && self.rest == Some(Wait::Key) {
+            if VOICE_CUT && self.rest == Some(Wait::Key) && std::mem::take(&mut self.voice_uncut) {
                 self.play(Audio::VoiceStop { ms: VOICE_CUT_MS }, sink);
             }
             self.natives.standing = self.standing();
@@ -3360,6 +3363,9 @@ impl<'a> Engine<'a> {
             volume,
             fade,
         });
+        if matches!(audio, Audio::Voice { .. }) {
+            self.voice_uncut = true;
+        }
         self.audio.push(audio);
     }
 
