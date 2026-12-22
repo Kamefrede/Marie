@@ -711,7 +711,7 @@ given `malie.ini` as shipped. The store is saved as `maliecfg.ini` (screens-11);
 | `cheffect` | `normal` 101, `high` 352 | 341 | `0x88bf58` | `CharaEffectSkip` bool | 0 | built: no; which value is 1: **unread** |
 | `cgeffect` | `normal` 101, `high` 352 | 461 | `0x88bf5c` | `CGEffectSkip` bool | 0 | built: no; value map **unread** |
 | `mweffect` | `normal` 101, `high` 352 | 581 | `0x88bfe8` | `EnableShowAnimation` bool | 1 | built: no |
-| `aspect` | `16_9` 696, `4_3` 947 | 221 | none | none: the exe holds no `aspect` string | **unread** (no binding found) | doubtful: the Vita's screen is fixed |
+| `aspect` | `16_9` 696, `4_3` 947 | 221 | read at `0x517450` | `AspectRatio` string, `16:9` (`0x71d474`) or `4:3`; the page binds `game#aspect_16_9_opt` and `_4_3_opt` at `0x57c9ac`, `0x57c9c1` | `16:9` most likely (the string beside the read; not traced) | the owner chose 16:9 for the Vita (2026-12-18) |
 | `voicecut` | `yes` 696, `no` 947 | 341 | `0x88bf50` | `VoiceCut` bool | 1 (yes) | built: no |
 | `savecomment` | `yes` 696, `no` 947 | 461 | `0x88bf54` | `InputComment` bool | 1 (yes) | built: no; a typed comment needs the Vita's IME |
 | `autosave` | `yes` 696, `no` 947 | 581 | `0x5095b0`/`0x509cd0` | `AutoSave` bool | 1 (yes) | built: no |
@@ -731,24 +731,25 @@ given `malie.ini` as shipped. The store is saved as `maliecfg.ini` (screens-11);
 
 **Sound page (`sound.svg`)**: seven sliders 0-100, step 10, knob `bar` 36, five test buttons and one option. Each channel is a key in the
 store's `Sound` section (`0x676e40` enumerates it with `0x676f70`), a value `<volume>,<flag>` split at the comma, the flag true when it
-equals `True`; the flag's meaning: **unread**. Defaults: `malie.ini [SOUNDDEFAULTVOLUME]`.
+equals `True`; the flag's meaning: **unread**. Defaults: data4's `malie.ini [SOUNDDEFAULTVOLUME]`, the values row 47 measured on the running exe
+(data3's file, the other game's, differs).
 
 | Item | Place | New player (`malie.ini`) | Test button |
 |---|---|---|---|
 | `master_vol` | 100,229 | 100 (row 47's cfg 8) | none |
-| `bgm_vol` | 100,349 | `BGM=75` | none |
+| `bgm_vol` | 100,349 | `BGM=45` | none |
 | `voice_vol` | 100,469 | `Voice=90` | `playvoice_chk` 530,518 (`[CONFIG] VoiceTest`) |
-| `env_vol` | 100,589 | `Env=50` | `playenv_chk` 530,638 (`EnvTest`) |
-| `se_vol` | 693,229 | `SE=80` | `playse_chk` 1123,278 (`SeTest`) |
-| `systemse_vol` | 693,349 | `SystemSE=10` | `playsystemse_chk` 1123,398 (`SystemSeTest`) |
-| `movie_vol` | 693,469 | `Movie=90` | `playmovie_chk` 1123,518; preview `ui:custom moviepreview` 851,331 192×109 |
+| `env_vol` | 100,589 | `Env=70` | `playenv_chk` 530,638 (`EnvTest`) |
+| `se_vol` | 693,229 | `SE=70` | `playse_chk` 1123,278 (`SeTest`) |
+| `systemse_vol` | 693,349 | `SystemSE=40` | `playsystemse_chk` 1123,398 (`SystemSeTest`) |
+| `movie_vol` | 693,469 | `Movie=80` | `playmovie_chk` 1123,518; preview `ui:custom moviepreview` 851,331 192×109 |
 | `fadebgm` | option `no` 697, `yes` 948, y 581, 236×52 | `FadeBGM` bool, 0 (no); global `0x88c008` | |
 
 Marie plays the fresh-install volumes (row 47) but has no slider. The rendered levels against these sliders: row 47.
 
 **Voice page (`voice.svg`)**: 27 checkboxes `chara01_chk`-`chara27_chk`, 121×151, three rows of nine at y 171, 333, 495, x 50 + about
-132.3 per column. `malie.ini [CONFIG] CHARA01`-`CHARA27` name the character code for each (the 27th is the others);
-`[SOUNDDEFAULTVOLUME] CHARA01=` and on give a per-character default. Store key and value: **unread**. Built: no.
+132.3 per column. data4's `malie.ini [CONFIG]` names 22 characters, `CHARA01`-`CHARA22`, the last the others, so five boxes have no
+character: what the PC does with them is **unread**. `[SOUNDDEFAULTVOLUME] CHARA01=` and on give a per-character default. Store key and value: **unread**. Built: no.
 
 **`config.svg`**: tabs `tab_game_opt` 51, `tab_text_opt` 348, `tab_sound_opt` 645, `tab_voice_opt` 942, all y 0, 286×68, written as
 `[option] tab:<page>:true`; `close_btn` 944,673 284×47. There is **no default button and no back button** in `config.svg` or any page:
@@ -756,5 +757,5 @@ the only button besides the tabs is `close_btn`. The command each sends: **unrea
 `systemvoice` item (`SystemVoice`, global `0x88c00c`, clamped to 0..count-2 of `0x625e30`) has no element on these four pages.
 
 **Makes no sense on a Vita** (the owner decides): `screen` (window or full: the Vita has one screen mode); `aspect` (the Vita panel is
-16:9 and fixed, and the exe binds nothing to it); `savecomment`'s typing (needs an on-screen keyboard, the Vita's IME, or a fixed
+16:9 and fixed); `savecomment`'s typing (needs an on-screen keyboard, the Vita's IME, or a fixed
 comment). No font-smoothing or mouse item exists in this Config.
