@@ -20,7 +20,7 @@ pub mod title_screen;
 pub mod translation;
 pub mod yes_no;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -2041,6 +2041,11 @@ impl<'a> Engine<'a> {
         let (list, marks) = self.scene.marked_frame(time);
         self.marks = marks;
         self.times.draw_us = micros(drawing.elapsed());
+        debug_assert_eq!(
+            self.unkept(&list),
+            None,
+            "a drawn texture the platform may free"
+        );
         self.frame += 1;
         Ok(list)
     }
@@ -3377,8 +3382,21 @@ impl<'a> Engine<'a> {
         (shown, blur)
     }
 
+    /// A texture `list` samples that [`Self::textures`] misses, so the platform may free it while it still shows.
+    fn unkept(&self, list: &DrawList) -> Option<TextureId> {
+        let kept: HashSet<TextureId> = self.textures().chain([self.scene.white]).collect();
+        list.passes
+            .iter()
+            .flat_map(|pass| &pass.quads)
+            .find_map(|quad| match quad.source {
+                gfx::Source::Texture(texture) if !kept.contains(&texture) => Some(texture),
+                _ => None,
+            })
+    }
+
     /// Every texture the engine may still draw: the `<cg>` picture, story layers, characters with their leaving
-    /// pictures, the open screens' pictures, and the running transitions' old layers and masks.
+    /// pictures, the message window's and the choice's, the open screens' pictures, and the running transitions' old
+    /// layers and masks.
     pub fn textures(&self) -> impl Iterator<Item = TextureId> + '_ {
         let stories = self.stories.values().flat_map(|story| {
             let old = story.change.iter().flat_map(|change| {
@@ -3393,7 +3411,15 @@ impl<'a> Engine<'a> {
             .iter()
             .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]))
             .chain(self.exits.iter().map(|exit| &exit.old));
-        let old = self.scene.overlap.iter().flat_map(|overlap| &overlap.old);
+        let old = self.scene.overlap.iter().flat_map(|overlap| {
+            let window = overlap.window.iter().flatten();
+            overlap.old.iter().chain(window)
+        });
+        let page = self
+            .message_window
+            .layers
+            .iter()
+            .chain(&self.choice_screen.layers);
         let title = self
             .title
             .iter()
@@ -3429,6 +3455,7 @@ impl<'a> Engine<'a> {
             .chain(stories)
             .chain(charas)
             .chain(old)
+            .chain(page)
             .chain(title)
             .chain(logo)
             .flat_map(Layer::tiles)
