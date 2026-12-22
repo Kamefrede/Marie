@@ -87,7 +87,7 @@ switch read (`0x64af30`) unless marked.
 
 | Gap | Calls | Labels | In play | Arguments seen | Player sees or hears | Row |
 |---|---|---|---|---|---|---|
-| messages 230, 231, 232 | 420 each | 253 | 249 | 230 `'novel'`, 231 `'enable'` `'true'`/`'false'`, 232 none; PC: create object `a3`, set key, apply (`0x623590`, `0x623420`, `0x64bab0`) | likely the window switching to and from a full-screen novel style; unread | 92 |
+| messages 230, 231, 232 | 420 each | 253 | 249 | 230 `'novel'`, 231 `'enable'` `'true'`/`'false'`, 232 none | none: they build `<novel enable>` and run it through the tag switch; the PC keeps the bit and saves it, but its getter masks it off for every reader (script-fixes-4, static). marie takes them (sweep: 0) | 92 |
 | `<layercamera>` off centre | 185 | 60 | 60 | - | camera zooms and pans missing (layer-camera-2 builds it) | 12 |
 | `<imgblk>`, `</imgblk>` | 182 each | 75 | 74 | - | unknown | 13 |
 | messages 143, 182 | 79 each | 57 | 55 | 143 `a3` 42-400; 182 `a3` 1 | unknown, sent as a pair | 93 |

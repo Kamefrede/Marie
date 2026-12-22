@@ -193,7 +193,7 @@ choice (`marie` at 7,300 frames).
 | 222 | 682 | `0x61f1a0` | `_ms_clear`: files the backlog entry (`0x652530`: speaker, page text, voice slot) and empties all three |
 | 223 | 839 | `0x61f0d0` | `_ms_out`: `0x620130` (in mode 2 posts `WM_COMMAND 0x9c69` once), increments the entry's segment count (`0x88fa04`), `0x61f1e0(0)`; not a no-op |
 | 224 | 682 | `0x61f140` | `_ms_message`: appends to the backlog text (`0x652e50`, marks the entry named when the speaker slot is set), then `0x61f240`: in window mode 2 (`0x875820`) looks the speaker up in the character table and switches the window style |
-| 230, 231, 232 | 6 each | `0x623590`, `0x623420`, `0x64bab0` | Create an object from `a3` into `0x88f73c`, set key `a3` to `a4` on it, apply and free it |
+| 230, 231, 232 | 6 each | `0x623590`, `0x623420`, `0x64bab0` | Build a tag and run it: 230 creates an element named `a3` in `0x88f73c` (freeing any earlier one), 231 adds attribute `a3` = `a4`, 232 runs it through the tag switch `0x64bab0` and frees it. The script builds only `<novel enable>`: its case (`0x64c0ac`) sets bit 0x2 of `[0x7bd640]` for anything but `'true'`; the getter `0x65f960` masks that bit off for all 8 readers, so only the save keeps it (script-fixes-4) |
 | 240 | 2 | `0x64e060` | Runs `a4` as a tag |
 | 250 | 9 | `0x6202e0` | Stores the label string `a4` (`0x875ba0`) and looks it up (`0x6811a0`) |
 

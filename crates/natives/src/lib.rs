@@ -52,6 +52,11 @@ const MESSAGE_MOVIE: u32 = 240;
 /// (research/picture-filters.md).
 const MESSAGE_CG_FILTER: u32 = 190;
 const MESSAGE_CHAR_FILTER: u32 = 191;
+/// A tag built a piece at a time and run as if the script had written it: 230 names it (`0x623590`), 231 adds an
+/// attribute (`0x623420`), 232 runs it through the tag switch (`0x64bab0`). The script builds only `<novel enable>`.
+const MESSAGE_TAG_NAME: u32 = 230;
+const MESSAGE_TAG_ATTRIBUTE: u32 = 231;
+const MESSAGE_TAG_RUN: u32 = 232;
 
 fn align_flags(position: u32) -> Option<u8> {
     const FLAGS: [u8; 10] = [0x00, 0x10, 0x20, 0x01, 0x11, 0x21, 0x02, 0x12, 0x00, 0x22];
@@ -247,6 +252,8 @@ pub struct Natives<'a> {
     pub unanswered: Option<Vec<u32>>,
     /// The track message 140 started, 0 once message 141 stopped it.
     track: u32,
+    /// The tag messages 230 and 231 are building, without its closing `>`.
+    built: Option<String>,
     /// What the next `System_GetResult` outside a choice returns.
     pub result: u32,
 }
@@ -265,6 +272,7 @@ impl<'a> Natives<'a> {
             picks: picks.into_iter(),
             unanswered: None,
             track: 0,
+            built: None,
             result: 0,
         }
     }
@@ -451,6 +459,9 @@ impl<'a> Natives<'a> {
                 None => self.count(Unknown::Tag("ef without src".to_owned()), sink),
             },
             "layercamera" => self.layer_camera(&attrs, sink),
+            // The PC stores `enable` as bit 0x2 of [0x7bd640] (`0x64c0ac`), but its one getter (`0x65f960`) masks that
+            // bit off for all 8 readers: only the save keeps it, and nothing on screen changes (script-fixes-4).
+            "novel" => {}
             _ => self.count(Unknown::Tag(name.to_owned()), sink),
         }
         None
@@ -719,6 +730,26 @@ impl<'a> Natives<'a> {
             MESSAGE_MOVIE => match rest.get(1).and_then(|&name| self.data(name)) {
                 Some(name) => return self.tag(&format!("<movie src='{name}'>"), sink),
                 None => self.count(Unknown::Message(MESSAGE_MOVIE), sink),
+            },
+            MESSAGE_TAG_NAME => {
+                self.built = rest
+                    .first()
+                    .and_then(|&name| self.data(name))
+                    .map(|name| format!("<{name}"));
+            }
+            MESSAGE_TAG_ATTRIBUTE => {
+                let key = rest.first().and_then(|&key| self.data(key));
+                let value = rest.get(1).and_then(|&value| self.data(value));
+                match (&mut self.built, key, value) {
+                    (Some(built), Some(key), Some(value)) => {
+                        built.extend([" ", key.as_str(), "='", value.as_str(), "'"]);
+                    }
+                    _ => self.count(Unknown::Message(MESSAGE_TAG_ATTRIBUTE), sink),
+                }
+            }
+            MESSAGE_TAG_RUN => match self.built.take() {
+                Some(built) => return self.tag(&format!("{built}>"), sink),
+                None => self.count(Unknown::Message(MESSAGE_TAG_RUN), sink),
             },
             MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
                 Some(name) => self.commands.push(Command::Speaker { name }),
