@@ -1883,13 +1883,10 @@ impl<'a> Engine<'a> {
         shown.offset[0] = PAGE_SCALE.mul_add(x - CHARA_CENTRE, shown.offset[0]);
         let leaving = at.map(|at| {
             let old = self.charas.remove(at);
+            // A change ends the running one first, its new pictures becoming the old at full alpha: `OL3D`'s start
+            // (`0x51f2c0`, `0x51f440`) calls its finish (`0x51ef80`), which drops the old list and swaps the new into it.
             let mut last = old.shown;
-            let held = if old.leaving.is_some() {
-                1.0
-            } else {
-                last.opacity.at(time)
-            };
-            last.opacity = Tween::constant(held);
+            last.opacity = Tween::constant(1.0);
             last.offset[0] = PAGE_SCALE.mul_add(x - old.x, last.offset[0]);
             last
         });

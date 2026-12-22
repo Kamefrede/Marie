@@ -78,14 +78,16 @@ impl Sink for Tags {
 
 /// `main`: a character at the left, a story layer faded in over 300 ms, `<layerwait>`, then the character's next
 /// expression, then the end.
-fn exec() -> Exec {
-    let tags = [
-        "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
-        "<layer id='1' src='p' position='50,0' opacity='0'>",
-        "<layer id='1' opacity='1' time='300ms'>",
-        "<layerwait>",
-        "<char na='a' dr='' ex='frown' pl='' tm='100'>",
-    ];
+const TAGS: [&str; 5] = [
+    "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
+    "<layer id='1' src='p' position='50,0' opacity='0'>",
+    "<layer id='1' opacity='1' time='300ms'>",
+    "<layerwait>",
+    "<char na='a' dr='' ex='frown' pl='' tm='100'>",
+];
+
+/// `main` running `tags`, then the end.
+fn exec(tags: &[&str]) -> Exec {
     let mut data = Vec::new();
     let mut code = Vec::new();
     for tag in tags {
@@ -132,7 +134,7 @@ fn pass_textures(pass: &gfx::Pass) -> Vec<(TextureId, f32, f32)> {
 
 #[test]
 fn layers_and_characters_draw_and_layerwait_holds_the_script() {
-    let exec = exec();
+    let exec = exec(&TAGS);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
 
@@ -185,5 +187,22 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(
         textures(&settled),
         [(STORY, 70.0, 1.0), (FROWN, 10.0 - 240.0, 1.0)]
+    );
+}
+
+/// A change during a running one ends the running one first: its new picture is the old one at full alpha, even an
+/// entrance that has not started showing (`OL3D`'s start calls its finish, `0x51ef80`).
+#[test]
+fn a_change_during_a_fade_starts_from_the_running_change_s_end() {
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
+        "<char na='a' dr='' ex='frown' pl='' tm='100'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let first = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(
+        pass_textures(&first.passes[0]),
+        [(SMILE, 10.0 - 240.0, 1.0)]
     );
 }
