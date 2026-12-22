@@ -1631,17 +1631,7 @@ impl<'a> Engine<'a> {
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
         self.close_menu(time);
-        let resumed = match self.dialog_sweep {
-            Some(Sweep::Running { end }) if time >= end => Some(end),
-            _ => None,
-        };
-        if let Some(end) = resumed {
-            self.dialog_sweep = None;
-            if std::mem::take(&mut self.returning) {
-                self.held.push_back(clear_frame());
-                self.resume_at = Some(first_frame_at(end + RETURN_HOLD));
-            }
-        }
+        let resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
         let waiting = self.choice().is_some()
@@ -1736,6 +1726,23 @@ impl<'a> Engine<'a> {
         self.times.draw_us = micros(drawing.elapsed());
         self.frame += 1;
         Ok(list)
+    }
+
+    /// Ends a dialog's mask sweep that has run by `time`; returns when it ended. A return to the title then hides the
+    /// window and holds the black.
+    fn end_dialog_sweep(&mut self, time: Micros) -> Option<Micros> {
+        let Some(Sweep::Running { end }) = self.dialog_sweep else {
+            return None;
+        };
+        if time < end {
+            return None;
+        }
+        self.dialog_sweep = None;
+        if std::mem::take(&mut self.returning) {
+            self.held.push_back(clear_frame());
+            self.resume_at = Some(first_frame_at(end + RETURN_HOLD));
+        }
+        Some(end)
     }
 
     /// Asks for the close's mask on every frame the logo, the title or a yes/no box shows, so a slow load is resident
