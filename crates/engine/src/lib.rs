@@ -1304,7 +1304,8 @@ impl Shake {
     /// The displacement `elapsed` into the shake, in PC pixels: the three tweens `0x5605c0` builds over `T` =
     /// `duration`. 0 to `-amplitude` over `T/4` (easeOutSine), then to `+amplitude` over `T/2` (easeInOutSine), then
     /// to 0 over the last `T/4` (easeInSine), each in Penner's form (`0x640080`, `0x63f190`, `0x63f280`).
-    /// **Assumed**, not read: each tween starts from where the last one left the value (Tweener's semantics).
+    /// Each tween starts from where the last one left the value: `r_1_1_b`'s first `shake?amp=20&time=0.2` draws as the
+    /// PC's over 97 frames (pictures-1).
     #[must_use]
     pub fn displacement(&self, elapsed: Micros) -> f32 {
         use std::f32::consts::{FRAC_PI_2, PI};
@@ -4588,8 +4589,9 @@ impl<'a> Engine<'a> {
 
     /// How far the running `<shake>` moves the camera's centre, in page units. The PC moves the stage's view by
     /// `amp` page units (layer-camera-3, `shake?amp=20` at PC frame 2399: the view's y 300 -> 319.96), so a zoom
-    /// scales the shake on the display; the message window keeps its own view. **Assumed**: the tween's target in
-    /// `0x5605c0` (the object `0x4fbce0` returns) is not read.
+    /// scales the shake on the display; the message window keeps its own view (pictures-1: the PC's draw list at
+    /// `r_1_1_b`'s first shake moves only the stage). `0x4fbce0` only allocates a map's head node; the tween's target
+    /// in `0x5605c0` is not read.
     fn shake_moved(&self, time: Micros) -> [f32; 2] {
         let Some(shake) = self.shake else {
             return [0.0; 2];

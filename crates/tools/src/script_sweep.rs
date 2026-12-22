@@ -113,6 +113,8 @@ struct Tally {
     rare: BTreeMap<String, [u64; RARE.len()]>,
     /// Key waits since the branch started.
     waits: u32,
+    /// `<shake>` as taken, `shake amp=.. ms=..` -> label -> count.
+    shakes: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 /// The tags skip's leftovers name (scoreboard row 41), in the order the report gives them.
@@ -134,6 +136,24 @@ impl Tally {
         if self.waits < EARLY_WAITS {
             self.rare.entry(self.label.clone()).or_default()[kind] += 1;
         }
+    }
+
+    fn shake(&mut self, command: &natives::Command) {
+        let natives::Command::Shake {
+            amplitude,
+            ms,
+            vertical,
+        } = command
+        else {
+            return;
+        };
+        let kind = if *vertical { "shake" } else { "hshake" };
+        *self
+            .shakes
+            .entry(format!("{kind} amp={amplitude} ms={ms}"))
+            .or_default()
+            .entry(self.label.clone())
+            .or_default() += 1;
     }
 
     fn rare_command(&mut self, command: &natives::Command) {
@@ -207,6 +227,7 @@ fn step(
     let stop = vm.run(natives, tally, 1);
     for command in natives.commands.drain(..) {
         tally.rare_command(&command);
+        tally.shake(&command);
         for asked in crate::script_assets::requests(&command) {
             *tally
                 .asked
@@ -493,6 +514,7 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     );
     report += &render_rare(&all);
     let files = crate::script_assets::Files::new(archives.paths());
+    report += &render_motion(&exec, &all, &files, &mut |path| archives.read(path).ok());
     report += &crate::script_assets::render(
         &files,
         &all.asked,
@@ -509,6 +531,138 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
         out.display()
     );
     Ok(())
+}
+
+/// What makes a story SVG move or sound: `animate`, `cells@<fps>`, `query`, `audio`.
+fn story_kinds(src: &str, text: &str) -> Vec<String> {
+    let mut kinds = Vec::new();
+    if text.contains("<animate") {
+        kinds.push("animate".to_owned());
+    }
+    for (_, rest) in text
+        .match_indices("m:fps=")
+        .map(|(at, _)| text.split_at(at + 6))
+    {
+        let fps: String = rest
+            .chars()
+            .skip(1)
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        kinds.push(format!("cells@{fps}"));
+    }
+    if text.contains("{$") || src.contains('?') {
+        kinds.push("query".to_owned());
+    }
+    if text.contains("<a:audio") {
+        kinds.push("audio".to_owned());
+    }
+    kinds.dedup();
+    kinds
+}
+
+/// Label -> the kinds of shake and moving story SVG it holds.
+type Motion = BTreeMap<String, BTreeSet<String>>;
+
+/// Writes `head`'s calls, label count and soonest labels, and files `kinds` under each label.
+fn motion_row(
+    text: &mut String,
+    by_label: &mut Motion,
+    order: &BTreeMap<&str, u32>,
+    head: &str,
+    kinds: &[String],
+    labels: &BTreeMap<String, u64>,
+) {
+    let calls: u64 = labels.values().sum();
+    let mut sorted: Vec<&String> = labels.keys().collect();
+    sorted.sort_by_key(|label| order.get(label.as_str()).copied().unwrap_or(u32::MAX));
+    let soonest: Vec<&str> = sorted.iter().take(5).map(|label| label.as_str()).collect();
+    let _ = writeln!(
+        text,
+        "{head}\t{calls}\t{}\t{}",
+        sorted.len(),
+        soonest.join(" ")
+    );
+    for label in sorted {
+        by_label
+            .entry(label.clone())
+            .or_default()
+            .extend(kinds.iter().cloned());
+    }
+}
+
+/// Every `<shake>` by its arguments and every story SVG that moves or sounds, each with its labels in script order
+/// (soonest first); then the labels holding the most of those kinds, soonest first among equals.
+fn render_motion(
+    exec: &Exec,
+    all: &Tally,
+    files: &crate::script_assets::Files<'_>,
+    read: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+) -> String {
+    let order: BTreeMap<&str, u32> = exec
+        .labels
+        .iter()
+        .map(|label| (label.name.as_str(), label.offset))
+        .collect();
+    let mut by_label = Motion::new();
+    let mut text = String::from("\nshakes as taken: arguments, calls, labels, soonest labels\n");
+    for (shake, labels) in &all.shakes {
+        let kind = shake
+            .split_once(' ')
+            .map_or(shake.as_str(), |(kind, _)| kind);
+        motion_row(
+            &mut text,
+            &mut by_label,
+            &order,
+            shake,
+            &[kind.to_owned()],
+            labels,
+        );
+    }
+    for ((kind, name), labels) in &all.gaps {
+        if kind == "tag" && name.starts_with("shake") {
+            let head = format!("{name} (not taken)");
+            motion_row(
+                &mut text,
+                &mut by_label,
+                &order,
+                &head,
+                std::slice::from_ref(name),
+                labels,
+            );
+        }
+    }
+    text += "\nstory SVGs that move or sound: tag, id, kinds, calls, labels, soonest labels\n";
+    for ((kind, src), labels) in &all.asked {
+        if !matches!(*kind, "cg" | "layer") {
+            continue;
+        }
+        let Some(svg) = files.story_svg(src, read) else {
+            continue;
+        };
+        let kinds = story_kinds(src, &svg);
+        if kinds.is_empty() {
+            continue;
+        }
+        let head = format!(
+            "{kind}\t{}\t{}",
+            crate::script_assets::id(src),
+            kinds.join(",")
+        );
+        motion_row(&mut text, &mut by_label, &order, &head, &kinds, labels);
+    }
+    let mut ranked: Vec<(&String, &BTreeSet<String>)> = by_label.iter().collect();
+    ranked.sort_by_key(|(label, kinds)| {
+        (
+            std::cmp::Reverse(kinds.len()),
+            order.get(label.as_str()).copied().unwrap_or(u32::MAX),
+        )
+    });
+    text += "\nlabels by those kinds, most first, soonest first\n";
+    for (label, kinds) in ranked.iter().take(20) {
+        let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+        let _ = writeln!(text, "{label}\t{}\t{}", kinds.len(), kinds.join(","));
+    }
+    text
 }
 
 /// The labels holding the most rarer tags early, by kinds present then total.

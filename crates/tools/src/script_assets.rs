@@ -155,14 +155,24 @@ impl<'a> Files<'a> {
 
     /// `story_source`, for `<cg>` and `<layer>`: a story SVG by the name without its query, else the flat picture.
     fn layer(&self, src: &str, read: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Result<(), Gap> {
-        let (name, _) = format::screen::split_query(src);
-        if let Some((path, Kind::Svg)) = picture::find(name, |path| self.exists(path))
-            && let Some(text) = read(&path).and_then(|bytes| String::from_utf8(bytes).ok())
-            && svg::story(&text)
-        {
+        if self.story_svg(src, read).is_some() {
             return Ok(());
         }
         self.flat(src, read)
+    }
+
+    /// The text of the story SVG a `<cg>` or `<layer>` of `src` shows, by the name without its query.
+    pub fn story_svg(
+        &self,
+        src: &str,
+        read: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Option<String> {
+        let (name, _) = format::screen::split_query(src);
+        let Some((path, Kind::Svg)) = picture::find(name, |path| self.exists(path)) else {
+            return None;
+        };
+        let text = read(&path).and_then(|bytes| String::from_utf8(bytes).ok())?;
+        svg::story(&text).then_some(text)
     }
 
     /// `decode_svg`: a picture SVG's one image, which must sit at its href.
