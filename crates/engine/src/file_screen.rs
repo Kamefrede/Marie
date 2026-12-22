@@ -83,6 +83,8 @@ pub struct FileScreen {
     /// The focused slot and the target under the pointer, each from the time it entered its state: the pulse and
     /// the hover run from there.
     buttons: Buttons<Target>,
+    /// The focused slot and when it took the focus: the pulse runs from there, the pointer's entering it aside.
+    focused: (u32, Micros),
     dialog: Option<Dialog>,
     /// The page's thumbnails as uploaded, by slot index; freed when the page changes or the screen closes.
     thumbnails: Vec<(u32, TextureId)>,
@@ -102,6 +104,7 @@ impl FileScreen {
             slots: Vec::new(),
             newest: None,
             buttons: Buttons::new(Self::targets(), Some(Target::Slot(0)), opened),
+            focused: (0, opened),
             dialog: None,
             thumbnails: Vec::new(),
             reported: Vec::new(),
@@ -204,6 +207,15 @@ impl FileScreen {
         self.slots = slots;
         self.buttons
             .set(time, Some(Target::Slot(0)), self.buttons.over());
+        self.refocus(time);
+    }
+
+    /// Restarts the pulse at `time` when the focus moved to another slot.
+    fn refocus(&mut self, time: Micros) {
+        let focus = self.focus();
+        if self.focused.0 != focus {
+            self.focused = (focus, time);
+        }
     }
 
     /// Takes one input at `time`; returns the sound it plays and the page the caller must read before the next
@@ -221,6 +233,7 @@ impl FileScreen {
             Input::Back | Input::Forward => {
                 let stops: Vec<Target> = (0..PER_PAGE).map(Target::Slot).collect();
                 let moves = self.buttons.step(time, &stops, input == Input::Forward);
+                self.refocus(time);
                 return (moves.then_some(SystemSe::Focus), None);
             }
             Input::Skip => return (None, None),
@@ -254,16 +267,17 @@ impl FileScreen {
         };
         if let Target::Slot(_) = picked {
             self.buttons.set(time, Some(picked), self.buttons.over());
+            self.refocus(time);
         }
         self.picked = Some((command, time));
         (None, None)
     }
 
-    /// The focus cursor's alpha at `time`: `0.75 - 0.25 cos(pi t / 1 s)` from the focus's start.
+    /// The focus cursor's alpha at `time`: `0.75 - 0.25 cos(pi t / 1 s)` from the focus's start; the pointer entering
+    /// the focused slot runs the hover over it and leaves the pulse running (screens-9, frames 2713-2721).
     #[must_use]
     pub fn pulse(&self, time: Micros) -> f32 {
-        let (_, since) = self.buttons.state(Target::Slot(self.focus()), time, true);
-        let since = since % (2 * PULSE_HALF);
+        let since = time.saturating_sub(self.focused.1) % (2 * PULSE_HALF);
         #[expect(
             clippy::cast_precision_loss,
             reason = "under two seconds of microseconds"
@@ -918,5 +932,11 @@ mod tests {
         assert_eq!(file.input(0, Input::Hover { x, y }), (None, None));
         assert!((file.hover(Target::Slot(0), 29_000) - 0.4888).abs() < 0.002);
         assert_eq!(file.hover(Target::Slot(1), 29_000), 0.0);
+        let before = file.pulse(700_000);
+        file.input(600_000, Input::Hover { x: 1.0, y: 1.0 });
+        assert!(
+            (file.pulse(700_000) - before).abs() < 1e-6,
+            "the pointer leaving or entering the focused slot keeps its pulse"
+        );
     }
 }
