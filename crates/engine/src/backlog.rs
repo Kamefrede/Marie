@@ -15,25 +15,17 @@ pub struct Entry {
     pub records: (usize, usize),
     /// Who spoke, message 172's name.
     pub speaker: Option<String>,
-    /// The voices started since the entry before was filed, in order.
-    pub voices: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct Backlog {
     entries: VecDeque<Entry>,
-    /// Voices started since the last entry was filed: they belong to the next segment shown.
-    voices: Vec<String>,
 }
 
 impl Backlog {
     /// The entries, oldest first.
     pub fn entries(&self) -> impl ExactSizeIterator<Item = &Entry> {
         self.entries.iter()
-    }
-
-    pub(crate) fn voice(&mut self, name: &str) {
-        self.voices.push(name.to_owned());
     }
 
     /// Files the segment `records` of the page `messages` as shown with `speaker`. An empty segment files nothing, as
@@ -54,13 +46,11 @@ impl Backlog {
             messages: messages.to_vec(),
             records,
             speaker: speaker.map(str::to_owned),
-            voices: std::mem::take(&mut self.voices),
         });
     }
 
     /// A label's start empties the log, as the PC's reset does (`0x61ea00` calls `0x652850`, which clears the ring).
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
-        self.voices.clear();
     }
 }

@@ -1,5 +1,5 @@
-//! The backlog's record: each segment `_ms_out` shows files one entry with the page's speaker and the voices started
-//! before it, the current one too; the log holds the PC's 32 entries, outlives a load and empties at a label's start.
+//! The backlog's record: each segment `_ms_out` shows files one entry with the page's speaker, the current one too; the
+//! log holds the PC's 32 entries, travels in a save and empties at a label's start.
 
 use engine::backlog::{CAP, Entry};
 use engine::{Engine, MaskError, Pictures};
@@ -167,7 +167,7 @@ fn read_to_end(engine: &mut Engine) {
 }
 
 #[test]
-fn each_segment_shown_files_one_entry_with_its_speaker_and_voice() {
+fn each_segment_shown_files_one_entry_with_its_speaker() {
     let exec = exec(1);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
@@ -176,7 +176,6 @@ fn each_segment_shown_files_one_entry_with_its_speaker_and_voice() {
         messages: vec![0],
         records: (0, 1),
         speaker: Some("A".into()),
-        voices: vec!["v".into()],
     };
     assert_eq!(
         entries(&engine),
@@ -187,13 +186,12 @@ fn each_segment_shown_files_one_entry_with_its_speaker_and_voice() {
     read_to_end(&mut engine);
     let second = Entry {
         records: (1, 2),
-        voices: Vec::new(),
         ..first.clone()
     };
     assert_eq!(entries(&engine), [first, second]);
 }
 
-/// A page skip passes starts no voice, yet the log keeps it, so the backlog can replay it.
+/// A page skip passes starts no voice, yet the log keeps its segments.
 #[test]
 fn a_skipped_page_files_the_same_entry_as_a_read_one() {
     let exec = exec(3);

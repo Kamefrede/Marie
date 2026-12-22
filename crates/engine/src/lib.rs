@@ -4202,11 +4202,9 @@ impl<'a> Engine<'a> {
     /// neither its voice nor its `<se>`: over 239 skipped pages at both speeds the PC formats 110 voice lines and traces 10
     /// `<se>` tag events, yet plays no `DirectSound` buffer but its three music tracks' (dialog-29 `voices.txt`); before
     /// the skip, its system voice plays through one. Music and
-    /// the stops still apply, and so does a looping effect, which outlives its page (assumed: that stretch has none). The
-    /// backlog keeps a passed page's voice.
+    /// the stops still apply, and so does a looping effect, which outlives its page (assumed: that stretch has none).
     fn sound(&mut self, command: &Command, sink: &mut impl Sink) -> bool {
         if let Command::Voice { name } = command {
-            self.run.backlog.voice(name);
             self.voice_slot = Some(name.clone());
         }
         let ends_with_its_page = matches!(
