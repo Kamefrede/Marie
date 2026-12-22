@@ -56,6 +56,13 @@ echo "# - three-colour index 3 not black: the transparent texel's alpha is not 0
 echo "#   tiles must avoid that mode (texpresso never writes it for opaque tiles; check it does not)."
 echo "bc1 2"
 
+echo "# Rows 46 and 77, the audio thread: CPU ms of one 512-frame mixer grain (11.6 ms of sound) with the decoding that feeds"
+echo "# it, $bgm on every lane, 2000 grains each: one music lane, then a track fading under a new one, a voice and four"
+echo "# one-shots. Pass: total_mean_ms within 2.9 ms (a quarter of the grain; decoding shares core 1 with loading) and"
+echo "# mix_p99_ms within 1.16 ms (a tenth: the mixer thread must answer sceAudioOut every grain); 0 underruns."
+echo "grain $archives $bgm music 2000"
+echo "grain $archives $bgm full 2000"
+
 echo "# Card reads: positioned reads of each chunk size from data4.dat."
 for chunk in 65536 262144 1048576; do
 	echo "read data4.dat $chunk 33554432"

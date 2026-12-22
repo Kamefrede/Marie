@@ -3,6 +3,7 @@
 pub mod bc1;
 pub mod fade;
 pub mod glyphs;
+pub mod grain;
 pub mod mips;
 pub mod movie;
 pub mod pack;

@@ -88,7 +88,7 @@ mod vita {
         Platform, Role, Scene, TILE, TILE_BYTES, Texels, TileStore, archive_set, ms, percentile,
         run as run_scene,
     };
-    use art_bench::{bc1, fade, mips};
+    use art_bench::{bc1, fade, grain, mips};
     use format::libp::Entry;
     use format::pack::BlockFormat;
     use platform_vita::{
@@ -238,6 +238,13 @@ mod vita {
             ["bc1", frames] => bc1_step(renderer, &format!("frame-{index}.ppm"), number(frames)?),
             ["movie", file, seconds] => movie(renderer, file, number(seconds)?),
             ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
+            ["grain", set, file, load, grains] => grain_step(
+                mounted,
+                set,
+                file,
+                grain::Load::parse(load)?,
+                number(grains)?,
+            ),
             ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
             ["jpeg-probe", file] => jpeg_probe(file),
             ["replay", dir, frames @ ..] if !frames.is_empty() => replay(renderer, dir, frames),
@@ -1197,6 +1204,57 @@ mod vita {
         let keys = files.iter().map(|&(_, key)| key).collect();
         *mounted = Some((set.to_owned(), Vfs::mount(storage, keys)?));
         Ok(process_time_us() - t0)
+    }
+
+    /// Times `grains` mixer grains of `load` with their decoding, each lane playing `file` from archive set `set`.
+    fn grain_step(
+        mounted: &mut Option<(String, Vfs<Archives>)>,
+        set: &str,
+        file: &str,
+        load: grain::Load,
+        grains: usize,
+    ) -> Result<String, String> {
+        mount(mounted, set)?;
+        let (_, vfs) = mounted.as_ref().ok_or("no archive mounted")?;
+        let entry = vfs
+            .lookup(file)
+            .ok_or_else(|| format!("{file} is not in the archives"))?;
+        let ogg = vfs.read(
+            entry,
+            0,
+            usize::try_from(entry.read_len()).map_err(|_| "file too large")?,
+        )?;
+        let ogg = ogg
+            .get(..usize::try_from(entry.size).map_err(|_| "file too large")?)
+            .ok_or("short read")?;
+        let mut lanes = grain::Grains::new(ogg, load)?;
+        let mut decode = Vec::with_capacity(grains);
+        let mut mix = Vec::with_capacity(grains);
+        let mut whole = Vec::with_capacity(grains);
+        for _ in 0..grains {
+            let cost = lanes.grain(process_time_us)?;
+            decode.push(cost.decode_us);
+            mix.push(cost.mix_us);
+            whole.push(cost.decode_us + cost.mix_us);
+        }
+        let mean_ms = |values: &[u64]| ms(values.iter().sum::<u64>() / values.len().max(1) as u64);
+        let means = [mean_ms(&decode), mean_ms(&mix), mean_ms(&whole)];
+        for values in [&mut decode, &mut mix, &mut whole] {
+            values.sort_unstable();
+        }
+        Ok(format!(
+            "\"kind\":\"grain\",\"grains\":{grains},\"grain_ms\":{},\"decode_mean_ms\":{},\"decode_p99_ms\":{},\"mix_mean_ms\":{},\"mix_p99_ms\":{},\"total_mean_ms\":{},\"total_p50_ms\":{},\"total_p99_ms\":{},\"total_max_ms\":{},\"underruns\":{}",
+            ms(grain::GRAIN as u64 * 1_000_000 / u64::from(grain::RATE)),
+            means[0],
+            ms(percentile(&decode, 99)),
+            means[1],
+            ms(percentile(&mix, 99)),
+            means[2],
+            ms(percentile(&whole, 50)),
+            ms(percentile(&whole, 99)),
+            ms(whole.last().copied().unwrap_or_default()),
+            lanes.underruns(),
+        ))
     }
 
     fn audio(

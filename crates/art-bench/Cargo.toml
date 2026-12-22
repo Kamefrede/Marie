@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+audio = { path = "../audio" }
 codec = { path = "../codec" }
 glyph = { path = "../glyph" }
 format = { path = "../format" }

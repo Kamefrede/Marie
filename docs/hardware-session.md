@@ -22,15 +22,16 @@ crash go last.
 | 4 | `mips levels 1 30`, new | 74 | Does the sampler read level 1 where design B's pack stores it? | `frame-STEP.ppm` green near 188, no other colour | 30 | 3 s |
 | 5 | `mips bilinear\|trilinear\|taps 1\|2\|4 120` (9 steps), new | 74 | What does design B (trilinear) or C (taps) cost per layer? | 4-layer `gpu_p99_ms` <= 33.3 ms and <= 1 ms per layer over bilinear; lower 4-layer p50 wins | 1,080 | 45 s |
 | 6 | `bc1 2`, new | 74 | Which BC1 rounding does the Vita's GPU use? | one of install::level's four decoders matches every texel, else the Vita's rule is read from the texels that differ | 2 | 2 s |
-| 7 | `read data4.dat 64K\|256K\|1M` (3 steps) | - | Card read rate per chunk size (hw1: 10.7-10.9 MB/s) | records, no pass mark | - | 10 s |
-| 8 | `thread MASK 160` (6 steps) | - | Which cores a thread lands on | records, no pass mark | 960 | 35 s |
-| 9 | `jpeg-probe` | - | sceJpeg memory placements | records which placements decode | - | 2 s |
-| 10 | `scene ...` (56 steps) | - | Picture-change cost per decoder, alone and behind music | records; hw1 settled the decoder (BC) | - | 4 min |
-| 11 | `movie ...` (3 steps) | 60 | SceAvPlayer with AAC, silent AAC, video only | each plays to its end without a crash | - | 35 s |
-| 12 | `audio ...` (3 steps) | - | Decoder speed: sceAudiodec AAC, MP3, symphonia | records x realtime | - | 20 s |
+| 7 | `grain r18-patch BGM music\|full 2000` (2 steps), new | 46, 77 | CPU ms of one 512-frame mixer grain (11.6 ms of sound) with its decoding: one music lane; a track fading under a new one, a voice and four one-shots | `total_mean_ms` <= 2.9 ms (a quarter of the grain) and `mix_p99_ms` <= 1.16 ms (a tenth); 0 underruns | 4,000 grains | 15 s |
+| 8 | `read data4.dat 64K\|256K\|1M` (3 steps) | - | Card read rate per chunk size (hw1: 10.7-10.9 MB/s) | records, no pass mark | - | 10 s |
+| 9 | `thread MASK 160` (6 steps) | - | Which cores a thread lands on | records, no pass mark | 960 | 35 s |
+| 10 | `jpeg-probe` | - | sceJpeg memory placements | records which placements decode | - | 2 s |
+| 11 | `scene ...` (56 steps) | - | Picture-change cost per decoder, alone and behind music | records; hw1 settled the decoder (BC) | - | 4 min |
+| 12 | `movie ...` (3 steps) | 60 | SceAvPlayer with AAC, silent AAC, video only | each plays to its end without a crash | - | 35 s |
+| 13 | `audio ...` (3 steps) | - | Decoder speed: sceAudiodec AAC, MP3, symphonia | records x realtime | - | 20 s |
 
-Steps 7-12 repeat hw1 on today's code. They guard against regressions and settle nothing new: when time is short, skip them.
-Steps 2-6 (about 1.5 min of frames, 2 min with setup) are the session's reason to run art-bench at all.
+Steps 8-13 repeat hw1 on today's code. They guard against regressions and settle nothing new: when time is short, skip them.
+Steps 2-7 (about 2.5 min with setup) are the session's reason to run art-bench at all.
 
 Durations: frames at 30 fps plus about 1 s setup per step; step 10's from hw1's total less the other steps. Vita3K ran
 steps 2-3 in 18 s (vita-checks-2 keep/v3k-fade.log).
