@@ -368,6 +368,15 @@ run 2 moved the pointer there 300 ms before each click.
 | config: pointer moved to 776,30, clicked | `OVER` 46 ms after the move; the click: `ok.ogg` (no `check.ogg`), `hideFrame`, 300 ms close, `App_EndModal 1030`, then `openDialog: config` on the modal loop's end, 150 ms later | 41199.7-42341.3 |
 | config's load under Wine | `config.svg` read at 42346, `game.svg` at 48307, `setFocus 5028` at 61768: 19.4 s from `openDialog` to focus. An Escape (44300) and a click (46300) sent while it loaded did nothing logged; the screen stayed open to the run's end | 42341.3-61768.6 |
 
+**Run 3 (one Wine run).** It held two facts before its page waits ran together:
+
+| Test | What the PC does | Trace (run 3) |
+|---|---|---|
+| backlog: pointer moved to 676,30, clicked | `OVER` on the move, then no sound, `hideFrame`, `App_EndModal 1002`, as in screens-7; but **no** `openDialog: backlog` followed, and the page turned by itself 3.2 s later (`FrameLayer_SendMessage` 222 then 224). Why the backlog opened in screens-7 and not here: **unread** | 29711.3-33760.9 |
+| Escape pressed while the menu reads its pictures | kept: the menu finishes building (`setFocus 10000`), then closes at once with `check.ogg`, `App_EndModal 2` | 35712-36343.2 |
+
+That self-turned page shifted every later page wait, so run 3's title, voice-by-keys and Return tests met no menu.
+
 Button sounds so far: a button that runs an action (qsave, config) plays `ok.ogg` after the close starts; closing without one
 (Escape, `close_btn`) plays `check.ogg`; backlog plays nothing (screens-7).
 
