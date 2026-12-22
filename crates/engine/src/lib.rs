@@ -2411,7 +2411,9 @@ impl<'a> Engine<'a> {
         }
         if let Some(menu) = &self.menu {
             let (from, count) = self.menu_layers;
-            scene.layers.splice(from..from + count, menu.layers_at(time));
+            scene
+                .layers
+                .splice(from..from + count, menu.layers_at(time));
         }
         scene.layers.splice(..self.staged, self.stage_layers(time));
         scene.effect = self.effect_at(time, prevprev);
