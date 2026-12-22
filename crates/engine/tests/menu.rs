@@ -1065,7 +1065,7 @@ fn the_menus_backlog_button_opens_the_backlog_after_the_menus_close() {
         engine.backlog_wanted().is_some(),
         "open, wanting its heights"
     );
-    engine.show_backlog(&[]);
+    engine.show_backlog(&[], &[]);
     assert!(matches!(
         engine.backlog_screen,
         Some(engine::backlog_screen::Open::Shown(_))

@@ -168,7 +168,7 @@ fn read_to_end(engine: &mut Engine) {
 }
 
 #[test]
-fn each_segment_shown_files_one_entry_with_its_speaker() {
+fn each_segment_shown_files_one_entry_with_its_speaker_and_voice() {
     let exec = exec(1);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
@@ -177,6 +177,7 @@ fn each_segment_shown_files_one_entry_with_its_speaker() {
         messages: vec![0],
         records: (0, 1),
         speaker: Some("A".into()),
+        voices: vec!["v".into()],
     };
     assert_eq!(
         entries(&engine),
@@ -187,12 +188,13 @@ fn each_segment_shown_files_one_entry_with_its_speaker() {
     read_to_end(&mut engine);
     let second = Entry {
         records: (1, 2),
+        voices: Vec::new(),
         ..first.clone()
     };
     assert_eq!(entries(&engine), [first, second]);
 }
 
-/// A page skip passes starts no voice, yet the log keeps its segments.
+/// A page skip passes starts no voice, yet the log keeps it, so the backlog can replay it.
 #[test]
 fn a_skipped_page_files_the_same_entry_as_a_read_one() {
     let exec = exec(3);
@@ -329,7 +331,11 @@ fn a_full_log_adds_its_entries_to_a_slot() {
     bare.log.clear();
     let added = full.to_bytes().unwrap().len() - bare.to_bytes().unwrap().len();
     println!("a full log of {CAP} one-message entries adds {added} bytes");
-    assert_eq!(added, CAP * (4 + 4 + 4 + 4 + 1 + 4 + 1));
+    let voices: usize = full.log.iter().map(|entry| entry.voices.len()).sum();
+    assert_eq!(
+        added,
+        CAP * (4 + 4 + 4 + 4 + 1 + 4 + 1 + 4) + voices * (4 + 1)
+    );
 }
 
 #[test]
@@ -360,7 +366,10 @@ fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::Bac
             .unwrap()
         })
         .collect();
-    engine.show_backlog(&vec![64.0; texts.len()]);
+    engine.show_backlog(
+        &vec![64.0; texts.len()],
+        &vec![vec![[275.0, 12.0, 1129.0, 37.0]]; texts.len()],
+    );
     texts
 }
 
@@ -528,8 +537,9 @@ fn the_backlog_draws_whole_in_the_pcs_order_under_one_crossfade_in_and_one_out()
     assert!(alpha > 0.99, "the page whole in the capture: {alpha}");
     let layers = backlog_layers(&engine);
     let order: Vec<u8> = layers.iter().map(|(shade, _)| *shade).collect();
-    // Black under all, Config's frame, the black sheet, panel, track, caption, close, the entries, the knob.
-    assert_eq!(order, [0, 1, 0, 2, 3, 4, 5, 99, 7]);
+    // Black under all, Config's frame, the black sheet, panel, track, caption, close, the selected entry's pink mark
+    // (one line), the entries, the knob.
+    assert_eq!(order, [0, 1, 0, 2, 3, 4, 5, 0xff, 99, 7]);
     assert!(
         layers.iter().all(|(_, alpha)| (alpha - 1.0).abs() < 1e-6),
         "the screen draws whole under the overlap: {layers:?}"
@@ -650,14 +660,18 @@ fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
     // 12 entries of 51.2 page px in a 458.4 px view: at the end, 3 to 11 drawn, 8 of them whole.
     assert_eq!(view(&engine), Some(3..12));
 
-    input(&mut engine, engine::Input::PagePrev);
+    for _ in 0..11 {
+        input(&mut engine, engine::Input::PagePrev);
+    }
     step(&mut engine, &mut pictures, 1);
     assert_eq!(
         view(&engine),
         Some(0..9),
-        "L goes back what the view holds whole"
+        "L selects the entry before, scrolled into view"
     );
-    input(&mut engine, engine::Input::PageNext);
+    for _ in 0..11 {
+        input(&mut engine, engine::Input::PageNext);
+    }
     step(&mut engine, &mut pictures, 1);
     assert_eq!(view(&engine), Some(3..12));
 
@@ -679,7 +693,7 @@ fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
 }
 
 #[test]
-fn clicks_on_and_beside_an_entry_play_nothing_as_on_the_pc() {
+fn clicks_beside_an_entrys_text_play_nothing_as_on_the_pc() {
     let exec = exec(6);
     let (mut engine, mut pictures) = twelve_open(&exec);
     let [x, y] = at([932.8, 90.0]);
@@ -688,13 +702,13 @@ fn clicks_on_and_beside_an_entry_play_nothing_as_on_the_pc() {
     step(&mut engine, &mut pictures, 1);
     assert_eq!(view(&engine), Some(0..9));
 
-    // backlog-10: the PC's five clicks at the top, beside entries 0, 1 and 2 and on entry 2's message.
+    // backlog-10's clicks where they fell (backlog-14: its points were 1024x600, y 1.2y - 98 in window units): beside
+    // entries 0, 1 and 2, and in the gap above entry 2's text.
     for page in [
-        [190.0, 92.0],
-        [190.0, 92.0],
-        [400.0, 145.0],
-        [190.0, 196.0],
-        [400.0, 196.0],
+        [190.0, 88.3],
+        [190.0, 139.2],
+        [190.0, 188.2],
+        [400.0, 188.2],
     ] {
         let [x, y] = at(page);
         assert!(
@@ -714,4 +728,44 @@ fn clicks_on_and_beside_an_entry_play_nothing_as_on_the_pc() {
         assert_eq!(view(&engine), Some(0..9));
     }
     assert!(engine.backlog_screen.is_some());
+}
+
+/// backlog-14: Confirm replays the selected entry's voice through the story's path, again from its start on a second
+/// press; an entry without a voice plays nothing; the close lets the voice play on 1,128 ms, then stops it.
+#[test]
+fn the_backlog_replays_an_entrys_voice_and_its_close_stops_it_a_second_later() {
+    let exec = exec(6);
+    let (mut engine, mut pictures) = twelve_open(&exec);
+    let voices = |audio: Vec<engine::Audio>| -> Vec<String> {
+        audio
+            .into_iter()
+            .filter_map(|audio| match audio {
+                engine::Audio::Voice { name, .. } => Some(name),
+                engine::Audio::VoiceStop { ms } => Some(format!("stop {ms}")),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        voices(input(&mut engine, engine::Input::Confirm)),
+        [""; 0],
+        "the last entry has no voice"
+    );
+    input(&mut engine, engine::Input::Back);
+    assert_eq!(voices(input(&mut engine, engine::Input::Confirm)), ["v"]);
+    assert_eq!(
+        voices(input(&mut engine, engine::Input::Confirm)),
+        ["v"],
+        "a second press starts it over"
+    );
+
+    input(&mut engine, engine::Input::Cancel);
+    step(&mut engine, &mut pictures, 33);
+    assert_eq!(
+        voices(std::mem::take(&mut engine.audio)),
+        [""; 0],
+        "plays on after the close"
+    );
+    step(&mut engine, &mut pictures, 2);
+    assert_eq!(voices(std::mem::take(&mut engine.audio)), ["stop 0"]);
 }

@@ -321,7 +321,8 @@ fn pc_kind(draw: &Value) -> Option<Kind> {
     }
     Some(match draw["ret"].as_str()? {
         "0x510352" => Kind::Picture,
-        "0x5101d2" => Kind::Fill,
+        // The second: an untextured quad in `tfactor`, the backlog's marks (backlog-14).
+        "0x5101d2" | "0x5172d7" => Kind::Fill,
         "0x513315" | "0x513622" => Kind::Transition,
         "0x508c9d" => Kind::Movie,
         _ => Kind::Other,
@@ -1347,6 +1348,14 @@ fn pc_quad<'a>(
         });
     }
     let vertices = vertices(draw, transform);
+    // A fill with no area draws nothing: the backlog's empty voice ranges (backlog-10 f3112, orders 9 and 10).
+    if kind == Kind::Fill
+        && vertices.as_ref().is_some_and(|vertices| {
+            vertices.dest[0] >= vertices.dest[2] || vertices.dest[1] >= vertices.dest[3]
+        })
+    {
+        return None;
+    }
     let diffuse = vertices.as_ref().and_then(|vertices| vertices.diffuse);
     Some(Quad {
         kind,

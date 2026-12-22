@@ -159,3 +159,24 @@ fn a_glyph_that_starts_below_the_view_is_left_out() {
     );
     assert_eq!(backlog.view(0..1, bottom, 1.0), []);
 }
+
+/// The backlog's marks and hit test take each line's box from the layout itself: the pen top, 25 px high, from the
+/// first letter's pen to the last one's end.
+#[test]
+fn each_entrys_lines_are_boxed_from_the_layout() {
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    backlog
+        .lay_out(&[text(60, 0, 50), text(10, 0, 50)], &mut NoRenderer)
+        .expect("lays out");
+    let lines = backlog.lines();
+    println!("line boxes: {lines:?}");
+    assert_eq!(lines.len(), 2);
+    let [first, second] = [&lines[0][0], &lines[0][1]];
+    assert_eq!(lines[0].len(), 2);
+    assert_eq!([first[0], first[1], first[3]], [275.0, 12.0, 37.0]);
+    assert_eq!([second[0], second[1], second[3]], [275.0, 49.0, 74.0]);
+    assert!(first[2] <= 275.0 + 869.0 && first[2] > second[2]);
+    assert_eq!(lines[1].len(), 1);
+}

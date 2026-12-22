@@ -1418,6 +1418,8 @@ pub struct Backlog {
     texture: TextureId,
     laid_out: Vec<BacklogText>,
     heights: Vec<f32>,
+    /// Each entry's lines, `[left, top, right, bottom]` in SVG px from the entry's top: the backlog's marks and hit test.
+    lines: Vec<Vec<[f32; 4]>>,
     /// Each entry's glyph quads in display pixels, its top at y 0.
     glyphs: Vec<Vec<Quad>>,
 }
@@ -1443,6 +1445,7 @@ impl Backlog {
             texture,
             laid_out: Vec::new(),
             heights: Vec::new(),
+            lines: Vec::new(),
             glyphs: Vec::new(),
         })
     }
@@ -1464,6 +1467,7 @@ impl Backlog {
         }
         self.typesetter.atlas.clear();
         self.heights.clear();
+        self.lines.clear();
         self.glyphs.clear();
         let mut records = Vec::new();
         let mut lengths = Vec::with_capacity(entries.len());
@@ -1479,8 +1483,18 @@ impl Backlog {
                 .typesetter
                 .page(&entry.items, column(BACKLOG_MESSAGE), Align::Top)
                 .map_err(|error| format!("backlog entry {index}: {error:?}"))?;
-            let mut lines: Vec<i32> = message.iter().map(|record| record.pen[1]).collect();
-            lines.dedup();
+            let mut lines: Vec<[i32; 4]> = Vec::new();
+            for record in &message {
+                match lines.last_mut() {
+                    Some(line) if line[1] == record.pen[1] => {
+                        line[0] = line[0].min(record.pen[0]);
+                        line[2] = line[2].max(record.pen[2]);
+                    }
+                    _ => lines.push(record.pen),
+                }
+            }
+            self.lines
+                .push(lines.iter().map(|line| line.map(to_f32_signed)).collect());
             let past_lines = if index + 1 == entries.len() {
                 BACKLOG_PAST_LAST
             } else {
@@ -1530,6 +1544,13 @@ impl Backlog {
         }
         entries.clone_into(&mut self.laid_out);
         Ok(&self.heights)
+    }
+
+    /// Each entry's lines as the last [`Self::lay_out`] placed them, `[left, top, right, bottom]` in SVG px from the
+    /// entry's top: a line's pen top, 25 px high, from its first letter's pen to its last's end.
+    #[must_use]
+    pub fn lines(&self) -> &[Vec<[f32; 4]>] {
+        &self.lines
     }
 
     /// The glyphs of `entries`, stacked from the first one's top at display y `shift`, each [`edged`] white over black at

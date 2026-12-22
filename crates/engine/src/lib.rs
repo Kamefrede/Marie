@@ -104,6 +104,19 @@ const SLOT_LEAVE_MS: u32 = 350;
 /// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
 /// (script-fixes-34 run 1, `voice-1.txt`: 4 fades, each on a click, none without one).
 const VOICE_CUT_MS: u32 = 300;
+/// How long a voice the backlog replayed plays on after its close, at full volume, before it stops: 1,128 ms in
+/// backlog-14's run2. What stops it on the PC (a timer, the story's frame) is unread: ours is that time.
+const BACKLOG_REPLAY_TAIL_MS: u64 = 1128;
+
+/// A voice the backlog replayed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BacklogReplay {
+    None,
+    /// Played while the backlog stands open.
+    Playing,
+    /// The backlog closed: the voice stops at this frame.
+    StopsAt(u64),
+}
 /// A speaker test's stop fades it over this long (`0x581ab0`: `0x64a9f0(handle, 0x12c)`).
 const TEST_FADE_MS: u32 = 300;
 /// The backlog's open and close: a plain crossfade from the screen before, no mask.
@@ -897,6 +910,8 @@ pub struct Engine<'a> {
     pub wants_thumbnail: bool,
     /// The open backlog.
     pub backlog_screen: Option<backlog_screen::Open>,
+    /// The backlog's replay: whether this open played one, then the frame after its close that stops it.
+    backlog_replay: BacklogReplay,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1427,6 +1442,7 @@ impl<'a> Engine<'a> {
             quick: None,
             wants_thumbnail: false,
             backlog_screen: None,
+            backlog_replay: BacklogReplay::None,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -2026,6 +2042,12 @@ impl<'a> Engine<'a> {
         let started = Instant::now();
         self.times = StepTimes::default();
         let time = frame_time(self.frame);
+        if let BacklogReplay::StopsAt(frame) = self.backlog_replay
+            && self.frame >= frame
+        {
+            self.backlog_replay = BacklogReplay::None;
+            self.play(Audio::VoiceStop { ms: 0 }, sink);
+        }
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
         self.close_menu(time, sink);
@@ -2184,10 +2206,11 @@ impl<'a> Engine<'a> {
             .then(|| self.run.backlog.entries())
     }
 
-    /// Shows the open backlog on its entries' `heights` in SVG px, laid out by the platform.
-    pub fn show_backlog(&mut self, heights: &[f32]) {
+    /// Shows the open backlog on its entries' `heights` in SVG px and their `lines` (`[left, top, right, bottom]` from
+    /// each entry's top), laid out by the platform.
+    pub fn show_backlog(&mut self, heights: &[f32], lines: &[Vec<[f32; 4]>]) {
         self.backlog_screen = Some(backlog_screen::Open::Shown(Box::new(
-            backlog_screen::BacklogScreen::new(heights),
+            backlog_screen::BacklogScreen::new(heights, lines),
         )));
     }
 
@@ -2201,9 +2224,37 @@ impl<'a> Engine<'a> {
             return;
         }
         let (sound, command) = screen.input(time, input);
-        if command == Some(backlog_screen::Command::Close) {
-            self.backlog_screen = None;
-            self.dialog_sweep = Some(BACKLOG_SWEEP);
+        match command {
+            Some(backlog_screen::Command::Close) => {
+                self.backlog_screen = None;
+                self.dialog_sweep = Some(BACKLOG_SWEEP);
+                if self.backlog_replay == BacklogReplay::Playing {
+                    let frames = BACKLOG_REPLAY_TAIL_MS * 30 / 1000;
+                    self.backlog_replay = BacklogReplay::StopsAt(self.frame + frames);
+                }
+            }
+            // The story's own path for a voice: its kind, its character's volume, the voice slot's channel; a voice
+            // playing, the same one too, starts over (backlog-14). An entry's first voice: the PC's items are its
+            // voice ranges, ours one an entry.
+            Some(backlog_screen::Command::Replay(index)) => {
+                let voice = self
+                    .run
+                    .backlog
+                    .entries()
+                    .nth(index)
+                    .and_then(|entry| entry.voices.first().cloned());
+                if let Some(name) = voice {
+                    self.backlog_replay = BacklogReplay::Playing;
+                    self.play(
+                        Audio::Voice {
+                            name,
+                            volumes: None,
+                        },
+                        sink,
+                    );
+                }
+            }
+            None => {}
         }
         if let Some(sound) = sound {
             self.play(Audio::System(sound), sink);
@@ -4283,9 +4334,12 @@ impl<'a> Engine<'a> {
     /// neither its voice nor its `<se>`: over 239 skipped pages at both speeds the PC formats 110 voice lines and traces 10
     /// `<se>` tag events, yet plays no `DirectSound` buffer but its three music tracks' (dialog-29 `voices.txt`); before
     /// the skip, its system voice plays through one. Music and
-    /// the stops still apply, and so does a looping effect, which outlives its page (assumed: that stretch has none).
+    /// the stops still apply, and so does a looping effect, which outlives its page (assumed: that stretch has none). The
+    /// backlog keeps a passed page's voice.
     fn sound(&mut self, command: &Command, sink: &mut impl Sink) -> bool {
         if let Command::Voice { name } = command {
+            self.backlog_replay = BacklogReplay::None;
+            self.run.backlog.voice(name);
             self.voice_slot = Some(name.clone());
         }
         let ends_with_its_page = matches!(

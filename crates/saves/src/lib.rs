@@ -12,7 +12,7 @@ pub mod slot;
 pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 
 /// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
 #[must_use]
@@ -32,6 +32,8 @@ pub struct LogEntry {
     pub records: (usize, usize),
     /// Who spoke, message 172's name.
     pub speaker: Option<String>,
+    /// The voices started since the entry before was filed, in order: the backlog replays the first.
+    pub voices: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +88,10 @@ impl Save {
             out.len(entry.records.0);
             out.len(entry.records.1);
             out.option(entry.speaker.as_deref(), Writer::str);
+            out.len(entry.voices.len());
+            for voice in &entry.voices {
+                out.str(voice);
+            }
         }
         out.len(self.scene.len());
         for command in &self.scene {
@@ -441,6 +447,14 @@ impl<'a> Reader<'a> {
         (0..len).map(|_| self.u32()).collect()
     }
 
+    fn strs(&mut self) -> Result<Vec<String>, String> {
+        let len = self.u32()? as usize;
+        if self.0.len() / 4 < len {
+            return Err("the save ends early".into());
+        }
+        (0..len).map(|_| self.str()).collect()
+    }
+
     /// At most [`LOG_CAP`] entries, each with a message and a segment of at least one record, as the log files them.
     fn log(&mut self) -> Result<Vec<LogEntry>, String> {
         let count = self.u32()? as usize;
@@ -453,6 +467,7 @@ impl<'a> Reader<'a> {
                     messages: self.u32s()?,
                     records: (self.u32()? as usize, self.u32()? as usize),
                     speaker: self.option(Self::str)?,
+                    voices: self.strs()?,
                 };
                 if entry.messages.is_empty() || entry.records.0 >= entry.records.1 {
                     return Err(format!("log entry {at} has no text"));
