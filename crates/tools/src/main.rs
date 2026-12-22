@@ -80,6 +80,7 @@ mod script_assets;
 mod script_sweep;
 mod sound_rates;
 mod tag_text;
+mod text_codes;
 mod text_diff;
 mod text_timeline;
 mod texture_compare;
@@ -175,13 +176,14 @@ fn main() -> ExitCode {
             &PathBuf::from(out),
         ),
         Some((command, [dir])) if command == "backlog-atlas" => backlog_atlas::run(&PathBuf::from(dir)),
+        Some((command, [dir])) if command == "text-codes" => text_codes::run(&PathBuf::from(dir)),
         Some((command, [dir])) if command == "sound-rates" => sound_rates::run(&PathBuf::from(dir)),
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools sound-rates <game-dir> | tools backlog-atlas <data-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools sound-rates <game-dir> | tools text-codes <data-dir> | tools backlog-atlas <data-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

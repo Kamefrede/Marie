@@ -1334,15 +1334,16 @@ fn pc_quad<'a>(
     let blend = blend(&draw["blend"]);
     if kind == Kind::Glyph {
         let quad = glyph_quad(draw["quad"].as_i64()?)?;
+        let placed = floats::<4>(&quad["dest"]).map(|dest| glyph_dest(draw, dest, transform));
         return Some(Quad {
             kind,
-            dest: floats::<4>(&quad["dest"]).map(|dest| glyph_dest(draw, dest, transform)),
+            dest: placed.map(|(dest, _)| dest),
             fill: hex(&quad["fill"]),
             edge: hex(&quad["edge"]),
             blend,
             texture,
             filter: None,
-            corners: None,
+            corners: placed.and_then(|(_, corners)| corners),
             cell: None,
             mask: None,
         });
@@ -1371,17 +1372,34 @@ fn pc_quad<'a>(
     })
 }
 
-/// A glyph's rect on screen. `0x513c20` logs it in its window's units: a window that is moved or scaled
-/// (the backlog's entries: world 0.8 and a translation, in 1024x576 logical units) places it through the draw's
-/// transform, as its untransformed `XYZ` vertices are.
-fn glyph_dest(draw: &Value, dest: [f64; 4], transform: Option<&Transform>) -> [f64; 4] {
+/// A glyph's rect on screen and, when it is not upright, its corners. `0x513c20` logs it in its window's units: a
+/// window that is moved or scaled (the backlog's entries: world 0.8 and a translation, in 1024x576 logical units)
+/// places it through the draw's transform, as its untransformed `XYZ` vertices are. An italic glyph's world matrix
+/// is sheared (`0x513c87`), so its corners are projected one by one and its rect is their box.
+fn glyph_dest(
+    draw: &Value,
+    dest: [f64; 4],
+    transform: Option<&Transform>,
+) -> ([f64; 4], Option<[[f64; 2]; 4]>) {
     let xyz = hex(&draw["fvf"]).is_some_and(|fvf| fvf & FVF_POSITION_MASK == FVF_XYZ);
     let Some(transform) = transform.filter(|_| xyz) else {
-        return dest;
+        return (dest, None);
     };
-    let (left, top) = project(transform, dest[0], dest[1], 0.0);
-    let (right, bottom) = project(transform, dest[2], dest[3], 0.0);
-    [left, top, right, bottom]
+    let corner = |x: f64, y: f64| <[f64; 2]>::from(project(transform, x, y, 0.0));
+    let corners = [
+        corner(dest[0], dest[1]),
+        corner(dest[0], dest[3]),
+        corner(dest[2], dest[1]),
+        corner(dest[2], dest[3]),
+    ];
+    if turned(&corners) {
+        return (bounds(corners), Some(corners));
+    }
+    let [top_left, _, _, bottom_right] = corners;
+    (
+        [top_left[0], top_left[1], bottom_right[0], bottom_right[1]],
+        None,
+    )
 }
 
 /// One side of a character's crossfade: the picture and the weight, a byte, it reaches the screen with.
@@ -1503,7 +1521,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                     }
                     let kind = marie_kind(&texture);
                     let fill = hex(&quad["fill"]);
-                    let mut dest = floats::<4>(&quad["dest"]);
+                    let dest = floats::<4>(&quad["dest"]);
                     let same_glyph_next = drawn.get(index + 1).is_some_and(|next| {
                         let near =
                             dest.zip(floats::<4>(&next["dest"]))
@@ -1517,10 +1535,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                         edge = edge.or(fill);
                         continue;
                     }
-                    if kind == Kind::Glyph {
-                        dest = dest.map(|rect| rect.map(|edge| edge - GLYPH_FILL_SHIFT));
-                    }
-                    let corners = marie_corners(quad).filter(|_| kind != Kind::Glyph);
+                    let (mut dest, corners) = as_logged(kind, dest, marie_corners(quad));
                     let mask = marie_mask(quad, &capture_masks);
                     if let Some(turned) = corners.filter(turned) {
                         dest = Some(bounds(turned));
@@ -1549,6 +1564,22 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
         }
     }
     Ok(frames)
+}
+
+/// A marie quad's rect and corners where the PC logs them: a glyph's fill moved back by [`GLYPH_FILL_SHIFT`].
+fn as_logged(
+    kind: Kind,
+    dest: Option<[f64; 4]>,
+    corners: Option<[[f64; 2]; 4]>,
+) -> (Option<[f64; 4]>, Option<[[f64; 2]; 4]>) {
+    if kind != Kind::Glyph {
+        return (dest, corners);
+    }
+    let back = |at: f64| at - GLYPH_FILL_SHIFT;
+    (
+        dest.map(|dest| dest.map(back)),
+        corners.map(|corners| corners.map(|corner| corner.map(back))),
+    )
 }
 
 /// Records, for each capture slot a frame paints, the engine frame and the mask its pass draws there, or none.
@@ -3548,6 +3579,51 @@ mod tests {
             diff_frame(&pc_frames[1], &marie_frames[0]),
             Vec::<String>::new()
         );
+    }
+
+    /// An italic glyph: the PC shears its world matrix about the glyph's bottom (`0x513c87`), so its rect's four
+    /// corners are projected one by one and compared with marie's leaned corners. An upright glyph of marie's is a
+    /// difference.
+    #[test]
+    fn a_sheared_glyph_compares_by_its_corners() {
+        let pc = write(
+            "pc-glyph-sheared.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":1000,"quads":0}"#,
+                r#"{"ev":"dl_transform","frame":1,"xform":7,"world":[1,0,0,0,-0.2679491924,1,0,0,0,0,1,0,85.7437415,0,0,1],"view":[1,0,0,0,0,-1,0,0,0,0,1,0,-640,360,0,1],"proj":[0.0015625,0,0,0,0,0.0027777777777777779,0,0,0,0,1,0,0,0,0,1]}"#,
+                r#"{"ev":"dl_quad","frame":1,"order":3,"dest":[200,300,218,320],"src":[0,0,18,20],"texture":"0x1","flags":"0x0","fill":"0xffffffff","fill_2":"0xffffffff","edge":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":1,"order":4,"call":"dipup","ret":"0x5172a3","quad":3,"fvf":"0x142","xform":7,"blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":1100,"quads":1}"#,
+            ],
+        );
+        let lean = 20.0 * 15f64.to_radians().tan();
+        let marie = |name: &str, lean: f64| {
+            let quad = |order: u32, shift: f64, fill: &str| {
+                let (left, top, right, bottom) =
+                    (200.0 + shift, 300.0 + shift, 218.0 + shift, 320.0 + shift);
+                format!(
+                    r#"{{"ev":"dl_quad","frame":0,"order":{order},"target":"display","dest":[{left},{top},{},{bottom}],"corners":[[{},{top}],[{left},{bottom}],[{},{top}],[{right},{bottom}]],"src":[0,0,1,1],"texture":"glyph:77","fill":"{fill}","blend":[1,5,6,1]}}"#,
+                    right + lean,
+                    left + lean,
+                    right + lean,
+                )
+            };
+            write(
+                name,
+                &[
+                    &quad(0, 0.0, "0xff000000"),
+                    &quad(1, 1.0, "0xffffffff"),
+                    r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":2}"#,
+                ],
+            )
+        };
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
+        let leaned = read_marie(&marie("marie-glyph-leaned.jsonl", lean)).unwrap_or_default();
+        assert_eq!(diff_frame(&pc_frames[1], &leaned[0]), Vec::<String>::new());
+        let upright = read_marie(&marie("marie-glyph-upright.jsonl", 0.0)).unwrap_or_default();
+        assert_eq!(diff_frame(&pc_frames[1], &upright[0]).len(), 1);
     }
 
     /// A picture under a later opaque full-screen fill cannot show: marie drawing it where the PC does not is no

@@ -109,6 +109,10 @@ impl Reveal {
 pub struct Placed {
     pub code: u32,
     pub pen: [i32; 4],
+    /// Inside a `07 0F`/`07 10` run: drawn slanted, laid out upright.
+    pub italic: bool,
+    /// A ruby reading's character: half size, above its base (research/ruby.md).
+    pub ruby: bool,
 }
 
 /// The container the PC places a page's text block in (`0x670be0`'s first rect), and its wrap width and line height.
@@ -197,6 +201,12 @@ pub enum Item {
     Newline,
     /// `07 06`: a click pause, where a reveal segment ends.
     Pause,
+    /// `07 0F` (true) or `07 10` (false): the characters after it are italic, or upright again.
+    Italic(bool),
+    /// `07 01`: a ruby group starts. Its base is the characters up to its first [`Item::Reading`].
+    Ruby,
+    /// A character of the reading drawn over the latest [`Item::Ruby`]'s base.
+    Reading(u32),
 }
 
 fn is_word(code: u32) -> bool {
@@ -276,31 +286,35 @@ fn break_at(
 
 /// Lays `items` into `frame`, the block of lines placed by `align`.
 ///
-/// `width` is a character's pen width in layout pixels: the PC rounds each advance up.
+/// `width` is a character's pen width in layout pixels, given whether it is a ruby reading's: the PC rounds each
+/// advance up. A line's ruby readings follow its base characters.
 #[must_use]
 pub fn layout(
     items: &[Item],
     frame: Frame,
     align: Align,
-    width: impl Fn(u32) -> i32,
+    width: impl Fn(u32, bool) -> i32,
 ) -> Vec<Placed> {
     let mut placed = Vec::new();
     let mut top = 0;
+    let mut italic = false;
     for paragraph in items.split(|item| *item == Item::Newline) {
-        let codes: Vec<u32> = paragraph
-            .iter()
-            .filter_map(|item| match *item {
-                Item::Char(code) => Some(code),
-                Item::Newline | Item::Pause => None,
-            })
-            .collect();
+        let Paragraph {
+            codes,
+            italics,
+            groups,
+            readings,
+        } = Paragraph::read(paragraph, &mut italic);
         // The PC advances no line for an empty paragraph: `\n\n` leaves no blank line (recorder 16, 20 pages).
         if codes.is_empty() {
             continue;
         }
         let tokens = tokens(&codes);
         let token_width = |range: &std::ops::Range<usize>| -> i32 {
-            codes[range.clone()].iter().map(|&code| width(code)).sum()
+            codes[range.clone()]
+                .iter()
+                .map(|&code| width(code, false))
+                .sum()
         };
         let is_space = |range: &std::ops::Range<usize>| codes[range.start] == u32::from(' ');
         let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
@@ -318,6 +332,9 @@ pub fn layout(
         }
         lines.push(first..tokens.len());
         let last = lines.len() - 1;
+        // Per line, its base characters' places and, per group on it, the base's left and right.
+        let mut line_places: Vec<Vec<Placed>> = Vec::new();
+        let mut spans: Vec<Vec<(usize, i32, i32)>> = vec![Vec::new(); readings.len()];
         for (number, line) in lines.iter().enumerate() {
             let line_tokens = &tokens[line.clone()];
             let gap = if number < last && line_tokens.len() > 1 {
@@ -333,20 +350,42 @@ pub fn layout(
             } else {
                 0
             };
+            let mut line_glyphs = Vec::new();
             let mut x = frame.left;
             for token in line_tokens {
-                for &code in &codes[token.clone()] {
-                    let right = x + width(code);
-                    placed.push(Placed {
+                for index in token.clone() {
+                    let code = codes[index];
+                    let right = x + width(code, false);
+                    line_glyphs.push(Placed {
                         code,
                         pen: [x, top, right, top + frame.line_height],
+                        italic: italics[index],
+                        ruby: false,
                     });
+                    if let Some(group) = groups[index] {
+                        match spans[group].last_mut() {
+                            Some(span) if span.0 == number => span.2 = right,
+                            _ => spans[group].push((number, x, right)),
+                        }
+                    }
                     x = right;
                 }
                 x += gap;
             }
+            line_places.push(line_glyphs);
             top += frame.pitch();
         }
+        for (reading, spans) in readings.iter().zip(&spans) {
+            for (line, mut placed_reading) in place_reading(reading, spans, &width) {
+                let line_top = line_places[line][0].pen[1] - frame.line_height / 2;
+                for place in &mut placed_reading {
+                    place.pen[1] = line_top;
+                    place.pen[3] = line_top + frame.line_height / 2;
+                }
+                line_places[line].extend(placed_reading);
+            }
+        }
+        placed.extend(line_places.into_iter().flatten());
     }
     let shift = align.block_top(frame, top) + frame.line_height / 2;
     for place in &mut placed {
@@ -354,6 +393,124 @@ pub fn layout(
         place.pen[3] += shift;
     }
     placed
+}
+
+/// A paragraph's base characters with their italic flags and ruby groups, and each group's reading.
+struct Paragraph {
+    codes: Vec<u32>,
+    italics: Vec<bool>,
+    groups: Vec<Option<usize>>,
+    readings: Vec<Vec<(u32, bool)>>,
+}
+
+impl Paragraph {
+    /// Reads `items` with `italic` carried in from the paragraph before and out to the next.
+    fn read(items: &[Item], italic: &mut bool) -> Self {
+        let mut paragraph = Self {
+            codes: Vec::new(),
+            italics: Vec::new(),
+            groups: Vec::new(),
+            readings: Vec::new(),
+        };
+        let mut in_base = false;
+        for item in items {
+            match *item {
+                Item::Char(code) => {
+                    paragraph.codes.push(code);
+                    paragraph.italics.push(*italic);
+                    paragraph
+                        .groups
+                        .push(in_base.then(|| paragraph.readings.len() - 1));
+                }
+                Item::Italic(on) => *italic = on,
+                Item::Ruby => {
+                    paragraph.readings.push(Vec::new());
+                    in_base = true;
+                }
+                Item::Reading(code) => {
+                    in_base = false;
+                    if let Some(reading) = paragraph.readings.last_mut() {
+                        reading.push((code, *italic));
+                    }
+                }
+                Item::Newline | Item::Pause => {}
+            }
+        }
+        paragraph
+    }
+}
+
+/// A ruby reading over its base's `spans`, `(line, left, right)` in line order, as the PC's breaker and layout place
+/// it (research/ruby.md): a reading token goes on a line while its share of the reading's width is no more than that
+/// line's share of the base's; on each line the tokens spread over the base with a gap `max(0, (B - R) / n)` and half
+/// a gap at each end, each start truncated to a whole pixel. Returns each line's characters, their pens' tops and
+/// bottoms left for the line to set.
+fn place_reading(
+    reading: &[(u32, bool)],
+    spans: &[(usize, i32, i32)],
+    width: impl Fn(u32, bool) -> i32,
+) -> Vec<(usize, Vec<Placed>)> {
+    if reading.is_empty() || spans.is_empty() {
+        return Vec::new();
+    }
+    let codes: Vec<u32> = reading.iter().map(|&(code, _)| code).collect();
+    let tokens = tokens(&codes);
+    let token_width = |token: &std::ops::Range<usize>| -> i32 {
+        codes[token.clone()]
+            .iter()
+            .map(|&code| width(code, true))
+            .sum()
+    };
+    let reading_width: i32 = tokens.iter().map(token_width).sum();
+    let base_width: i32 = spans.iter().map(|&(_, left, right)| right - left).sum();
+    let mut out = Vec::new();
+    let mut next = 0;
+    let mut reading_done = 0;
+    let mut base_done = 0;
+    for (number, &(line, left, right)) in spans.iter().enumerate() {
+        base_done += right - left;
+        let first = next;
+        while next < tokens.len() {
+            let share =
+                i64::from(reading_done + token_width(&tokens[next])) * i64::from(base_width.max(1));
+            let room = i64::from(base_done) * i64::from(reading_width.max(1));
+            if number + 1 < spans.len() && share > room {
+                break;
+            }
+            reading_done += token_width(&tokens[next]);
+            next += 1;
+        }
+        let on_line = &tokens[first..next];
+        if on_line.is_empty() {
+            continue;
+        }
+        let line_width: i32 = on_line.iter().map(token_width).sum();
+        let count = u32::try_from(on_line.len()).unwrap_or(u32::MAX);
+        let gap = (f64::from(right - left - line_width) / f64::from(count)).max(0.0);
+        let mut at = f64::from(left) + gap / 2.0;
+        let mut chars = Vec::new();
+        for token in on_line {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "a line's pixels fit an i32"
+            )]
+            let mut x = at as i32;
+            for index in token.clone() {
+                let (code, italic) = reading[index];
+                let right = x + width(code, true);
+                chars.push(Placed {
+                    code,
+                    pen: [x, 0, right, 0],
+                    italic,
+                    ruby: true,
+                });
+                x = right;
+            }
+            at += f64::from(token_width(token)) + gap;
+        }
+        out.push((line, chars));
+    }
+    out
 }
 
 /// A character as the PC's `text_page` record carries it: pen box and ink box, both in layout pixels.
@@ -364,6 +521,7 @@ pub struct Record {
     pub ink: [i32; 4],
     /// The pixel size its glyph is drawn at.
     pub draw_ppem: u32,
+    pub italic: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,6 +596,21 @@ impl Typesetter {
         Ok(metrics)
     }
 
+    /// A ruby reading's sizes under a page at `sizes`: the PC's text size halved, truncated (`0x6713a3`), then the
+    /// layout and draw sizes and the baseline as [`Typesetter::set_font_size`] makes them. Every reading of a line has
+    /// that one size, so the tallest reading's ascent is the font's ascender at it.
+    fn ruby_sizes(&self, sizes: Sizes) -> Sizes {
+        let size = (sizes.layout_ppem * 4).div_ceil(5) / 2;
+        let layout_ppem = size * 5 / 4;
+        let (ascender, units_per_em) = self.face.ascender();
+        Sizes {
+            layout_ppem,
+            draw_ppem: (size * 15).div_ceil(16),
+            baseline: i32::from(ascender) * layout_ppem.cast_signed()
+                / i32::from(units_per_em.max(1)),
+        }
+    }
+
     /// Sets the sizes for the PC's `FontSize` `size`, the window's text size (`0x65f890`): the layout font at
     /// trunc(size x 1.25) px (`0x671030`), its glyphs drawn at ceil(size x 1.25 x [`DISPLAY_SCALE`]) px, a line as
     /// high as the layout font and the baseline the font's ascender below the pen box's top (`0x50cd40`). A change
@@ -482,23 +655,36 @@ impl Typesetter {
         align: Align,
         sizes: Sizes,
     ) -> Result<Vec<Record>, Error> {
+        let ruby = self.ruby_sizes(sizes);
         for item in items {
-            if let Item::Char(code) = *item {
-                self.metrics(code, sizes.layout_ppem)?;
+            match *item {
+                Item::Char(code) => {
+                    self.metrics(code, sizes.layout_ppem)?;
+                }
+                Item::Reading(code) => {
+                    self.metrics(code, ruby.layout_ppem)?;
+                }
+                _ => {}
             }
         }
         let frame = Frame {
             line_height: sizes.layout_ppem.cast_signed(),
             ..frame
         };
-        let placed = layout(items, frame, align, |code| {
+        let placed = layout(items, frame, align, |code, reading| {
+            let layout_ppem = if reading {
+                ruby.layout_ppem
+            } else {
+                sizes.layout_ppem
+            };
             self.metrics
-                .get(&(sizes.layout_ppem, code))
+                .get(&(layout_ppem, code))
                 .map_or(0, |metrics| metrics.0)
         });
         Ok(placed
             .iter()
             .map(|place| {
+                let sizes = if place.ruby { ruby } else { sizes };
                 let [ink_left, ink_top, ink_right, ink_bottom] = self
                     .metrics
                     .get(&(sizes.layout_ppem, place.code))
@@ -515,6 +701,7 @@ impl Typesetter {
                         baseline + ink_bottom,
                     ],
                     draw_ppem: sizes.draw_ppem,
+                    italic: place.italic,
                 }
             })
             .collect())
@@ -551,6 +738,15 @@ impl Typesetter {
             .filter_map(|record| {
                 let slot = self.atlas.get(key(record))?;
                 let [left, top, right, bottom] = record.ink;
+                let mut corners = crate::rect(
+                    place(left, offset[0]),
+                    place(top, offset[1]),
+                    place(right, offset[0]),
+                    place(bottom, offset[1]),
+                );
+                if record.italic {
+                    slant(&mut corners);
+                }
                 Some(Quad {
                     source: Source::Texture(texture),
                     uv: [
@@ -559,12 +755,7 @@ impl Typesetter {
                         to_f32(slot.x + slot.width) / size,
                         to_f32(slot.y + slot.height) / size,
                     ],
-                    corners: crate::rect(
-                        place(left, offset[0]),
-                        place(top, offset[1]),
-                        place(right, offset[0]),
-                        place(bottom, offset[1]),
-                    ),
+                    corners,
                     colour: [1.0; 4],
                     program: Program::Texture,
                     blend: Blend::Alpha,
@@ -584,29 +775,31 @@ impl Typesetter {
         Ok(true)
     }
 
-    /// Rasterises up to `budget` inked glyphs of `codes` not yet in the atlas, stopping before the atlas would have
+    /// Rasterises up to `budget` inked glyphs of `codes`, each flagged when it is a ruby reading's, not yet in the atlas, stopping before the atlas would have
     /// to drop a glyph. Returns how many it rasterised.
     ///
     /// # Errors
     /// When a glyph fails to load or rasterise.
     pub fn prepare(
         &mut self,
-        codes: impl IntoIterator<Item = u32>,
+        codes: impl IntoIterator<Item = (u32, bool)>,
         budget: usize,
     ) -> Result<usize, Error> {
+        let ruby = self.ruby_sizes(self.sizes);
         let mut done = 0;
-        for code in codes {
+        for (code, reading) in codes {
             if done == budget {
                 break;
             }
+            let sizes = if reading { ruby } else { self.sizes };
             let key = glyph::Key {
                 code,
-                ppem: self.sizes.draw_ppem,
+                ppem: sizes.draw_ppem,
             };
             if self.atlas.get(key).is_some() {
                 continue;
             }
-            let [left, top, right, bottom] = self.metrics(code, self.sizes.layout_ppem)?.1;
+            let [left, top, right, bottom] = self.metrics(code, sizes.layout_ppem)?.1;
             if right <= left || bottom <= top {
                 continue;
             }
@@ -683,7 +876,7 @@ impl Window {
         // The first glyph through FreeType and the rasteriser cost 38 ms on Vita3K's frame 0, against under 1 ms for
         // the next (message-text-8), so a few glyphs go through at boot and the atlas starts empty again.
         typesetter
-            .prepare(WARM_CODES, WARM_CODES.len())
+            .prepare(WARM_CODES.map(|code| (code, false)), WARM_CODES.len())
             .map_err(|error| format!("font warm-up: {error:?}"))?;
         typesetter.atlas.clear();
         let mut atlas = || {
@@ -840,8 +1033,9 @@ impl Window {
                 .message_utf16(index)
                 .ok_or_else(|| format!("message {index} is not in the table"))?;
             codes.extend(items(&units).0.into_iter().filter_map(|item| match item {
-                Item::Char(code) => Some(code),
-                Item::Newline | Item::Pause => None,
+                Item::Char(code) => Some((code, false)),
+                Item::Reading(code) => Some((code, true)),
+                Item::Newline | Item::Pause | Item::Italic(_) | Item::Ruby => None,
             }));
         }
         let done = self
@@ -1094,6 +1288,21 @@ fn push_edged(out: &mut Vec<Quad>, glyph: &Quad, fill: [f32; 4], edge: [f32; 4],
     }
 }
 
+/// The PC's italic: `tan 15°`, the shear its glyph draw puts in the world matrix (`0x513c87`, research/italics.md).
+const SLANT: f32 = 0.267_949_2;
+
+/// Leans a glyph quad's corners 15 degrees forward about its bottom edge, as the PC's world matrix does: each corner
+/// moves right by `tan 15°` times its height above the bottom. The bitmap is the upright one.
+fn slant(corners: &mut [[f32; 2]; 4]) {
+    let bottom = corners
+        .iter()
+        .map(|corner| corner[1])
+        .fold(f32::MIN, f32::max);
+    for corner in corners {
+        corner[0] = SLANT.mul_add(bottom - corner[1], corner[0]);
+    }
+}
+
 /// A line of text centred in a box with a black edge: a screen's richtext.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
@@ -1291,10 +1500,9 @@ const fn to_f32_signed(value: i32) -> f32 {
     value as f32
 }
 
-/// Reads a message's UTF-16 text into items: printable characters and paragraph breaks.
+/// Reads a message's UTF-16 text into items: printable characters, paragraph breaks, italic runs and ruby readings.
 ///
-/// Ruby readings, voice
-/// names and style codes are skipped; their count is returned so a caller can log what the layout does not draw.
+/// Voice names and other codes are skipped; their count is returned so a caller can log what the layout does not draw.
 #[must_use]
 pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
     let mut out = Vec::new();
@@ -1307,6 +1515,8 @@ pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
             0x07 => match chars.next() {
                 Some(0x04) => out.push(Item::Newline),
                 Some(0x06) => out.push(Item::Pause),
+                Some(0x0F) => out.push(Item::Italic(true)),
+                Some(0x10) => out.push(Item::Italic(false)),
                 // Voice: a name up to the next NUL.
                 Some(0x08) => {
                     skipped += 1;
@@ -1316,16 +1526,16 @@ pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
                         }
                     }
                 }
-                // Ruby: base text up to `\n`, then the reading up to NUL. The base is drawn.
+                // Ruby: base text up to `\n`, then the reading up to NUL.
                 Some(0x01) => {
-                    skipped += 1;
+                    out.push(Item::Ruby);
                     let mut reading = false;
                     for code in chars.by_ref() {
                         match code {
                             0 => break,
                             0x0A => reading = true,
-                            code if !reading => out.push(Item::Char(code)),
-                            _ => {}
+                            code if reading => out.push(Item::Reading(code)),
+                            code => out.push(Item::Char(code)),
                         }
                     }
                 }
@@ -1394,14 +1604,16 @@ impl BacklogText {
         let mut kept = Vec::new();
         for item in page {
             match item {
-                Item::Char(_) => {
+                Item::Char(_) | Item::Reading(_) => {
                     if (records.0..records.1).contains(&letters) {
                         kept.push(item);
                     }
                     letters += 1;
                 }
                 Item::Newline if letters > records.0 && letters < records.1 => kept.push(item),
-                Item::Newline | Item::Pause => {}
+                Item::Ruby if (records.0..records.1).contains(&letters) => kept.push(item),
+                Item::Italic(_) => kept.push(item),
+                Item::Newline | Item::Pause | Item::Ruby => {}
             }
         }
         Ok(Self {
@@ -1795,6 +2007,146 @@ mod tests {
         );
     }
 
+    /// `07 01 base \n reading \0` around made-up text.
+    fn ruby(base: &str, reading: &str) -> Vec<Item> {
+        let mut items = vec![Item::Ruby];
+        items.extend(chars(base));
+        items.extend(reading.chars().map(|c| Item::Reading(u32::from(c))));
+        items
+    }
+
+    /// Base characters 10 px, reading characters 4 px.
+    fn ruby_width(_: u32, reading: bool) -> i32 {
+        if reading { 4 } else { 10 }
+    }
+
+    const RUBY_FRAME: Frame = Frame {
+        left: 0,
+        top: 0,
+        height: 200,
+        wrap: 1000,
+        line_height: 20,
+    };
+
+    fn readings(placed: &[Placed]) -> Vec<(char, [i32; 4])> {
+        placed
+            .iter()
+            .filter(|place| place.ruby)
+            .map(|place| (char::from_u32(place.code).unwrap_or('?'), place.pen))
+            .collect()
+    }
+
+    #[test]
+    fn a_message_reads_its_ruby_base_then_its_reading() {
+        let units: Vec<u16> = "q\u{7}\u{1}ab\nr\0z\0".encode_utf16().collect();
+        let mut expected = chars("q");
+        expected.extend(ruby("ab", "r"));
+        expected.extend(chars("z"));
+        assert_eq!(items(&units), (expected, 0));
+    }
+
+    /// One reading token is centred over its base, at the line's top, after the line's base characters; no line moves.
+    #[test]
+    fn a_reading_sits_centred_in_the_room_above_its_base_and_moves_no_line() {
+        let mut with_ruby = chars("x ");
+        with_ruby.extend(ruby("ab", "r"));
+        with_ruby.extend(chars(" y"));
+        with_ruby.push(Item::Newline);
+        with_ruby.extend(chars("z"));
+        let placed = layout(&with_ruby, RUBY_FRAME, Align::Top, ruby_width);
+        let mut plain = chars("x ab y");
+        plain.push(Item::Newline);
+        plain.extend(chars("z"));
+        let plain = layout(&plain, RUBY_FRAME, Align::Top, ruby_width);
+        let bases: Vec<Placed> = placed.iter().copied().filter(|place| !place.ruby).collect();
+        assert_eq!(bases, plain);
+        // Base "ab" spans 20..40: a gap of 16, half of it before the reading. The line's top is 10 above the pen top.
+        assert_eq!(readings(&placed), [('r', [28, 0, 32, 10])]);
+        assert!(placed[6].ruby && placed[7].code == u32::from('z'));
+    }
+
+    /// Reading tokens spread over the base with a gap between them and half a gap at each end, each start truncated;
+    /// a reading wider than its base starts at the base's left.
+    #[test]
+    fn reading_tokens_spread_over_their_base_or_run_past_it() {
+        let mut spread = chars("x ");
+        spread.extend(ruby("ab", "r s"));
+        let lefts: Vec<i32> = readings(&layout(&spread, RUBY_FRAME, Align::Top, ruby_width))
+            .iter()
+            .map(|(_, pen)| pen[0])
+            .collect();
+        // B 20, R 12 over 3 tokens: g 8/3, starts 21.33, 28, 34.67.
+        assert_eq!(lefts, [21, 28, 34]);
+        let mut wide = chars("x ");
+        wide.extend(ruby("a", "rstu"));
+        let pens: Vec<[i32; 4]> = readings(&layout(&wide, RUBY_FRAME, Align::Top, ruby_width))
+            .iter()
+            .map(|(_, pen)| pen[0..2].try_into().unwrap_or([0; 2]))
+            .map(|[left, top]| [left, top, 0, 0])
+            .collect();
+        assert_eq!(
+            pens.iter().map(|pen| pen[0]).collect::<Vec<_>>(),
+            [20, 24, 28, 32]
+        );
+    }
+
+    /// A base broken over two lines takes its reading's tokens to each line by width share, and each line's part sits
+    /// at that line's top.
+    #[test]
+    fn a_reading_splits_over_its_base_lines_by_width_share() {
+        let frame = Frame {
+            wrap: 25,
+            ..RUBY_FRAME
+        };
+        let placed = layout(&ruby("aa bb", "rr ss"), frame, Align::Top, ruby_width);
+        // Line 1 "aa " spans 0..35 (slack 5 after "aa"), line 2 "bb" 0..20: shares 35/55 and 20/55. "rr" and " "
+        // (12 of 20) stay on line 1, spread by 11.5; "ss" goes to line 2, spread by 12.
+        assert_eq!(
+            readings(&placed),
+            [
+                ('r', [5, 0, 9, 10]),
+                ('r', [9, 0, 13, 10]),
+                (' ', [25, 0, 29, 10]),
+                ('s', [6, 30, 10, 40]),
+                ('s', [10, 30, 14, 40]),
+            ]
+        );
+    }
+
+    /// A reading is measured and drawn at half the page's text size; the base keeps the page's.
+    #[test]
+    fn a_reading_is_drawn_at_half_the_text_size() {
+        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
+            eprintln!("skipped: set MARIE_GLYPH_FONT to lay a reading out");
+            return;
+        };
+        let font = std::fs::read(font).expect("the font reads");
+        let mut typesetter = Typesetter::new(font.into(), LAYOUT_PPEM, DRAW_PPEM, ATLAS_SIZE)
+            .expect("the font opens");
+        let records = typesetter
+            .page(&ruby("ab", "r"), MESSAGE, Align::Top)
+            .expect("a page");
+        let ruby = typesetter.ruby_sizes(typesetter.sizes);
+        assert_eq!(ruby.layout_ppem, FONT_SIZE / 2 * 5 / 4);
+        let sizes: Vec<u32> = records.iter().map(|record| record.draw_ppem).collect();
+        assert_eq!(sizes, [DRAW_PPEM, DRAW_PPEM, ruby.draw_ppem]);
+        assert_eq!(
+            typesetter
+                .prepare([(u32::from('s'), true)], 1)
+                .expect("a raster"),
+            1
+        );
+        assert!(
+            typesetter
+                .atlas
+                .get(glyph::Key {
+                    code: u32::from('s'),
+                    ppem: ruby.draw_ppem
+                })
+                .is_some()
+        );
+    }
+
     #[test]
     fn a_wrapped_line_spreads_its_slack_between_tokens_and_the_last_line_does_not() {
         let frame = Frame {
@@ -1804,7 +2156,7 @@ mod tests {
             wrap: 25,
             line_height: 2,
         };
-        let placed = layout(&chars("aa bb cc"), frame, Align::Top, |_| 4);
+        let placed = layout(&chars("aa bb cc"), frame, Align::Top, |_, _| 4);
         let lefts: Vec<[i32; 2]> = placed.iter().map(|p| [p.pen[0], p.pen[1]]).collect();
         // Line 1 "aa bb " natural 20 (trailing space aside): slack 5 over 3 gaps = 1 each.
         assert_eq!(
@@ -1823,6 +2175,60 @@ mod tests {
     }
 
     #[test]
+    fn an_italic_run_keeps_its_advances_and_wrap_and_only_its_glyphs_lean() {
+        let frame = Frame {
+            left: 0,
+            top: -1,
+            height: 100,
+            wrap: 25,
+            line_height: 2,
+        };
+        let units: Vec<u16> = "aa \u{7}\u{f}bb cc\u{7}\u{10} dd".encode_utf16().collect();
+        let (with_codes, _) = items(&units);
+        let italic = layout(&with_codes, frame, Align::Top, |_, _| 4);
+        let upright = layout(&chars("aa bb cc dd"), frame, Align::Top, |_, _| 4);
+        let pens = |placed: &[Placed]| placed.iter().map(|p| p.pen).collect::<Vec<_>>();
+        assert_eq!(pens(&italic), pens(&upright));
+        let leaning: String = italic
+            .iter()
+            .map(|p| if p.italic { 'i' } else { '-' })
+            .collect();
+        assert_eq!(leaning, "---iiiii---");
+    }
+
+    #[test]
+    fn a_slanted_glyph_leans_15_degrees_about_its_own_bottom_and_its_edge_copies_alike() {
+        let mut corners = crate::rect(10.0, 20.0, 14.0, 30.0);
+        slant(&mut corners);
+        let lean = 10.0 * 0.267_949_2;
+        let expected = [
+            [10.0 + lean, 20.0],
+            [10.0, 30.0],
+            [14.0 + lean, 20.0],
+            [14.0, 30.0],
+        ];
+        for (corner, expected) in corners.iter().zip(expected) {
+            assert!(
+                (corner[0] - expected[0]).abs() < 1e-4
+                    && corner[1].to_bits() == expected[1].to_bits()
+            );
+        }
+        let glyph = Quad {
+            source: Source::Texture(TextureId(0)),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            corners,
+            colour: [1.0; 4],
+            program: Program::Texture,
+            blend: Blend::Alpha,
+            pc_texels: None,
+        };
+        for copy in edged(&[glyph], [1.0; 4], [0.0; 4], DISPLAY_SCALE) {
+            let [top_left, bottom_left, ..] = copy.corners;
+            assert!((top_left[0] - bottom_left[0] - lean).abs() < 1e-4);
+        }
+    }
+
+    #[test]
     fn an_empty_paragraph_leaves_no_blank_line() {
         let frame = Frame {
             left: 0,
@@ -1835,7 +2241,7 @@ mod tests {
         items.extend([Item::Newline, Item::Newline]);
         items.extend(chars("b"));
         items.push(Item::Newline);
-        let tops: Vec<i32> = layout(&items, frame, Align::Top, |_| 4)
+        let tops: Vec<i32> = layout(&items, frame, Align::Top, |_, _| 4)
             .iter()
             .map(|p| p.pen[1])
             .collect();
@@ -1852,7 +2258,7 @@ mod tests {
             line_height: 2,
         };
         let starts = |text: &str| -> Vec<usize> {
-            let placed = layout(&chars(text), frame, Align::Top, |_| 4);
+            let placed = layout(&chars(text), frame, Align::Top, |_, _| 4);
             (0..placed.len())
                 .filter(|&i| i == 0 || placed[i].pen[1] != placed[i - 1].pen[1])
                 .collect()
@@ -1903,7 +2309,7 @@ mod tests {
         let items = chars("a");
         let two_lines = [items.clone(), vec![Item::Newline], items].concat();
         let tops = |align| -> Vec<i32> {
-            layout(&two_lines, MESSAGE, align, |_| 10)
+            layout(&two_lines, MESSAGE, align, |_, _| 10)
                 .iter()
                 .map(|p| p.pen[1])
                 .collect()

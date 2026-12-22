@@ -5,7 +5,8 @@
 //! A speaker's name comes from the exec's data strings, not the message table, so every non-ASCII character of every
 //! data string is added to each window: an upper bound on any window's names. Then the worst window's glyphs, names
 //! included, are packed at the backlog's draw size into a 512 and a 1024 atlas, and each atlas's filled rows are
-//! printed. Counts and sizes only, never game text.
+//! printed. Ruby readings are drawn at half size, so their characters are counted apart, per message (a page's bound)
+//! and per window, and the worst window's readings are packed with it. Counts and sizes only, never game text.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -22,35 +23,37 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
         Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
     let font: Arc<[u8]> = archives.read(scene::text::FONT)?.into();
 
+    let mut readings: Vec<BTreeSet<u32>> = Vec::new();
     let messages: Vec<BTreeSet<u32>> = (0..exec.message_index.len())
         .map(|index| {
             let index = u32::try_from(index).unwrap_or(u32::MAX);
             let units = exec.message_utf16(index).unwrap_or_default();
-            items(&units)
-                .0
+            let items = items(&units).0;
+            readings.push(
+                items
+                    .iter()
+                    .filter_map(|item| match *item {
+                        Item::Reading(code) => Some(code),
+                        _ => None,
+                    })
+                    .collect(),
+            );
+            items
                 .into_iter()
                 .filter_map(|item| match item {
                     Item::Char(code) => Some(code),
-                    Item::Newline | Item::Pause => None,
+                    Item::Newline
+                    | Item::Pause
+                    | Item::Italic(_)
+                    | Item::Ruby
+                    | Item::Reading(_) => None,
                 })
                 .collect()
         })
         .collect();
     let names = data_string_chars(&exec);
 
-    let mut worst = BTreeSet::new();
-    let mut worst_start = 0;
-    for start in 0..messages.len().saturating_sub(WINDOW - 1) {
-        let window: BTreeSet<u32> = messages[start..start + WINDOW]
-            .iter()
-            .flatten()
-            .copied()
-            .collect();
-        if window.len() > worst.len() {
-            worst = window;
-            worst_start = start;
-        }
-    }
+    let (mut worst, worst_start) = worst_window(&messages);
     let whole: BTreeSet<u32> = messages.iter().flatten().copied().collect();
     println!("messages: {}", messages.len());
     println!("distinct characters, whole message table: {}", whole.len());
@@ -82,11 +85,14 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
     );
     worst.extend(&names);
     println!("worst window with names' bound: {}", worst.len());
+    let worst_readings = print_readings(&readings);
 
     for size in [512, 1024] {
         let mut typesetter = Typesetter::new(Arc::clone(&font), LAYOUT_PPEM, DRAW_PPEM, size)
             .map_err(|error| format!("font: {error:?}"))?;
-        let chars: Vec<Item> = worst.iter().map(|&code| Item::Char(code)).collect();
+        let mut chars: Vec<Item> = worst.iter().map(|&code| Item::Char(code)).collect();
+        chars.extend([Item::Ruby, Item::Char(u32::from('M'))]);
+        chars.extend(worst_readings.iter().map(|&code| Item::Reading(code)));
         let frame = Frame {
             left: 0,
             top: 0,
@@ -115,6 +121,36 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Prints how many distinct reading characters one message and the worst window need, and returns that window's.
+fn print_readings(readings: &[BTreeSet<u32>]) -> BTreeSet<u32> {
+    let most_in_one = readings.iter().map(BTreeSet::len).max().unwrap_or(0);
+    let (worst_readings, worst_readings_start) = worst_window(readings);
+    println!("ruby reading characters at half size, most in one message: {most_in_one}");
+    println!(
+        "ruby reading characters at half size, worst {WINDOW} messages in a row: {}, from message {worst_readings_start}",
+        worst_readings.len()
+    );
+    worst_readings
+}
+
+/// The most distinct characters any [`WINDOW`] messages in a row hold, and the first of them.
+fn worst_window(messages: &[BTreeSet<u32>]) -> (BTreeSet<u32>, usize) {
+    let mut worst = BTreeSet::new();
+    let mut worst_start = 0;
+    for start in 0..messages.len().saturating_sub(WINDOW - 1) {
+        let window: BTreeSet<u32> = messages[start..start + WINDOW]
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        if window.len() > worst.len() {
+            worst = window;
+            worst_start = start;
+        }
+    }
+    (worst, worst_start)
 }
 
 fn data_string_chars(exec: &Exec) -> BTreeSet<u32> {
