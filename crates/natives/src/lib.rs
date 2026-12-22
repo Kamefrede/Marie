@@ -837,8 +837,11 @@ impl<'a> Natives<'a> {
 
     fn sound(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
         const TAKEN: [&str; 3] = ["src", "volume", "fade-time"];
-        for &(key, _) in attrs {
-            if !TAKEN.contains(&key) {
+        for &(key, value) in attrs {
+            // `loop='true'` is the play call's default (`0x6264e4`, row 44): every track loops. The exe holds no
+            // `fadetime` string, so the PC reads past the misspelling.
+            let read_past = (key == "loop" && value == "true") || key == "fadetime";
+            if !TAKEN.contains(&key) && !read_past {
                 self.count(Unknown::Tag(format!("sound {key}")), sink);
             }
         }

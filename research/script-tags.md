@@ -26,11 +26,12 @@ not what the value does, unless the column says so.
 | 12 | tag `imgblk` | 1 | dispatch `0x64bdfb` | counted, not taken | unknown | 13 |
 | 13 | `char src`, `char position` | 1 | `0x65e55b`, `0x65e16c` | the tag is counted ("char without na or ex") | one character not shown | 91 |
 | 14 | `cg time`, `layer time` without a unit (`0.5`, `1`, `100`) | 3, 160 | `0x64e63e`, `0x659a43`: the seconds reader `0x655dd0` | fixed (script-fixes): read as seconds; was ms, so `0.5` read as 0 | none now | 84 |
-| 15 | `sound loop=true` | 3 | `0x6264e5` | counted | none: marie loops every track as the PC (row 44) | - |
+| 15 | `sound loop=true` | 3 | `0x6264e5` | read past (script-fixes-22): the play call's default, every track loops | none: marie loops every track as the PC (row 44) | - |
 | 16 | `cg msg-hide` (`false` 69, `flase` 1) | 70 | `0x64c3c8`: the reader `0x64e5d0` takes only `true` (`_wcsicmp`) as true, a blank value as the default true | fixed (layer-camera-20): was a hide unless `0`, so all 70 hid the window | none now (was a 300 ms hide and a late change) | 99 |
 
 Same on both sides: `layer` misspellings `acel` 2, `canter` 1, `oapcity` 1, `opacoty` 1, `opacty` 1, `scle` 1, and `sound
-fadetime` 1 are absent from the exe, so the PC ignores them; marie counts them and ignores them too.
+fadetime` 1 are absent from the exe, so the PC ignores them; marie counts the `layer` ones and ignores them too, and
+reads past `sound fadetime` without counting (script-fixes-22).
 
 ## Read the same way (attribute, strings)
 
@@ -98,11 +99,11 @@ switch read (`0x64af30`) unless marked.
 | `<layer char-src>` | 10 | 4 | 3 | - | taken since script-fixes-21 | 86 |
 | messages 158-162 | 6 each | 4 | 4 | 158 a two-letter character id, 159 and 160 1-3, 161 500-2000 (ms), 162 none | unknown, sent as a set of five | 94 |
 | messages 104, 105 | 4, 2 | 2, 1 | 2, 1 | 104 `a3` 0/1, 105 `a3` 0/15 | unknown | 95 |
-| `<sound loop>` | 4 | 4 | 4 | - | none: marie loops every track as the PC (row 44) | - |
+| `<sound loop>` | 4 | 4 | 4 | - | none: marie loops every track as the PC (row 44); read past since script-fixes-22 (sweep: 0) | - |
 | `<layer mask-src>` | 3 | 3 | 3 | - | an even fade where the PC masks | 86 |
 | `shake shakeloop`, `shake stop` | 2 each | 2 | 2 | - | a screen shake that should keep going | 13 |
 | `<char src position>`, `char pl=ro` | 1 each | 1 | 1 | - | one character not shown (same tag) | 91 |
-| misspelt attributes (`acel`, `canter`, `oapcity`, `opacoty`, `opacty`, `scle`, `sound fadetime`) | 1-2 each | 1 each | all | - | none: the PC ignores them too | - |
+| misspelt attributes (`acel`, `canter`, `oapcity`, `opacoty`, `opacty`, `scle`; `sound fadetime` read past since script-fixes-22) | 1-2 each | 1 each | all | - | none: the PC ignores them too | - |
 | message 250 | 495 | 495 | 478 | `a4` the label's own name; PC stores and looks it up (`0x6202e0`) | none on the spot; likely the scene record the Extra menu or a jump reads | 96 |
 | `out_debug` | 998 | 503 | 478 | - | none (debug output) | - |
 | system screens: messages 102, 103, 108, 109, 210, 500, 32768-32772; natives `System_TakeScreen` 10, `System_ChangeScreen` 5, `System_Await` 3, `FrameLayer_GetItem` 3, `FrameLayer_SetVisible` 3, `toaddr` 2 | 1-11 each | 1-5 | 0 | 500 sent with `a3` 0-5 from `main`; 32768+ with a screen handle | title, save/load and Extra screens; none in a story label | 14, 97 |

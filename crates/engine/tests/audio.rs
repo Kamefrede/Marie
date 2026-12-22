@@ -614,3 +614,32 @@ fn a_load_of_a_save_with_no_music_sends_the_music_nothing() {
         .collect();
     assert!(music.is_empty(), "{music:?}");
 }
+
+/// `<sound loop='true'>` is the play call's default (`0x6264e4`: every track loops) and `fadetime` a misspelling the exe
+/// holds no string for: both start the track as a bare `<sound src volume>` does, and neither counts as unread.
+#[test]
+fn a_sound_loop_and_a_misspelt_fadetime_play_the_track_as_without_them() {
+    for second in [
+        "<sound src='b2' volume='1' loop='true'>",
+        "<sound src='b2' volume='1' fadetime='3'>",
+        "<sound src='b2' volume='1' fade-time='2' loop='true'>",
+    ] {
+        let exec = exec_with("<sound src='b1'>", second);
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        while engine.audio.len() < 2 {
+            engine
+                .step(&mut Sounds::default(), &mut NoPictures)
+                .unwrap();
+            assert!(engine.frame < 60, "no second <sound> reached");
+        }
+        let Audio::Music { src, volume, .. } = &engine.audio[1] else {
+            panic!("{second}: {:?}", engine.audio[1]);
+        };
+        assert_eq!(
+            (src.as_deref(), *volume),
+            (Some("b2"), Some(1.0)),
+            "{second}"
+        );
+        assert!(engine.natives.unknown.is_empty(), "{second}");
+    }
+}
