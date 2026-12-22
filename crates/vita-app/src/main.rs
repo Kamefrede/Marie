@@ -1826,6 +1826,12 @@ mod vita {
             Ok(table) => engine.run.translation = table,
             Err(error) => engine.run.missing.push((0, error)),
         }
+        match read(&loader.vfs, audio::system_se::INI) {
+            Ok(ini) => {
+                engine.run.characters = engine::config::characters(&String::from_utf8_lossy(&ini))
+            }
+            Err(error) => engine.run.missing.push((0, error)),
+        }
         if engine.load_system(&mut saves::dir::Dir::new(SAVES))? {
             load_global(&mut engine)?;
         }

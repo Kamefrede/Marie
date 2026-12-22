@@ -991,6 +991,11 @@ pub struct Run {
     pub late_starts: Vec<LateStart>,
     /// Layer and character commands applied late: frame applied, what, frames late.
     pub late_layers: Vec<(u64, String, u64)>,
+    /// `malie.ini [CONFIG] CHARA<nn>`'s codes ([`config::characters`]), the voice boxes' characters: set by the
+    /// platform before the first step. Empty: every voice sounds.
+    pub characters: Vec<String>,
+    /// The character of the voice last started, whose box sets the voice lane's volume.
+    pub(crate) voice_character: Option<usize>,
     /// The system file as last read or written, its sections this build does not know kept.
     pub(crate) system: saves::system::System,
     /// A save, a scenario's end or the title's opening asks the next [`Engine::file_io`] to write the system file.
@@ -1470,8 +1475,10 @@ impl<'a> Engine<'a> {
                 .map_err(|error| format!("system file global {name}: {error}"))?;
         }
         self.run.system = system;
-        self.audio
-            .push(Audio::Volumes(config::volumes(&self.run.system)));
+        self.audio.push(Audio::Volumes(config::volumes(
+            &self.run.system,
+            self.run.voice_character,
+        )));
         Ok(false)
     }
 
@@ -1486,9 +1493,11 @@ impl<'a> Engine<'a> {
     pub fn set_config(&mut self, key: &str, value: String) {
         config::set(&mut self.run.system, key, value);
         self.run.system_due = true;
-        if key.starts_with("Sound/") {
-            self.audio
-                .push(Audio::Volumes(config::volumes(&self.run.system)));
+        if key.starts_with("Sound/") || key.starts_with("Voice/") {
+            self.audio.push(Audio::Volumes(config::volumes(
+                &self.run.system,
+                self.run.voice_character,
+            )));
         }
     }
 
@@ -3803,8 +3812,14 @@ impl<'a> Engine<'a> {
             volume,
             fade,
         });
-        if matches!(audio, Audio::Voice { .. }) {
+        if let Audio::Voice { name } = &audio {
             self.voice_uncut = true;
+            let character = config::character(&self.run.characters, name);
+            let volumes = config::volumes(&self.run.system, character);
+            if volumes != config::volumes(&self.run.system, self.run.voice_character) {
+                self.audio.push(Audio::Volumes(volumes));
+            }
+            self.run.voice_character = character;
         }
         self.audio.push(audio);
     }

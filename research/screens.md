@@ -841,8 +841,15 @@ not from a script global.
 | `g_cv<nn>` | read only by the voice page (`0x580421`), values 1 and 2 branch to two ways of drawing box `nn`: it gates how the box shows, not whether the voice sounds | `0x58044d`-`0x58046e` |
 | `malie.ini [CONFIG] CHARA<nn>` | one value each, a two-letter code, the last `others` (shapes only; values not copied) | a Wine run's `malie.ini` (27 entries in that copy; data4's is said to name 22, unchecked here) |
 
-Not read: whether a box turned off mutes the voice at play (`0x6277d0` with the key), or sets the character's volume to 0;
-`0x629380` counts the characters. Built: no; marie reads no `malie.ini` today, so the codes have no path into the engine.
+A box off at play (dialog-22): `0x6277d0(key, ...)` stops the slot's last voice over 300 ms (`0x627850`), opens the file and hands the key to the
+mixer (`0x64a970`). The mixer's tick (`0x64a7d0`) sets the buffer to `play volume * f(key) / 100`, with `f` the callback `0x626ac0`
+(set at `0x53e7b0`): `f` is 0 when the key's mute flag (`0x629790`, the `Sound` entry's flag) is set, else `0x629770(key)` (the
+character's own volume, data4's `[SOUNDDEFAULTVOLUME] CHARA<nn>`, 80) times cfg 2 (the voice slider) / 100 times cfg 8 (the master) / 100.
+So a box turned off plays its voice **silent, not stopped**: the voice still sounds, auto still waits for it, and a voice sounding now goes
+quiet at the next tick. The voice page draws a box on when the flag is clear (`0x580463`). The same tick answers row 47: the master
+multiplies every lane linearly, and a slider's move reaches a playing buffer at its next tick. Ours: `engine::config::volumes` with the
+voice's character; the platforms read `data/system/malie.ini`'s `[CONFIG] CHARA<nn>` at boot (the Vita's pack already carries the file
+for the system sounds). Test: audio.rs `a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_quiet`.
 
 ## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
 

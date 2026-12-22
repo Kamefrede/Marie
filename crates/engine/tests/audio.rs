@@ -693,6 +693,68 @@ fn with_voice_cut_off_the_click_leaves_the_voice_playing() {
     );
 }
 
+/// A voice's character box on Config's voice page: off, that character's voice plays silent, as the PC's mixer gives it
+/// volume 0 at each tick (`0x626ac0`), so the voice sounding now goes quiet at once and still counts as sounding for
+/// auto's wait; on again, it is heard at the voice's 72. Another character's voice is not touched.
+#[test]
+fn a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_quiet() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.run.characters = vec!["aa".into(), "bb".into(), "others".into()];
+    engine.set_config("Voice/CHARA01", "FALSE".to_owned());
+    engine.audio.clear();
+    let mut sounds = Sounds::default();
+    for _ in 0..10 {
+        engine.step(&mut sounds, &mut NoPictures).unwrap();
+    }
+    assert_eq!(
+        engine.audio.last(),
+        Some(&Audio::Voice { name: "v1".into() })
+    );
+    assert!(
+        !engine
+            .audio
+            .iter()
+            .any(|audio| matches!(audio, Audio::Volumes(_))),
+        "`v1` has no `v_` code: it is `others`, whose box is on, so the volumes stand"
+    );
+
+    let rate = 1_000;
+    let mono = codec::Pcm { rate, channels: 1 };
+    let (mut feeder, mut mixer) = audio::mixer(rate, Vec::new(), audio::Volumes::PC);
+    let voice = audio::Channel::Voice;
+    feeder.start(voice);
+    feeder.push(voice, mono, &[10_000; 64]).unwrap();
+    feeder.play(voice);
+    let mut out = vec![0_i16; 2];
+    mixer.mix(&mut out);
+    let heard = (10_000.0 * audio::pc_gain(72.0)).round();
+    assert_eq!(f32::from(out[0]), heard);
+
+    engine.audio.clear();
+    engine.set_config("Voice/CHARA03", "FALSE".to_owned());
+    let [Audio::Volumes(off)] = engine.audio[..] else {
+        panic!("one volumes command: {:?}", engine.audio);
+    };
+    assert_eq!(off.voice, 0.0);
+    assert_eq!(off.system_voice, 72.0, "the system voice is no character's");
+    feeder.set_volumes(off);
+    mixer.mix(&mut out);
+    assert_eq!(out[0], 0, "the voice sounding now went quiet at once");
+    assert!(feeder.sounds(voice), "it still plays, so auto waits for it");
+
+    engine.audio.clear();
+    engine.set_config("Voice/CHARA03", "TRUE".to_owned());
+    let [Audio::Volumes(on)] = engine.audio[..] else {
+        panic!("one volumes command: {:?}", engine.audio);
+    };
+    assert_eq!(on, audio::Volumes::PC);
+    feeder.set_volumes(on);
+    mixer.mix(&mut out);
+    assert_eq!(f32::from(out[0]), heard);
+}
+
 /// Config's sound sliders change what sounds now: music playing as a slider moves is heard at the new volume at once, a
 /// sound started later plays at it too, and the volumes stand at the next boot from the system file.
 #[test]
@@ -706,7 +768,7 @@ fn a_volume_slider_changes_what_plays_now_and_stands_after_a_restart() {
         "no system file: the mixer's own fresh-install volumes stand"
     );
     assert_eq!(
-        engine::config::volumes(&saves::system::System::default()),
+        engine::config::volumes(&saves::system::System::default(), None),
         audio::Volumes::PC,
         "the sliders' defaults are the mixer's fresh-install volumes"
     );

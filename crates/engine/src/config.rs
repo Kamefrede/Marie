@@ -38,8 +38,8 @@ const DEFAULTS: [(&str, &str); 25] = [
 
 /// The voice page's boxes with a character, `chara01_chk` on.
 ///
-/// data4's `malie.ini [CONFIG]` names 22, and the PC draws only those (dialog-19's run). The PC keeps each in a script global `g_cv<nn>` whose values are unread; ours are on
-/// until the player turns them off.
+/// data4's `malie.ini [CONFIG]` names 22, and the PC draws only those (dialog-19's run). The PC keeps each as the mute flag of the
+/// character's `Sound` entry (`0x6293e0`, a box shows on when it is clear, `0x58045e`); ours are on until the player turns them off.
 pub const CHARAS: [&str; 22] = [
     "Voice/CHARA01",
     "Voice/CHARA02",
@@ -65,12 +65,17 @@ pub const CHARAS: [&str; 22] = [
     "Voice/CHARA22",
 ];
 
-/// The mixer's kind volumes from the sound page: each lane's slider times the master's.
+/// A character's own voice volume: data4's `malie.ini [SOUNDDEFAULTVOLUME] CHARA<nn>`, 80 for each, with no slider in
+/// this Config. With the voice's 90 it gives the measured fresh-install voice of 72 (row 47).
+pub const CHARACTER_VOLUME: f32 = 80.0;
+
+/// The mixer's kind volumes from the sound page, for a voice of `character` (an index into [`characters`]).
 ///
-/// The PC's `v = play volume * kind volume / 100` (`0x64a7d0`). The voice also takes a character's 80, the measured fresh-install
-/// voice of 72 (row 47); the system voice takes the voice's. **Assumed**: the master scales each lane linearly.
+/// The PC's kind volume (`0x626ac0`, the mixer's callback each tick, `0x64a7d0`) is the lane's slider times the
+/// master's over 100, linear; a voice's lane is its character's volume times the voice slider's over 100, and 0 while
+/// the character's box is off: the voice still plays, silent. The system voice takes the voice's, its character unread.
 #[must_use]
-pub fn volumes(system: &System) -> audio::Volumes {
+pub fn volumes(system: &System, character: Option<usize>) -> audio::Volumes {
     #[expect(
         clippy::cast_precision_loss,
         reason = "a slider's value is at most 100"
@@ -78,14 +83,62 @@ pub fn volumes(system: &System) -> audio::Volumes {
     let lane = |key| {
         int(system, key).min(100) as f32 * int(system, "Sound/Master").min(100) as f32 / 100.0
     };
-    let voice = lane("Sound/Voice") * 0.8;
+    let voice = lane("Sound/Voice") * CHARACTER_VOLUME / 100.0;
+    let muted = character
+        .and_then(|index| CHARAS.get(index))
+        .is_some_and(|key| !flag(system, key));
     audio::Volumes {
         bgm: lane("Sound/BGM"),
         se: lane("Sound/SE"),
-        voice,
+        voice: if muted { 0.0 } else { voice },
         system_voice: voice,
         system_se: lane("Sound/SystemSE"),
     }
+}
+
+/// The character codes of `malie.ini [CONFIG] CHARA<nn>`, in the file's order; the last is the PC's `others`.
+#[must_use]
+pub fn characters(ini: &str) -> Vec<String> {
+    let mut in_section = false;
+    let mut codes = Vec::new();
+    for line in ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = line.eq_ignore_ascii_case("[CONFIG]");
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let number = name.trim().get(5..).unwrap_or("");
+        let chara = name
+            .trim()
+            .get(..5)
+            .is_some_and(|head| head.eq_ignore_ascii_case("CHARA"));
+        if in_section
+            && chara
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            codes.push(value.trim().to_owned());
+        }
+    }
+    codes
+}
+
+/// The character voice `name` belongs to, as the PC's `0x627170` and `0x629350` find it: the letters after a leading
+/// `v_`, matched against `codes` without case (`_wcsicmp`), else the last code, `others`. `None` when `codes` is empty.
+#[must_use]
+pub fn character(codes: &[String], name: &str) -> Option<usize> {
+    let code = name.strip_prefix("v_").map_or("", |rest| {
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        &rest[..end]
+    });
+    codes
+        .iter()
+        .position(|each| each.eq_ignore_ascii_case(code))
+        .or_else(|| codes.len().checked_sub(1))
 }
 
 /// Item `key`'s value: the player's, else the default; an unknown key reads empty.
@@ -149,5 +202,18 @@ mod tests {
         assert!(!flag(&back, "VoiceCut"));
         assert_eq!(int(&back, "Sound/BGM"), 30);
         assert_eq!(back.config.len(), 2);
+    }
+
+    /// A voice's character is the letters after `v_` in its name, matched without case; an unknown or absent code is `others`.
+    #[test]
+    fn a_voice_finds_its_character_by_its_name() {
+        let ini = "[SYSTEM]\r\nCHARA01=zz\r\n[CONFIG]\r\nVoiceTest=x\r\nCHARA01=aa\r\nCHARA02 = BB\r\nCHARA03=others\r\n";
+        let codes = characters(ini);
+        assert_eq!(codes, ["aa", "BB", "others"]);
+        assert_eq!(character(&codes, "v_aa0001"), Some(0));
+        assert_eq!(character(&codes, "v_bb_0002"), Some(1));
+        assert_eq!(character(&codes, "v_cc0001"), Some(2));
+        assert_eq!(character(&codes, "aa0001"), Some(2));
+        assert_eq!(character(&[], "v_aa0001"), None);
     }
 }

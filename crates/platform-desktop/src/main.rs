@@ -1180,6 +1180,12 @@ fn start<'a>(
         Ok(table) => engine.run.translation = table,
         Err(error) => engine.run.missing.push((0, error)),
     }
+    match read(&loader.vfs, audio::system_se::INI) {
+        Ok(ini) => {
+            engine.run.characters = engine::config::characters(&String::from_utf8_lossy(&ini))
+        }
+        Err(error) => engine.run.missing.push((0, error)),
+    }
     if options.play {
         engine.run.mode = engine::Mode::Play;
     }
