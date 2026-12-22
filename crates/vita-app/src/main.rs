@@ -751,6 +751,13 @@ mod vita {
         }
 
         fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
+            // Every `<cg>` and `<layer>` asks: a picture that is no SVG takes the flat path at once, so its own load
+            // is requested on this call and not one decode round trip later.
+            let svg = picture::find(name, |path| self.vfs.lookup(path).is_some())
+                .is_some_and(|(_, kind)| kind == Kind::Svg);
+            if !svg {
+                return Ok(Some(Found::Flat));
+            }
             match self.poll(Job::StorySvg(name.to_owned())) {
                 None | Some(Slot::Loading) => Ok(None),
                 Some(Slot::Story(None)) => Ok(Some(Found::Flat)),

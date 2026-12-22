@@ -366,6 +366,20 @@ struct Story {
 }
 
 impl Story {
+    /// A layer drawn as placed on the page, its centre and position both at page point `centre`.
+    fn at(centre: [f32; 2]) -> Self {
+        Self {
+            base: None,
+            svg: None,
+            center: centre.map(Tween::constant),
+            position: centre.map(Tween::constant),
+            scale: Tween::constant(1.0),
+            rotate: Tween::constant(0.0),
+            opacity: Tween::constant(1.0),
+            leave: None,
+        }
+    }
+
     fn end(&self) -> Micros {
         let leave = self.leave.map(|leave| leave.start + leave.duration);
         [
@@ -485,6 +499,52 @@ impl Story {
             blend: gfx::Blend::Alpha,
             filter: None,
         })
+    }
+}
+
+/// The `<cg>` picture under every other layer. The PC draws a picture by one rule for `<cg>` and `<layer>`, so a story
+/// SVG draws each frame from the time it showed, as a story layer's does.
+enum Back {
+    Flat(Layer),
+    Svg(Box<Story>),
+}
+
+impl Back {
+    const fn flat(&self) -> Option<&Layer> {
+        match self {
+            Self::Flat(layer) => Some(layer),
+            Self::Svg(_) => None,
+        }
+    }
+
+    const fn flat_mut(&mut self) -> Option<&mut Layer> {
+        match self {
+            Self::Flat(layer) => Some(layer),
+            Self::Svg(_) => None,
+        }
+    }
+
+    /// What it draws at `time`, through `filter`.
+    fn layers(&self, time: Micros, filter: Option<gfx::Filter>) -> Vec<Layer> {
+        let mut layers = match self {
+            Self::Flat(layer) => vec![layer.clone()],
+            Self::Svg(story) => story.layers(time),
+        };
+        for layer in &mut layers {
+            layer.filter = filter;
+        }
+        layers
+    }
+
+    /// Every picture it may draw.
+    fn pictures(&self) -> impl Iterator<Item = &Layer> {
+        let svg = match self {
+            Self::Flat(_) => None,
+            Self::Svg(story) => story.svg.as_ref(),
+        };
+        self.flat()
+            .into_iter()
+            .chain(svg.into_iter().flat_map(|svg| svg.pictures.values()))
     }
 }
 
@@ -664,8 +724,7 @@ pub struct Engine<'a> {
     /// The open choice as drawn, with the option under the pointer.
     pub choice_screen: ChoiceScreen,
     pub changes: Vec<Change>,
-    /// The `<cg>` picture under every other layer.
-    back: Option<Layer>,
+    back: Option<Back>,
     /// The filters `MALIE_CGFILTER` and `MALIE_CHARFILTER` last set: on the `<cg>` picture and on each character.
     cg_filter: Option<gfx::Filter>,
     chara_filter: Option<gfx::Filter>,
@@ -1517,7 +1576,11 @@ impl<'a> Engine<'a> {
             }
             // A missing movie ends its wait at once.
             Stop::Wait(Wait::Movie) => {
-                let end = self.back.as_ref().and_then(Layer::movie_end);
+                let end = self
+                    .back
+                    .as_ref()
+                    .and_then(Back::flat)
+                    .and_then(Layer::movie_end);
                 self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
             }
             // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
@@ -1581,7 +1644,7 @@ impl<'a> Engine<'a> {
         if self.rest != Some(Wait::Movie) {
             return;
         }
-        if let Some(back) = &mut self.back {
+        if let Some(back) = self.back.as_mut().and_then(Back::flat_mut) {
             back.end_movie(frame_time(self.frame));
         }
         self.resume_at = Some(self.frame);
@@ -1807,7 +1870,7 @@ impl<'a> Engine<'a> {
                     if let Some(mask) = mask {
                         let _ = pictures.mask(mask);
                     }
-                    pictures.picture(src)
+                    back_source(src, 0, pictures).map(|_| None)
                 }
                 Command::Movie { src } => pictures.picture(src),
                 Command::Layer { src: Some(src), .. } => {
@@ -1891,6 +1954,7 @@ impl<'a> Engine<'a> {
         let tiles = self
             .back
             .iter()
+            .flat_map(Back::pictures)
             .chain(stories)
             .chain(charas)
             .chain(old)
@@ -2052,7 +2116,7 @@ impl<'a> Engine<'a> {
         let mut layers: Vec<Layer> = self
             .back
             .iter()
-            .cloned()
+            .flat_map(|back| back.layers(time, self.cg_filter))
             .chain(stories)
             .chain(charas)
             .collect();
@@ -2131,19 +2195,10 @@ impl<'a> Engine<'a> {
             }
         }
         let key = (id.clone(), parent.clone());
-        let story = self.stories.entry(key).or_insert_with(|| {
-            let centre = center.unwrap_or([0.0, 0.0]);
-            Story {
-                base: None,
-                svg: None,
-                center: centre.map(Tween::constant),
-                position: centre.map(Tween::constant),
-                scale: Tween::constant(1.0),
-                rotate: Tween::constant(0.0),
-                opacity: Tween::constant(1.0),
-                leave: None,
-            }
-        });
+        let story = self
+            .stories
+            .entry(key)
+            .or_insert_with(|| Story::at(center.unwrap_or([0.0, 0.0])));
         match shown {
             Some(Shown::Flat(layer)) => {
                 story.base = Some(layer);
@@ -2242,9 +2297,6 @@ impl<'a> Engine<'a> {
             }
         } else {
             self.cg_filter = filter;
-            if let Some(back) = &mut self.back {
-                back.filter = filter;
-            }
         }
     }
 
@@ -2392,32 +2444,28 @@ impl<'a> Engine<'a> {
     /// hides, `cg_apply` exits 8-80 ms after the hide's return plus the cg's `time`). The
     /// old screen and the window are captured at `time`, and the hiding window fades under that capture (mask-fix-13
     /// run 1: capture at frame 659, hide 666-670, sweep from 676). A movie's clock starts at `time`, before the hide:
-    /// the PC loads the new layer first and plays it under the old screen's capture (movie-frame-7, `mv_11`).
+    /// the PC loads the new layer first and plays it under the old screen's capture (movie-frame-7, `mv_11`). A movie
+    /// changes as a `<cg>` with no mask, time or hide.
     fn cg(
         &mut self,
-        src: &str,
-        mask: Option<&str>,
-        ms: u32,
-        hide: bool,
+        command: &Command,
         time: Micros,
+        sink: &mut impl Sink,
         pictures: &mut impl Pictures,
     ) -> bool {
-        let hide = hide && self.restoring == 0;
-        let layer = if src == "black" {
-            Ok(Some(Layer {
-                content: Content::fill([0, 0, 0, 255]),
-                scale: [1.0; 2],
-                turn: 0.0,
-                offset: [0.0, 0.0],
-                opacity: Tween::constant(1.0),
-                blend: gfx::Blend::Alpha,
-                filter: None,
-            }))
-        } else {
-            pictures.picture(src)
+        let (src, mask, ms, hide) = match command {
+            Command::Cg {
+                src,
+                mask,
+                ms,
+                hide,
+            } => (src, mask.as_deref(), *ms, *hide),
+            Command::Movie { src } => (src, None, 0, false),
+            _ => return true,
         };
-        let mut layer = match layer {
-            Ok(Some(layer)) => layer,
+        let hide = hide && self.restoring == 0;
+        let (mut back, sounds) = match back_source(src, time, pictures) {
+            Ok(Some(found)) => found,
             Ok(None) => return false,
             Err(error) => {
                 self.missing.push((self.frame, error));
@@ -2454,9 +2502,13 @@ impl<'a> Engine<'a> {
         let duration = Micros::from(ms) * 1000;
         self.scene
             .begin_overlap(frame_time(self.frame), start, duration, OVERLAP_SLOT, mask);
-        layer.start_movie(time);
-        layer.filter = self.cg_filter;
-        self.back = Some(layer);
+        if let Some(layer) = back.flat_mut() {
+            layer.start_movie(time);
+        }
+        self.back = Some(back);
+        for path in sounds {
+            self.play(Audio::Picture { path }, sink);
+        }
         self.charas.clear();
         self.exits.clear();
         if self.restoring > 0 {
@@ -2679,12 +2731,18 @@ impl<'a> Engine<'a> {
     }
 
     /// Shows movie `src` as the background, to play once; false while it loads.
-    fn movie(&mut self, src: &str, time: Micros, pictures: &mut impl Pictures) -> bool {
+    fn movie(
+        &mut self,
+        command: &Command,
+        time: Micros,
+        sink: &mut impl Sink,
+        pictures: &mut impl Pictures,
+    ) -> bool {
         let missing = self.missing.len();
-        let applied = self.cg(src, None, 0, false, time, pictures);
+        let applied = self.cg(command, time, sink, pictures);
         if applied
             && self.missing.len() == missing
-            && let Some(back) = &mut self.back
+            && let Some(back) = self.back.as_mut().and_then(Back::flat_mut)
         {
             back.play_once();
         }
@@ -2756,21 +2814,16 @@ impl<'a> Engine<'a> {
             Command::Layer { .. } => self.layer(&command, time, pictures, sink),
             Command::Effect { src } => self.effect(src, frame_time(self.frame)),
             Command::Char { .. } => self.chara(&command, time, pictures),
-            Command::Cg {
-                src,
-                mask,
-                ms,
-                hide,
-            } => {
+            Command::Cg { .. } => {
                 let changes = self.changes.len();
-                let applied = self.cg(src, mask.as_deref(), *ms, *hide, time, pictures);
+                let applied = self.cg(&command, time, sink, pictures);
                 if applied {
                     self.camera = Camera::default();
                 }
                 self.trace_sweep(changes, sink);
                 applied
             }
-            Command::Movie { src } => self.movie(src, time, pictures),
+            Command::Movie { .. } => self.movie(&command, time, sink, pictures),
             Command::Se { .. }
             | Command::SeStop { .. }
             | Command::Sound { .. }
@@ -2927,6 +2980,38 @@ fn story_source(
         },
         sounds,
     )))
+}
+
+/// `<cg>` picture `src` once it and every picture it names are resident, with the sounds a story SVG plays when it
+/// shows; a story SVG starts its clock at `time`.
+fn back_source(
+    src: &str,
+    time: Micros,
+    pictures: &mut impl Pictures,
+) -> Result<Option<(Back, Vec<String>)>, String> {
+    if src == "black" {
+        let black = Layer {
+            content: Content::fill([0, 0, 0, 255]),
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [0.0, 0.0],
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+            filter: None,
+        };
+        return Ok(Some((Back::Flat(black), Vec::new())));
+    }
+    let found = story_source(src, time, pictures)?.map(|shown| match shown {
+        Shown::Flat(layer) => (Back::Flat(layer), Vec::new()),
+        Shown::Svg(svg, sounds) => {
+            let story = Story {
+                svg: Some(svg),
+                ..Story::at([0.0, 0.0])
+            };
+            (Back::Svg(Box::new(story)), sounds)
+        }
+    });
+    Ok(found)
 }
 
 /// The archive path of every `<a:audio>` in `nodes`, below `dir`: a `.wav` href stands for the `.ogg` beside it

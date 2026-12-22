@@ -106,8 +106,8 @@ impl<'a> Files<'a> {
         read: &mut impl FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<(), Gap> {
         match kind {
-            "cg" | "movie" => self.flat(name, read),
-            "layer" => self.layer(name, read),
+            "cg" | "layer" => self.layer(name, read),
+            "movie" => self.flat(name, read),
             "char" => self.svg(&format!("data/picture/chara/{name}.svg"), read),
             "char without a dress" => Err(Gap::Unbuilt),
             "mask" => self.file(&format!("data/picture/mask/{name}.png")),
@@ -135,7 +135,7 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// `story_source`: a story SVG by the name without its query, else the flat picture.
+    /// `story_source`, for `<cg>` and `<layer>`: a story SVG by the name without its query, else the flat picture.
     fn layer(&self, src: &str, read: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> Result<(), Gap> {
         let (name, _) = format::screen::split_query(src);
         if let Some((path, Kind::Svg)) = picture::find(name, |path| self.exists(path))
@@ -261,6 +261,7 @@ mod tests {
             [
                 "data/picture/bg/sky.dzi",
                 "data/picture/event/room.dzi",
+                "data/picture/event/anim.svg",
                 "data/picture/chara/a/d1/01.svg",
                 "data/picture/chara/a/d1/01.dzi",
                 "data/picture/chara/a/d2/02.svg",
@@ -273,9 +274,15 @@ mod tests {
 
     fn resolve(files: &Files<'_>, command: &Command) -> Vec<Result<(), Gap>> {
         let mut read = |path: &str| {
-            (path == "data/picture/chara/a/d1/01.svg").then(|| {
-                br#"<svg width="800" height="600"><image xlink:href="01.dzi" width="800" height="600"/></svg>"#.to_vec()
-            })
+            match path {
+            "data/picture/chara/a/d1/01.svg" => Some(
+                br#"<svg width="800" height="600"><image xlink:href="01.dzi" width="800" height="600"/></svg>"#.to_vec(),
+            ),
+            "data/picture/event/anim.svg" => Some(
+                br#"<svg width="800" height="600"><image xlink:href="./{$id}.png"/><image xlink:href="b.png"/></svg>"#.to_vec(),
+            ),
+            _ => None,
+        }
         };
         requests(command)
             .iter()
@@ -299,6 +306,11 @@ mod tests {
             "the index folds case"
         );
         assert_eq!(resolve(&files, &cg("room2"))[0], Err(Gap::NoFile));
+        assert_eq!(
+            resolve(&files, &cg("anim?id=7"))[0],
+            Ok(()),
+            "a story SVG draws as a <layer> of it does"
+        );
         assert!(files.elsewhere("cg", "sky"));
         assert!(!files.elsewhere("mask", "none"));
     }
