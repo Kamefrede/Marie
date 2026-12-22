@@ -161,7 +161,8 @@ impl FileScreen {
                 return (Some(SystemSe::Focus), None);
             }
             Input::Skip => return (None, None),
-            Input::Cancel => Target::Back,
+            // A right click closes the PC's screen, with no sound (screens-8 run 4, 75460.7).
+            Input::Cancel | Input::Menu => Target::Back,
             Input::Confirm => Target::Slot(self.focus.0),
             Input::Tap { x, y } => match at(x, y) {
                 Some(target) => target,
