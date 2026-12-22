@@ -32,6 +32,7 @@
 //! `wait`, `shake` and `sestop` tags never reach the debug log (recorder-wine-8), so `on-tag` cannot see them. Options:
 //! - `after <real ms>`: the delay from the event to the input (default 0).
 //! - `max <n>`: fire only the first n times.
+//! - `from <n>`: skip the first n - 1 times; with `max <n>` too, only the nth event fires (one input per page wait).
 //! - `until "<engine log line>"`: a key input stays held until that line is logged, its hold time being the cap.
 //! - `repeat <real ms>`: a click repeats at that period until the script moves on, a `_ms_*` call or a new page. A
 //!   message wait ignores a click for an unknown time after it starts (recorder 20: 1.5 s ignored, 2.5 s taken), so
@@ -300,6 +301,8 @@ struct Trigger {
     /// Real time from the event to the input.
     after: Duration,
     max: Option<u32>,
+    /// The first event count that fires.
+    from: u32,
     /// A log line that ends a key hold early; the key's hold time is then its cap.
     until: Option<String>,
     /// A click's period while the script stays on the step that fired it.
@@ -340,7 +343,7 @@ fn words(line: &str) -> Result<Vec<String>, String> {
 
 fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
     const USAGE: &str = "expected `on-log \"<text>\"`, `on-tag <kind>`, `on-call <function>`, `on-message <code>` or `on-hook <event>`, then \
-                         [after <real ms>] [max <n>] [until \"<log text>\"] [repeat <real ms> | stall <real ms>] [revealed] and a click or key input";
+                         [after <real ms>] [max <n>] [from <n>] [until \"<log text>\"] [repeat <real ms> | stall <real ms>] [revealed] and a click or key input";
     let words = words(text)?;
     let [kind, subject, rest @ ..] = words.as_slice() else {
         return Err(USAGE.to_owned());
@@ -358,6 +361,7 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         _ => return Err(USAGE.to_owned()),
     };
     let (mut after, mut max, mut until, mut repeat) = (Duration::ZERO, None, None, None);
+    let mut from = 1;
     let (mut revealed, mut stall) = (false, false);
     let mut rest = rest;
     loop {
@@ -370,6 +374,10 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
             }
             [option, value, tail @ ..] if option == "max" => {
                 max = Some(value.parse().map_err(|_| format!("not a count: {value}"))?);
+                rest = tail;
+            }
+            [option, value, tail @ ..] if option == "from" => {
+                from = value.parse().map_err(|_| format!("not a count: {value}"))?;
                 rest = tail;
             }
             [option, value, tail @ ..] if option == "until" => {
@@ -414,6 +422,7 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         on,
         after,
         max,
+        from,
         until,
         repeat,
         revealed,
@@ -573,7 +582,7 @@ pub fn on_hook(event: &str) {
 /// engine's thread, so it never waits.
 fn fire(trigger: &'static Trigger, event: &str) {
     let count = trigger.fired.fetch_add(1, Ordering::Relaxed) + 1;
-    let within = trigger.max.is_none_or(|max| count <= max);
+    let within = count >= trigger.from && trigger.max.is_none_or(|max| count <= max);
     trace::event(&format!(
         "\"ev\":\"input_trigger\",\"line\":{},\"event\":{},\"count\":{count},\"after_ms\":{},\"fires\":{within}",
         trigger.line,
@@ -1175,6 +1184,18 @@ mod tests {
             error.as_deref(),
             Some("line 1: `stall` needs a period above 0")
         );
+    }
+
+    #[test]
+    fn from_and_max_pick_one_event() {
+        let plan = parse("on-call _ms_page after 400 from 3 max 3 click ImageWnd 531 30\non-call _ms_page key ImageWnd escape\n")
+            .expect("valid plan");
+        let [third, every] = plan.triggers.as_slice() else {
+            panic!("two triggers")
+        };
+        assert_eq!((third.from, third.max), (3, Some(3)));
+        assert_eq!((every.from, every.max), (1, None));
+        assert!(parse("on-call _ms_page from x click ImageWnd 1 1\n").is_err());
     }
 
     #[test]

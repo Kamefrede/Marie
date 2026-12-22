@@ -327,3 +327,46 @@ The trace (75 MB) is deleted; the draw list was not read, so the fade's alpha pe
 Sounds on this menu: `check.ogg` opens and closes it, `focus.ogg` moves the focus, the backlog button closes it silently.
 A left click with no menu open, at 35428.9, turned the page, so the plan's voice click (38929.5) met no menu: voice, skip and
 auto clicks are **untested**, as are Return on the menu and Escape inside the backlog (sent, results unread).
+
+## The menu, drawn (screens-8, two Wine runs, r_6_6_i, clock 1, draw list on)
+
+Evidence: `~/.cache/marie/evidence/screens-8/` (`report.md`, `menu-key2.txt`, `menu-frames-1.txt`, `scripts/plan-menu*.txt`,
+`scripts/menu-frames.py`). Times are the trace's ms; frame numbers are draw-list frames of run 1. Each test sat on its own page
+wait (`on-call _ms_page from <n> max <n>`, a plan option added for this: `recorder/proxy/src/input.rs`).
+
+| Fact | Value | Trace (run 1) |
+|---|---|---|
+| Open fade | **none**: the menu's first drawn frame has alpha 1. The 300 ms opening tween (curve `0x640080`) eases `sine` from `b` 1 by `c` 0, a constant 1 | `tween_ease` 29233.3, frame 2167 |
+| Close fade | all menu windows share one alpha, `expo` `b` 1 `c` -1 over 300 ms (curve `0x63f860`): 0.9548 at `t` 2, 0.0170 at `t` 174, i.e. `2^(-10 t/300)`. The menu is gone on the first frame after `App_EndModal` (frame 2183, tween `now` 413) | 30566.1-31073.9, frames 2181-2183 |
+| What it draws | exactly 2 picture quads over the story: the bar `frame.png` (1282×79 at 0,0, ×0.8) and the focused button's `_o` picture. The 11 `Button3D` windows draw nothing in their normal state (no `_n` picture is ever read): the bar art carries the labels | `dl_frame` frames 2166 (3 `dpup`) -> 2167-2182 (5) -> 2183 (3) |
+| Places | `ui:button`s in one row, y 0, height 77 (SVG px; logical = ×0.8): save 171+65, load 244+77, qsave 329+92, qload 425+102, auto 533+81, voice 619+89, skip 714+62, backlog 782+126, config 915+111, title 1031+76; `close_btn` 0,77 1280×643 | `menu.svg` |
+| Focus at open | `save`: its `save_o` (rect 176,36 to 232,56) is the second quad from frame 2167 | frame 2167 |
+| Focus pulse | `save_f` = `save_o` with opacity `1;0;1` over 1 s, repeating, linear: alpha = `|2·((now - s0) mod 1000)/1000 - 1|` fits frames 2168-2180 to 0.002 with `s0` 305 ms before the first drawn frame (the SVG's build); that first frame (2167) draws it at 1, off the fit by 0.61. Under the close fade the pulse multiplies by the fade (0.27 × 0.9548 = 0.2578) | frames 2167-2182 |
+| Under it | the story's 3 picture quads and 113 text quads draw on every frame, unchanged; no story window is logged as changed, so the message window and its text neither fade nor move. The wait mark's own animation: **unread** | frames 2163-2184 |
+| Escape | `check.ogg` and `hideFrame` 6 ms after the key press, `App_EndModal 2` 422 ms after it | 30555-30977.5 |
+
+**Quick save, run 1 (qsave clicked at 46474.6).** No `check.ogg`: the click closes the menu (`hideFrame`, 300 ms expo),
+`App_EndModal 1020`, then `ok.ogg` (kind 3) 16 ms later, then the save:
+
+| Step | Trace |
+|---|---|
+| `ScenarioProcessor_SaveReadLabel`; `read.dat` (23,888 B) and `global.dat` (1,312 B) rewritten in `appdata/light/<title>/save/` | 46847.1-46848.2 |
+| a 1280×1024 `X8R8G8B8` texture is made through `0x661575` <- `0x638cf1` <- `0x6385fe` (the save path): the capture, after the menu is gone, so the picture holds no menu | 46814.6, frame 2479 |
+| `Quick Save 1.DFXSave`, 120,529 B, in `documents/My Games/light/<title>/save/`; it starts with `RGMH`, version 1 | 46865.9 |
+| a notice box opens: `mb_yes.svg` with `systemvoice.csv`, one button, `setFocus 3`, a 500 ms open tween curve `0x63f590` (the yes/no box's) | 46891.8-46994.3 |
+| the box takes a left click anywhere: `ok.ogg`, `App_EndModal 6`; hovering its button plays `mouseover.ogg` | 48893.0-49011.0 |
+
+screens-7's qsave click (`App_EndModal 10014`, no file) met `close_btn`: run 1's voice click did the same (10014, no `OVER` before
+it), while the qsave click logged `OVER` first and saved. A click lands on a button only once the pointer's move has registered;
+run 2 moved the pointer there 300 ms before each click.
+
+**Run 2 (one Wine run; trace times are its own).**
+
+| Test | What the PC does | Trace (run 2) |
+|---|---|---|
+| voice: pointer moved to 531,30 (px 663,36), clicked 400 ms later | the move logs no `OVER`; the click closes the menu as `close_btn` does: `check.ogg`, `hideFrame`, `App_EndModal 10014`. Twice now (run 1 too): why the voice button takes no pointer here is **unread** | 29879.6-30668.6 |
+| config: pointer moved to 776,30, clicked | `OVER` 46 ms after the move; the click: `ok.ogg` (no `check.ogg`), `hideFrame`, 300 ms close, `App_EndModal 1030`, then `openDialog: config` on the modal loop's end, 150 ms later | 41199.7-42341.3 |
+| config's load under Wine | `config.svg` read at 42346, `game.svg` at 48307, `setFocus 5028` at 61768: 19.4 s from `openDialog` to focus. An Escape (44300) and a click (46300) sent while it loaded did nothing logged; the screen stayed open to the run's end | 42341.3-61768.6 |
+
+Button sounds so far: a button that runs an action (qsave, config) plays `ok.ogg` after the close starts; closing without one
+(Escape, `close_btn`) plays `check.ogg`; backlog plays nothing (screens-7).
