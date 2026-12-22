@@ -11,6 +11,9 @@
 //! save. `--g-pro` adds `g_pro = 1`, which makes `title.nut` show the title instead of the first-boot prologue; use it
 //! only for a separate save tree (`MARIE_RECORDER_SAVE_ROOT`), never the player's own.
 //!
+//! `tools extra-save <save tree>` marks every entry seen in each `cgmode.dat` under a recorder save tree, keeping the
+//! tree's own code, so a PC run shows Extra unlocked. Only for a separate save tree, never the player's own.
+//!
 //! `tools text-diff <a.jsonl> <b.jsonl>` compares the text layout two recorder traces logged: pages, line breaks and
 //! positions. It fails when a paired page differs or no page pairs up.
 //!
@@ -68,6 +71,7 @@ mod backlog_atlas;
 mod bench_prep;
 mod chapter_sweep;
 mod drawlist_diff;
+mod extra_save;
 mod frame_compare;
 mod global_save;
 mod replay;
@@ -111,6 +115,7 @@ fn main() -> ExitCode {
                 Err(error) => Err(error),
             }
         }
+        Some((command, [tree])) if command == "extra-save" => extra_save::run(&PathBuf::from(tree)),
         Some((command, [dir, out, frames, inputs])) if command == "vm-run" => frames
             .parse()
             .map_err(|_| format!("bad frame count {frames}"))
@@ -176,7 +181,7 @@ fn main() -> ExitCode {
         }
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools sound-rates <game-dir> | tools backlog-atlas <data-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools sound-rates <game-dir> | tools backlog-atlas <data-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
