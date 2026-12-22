@@ -53,3 +53,19 @@ The prologue (`r_0*`) calls neither. Chapter 1 (`r_1*`):
 
 choice-4's PC trace (`pc/run-1-trace.jsonl`) shows the `inv 100` pair in `r_1_1_b` as picture names with the suffix `@inv 100` on one
 background and three character pictures: the CG filter reaches the background.
+
+## The PC's parser (partial, static reading)
+
+The filter string is parsed by one function in `malie_fabula.exe` around `0x50ab40` (disassembly:
+`~/.cache/marie/evidence/picture-filters/dis-parse.txt`). Its format strings sit together in `.rdata` at `0x71d0a8`..`0x71d178`:
+`col %s %d`, `%1x%1x%1x`, `%2x%2x%2x`, `blur %f`, `inv`, `noise %d`, `size %d %d`, `font`, `colorkey`, `mask`, `trim %d %d %d %d`, and
+the error `DIB fiter error '%s'`. The tries run in that order; the first that matches builds the result.
+
+- `col %s %d`: colour name (or hex, by the `%1x`/`%2x` formats) and amount, amount defaults to 100 (`0x50abec`). Rule not read yet.
+- `blur %f`: one float, handed to `0x50af90`. Rule not read yet.
+- `inv`: the amount after the keyword is read with `0x719660`, default 100, then scaled to `amount * 255 / 100` (integer, `0x50ac98`)
+  and handed to `0x50b4f0`. `0x50b4f0` clones the source DIB (`0x61c740`) and runs `0x61bf40` over the whole clone with that weight.
+  So the PC bakes a filter into a new bitmap at load. The per-pixel maths of `0x61bf40` is not read yet.
+
+The error string names a DIB (a device-independent bitmap, the CPU-side picture): the filter runs on the CPU before the texture upload.
+The `name@filter` texture name in the trace matches that: a filtered picture is a separate resident picture.
