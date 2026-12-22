@@ -9,6 +9,14 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
 
 - The PC expands each `<char>` into two `<layer parent='chara'>` tags: one setting `position` and `center`, then one
   with `type='char'`, `char-src='<na> <ex> <dr>'`, `opacity='1'` and `time` = `tm` in seconds.
+- That `time` comes from `0x65ee70` (called at `0x65d9e3` in `0x65d980`): `tm` in ms, else `time` in seconds, else
+  0.5 s, the same rule as the clear beside it (`0x65eb30`). The script sends every one of its 5,348 `<char>` calls
+  (131,920 in the play walk) with `tm` and none with `time`, so only the `tm` path runs (script-fixes-19, a temporary
+  counter in `tools script-sweep`). Marie reads `tm` alone, which covers every call.
+- A recorder run's fade looks like no fade: the recorder clock runs x4 (`MARIE_RECORDER_CLOCK_SCALE`, default 4), so
+  `tm='350'` lasts 87.5 ms wall, while that run's frames took 137-552 ms. In script-fixes-18's `ma_8_8_d` run, every
+  `OL3D` draw of an entrance lands 41-117 ms after its tag, and the frames 140 ms or more after a tag draw the new
+  picture at full alpha (script-fixes-19 buckets.txt). The PC does fade a first entrance in.
 - The picture is `picture/chara/<na>/<dr>/<ex>.svg`: the same 800x600 wrapper as story pictures, one `<image>` of the
   sibling `.dzi` under `scale(0.5)`.
 - `pl` maps to page x: `c` 400, `l` 200, `r` 600 (counts 79, 30, 29); the y is always 600 and the centre is
