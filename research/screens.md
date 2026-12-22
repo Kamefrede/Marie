@@ -644,3 +644,19 @@ first turn), no voice, no movie, no timed wait; so skip's effect on fades, movie
 measured** here. The mark skip shows: **unread** (the draw list was off in the Ctrl run, and the skip run's windows were not
 read). With the default config, both skip and Ctrl stop on unread text, and skip on an unread page does nothing at all
 (screens-10).
+
+## Config from the menu, opening only (screens-11, one Wine run, clock 1, draw list off): partial
+
+Evidence: `~/.cache/marie/evidence/screens-11/scripts/plan-config.txt` (menu at the first page wait, config at 776,30 logical,
+pointer moved 400 ms before; nothing after). Times are the trace's ms.
+
+| Step | What the PC does | Trace |
+|---|---|---|
+| Click on config | `ok.ogg`, `App_EndModal 1030` 344 ms after the click | 29075.7-29419.7 |
+| Build | `openDialog: config` 27 ms later; `config/config.svg` opened twice | 29447.0-29456.4 |
+| Ready | `setFocus 5028 SVGButton`, 5.9 s after `openDialog` under Wine | 35395.6 |
+| Settings file | the exe names `maliecfg.ini` in the save tree's `appdata/light/<title>/` at start; after an unchanged Config visit the tree holds no such file (only `global.dat`, `cgmode.dat`), so the file is written on a change or on exit, and a new player runs on built-in defaults: **which** is unread | 434.3 |
+
+Each page's elements, places, defaults and sounds, and which change applies at once: **not measured**. The backlog's second
+run (keys gated on `setFocus 4007`) never opened the backlog: its menu click at the ninth segment wait met no menu (inputs at
+the right times, no `openDialog: backlog`), cause unread.
