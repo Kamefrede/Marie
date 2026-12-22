@@ -351,11 +351,14 @@ fn exec() -> Exec {
     scenario(false, false)
 }
 
+const MESSAGE: &str = "xxxx";
+
 /// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. `maliescenario`'s `r_0`
 /// tests `f`: 0 runs the prologue (message 7, `g_pro` set, `MALIE_END`), else the story (message 8). With `movie`,
-/// `maliescenario` first plays a message 240 movie. With `filters`, the prologue sets both picture filters (messages
-/// 190 and 191) and the story shows a `<cg>` and a character before its message.
-fn scenario(movie: bool, filters: bool) -> Exec {
+/// `maliescenario` first plays a message 240 movie. With `overrides`, the prologue sets both picture filters (messages
+/// 190 and 191) and types at once (message 104), the story shows a `<cg>` and a character before its message, and
+/// every message is [`MESSAGE`], revealed by `_ms_out` (message 223).
+fn scenario(movie: bool, overrides: bool) -> Exec {
     let mut data = Vec::new();
     let mut string = |text: &str| {
         let at = u32::try_from(data.len()).unwrap();
@@ -366,6 +369,11 @@ fn scenario(movie: bool, filters: bool) -> Exec {
     string(MOVIE);
     let filter = string("inv 100") + vm::DATA_BASE;
     let tags = [STORY_CG, STORY_CHARA].map(|tag| u16::try_from(string(tag)).unwrap());
+    let messages: Vec<u8> = MESSAGE
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
     let mut code = Vec::new();
     call(&mut code, SEND_MESSAGE, &[0, 157, 0, 0]);
     code.extend([0x04, GET_RESULT, 0]);
@@ -390,22 +398,29 @@ fn scenario(movie: bool, filters: bool) -> Exec {
     code.extend([0x11, 1, 0x0D]);
     code.extend(G_PRO.to_le_bytes());
     code.extend([0x07, 0x0E]);
-    if filters {
+    if overrides {
         call(&mut code, SEND_MESSAGE, &[0, 190, 0, filter]);
         call(&mut code, SEND_MESSAGE, &[0, 191, 0, filter]);
+        call(&mut code, SEND_MESSAGE, &[0, 104, 1, 0]);
     }
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
+    if overrides {
+        call(&mut code, SEND_MESSAGE, &[0, 223]);
+    }
     call(&mut code, SEND_MESSAGE, &[0, 221]);
     call(&mut code, SEND_MESSAGE, &[0, 1000, 0, 0]);
     code.push(0x05);
     let story = u32::try_from(code.len()).unwrap();
     code[branch + 1..branch + 5].copy_from_slice(&story.to_le_bytes());
-    if filters {
+    if overrides {
         for [low, high] in tags.map(u16::to_le_bytes) {
             code.extend([0x0A, low, high, 0x04, TAG, 1, 0x0E]);
         }
     }
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 8]);
+    if overrides {
+        call(&mut code, SEND_MESSAGE, &[0, 223]);
+    }
     call(&mut code, SEND_MESSAGE, &[0, 221]);
     code.push(0x05);
     let later = u32::try_from(code.len()).unwrap();
@@ -453,8 +468,12 @@ fn scenario(movie: bool, filters: bool) -> Exec {
         ],
         data,
         code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
+        message_index: if overrides {
+            vec![0..u32::try_from(messages.len()).unwrap(); 10]
+        } else {
+            Vec::new()
+        },
+        messages,
     }
 }
 
@@ -1775,22 +1794,12 @@ fn new_game_after_a_scenarios_end_starts_under_the_default_camera() {
     assert_eq!(engine.camera, Camera::default());
 }
 
-/// The game reset at the label start (`0x61ea00`) sets both picture filters back to none: the prologue sets them, and
-/// New Game after its end draws the story's `<cg>` and character plain. The PC: script-fixes-44 run 4 (the `<cg>`
-/// filter, from the menu's Title).
-#[test]
-fn new_game_after_a_scenarios_end_draws_the_story_pictures_unfiltered() {
-    let exec = scenario(false, true);
-    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    while engine.title.is_none() && engine.frame < SCENARIO_FRAME + 600 {
-        engine.step(&mut Ignore, &mut Title).unwrap();
-    }
-    assert!(
-        engine.title.is_some(),
-        "the prologue's end opened the title"
-    );
+/// Presses New Game on the open title, then steps until the story draws its `<cg>` and character: their programs.
+fn new_game_story_programs(engine: &mut Engine<'_>) -> Vec<gfx::Program> {
+    assert!(engine.title.is_some(), "the title is open");
+    let start = engine.frame;
     let mut programs = Vec::new();
-    while engine.frame < SCENARIO_FRAME + 1800 && programs.len() < 2 {
+    while engine.frame < start + 1200 && programs.len() < 2 {
         if engine.title.is_some() {
             engine.input(Input::Confirm, &mut Ignore).unwrap();
         }
@@ -1807,12 +1816,103 @@ fn new_game_after_a_scenarios_end_draws_the_story_pictures_unfiltered() {
             .map(|quad| quad.program)
             .collect();
     }
-    assert!(engine.run.missing.is_empty(), "{:?}", engine.run.missing);
+    programs
+}
+
+fn until_the_prologues_end(engine: &mut Engine<'_>) {
+    while engine.title.is_none() && engine.frame < SCENARIO_FRAME + 600 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(
+        engine.title.is_some(),
+        "the prologue's end opened the title"
+    );
+}
+
+/// The game reset at the label start (`0x61ea00`) sets both picture filters back to none: the prologue sets them, and
+/// New Game after its end draws the story's `<cg>` and character plain. The PC: script-fixes-44 run 4 (the `<cg>`
+/// filter, from the menu's Title).
+#[test]
+fn new_game_after_a_scenarios_end_draws_the_story_pictures_unfiltered() {
+    let exec = scenario(false, true);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    until_the_prologues_end(&mut engine);
     assert_eq!(
-        programs,
+        new_game_story_programs(&mut engine),
         [gfx::Program::Texture; 2],
         "the story's <cg> and character"
     );
+    assert!(engine.run.missing.is_empty(), "{:?}", engine.run.missing);
+}
+
+/// The menu's Title and Yes reach the label start the same way: New Game after them draws the story's pictures plain,
+/// though the prologue set both filters (script-fixes-44 run 4 saw the `<cg>` filter gone on the PC).
+#[test]
+fn new_game_after_the_menus_title_draws_the_story_pictures_unfiltered() {
+    let exec = scenario(false, true);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    while engine.page != [7] && engine.frame < SCENARIO_FRAME + 60 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    steps(&mut engine, 10);
+    engine.input(Input::Menu, &mut Ignore).unwrap();
+    steps(&mut engine, 1);
+    engine.input(Input::Forward, &mut Ignore).unwrap();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    steps(&mut engine, 12);
+    assert!(engine.yes_no.is_some(), "the menu's Title asks");
+    let yes = Input::Tap {
+        x: (325.0_f32 + 155.0) * 0.75,
+        y: (295.0_f32 + 34.5).mul_add(0.75, 2.0),
+    };
+    engine.input(yes, &mut Ignore).unwrap();
+    let mut frames = 0;
+    while engine.title.is_none() && frames < 300 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        frames += 1;
+    }
+    assert_eq!(
+        new_game_story_programs(&mut engine),
+        [gfx::Program::Texture; 2],
+        "the story's <cg> and character"
+    );
+}
+
+/// The game reset turns message 104's speed off (`0x65fd80`): the prologue types at once, and New Game's first page
+/// types at the player's speed, some frames showing it part typed.
+#[test]
+fn new_game_after_a_scenarios_end_types_at_the_players_speed() {
+    let exec = scenario(false, true);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    let mut typing = BTreeMap::<u32, u32>::new();
+    while engine.frame < SCENARIO_FRAME + 1800 && !engine.page.ends_with(&[8]) {
+        if engine.title.is_some() {
+            engine.input(Input::Confirm, &mut Ignore).unwrap();
+        }
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        let progress = engine.reveal().progress;
+        if engine.page == [7] && progress >= 1.0 {
+            engine.input(Input::Confirm, &mut Ignore).unwrap();
+        }
+        if engine.page == [7] && progress > 0.0 && progress < 1.0 {
+            *typing.entry(7).or_default() += 1;
+        }
+    }
+    let start = engine.frame;
+    while engine.page.ends_with(&[8]) && engine.frame < start + 600 {
+        let progress = engine.reveal().progress;
+        if progress > 0.0 && progress < 1.0 {
+            *typing.entry(8).or_default() += 1;
+        }
+        if progress >= 1.0 && typing.contains_key(&8) {
+            break;
+        }
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    // The player's default speed, 50 ms x (1 + 0.5 x 3) = 125 ms for four glyphs: three frames part typed.
+    assert_eq!(typing, BTreeMap::from([(8, 3)]), "page: part-typed frames");
 }
 
 /// Auto turns the prologue's page, and the scenario's end that follows returns to the title with auto off.
