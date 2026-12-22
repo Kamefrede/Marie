@@ -29,7 +29,7 @@ and the next clear is in `r_1_1_b`). Whether a set filter also applies to pictur
 Values (calls, both functions):
 
 - `inv 100` 11.
-- `col <colour> <amount>`: 177 in 15 colour names. darkslategray 20 (47), darkblue 20 (28) / 25 (1) / 30 (9), orange 20 (14),
+- `col <colour> <amount>`: 177 in 13 colour names (15 was a miscount; `args.txt` and the list below name 13). darkslategray 20 (47), darkblue 20 (28) / 25 (1) / 30 (9), orange 20 (14),
   darkred 15 (2) / 20 (13), white 10, 20, 30, 40, 50 (7 each) / 60 (1), darkturquoise 20 (7), black 60 (1) / 70 (4) / 80 (2) / 90 (1),
   red 20 (2), gray 85 (1) / 90 (2), firebrick 15 (2) / 20 (2), navy 20 (1), gold 10 (1), crimson 30 (1). The colour names are CSS/SVG
   names.
@@ -69,3 +69,48 @@ the error `DIB fiter error '%s'`. The tries run in that order; the first that ma
 
 The error string names a DIB (a device-independent bitmap, the CPU-side picture): the filter runs on the CPU before the texture upload.
 The `name@filter` texture name in the trace matches that: a filtered picture is a separate resident picture.
+
+## The PC's rule for inv and col (static reading, picture-filters-2)
+
+Model: `~/.cache/marie/evidence/picture-filters-2/scripts/model.py` (reads the exe's colour table and builds col's table);
+`model-out.txt`, `knee-out.txt` beside it; disassembly in `dis-*.txt` there.
+
+Both run once on the CPU over the cloned 32-bit DIB (bytes B, G, R, A) when a picture named `name@filter` loads. Both leave the alpha
+byte untouched and read colour bytes as they are stored, with no premultiply or unpremultiply step: the colour is filtered as stored.
+Both use one weight `w = trunc(amount * 255 / 100)` (`inv 100`: 255, `col x 20`: 51, `col x 15`: 38) and one rounding:
+`div255(t) = trunc(t / 255)` toward zero (the `0x80808081` multiply). A weight of 0 leaves the picture as it is.
+
+- **inv** (`0x61bf40` dispatches on bit depth; 32 bits: `0x61b130`). Per channel `c` of R, G, B:
+  `c' = c + div255((255 - 2c) * w)`. At `inv 100`, `c' = 255 - c` exactly.
+- **col** (`0x50b020` -> `0x61beb0`; 32 bits: `0x61afb0`). The colour is a name looked up case-insensitively in a 143-entry
+  CSS colour table at `0x7be140` (`0x6999b0`; an unknown name gives black) or `#rgb` / `#rrggbb`. Per pixel:
+  - luminance `y = trunc(0.114478 B + 0.586611 G + 0.298912 R)` (doubles at `0x7656f8`);
+  - a 256-entry table `T[y]` built once per colour (`0x583a80`, `0x61cb40`): the colour goes to HLS (Foley-van Dam, `0x69c8f0`),
+    stored as bytes `H' = trunc(H * 255 / 360)`, `L' = trunc(L * 255)`, `S' = trunc(S * 255)`; for `L' < 128` the lightness runs
+    `0 .. 2L'`, else `2L' - 255 .. 255`; entry `y` takes lightness `lo + trunc(y * (hi - lo) / 255)` and turns back to RGB with `H'`,
+    `S'` (`0x69c780`), each channel `trunc(v * 255)`;
+  - per channel `c' = c + div255((T[y].c - c) * w)`.
+  So col is a colourise: the picture's luminance re-tinted through the colour, mixed in by the amount. `white` and `black` give a
+  constant table (a mix towards white or black); `gray` gives a grey ramp.
+
+The `#rgb` form keeps each digit as 0..15 (it ORs the digit with itself shifted by 8, then keeps the low byte), so `#fff` is nearly
+black. data4 never uses the hex forms.
+
+### Fit as a per-texel map in the shader
+
+- inv is affine in each channel. On a premultiplied texel `(p, a)` it is `p' = p (1 - 2w/255) + w a`, linear in `(p, a)`, so applying it
+  after bilinear sampling equals the PC's baking before it, apart from the truncation (at most 1 per channel).
+- col's table is piecewise linear in `y`, with a bend where the lightness crosses one half and per hue sector. `knee-out.txt`: for 9
+  of the 13 colours, the worst gap between `T` at a midpoint and the mean of `T` at two points 32 apart is 9 to 16; for
+  `white`, `black`, `gray` and `navy` it is 0 to 1. Scaled by the weight (51 at `col x 20`) that is at most about 3 of 255 where a
+  bilinear footprint straddles the bend; elsewhere filtering after sampling is equal up to rounding. A 256x1 table texture per colour
+  (or the two linear pieces as uniforms) fits the shader; no second copy of a picture is needed.
+
+### When a set takes effect (PC trace, choice-4 run 1)
+
+A set refilters pictures already on screen: after `MALIE_CGFILTER("inv 100")` (seq 395,648) the background on screen reloads as
+`bg_13a.dzi@inv 100` (new textures at frame 3,839, drawn at 3,840) with no `<cg>` between.
+`MALIE_CHARFILTER` (seq 396,112) does the same for the character on screen (drawn at 3,842) before the next `<char>`, which then loads
+already filtered. The clear (seq 397,304) reloads the background unfiltered (frames 3,867-3,868). Whether the switch is a cut or a
+fade, and whether a `<cg>` or a load ends a filter, is not read yet: the message 190/191 handler is still open. The picture loader
+(`0x52e8b0`) splits the name at its last `@`, loads the plain picture (`0x52ea20`) and filters it (`0x50ab50`).
