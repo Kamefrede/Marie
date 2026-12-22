@@ -171,6 +171,8 @@ struct Stream {
     vorbis: codec::VorbisStream,
     started: bool,
     playing: bool,
+    /// Back to the first packet at the end: music always, an effect when the script asks.
+    looping: bool,
 }
 
 struct Decoder {
@@ -206,6 +208,16 @@ impl Decoder {
     }
 
     fn apply(&mut self, command: Audio) -> Result<(), String> {
+        let looping = matches!(
+            command,
+            Audio::Music { .. } | Audio::Se { looping: true, .. }
+        );
+        if let Audio::Se {
+            cut_ms, rise_ms, ..
+        } = command
+        {
+            self.make_way_for_effect(cut_ms, rise_ms);
+        }
         let (channel, path, volume, fade) = match command {
             Audio::System(sound) => {
                 return self
@@ -215,11 +227,16 @@ impl Decoder {
             }
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
-            Audio::Se { src, volume } => (
+            Audio::Se {
+                src,
+                volume,
+                rise_ms,
+                ..
+            } => (
                 Channel::Se,
                 Some(format!("data/se/{src}.ogg")),
                 Some(volume),
-                0,
+                audio::millis_frames(rise_ms, RATE),
             ),
             Audio::Voice { name } => (
                 Channel::Voice,
@@ -274,6 +291,7 @@ impl Decoder {
                 stream.vorbis.restart();
                 stream.started = false;
                 stream.playing = true;
+                stream.looping = looping;
             }
             None => self.streams.push(Stream {
                 channel,
@@ -282,9 +300,32 @@ impl Decoder {
                 vorbis: codec::VorbisStream::new(RATE),
                 started: false,
                 playing: true,
+                looping,
             }),
         }
         Ok(())
+    }
+
+    /// Readies the `<se>` channel for a new effect: when `cut_ms` is set, the playing effect moves to
+    /// [`Channel::FadingSe`] to fade out under the new one, its stream decoding on until the fade ends. When
+    /// `rise_ms` is set, the new effect starts from silence.
+    fn make_way_for_effect(&mut self, cut_ms: u32, rise_ms: u32) {
+        let set_aside = cut_ms > 0
+            && self
+                .feeder
+                .set_effect_aside(audio::millis_frames(cut_ms, RATE));
+        if set_aside {
+            for stream in &mut self.streams {
+                stream.channel = match stream.channel {
+                    Channel::Se => Channel::FadingSe,
+                    Channel::FadingSe => Channel::Se,
+                    other => other,
+                };
+            }
+        }
+        if rise_ms > 0 {
+            self.feeder.fade(Channel::Se, 0.0, 0);
+        }
     }
 
     /// Fades the music out over `frames`, decoding only what the fade still plays. A track with nothing queued yet
@@ -324,13 +365,13 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
             Decoded::Packet(format, samples) => (format, samples),
             // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
             Decoded::Ended => {
-                if matches!(stream.channel, Channel::Bgm | Channel::FadingBgm) {
+                if stream.looping {
                     if stream.vorbis.rewind() {
                         stream.read = 0;
                         continue;
                     }
                     log(&format!(
-                        "marie: BGM at {} holds no samples, ending it",
+                        "marie: looping file at {} holds no samples, ending it",
                         stream.entry.offset
                     ));
                 }

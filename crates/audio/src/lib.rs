@@ -1,5 +1,6 @@
-//! The mixer: one stereo output fed by five channels (BGM, the BGM fading out under it, sound effects, voice, system
-//! voice), each with its own volume and fade, and by a pool of one-shots: short [`Clip`]s decoded whole before the mixer is made, which overlap
+//! The mixer: one stereo output fed by six channels (BGM, the BGM fading out under it, sound effects, the effect
+//! fading out under them, voice, system voice), each with its own volume and fade, and by a pool of one-shots: short
+//! [`Clip`]s decoded whole before the mixer is made, which overlap
 //! and cut nothing. The platform pushes decoded PCM into a channel through a [`Feeder`] and pulls mixed grains out of
 //! the [`Mixer`]. Each channel's PCM waits in a fixed ring, so sound memory is set when the mixer is made. The mixer
 //! does no I/O, starts no threads and reads no clock: a channel's position is the number of frames mixed since it
@@ -21,18 +22,24 @@ pub enum Channel {
     /// A music track set aside by [`Feeder::set_music_aside`]: it plays its own fade-out to the end under the new
     /// [`Channel::Bgm`] track, as the PC's play list keeps a fading track while the next one starts.
     FadingBgm,
+    /// A sound effect set aside by [`Feeder::set_effect_aside`]: it fades out under the new [`Channel::Se`] effect.
+    FadingSe,
 }
 
-/// Every channel, in lane order but for the music pair.
-pub const CHANNELS: [Channel; 5] = [
+/// Every channel, in lane order but for the music and effect pairs.
+pub const CHANNELS: [Channel; LANES] = [
     Channel::Bgm,
     Channel::Se,
     Channel::Voice,
     Channel::SystemVoice,
     Channel::FadingBgm,
+    Channel::FadingSe,
 ];
+const LANES: usize = 6;
 /// The two music lanes: [`Channel::Bgm`] uses one, [`Channel::FadingBgm`] the other.
 const MUSIC_LANES: [usize; 2] = [0, 4];
+/// The two effect lanes: [`Channel::Se`] uses one, [`Channel::FadingSe`] the other.
+const EFFECT_LANES: [usize; 2] = [1, 5];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -250,12 +257,14 @@ impl Lane {
 #[derive(Debug)]
 struct Shared {
     rate: u32,
-    lanes: [Lane; 5],
+    lanes: [Lane; LANES],
     /// The lane [`Channel::Bgm`] uses, one of [`MUSIC_LANES`]; [`Channel::FadingBgm`] uses the other.
     music: AtomicUsize,
+    /// The lane [`Channel::Se`] uses, one of [`EFFECT_LANES`]; [`Channel::FadingSe`] uses the other.
+    effects: AtomicUsize,
     underruns: AtomicU64,
     /// Per lane: output frames where it was open and empty.
-    starved: [AtomicU64; 5],
+    starved: [AtomicU64; LANES],
     clips: Box<[Clip]>,
     /// The one-shots' gain: system SE at play volume 100.
     clip_gain: f32,
@@ -268,9 +277,12 @@ struct Shared {
 impl Shared {
     fn index(&self, channel: Channel) -> usize {
         let music = self.music.load(Ordering::Relaxed);
+        let effects = self.effects.load(Ordering::Relaxed);
         match channel {
             Channel::Bgm => music,
             Channel::FadingBgm => MUSIC_LANES[0] + MUSIC_LANES[1] - music,
+            Channel::Se => effects,
+            Channel::FadingSe => EFFECT_LANES[0] + EFFECT_LANES[1] - effects,
             other => other as usize,
         }
     }
@@ -288,10 +300,12 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Lane::new(),
             Lane::new(),
             Lane::new(),
+            Lane::new(),
         ],
         music: AtomicUsize::new(MUSIC_LANES[0]),
+        effects: AtomicUsize::new(EFFECT_LANES[0]),
         underruns: AtomicU64::new(0),
-        starved: [const { AtomicU64::new(0) }; 5],
+        starved: [const { AtomicU64::new(0) }; LANES],
         clips: clips.into_boxed_slice(),
         clip_gain: pc_gain(volumes.system_se),
         shots: [const { AtomicUsize::new(0) }; SHOT_QUEUE],
@@ -306,6 +320,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Track::new(volumes.voice),
             Track::new(volumes.system_voice),
             Track::new(volumes.bgm),
+            Track::new(volumes.se),
         ],
         voices: [None; ONE_SHOT_LANES],
         shots_started: 0,
@@ -313,7 +328,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
     (
         Feeder {
             shared,
-            fading_out: [None; 5],
+            fading_out: [None; LANES],
         },
         mixer,
     )
@@ -324,7 +339,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
 pub struct Feeder {
     shared: Arc<Shared>,
     /// Per lane during a fade-out: the frames the lane still takes before it ends.
-    fading_out: [Option<usize>; 5],
+    fading_out: [Option<usize>; LANES],
 }
 
 impl Feeder {
@@ -439,6 +454,26 @@ impl Feeder {
         self.fading_out[other] = None;
         self.shared.lanes[other].restart(false);
         self.shared.music.store(other, Ordering::Relaxed);
+        true
+    }
+
+    /// When an effect sounds, sets it aside as [`Channel::FadingSe`], fading out over `frames`, and points
+    /// [`Channel::Se`] at the other lane, cutting what still faded there. Returns whether it did. Call it before the
+    /// new effect's volume and [`Self::start`].
+    ///
+    /// The PC's play call (`0x6277d0`) fades what the channel plays over 300 ms (`0x627850(ch, 0x12c)`) as the new
+    /// file starts on it.
+    pub fn set_effect_aside(&mut self, frames: u32) -> bool {
+        let effects = self.shared.index(Channel::Se);
+        let lane = &self.shared.lanes[effects];
+        if !(lane.open.load(Ordering::Relaxed) || lane.queued() > 0) {
+            return false;
+        }
+        let other = self.shared.index(Channel::FadingSe);
+        self.fading_out[other] = None;
+        self.shared.lanes[other].restart(false);
+        self.shared.effects.store(other, Ordering::Relaxed);
+        self.fade_out(Channel::FadingSe, frames);
         true
     }
 
@@ -641,12 +676,12 @@ struct Voice {
     order: u64,
 }
 
-/// The output side: mixes up to five channels and the one-shots into interleaved stereo 16-bit frames at one sample
+/// The output side: mixes up to six channels and the one-shots into interleaved stereo 16-bit frames at one sample
 /// rate.
 #[derive(Debug)]
 pub struct Mixer {
     shared: Arc<Shared>,
-    tracks: [Track; 5],
+    tracks: [Track; LANES],
     voices: [Option<Voice>; ONE_SHOT_LANES],
     shots_started: u64,
 }
@@ -1246,6 +1281,27 @@ mod tests {
         let left: Vec<i16> = mix(&mut mixer, 1).into_iter().step_by(2).collect();
         // The first track gave way: 10,000 + 100 at play volume 87.5 (-0.63 dB).
         assert_eq!(left, [10_093]);
+    }
+
+    /// Message 143 over a playing effect: the new one starts at once at full volume while the old fades to silence on
+    /// its own lane, and the old is closed once its fade has what it needs.
+    #[test]
+    fn an_effect_set_aside_fades_out_under_the_next_one() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+        assert!(!feeder.set_effect_aside(4), "nothing plays");
+        feeder.start(Channel::Se);
+        feeder.push(Channel::Se, MONO, &[1_000; 2]).unwrap();
+        feeder.play(Channel::Se);
+        assert!(feeder.set_effect_aside(4));
+        feeder.fade(Channel::Se, 1.0, 0);
+        feeder.start(Channel::Se);
+        feeder.push(Channel::Se, MONO, &[10; 6]).unwrap();
+        feeder.play(Channel::Se);
+        feeder.push(Channel::FadingSe, MONO, &[1_000; 8]).unwrap();
+        assert!(feeder.closed(Channel::FadingSe));
+        let left: Vec<i16> = mix(&mut mixer, 6).into_iter().step_by(2).collect();
+        assert_eq!(left, [760, 510, 260, 10, 10, 10]);
+        assert_eq!(feeder.underruns(), 0);
     }
 
     #[test]

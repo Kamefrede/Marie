@@ -28,6 +28,13 @@ const MESSAGE_MUSIC: u32 = 140;
 /// The speaker of the coming message, kept for the page's backlog entry (`0x652fa0` into `0x88fa10`).
 const MESSAGE_SPEAKER: u32 = 172;
 const MESSAGE_MUSIC_STOP: u32 = 141;
+/// Sound effect `n` (`se/NN`) plays on the `<se>` channel, looping when message 182 set the channel's loop word
+/// (`0x64d6a0`, `0x626c90`); the effect it replaces fades out over [`EFFECT_CUT_MS`].
+const MESSAGE_EFFECT: u32 = 143;
+/// The `<se>` channel's loop word (`0x64d830` -> `0x626d50`): 0 also stops the effect at once.
+const MESSAGE_EFFECT_LOOP: u32 = 182;
+/// The PC's play call (`0x6277d0`) fades what the channel plays over 300 ms as the next file starts.
+const EFFECT_CUT_MS: u32 = 300;
 /// A `<cg>`'s transition time without a `time`: the PC's `<cg>` handler (`0x64c390`) and the overlap's init (`0x5469d0`)
 /// read `time` through `0x64e610` with 1.0 s as its default.
 const CG_DEFAULT_MS: u32 = 1000;
@@ -160,8 +167,16 @@ pub enum Command {
     Speaker { name: String },
     /// Voice line `name` (`voice/`) plays now.
     Voice { name: String },
-    /// `<se>`: sound effect `src` (`se/<src>.ogg`) plays once at play volume `volume` (1 is the PC's 100).
-    Se { src: String, volume: f32 },
+    /// `<se>` or message 143: sound effect `src` (`se/<src>.ogg`) plays at play volume `volume` (1 is the PC's 100),
+    /// looping with no gap until the next effect or `<sestop>` when `looping`. The effect it replaces fades out over
+    /// `cut_ms` (0: stops at once); this one rises from silence over `rise_ms`.
+    Se {
+        src: String,
+        volume: f32,
+        looping: bool,
+        cut_ms: u32,
+        rise_ms: u32,
+    },
     /// `<sound>`: the music track starts playing `src` (`bgm/<src>.ogg`) if given, and its play volume moves to
     /// `volume` (1 is the PC's 100) over `fade`, in a straight line. `fade` (`fade-time`) is in seconds: the PC's
     /// `volume=0.3 fade-time=5` ran 5,000 ms (sound-volume run 1). Message 140 comes as `<sound>` with its ms in
@@ -240,6 +255,7 @@ pub struct State {
     pub shown: Option<Vec<ChoiceOption>>,
     pub unanswered: Option<Vec<u32>>,
     pub track: u32,
+    pub effect_loop: bool,
 }
 
 #[derive(Clone)]
@@ -256,6 +272,8 @@ pub struct Natives<'a> {
     pub unanswered: Option<Vec<u32>>,
     /// The track message 140 started, 0 once message 141 stopped it.
     track: u32,
+    /// The `<se>` channel's loop word: message 182 or the last `<se>`'s `loop='true'` sets it.
+    effect_loop: bool,
     /// The tag messages 230 and 231 are building, without its closing `>`.
     built: Option<String>,
     /// What the next `System_GetResult` outside a choice returns.
@@ -276,6 +294,7 @@ impl<'a> Natives<'a> {
             picks: picks.into_iter(),
             unanswered: None,
             track: 0,
+            effect_loop: false,
             built: None,
             result: 0,
         }
@@ -288,6 +307,7 @@ impl<'a> Natives<'a> {
             shown: self.shown.clone(),
             unanswered: self.unanswered.clone(),
             track: self.track,
+            effect_loop: self.effect_loop,
         }
     }
 
@@ -296,6 +316,7 @@ impl<'a> Natives<'a> {
         self.shown = state.shown;
         self.unanswered = state.unanswered;
         self.track = state.track;
+        self.effect_loop = state.effect_loop;
     }
 
     /// The natives of a fresh start, keeping the run's own: the picks not used yet and the unknown counts.
@@ -427,14 +448,21 @@ impl<'a> Natives<'a> {
             "char" => self.char(&attrs, sink),
             "layer" => self.layer(&attrs, sink),
             // The PC's handler (`0x64cfe0`) stops every playing effect at once before it reads the tag, then plays
-            // `src` at `volume` × 100 (`0x6264c0`, default 1). Without a src it only fades a channel it just stopped.
+            // `src` at `volume` × 100 (`0x6264c0`, default 1), setting the channel's loop word from `loop='true'`
+            // (`0x626da0`). Without a src it only fades a channel it just stopped.
             "se" => match attr("src").filter(|src| !src.is_empty()) {
-                Some(src) => self.commands.push(Command::Se {
-                    src: src.to_owned(),
-                    volume: attr("volume")
-                        .and_then(|value| value.trim().parse().ok())
-                        .unwrap_or(1.0),
-                }),
+                Some(src) => {
+                    self.effect_loop = attr("loop") == Some("true");
+                    self.commands.push(Command::Se {
+                        src: src.to_owned(),
+                        volume: attr("volume")
+                            .and_then(|value| value.trim().parse().ok())
+                            .unwrap_or(1.0),
+                        looping: self.effect_loop,
+                        cut_ms: 0,
+                        rise_ms: 0,
+                    });
+                }
                 None => self.commands.push(Command::SeStop { ms: 0 }),
             },
             "sound" => self.sound(&attrs, sink),
@@ -724,6 +752,22 @@ impl<'a> Natives<'a> {
                     self.music(track, rest.get(1).copied().unwrap_or(0));
                 }
                 _ => self.count(Unknown::Message(MESSAGE_MUSIC), sink),
+            },
+            MESSAGE_EFFECT_LOOP => {
+                self.effect_loop = rest.first().is_some_and(|&looping| looping != 0);
+                if !self.effect_loop {
+                    self.commands.push(Command::SeStop { ms: 0 });
+                }
+            }
+            MESSAGE_EFFECT => match rest.first() {
+                Some(&effect) if effect > 0 => self.commands.push(Command::Se {
+                    src: format!("{effect:02}"),
+                    volume: 1.0,
+                    looping: self.effect_loop,
+                    cut_ms: EFFECT_CUT_MS,
+                    rise_ms: 0,
+                }),
+                _ => self.count(Unknown::Message(MESSAGE_EFFECT), sink),
             },
             MESSAGE_MUSIC_STOP => {
                 self.track = 0;

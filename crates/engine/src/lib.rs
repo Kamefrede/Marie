@@ -876,8 +876,16 @@ impl Shake {
 /// What the platform's mixer is asked to do. File names are the script's, without directory or extension.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Audio {
-    /// Sound effect `src` (`se/`) plays once at play volume `volume` (1 is the PC's 100).
-    Se { src: String, volume: f32 },
+    /// Sound effect `src` (`se/`) plays at play volume `volume` (1 is the PC's 100), looping with no gap when
+    /// `looping`. The effect it replaces fades out over `cut_ms` (0: stops at once); this one rises from silence over
+    /// `rise_ms` (see [`Command::Se`]).
+    Se {
+        src: String,
+        volume: f32,
+        looping: bool,
+        cut_ms: u32,
+        rise_ms: u32,
+    },
     /// The music track starts `src` (`bgm/`) if given, and its play volume moves to `volume` over `fade` seconds
     /// (see [`Command::Sound`]).
     Music {
@@ -1447,8 +1455,12 @@ impl<'a> Engine<'a> {
                 self.natives.result = return_to_title(&mut self.vm, self.exec)?;
                 self.natives.restore(natives::State {
                     track: 0,
+                    effect_loop: false,
                     ..self.natives.state()
                 });
+                // **Assumed**: the PC's `clear` (`0x64e250`) leaves the `<se>` channel alone; what stops a looping
+                // effect on the way to the title is not read, so marie stops it here.
+                self.held.push_back(Command::SeStop { ms: 0 });
                 self.held.extend(clear());
             }
             Stop::End => self.end = Some(End::Script),
@@ -2282,7 +2294,19 @@ impl<'a> Engine<'a> {
     /// Hands a sound command to the mixer. Always applied: sound waits for no picture.
     fn sound(&mut self, command: &Command, sink: &mut impl Sink) -> bool {
         let audio = match command.clone() {
-            Command::Se { src, volume } => Audio::Se { src, volume },
+            Command::Se {
+                src,
+                volume,
+                looping,
+                cut_ms,
+                rise_ms,
+            } => Audio::Se {
+                src,
+                volume,
+                looping,
+                cut_ms,
+                rise_ms,
+            },
             Command::SeStop { ms } => Audio::SeStop { ms },
             Command::Sound { src, volume, fade } => Audio::Music { src, volume, fade },
             Command::MusicStop { fade } => Audio::MusicStop { fade },
@@ -2360,7 +2384,7 @@ impl<'a> Engine<'a> {
 
     fn play(&mut self, audio: Audio, sink: &mut impl Sink) {
         let (channel, src, volume, fade) = match &audio {
-            Audio::Se { src, volume } => ("se", Some(src.as_str()), Some(*volume), None),
+            Audio::Se { src, volume, .. } => ("se", Some(src.as_str()), Some(*volume), None),
             Audio::Music { src, volume, fade } => ("music", src.as_deref(), *volume, Some(*fade)),
             Audio::MusicStop { fade } => ("music", None, Some(0.0), Some(*fade)),
             #[expect(

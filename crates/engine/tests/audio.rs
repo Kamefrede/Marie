@@ -113,7 +113,10 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
         [
             Audio::Se {
                 src: "s1".into(),
-                volume: 1.0
+                volume: 1.0,
+                looping: false,
+                cut_ms: 0,
+                rise_ms: 0,
             },
             Audio::Music {
                 src: Some("b1".into()),
@@ -317,7 +320,10 @@ fn an_effects_volume_is_its_play_volume_and_a_bare_se_volume_stops_it() {
         [
             Audio::Se {
                 src: "s1".into(),
-                volume: 0.5
+                volume: 0.5,
+                looping: false,
+                cut_ms: 0,
+                rise_ms: 0,
             },
             Audio::SeStop { ms: 0 },
         ]
@@ -444,4 +450,89 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
     let mut out = vec![0_i16; 200];
     mixer.mix(&mut out);
     assert!(out.iter().all(|&sample| sample == 2_483));
+}
+
+/// `main`: message 182(1) then 143(7), 143(150), 182(0), 143(9), then `<se src='s1' loop='true'>` and a key wait. As
+/// the PC (`0x64d6a0`, `0x626d50`, `0x6264c0`): 143 plays its effect by number on the `<se>` channel, looping while
+/// 182's loop word is set and fading the effect before it over 300 ms; 182(0) stops it at once; `<se loop='true'>`
+/// loops too, cutting the one before. A save there keeps the looping effect, and a load plays it again rising over
+/// 1,000 ms (`0x627070`).
+#[test]
+fn messages_182_and_143_and_se_loop_play_a_looping_effect_a_load_restarts() {
+    let exec = exec_with("<se src='s1' loop='true'>", "");
+    let mut code = Vec::new();
+    for (message, first) in [(182_u8, 1_u8), (143, 7), (143, 150), (182, 0), (143, 9)] {
+        code.push(0x0D);
+        code.extend(0_u32.to_le_bytes());
+        code.extend([0x11, first, 0x11, message, 0x0F, 0x04, 1, 4, 0x0E]);
+    }
+    code.extend([0x09, 0, 0x04, 0, 1, 0x0E]);
+    code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
+    let exec = Exec { code, ..exec };
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        engine
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        assert!(engine.frame < 60, "no key wait reached");
+    };
+    let effect = |src: &str, looping, cut_ms, rise_ms| Audio::Se {
+        src: src.to_owned(),
+        volume: 1.0,
+        looping,
+        cut_ms,
+        rise_ms,
+    };
+    assert_eq!(
+        engine.audio,
+        [
+            effect("07", true, 300, 0),
+            effect("150", true, 300, 0),
+            Audio::SeStop { ms: 0 },
+            effect("09", false, 300, 0),
+            effect("s1", true, 0, 0),
+        ]
+    );
+    assert!(engine.natives.unknown.is_empty());
+
+    let bytes = save.to_bytes().unwrap();
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut NoPictures)
+        .unwrap();
+    loaded
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+    assert!(
+        loaded.audio.contains(&effect("s1", true, 300, 1_000)),
+        "{:?}",
+        loaded.audio
+    );
+    assert!(!loaded.audio.contains(&Audio::SeStop { ms: 0 }));
+}
+
+/// A save after a one-shot effect holds no effect: the load stops the `<se>` channel, as the PC's does with the loop
+/// word clear (`0x626d50` with 0).
+#[test]
+fn a_load_with_no_looping_effect_stops_the_effect_channel() {
+    let exec = exec_with("<se src='s1'>", "");
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        engine
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        assert!(engine.frame < 60, "no key wait reached");
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded.load(save, &mut NoPictures).unwrap();
+    loaded
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+    assert_eq!(loaded.audio.first(), Some(&Audio::SeStop { ms: 0 }));
 }

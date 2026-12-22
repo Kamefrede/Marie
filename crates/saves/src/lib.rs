@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command, Curve};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -42,6 +42,7 @@ impl Save {
         }
         out.option(self.natives.unanswered.as_ref(), |out, list| out.u32s(list));
         out.u32(self.natives.track);
+        out.0.push(u8::from(self.natives.effect_loop));
         out.u32s(&self.page);
         out.u32s(&self.reveal);
         out.option(self.speaker.as_ref(), |out, name| out.str(name));
@@ -78,6 +79,7 @@ impl Save {
             shown: input.option(Reader::choice_options)?,
             unanswered: input.option(Reader::u32s)?,
             track: input.u32()?,
+            effect_loop: input.flag()?,
         };
         let page = input.u32s()?;
         let reveal = input
@@ -237,9 +239,29 @@ impl Writer {
                 self.str(text);
             }
             Command::Camera { .. } => self.camera(command),
+            Command::Se { .. } => self.effect(command),
             other => return Err(format!("not a screen command: {other:?}")),
         }
         Ok(())
+    }
+
+    fn effect(&mut self, effect: &Command) {
+        let Command::Se {
+            src,
+            volume,
+            looping,
+            cut_ms,
+            rise_ms,
+        } = effect
+        else {
+            return;
+        };
+        self.0.push(9);
+        self.str(src);
+        self.f32(*volume);
+        self.0.push(u8::from(*looping));
+        self.u32(*cut_ms);
+        self.u32(*rise_ms);
     }
 
     fn camera(&mut self, camera: &Command) {
@@ -412,6 +434,13 @@ impl<'a> Reader<'a> {
                     3 => Curve::InOutSine,
                     other => return Err(format!("camera curve {other}")),
                 },
+            },
+            9 => Command::Se {
+                src: self.str()?,
+                volume: self.f32()?,
+                looping: self.flag()?,
+                cut_ms: self.u32()?,
+                rise_ms: self.u32()?,
             },
             other => return Err(format!("command tag {other}")),
         })

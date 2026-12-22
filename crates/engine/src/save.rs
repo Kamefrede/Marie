@@ -3,7 +3,12 @@
 use natives::{Command, Wait};
 use saves::Save;
 
-use crate::{Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
+use crate::{Audio, Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
+
+/// The PC's load restarts a looping effect through `0x626c90(0x3e8)`: it rises from silence over 1,000 ms, and the
+/// play call (`0x6277d0`) fades what the channel played over 300 ms.
+const EFFECT_RISE_MS: u32 = 1000;
+const EFFECT_CUT_MS: u32 = 300;
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
@@ -11,7 +16,8 @@ use crate::{Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 /// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
 /// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. Each filter keeps its last setting. The camera keeps one `<layercamera>` at its last targets until a `<cg>` resets it. A `<shake>`
 /// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
-/// is restored to fade.
+/// is restored to fade. A looping effect stands until the next effect or `<sestop>`; the load plays it again rising
+/// over [`EFFECT_RISE_MS`], as the PC's load restarts the `<se>` channel's looping effect by number (`0x627070`).
 pub fn stand(standing: &mut Vec<Command>, command: &Command) {
     let snapped = match command {
         Command::Cg { src, .. } | Command::Movie { src } => {
@@ -69,6 +75,10 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             ..
         } => fold_camera(standing, *position, *zoom, *rotate),
         Command::Sound { src, volume, .. } => fold_sound(standing, src.as_ref(), *volume),
+        Command::Se { .. } | Command::SeStop { .. } => match fold_effect(standing, command) {
+            Some(effect) => effect,
+            None => return,
+        },
         Command::MusicStop { .. } => {
             standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
             return;
@@ -105,12 +115,32 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::MessageOut
         | Command::Speaker { .. }
         | Command::Voice { .. }
-        | Command::Se { .. }
-        | Command::SeStop { .. }
         | Command::Shake { .. }
         | Command::Effect { .. } => return,
     };
     standing.push(snapped);
+}
+
+/// Drops the standing effect and returns `command` to stand in its place when it is a looping effect, as the load
+/// plays it.
+fn fold_effect(standing: &mut Vec<Command>, command: &Command) -> Option<Command> {
+    standing.retain(|kept| !matches!(kept, Command::Se { .. }));
+    let Command::Se {
+        src,
+        volume,
+        looping: true,
+        ..
+    } = command
+    else {
+        return None;
+    };
+    Some(Command::Se {
+        src: src.clone(),
+        volume: *volume,
+        looping: true,
+        cut_ms: EFFECT_CUT_MS,
+        rise_ms: EFFECT_RISE_MS,
+    })
 }
 
 /// Drops the standing `<sound>` and returns one with track `src` at play volume `volume`, or, where those are unset,
@@ -306,6 +336,14 @@ impl Engine<'_> {
         self.reveal_start = frame_time(self.frame);
         self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;
+        // The PC's load stops the `<se>` channel at once unless it restarts a looping effect (`0x626d50`).
+        if !save
+            .scene
+            .iter()
+            .any(|kept| matches!(kept, Command::Se { .. }))
+        {
+            self.audio.push(Audio::SeStop { ms: 0 });
+        }
         self.restoring = save.scene.len();
         self.held = save.scene.into();
         if self.restoring == 0 {

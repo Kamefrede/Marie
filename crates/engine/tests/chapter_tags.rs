@@ -122,7 +122,10 @@ fn sestop_fades_the_sound_effect_out_over_its_time() {
         [
             Audio::Se {
                 src: "s1".into(),
-                volume: 1.0
+                volume: 1.0,
+                looping: false,
+                cut_ms: 0,
+                rise_ms: 0,
             },
             Audio::SeStop { ms: 250 },
             Audio::SeStop { ms: 500 },

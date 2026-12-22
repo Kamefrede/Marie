@@ -27,12 +27,14 @@ struct Bgm {
     stream: codec::VorbisStream,
 }
 
-/// A sound effect or voice decoded whole at its command, entering its channel's ring as room frees up.
+/// A sound effect or voice decoded whole at its command, entering its channel's ring as room frees up. A looping one
+/// goes back to its first sample at its last, and never ends.
 struct Pending {
     channel: Channel,
     format: codec::Pcm,
     samples: Vec<i16>,
     pushed: usize,
+    looping: bool,
 }
 
 pub struct Sound {
@@ -118,6 +120,13 @@ impl Sound {
 
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
         let stop = matches!(command, Audio::MusicStop { .. } | Audio::SeStop { .. });
+        let looping = matches!(command, Audio::Se { looping: true, .. });
+        if let Audio::Se {
+            cut_ms, rise_ms, ..
+        } = command
+        {
+            self.make_way_for_effect(cut_ms, rise_ms);
+        }
         let (channel, path, volume, fade) = match command {
             Audio::System(sound) => {
                 self.feeder
@@ -134,11 +143,16 @@ impl Sound {
             Audio::SeStop { ms } => (Channel::Se, None, Some(0.0), audio::millis_frames(ms, RATE)),
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
-            Audio::Se { src, volume } => (
+            Audio::Se {
+                src,
+                volume,
+                rise_ms,
+                ..
+            } => (
                 Channel::Se,
                 Some(format!("data/se/{src}.ogg")),
                 Some(volume),
-                0,
+                audio::millis_frames(rise_ms, RATE),
             ),
             Audio::Voice { name } => (Channel::Voice, voice_path(&name), None, 0),
             Audio::Music { src, volume, fade } => (
@@ -192,6 +206,7 @@ impl Sound {
                         format,
                         samples: pcm,
                         pushed: 0,
+                        looping,
                     });
                 }
             }
@@ -209,25 +224,32 @@ impl Sound {
     /// Pushes as much of each pending sound as its ring takes, ending the channel once all of it is in.
     fn feed_pending(&mut self) -> Result<(), String> {
         for pending in &mut self.pending {
-            let width = usize::from(pending.format.channels);
-            let room = self.feeder.free(pending.channel) * width;
-            let end = (pending.pushed + room).min(pending.samples.len());
-            self.feeder
-                .push(
-                    pending.channel,
-                    pending.format,
-                    &pending.samples[pending.pushed..end],
-                )
-                .map_err(|error| error.to_string())?;
-            pending.pushed = end;
-            self.feeder.play(pending.channel);
-            if end == pending.samples.len() {
-                self.feeder.end(pending.channel);
-            }
+            feed(&mut self.feeder, pending)?;
         }
         self.pending
             .retain(|pending| pending.pushed < pending.samples.len());
         Ok(())
+    }
+
+    /// Readies the `<se>` channel for a new effect: when `cut_ms` is set, the playing effect moves to
+    /// [`Channel::FadingSe`] to fade out under the new one. When `rise_ms` is set, the new effect starts from silence.
+    fn make_way_for_effect(&mut self, cut_ms: u32, rise_ms: u32) {
+        let set_aside = cut_ms > 0
+            && self
+                .feeder
+                .set_effect_aside(audio::millis_frames(cut_ms, RATE));
+        if set_aside {
+            self.pending
+                .retain(|pending| pending.channel != Channel::FadingSe);
+            for pending in &mut self.pending {
+                if pending.channel == Channel::Se {
+                    pending.channel = Channel::FadingSe;
+                }
+            }
+        }
+        if rise_ms > 0 {
+            self.feeder.fade(Channel::Se, 0.0, 0);
+        }
     }
 
     /// Finishes the WAV header and prints the run's sound summary.
@@ -252,6 +274,32 @@ impl Sound {
         );
         Ok(())
     }
+}
+
+/// Pushes as much of `pending` as its ring takes. All of it in, the channel ends, or a looping sound starts over
+/// from its first sample, so the ring holds the seam with no gap.
+fn feed(feeder: &mut Feeder, pending: &mut Pending) -> Result<(), String> {
+    let width = usize::from(pending.format.channels);
+    let room = feeder.free(pending.channel) * width;
+    let end = (pending.pushed + room).min(pending.samples.len());
+    feeder
+        .push(
+            pending.channel,
+            pending.format,
+            &pending.samples[pending.pushed..end],
+        )
+        .map_err(|error| error.to_string())?;
+    pending.pushed = end;
+    feeder.play(pending.channel);
+    if end < pending.samples.len() {
+        return Ok(());
+    }
+    if pending.looping && !feeder.closed(pending.channel) {
+        pending.pushed = 0;
+    } else {
+        feeder.end(pending.channel);
+    }
+    Ok(())
 }
 
 /// Decodes the track in `slot` into `channel` a packet at a time, reading a chunk whenever the decoder runs out of
@@ -345,4 +393,40 @@ fn wav_header(data_bytes: u32) -> [u8; 44] {
     header[36..40].copy_from_slice(b"data");
     header[40..44].copy_from_slice(&data_bytes.to_le_bytes());
     header
+}
+
+#[cfg(test)]
+mod tests {
+    use audio::{Channel, Volumes};
+
+    use super::{Pending, feed};
+
+    /// A looping effect plays its last sample, then its first, with no silent frame between, round after round, and
+    /// a `<sestop>` ends it.
+    #[test]
+    fn a_looping_effect_crosses_its_seam_with_no_gap() {
+        let rate = 44_100;
+        let (mut feeder, mut mixer) = audio::mixer(rate, Vec::new(), Volumes::FULL);
+        let mut effect = Pending {
+            channel: Channel::Se,
+            format: codec::Pcm { rate, channels: 1 },
+            samples: vec![1_000, 2_000, 3_000],
+            pushed: 0,
+            looping: true,
+        };
+        feeder.start(Channel::Se);
+        for _ in 0..4 {
+            feed(&mut feeder, &mut effect).unwrap();
+        }
+        let mut grain = vec![0_i16; 24];
+        mixer.mix(&mut grain);
+        let heard: Vec<i16> = grain.into_iter().step_by(2).collect();
+        assert_eq!(heard, [1_000, 2_000, 3_000].repeat(4));
+        assert_eq!(feeder.underruns(), 0);
+
+        feeder.fade_out(Channel::Se, 0);
+        feed(&mut feeder, &mut effect).unwrap();
+        assert!(feeder.closed(Channel::Se));
+        assert_eq!(effect.pushed, effect.samples.len(), "the loop is over");
+    }
 }

@@ -638,13 +638,14 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
     assert_eq!(
         played,
         [
+            Audio::SeStop { ms: 0 },
             Audio::MusicStop { fade: 0.0 },
             title_music(),
             Audio::System(SystemSe::Focus),
             Audio::System(SystemSe::Ok),
             Audio::MusicStop { fade: 0.3 },
         ],
-        "the clear's <soundstop> stops the music at once; showTitle starts the title's music; the title's first \
+        "a looping effect stops on the way to the title; the clear's <soundstop> stops the music at once; showTitle starts the title's music; the title's first \
          focus plays focus, Return on New Game ok; New Game fades the music out over 300 ms"
     );
     assert_eq!(
