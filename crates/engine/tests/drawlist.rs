@@ -124,7 +124,7 @@ fn mid_fade_the_old_screen_is_half_transparent_over_the_placed_picture() {
              \"program\":\"texture\"}",
             "{\"ev\":\"dl_quad\",\"frame\":4,\"order\":1,\"target\":\"display\",\"dest\":[0,0,1280,720],\
              \"corners\":[[0,0],[0,720],[1280,0],[1280,720]],\
-             \"src\":[0,0,1,1],\"texture\":\"capture:0\",\"fill\":\"0x80ffffff\",\"blend\":[1,5,6,1],\
+             \"src\":[0,0,1,1],\"texture\":\"capture:0\",\"fill\":\"0x7fffffff\",\"blend\":[1,5,6,1],\
              \"program\":\"texture\"}",
             "{\"ev\":\"dl_frame\",\"frame\":4,\"ms\":150,\"quads\":2,\"passes\":1}",
         ]
@@ -137,10 +137,12 @@ fn the_time_not_the_frame_sets_the_fade() {
 
     let (on_frame, between) = (records_at(100_000), records_at(110_000));
 
-    assert_eq!(fill(&on_frame), "\"0xaaffffff\"", "a third through");
+    // The PC truncates 255 x (1 - elapsed / time) in floats: a third through draws 169, as 600 ms into 1000 ms draws
+    // 101 (layer-camera-14, overlap-rule-others.txt: 3 of 3 such frames).
+    assert_eq!(fill(&on_frame), "\"0xa9ffffff\"", "a third through");
     assert_eq!(
         fill(&between),
-        "\"0xa2ffffff\"",
+        "\"0xa1ffffff\"",
         "ten ms on, between frames 3 and 4"
     );
 }

@@ -468,9 +468,11 @@ impl Scene {
                     old(Program::Mask { sweep }, Blend::Sum, 1.0),
                 ]);
             }
-            None => display
-                .quads
-                .push(old(Program::Texture, Blend::Alpha, 1.0 - progress)),
+            None => display.quads.push(old(
+                Program::Texture,
+                Blend::Alpha,
+                pc_alpha(1.0 - progress),
+            )),
         }
         passes.push(display);
         DrawList { passes }

@@ -155,6 +155,19 @@ fn without_a_mask_the_old_picture_fades_evenly() {
     assert!((quad.colour[3] - 2.0 / 3.0).abs() < 0.01);
 }
 
+/// The PC truncates the fade's alpha byte from 255 x (1 - elapsed / time) on the mask's clock (layer-camera-13, 119 of
+/// 119 frames of an unmasked 1000 ms change): 51 ms in, 241.995 draws as 241.
+#[test]
+fn without_a_mask_the_old_picture_s_alpha_is_the_pc_s_truncated_byte() {
+    let mut scene = change();
+    let overlap = scene.overlap.as_mut().unwrap();
+    overlap.mask = None;
+    overlap.progress.duration = 1_000_000;
+    let start = overlap.progress.start;
+    let quad = scene.frame(start + 51_000).passes[0].quads[2];
+    assert_eq!(quad.colour[3], 241.0 / 255.0);
+}
+
 /// The texel a PC pixel's centre samples along one axis of the picture area, from a quad's uv edges.
 fn texel(uv: [f32; 2], texels: f32, pc_pixels: f32, pixel: f32) -> f32 {
     let at = (pixel + 0.5) / pc_pixels;
