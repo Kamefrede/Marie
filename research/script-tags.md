@@ -34,7 +34,7 @@ fadetime` 1 are absent from the exe, so the PC ignores them; marie counts them a
 ## Read the same way (attribute, strings)
 
 - `cg`: `src` 1814, `mask` 1747, `time` 1799, `msg-hide` 70.
-- `char`: `na`, `ex`, `dr`, `pl`, `tm` 1143 each.
+- `char`: `na`, `ex`, `dr`, `pl`, `tm` 1143 each. `tm` (script-fixes-2 `dis-char-tm.txt`, `0x65eb31`): the PC takes `atoi` of it and divides by 1000.0 (`0x718c38`), so whole ms, as marie's `tag::millis` reads it; the script's forms are bare 0, 300, 350, 1500. Without `tm` the PC reads `time` in seconds, 0.5 s by default (`0x64e610`); no `<char>` string with `na` lacks `tm`.
 - `charclear`: `na` 10. `ef`: `src` 3. `shake`: `src` 5. `wait`: `time` 28. `sestop`: `time` 1.
 - `layer`: `id` 2523, `src` 1176, `position` 1762, `center` 456, `scale` 1229, `opacity` 1766, `time` 1386, `parent` 3,
   `accel=-1`.
