@@ -429,7 +429,16 @@ offsets**: `mb_yesno` is VA `0x7191d8`, `mb_yes` `0x7194fc`, `mb_input` `0x71919
 | `0x64ef5c`-`0x64f50c` (6 sites) | `mb_yesno` | `0x76988c`, `0x7698d0`, `0x769900`, `0x7699a8`, `0x76996c`, `0x76993c` |
 | `0x53d9ef`, `0x57e7f2`, `0x61f50e`, `0x64ce77` | both | from a register: **unread** |
 
-Which site the title's End, the quick save notice and the menu's buttons reach: **unread**.
+**The table is `data/system/translation.csv`** (data4, Shift-JIS, 40 rows: the Japanese key, the English text). `0x4fe880` drops every CR,
+LF, tab and space from the string before the lookup, and the rows' keys are stored so.
+
+**The title's End** is `0x61f380`: its prompt is string 3 of the exe's string-table resource (`LoadStringW`, `0x509400`; 15 UTF-16 units, one a
+line break). Without the break it is row 14's key, and row 14's English is, letter for letter, the 33 characters the PC typeset in
+screens-6's box (`text_page` 3). `end1`, pushed beside it, goes to `0x6264a0`: the system voice's name, not the prompt.
+marie needs no exe for it: the row's key has FNV-1a 64 `0x240566da0f304e86` over its Shift-JIS bytes. The other prompts are literals or
+resources whose keys are found the same way.
+
+Which site the quick save notice and the menu's buttons reach: **unread**.
 
 ## The Save screen, drawn (screens-8 run 4's draw list, read in screens-9)
 
