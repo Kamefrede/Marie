@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes hardware session 1's art-bench plan.txt to standard output.
 #
-#   tools/art-bench-plan.sh > plan.txt
+#   tools/art-bench-plan.sh [new] > plan.txt      `new`: only the steps hardware never ran
 #
 # ux0:data/marie-bench/ must hold data4.dat (from the 18+ patch) and the
 # output of `tools bench-prep` for the pictures, the BGM and the movies below (pictures/, audio/, movies/).
@@ -81,6 +81,8 @@ echo "# one-shots. Pass: total_mean_ms within 2.9 ms (a quarter of the grain; de
 echo "# mix_p99_ms within 1.16 ms (a tenth: the mixer thread must answer sceAudioOut every grain); 0 underruns."
 echo "grain $archives $bgm music 2000"
 echo "grain $archives $bgm full 2000"
+
+[[ "${1:-}" == new ]] && exit 0
 
 echo "# Card reads: positioned reads of each chunk size from data4.dat."
 for chunk in 65536 262144 1048576; do

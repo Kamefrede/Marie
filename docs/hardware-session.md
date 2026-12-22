@@ -32,7 +32,8 @@ crash go last.
 | 14 | `movie ...` (3 steps) | 60 | SceAvPlayer with AAC, silent AAC, video only | each plays to its end without a crash | - | 35 s |
 | 15 | `audio ...` (3 steps) | - | Decoder speed: sceAudiodec AAC, MP3, symphonia | records x realtime | - | 20 s |
 
-Steps 10-15 repeat hw1 on today's code. They guard against regressions and settle nothing new: when time is short, skip them.
+Steps 10-15 repeat hw1 on today's code. They guard against regressions and settle nothing new: `tools/art-bench-plan.sh new` leaves
+them out, and the session below runs that plan.
 Steps 2-9 (about 3 min of steps, 4 min with install and launch; Vita3K ran them in 141 s, exact-pictures-4) are the session's reason to run art-bench at all.
 
 Durations: frames at 30 fps plus about 1 s setup per step; step 13's from hw1's total less the other steps. Vita3K ran
@@ -44,35 +45,31 @@ Steps 1-9 read three files from `ux0:data/marie-bench/`; steps 10-15 also need h
 
 | File | Bytes | SHA-256 | From |
 |---|---|---|---|
-| `plan.txt` | 9,633 | `14f75c4eacb9ac18939fe28876b9fdaa6679c3a3e2849e16de51d35af582a19f` | `tools/art-bench-plan.sh` |
+| `plan.txt` | varies | uploaded and checked by `stage` | `tools/art-bench-plan.sh new` |
 | `frame-20214.txt` | 5,022 | `ab121b55369edf9ebd0807eed7172ae6ea33e0312be75cadf8b65f29959116a7` | `crates/art-bench/data/` |
 | `data4.dat` | 1,126,522,880 | `16a001365e7ae6d98bc30838ef3727ac4da600aa5ec5f573c8475ef8a7d92c63` | the 18+ patch; on the Vita since hw1 |
 | `art-bench.vpk` | varies by build | its first 12 hex digits name the uploaded file (`install`) | `tools/art-bench-package.sh` |
 
-`stage` and `install` check every file by SHA-256 against a ledger on the PC (`~/.cache/marie/hw-state/`). No ledger exists
-yet, so the first `stage` hashes the Vita's `data4.dat` by downloading it through vita-agent. vita-agent's rate is unmeasured;
-at the VitaShell FTP rates the midpoint session measured (1.3-2.0 MB/s) that is 10-14 min. Later sessions skip it. When the
-hash differs, `stage` uploads the PC's copy over it, about as long. When `data4.dat` is missing from the Vita, the proven
-route is VitaShell's FTP (`evidence/midpoint-hw/ftp-push.sh`, 1.3-2.0 MB/s): with VitaShell's FTP open,
-`curl -sS --ftp-pasv -T ~/.cache/marie/game/r18/data4.dat "ftp://VITA_IP:1337/ux0:/data/marie-bench/data4.dat"`, then
-`stage` hashes it as above.
+`data4.dat` is not staged: `check` must list it with 1,126,522,880 B, the size the PC's ledger (`~/.cache/marie/hw-state/`) has for it. The
+ledger holds no hash for it, so staging it would download it once to hash it, at the measured 0.3 MB/s about an hour. When it is missing or
+its size differs, copy it with VitaShell's FTP open (1.3-2.0 MB/s):
+`curl -sS --ftp-pasv -T ~/.cache/marie/game/r18/data4.dat "ftp://VITA_IP:1337/ux0:/data/marie-bench/data4.dat"`.
 
 From the repo, with `VITA_AGENT_CONFIG_DIR` set and vita-agent running on the Vita (`check` starts the PC's side):
 
 ```sh
-export MARIE_HW_EVIDENCE=~/.cache/marie/evidence/hw2   # jobs and pulled results; the default is hw1's folder
+export MARIE_HW_EVIDENCE=~/.cache/marie/evidence/hw4   # jobs and pulled results; the default is hw1's folder
 s=$MARIE_HW_EVIDENCE/art
 mkdir -p "$s"
-tools/art-bench-plan.sh > "$s/plan.txt"
+tools/art-bench-plan.sh new > "$s/plan.txt"
 cp crates/art-bench/data/frame-20214.txt "$s/"
-ln -s ~/.cache/marie/game/r18/data4.dat "$s/data4.dat"
-sha256sum "$s"/*                    # compare with the table
 PROFILE=release tools/art-bench-package.sh
 tools/hw-session.sh check           # data4.dat listed with 1,126,522,880 B
 tools/hw-session.sh stage "$s"      # a job: follow it with status
 tools/hw-session.sh install out/art-bench.vpk
-tools/hw-session.sh run ARTB00001 900
+tools/hw-session.sh run ARTB00001 600
 tools/hw-session.sh status
+tools/hw-session.sh poweroff        # once the run ended and its out/ is pulled
 ```
 
 `stage`, `install` and `run` each start a job and return at once: wait until `status` says it ended before the next.
@@ -86,13 +83,13 @@ Checked on 2026-12-22 against main 7733ef76:
 | data1-4.dat on the Vita | on the Vita since the midpoint session (`ux0:data/marie-bench/`), unless deleted since | `tools/hw-session.sh check` lists them with sizes; re-copy over VitaShell FTP only if a size differs |
 | data1-4.dat links on the PC | present: `evidence/midpoint-prep-2/device/common/` (4.6 GB of links into the game folder) | none |
 | install folder (packs, movies) | GONE: `midpoint-gate-3/device/` has no `packs` link and `midpoint-prep-2/device/` no `install/`; `midpoint-hw/stage` deleted | `tools/device-folder.sh GAME_DIR RUNS_DIR OUT_DIR` (needs `cargo build --release -p tools`); rebuild after design B (row 74) lands, which changes the packs |
-| saves (`load.dat`) | STALE: every run's `load.dat` and `midpoint-gate-3/saves/*.sav` is save version 5; crates/saves reads only version 9 (`VERSION`) | the chained segment script `midpoint-gate-3/saves/chain.sh` (`seg.sh K`, then `mid.sh` for mid saves) with `M=` pointed at today's release `marie`; then `midpoint-gate-3/device-runs.sh` copies them into the runs |
+| saves (`load.dat`) | STALE: every run's `load.dat` and `midpoint-gate-3/saves/*.sav` is save version 5; crates/saves reads only today's `VERSION` (14) | the chained segment script `midpoint-gate-3/saves/chain.sh` (`seg.sh K`, then `mid.sh` for mid saves) with `M=` pointed at today's release `marie`; then `midpoint-gate-3/device-runs.sh` copies them into the runs |
 | `global.dat` for the title run | GONE: neither `device/runs/01-title-play` nor `midpoint-hw/runs/01-title-scripted` holds one | a desktop `marie` boot to the title writes it; copy into the run folder |
 | title run inputs | present: `midpoint-hw/runs/01-title-scripted` (inputs.txt, play.txt, frames.txt) | none |
 | VPKs | STALE: built from 11335df | `PROFILE=release tools/vita-package.sh --vpk` (vita-app), `tools/art-bench-package.sh` (art-bench) |
 | art-bench inputs (`tools bench-prep` pictures/, audio/, movies/) | on the Vita since hw1, unless deleted | `tools/hw-session.sh check` lists the bench folder |
 
-Saves first: a version-5 `load.dat` fails to load (`save version 5, this build reads 9`), so no segment past the first runs
+Saves first: a version-5 `load.dat` fails to load (`save version 5, this build reads 14`), so no segment past the first runs
 until the chain is remade. Segment 1 and the title run start from a first boot and need no save.
 
 ## A play segment: pace check (row 98)
