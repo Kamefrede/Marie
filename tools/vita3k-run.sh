@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a Vita bench app once in a fresh, headless, muted Vita3K and copies its results out.
+# Runs a Vita bench app once in a fresh, headless Vita3K and copies its results out. It is muted unless asked to record.
 #
 #   tools/vita3k-run.sh ROOT VPK TITLE_ID DATA_DIR [TIMEOUT_S]
 #
@@ -10,14 +10,18 @@
 # VITA3K_APPRUN: the Vita3K binary (default the shared build).
 # MARIE_VITA3K_GALLIUM: Mesa's OpenGL driver, d3d12 (default: the host GPU through D3D12, needs Mesa 26.2.6 or newer) or llvmpipe
 # (Mesa's CPU rasteriser). The run fails when Vita3K's logged GPU is not the chosen driver, as Mesa falls back to llvmpipe silently.
+# MARIE_VITA3K_AUDIO=1: record the emulator's mixed output, at full volume, to ROOT/audio.wav through SDL's disk driver. The
+# driver paces itself by the clock, not by a sound card, so the file is the samples in order, not a wall-clock record.
 set -euo pipefail
-(($# >= 4)) || { sed -n 4,13p "$0" >&2; exit 2; }
+(($# >= 4)) || { sed -n 4,15p "$0" >&2; exit 2; }
 root="$(realpath -m "$1")" vpk="$(realpath "$2")" title_id="$3" data="$(realpath "$4")" timeout_s="${5:-120}"
 seed="${MARIE_VITA3K_SEED:-$HOME/.cache/marie/vita3k-seed}"
 vita3k="${VITA3K_APPRUN:-$HOME/.cache/vita-shared/vita3k/build/bin/Release/Vita3K}"
 # Xvfb -displayfd fails under WSLg, which owns /tmp/.X11-unix, so the display number is fixed.
 display=":${MARIE_DISPLAY:-77}"
 gallium="${MARIE_VITA3K_GALLIUM:-d3d12}"
+audio_driver=dummy audio_volume=0
+[[ "${MARIE_VITA3K_AUDIO:-}" == 1 ]] && audio_driver=disk audio_volume=100
 case "$gallium" in
 d3d12) gpu_pattern='^GPU = D3D12' ;;
 llvmpipe) gpu_pattern='^GPU = llvmpipe' ;;
@@ -46,13 +50,13 @@ show-welcome: false
 check-for-updates: false
 show-compile-shaders: false
 show-live-area-screen: false
-audio-volume: 0
+audio-volume: $audio_volume
 log-level: 2
 EOF
 
 Xvfb "$display" -noreset -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 xvfb=$!
-env -u PULSE_SERVER DISPLAY="$display" SDL_AUDIODRIVER=dummy GALLIUM_DRIVER="$gallium" \
+env -u PULSE_SERVER DISPLAY="$display" SDL_AUDIO_DRIVER="$audio_driver" SDL_AUDIO_DISK_OUTPUT_FILE="$root/audio.raw" GALLIUM_DRIVER="$gallium" \
     XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" XDG_DATA_HOME="$root/data" \
     "$vita3k" --frontend sdl -r "$title_id" >"$root/vita3k.log" 2>&1 &
 vita3k_pid=$!
@@ -69,6 +73,14 @@ kill -9 "$vita3k_pid" 2>/dev/null || true
 wait "$vita3k_pid" 2>/dev/null || true
 if [[ -d "$bench/out" ]]; then cp -a "$bench/out" "$root/out"; else mkdir -p "$root/out"; fi
 grep -a -E '\*\*\* TTY: |\[export_sceClibPrintf\]: ' "$root/vita3k.log" >"$root/tty.txt" || true
+if [[ "$audio_driver" == disk ]]; then
+    # SDL logs the device as "format=F32LE channels=2 freq=48000".
+    read -r format channels freq < <(grep -a -o -m1 -E 'format=[A-Z0-9]+ channels=[0-9]+ freq=[0-9]+' "$root/vita3k.log" |
+        sed -E 's/format=([A-Z0-9]+) channels=([0-9]+) freq=([0-9]+)/\1 \2 \3/')
+    ffmpeg -loglevel error -f "${format,,}" -ac "$channels" -ar "$freq" -i "$root/audio.raw" "$root/audio.wav"
+    rm "$root/audio.raw"
+    echo "audio $format ${channels}ch ${freq} Hz in $root/audio.wav"
+fi
 gpu="$(grep -a -o -m1 'GPU = .*' "$root/vita3k.log" || true)"
 echo "${gpu:-GPU line missing}"
 grep -q -E "$gpu_pattern" <<<"$gpu" || { echo "Vita3K did not render on $gallium" >&2; outcome=wrong-gpu; }
