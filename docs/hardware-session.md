@@ -13,6 +13,7 @@ The Vita's earlier sessions: hw1 (2026-12-18/19, `art-bench`), the prototype and
 | Pace | 98 | `grains.txt` in the run folder, `frame-pace/scripts/pace.py` | after the first second: 29.97-30.03 frames a second of process time, 2.85-2.89 grains a frame, 0 drawn frames more than one frame late outside loads |
 | Frame cost | 17, 55, 82 | `frames.csv` | no frame on show for more than two vblanks (`flipped_vcount`), which counts the GPU's time too: a crossfade on a full scene, filtered pictures, the edged page and choice, and a screen open over the story among them |
 | Picture changes | 55, 74 | `frames.csv`, late starts in `trace.jsonl` | 0 late starts |
+| Smoothing of shrunken pictures | 74 | one screenshot of the title at rest, `tools frame-compare` against the desktop's frame | within 2 of 255: the GPU blends the tiles' second level. Vita3K's GL backend never does (row 102: up to 59 off at edges), so only a Vita can say |
 | Exact pictures | 101, 102 | `frames.csv`, resident bytes | the app's own fallback never runs, or runs only where the frame would pass 33.3 ms |
 | Opening a screen | 5, 42, 51 | `frames.csv` from the button press | its 21-44 picture files are in before its fade starts; Load/Save (2.69 MB, 38 files) is the largest, predicted at 254 ms of reading plus the opens |
 | Mixer | 46, 77 | `underruns.csv` | 0 underruns, with a track fading under a new one, a voice and four effects at once |
