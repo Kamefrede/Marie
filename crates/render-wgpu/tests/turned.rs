@@ -31,6 +31,7 @@ fn main() {
         width: SIDE,
         height: SIDE,
         shown: [SIDE; 2],
+        border: 0,
     };
     let picture = Layer {
         content: Content::Picture(vec![

@@ -73,6 +73,10 @@ struct Pixels {
     height: u32,
     /// [`Tile::shown`].
     shown: [u32; 2],
+    /// [`Tile::border`].
+    border: u32,
+    /// The second level of a bordered picture tile, sampled trilinear.
+    box_level: Option<codec::tiles::Level>,
 }
 
 /// A layer as a worker decodes it: tiles not yet uploaded.
@@ -291,6 +295,7 @@ impl Loader {
                     width: first.width,
                     height: first.height,
                     shown: [first.width, first.height],
+                    border: 0,
                 },
                 start: 0,
                 length,
@@ -299,7 +304,13 @@ impl Loader {
         } else {
             let mut tiles = Vec::with_capacity(decoded.tiles.len());
             for tile in decoded.tiles {
-                let texture = self.renderer.upload(tile.width, tile.height, &tile.rgba)?;
+                let texture = match &tile.box_level {
+                    Some(level) => self.renderer.upload_levels(&[
+                        (tile.width, tile.height, &tile.rgba),
+                        (level.width, level.height, &level.rgba),
+                    ])?,
+                    None => self.renderer.upload(tile.width, tile.height, &tile.rgba)?,
+                };
                 self.names.insert(texture, tile.name);
                 tiles.push(Tile {
                     texture,
@@ -308,6 +319,7 @@ impl Loader {
                     width: tile.width,
                     height: tile.height,
                     shown: tile.shown,
+                    border: tile.border,
                 });
             }
             Content::Picture(tiles)
@@ -412,6 +424,8 @@ fn decode(
                 vita_bytes: vita_rgba_bytes(width, height),
                 tiles: vec![Pixels {
                     shown: size,
+                    border: 0,
+                    box_level: None,
                     ..whole(format!("mask:{path}"), rgba, width, height)
                 }],
                 scale: [1.0; 2],
@@ -430,6 +444,8 @@ fn whole(name: String, rgba: &[u8], width: u32, height: u32) -> Pixels {
         width,
         height,
         shown: [width, height],
+        border: 0,
+        box_level: None,
     }
 }
 
@@ -605,59 +621,79 @@ fn decode_dzi(
         .levels
         .get(LEVEL)
         .ok_or_else(|| format!("{path} has no level {LEVEL}"))?;
-    let (mut packed, mut vita_bytes) = match packs {
-        Some(dir) => {
-            let (tiles, bytes) = pack_tiles(dir, path)?;
-            (Some(tiles.into_iter().flatten()), bytes)
-        }
-        None => (None, 0),
-    };
     let picture = [dzi.width, dzi.height];
+    if let Some(dir) = packs {
+        let (slots, cols, vita_bytes) = pack_tiles(dir, path)?;
+        let pixels = (0..)
+            .zip(slots)
+            .filter_map(|(slot, levels)| Some((slot, levels?)))
+            .map(|(slot, [level, box_level])| {
+                let [column, row] = [slot % cols, slot / cols];
+                let [x, y] = [column, row].map(|at| at * codec::tiles::CONTENT);
+                Pixels {
+                    name: format!("dzi:{path}#{LEVEL}/cut-{column}_{row}"),
+                    rgba: level.rgba,
+                    x,
+                    y,
+                    width: level.width,
+                    height: level.height,
+                    shown: [
+                        (picture[0] - x).min(codec::tiles::CONTENT),
+                        (picture[1] - y).min(codec::tiles::CONTENT),
+                    ],
+                    border: codec::tiles::BORDER,
+                    box_level: Some(box_level),
+                }
+            })
+            .collect();
+        return Ok((pixels, vita_bytes, dzi.width, dzi.height));
+    }
+    let mut vita_bytes = 0;
     let mut pixels = Vec::new();
+    let mut whole_picture = codec::tiles::Level {
+        width: dzi.width,
+        height: dzi.height,
+        rgba: vec![0; dzi.width as usize * dzi.height as usize * 4],
+    };
     for (cell, name) in (0..).zip(&level.tiles) {
         let Some(name) = *name else {
             continue;
         };
-        let (x, y) = (cell % level.cols * PITCH, cell / level.cols * PITCH);
-        if let Some(packed) = packed.as_mut() {
-            let tile = packed
-                .next()
-                .ok_or_else(|| format!("{path}: pack ends before tile {name}"))?;
-            let (width, height) = (u32::from(tile.width), u32::from(tile.height));
-            pixels.push(Pixels {
-                name: format!("dzi:{path}#{LEVEL}/{name}"),
-                rgba: tile.texels,
-                x,
-                y,
-                width,
-                height,
-                shown: scene::shown([x, y], [width, height], picture),
-            });
-            continue;
-        }
+        let at = [cell % level.cols * PITCH, cell / level.cols * PITCH];
         let stem = dzi::tile_stem(path, name);
         let image = match read(vfs, &format!("{stem}.webp")) {
             Ok(file) => codec::decode_webp(&file, rgba),
             Err(_) => codec::decode_png(&read(vfs, &format!("{stem}.png"))?, rgba),
         }
         .map_err(|error| format!("{stem}: {error}"))?;
-        vita_bytes += vita_rgba_bytes(image.width, image.height);
+        blit(&mut whole_picture, at, image.width, image.height, rgba);
+    }
+    for tile in codec::tiles::cut(&whole_picture) {
+        let [level, box_level] = tile.levels;
+        if install::level::is_empty(&level) {
+            continue;
+        }
+        vita_bytes += vita_levels_bytes(&[&level, &box_level]);
+        let [column, row] = [tile.x, tile.y].map(|at| at / codec::tiles::CONTENT);
         pixels.push(Pixels {
-            name: format!("dzi:{path}#{LEVEL}/{name}"),
-            rgba: rgba.clone(),
-            x,
-            y,
-            width: image.width,
-            height: image.height,
-            shown: scene::shown([x, y], [image.width, image.height], picture),
+            name: format!("dzi:{path}#{LEVEL}/cut-{column}_{row}"),
+            rgba: level.rgba,
+            x: tile.x,
+            y: tile.y,
+            width: level.width,
+            height: level.height,
+            shown: tile.shown,
+            border: codec::tiles::BORDER,
+            box_level: Some(box_level),
         });
     }
     Ok((pixels, vita_bytes, dzi.width, dzi.height))
 }
 
-/// The BC-decoded tiles of `dzi`'s pack for level [`LEVEL`] in install folder `dir`, in grid order, and the bytes
-/// vita-app's texture memory for the pack takes: each tile at 16-byte alignment, in one 4 KiB-aligned block.
-fn pack_tiles(dir: &Path, dzi: &str) -> Result<(Vec<Option<install::level::Rgba>>, usize), String> {
+/// The BC-decoded levels of `dzi`'s pack for level [`LEVEL`] in install folder `dir`, one per grid slot, the grid's
+/// columns, and the bytes vita-app's texture memory for the pack takes: each tile at 16-byte alignment, in one 4
+/// KiB-aligned block.
+fn pack_tiles(dir: &Path, dzi: &str) -> Result<PackTiles, String> {
     let pack = dir
         .join(dzi.trim_end_matches(".dzi"))
         .join(format!("{LEVEL}.mpk"));
@@ -669,10 +705,16 @@ fn pack_tiles(dir: &Path, dzi: &str) -> Result<(Vec<Option<install::level::Rgba>
         .iter()
         .map(|tile| tile.texture_len().next_multiple_of(16))
         .sum();
-    let tiles =
+    let slots =
         install::level::decode(&file).map_err(|error| format!("{}: {error}", pack.display()))?;
-    Ok((tiles, bytes.max(16).next_multiple_of(VITA_PAGE)))
+    Ok((
+        slots,
+        u32::from(header.cols),
+        bytes.max(16).next_multiple_of(VITA_PAGE),
+    ))
 }
+
+type PackTiles = (Vec<Option<[codec::tiles::Level; 2]>>, u32, usize);
 
 /// vita-app's uncached texture blocks are allocated in 4 KiB pages.
 const VITA_PAGE: usize = 4096;
@@ -689,6 +731,25 @@ fn picture_budget() -> usize {
 fn vita_rgba_bytes(width: u32, height: u32) -> usize {
     let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
     usize::try_from(texels * 4).map_or(usize::MAX, |bytes| bytes.next_multiple_of(VITA_PAGE))
+}
+
+/// The bytes a texture of `levels` takes on the Vita: each level's rows padded to 8 texels, in one 4 KiB-aligned block.
+fn vita_levels_bytes(levels: &[&codec::tiles::Level]) -> usize {
+    let texels: u64 = levels
+        .iter()
+        .map(|level| u64::from(level.width.next_multiple_of(8)) * u64::from(level.height))
+        .sum();
+    usize::try_from(texels * 4).map_or(usize::MAX, |bytes| bytes.next_multiple_of(VITA_PAGE))
+}
+
+/// Copies the `width` x `height` RGBA `image` into `picture` at `at`, clipped to the picture.
+fn blit(picture: &mut codec::tiles::Level, at: [u32; 2], width: u32, height: u32, image: &[u8]) {
+    let columns = width.min(picture.width.saturating_sub(at[0])) as usize;
+    for row in 0..height.min(picture.height.saturating_sub(at[1])) {
+        let from = (row * width) as usize * 4;
+        let to = ((at[1] + row) * picture.width + at[0]) as usize * 4;
+        picture.rgba[to..to + columns * 4].copy_from_slice(&image[from..from + columns * 4]);
+    }
 }
 
 /// `tiles` placed at `(scale, offset)`.

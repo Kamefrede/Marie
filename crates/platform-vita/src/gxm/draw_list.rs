@@ -28,7 +28,7 @@ use vitasdk_sys::{
 use super::{
     BUFFERS, DisplayData, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, Submits, TexelFormat,
     TextureMemory, UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture,
-    resource_index, set_sampler, swizzled_texture, to_words, wait_display,
+    resource_index, set_levels, set_sampler, swizzled_texture, to_words, wait_display,
 };
 use crate::memory::{GpuBlock, Kind, Mapping};
 use crate::movie::VideoFrame;
@@ -650,6 +650,21 @@ impl Renderer {
         }));
         state.shared.push(Some((memory.block, ids.len())));
         Ok(ids)
+    }
+
+    /// Samples texture `id`, made by [`Renderer::upload_in`], between its first `levels` mip levels, which follow level
+    /// 0 in its memory, each half the last's size.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an unknown texture, or the failing SCE call.
+    pub fn sample_levels(&mut self, id: TextureId, levels: u32) -> Result<(), Error> {
+        let state = self.draw_list_state()?;
+        let entry = usize::try_from(id.0)
+            .ok()
+            .and_then(|index| state.textures.get_mut(index + 1))
+            .and_then(Option::as_mut)
+            .ok_or(Error::Invalid("unknown texture"))?;
+        set_levels(&mut entry.texture, levels)
     }
 
     /// Makes a texture over decoder frame `frame` ([`Renderer::movie_texture`]'s sampling, at the frame's padded size),

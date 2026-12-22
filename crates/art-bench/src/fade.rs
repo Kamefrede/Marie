@@ -168,6 +168,7 @@ where
                 width,
                 height,
                 shown: [width, height],
+                border: 0,
             });
         }
     }

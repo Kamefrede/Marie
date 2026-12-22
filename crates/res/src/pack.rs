@@ -158,9 +158,10 @@ mod tests {
 
     use super::*;
 
-    /// A two-tile pack: a 4x4 BC1 tile (one block, 8 bytes) and an 8x4 BC3 tile (two blocks, 32 bytes).
+    /// A two-tile pack of two levels each: a 4x4 BC1 tile (one block per level, 16 bytes) and an 8x4 BC3 tile (two
+    /// blocks, then one: 48 bytes).
     fn sample() -> (Vec<u8>, Vec<Vec<u8>>) {
-        let textures = vec![(1..=8).collect::<Vec<u8>>(), vec![7; 32]];
+        let textures = vec![(1..=16).collect::<Vec<u8>>(), vec![7; 48]];
         let blocks: Vec<Vec<u8>> = textures
             .iter()
             .map(|texture| lz4_flex::block::compress(texture))
@@ -211,8 +212,8 @@ mod tests {
             assert_eq!(completed, 2);
             let placed = load.placed();
             assert_eq!((placed[0].offset, placed[1].offset), (0, 16));
-            assert_eq!(&memory[..8], textures[0].as_slice());
-            assert_eq!(&memory[16..48], textures[1].as_slice());
+            assert_eq!(&memory[..16], textures[0].as_slice());
+            assert_eq!(&memory[16..64], textures[1].as_slice());
             assert_eq!(load.pack().unwrap().grid, [0, 1, EMPTY, 0]);
         }
     }

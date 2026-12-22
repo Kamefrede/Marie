@@ -61,6 +61,7 @@ impl Pictures for Fixed {
                 width: 1,
                 height: 1,
                 shown: [1, 1],
+                border: 0,
             }]),
             scale: [1.0; 2],
             turn: 0.0,

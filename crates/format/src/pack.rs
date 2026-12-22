@@ -1,12 +1,14 @@
 //! The Vita picture pack: one DZI picture level in one file.
 //!
-//! Its tiles are swizzled BC1/BC3 blocks, each LZ4-compressed, which the engine reads in one pass. Little-endian
+//! Its tiles are `codec::tiles`' bordered tiles, each two levels of swizzled BC1/BC3 blocks, level 1 right after level
+//! 0, the pair LZ4-compressed as one block, which the engine reads in one pass. Little-endian
 //! throughout; the layout is in `research/picture-pack.md`.
 
 use std::fmt;
 
 pub const MAGIC: [u8; 4] = *b"MPAK";
-pub const VERSION: u16 = 1;
+/// Version 2 holds bordered tiles with a box level (row 74); version 1 held the DZI's own tiles.
+pub const VERSION: u16 = 2;
 /// A grid slot whose DZI cell names no file: a fully transparent tile.
 pub const EMPTY: u16 = u16::MAX;
 const HEADER_LEN: usize = 12;
@@ -49,20 +51,39 @@ pub struct Tile {
 }
 
 impl Tile {
-    /// The swizzled texture's size in blocks: the tile's block grid rounded up to powers of two, as GXM samples it.
+    /// Mip levels per tile: the picture and its box level.
+    pub const LEVELS: u32 = 2;
+
+    /// The swizzled `level`'s size in blocks: its block grid rounded up to powers of two, as GXM samples it.
     #[must_use]
-    pub const fn stored_blocks(&self) -> (usize, usize) {
+    pub const fn stored_blocks(&self, level: usize) -> (usize, usize) {
         (
-            (self.width as usize).div_ceil(4).next_power_of_two(),
-            (self.height as usize).div_ceil(4).next_power_of_two(),
+            ((self.width as usize) >> level)
+                .div_ceil(4)
+                .next_power_of_two(),
+            ((self.height as usize) >> level)
+                .div_ceil(4)
+                .next_power_of_two(),
         )
     }
 
-    /// The tile's bytes after LZ4: the swizzled blocks, padding included.
+    /// The swizzled `level`'s bytes, padding included.
+    #[must_use]
+    pub const fn level_len(&self, level: usize) -> usize {
+        let (columns, rows) = self.stored_blocks(level);
+        columns * rows * self.format.block_bytes()
+    }
+
+    /// The tile's bytes after LZ4: every level, one after another.
     #[must_use]
     pub const fn texture_len(&self) -> usize {
-        let (columns, rows) = self.stored_blocks();
-        columns * rows * self.format.block_bytes()
+        let mut len = 0;
+        let mut level = 0;
+        while level < Self::LEVELS as usize {
+            len += self.level_len(level);
+            level += 1;
+        }
+        len
     }
 }
 
@@ -94,7 +115,10 @@ impl fmt::Display for Error {
         match self {
             Self::Truncated => write!(f, "pack header truncated"),
             Self::NotAPack => write!(f, "not a picture pack"),
-            Self::Version(version) => write!(f, "pack version {version}, expected {VERSION}"),
+            Self::Version(version) => write!(
+                f,
+                "pack version {version}, expected {VERSION}: install the game again with this build's vita-install"
+            ),
             Self::BadFormat(code) => write!(f, "unknown block format {code}"),
             Self::BadSlot(slot) => write!(f, "grid slot names tile {slot}, past the tile table"),
             Self::BadRange(tile) => write!(f, "tile {tile} runs past the end of the pack"),
@@ -240,8 +264,9 @@ mod tests {
     #[test]
     fn stored_size_pads_to_powers_of_two() {
         let tile = sample().tiles[1];
-        assert_eq!(tile.stored_blocks(), (64, 64));
-        assert_eq!(tile.texture_len(), 64 * 64 * 16);
+        assert_eq!(tile.stored_blocks(0), (64, 64));
+        assert_eq!(tile.stored_blocks(1), (32, 32));
+        assert_eq!(tile.texture_len(), (64 * 64 + 32 * 32) * 16);
     }
 
     #[test]
@@ -252,7 +277,8 @@ mod tests {
             Err(Error::BadRange(1))
         );
         let mut old = header;
-        old[4] = 0;
-        assert_eq!(Pack::parse(&old, usize::MAX), Err(Error::Version(0)));
+        old[4] = 1;
+        assert_eq!(Pack::parse(&old, usize::MAX), Err(Error::Version(1)));
+        assert!(Error::Version(1).to_string().contains("vita-install"));
     }
 }

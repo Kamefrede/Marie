@@ -22,6 +22,7 @@ fn picture(texture: TextureId) -> Layer {
             width: 100,
             height: 100,
             shown: [100, 100],
+            border: 0,
         }]),
         scale: [1.0; 2],
         turn: 0.0,

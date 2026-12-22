@@ -29,6 +29,7 @@ impl Pictures for Fixed {
                 width: 240,
                 height: 240,
                 shown: [240, 240],
+                border: 0,
             }]),
             scale: [2.0; 2],
             turn: 0.0,

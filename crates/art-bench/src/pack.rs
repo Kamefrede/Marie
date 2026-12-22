@@ -491,9 +491,9 @@ mod tests {
         }
     }
 
-    /// A one-tile pack whose 4x4 BC1 texture is `byte` repeated.
+    /// A one-tile pack whose 4x4 BC1 texture, both levels, is `byte` repeated.
     fn one_tile_pack(byte: u8) -> Vec<u8> {
-        let block = lz4_flex::block::compress(&[byte; 8]);
+        let block = lz4_flex::block::compress(&[byte; 16]);
         let pack = Pack {
             cols: 1,
             rows: 1,
@@ -543,8 +543,8 @@ mod tests {
             .unwrap();
             assert_eq!(report.tiles, 2, "{inflate:?}");
             assert_eq!(report.loads.len(), 2, "{inflate:?}");
-            assert_eq!(&memory[..8], &[1; 8], "{inflate:?}");
-            assert_eq!(&memory[16..24], &[2; 8], "{inflate:?}");
+            assert_eq!(&memory[..16], &[1; 16], "{inflate:?}");
+            assert_eq!(&memory[16..32], &[2; 16], "{inflate:?}");
         }
     }
 }

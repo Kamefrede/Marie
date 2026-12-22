@@ -87,6 +87,7 @@ impl Pictures for Title {
                     width: 800,
                     height: 600,
                     shown: [800, 600],
+                    border: 0,
                 },
                 start: 0,
                 length: 1_000_000,
@@ -143,6 +144,7 @@ impl Pictures for Title {
                 width: 256,
                 height: 256,
                 shown: [256, 256],
+                border: 0,
             }]),
             scale: [1.0 / 232.0; 2],
             turn: 0.0,
@@ -1033,6 +1035,7 @@ impl Pictures for Reloaded {
                 width: 256,
                 height: 256,
                 shown: [256, 256],
+                border: 0,
             }]),
             ..picture
         }))

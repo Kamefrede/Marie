@@ -39,7 +39,7 @@ mod vita {
     use format::dzi::Dzi;
     use format::exec::Exec;
     use format::libp::Entry;
-    use format::pack::{BlockFormat, EMPTY};
+    use format::pack::{BlockFormat, EMPTY, Tile as PackTile};
     use format::svg;
     use format::tf::Transform;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
@@ -60,7 +60,6 @@ mod vita {
     const OUT: &str = "ux0:data/marie-bench/out";
     const DEFAULT_FRAMES: u64 = 3000;
     const LEVEL: usize = 0;
-    const PITCH: u32 = 256;
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;
     const CORE_1: i32 = 0x20000;
@@ -485,6 +484,7 @@ mod vita {
                 width: first.padded_width(),
                 height: first.padded_height(),
                 shown: [first.padded_width(), first.padded_height()],
+                border: 0,
             };
             Ok((
                 0,
@@ -552,6 +552,7 @@ mod vita {
                         width,
                         height,
                         shown: [width, height],
+                        border: 0,
                     };
                     Ok((bytes, layer(Content::Picture(vec![tile]), scale, offset)))
                 }
@@ -569,22 +570,28 @@ mod vita {
                         .renderer
                         .upload_in(memory, &layouts)
                         .map_err(|error| error.to_string())?;
+                    for &texture in &textures {
+                        self.renderer
+                            .sample_levels(texture, PackTile::LEVELS)
+                            .map_err(|error| error.to_string())?;
+                    }
                     let mut tiles = Vec::new();
                     for (cell, &slot) in (0..).zip(&grid) {
                         if slot == EMPTY {
                             continue;
                         }
                         let slot = usize::from(slot);
-                        let (_, width, height, format) = layouts[slot];
-                        let (width, height) = format.stored_size(width, height);
-                        let at = [cell % cols * PITCH, cell / cols * PITCH];
+                        let (_, width, height, _) = layouts[slot];
+                        let at = [cell % cols, cell / cols].map(|at| at * codec::tiles::CONTENT);
                         tiles.push(Tile {
                             texture: textures[slot],
                             x: at[0],
                             y: at[1],
                             width,
                             height,
-                            shown: scene::shown(at, [width, height], picture),
+                            shown: [0, 1]
+                                .map(|axis| (picture[axis] - at[axis]).min(codec::tiles::CONTENT)),
+                            border: codec::tiles::BORDER,
                         });
                     }
                     Ok((bytes, layer(Content::Picture(tiles), scale, offset)))

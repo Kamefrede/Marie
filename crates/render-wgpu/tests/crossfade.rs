@@ -17,6 +17,7 @@ fn square(texture: TextureId, left: f32) -> Layer {
             width: SIDE,
             height: SIDE,
             shown: [SIDE; 2],
+            border: 0,
         }]),
         scale: [1.0; 2],
         turn: 0.0,

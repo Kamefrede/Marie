@@ -15,11 +15,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::libp::Entry;
-use format::pack::EMPTY;
 use res::{Source, Storage, Vfs};
 use sha2::{Digest, Sha256};
 
-use level::Rgba;
+use codec::tiles::{self, Level};
 
 pub const MANIFEST: &str = "manifest.sha256";
 
@@ -131,38 +130,42 @@ pub fn convert(
         if path.is_file() {
             return Ok(None);
         }
-        let (cols, rows, grid, tiles) = source_level(vfs, job)?;
-        let pack = level::encode(cols, rows, grid, &tiles)?;
+        let (pack, stored) = level::encode(&source_picture(vfs, job)?)?;
         let dir = path.parent().ok_or("pack path has no parent")?;
         fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let partial = path.with_extension("mpk.partial");
         fs::write(&partial, &pack).map_err(|error| format!("{}: {error}", partial.display()))?;
         fs::rename(&partial, &path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(Some(tiles.len()))
+        Ok(Some(stored))
     });
     write_manifest(jobs, out)?;
     Ok(summary)
 }
 
-/// Decodes each job's pack and compares every slot, byte for byte, with the source tile encoded and decoded without
-/// a pack ([`level::reference`]).
+/// Decodes each job's pack and compares every slot, byte for byte, with the source picture's tile encoded and decoded
+/// without a pack ([`level::reference`]).
 #[must_use]
 pub fn check(vfs: &Vfs<impl Storage>, jobs: &[Job], out: &Path, threads: usize) -> Summary {
     for_each_job(jobs, threads, |job| {
         let path = job.pack_path(out);
         let file = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         let slots = level::decode(&file)?;
-        let (_, _, grid, tiles) = source_level(vfs, job)?;
-        if slots.len() != grid.len() {
-            return Err(format!("{} slots, the DZI has {}", slots.len(), grid.len()));
+        let cut = tiles::cut(&source_picture(vfs, job)?);
+        if slots.len() != cut.len() {
+            return Err(format!(
+                "{} slots, the picture cuts into {}",
+                slots.len(),
+                cut.len()
+            ));
         }
-        for (n, (slot, &source)) in slots.iter().zip(&grid).enumerate() {
-            let expected = (source != EMPTY).then(|| level::reference(&tiles[usize::from(source)]));
-            if slot.as_ref().map(|tile| &tile.texels) != expected.as_ref() {
+        for (n, (slot, tile)) in slots.iter().zip(&cut).enumerate() {
+            let expected =
+                (!level::is_empty(&tile.levels[0])).then(|| level::reference(&tile.levels));
+            if *slot != expected {
                 return Err(format!("slot {n} differs from the reference decode"));
             }
         }
-        Ok(Some(tiles.len()))
+        Ok(Some(slots.iter().flatten().count()))
     })
 }
 
@@ -202,45 +205,44 @@ fn for_each_job(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The level's grid and its distinct source tiles, decoded, in row-major order of first use. The grid's slots index
-/// that list.
-fn source_level(
-    vfs: &Vfs<impl Storage>,
-    job: &Job,
-) -> Result<(u16, u16, Vec<u16>, Vec<Rgba>), String> {
+/// The DZI level's tiles joined into one picture. Level `n` is the full size halved `n` times, rounded up; a cell
+/// with no file stays alpha 0.
+fn source_picture(vfs: &Vfs<impl Storage>, job: &Job) -> Result<Level, String> {
     let entry = vfs.lookup(&job.dzi).ok_or("DZI vanished from the index")?;
     let text = read(vfs, entry)?;
     let dzi = Dzi::parse(&text).map_err(|error| error.to_string())?;
     let level = &dzi.levels[job.level];
-    let mut names: Vec<&str> = Vec::new();
-    let mut grid = Vec::with_capacity(level.tiles.len());
-    for name in &level.tiles {
-        let slot = match name {
-            None => EMPTY,
-            Some(name) => {
-                let index = names
-                    .iter()
-                    .position(|seen| seen == name)
-                    .unwrap_or_else(|| {
-                        names.push(name);
-                        names.len() - 1
-                    });
-                u16::try_from(index).map_err(|_| "over 65,534 tiles in one level")?
-            }
-        };
-        grid.push(slot);
+    let halve = |side: u32| side.div_ceil(1 << job.level.min(31));
+    let mut picture = Level {
+        width: halve(dzi.width),
+        height: halve(dzi.height),
+        rgba: Vec::new(),
+    };
+    picture.rgba = vec![0; picture.width as usize * picture.height as usize * 4];
+    for (cell, name) in (0..).zip(&level.tiles) {
+        let Some(name) = name else { continue };
+        let at = [cell % level.cols * PITCH, cell / level.cols * PITCH];
+        let tile = source_tile(vfs, &dzi::tile_stem(&job.dzi, name))?;
+        blit(&mut picture, at, &tile);
     }
-    let tiles = names
-        .iter()
-        .map(|name| source_tile(vfs, &dzi::tile_stem(&job.dzi, name)))
-        .collect::<Result<Vec<_>, _>>()?;
-    let cols = u16::try_from(level.cols).map_err(|_| "grid over 65,535 columns")?;
-    let rows = u16::try_from(level.rows).map_err(|_| "grid over 65,535 rows")?;
-    Ok((cols, rows, grid, tiles))
+    Ok(picture)
+}
+
+/// The DZI grid's cell pitch in texels.
+const PITCH: u32 = 256;
+
+/// Copies `image` into `picture` at `at`, clipped to the picture.
+fn blit(picture: &mut Level, at: [u32; 2], image: &Level) {
+    let columns = image.width.min(picture.width.saturating_sub(at[0])) as usize;
+    for row in 0..image.height.min(picture.height.saturating_sub(at[1])) {
+        let from = (row * image.width) as usize * 4;
+        let to = ((at[1] + row) * picture.width + at[0]) as usize * 4;
+        picture.rgba[to..to + columns * 4].copy_from_slice(&image.rgba[from..from + columns * 4]);
+    }
 }
 
 /// The tile file the DZI names, WebP or PNG, decoded.
-fn source_tile(vfs: &Vfs<impl Storage>, stem: &str) -> Result<Rgba, String> {
+fn source_tile(vfs: &Vfs<impl Storage>, stem: &str) -> Result<Level, String> {
     let (path, entry, png) = [("webp", false), ("png", true)]
         .into_iter()
         .find_map(|(extension, png)| {
@@ -249,17 +251,17 @@ fn source_tile(vfs: &Vfs<impl Storage>, stem: &str) -> Result<Rgba, String> {
         })
         .ok_or_else(|| format!("{stem}: no tile file"))?;
     let file = read(vfs, entry)?;
-    let mut texels = Vec::new();
+    let mut rgba = Vec::new();
     let image = if png {
-        codec::decode_png(&file, &mut texels)
+        codec::decode_png(&file, &mut rgba)
     } else {
-        codec::decode_webp(&file, &mut texels)
+        codec::decode_webp(&file, &mut rgba)
     }
     .map_err(|error| format!("{path}: {error}"))?;
-    Ok(Rgba {
-        width: u16::try_from(image.width).map_err(|_| format!("{path}: over 65,535 px"))?,
-        height: u16::try_from(image.height).map_err(|_| format!("{path}: over 65,535 px"))?,
-        texels,
+    Ok(Level {
+        width: image.width,
+        height: image.height,
+        rgba,
     })
 }
 

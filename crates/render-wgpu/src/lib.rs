@@ -150,11 +150,58 @@ pub struct Renderer {
     /// Indexed by [`TextureId`]; a freed texture's place stays empty, so ids are never reused.
     textures: Vec<Option<wgpu::Texture>>,
     sampler: wgpu::Sampler,
+    /// Pictures' sampler: trilinear, as the PC samples its two-level picture textures (row 74).
+    pictures: wgpu::Sampler,
     /// One pipeline per fragment entry point and blend.
     pipelines: HashMap<(&'static str, Blend), wgpu::RenderPipeline>,
 }
 
 impl Renderer {
+    /// Uploads a texture of `levels`, each `(width, height, rgba)` with rows packed, the first the largest.
+    ///
+    /// # Errors
+    /// When a level's bytes are not its size.
+    pub fn upload_levels(&mut self, levels: &[(u32, u32, &[u8])]) -> Result<TextureId, String> {
+        let Some(&(width, height, _)) = levels.first() else {
+            return Err("a texture of no levels".to_owned());
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: extent(width, height),
+            mip_level_count: u32::try_from(levels.len()).map_err(|error| error.to_string())?,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        for (mip_level, &(width, height, rgba)) in (0..).zip(levels) {
+            if usize::try_from(u64::from(width) * u64::from(height) * 4).ok() != Some(rgba.len()) {
+                return Err(format!(
+                    "{} bytes are not a {width}x{height} RGBA image",
+                    rgba.len()
+                ));
+            }
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    mip_level,
+                    ..texture.as_image_copy()
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: None,
+                },
+                extent(width, height),
+            );
+        }
+        self.textures.push(Some(texture));
+        let index = u32::try_from(self.textures.len() - 1).map_err(|error| error.to_string())?;
+        Ok(TextureId(index))
+    }
+
     /// Frees texture `id`; a later draw list naming it fails.
     pub fn free(&mut self, id: TextureId) {
         let texture = usize::try_from(id.0)
@@ -203,6 +250,13 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let pictures = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("trilinear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("quad"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -237,6 +291,7 @@ impl Renderer {
             captures: HashMap::new(),
             textures: Vec::new(),
             sampler,
+            pictures,
             pipelines,
         })
     }
@@ -265,7 +320,11 @@ impl Renderer {
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                resource: wgpu::BindingResource::Sampler(if quad.pc_texels.is_some() {
+                    &self.pictures
+                } else {
+                    &self.sampler
+                }),
             },
         ];
         let entry = match quad.program {
@@ -290,36 +349,7 @@ impl gfx::Renderer for Renderer {
     type Error = String;
 
     fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
-        if usize::try_from(u64::from(width) * u64::from(height) * 4).ok() != Some(rgba.len()) {
-            return Err(format!(
-                "{} bytes are not a {width}x{height} RGBA image",
-                rgba.len()
-            ));
-        }
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: extent(width, height),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: None,
-            },
-            extent(width, height),
-        );
-        self.textures.push(Some(texture));
-        let index = u32::try_from(self.textures.len() - 1).map_err(|error| error.to_string())?;
-        Ok(TextureId(index))
+        self.upload_levels(&[(width, height, rgba)])
     }
 
     fn update(&mut self, texture: TextureId, rgba: &[u8]) -> Result<(), String> {

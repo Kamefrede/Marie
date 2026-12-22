@@ -35,6 +35,7 @@ fn change() -> Scene {
             width: 256,
             height: 256,
             shown: [256, 256],
+            border: 0,
         },
         scene::Tile {
             texture: TextureId(2),
@@ -43,6 +44,7 @@ fn change() -> Scene {
             width: 64,
             height: 256,
             shown: [64, 256],
+            border: 0,
         },
     ];
     scene.layers.push(Layer {

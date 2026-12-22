@@ -595,24 +595,7 @@ impl Renderer {
             .get_mut(texture.0)
             .ok_or(Error::Invalid("unknown texture"))?;
         set_sampler(texture, filter)?;
-        let mip_filter = if levels > 1 {
-            SCE_GXM_TEXTURE_MIP_FILTER_ENABLED
-        } else {
-            SCE_GXM_TEXTURE_MIP_FILTER_DISABLED
-        };
-        let texture: *mut SceGxmTexture = texture;
-        // SAFETY: `texture` is an initialised texture borrowed mutably for the calls.
-        unsafe {
-            check(
-                "sceGxmTextureSetMipmapCount",
-                sceGxmTextureSetMipmapCount(texture, levels),
-            )?;
-            check(
-                "sceGxmTextureSetMipFilter",
-                sceGxmTextureSetMipFilter(texture, mip_filter),
-            )?;
-        }
-        Ok(())
+        set_levels(texture, levels)
     }
 
     /// Draws a frame like [`Renderer::frame`] from an idle GPU and display queue, and returns the microseconds spent
@@ -991,6 +974,29 @@ fn movie_texture(frame: &VideoFrame) -> Result<SceGxmTexture, Error> {
     })?;
     set_sampler(&mut texture, Filter::Linear)?;
     Ok(texture)
+}
+
+/// Samples `texture` between its first `levels` mip levels, which follow level 0 in its memory, each half the last's
+/// size; one level turns mip filtering off.
+fn set_levels(texture: &mut SceGxmTexture, levels: u32) -> Result<(), Error> {
+    let mip_filter = if levels > 1 {
+        SCE_GXM_TEXTURE_MIP_FILTER_ENABLED
+    } else {
+        SCE_GXM_TEXTURE_MIP_FILTER_DISABLED
+    };
+    let texture: *mut SceGxmTexture = texture;
+    // SAFETY: `texture` is an initialised texture borrowed mutably for the calls.
+    unsafe {
+        check(
+            "sceGxmTextureSetMipmapCount",
+            sceGxmTextureSetMipmapCount(texture, levels),
+        )?;
+        check(
+            "sceGxmTextureSetMipFilter",
+            sceGxmTextureSetMipFilter(texture, mip_filter),
+        )?;
+    }
+    Ok(())
 }
 
 fn set_sampler(texture: &mut SceGxmTexture, filter: Filter) -> Result<(), Error> {

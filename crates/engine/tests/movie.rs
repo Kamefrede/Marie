@@ -37,6 +37,7 @@ impl Pictures for OneMovie {
                     width: 800,
                     height: 600,
                     shown: [800, 600],
+                    border: 0,
                 },
                 start: 0,
                 length: LENGTH,

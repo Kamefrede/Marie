@@ -98,6 +98,9 @@ pub struct Tile {
     /// The width and height drawn from the texture's top-left: less than its size where a tile padded to the DZI
     /// grid crosses the picture's edge, so the quad covers the image alone, as the PC's does.
     pub shown: [u32; 2],
+    /// Texels of the picture's neighbours around the shown texels on each side: the shown texels start this far in
+    /// (design B: `codec::tiles::BORDER`), 0 for a tile cut on the DZI grid.
+    pub border: u32,
 }
 
 /// What a layer draws.
@@ -503,6 +506,7 @@ pub fn picture<'a>(
             width,
             height,
             shown: [width, height],
+            border: 0,
         });
     }
     Ok(tiles)
@@ -612,11 +616,9 @@ fn layer_quads(
                 quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
                     let [width, height] = tile.shown.map(|value| to_f32(value.into()));
-                    let [u, v] = [(width, tile.width), (height, tile.height)]
-                        .map(|(shown, size)| shown / to_f32(size.into()));
                     let quad = quad(
                         Source::Texture(tile.texture),
-                        [0.0, 0.0, u, v],
+                        shown_uv(tile),
                         place([x, y, x + width, y + height]),
                         [1.0, 1.0, 1.0, pc_alpha(opacity)],
                     );
@@ -641,6 +643,18 @@ fn on_display(quad: &Quad) -> bool {
     let below = |values: [f32; 4], limit: f32| values.iter().all(|&value| value <= limit);
     let above = |values: [f32; 4], limit: f32| values.iter().all(|&value| value >= limit);
     !(below(xs, 0.0) || below(ys, 0.0) || above(xs, width) || above(ys, height))
+}
+
+/// The uv rectangle of `tile`'s shown texels.
+fn shown_uv(tile: &Tile) -> [f32; 4] {
+    let border = tile.border;
+    [
+        (border, tile.width),
+        (border, tile.height),
+        (border + tile.shown[0], tile.width),
+        (border + tile.shown[1], tile.height),
+    ]
+    .map(|(texel, size)| to_f32(texel.into()) / to_f32(size.into()))
 }
 
 /// A picture tile's `quad`, sampled where the PC samples pictures and through the layer's `filter`.

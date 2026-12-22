@@ -28,6 +28,7 @@ impl Pictures for Tall {
                 width: 1600,
                 height: 2400,
                 shown: [1600, 2400],
+                border: 0,
             }]),
             scale,
             turn: 0.0,

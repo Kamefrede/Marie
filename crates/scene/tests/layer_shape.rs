@@ -21,6 +21,7 @@ fn a_negative_x_scale_mirrors_a_picture_about_its_offset() {
         width: 100,
         height: 50,
         shown: [100, 50],
+        border: 0,
     };
     let corners = corners(Layer {
         content: Content::Picture(vec![tile]),
@@ -67,6 +68,7 @@ fn a_padded_edge_tile_draws_only_over_its_picture() {
         width: 256,
         height: 256,
         shown: scene::shown(at, [256, 256], [408, 64]),
+        border: 0,
     };
     let scene = Scene {
         white: TextureId(0),
@@ -128,6 +130,7 @@ fn alpha_is_truncated_to_the_byte_the_pc_draws() {
         width: 100,
         height: 50,
         shown: [100, 50],
+        border: 0,
     };
     let scene = Scene {
         white: TextureId(0),

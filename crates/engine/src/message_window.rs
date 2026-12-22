@@ -368,6 +368,7 @@ mod tests {
                     width: 1,
                     height: 1,
                     shown: [1, 1],
+                    border: 0,
                 }]),
                 scale: [1.0, 1.0],
                 turn: 0.0,

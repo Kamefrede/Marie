@@ -23,6 +23,7 @@ impl Pictures for Fixed {
             width: 256,
             height: 256,
             shown: [256, 256],
+            border: 0,
         };
         let content = match name {
             "pic" => Content::Picture(vec![tile(TILE)]),
@@ -69,6 +70,7 @@ impl Pictures for Fixed {
                 width: 256,
                 height: 256,
                 shown: [256, 256],
+                border: 0,
             }]),
             scale: [1.0 / 256.0; 2],
             turn: 0.0,

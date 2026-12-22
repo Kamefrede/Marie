@@ -1,7 +1,8 @@
-//! One picture level to a pack and back: BC1/BC3 encode, GXM swizzle, LZ4.
+//! One picture level to a pack and back: `codec::tiles`' cut, BC1/BC3 encode, GXM swizzle, LZ4.
 
 use std::sync::LazyLock;
 
+use codec::tiles::{self, CONTENT, Level};
 use format::pack::{BlockFormat, EMPTY, Pack, Tile};
 use texpresso::{COLOUR_WEIGHTS_UNIFORM, Params};
 
@@ -16,13 +17,6 @@ pub const PARAMS: Params = Params {
     weigh_colour_by_alpha: false,
 };
 
-/// A decoded source tile: RGBA8, rows packed.
-pub struct Rgba {
-    pub width: u16,
-    pub height: u16,
-    pub texels: Vec<u8>,
-}
-
 const fn codec(format: BlockFormat) -> texpresso::Format {
     match format {
         BlockFormat::Bc1 => texpresso::Format::Bc1,
@@ -30,34 +24,56 @@ const fn codec(format: BlockFormat) -> texpresso::Format {
     }
 }
 
-/// The level's pack: BC3 for a tile with any translucent texel, BC1 otherwise, LZ4 blocks in tile order.
+/// The picture's pack and how many tiles it stores.
+///
+/// Its grid is the picture's `codec::tiles` cut, row-major. A tile whose level 0 is all alpha 0 is [`EMPTY`]; every other tile's two levels are swizzled one after the other into one LZ4 block, BC3 when any level-0
+/// texel is translucent, BC1 otherwise.
 ///
 /// # Errors
-/// When the pack would pass 4 GiB.
-pub fn encode(cols: u16, rows: u16, grid: Vec<u16>, tiles: &[Rgba]) -> Result<Vec<u8>, String> {
-    let mut offset = Pack::header_len(cols, rows, tiles.len());
-    let mut records = Vec::with_capacity(tiles.len());
-    let mut blocks = Vec::with_capacity(tiles.len());
-    for tile in tiles {
-        let (format, linear) = tile_blocks(tile);
-        let swizzled = swizzle_blocks(
-            &linear,
-            format.block_bytes(),
-            usize::from(tile.width).div_ceil(4),
-            usize::from(tile.height).div_ceil(4),
-        );
+/// When the pack would pass 4 GiB or 65,535 columns, rows or tiles.
+pub fn encode(picture: &Level) -> Result<(Vec<u8>, usize), String> {
+    let cols = u16::try_from(picture.width.div_ceil(CONTENT)).map_err(|_| "over 65,535 columns")?;
+    let rows = u16::try_from(picture.height.div_ceil(CONTENT)).map_err(|_| "over 65,535 rows")?;
+    let cut = tiles::cut(picture);
+    let mut grid = Vec::with_capacity(cut.len());
+    let mut records = Vec::new();
+    let mut blocks = Vec::new();
+    let mut offset = 0;
+    for tile in &cut {
+        if is_empty(&tile.levels[0]) {
+            grid.push(EMPTY);
+            continue;
+        }
+        let format = format_of(&tile.levels[0]);
+        let mut swizzled = Vec::new();
+        for level in &tile.levels {
+            let linear = level_blocks(level, format);
+            swizzled.extend(swizzle_blocks(
+                &linear,
+                format.block_bytes(),
+                level.width.div_ceil(4) as usize,
+                level.height.div_ceil(4) as usize,
+            ));
+        }
         let compressed = lz4_flex::block::compress(&swizzled);
-        let record = Tile {
-            width: tile.width,
-            height: tile.height,
+        let side = |value: u32| u16::try_from(value).map_err(|_| "tile over 65,535 px");
+        grid.push(u16::try_from(records.len()).map_err(|_| "over 65,534 tiles in one pack")?);
+        records.push(Tile {
+            width: side(tile.levels[0].width)?,
+            height: side(tile.levels[0].height)?,
             format,
             offset: u32::try_from(offset).map_err(|_| "pack over 4 GiB")?,
             compressed_len: u32::try_from(compressed.len()).map_err(|_| "tile over 4 GiB")?,
-        };
+        });
         offset += compressed.len();
-        records.push(record);
         blocks.push(compressed);
     }
+    let header_len = Pack::header_len(cols, rows, records.len());
+    for record in &mut records {
+        record.offset =
+            u32::try_from(header_len + record.offset as usize).map_err(|_| "pack over 4 GiB")?;
+    }
+    let stored = records.len();
     let mut file = Pack {
         cols,
         rows,
@@ -65,27 +81,50 @@ pub fn encode(cols: u16, rows: u16, grid: Vec<u16>, tiles: &[Rgba]) -> Result<Ve
         tiles: records,
     }
     .header();
-    file.reserve(offset - file.len());
+    file.reserve(offset);
     for block in blocks {
         file.extend(block);
     }
-    Ok(file)
+    Ok((file, stored))
 }
 
-/// The tile's blocks, rows packed: BC3 when any texel is translucent, BC1 otherwise. Texpresso encodes them, then
-/// each block of one colour gets [`flat_colour`]'s encoding.
+/// No texel of `level` shows: the tile draws nothing, as a DZI cell with no file.
 #[must_use]
-pub fn tile_blocks(tile: &Rgba) -> (BlockFormat, Vec<u8>) {
-    let (width, height) = (usize::from(tile.width), usize::from(tile.height));
-    let texels = tile.texels.as_chunks::<4>().0;
-    let format = if texels.iter().any(|texel| texel[3] != 255) {
+pub fn is_empty(level: &Level) -> bool {
+    level
+        .rgba
+        .iter()
+        .skip(3)
+        .step_by(4)
+        .all(|&alpha| alpha == 0)
+}
+
+/// BC3 when any texel of `level` is translucent, BC1 otherwise. A tile's level 1 is a box of its level 0's texels, so
+/// level 0 decides for both.
+#[must_use]
+pub fn format_of(level: &Level) -> BlockFormat {
+    if level
+        .rgba
+        .iter()
+        .skip(3)
+        .step_by(4)
+        .any(|&alpha| alpha != 255)
+    {
         BlockFormat::Bc3
     } else {
         BlockFormat::Bc1
-    };
+    }
+}
+
+/// `level`'s blocks in `format`, rows packed. Texpresso encodes them, then each block of one colour gets
+/// [`flat_colour`]'s encoding.
+#[must_use]
+pub fn level_blocks(level: &Level, format: BlockFormat) -> Vec<u8> {
+    let (width, height) = (level.width as usize, level.height as usize);
+    let texels = level.rgba.as_chunks::<4>().0;
     let codec = codec(format);
     let mut linear = vec![0; codec.compressed_size(width, height)];
-    codec.compress(&tile.texels, width, height, PARAMS, &mut linear);
+    codec.compress(&level.rgba, width, height, PARAMS, &mut linear);
     let block_bytes = format.block_bytes();
     let columns = width.div_ceil(4);
     for (n, block) in linear.chunks_exact_mut(block_bytes).enumerate() {
@@ -101,7 +140,7 @@ pub fn tile_blocks(tile: &Rgba) -> (BlockFormat, Vec<u8>) {
             block[block_bytes - 8..].copy_from_slice(&flat_colour(first));
         }
     }
-    (format, linear)
+    linear
 }
 
 /// The BC1 colour block (also BC3's colour half) that every known decoder turns into a colour closest to `rgb`.
@@ -191,11 +230,11 @@ fn third(near: u16, far: u16, bits: u32) -> [i32; 4] {
     [(2 * a + b) / 3, (2 * a + b + 1) / 3, nvidia, amd]
 }
 
-/// What the GPU will sample from a pack: each grid slot's tile, BC-decoded to RGBA8, or `None` for an empty slot.
+/// What the GPU will sample from a pack: each grid slot's two levels, BC-decoded to RGBA8, or `None` for an empty slot.
 ///
 /// # Errors
 /// When the pack is malformed or a tile's LZ4 block does not inflate to its texture size.
-pub fn decode(file: &[u8]) -> Result<Vec<Option<Rgba>>, String> {
+pub fn decode(file: &[u8]) -> Result<Vec<Option<[Level; 2]>>, String> {
     let pack = Pack::parse(file, file.len()).map_err(|error| error.to_string())?;
     let tiles = pack
         .tiles
@@ -209,47 +248,50 @@ pub fn decode(file: &[u8]) -> Result<Vec<Option<Rgba>>, String> {
             if len != swizzled.len() {
                 return Err(format!("tile inflates to {len} B, not {}", swizzled.len()));
             }
-            let (width, height) = (usize::from(tile.width), usize::from(tile.height));
-            let linear = unswizzle_blocks(
-                &swizzled,
-                tile.format.block_bytes(),
-                width.div_ceil(4),
-                height.div_ceil(4),
-            );
-            let mut texels = vec![0; width * height * 4];
-            codec(tile.format).decompress(&linear, width, height, &mut texels);
-            Ok(texels)
+            let (level_0, level_1) = swizzled.split_at(tile.level_len(0));
+            Ok([(0, level_0), (1, level_1)].map(|(level, swizzled)| {
+                let width = (u32::from(tile.width) >> level).max(1);
+                let height = (u32::from(tile.height) >> level).max(1);
+                let linear = unswizzle_blocks(
+                    swizzled,
+                    tile.format.block_bytes(),
+                    width.div_ceil(4) as usize,
+                    height.div_ceil(4) as usize,
+                );
+                decompress(&linear, tile.format, width, height)
+            }))
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(pack
         .grid
         .iter()
-        .map(|&slot| {
-            (slot != EMPTY).then(|| {
-                let tile = &pack.tiles[usize::from(slot)];
-                Rgba {
-                    width: tile.width,
-                    height: tile.height,
-                    texels: tiles[usize::from(slot)].clone(),
-                }
-            })
-        })
+        .map(|&slot| (slot != EMPTY).then(|| tiles[usize::from(slot)].clone()))
         .collect())
 }
 
-/// A tile as [`tile_blocks`] encodes it and texpresso decodes it, no pack in between. A pack round trip must give these
-/// bytes exactly.
+/// A tile's levels as [`encode`] encodes them and texpresso decodes them, no pack in between. A pack round trip must
+/// give these texels exactly.
 #[must_use]
-pub fn reference(tile: &Rgba) -> Vec<u8> {
-    let (format, linear) = tile_blocks(tile);
-    let mut texels = vec![0; tile.texels.len()];
-    codec(format).decompress(
-        &linear,
-        usize::from(tile.width),
-        usize::from(tile.height),
-        &mut texels,
-    );
-    texels
+pub fn reference(levels: &[Level; 2]) -> [Level; 2] {
+    let format = format_of(&levels[0]);
+    levels.clone().map(|level| {
+        decompress(
+            &level_blocks(&level, format),
+            format,
+            level.width,
+            level.height,
+        )
+    })
+}
+
+fn decompress(linear: &[u8], format: BlockFormat, width: u32, height: u32) -> Level {
+    let mut rgba = vec![0; width as usize * height as usize * 4];
+    codec(format).decompress(linear, width as usize, height as usize, &mut rgba);
+    Level {
+        width,
+        height,
+        rgba,
+    }
 }
 
 /// Lays out `columns` x `rows` blocks of `block_bytes`, rows packed, swizzled as GXM reads them.
@@ -306,43 +348,62 @@ const fn swizzled_index(x: usize, y: usize, columns: usize, rows: usize) -> usiz
 #[cfg(test)]
 mod tests {
     use super::{
-        Rgba, decode, encode, flat_channel, reference, swizzle_blocks, third, tile_blocks,
+        decode, encode, flat_channel, format_of, level_blocks, reference, swizzle_blocks, third,
         unswizzle_blocks,
     };
-    use format::pack::EMPTY;
+    use codec::tiles::{self, Level};
+    use format::pack::{BlockFormat, EMPTY, Pack};
 
     fn byte(value: usize) -> u8 {
         u8::try_from(value % 256).unwrap()
     }
 
-    fn gradient(width: u16, height: u16, alpha: impl Fn(usize) -> u8) -> Rgba {
-        let texels = (0..usize::from(width) * usize::from(height))
+    /// A 600x300 picture: a gradient, translucent inside its middle column of tiles, alpha 0 over its top-right tile
+    /// and that tile's border.
+    fn picture() -> Level {
+        let (width, height) = (600, 300);
+        let rgba = (0..width * height)
             .flat_map(|n| {
-                let (x, y) = (n % usize::from(width), n / usize::from(width));
-                [byte(x * 7), byte(y * 5), byte((x ^ y) * 3), alpha(n)]
+                let (x, y) = (n % width, n / width);
+                let alpha = match (x, y) {
+                    (500.., ..256) => 0,
+                    (300..400, _) => byte(x + y),
+                    _ => 255,
+                };
+                [byte(x * 7), byte(y * 5), byte((x ^ y) * 3), alpha]
             })
             .collect();
-        Rgba {
-            width,
-            height,
-            texels,
+        Level {
+            width: 600,
+            height: 300,
+            rgba,
         }
     }
 
     #[test]
-    fn pack_decodes_to_what_texpresso_decodes() {
-        let opaque = gradient(256, 176, |_| 255);
-        let translucent = gradient(37, 70, byte);
-        let file = encode(3, 1, vec![1, EMPTY, 0], &[opaque, translucent]).unwrap();
+    fn pack_decodes_both_levels_to_what_texpresso_decodes() {
+        let picture = picture();
+        let (file, stored) = encode(&picture).unwrap();
+        let pack = Pack::parse(&file, file.len()).unwrap();
+        assert_eq!((pack.cols, pack.rows, stored), (3, 2, 5));
+        assert_eq!(pack.grid[2], EMPTY);
+        let formats: Vec<_> = pack.tiles.iter().map(|tile| tile.format).collect();
+        assert_eq!(
+            formats,
+            [
+                BlockFormat::Bc1,
+                BlockFormat::Bc3,
+                BlockFormat::Bc1,
+                BlockFormat::Bc3,
+                BlockFormat::Bc3
+            ]
+        );
         let slots = decode(&file).unwrap();
-        let expected = [
-            Some(reference(&gradient(37, 70, byte))),
-            None,
-            Some(reference(&gradient(256, 176, |_| 255))),
-        ];
-        assert_eq!(slots.len(), 3);
-        for (slot, expected) in slots.iter().zip(expected) {
-            assert_eq!(slot.as_ref().map(|tile| tile.texels.clone()), expected);
+        let cut = tiles::cut(&picture);
+        assert_eq!(slots.len(), cut.len());
+        for (slot, tile) in slots.iter().zip(&cut) {
+            let expected = (tile.x, tile.y) != (504, 0);
+            assert_eq!(slot.clone(), expected.then(|| reference(&tile.levels)));
         }
     }
 
@@ -383,13 +444,13 @@ mod tests {
                 [other, value, other / 3],
             ] {
                 for alpha in [255, 128] {
-                    let tile = Rgba {
+                    let level = Level {
                         width: 4,
                         height: 4,
-                        texels: [rgb[0], rgb[1], rgb[2], alpha].repeat(16),
+                        rgba: [rgb[0], rgb[1], rgb[2], alpha].repeat(16),
                     };
-                    let (_, block) = tile_blocks(&tile);
-                    let truncated = reference(&tile);
+                    let block = level_blocks(&level, format_of(&level));
+                    let truncated = reference(&[level.clone(), level])[0].rgba.clone();
                     let rounded = rounded_first_texel(&block[block.len() - 8..]);
                     for ((&low, &high), &want) in truncated.iter().zip(&rounded).zip(&rgb) {
                         let error = low.abs_diff(want).max(high.abs_diff(want));
