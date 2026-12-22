@@ -292,3 +292,73 @@ fn a_slot_load_keeps_the_system_files_unknown_sections() {
     };
     assert_eq!(written.unknown, kept.unknown);
 }
+
+/// A store whose files cannot be listed or read for now, as a card error or a locked folder gives; writes still land.
+struct Locked(saves::slot::Memory);
+
+impl saves::slot::Store for Locked {
+    fn list(&self) -> Result<Vec<saves::slot::Entry>, String> {
+        Err("locked".to_owned())
+    }
+
+    fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, String> {
+        Err("locked".to_owned())
+    }
+
+    fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.0.write(name, bytes)
+    }
+
+    fn thumbnail(&mut self) -> Result<saves::slot::Thumbnail, String> {
+        self.0.thumbnail()
+    }
+}
+
+/// A system file the boot cannot read starts the game as new, says so, and is not written over during the run.
+#[test]
+fn an_unreadable_system_file_starts_the_game_as_new_and_stands() {
+    use saves::slot::Store;
+
+    let exec = exec();
+    let kept = saves::system::System {
+        globals: vec![("g_ex".to_owned(), 1u32.to_le_bytes().to_vec())],
+        unknown: Vec::new(),
+    };
+    let mut memory = saves::slot::Memory::default();
+    saves::system::store(&mut memory, &kept).unwrap();
+    let before = memory.read(saves::system::FILE_NAME, usize::MAX).unwrap();
+    let mut store = Locked(memory);
+
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    assert!(
+        !engine.load_system(&mut store).unwrap(),
+        "global.dat does not load over it"
+    );
+    assert_eq!(engine.run.missing.len(), 1, "the boot says so");
+    assert_eq!(run(&mut engine), ["tag after"], "a first boot's run");
+    engine.store_system(&mut store).unwrap();
+    assert_eq!(
+        store.0.read(saves::system::FILE_NAME, usize::MAX).unwrap(),
+        before
+    );
+}
+
+/// A damaged system file that cannot be set aside is not written over either.
+#[test]
+fn a_damaged_system_file_that_cannot_be_set_aside_stands() {
+    use saves::slot::Store;
+
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    store.write(saves::system::FILE_NAME, b"MSYS").unwrap();
+    store.full = true;
+
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    assert!(!engine.load_system(&mut store).unwrap());
+    run(&mut engine);
+    engine.store_system(&mut store).unwrap();
+    assert_eq!(
+        store.read(saves::system::FILE_NAME, usize::MAX).unwrap(),
+        b"MSYS"
+    );
+}

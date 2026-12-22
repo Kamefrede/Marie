@@ -1970,7 +1970,13 @@ mod vita {
                 write_ended_changes(&mut changes, &mut ppms, frame, &engine, &mut loader, &list)?;
             }
         };
-        engine.store_system(&mut store)?;
+        if let Err(error) = engine.store_system(&mut store) {
+            let frame = engine.frame;
+            engine
+                .run
+                .missing
+                .push((frame, format!("system file: {error}")));
+        }
         writer
             .finish()
             .and_then(|mut out| out.flush())

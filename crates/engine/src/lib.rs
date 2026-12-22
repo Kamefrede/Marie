@@ -943,6 +943,8 @@ pub struct Run {
     pub(crate) system: saves::system::System,
     /// A save, a scenario's end or the title's opening asks the next [`Engine::file_io`] to write the system file.
     pub(crate) system_due: bool,
+    /// The boot could not read the system file: it is not written this run.
+    pub(crate) system_unread: bool,
 }
 
 /// The two stages of the title's open after a scenario's end.
@@ -1356,12 +1358,25 @@ impl<'a> Engine<'a> {
 
     /// Reads the system file from `store` and fills the script's globals from it by name, so a changed script keeps the
     /// globals it still has. Returns whether the file was missing, when the PC's `global.dat` may load in its place. A
-    /// damaged file is set aside and the game starts as new.
+    /// damaged file is set aside and the game starts as new. A file the store cannot read (a card error, a locked
+    /// folder) starts the game as new too, and is not written over for the rest of the run, so a file unreadable only
+    /// for a moment is never lost.
     ///
     /// # Errors
-    /// When the store cannot be read, or a damaged file cannot be set aside.
+    /// When the script cannot take a global the file holds.
     pub fn load_system(&mut self, store: &mut impl saves::slot::Store) -> Result<bool, String> {
-        let system = match saves::system::load(store)? {
+        let found = match saves::system::load(store) {
+            Ok(found) => found,
+            Err(error) => {
+                self.run.missing.push((
+                    self.frame,
+                    format!("system file unreadable, starting as new and not writing it this run: {error}"),
+                ));
+                self.run.system_unread = true;
+                return Ok(false);
+            }
+        };
+        let system = match found {
             saves::system::Found::Missing => return Ok(true),
             saves::system::Found::Damaged { error, set_aside } => {
                 self.run.missing.push((
@@ -1386,11 +1401,14 @@ impl<'a> Engine<'a> {
     }
 
     /// Writes the script's globals to `store`'s system file, as the PC writes its own at a save, a scenario's end, the
-    /// title's opening and the end of the run.
+    /// title's opening and the end of the run. Writes nothing when the boot could not read the file.
     ///
     /// # Errors
     /// When the store cannot write it; the old file then stands.
     pub fn store_system(&mut self, store: &mut impl saves::slot::Store) -> Result<(), String> {
+        if self.run.system_unread {
+            return Ok(());
+        }
         self.run.system.globals = self
             .exec
             .variables
