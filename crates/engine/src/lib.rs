@@ -52,6 +52,10 @@ const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
 const EFFECT_SLOT: CaptureSlot = CaptureSlot(1);
 /// The first of the characters' crossfade slots, one per character changing at once.
 const CROSSFADE_SLOTS: u8 = 2;
+/// The capture slots a platform makes at start: the overlap's, the effect's and one masked change's two.
+///
+/// Chapter 1's first 15,146 frames hold no crossfade slot (script-fixes-33); a frame needing more makes it on use.
+pub const CAPTURE_SLOTS: u8 = CROSSFADE_SLOTS + 2;
 /// The 800x600 page every picture SVG lays out in: fit to the display's width and centred in the picture area.
 const PAGE_SCALE: f32 = 960.0 / 800.0;
 const PAGE_OFFSET: [f32; 2] = [

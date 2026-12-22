@@ -730,6 +730,17 @@ impl Renderer {
         Ok(())
     }
 
+    /// Makes capture slots 0 to `count - 1` now, so no frame pays for a render target's creation mid-fade.
+    ///
+    /// # Errors
+    /// The failing SCE call or allocation.
+    pub fn make_captures(&mut self, count: u8) -> Result<(), Error> {
+        for slot in 0..count {
+            self.capture(CaptureSlot(slot))?;
+        }
+        Ok(())
+    }
+
     /// Releases what [`DrawListState`] made with the patcher; called from `Drop` before the patcher goes.
     pub(super) fn release_draw_list(&mut self) {
         let Some(state) = self.draw_list.take() else {

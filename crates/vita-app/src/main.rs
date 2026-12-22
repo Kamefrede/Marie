@@ -1309,6 +1309,9 @@ mod vita {
         let white = renderer
             .upload(1, 1, &[255; 4])
             .map_err(|error| error.to_string())?;
+        renderer
+            .make_captures(engine::CAPTURE_SLOTS)
+            .map_err(|error| error.to_string())?;
         let queue = Arc::new(Queue::new(CHUNK));
         let packs = Packs(Arc::new(Mutex::new(Vec::new())));
         let (chunk_sender, chunks) = mpsc::channel();
