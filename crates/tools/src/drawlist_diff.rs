@@ -764,6 +764,7 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
     let mut passes: Vec<Pass> = Vec::new();
     let mut fade_length = None;
     let mut fade_end = None;
+    let mut show_built = None;
     let mut segment: Option<(i64, Option<SegmentStart>)> = None;
     for event in events {
         let frame = event["frame"].as_i64().unwrap_or(-1);
@@ -772,6 +773,7 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
                 if event["window"].is_string() && event["window"] == event["target"] =>
             {
                 fade_length = micros(&event["end"]);
+                show_built = Some(passes.len());
             }
             Some("tween_tick") => {
                 let (base, update) = tween_update(event);
@@ -789,8 +791,13 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
                     start.filter(|&start| segment.is_none_or(|(known, _)| known != start))
                 {
                     let found = segment_start(&passes, start, fade_end);
+                    let built = show_built.take();
                     if let Some((latched, start_at)) = found {
-                        segments[latched..].fill(Some((start, start_at)));
+                        let first = match (start_at, built) {
+                            (SegmentStart::FadeEnd(_), Some(built)) => built.min(latched),
+                            _ => latched,
+                        };
+                        segments[first..].fill(Some((start, start_at)));
                     }
                     segment = Some((start, found.map(|(_, start_at)| start_at)));
                 }
@@ -864,7 +871,10 @@ fn segment_start(
 /// the frame latched and `start` the one its segment started at (`segments`), so a frame's reveal is where marie
 /// starts the segment ([`SegmentStart`]) plus `now - start`. `now` counts from its own origin and a frame can latch it
 /// off its `clock` (window-fade-12: frame 1797, a page's glyph upload stall, 8 ms late), so timing it on `clock`
-/// alone would show the PC's latch as a lead. A frame with no segment, or one whose start frame is not in the trace,
+/// alone would show the PC's latch as a lead. A segment that starts at the window show fade's end takes the frames
+/// from the show's `tween_build` on too: their `now` lies before the segment's start, so they reveal before marie's
+/// page starts, as the PC draws none of its glyphs (window-fade-20: frame 2057, 7 ms before the start, was timed on
+/// the median origin 1 ms into marie's page). A frame with no segment, or one whose start frame is not in the trace,
 /// is timed on its `now` at the median `clock - now` of the frames around it (the origin moves when the reveal clock
 /// pauses: window-fade-11 run 1, +100 ms at frame 590), plus `pass_lag`, the median time from a frame's `clock` to
 /// its tween pass (run 1: 3 ms), as script calls are timed on the pass ([`PcCalls`]).
@@ -3213,6 +3223,45 @@ mod tests {
         let PcRun { frames, .. } = read_pc(&pc).unwrap_or_default();
         let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
         assert_eq!(reveals[2..], [Some(127_289_785_000), Some(127_289_796_000)]);
+    }
+
+    /// The page at 57.33 s (window-fade-20, window-fade-11 run 1 frames 2055-2059): frame 2057 is inside the window
+    /// show fade (pass `now` 299 of 300) and draws no glyph, its `now` 79932 7 ms before the segment's start 79939,
+    /// which frame 2058 latches. Its reveal is the fade's end less those 7 ms, before marie's page starts, not the
+    /// median origin's 1 ms into the page. A glyph marie draws there is still reported.
+    #[test]
+    fn frames_in_a_window_show_reveal_before_the_segment() {
+        let pc = write(
+            "pc-show-frames.jsonl",
+            &[
+                r#"{"ev":"tween_build","frame":2055,"ms":127302730,"target":"0x4133358","start":1,"end":300,"window":"0x4133358"}"#,
+                r#"{"ev":"tween_tick","frame":2055,"ms":127302731,"base":127302729,"now":2}"#,
+                r#"{"ev":"dl_frame","frame":2055,"ms":127302735,"clock":127302728,"now":79631}"#,
+                r#"{"ev":"tween_tick","frame":2057,"ms":127303029,"base":127302729,"now":299}"#,
+                r#"{"ev":"dl_frame","frame":2057,"ms":127303035,"clock":127303026,"now":79932}"#,
+                r#"{"ev":"tween_tick","frame":2058,"ms":127303042,"base":127302729,"now":313}"#,
+                r#"{"ev":"dl_frame","frame":2058,"ms":127303047,"clock":127303039,"now":79939}"#,
+                r#"{"ev":"text_speed","frame":2059,"ms":127303050,"now":79950,"start":79939}"#,
+                r#"{"ev":"tween_tick","frame":2059,"ms":127303053,"base":127302729,"now":324}"#,
+                r#"{"ev":"dl_frame","frame":2059,"ms":127303058,"clock":127303050,"now":79950}"#,
+            ],
+        );
+        let PcRun { frames, .. } = read_pc(&pc).unwrap_or_default();
+        let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
+        assert_eq!(
+            reveals,
+            [
+                Some(127_302_721_000),
+                Some(127_303_022_000),
+                Some(127_303_029_000),
+                Some(127_303_040_000)
+            ]
+        );
+
+        let show = &frames[1];
+        let marie = [frame(show.us, glyph(0x20))];
+        let (_, ordinary) = within_and_ordinary(std::slice::from_ref(show), &marie);
+        assert_eq!(ordinary.len(), 1, "{ordinary:?}");
     }
 
     /// The page at 52.4 s (window-fade-11 run 1, frames 1796-1798): frame 1797 stalls on the page's glyph uploads and
