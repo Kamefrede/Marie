@@ -64,7 +64,9 @@ pub enum Action {
     End,
     /// Load's `openDialog("load")`: the Load screen over the title.
     Load,
-    /// A button whose dialog Marie lacks so far: Config and Extra open their own dialogs.
+    /// Config's `openDialog("config")`: the Config screen over the title.
+    Config,
+    /// A button whose dialog Marie lacks so far: Extra opens its own dialog.
     NotYet(Button),
 }
 
@@ -163,7 +165,8 @@ pub const fn press(button: Button) -> Action {
         },
         Button::End => Action::End,
         Button::Load => Action::Load,
-        Button::Config | Button::Extra => Action::NotYet(button),
+        Button::Config => Action::Config,
+        Button::Extra => Action::NotYet(button),
     }
 }
 

@@ -1751,3 +1751,29 @@ fn the_menus_title_and_yes_return_to_the_title() {
     assert!(engine.end.is_none(), "the run goes on");
     assert!(!engine.auto.on);
 }
+
+/// Config opens over the title, and its close gives the title back with Config focused.
+#[test]
+fn config_opens_over_the_title_and_its_close_gives_the_title_config_focused() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    until_ready(&mut engine, &mut WithFile::default());
+    engine
+        .input(
+            Input::Tap {
+                x: 640.0 * 0.75,
+                y: 530.0f32.mul_add(0.75, 2.0),
+            },
+            &mut Ignore,
+        )
+        .unwrap();
+    assert!(engine.config.is_some(), "Config is open");
+    assert!(engine.title.is_some(), "over the title");
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    assert!(engine.config.is_none());
+    assert_eq!(
+        engine.title.as_ref().map(TitleScreen::focus),
+        Some(title::Button::Config)
+    );
+}

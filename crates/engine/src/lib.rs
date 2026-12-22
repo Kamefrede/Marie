@@ -1594,7 +1594,13 @@ impl<'a> Engine<'a> {
                     self.set_config(key, value.to_owned());
                 }
                 Some(config_screen::Command::Slide { key, value }) => self.set_config(key, value),
-                Some(config_screen::Command::Close) => self.config = None,
+                Some(config_screen::Command::Close) => {
+                    self.config = None;
+                    let time = frame_time(self.frame);
+                    if let Some(title) = &mut self.title {
+                        title.focus_on(time, title::Button::Config);
+                    }
+                }
                 None => {}
             }
             return Ok(());
@@ -1703,6 +1709,12 @@ impl<'a> Engine<'a> {
                 // The title's Load sound is unread: `ok`, as its other buttons, is assumed.
                 self.play(Audio::System(SystemSe::Ok), sink);
                 self.open_file(file_screen::Mode::Load, time);
+            }
+            title::Action::Config => {
+                // Assumed: `ok`, as the title's other buttons; Config's open over the title is unread, so it opens
+                // at once as it does from the menu, with no mask.
+                self.play(Audio::System(SystemSe::Ok), sink);
+                self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Game));
             }
             title::Action::NotYet(button) => self
                 .run
@@ -2495,7 +2507,12 @@ impl<'a> Engine<'a> {
                         self.play_label(label, f)?;
                         true
                     }
-                    Some(title::Action::End | title::Action::Load | title::Action::NotYet(_))
+                    Some(
+                        title::Action::End
+                        | title::Action::Load
+                        | title::Action::Config
+                        | title::Action::NotYet(_),
+                    )
                     | None => false,
                 };
                 let logo = self.back_to_title.take().is_none();
