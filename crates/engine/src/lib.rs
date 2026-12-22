@@ -40,6 +40,13 @@ use yes_no::YesNo;
 
 /// Instructions per frame before the VM yields to the frame step.
 const STEP_BUDGET: u32 = 200_000;
+/// The pages a frame turns at most under high skip: the PC's 239 pages in 1.4 s at 60 Hz (dialog-26 `align-after.txt`)
+/// is about 8 a frame at 30 fps.
+const SKIP_HIGH_PAGES: u32 = 8;
+/// What a page wait costs normal skip on the PC's clock: 2 to 3 of its 60 Hz frames, 9.90 s over 238 pages (dialog-26
+/// `align-after.txt`, `pc-normal-frames.txt`). Ours turns a page when this much has passed since the last was due, so
+/// its pages alternate one frame and two at 30 fps.
+const SKIP_NORMAL_PAGE_US: Micros = 41_600;
 /// How far the lookahead runs the script ahead of a message wait, in instructions per branch.
 const LOOKAHEAD_BUDGET: u32 = 1_000_000;
 /// Messages the lookahead runs past (architecture §3.4: decode-ahead covers the next message or two).
@@ -1070,6 +1077,8 @@ pub struct Skip {
     was_held: bool,
     /// Whether the skip runs.
     pub on: bool,
+    /// When normal skip's next page turn is due.
+    due: Micros,
 }
 
 /// The phases of one [`Engine::step`], in microseconds of wall time.
@@ -1937,6 +1946,87 @@ impl<'a> Engine<'a> {
         let resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
         self.skip_read(time);
+        let mut resumed = resumed;
+        let mut lap = started;
+        let mut look_ahead = false;
+        for page in 1..=SKIP_HIGH_PAGES {
+            self.run_script(resumed, sink)?;
+            let ran = Instant::now();
+            self.times.vm_us += micros(ran - lap);
+            // The run a title sweep's end resumes applies its commands on the PC step it ran on, not on this frame.
+            self.apply(resumed.unwrap_or(time), sink, pictures);
+            self.trace_window(sink);
+            let applied = Instant::now();
+            self.times.apply_us += micros(applied - ran);
+            look_ahead = false;
+            if self.held.is_empty()
+                && time >= self.hidden_at
+                && let Some(stop) = self.stopped.take()
+            {
+                self.settle(&stop)?;
+                if let Stop::Wait(wait) = &stop {
+                    self.rest = Some(wait.clone());
+                }
+                // The title dialog restarts the script at the scenario, whose first page no message wait precedes. The
+                // lookahead runs as the logo starts, so the scenario's first pictures load during it.
+                let waits_for_title = self.logo.as_ref().is_some_and(|logo| !logo.scenario);
+                look_ahead = matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
+                    && !waits_for_title;
+            }
+            // A high skip runs on past the page it just reached, nothing of it drawn, up to the frame's budget.
+            let reached = self.reader_wait;
+            if page == SKIP_HIGH_PAGES
+                || !self.skip.on
+                || !config::flag(&self.run.system, "SkipSpeedHigh")
+                || self.rest != Some(Wait::Key)
+                || reached != ReaderWait::Advance
+            {
+                break;
+            }
+            self.skip_read(time);
+            if !self.skip.on || self.reader_wait != ReaderWait::None {
+                break;
+            }
+            resumed = None;
+            lap = Instant::now();
+        }
+        // A high skip's passed pages never show, so only the page the frame ends on looks ahead.
+        if look_ahead {
+            let ahead = Instant::now();
+            self.ahead = self.look_ahead(pictures);
+            self.times.ahead_us += micros(ahead.elapsed());
+        }
+        let drawing = Instant::now();
+        self.end_finished(time);
+        self.ask_close_mask(pictures);
+        self.start_dialog_sweep(time, sink, pictures);
+        self.scene.layers = if self.story_covered() {
+            Vec::new()
+        } else {
+            self.stage_layers(time)
+        };
+        self.staged = self.scene.layers.len();
+        self.scene.layers.push(text_layer(Content::Window));
+        let prevprev = frame_time(self.frame.saturating_sub(2));
+        self.draw_window(prevprev, pictures);
+        let held = self
+            .config
+            .as_mut()
+            .and_then(|screen| screen.repeat(time, &self.run.system));
+        if let Some(config_screen::Command::Slide { key, value }) = held {
+            self.set_config(key, value);
+        }
+        self.draw_dialogs(time, sink, pictures);
+        self.scene.effect = self.effect_at(time, prevprev);
+        let (list, marks) = self.scene.marked_frame(time);
+        self.marks = marks;
+        self.times.draw_us = micros(drawing.elapsed());
+        self.frame += 1;
+        Ok(list)
+    }
+
+    /// Runs the script on from its wait when the wait is over and nothing holds it, up to its next stop.
+    fn run_script(&mut self, resumed: Option<Micros>, sink: &mut impl Sink) -> Result<(), String> {
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
         let waiting = self.choice().is_some()
             || self.choice_screen.closing(self.frame).is_some()
@@ -1977,59 +2067,7 @@ impl<'a> Engine<'a> {
             self.rest = None;
             self.run_changes = self.run.changes.len();
         }
-        let ran = Instant::now();
-        self.times.vm_us = micros(ran - started);
-        // The run a title sweep's end resumes applies its commands on the PC step it ran on, not on this frame.
-        self.apply(resumed.unwrap_or(time), sink, pictures);
-        self.trace_window(sink);
-        let applied = Instant::now();
-        self.times.apply_us = micros(applied - ran);
-        if self.held.is_empty()
-            && time >= self.hidden_at
-            && let Some(stop) = self.stopped.take()
-        {
-            self.settle(&stop)?;
-            if let Stop::Wait(wait) = &stop {
-                self.rest = Some(wait.clone());
-            }
-            // The title dialog restarts the script at the scenario, whose first page no message wait precedes. The
-            // lookahead runs as the logo starts, so the scenario's first pictures load during it.
-            let waits_for_title = self.logo.as_ref().is_some_and(|logo| !logo.scenario);
-            if matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
-                && !waits_for_title
-            {
-                let ahead = Instant::now();
-                self.ahead = self.look_ahead(pictures);
-                self.times.ahead_us = micros(ahead.elapsed());
-            }
-        }
-        let drawing = Instant::now();
-        self.end_finished(time);
-        self.ask_close_mask(pictures);
-        self.start_dialog_sweep(time, sink, pictures);
-        self.scene.layers = if self.story_covered() {
-            Vec::new()
-        } else {
-            self.stage_layers(time)
-        };
-        self.staged = self.scene.layers.len();
-        self.scene.layers.push(text_layer(Content::Window));
-        let prevprev = frame_time(self.frame.saturating_sub(2));
-        self.draw_window(prevprev, pictures);
-        let held = self
-            .config
-            .as_mut()
-            .and_then(|screen| screen.repeat(time, &self.run.system));
-        if let Some(config_screen::Command::Slide { key, value }) = held {
-            self.set_config(key, value);
-        }
-        self.draw_dialogs(time, sink, pictures);
-        self.scene.effect = self.effect_at(time, prevprev);
-        let (list, marks) = self.scene.marked_frame(time);
-        self.marks = marks;
-        self.times.draw_us = micros(drawing.elapsed());
-        self.frame += 1;
-        Ok(list)
+        Ok(())
     }
 
     /// Whether a screen covers the story whole, so none of it is drawn: the PC draws none under the Save and Load
@@ -2297,9 +2335,22 @@ impl<'a> Engine<'a> {
             self.reveal_cut = Some(time);
             return;
         }
-        if self.at_page_wait() {
-            self.advance();
+        if !self.at_page_wait() {
+            return;
         }
+        if !config::flag(&self.run.system, "SkipSpeedHigh") {
+            if time < self.skip.due {
+                return;
+            }
+            // A turn held back by a load or the skip's start counts its cost from now.
+            let from = if time >= self.skip.due + SKIP_NORMAL_PAGE_US {
+                time
+            } else {
+                self.skip.due
+            };
+            self.skip.due = from + SKIP_NORMAL_PAGE_US;
+        }
+        self.advance();
     }
 
     /// Whether the label's read mark covers the message the shown segment ends in.
@@ -2315,6 +2366,25 @@ impl<'a> Engine<'a> {
         ends_in
             .zip(self.read_mark())
             .is_some_and(|(&message, mark)| message <= mark)
+    }
+
+    /// Whether the skip passes the page the held commands lead to: its first message, still held, is read, or `SkipMode`
+    /// is `all`. A page with no message held is the one shown. **Assumed**, as the PC's stop in dialog-26 was a choice:
+    /// the unread page a skip stops on starts its voice.
+    fn passing(&self) -> bool {
+        if !self.skip.on {
+            return false;
+        }
+        if config::get(&self.run.system, "SkipMode") == "all" {
+            return true;
+        }
+        let next = self.held.iter().find_map(|command| match command {
+            Command::Message(index) => Some(*index),
+            _ => None,
+        });
+        next.or_else(|| self.page.last().copied())
+            .zip(self.read_mark())
+            .is_some_and(|(message, mark)| message <= mark)
     }
 
     /// Whether the menu may open: at a page wait whose segment shows whole, with no screen over it and the script's
@@ -3036,7 +3106,7 @@ impl<'a> Engine<'a> {
         // blocks the script until its fade ends (`0x662650`), and the reveal starts then (recorder-wine-11 to 16: 54
         // shows, the first `text_range` 0-4 ms after the show returns).
         self.window.hidden = false;
-        let shown = self.message_window.show(true, time);
+        let shown = self.message_window.show(true, time, self.skip.on);
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;
@@ -3061,7 +3131,7 @@ impl<'a> Engine<'a> {
     fn show_restored(&mut self, time: Micros) {
         // A save is taken at a key wait, after the `_ms_out` that showed the window.
         self.window.hidden = false;
-        let shown = self.message_window.show(true, time);
+        let shown = self.message_window.show(true, time, false);
         // The restore's show is no script's: the unbroken run traced its own show before the save.
         self.traced_fade = (self.message_window.fade_start(), true);
         self.reveal_start = shown;
@@ -3890,7 +3960,7 @@ impl<'a> Engine<'a> {
             Err(error) => {
                 self.run.missing.push((self.frame, error));
                 if hide {
-                    self.message_window.show(false, time);
+                    self.message_window.show(false, time, self.skip.on);
                 }
                 return true;
             }
@@ -3899,7 +3969,7 @@ impl<'a> Engine<'a> {
             return false;
         };
         let hidden = if hide {
-            self.message_window.show(false, time)
+            self.message_window.show(false, time, self.skip.on)
         } else {
             time
         };
@@ -3964,8 +4034,23 @@ impl<'a> Engine<'a> {
         moved
     }
 
-    /// Hands a sound command to the mixer. Always applied: sound waits for no picture.
+    /// Hands a sound command to the mixer. Always applied: sound waits for no picture. A page a skip passes starts
+    /// neither its voice nor its `<se>`: over 239 skipped pages at both speeds the PC formats 110 voice lines and traces 10
+    /// `<se>` tag events, yet plays no `DirectSound` buffer but its three music tracks' (dialog-29 `voices.txt`); before
+    /// the skip, its system voice plays through one. Music and
+    /// the stops still apply, and so does a looping effect, which outlives its page (assumed: that stretch has none). The
+    /// backlog keeps a passed page's voice.
     fn sound(&mut self, command: &Command, sink: &mut impl Sink) -> bool {
+        if let Command::Voice { name } = command {
+            self.run.backlog.voice(name);
+        }
+        let ends_with_its_page = matches!(
+            command,
+            Command::Se { looping: false, .. } | Command::Voice { .. }
+        );
+        if ends_with_its_page && self.passing() {
+            return true;
+        }
         let audio = match command.clone() {
             Command::Se {
                 src,
@@ -3988,13 +4073,10 @@ impl<'a> Engine<'a> {
                 rise_ms: 0,
             },
             Command::MusicStop { fade } => Audio::MusicStop { fade },
-            Command::Voice { name } => {
-                self.run.backlog.voice(&name);
-                Audio::Voice {
-                    name,
-                    volumes: None,
-                }
-            }
+            Command::Voice { name } => Audio::Voice {
+                name,
+                volumes: None,
+            },
             _ => return true,
         };
         self.play(audio, sink);
@@ -4034,7 +4116,7 @@ impl<'a> Engine<'a> {
                 if let Some(visible) = visible {
                     self.window.hidden = !visible;
                     if !visible {
-                        let hidden = self.message_window.show(false, time);
+                        let hidden = self.message_window.show(false, time, self.skip.on);
                         if self.restoring == 0 {
                             self.hidden_at = hidden;
                         }

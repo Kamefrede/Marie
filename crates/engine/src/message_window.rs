@@ -61,6 +61,8 @@ impl Default for MessageWindow {
 #[derive(Clone, Copy, Default)]
 struct Fade {
     start: Micros,
+    /// [`FADE`], or 0 for a show or hide under skip.
+    length: Micros,
     from: f32,
     shown: bool,
 }
@@ -70,14 +72,14 @@ impl Fade {
     /// until the fade starts.
     fn alpha(&self, time: Micros, ease: fn(f32) -> f32) -> f32 {
         let to = if self.shown { 1.0 } else { 0.0 };
-        if time >= self.start + FADE {
+        if time >= self.start + self.length {
             return to;
         }
         #[expect(
             clippy::cast_precision_loss,
             reason = "the fade lasts 300,000 us, far under 2^24"
         )]
-        let progress = time.saturating_sub(self.start) as f32 / FADE as f32;
+        let progress = time.saturating_sub(self.start) as f32 / self.length as f32;
         (to - self.from)
             .mul_add(ease(progress), self.from)
             .clamp(0.0, 1.0)
@@ -98,17 +100,21 @@ pub(crate) fn out_expo(progress: f32) -> f32 {
 impl MessageWindow {
     /// Starts showing (`shown`) or hiding the window at engine time `time`, from the alpha it has then, and returns
     /// when `0x661df0` would return: once the fade has run. Nothing starts when it already goes that way, as
-    /// `0x661df0` returns at once when `[0x8912fc]` already equals `shown`.
-    pub fn show(&mut self, shown: bool, time: Micros) -> Micros {
+    /// `0x661df0` returns at once when `[0x8912fc]` already equals `shown`. Under `skip` the window goes there at
+    /// once: the PC at high skip turns 230 of 238 pages in 0 or 1 of its frames (dialog-26 `pc-high-frames.txt`), so
+    /// its show does not wait out the fade (dialog-27). That is a read of frame counts, not of the PC's window code.
+    pub fn show(&mut self, shown: bool, time: Micros, skip: bool) -> Micros {
         if self.fade.shown == shown {
             return time;
         }
+        let length = if skip { 0 } else { FADE };
         self.fade = Fade {
             start: time,
+            length,
             from: self.fade.alpha(time, out_sine),
             shown,
         };
-        time + FADE
+        time + length
     }
 
     /// The frame art's alpha, before [`OPACITY`], drawn when the two tween passes before ran at `prev` and `prevprev`:
@@ -418,7 +424,7 @@ mod tests {
             hidden: true,
             ..Window::default()
         };
-        window.show(true, 0);
+        window.show(true, 0, false);
         let mut draw = |frame, look: &Window, pictures: &mut Loading| {
             window
                 .draw(
@@ -452,7 +458,7 @@ mod tests {
             "hidden before any segment"
         );
 
-        window.show(true, 1_000_000);
+        window.show(true, 1_000_000, false);
         let alpha = |window: &MessageWindow, ms: u64| {
             window.fade.alpha(1_000_000 + ms * 1000, super::out_sine)
         };
@@ -460,13 +466,13 @@ mod tests {
         assert!((alpha(&window, 150) - 0.707).abs() < 1e-3, "sin(pi/4)");
         assert!((alpha(&window, 300) - 1.0).abs() < 1e-6);
 
-        window.show(true, 1_100_000);
+        window.show(true, 1_100_000, false);
         assert!(
             (alpha(&window, 150) - 0.707).abs() < 1e-3,
             "showing again starts nothing"
         );
 
-        window.show(false, 1_150_000);
+        window.show(false, 1_150_000, false);
         assert!(
             (alpha(&window, 150) - 0.707).abs() < 1e-3,
             "the hide starts from the alpha it had"
@@ -508,7 +514,7 @@ mod tests {
         let mut pictures = Loading { asks: 1 };
         let mut missing = Vec::new();
         let look = Window::default();
-        window.show(true, 0);
+        window.show(true, 0, false);
 
         let mut opacity =
             |window: &mut MessageWindow, frame, time, prev, pictures: &mut Loading| {
@@ -565,7 +571,7 @@ mod tests {
         let mut window = MessageWindow::default();
         let mut pictures = Loading { asks: 1 };
         let mut missing = Vec::new();
-        window.show(true, 1_000_000);
+        window.show(true, 1_000_000, false);
         let drawn = window.draw(
             0,
             1_000_000,
@@ -587,9 +593,9 @@ mod tests {
     #[test]
     fn the_page_text_fades_out_with_the_window_passes_late() {
         let mut window = MessageWindow::default();
-        window.show(true, 0);
+        window.show(true, 0, false);
         assert!((window.text_alpha(333_333, 300_000) - 1.0).abs() < 1e-6);
-        window.show(false, 1_000_000);
+        window.show(false, 1_000_000, false);
         let text = window.text_alpha(1_150_000, 1_116_667);
         let (now, late) = (
             1.0 - super::out_sine(0.5),

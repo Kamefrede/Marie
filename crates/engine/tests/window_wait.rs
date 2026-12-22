@@ -303,3 +303,23 @@ fn msgframe_hide_holds_the_next_command(tag: &str) {
     assert_eq!(engine.audio.len(), 1, "frame 19 plays <se>");
     assert_eq!(engine.end, Some(engine::End::Script));
 }
+
+/// Under skip the window's show and hide take no time, at both speeds: the PC at high turns 230 of 238 pages in 0 or 1
+/// of its frames (dialog-26 `pc-high-frames.txt`), where a 300 ms show would cost it 9 (dialog-27).
+#[test]
+fn skip_shows_and_hides_the_window_at_once() {
+    let exec = exec("<cg src='pic' time='1000ms'>");
+    for high in ["FALSE", "TRUE"] {
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        engine.set_config("SkipMode", "all".to_owned());
+        engine.set_config("SkipSpeedHigh", high.to_owned());
+        engine.skip.held = true;
+        let mut tags = Tags::default();
+        let se = frame_of_se(&mut engine, &mut tags);
+        assert!(se <= 2, "SkipSpeedHigh {high}: <se> on frame {se}");
+        assert!(
+            !engine.message_window.shown(),
+            "SkipSpeedHigh {high}: the <cg> hid the window"
+        );
+    }
+}

@@ -193,6 +193,27 @@ fn each_segment_shown_files_one_entry_with_its_speaker_and_voice() {
     assert_eq!(entries(&engine), [first, second]);
 }
 
+/// A page skip passes starts no voice, yet the log keeps it, so the backlog can replay it.
+#[test]
+fn a_skipped_page_files_the_same_entry_as_a_read_one() {
+    let exec = exec(3);
+    let mut read = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    read_to_end(&mut read);
+
+    for high in ["TRUE", "FALSE"] {
+        let mut skipped = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        skipped.run.mode = engine::Mode::Play;
+        skipped.set_config("SkipMode", "all".to_owned());
+        skipped.set_config("SkipSpeedHigh", high.to_owned());
+        skipped.skip.held = true;
+        while skipped.end.is_none() {
+            assert!(skipped.frame < 200, "the skip reaches the end");
+            skipped.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+        assert_eq!(entries(&skipped), entries(&read), "SkipSpeedHigh {high}");
+    }
+}
+
 #[test]
 fn the_log_keeps_the_last_32_segments() {
     let exec = exec(20);

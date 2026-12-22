@@ -249,8 +249,8 @@ fn exec_typed() -> Exec {
     }
 }
 
-/// Skip turns a typed page on the frame its page wait comes: a page costs one step, as on the PC, and is not held a
-/// frame to show whole first.
+/// Skip turns a typed page once its page wait comes and normal skip's 41.6 ms are due: the second page turns two frames
+/// after the first, not held a frame more to show whole first.
 #[test]
 fn skip_turns_a_typed_page_a_frame() {
     let exec = exec_typed();
@@ -270,6 +270,6 @@ fn skip_turns_a_typed_page_a_frame() {
             turns.push(frame);
         }
     }
-    assert_eq!(turns, [0, 1], "one page a frame");
+    assert_eq!(turns, [0, 2], "a page each 41.6 ms");
     assert_eq!(engine.page, [7, 8, 9]);
 }
