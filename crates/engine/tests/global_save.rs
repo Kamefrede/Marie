@@ -269,3 +269,26 @@ fn a_damaged_system_file_is_set_aside_and_the_game_starts_as_new() {
         b"MSYS"
     );
 }
+
+/// Loading a slot builds a fresh engine: what a newer build kept in the system file must still be written back.
+#[test]
+fn a_slot_load_keeps_the_system_files_unknown_sections() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let kept = saves::system::System {
+        globals: vec![("g_ex".to_owned(), 1u32.to_le_bytes().to_vec())],
+        unknown: vec![("later".to_owned(), b"kept".to_vec())],
+    };
+    saves::system::store(&mut store, &kept).unwrap();
+
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_system(&mut store).unwrap();
+    run(&mut engine);
+    let save = engine.save().unwrap();
+    engine.load(save, &mut None_).unwrap();
+    engine.store_system(&mut store).unwrap();
+    let saves::system::Found::Read(written) = saves::system::load(&mut store).unwrap() else {
+        panic!("the system file reads")
+    };
+    assert_eq!(written.unknown, kept.unknown);
+}

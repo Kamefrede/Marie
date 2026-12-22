@@ -352,7 +352,8 @@ impl Engine<'_> {
     /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
     /// does a frame after the segment shows whole. Global (class 3) variables keep their current values, as the PC's
     /// slot load skips them (`malie_fabula.exe` `0x638610` -> `0x6278b0` -> `0x681910` -> `0x6829b0` with 0).
-    /// Nothing else outlives the game left: only the run's mode, jump, prompts, unused picks and logs carry over.
+    /// Nothing else outlives the game left: only the run's mode, jump, prompts, system file, unused picks and logs carry
+    /// over.
     ///
     /// # Errors
     /// When the save was made with another script; the engine then runs on as before the load.
@@ -379,6 +380,8 @@ impl Engine<'_> {
         fresh.mode = self.mode;
         fresh.jump = self.jump.take();
         fresh.translation = std::mem::take(&mut self.translation);
+        fresh.system = std::mem::take(&mut self.system);
+        fresh.system_due = self.system_due;
         fresh.natives = self.natives.fresh();
         fresh.changes = std::mem::take(&mut self.changes);
         fresh.run_changes = fresh.changes.len();
