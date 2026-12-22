@@ -168,3 +168,40 @@ fn mv_11_counts_a_loop_only_on_a_fall_back_past_half_the_file() {
     assert_eq!(scene::movie_shown(&times, 100, at(0)), count);
     assert_eq!(scene::movie_shown(&times, 80, at(0)), 0);
 }
+
+/// A player handing out `mv_11`'s packets in order, up to `ahead` packets past the last the layer's clock has reached
+/// (negative: behind it), and the last one again after that, as the emulator does. Plays `frames` engine frames from a
+/// first take that `stalls`, and gives the second takes that came back with no new packet (each a GPU wait for
+/// nothing) and the frames that end behind the clock.
+fn play(ahead: isize, stalls: bool, frames: u64) -> (u32, u64) {
+    let (length, times) = packets("mv_11");
+    let (mut shown, mut empty_gap, mut next) = (0, 0, 1);
+    let (mut waits, mut behind) = (0, 0);
+    for frame in 0..frames {
+        let clock = frame * FRAME;
+        let count = scene::movie_packet(&times, length, clock, false);
+        scene::take_movie_frames::<()>(&times, count, &mut shown, &mut empty_gap, |second| {
+            let reached = times.partition_point(|&time| time <= clock);
+            let new = !(stalls && frame == 0) && next < reached.saturating_add_signed(ahead);
+            next += usize::from(new);
+            waits += u32::from(second && !new);
+            Ok(Some(times[next - 1]))
+        })
+        .unwrap();
+        behind += u64::from(count > shown);
+    }
+    (waits, behind)
+}
+
+/// Row 98: a level player never has the packet one ahead, so after one empty second take no frame waits for the GPU
+/// again while the picture trails by one packet; nor does one whose clock lags a few packets, as `mv_11`'s in the emulator.
+/// A player a packet ahead whose first take stalls, as `mv_03`'s from a late save, still catches up with a second take.
+#[test]
+fn an_empty_second_take_is_tried_again_only_one_packet_further_behind() {
+    assert_eq!(play(0, true, 150).0, 1);
+    assert_eq!(play(0, false, 150), (1, 150));
+    let (waits, behind) = play(-3, false, 150);
+    assert_eq!(behind, 150);
+    assert!(waits <= 3, "{waits} waits");
+    assert_eq!(play(1, true, 150), (0, 1));
+}

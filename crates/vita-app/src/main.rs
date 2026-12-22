@@ -224,15 +224,9 @@ mod vita {
         /// The player's timestamp of packet 0: the first frame, which the movie opens on. The player stamps frames with
         /// their composition time, which `tools vita-install`'s edit list puts 67 ms past the packet times.
         first_ms: u64,
-    }
-
-    impl Playing {
-        /// Counts `video` as shown ([`scene::movie_shown`]). A player may hand the shown frame back again (the
-        /// emulator does until its own clock moves on), so takes are not counted.
-        fn show(&mut self, video: &VideoFrame) {
-            let since_us = video.timestamp_ms.saturating_sub(self.first_ms) * 1000;
-            self.shown = scene::movie_shown(&self.packets, self.shown, since_us);
-        }
+        /// The packets the picture trailed by when a second take last came back with no new one, 0 for none
+        /// ([`scene::take_movie_frames`]).
+        empty_gap: u64,
     }
 
     /// A movie waiting for its first frame.
@@ -415,9 +409,9 @@ mod vita {
         }
 
         /// Shows the packet each movie's clock in `clocks` names ([`scene::movie_packet`] over the file's presentation
-        /// times): the next decoded frame is taken while the shown count is behind. The decoder hands a frame back on each
-        /// take, and the GPU may still read the shown one, so a second take in a frame, which hands that one back, waits
-        /// for the GPU first; one that takes no new packet is not followed by another. A movie loops unless it plays
+        /// times): the next decoded frame is taken while the shown count is behind ([`scene::take_movie_frames`]). The
+        /// decoder hands a frame back on each take, and the GPU may still read the shown one, so a second take in a
+        /// frame, which hands that one back, waits for the GPU first. A movie loops unless it plays
         /// once, set as its clock starts: the engine marks a full-screen movie after the loader opened it.
         /// Plays each movie layer to its clock and logs, per frame and movie, the frame taken against the player's sound
         /// in `movies`.
@@ -444,27 +438,29 @@ mod vita {
                     playing.started = true;
                 }
                 let count = scene::movie_packet(&playing.packets, playing.length, clock, once);
-                let (mut video_ms, mut takes, mut gpu_wait_us) = (None, 0, 0);
-                let mut before = playing.shown;
-                while count > playing.shown && takes < 2 {
-                    if takes == 1 {
-                        // The second take hands back the frame the last draw list samples.
-                        if playing.shown == before {
-                            break;
+                let (mut video_ms, mut gpu_wait_us) = (None, 0);
+                let (movie, renderer, first_ms) =
+                    (&mut playing.movie, &mut self.renderer, playing.first_ms);
+                let takes = scene::take_movie_frames::<String>(
+                    &playing.packets,
+                    count,
+                    &mut playing.shown,
+                    &mut playing.empty_gap,
+                    |second| {
+                        if second {
+                            gpu_wait_us = renderer.wait_gpu_us();
                         }
-                        gpu_wait_us = self.renderer.wait_gpu_us();
-                    }
-                    before = playing.shown;
-                    let Some(video) = playing.movie.take_video() else {
-                        break;
-                    };
-                    takes += 1;
-                    playing.show(&video);
-                    video_ms = Some(video.timestamp_ms);
-                    self.renderer
-                        .point_movie(Some(texture), &video)
-                        .map_err(|error| error.to_string())?;
-                }
+                        let Some(video) = movie.take_video() else {
+                            return Ok(None);
+                        };
+                        renderer
+                            .point_movie(Some(texture), &video)
+                            .map_err(|error| error.to_string())?;
+                        video_ms = Some(video.timestamp_ms);
+                        // A player may hand the shown frame back again (the emulator does until its own clock moves on).
+                        Ok(Some(video.timestamp_ms.saturating_sub(first_ms) * 1000))
+                    },
+                )?;
                 let audio = playing.movie.audio();
                 writeln!(
                     movies,
@@ -562,6 +558,7 @@ mod vita {
                     packets,
                     shown: 0,
                     first_ms: first.timestamp_ms,
+                    empty_gap: 0,
                 },
             );
             // The tile spans the padded frame, placed by the movie's own size so its padding rows fall below it; the

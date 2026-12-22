@@ -184,6 +184,57 @@ pub fn movie_shown(packets: &[Micros], shown: u64, since: Micros) -> u64 {
     (loops + u64::from(looped)) * count + index
 }
 
+/// Takes a movie's decoded frames in one engine frame until the shown count reaches `count`, and returns the takes.
+///
+/// `take(second)` takes the player's next frame and gives its time past the first packet, or `None` when the player
+/// has none; a second take hands back the frame the last draw list samples, so `take` waits for the GPU first. A
+/// second take follows only a first that moved the picture. Once a second take came back with no new packet,
+/// `empty_gap` holds how many packets the picture trailed by then, and a second take is tried again only one packet
+/// further behind: a player level with the clock has no packet one ahead, and one whose own clock lags has none
+/// either, and either would make every frame wait for the GPU for nothing. `empty_gap` follows the gap down as the
+/// player catches up, and clears when the picture does.
+///
+/// # Errors
+/// What `take` returns.
+pub fn take_movie_frames<E>(
+    packets: &[Micros],
+    count: u64,
+    shown: &mut u64,
+    empty_gap: &mut u64,
+    mut take: impl FnMut(bool) -> Result<Option<Micros>, E>,
+) -> Result<u32, E> {
+    let mut takes = 0;
+    while count > *shown && takes < 2 {
+        let second = takes == 1;
+        let gap = count - *shown;
+        if second {
+            *empty_gap = (*empty_gap).min(gap);
+            if *empty_gap > 0 && gap <= *empty_gap {
+                break;
+            }
+        }
+        let before = *shown;
+        let Some(since) = take(second)? else {
+            if second {
+                *empty_gap = gap;
+            }
+            break;
+        };
+        takes += 1;
+        *shown = movie_shown(packets, *shown, since);
+        if *shown == before {
+            if second {
+                *empty_gap = gap;
+            }
+            break;
+        }
+    }
+    if count <= *shown {
+        *empty_gap = 0;
+    }
+    Ok(takes)
+}
+
 impl Layer {
     /// The textures this layer draws from, none for a fill.
     #[must_use]
