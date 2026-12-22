@@ -1832,9 +1832,7 @@ impl<'a> Engine<'a> {
         self.end_finished(time);
         self.ask_close_mask(pictures);
         self.start_dialog_sweep(time, sink, pictures);
-        // The Save and Load screen covers the story whole: the PC draws none of it under the screen (screens-9,
-        // frame 2133 on).
-        self.scene.layers = if self.file.is_some() {
+        self.scene.layers = if self.story_covered() {
             Vec::new()
         } else {
             self.stage_layers(time)
@@ -1852,6 +1850,12 @@ impl<'a> Engine<'a> {
         Ok(list)
     }
 
+    /// Whether a screen covers the story whole, so none of it is drawn: the PC draws none under the Save and Load
+    /// screen (screens-9, frame 2133 on) nor under Config (dialog-19, all four pages).
+    fn story_covered(&self) -> bool {
+        self.file.is_some() || self.config.is_some()
+    }
+
     /// Sets the message window's frame art, as the passes before ran at `prevprev` and the one after.
     fn draw_window(&mut self, prevprev: Micros, pictures: &mut impl Pictures) {
         let framed = self.message_window.draw(
@@ -1861,7 +1865,7 @@ impl<'a> Engine<'a> {
             &self.window,
             self.title.is_none()
                 && self.logo.is_none()
-                && self.file.is_none()
+                && !self.story_covered()
                 && self.dialog_sweep.is_none(),
             pictures,
             &mut self.run.missing,
@@ -2772,10 +2776,10 @@ impl<'a> Engine<'a> {
     }
 
     /// The page text's alpha for a record whose two tween passes before ran at `prev` and `prevprev`: none under the
-    /// Save and Load screen.
+    /// Save and Load screen and under Config.
     #[must_use]
     pub fn text_alpha_at(&self, prev: Micros, prevprev: Micros) -> f32 {
-        if self.file.is_some() {
+        if self.story_covered() {
             return 0.0;
         }
         self.message_window.text_alpha(prev, prevprev)
@@ -3150,7 +3154,7 @@ impl<'a> Engine<'a> {
                 .layers
                 .splice(from..from + count, menu.layers_at(time));
         }
-        if self.file.is_none() {
+        if !self.story_covered() {
             scene.layers.splice(..self.staged, self.stage_layers(time));
         }
         scene.effect = self.effect_at(time, prevprev);

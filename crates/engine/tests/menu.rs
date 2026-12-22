@@ -712,6 +712,10 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
     steps(&mut engine, CLOSE_FRAMES);
     assert!(engine.menu.is_none());
     assert!(engine.config.is_some(), "Config opens");
+    assert!(
+        engine.scene.window.is_empty() && engine.text_alpha() == 0.0,
+        "Config covers the story's window and page, as the PC draws none of them"
+    );
 
     assert_eq!(engine.config("VoiceCut"), "TRUE");
     assert_eq!(
