@@ -201,3 +201,10 @@ Evidence: `~/.cache/marie/evidence/screens-3/` (`report.md`, `switch-53c892.txt`
 **What it changes in the design:** Escape (Circle on the Vita) is "cancel the mode": it leaves skip, then a timed wait,
 then auto, and only with none of them running opens the menu. That explains screens-2's Escape at a page wait. Load, Save
 and Config open from the menu's buttons (run after the menu closes) and from the message window's own buttons.
+
+**Posting the commands does not reach it (screens-3 run 1).** `GAME_SCREEN` is the engine's own screen object, not a Win32
+window (the recorder found no window, `ok:false`). `WM_COMMAND 0x404` posted to `APP` opened nothing: `APP`'s handler
+(`0x50008e` -> `0x4ffa60`) takes only its menu ids (`0x9c55`-`0x9c8d`, 40039 among them), `0x3f3`, `0x3fb`, `0x413`, `0x51d`,
+`0x9c41` and two id ranges, and drops `0x404`. The clock under a screen stays **open**; the next ways are Escape at a page
+wait with no skip, auto or timed wait running, or a click on the message window's `load_btn`/`config_btn`. How the text
+screen's accelerators reach `0x53c810`, and with which notify word, is unread.
