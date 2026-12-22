@@ -28,6 +28,7 @@ fn a_negative_x_scale_mirrors_a_picture_about_its_offset() {
         offset: [300.0, 10.0],
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
+        filter: None,
     });
     assert_eq!(
         corners,
@@ -46,6 +47,7 @@ fn a_fill_covers_only_its_rect() {
         offset: [4.0, 0.0],
         opacity: Tween::constant(1.0),
         blend: Blend::Alpha,
+        filter: None,
     });
     assert_eq!(
         corners,
@@ -72,6 +74,7 @@ fn a_padded_edge_tile_draws_only_over_its_picture() {
             offset: [0.0; 2],
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
+            filter: None,
         }],
         window: Vec::new(),
         overlap: None,
@@ -99,6 +102,7 @@ fn a_layer_under_one_alpha_step_draws_nothing() {
                 offset: [0.0; 2],
                 opacity: Tween::constant(opacity),
                 blend: Blend::Alpha,
+                filter: None,
             }],
             window: Vec::new(),
             overlap: None,
@@ -129,6 +133,7 @@ fn alpha_is_truncated_to_the_byte_the_pc_draws() {
             offset: [0.0; 2],
             opacity: Tween::constant(0.01),
             blend: Blend::Alpha,
+            filter: None,
         }],
         window: Vec::new(),
         overlap: None,

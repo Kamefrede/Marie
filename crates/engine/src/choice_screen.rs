@@ -140,6 +140,7 @@ impl ChoiceScreen {
                         Blend::Alpha
                     },
                     content: picture.content,
+                    filter: None,
                 });
             }
             self.shown.get_or_insert(frame);

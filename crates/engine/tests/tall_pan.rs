@@ -33,6 +33,7 @@ impl Pictures for Tall {
             offset,
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
+            filter: None,
         }))
     }
 

@@ -26,6 +26,7 @@ const fn movie(start: u64) -> Layer {
         offset: [0.0, -88.0],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
+        filter: None,
     };
     layer.start_movie(start);
     layer

@@ -141,6 +141,7 @@ impl Logo {
                 opacity,
                 blend: Blend::Alpha,
                 content: picture.content,
+                filter: None,
             });
         }
         &self.layers
@@ -407,6 +408,7 @@ impl TitleScreen {
                     Blend::Alpha
                 },
                 content: picture.content.clone(),
+                filter: None,
             });
         }
         layers

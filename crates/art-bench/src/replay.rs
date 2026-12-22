@@ -99,6 +99,7 @@ where
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
+            filter: None,
         }],
         window: Vec::new(),
         overlap: None,
@@ -117,6 +118,7 @@ where
         offset: [0.0, TOP],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
+        filter: None,
     });
     Ok(scene)
 }

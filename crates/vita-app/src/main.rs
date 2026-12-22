@@ -498,25 +498,27 @@ mod vita {
                     offset,
                     opacity: Tween::constant(1.0),
                     blend: gfx::Blend::Alpha,
+                    filter: None,
                 }),
             ))
         }
 
         /// The textures of `decoded` as a slot, with the bytes of texture memory they take.
         fn make(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
+            let layer = |content, scale, offset| {
+                Slot::Layer(Layer {
+                    content,
+                    scale,
+                    offset,
+                    opacity: Tween::constant(1.0),
+                    blend: gfx::Blend::Alpha,
+                    filter: None,
+                })
+            };
             match decoded {
                 Decoded::Text(text) => Ok((0, Slot::Text(text))),
                 Decoded::Story(found) => Ok((0, Slot::Story(found))),
-                Decoded::Fill(fill) => Ok((
-                    0,
-                    Slot::Layer(Layer {
-                        content: Content::fill(fill),
-                        scale: [1.0; 2],
-                        offset: [0.0, 0.0],
-                        opacity: Tween::constant(1.0),
-                        blend: gfx::Blend::Alpha,
-                    }),
-                )),
+                Decoded::Fill(fill) => Ok((0, layer(Content::fill(fill), [1.0; 2], [0.0; 2]))),
                 Decoded::Movie(..) => Err("a movie is made by open_movies".to_owned()),
                 Decoded::Mask { mut memory, size } => {
                     let bytes = memory.bytes().len();
@@ -548,16 +550,7 @@ mod vita {
                         height,
                         shown: [width, height],
                     };
-                    Ok((
-                        bytes,
-                        Slot::Layer(Layer {
-                            content: Content::Picture(vec![tile]),
-                            scale,
-                            offset,
-                            opacity: Tween::constant(1.0),
-                            blend: gfx::Blend::Alpha,
-                        }),
-                    ))
+                    Ok((bytes, layer(Content::Picture(vec![tile]), scale, offset)))
                 }
                 Decoded::Picture {
                     mut memory,
@@ -591,16 +584,7 @@ mod vita {
                             shown: scene::shown(at, [width, height], picture),
                         });
                     }
-                    Ok((
-                        bytes,
-                        Slot::Layer(Layer {
-                            content: Content::Picture(tiles),
-                            scale,
-                            offset,
-                            opacity: Tween::constant(1.0),
-                            blend: gfx::Blend::Alpha,
-                        }),
-                    ))
+                    Ok((bytes, layer(Content::Picture(tiles), scale, offset)))
                 }
             }
         }

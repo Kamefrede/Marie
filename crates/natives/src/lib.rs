@@ -48,6 +48,10 @@ const OPTION_ENABLED: u32 = 0x1_0000;
 /// `MALIE_MOVIE`: a full-screen movie the script waits for. The message carries the bare movie name; the PC runs it as
 /// a `<movie src>` tag, which it expands into tags of its own (movies-fix report, recorder-19 seq 3390-3574).
 const MESSAGE_MOVIE: u32 = 240;
+/// `MALIE_CGFILTER` and `MALIE_CHARFILTER`: the filter string for the `<cg>` picture or the characters
+/// (research/picture-filters.md).
+const MESSAGE_CG_FILTER: u32 = 190;
+const MESSAGE_CHAR_FILTER: u32 = 191;
 
 fn align_flags(position: u32) -> Option<u8> {
     const FLAGS: [u8; 10] = [0x00, 0x10, 0x20, 0x01, 0x11, 0x21, 0x02, 0x12, 0x00, 0x22];
@@ -133,6 +137,10 @@ pub enum Command {
     /// Message 173: the window places its text block by `flags`, the PC's `0x65ffa0` byte (high nibble vertical, low
     /// nibble horizontal), until the next message 173.
     MessageAlign { flags: u8 },
+    /// Messages 190 and 191: the `<cg>` picture's filter (`character` false) or the characters' becomes `text`, the
+    /// PC's filter string (`scene::filter::parse`); the empty string clears it. It applies at once to the pictures
+    /// shown and to every later one of its kind.
+    Filter { character: bool, text: String },
     /// The page's speaker is `name` until the page empties.
     Speaker { name: String },
     /// Voice line `name` (`voice/`) plays now.
@@ -623,6 +631,15 @@ impl<'a> Natives<'a> {
                 _ => self.count(Unknown::Message(MESSAGE_APPEND), sink),
             },
             MESSAGE_CLEAR => self.commands.push(Command::MessageClear),
+            MESSAGE_CG_FILTER | MESSAGE_CHAR_FILTER => {
+                match rest.get(1).and_then(|&text| self.data(text)) {
+                    Some(text) if !text.starts_with("blur") => {
+                        let character = code == MESSAGE_CHAR_FILTER;
+                        self.commands.push(Command::Filter { character, text });
+                    }
+                    _ => self.count(Unknown::Message(code), sink),
+                }
+            }
             MESSAGE_OUT => self.commands.push(Command::MessageOut),
             MESSAGE_ALIGN => match rest.first().and_then(|&position| align_flags(position)) {
                 Some(flags) => self.commands.push(Command::MessageAlign { flags }),

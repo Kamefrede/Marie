@@ -293,6 +293,7 @@ impl Pictures for OnePicture {
             offset: [0.0; 2],
             opacity: scene::Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
+            filter: None,
         }))
     }
 

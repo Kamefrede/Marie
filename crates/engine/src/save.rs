@@ -9,7 +9,7 @@ use crate::{Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
 /// its last file and its play volume where the last fade ends, and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
 /// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
-/// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. A `<shake>`
+/// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. Each filter keeps its last setting. A `<shake>`
 /// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
 /// is restored to fade.
 pub fn stand(standing: &mut Vec<Command>, command: &Command) {
@@ -99,6 +99,10 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         }
         Command::MessageColor { .. } => {
             standing.retain(|kept| !matches!(kept, Command::MessageColor { .. }));
+            command.clone()
+        }
+        Command::Filter { character, .. } => {
+            standing.retain(|kept| !matches!(kept, Command::Filter { character: other, .. } if other == character));
             command.clone()
         }
         Command::Message(_)

@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -228,6 +228,11 @@ impl Writer {
                 self.0.push(6);
                 self.str(color);
             }
+            Command::Filter { character, text } => {
+                self.0.push(7);
+                self.0.push(u8::from(*character));
+                self.str(text);
+            }
             other => return Err(format!("not a screen command: {other:?}")),
         }
         Ok(())
@@ -358,6 +363,10 @@ impl<'a> Reader<'a> {
                 visible: self.option(Self::flag)?,
             },
             6 => Command::MessageColor { color: self.str()? },
+            7 => Command::Filter {
+                character: self.flag()?,
+                text: self.str()?,
+            },
             other => return Err(format!("command tag {other}")),
         })
     }

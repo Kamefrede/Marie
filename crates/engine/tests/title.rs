@@ -96,6 +96,7 @@ impl Pictures for Title {
             offset: [0.0; 2],
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
+            filter: None,
         }))
     }
 
@@ -146,6 +147,7 @@ impl Pictures for Title {
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
+            filter: None,
         }))
     }
 }

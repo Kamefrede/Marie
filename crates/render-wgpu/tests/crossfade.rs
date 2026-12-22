@@ -22,6 +22,7 @@ fn square(texture: TextureId, left: f32) -> Layer {
         offset: [left, 0.0],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
+        filter: None,
     }
 }
 
@@ -44,6 +45,7 @@ const fn crossfade(slot: u8, old: Vec<Layer>, new: Vec<Layer>) -> Layer {
         offset: [0.0; 2],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Over,
+        filter: None,
     }
 }
 

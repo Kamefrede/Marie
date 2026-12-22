@@ -279,6 +279,7 @@ impl MessageWindow {
                 opacity: Tween::constant(opacity * OPACITY),
                 blend: if add { Blend::Screen } else { Blend::Alpha },
                 content: picture.content,
+                filter: None,
             });
         }
         self.complete = complete.then(|| name.to_owned());
@@ -371,6 +372,7 @@ mod tests {
                 offset: [0.0, 0.0],
                 opacity: Tween::constant(1.0),
                 blend: Blend::Alpha,
+                filter: None,
             }))
         }
     }

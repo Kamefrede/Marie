@@ -66,6 +66,7 @@ impl Pictures for Fixed {
             offset: [0.0; 2],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
+            filter: None,
         }))
     }
 }

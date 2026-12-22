@@ -9,8 +9,8 @@ pub mod text;
 
 use format::dzi::Level;
 use gfx::{
-    Blend, CaptureSlot, DrawList, HEIGHT, Pass, Program, Quad, Rgba, Source, Target, TextureId,
-    WIDTH,
+    Blend, CaptureSlot, DrawList, Filter, HEIGHT, Pass, Program, Quad, Rgba, Source, Target,
+    TextureId, WIDTH,
 };
 
 /// Frame time in microseconds.
@@ -229,6 +229,8 @@ pub struct Layer {
     pub opacity: Tween,
     /// [`Blend::Alpha`], or [`Blend::Screen`] for a screen's `Add` pictures.
     pub blend: Blend,
+    /// The filter a [`Content::Picture`] is drawn through: `MALIE_CGFILTER`'s or `MALIE_CHARFILTER`'s.
+    pub filter: Option<Filter>,
 }
 
 /// The PC's back buffer, in its own pixels: the picture area.
@@ -528,21 +530,18 @@ fn layer_quads(
         if !drawn(opacity) {
             continue;
         }
+        let premultiply = layer.blend == Blend::Screen;
+        let plain = if premultiply {
+            Program::Premultiplied
+        } else {
+            Program::Texture
+        };
         let quad = |source, uv, corners, colour: [f32; 4]| Quad {
             source,
             uv,
             corners,
             colour,
-            program: match layer.blend {
-                Blend::Screen => Program::Premultiplied,
-                Blend::Alpha
-                | Blend::ReplaceAlpha
-                | Blend::Add
-                | Blend::Fade
-                | Blend::Sum
-                | Blend::Accumulate
-                | Blend::Over => Program::Texture,
-            },
+            program: plain,
             blend: layer.blend,
         };
         let [left, top] = layer.offset;
@@ -606,12 +605,19 @@ fn layer_quads(
                     let [width, height] = tile.shown.map(|value| to_f32(value.into()));
                     let [u, v] = [(width, tile.width), (height, tile.height)]
                         .map(|(shown, size)| shown / to_f32(size.into()));
-                    quad(
+                    let mut quad = quad(
                         Source::Texture(tile.texture),
                         [0.0, 0.0, u, v],
                         place([x, y, x + width, y + height]),
                         [1.0, 1.0, 1.0, pc_alpha(opacity)],
-                    )
+                    );
+                    if let (Some(filter), Content::Picture(_)) = (layer.filter, &layer.content) {
+                        quad.program = Program::Filtered {
+                            filter,
+                            premultiply,
+                        };
+                    }
+                    quad
                 }));
             }
         }
@@ -630,7 +636,13 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
             .into_iter()
             .map(|mut quad| {
                 quad.colour[3] *= weight;
-                quad.program = Program::Premultiplied;
+                quad.program = match quad.program {
+                    Program::Filtered { filter, .. } => Program::Filtered {
+                        filter,
+                        premultiply: true,
+                    },
+                    _ => Program::Premultiplied,
+                };
                 quad.blend = Blend::Accumulate;
                 quad
             })

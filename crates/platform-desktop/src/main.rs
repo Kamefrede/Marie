@@ -318,6 +318,7 @@ impl Loader {
             offset: decoded.offset,
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Alpha,
+            filter: None,
         };
         let textures = layer.tiles().iter().map(|tile| tile.texture).collect();
         self.residency

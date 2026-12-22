@@ -327,6 +327,7 @@ impl Story {
                     offset: Self::place([0.0, 0.0], scale, center, position),
                     opacity: opacity(placed.opacity),
                     blend,
+                    filter: None,
                 }),
                 scene::screen::Paint::Picture(href) => {
                     let Some(unit) = svg.pictures.get(href) else {
@@ -343,6 +344,7 @@ impl Story {
                         ],
                         opacity: opacity(placed.opacity),
                         blend,
+                        filter: None,
                     });
                 }
             }
@@ -366,6 +368,7 @@ impl Story {
             offset: [place(0), place(1)],
             opacity: self.opacity,
             blend: gfx::Blend::Alpha,
+            filter: None,
         })
     }
 }
@@ -535,6 +538,9 @@ pub struct Engine<'a> {
     pub changes: Vec<Change>,
     /// The `<cg>` picture under every other layer.
     back: Option<Layer>,
+    /// The filters `MALIE_CGFILTER` and `MALIE_CHARFILTER` last set: on the `<cg>` picture and on each character.
+    cg_filter: Option<gfx::Filter>,
+    chara_filter: Option<gfx::Filter>,
     stories: BTreeMap<String, Story>,
     /// Drawn in arrival order.
     charas: Vec<Chara>,
@@ -684,6 +690,7 @@ impl Pass {
             ],
             opacity: Tween::constant(alpha),
             blend: self.blend,
+            filter: None,
         }
     }
 }
@@ -898,6 +905,8 @@ impl<'a> Engine<'a> {
             choice_screen: ChoiceScreen::default(),
             changes: Vec::new(),
             back: None,
+            cg_filter: None,
+            chara_filter: None,
             stories: BTreeMap::new(),
             charas: Vec::new(),
             exits: Vec::new(),
@@ -1665,6 +1674,7 @@ impl<'a> Engine<'a> {
                 | Command::MessageClear
                 | Command::MessageOut
                 | Command::MessageAlign { .. }
+                | Command::Filter { .. }
                 | Command::SeStop { .. }
                 | Command::MessageFrame { .. }
                 | Command::MessageColor { .. }
@@ -1795,6 +1805,7 @@ impl<'a> Engine<'a> {
             offset: [0.0; 2],
             opacity: Tween::constant(1.0),
             blend: gfx::Blend::Over,
+            filter: None,
         };
         let mut charas = Vec::new();
         for chara in &self.charas {
@@ -1928,6 +1939,31 @@ impl<'a> Engine<'a> {
         true
     }
 
+    /// Sets the `<cg>` picture's filter or the characters' to `text`'s, on the pictures shown at once: the PC switches
+    /// them in one frame, no fade (picture-filters-4, choice-4's PC trace frames 3840-3843 and 3868-3870). A
+    /// character's leaving picture keeps its own.
+    fn filter(&mut self, character: bool, text: &str) {
+        let filter = match scene::filter::parse(text) {
+            scene::filter::Setting::Clear => None,
+            scene::filter::Setting::Set(filter) => Some(filter),
+            scene::filter::Setting::Unknown => {
+                self.missing.push((self.frame, format!("filter '{text}'")));
+                return;
+            }
+        };
+        if character {
+            self.chara_filter = filter;
+            for chara in &mut self.charas {
+                chara.shown.filter = filter;
+            }
+        } else {
+            self.cg_filter = filter;
+            if let Some(back) = &mut self.back {
+                back.filter = filter;
+            }
+        }
+    }
+
     /// Applies a `<char>`; false while its picture is not resident.
     fn chara(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
         let Command::Char {
@@ -1962,6 +1998,7 @@ impl<'a> Engine<'a> {
             to: 1.0,
             ease: Ease::Linear,
         };
+        shown.filter = self.chara_filter;
         let x = place
             .or_else(|| at.map(|at| self.charas[at].x))
             .unwrap_or(CHARA_CENTRE);
@@ -2036,6 +2073,7 @@ impl<'a> Engine<'a> {
                 offset: [0.0, 0.0],
                 opacity: Tween::constant(1.0),
                 blend: gfx::Blend::Alpha,
+                filter: None,
             }))
         } else {
             pictures.picture(src)
@@ -2073,6 +2111,7 @@ impl<'a> Engine<'a> {
         self.scene
             .begin_overlap(frame_time(self.frame), start, duration, OVERLAP_SLOT, mask);
         layer.start_movie(time);
+        layer.filter = self.cg_filter;
         self.back = Some(layer);
         self.charas.clear();
         self.exits.clear();
@@ -2141,7 +2180,7 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// Applies a window or screen command: the message window's look or a screen shake.
+    /// Applies a window or screen command: the message window's look, a screen shake or a picture filter.
     fn stage(&mut self, command: &Command, time: Micros) -> bool {
         match command.clone() {
             Command::MessageFrame { src, visible } => {
@@ -2159,6 +2198,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Command::MessageColor { color } => self.window.color = Some(color),
+            Command::Filter { character, text } => self.filter(character, &text),
             Command::Shake {
                 amplitude,
                 ms,
@@ -2357,9 +2397,10 @@ impl<'a> Engine<'a> {
             {
                 false
             }
-            Command::MessageFrame { .. } | Command::MessageColor { .. } | Command::Shake { .. } => {
-                self.stage(&command, time)
-            }
+            Command::MessageFrame { .. }
+            | Command::MessageColor { .. }
+            | Command::Shake { .. }
+            | Command::Filter { .. } => self.stage(&command, time),
         };
         if !applied {
             self.held_since.get_or_insert(self.frame);
@@ -2429,6 +2470,7 @@ impl<'a> Engine<'a> {
             | Command::MessageClear
             | Command::MessageOut
             | Command::MessageAlign { .. }
+            | Command::Filter { .. }
             | Command::SeStop { .. }
             | Command::MessageFrame { .. }
             | Command::MessageColor { .. }

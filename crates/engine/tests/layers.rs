@@ -30,6 +30,7 @@ fn picture(texture: TextureId) -> Layer {
         offset: [10.0, 20.0],
         opacity: Tween::constant(1.0),
         blend: gfx::Blend::Alpha,
+        filter: None,
     }
 }
 
