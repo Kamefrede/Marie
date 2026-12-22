@@ -1035,7 +1035,7 @@ impl<'a> Engine<'a> {
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
         if let Some(logo) = self.logo.take_if(|logo| time >= logo.end) {
             if logo.scenario {
-                self.dialog_sweep = Some(Sweep::CLOSE);
+                self.dialog_sweep = Some(Sweep::close_at(logo.close()));
             } else {
                 self.title = Some(TitleScreen::new(self.frame, self.flag("g_ex")));
             }
@@ -1118,9 +1118,13 @@ impl<'a> Engine<'a> {
     /// Starts a due dialog sweep once its mask has loaded, from the screen the last frame showed, as the PC captures
     /// it.
     fn start_dialog_sweep(&mut self, time: Micros, pictures: &mut impl Pictures) {
-        let Some(Sweep::Due { mask: name, ms }) = self.dialog_sweep else {
+        let Some(Sweep::Due { mask: name, ms, at }) = self.dialog_sweep else {
             return;
         };
+        let start = at.unwrap_or(time);
+        if time < start {
+            return;
+        }
         let mask = match pictures.mask(name) {
             Ok(None) => return,
             Ok(Some(mask)) => Some(mask),
@@ -1135,9 +1139,9 @@ impl<'a> Engine<'a> {
         };
         let duration = Micros::from(ms) * 1000;
         self.scene
-            .begin_overlap(time, time, duration, OVERLAP_SLOT, mask);
+            .begin_overlap(time, start, duration, OVERLAP_SLOT, mask);
         self.dialog_sweep = Some(Sweep::Running {
-            end: time + duration,
+            end: title_screen::pc_step(start, title_screen::pc_steps(ms) + 1),
         });
     }
 

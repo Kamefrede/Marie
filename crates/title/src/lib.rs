@@ -136,7 +136,7 @@ const fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
 /// The dialog's opening: a mask sweep through `mask\center1.png`, over this many ms.
 ///
 /// The sweep is a story `<cg>`'s `EFFECT_overlap`, linear, from the screen the frame before showed to the dialog.
-/// `showLogo` follows on the first frame after it (window-fade-11 run 1: `mask_tick` time 1 s, frames 61-64; `showLogo`'s tweens on frame 65).
+/// `showLogo` follows on the PC step after its last (window-fade-11 run 1: `mask_tick` time 1 s, frames 61-64; `showLogo`'s tweens on frame 65).
 pub const OPEN_MASK: &str = "center1";
 pub const OPEN_MS: u32 = 1000;
 

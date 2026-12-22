@@ -19,12 +19,33 @@ const ART_SCALE: f32 = 0.8;
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
 
+/// The PC's steps per second on a 60 Hz display: `malie_fabula.exe` presents with interval one (`0x517160`), so each
+/// step's `Present` waits for a vblank, and the next step's clock is the time after it (`0x517be0`). Nothing else
+/// paces a step (logo-fix-13).
+const PC_STEPS_PER_S: u64 = 60;
+
+/// The time of the PC step `steps` after one at `origin`.
+#[must_use]
+pub const fn pc_step(origin: Micros, steps: u64) -> Micros {
+    origin + steps * 1_000_000 / PC_STEPS_PER_S
+}
+
+/// The steps from a phase's start to its end: the first PC step at or after its `ms`.
+#[must_use]
+pub const fn pc_steps(ms: u32) -> u64 {
+    (ms as u64 * PC_STEPS_PER_S).div_ceil(1000)
+}
+
 /// The title dialog from its opening through `showLogo`: `title.nut` shows the logo each time the dialog opens, on a
 /// black screen.
 pub struct Logo {
-    /// When the dialog opened; `showLogo` starts [`title::OPEN_MS`] later.
+    /// When the dialog opened, on the PC step that runs `setFocus`.
     start: Micros,
-    /// When `showLogo` ends: the title shows, or the dialog closes into the scenario.
+    /// `showLogo` runs one PC step after the opening sweep's last.
+    show_step: u64,
+    /// The PC step where `showLogo` ends: the title shows, or the dialog closes into the scenario on the next step.
+    end_step: u64,
+    /// When `showLogo` ends.
     pub end: Micros,
     /// Whether the opening has been reported, as the PC logs `setFocus` on the dialog's first frame.
     opened: bool,
@@ -40,10 +61,14 @@ pub struct Logo {
 
 impl Logo {
     #[must_use]
-    pub fn new(start: Micros, scenario: bool) -> Self {
+    pub const fn new(start: Micros, scenario: bool) -> Self {
+        let show_step = pc_steps(title::OPEN_MS) + 1;
+        let end_step = show_step + pc_steps(title::LOGO_END_MS);
         Self {
             start,
-            end: start + ms(title::OPEN_MS + title::LOGO_END_MS),
+            show_step,
+            end_step,
+            end: pc_step(start, end_step),
             scenario,
             opened: false,
             called: false,
@@ -57,9 +82,15 @@ impl Logo {
         !std::mem::replace(&mut self.opened, true)
     }
 
-    /// Whether `showLogo` starts at `time`: true once, on the first frame at or after [`title::OPEN_MS`].
-    pub fn calls_show_logo(&mut self, time: Micros) -> bool {
-        let due = time >= self.start + Micros::from(title::OPEN_MS) * 1000;
+    /// When the close into the scenario starts: the PC step after the logo's end.
+    #[must_use]
+    pub const fn close(&self) -> Micros {
+        pc_step(self.start, self.end_step + 1)
+    }
+
+    /// Whether `showLogo` starts at `time`: true once, on the first frame at or after its PC step.
+    pub const fn calls_show_logo(&mut self, time: Micros) -> bool {
+        let due = time >= pc_step(self.start, self.show_step);
         let starts = due && !self.called;
         self.called |= due;
         starts
@@ -74,7 +105,7 @@ impl Logo {
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
-        let logo = logo_tween(self.start + ms(title::OPEN_MS), time);
+        let logo = logo_tween(pc_step(self.start, self.show_step), time);
         self.layers.clear();
         for (name, rect) in title::LOGO_PHASE {
             let opacity = if name == title::LOGO {
@@ -135,9 +166,13 @@ fn logo_tween(show_logo: Micros, time: Micros) -> Tween {
 /// The title dialog's opening or closing mask sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sweep {
-    /// Starts once its mask has loaded.
-    Due { mask: &'static str, ms: u32 },
-    /// Draws until `end`.
+    /// Starts once its mask has loaded, at `at` or, without one, on the frame that finds it due.
+    Due {
+        mask: &'static str,
+        ms: u32,
+        at: Option<Micros>,
+    },
+    /// The script and input wait until `end`: the PC step after the one that draws the sweep's end.
     Running { end: Micros },
 }
 
@@ -145,11 +180,23 @@ impl Sweep {
     pub const OPEN: Self = Self::Due {
         mask: title::OPEN_MASK,
         ms: title::OPEN_MS,
+        at: None,
     };
     pub const CLOSE: Self = Self::Due {
         mask: title::CLOSE_MASK,
         ms: title::CLOSE_MS,
+        at: None,
     };
+
+    /// The close after the logo, which starts on the PC step after the logo's end.
+    #[must_use]
+    pub const fn close_at(at: Micros) -> Self {
+        Self::Due {
+            mask: title::CLOSE_MASK,
+            ms: title::CLOSE_MS,
+            at: Some(at),
+        }
+    }
 }
 
 pub struct TitleScreen {

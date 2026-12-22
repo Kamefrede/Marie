@@ -52,15 +52,17 @@ const SVG: &str = "<svg width='640px' height='360px'>
 struct Title;
 
 const LOGO_TEXTURE: u32 = 4;
-/// `showLogo` starts 1 s after the dialog opens on frame 0 and ends 6 s later.
-const LOGO_END_FRAME: u64 = 210;
-/// The first frame at or after 7.5 s: the logo's end and the dialog's 500 ms close.
-const SCENARIO_FRAME: u64 = 225;
+/// The PC's steps at 60 Hz from the dialog's open on frame 0: the 1 s opening's last at 60, `showLogo` at 61, its 6 s
+/// end at 421 (7,016.7 ms), the close from 422 (7,033.3 ms), its 500 ms end at 452 and the scenario at 453
+/// (7,550 ms). Frame 211 is the first at or after the logo's end, and its time is the close's start.
+const LOGO_END_FRAME: u64 = 211;
+/// The first frame at or after the scenario's step.
+const SCENARIO_FRAME: u64 = 227;
 /// The dialog's sweep masks.
 const CENTER1: u32 = 20;
 const CENTER2: u32 = 21;
-/// From a start button's press to the scenario's first frame: the 500 ms close, the first frame at or after it.
-const CLOSE_FRAMES: usize = 15;
+/// From a start button's press to the scenario's first frame: the 500 ms close's 30 PC steps and one more, 516.7 ms.
+const CLOSE_FRAMES: usize = 16;
 
 impl Pictures for Title {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
@@ -436,22 +438,22 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     assert_eq!(engine.missing, []);
     assert_eq!(
         dialog_calls,
-        [(0, "setFocus".to_owned()), (30, "showLogo".to_owned())],
-        "the dialog opens on frame 0 and showLogo starts once, 1 s later"
+        [(0, "setFocus".to_owned()), (31, "showLogo".to_owned())],
+        "the dialog opens on frame 0 and showLogo starts once, on the first frame at or after 1,016.7 ms"
     );
-    // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it through the 1 s opening and showLogo's first
-    // second, half in 100 ms into its easeOutExpo fade from 2 s, whole, half out 100 ms after 5 s, 0 from 6 s,
-    // gone in the close.
+    // Frame 0 is the dialog's open: the logo at the alpha onLoad gives it through the opening and showLogo's first
+    // second, its easeOutExpo fade in from 2,016.7 ms (frame 63 is 83.3 ms in), whole, the fade out from 5,016.7 ms,
+    // 0 by 6 s, drawn through frame 210 and gone from the close's first frame.
     let at = |frame: usize| opacities[frame].map(|opacity| (opacity * 1000.0).round() / 1000.0);
     assert_eq!(at(0), Some(0.01));
     assert_eq!(at(60), Some(0.01));
-    assert_eq!(at(63), Some(0.505));
+    assert_eq!(at(63), Some(0.445));
     assert_eq!(at(120), Some(1.0));
     assert_eq!(at(150), Some(1.0));
-    assert_eq!(at(153), Some(0.499));
+    assert_eq!(at(153), Some(0.561));
     assert_eq!(at(180), Some(0.0));
-    assert_eq!(at(209), Some(0.0));
-    assert_eq!(at(224), None);
+    assert_eq!(at(210), Some(0.0));
+    assert_eq!(at(211), None);
     // The PC's draw order: frame, the logo, title, the six buttons' normal art top to bottom, every one but the logo
     // at initItem's alpha.
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
