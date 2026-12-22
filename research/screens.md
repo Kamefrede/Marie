@@ -595,3 +595,27 @@ mark** in the draw list (checked by window object, not by pixels).
 | The prompt | 43 letters: of `data/system/translation.csv`'s 40 rows only **row 12** has an English text of 43 characters (line breaks dropped, spaces kept, the count that matched End's row 14 at 33); its key's FNV-1a 64 over Shift-JIS with CR, LF, tab and space dropped is `0x6ae428f99475eedc`. Matched by length only: the exe site that pushes it is **unread** | 27575.7 |
 
 The run clicked nothing on the box, so the fades to the title and the music after Yes are **not run**.
+
+## The backlog from the menu (screens-11, one Wine run, clock 1, draw list on): partial
+
+Evidence: `~/.cache/marie/evidence/screens-11/` (`backlog-events.txt`, `scripts/plan-backlog.txt`). Eight segment waits
+clicked (two pages: the first, then 7 segments into the second), then the menu at the ninth wait and its backlog button
+(676,30 logical, pointer moved 400 ms before). Times are the trace's ms. Input-plan syntax learned: "only the nth event" is
+`from n max n`; `from n max 1` never fires.
+
+| Step | What the PC does | Trace |
+|---|---|---|
+| Click on backlog | **no sound**; `setFocus 0 Button3D`, `hideFrame`, the 300 ms expo close (`0x63f860`), `App_EndModal 1002` | 79106.2-79231.0 |
+| The modal ends | `openDialog: backlog` 337 ms after `App_EndModal`; `systemvoice.csv`, then **`config/config.svg` first** (its frame, close and four tab pictures), then `config/backlog.svg` (`backlog_base1`, `backlog_base2`, `backlog_caption`, `bl_close_n`/`_o`, `knob_bl`) | 79567.4-95761.1 |
+| Entries laid out | `BacklogLayer_UpdateLog 9ms` logs one line per entry, `<index> : <height>`: `0 : 64`, `1 : 335`. **One entry a page**, not a line: entry 0 is the first page (31 letters, box 869×64, text block 345×37), entry 1 the current page (541 letters, box 869×335, block 863×333: the whole page's block, as the story laid it out) | 96841.3-98505.5 |
+| Each entry | `insertLog <n> : <n>`, a `RichString_Format`, and a tween on curve `0x63f590` with start = end (no visible fade: 0 and 7 ms) | 97775.2-98066.7 |
+| Ready | `setFocus 4007 MalieSystem_Backlog` (dialog id 4007), **19.8 s after the click** under Wine with the draw list on: the screen's pictures load one at a time, 300-500 ms apart | 98895.7 |
+
+Entries stack in a 867×600 container (`text_place` container), each entry's text placed at 0,0 of its own box. Whether the
+current page's entry shows its unrevealed segments: the entry was typeset with all 541 letters; what it draws is **unread**
+(the trace ends 0.1 s after focus).
+
+The plan's Up, Up, Up, Down and Escape (82806-91808) all landed **before** the screen was ready and changed nothing visible
+in the log. So scrolling by keys, wheel and bar, the voice buttons, how it closes and its sounds are **not measured**: the
+next run must wait for `setFocus 4007 MalieSystem_Backlog` (an `on-log` trigger) before its keys. The recorder has no wheel
+input.
