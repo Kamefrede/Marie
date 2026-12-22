@@ -1584,11 +1584,15 @@ impl<'a> Engine<'a> {
         }
         if self.skip.on && !matches!(input, Input::Hover { .. }) {
             self.skip.on = false;
+            // Escape leaves skip with sound 6, as it leaves auto (`0x53c5f0`); another press is assumed silent.
+            if input == Input::Cancel {
+                self.play(Audio::System(SystemSe::Check), sink);
+            }
             return Ok(());
         }
         if input == Input::Cancel && self.auto.on {
             self.auto.on = false;
-            self.play(Audio::System(SystemSe::Cancel), sink);
+            self.play(Audio::System(SystemSe::Check), sink);
             return Ok(());
         }
         if matches!(input, Input::Menu | Input::Cancel) {

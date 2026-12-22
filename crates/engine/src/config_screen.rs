@@ -307,7 +307,8 @@ impl ConfigScreen {
 
     fn press(&mut self, time: Micros, id: &str) -> (Option<SystemSe>, Option<Command>) {
         if id == CLOSE {
-            return (Some(SystemSe::Ok), Some(Command::Close));
+            // The handler's sound 1 (`0x57f7b5`), CANCEL in the exe's table.
+            return (Some(SystemSe::Cancel), Some(Command::Close));
         }
         if let Some(page) = Page::of_tab(id) {
             if page == self.page {
@@ -321,7 +322,7 @@ impl ConfigScreen {
         let Some((key, value)) = option(id) else {
             return (None, None);
         };
-        // The handler's system sound 6 (`0x6262a0(6)`): `check` is assumed to be it.
+        // The handler's sound 6 (`0x6262a0(6)`), CHECK in the exe's table.
         (Some(SystemSe::Check), Some(Command::Set { key, value }))
     }
 }
@@ -386,7 +387,7 @@ mod tests {
         assert!(!screen.checked(&system, "skspeed_normal_opt"));
 
         let close = screen.input(2, centre(944.0, 673.0, 284.0, 47.0));
-        assert_eq!(close, (Some(SystemSe::Ok), Some(Command::Close)));
+        assert_eq!(close, (Some(SystemSe::Cancel), Some(Command::Close)));
         let escape = screen.input(3, Input::Cancel);
         assert_eq!(escape, (Some(SystemSe::Cancel), Some(Command::Close)));
     }

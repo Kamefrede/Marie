@@ -769,6 +769,12 @@ the only button besides the tabs is `close_btn`. The command each sends: **unrea
 16:9 and fixed); `savecomment`'s typing (needs an on-screen keyboard, the Vita's IME, or a fixed
 comment). No font-smoothing or mouse item exists in this Config.
 
+## The system sounds by number
+
+`0x6262a0(n)` plays the nth name of the exe's table (file offset `0x3bbf5c`), each a key of `malie.ini`'s `[SYSTEMSE]`: 0 `OK`, 1 `CANCEL`, 2 `FOCUS`,
+3 `MOUSEOVER`, 4 `SETFOCUS`, 5 `ERROR`, 6 `CHECK`, 7 `PAGE`, 8 `START`, 9 `LOGO`. The menu's open is sound 6 by the read and `check.ogg` in the
+trace (screens-7). So Escape turns auto and skip off with `check`, an option of Config plays `check`, its close plays `cancel`.
+
 ## Config's handler (screens-14, static read of `malie_fabula.exe`): partial
 
 Evidence: `~/.cache/marie/evidence/screens-14/` (`bind.dis`, `bind2.dis` = `0x57c000`-`0x57d400`, element to command id;

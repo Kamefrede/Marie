@@ -532,11 +532,11 @@ fn auto_turns_the_page_once_its_wait_from_the_page_wait_has_run() {
 }
 
 #[test]
-fn escape_turns_auto_off_with_cancel_and_opens_no_menu() {
+fn escape_turns_auto_off_with_check_and_opens_no_menu() {
     let exec = exec();
     let mut engine = auto_on(&exec);
     steps(&mut engine, 3);
-    assert_eq!(input(&mut engine, Input::Cancel), system(SystemSe::Cancel));
+    assert_eq!(input(&mut engine, Input::Cancel), system(SystemSe::Check));
     assert!(!engine.auto.on && engine.menu.is_none());
     steps(&mut engine, 3 * AUTO_FRAMES);
     assert!(engine.end.is_none(), "the second page waits for a click");
