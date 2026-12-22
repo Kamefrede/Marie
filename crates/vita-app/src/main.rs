@@ -1757,9 +1757,8 @@ mod vita {
         Ok(underruns)
     }
 
-    /// Scales the display's frame into `store` as a save's thumbnail when the engine asks for it, then reads what the
-    /// Save and Load screen waits for. Not yet measured: the whole read back and the scale run on the frame the menu
-    /// opens.
+    /// Has the GPU scale the display's frame into `store` as a save's thumbnail when the engine asks for it, then
+    /// reads what the Save and Load screen waits for.
     fn capture_and_file_io(
         engine: &mut Engine,
         store: &mut saves::dir::Dir,
@@ -1768,9 +1767,12 @@ mod vita {
         if std::mem::take(&mut engine.wants_thumbnail) {
             let rgba = loader
                 .renderer
-                .read_frame()
+                .thumbnail(
+                    u32::from(saves::slot::THUMB_WIDTH),
+                    u32::from(saves::slot::THUMB_HEIGHT),
+                )
                 .map_err(|error| error.to_string())?;
-            store.frame = Some(saves::slot::Thumbnail::scaled(960, 544, &rgba));
+            store.frame = Some(saves::slot::Thumbnail(rgba));
         }
         engine.file_io(store, loader)
     }

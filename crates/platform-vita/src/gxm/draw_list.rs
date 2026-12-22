@@ -83,7 +83,7 @@ struct Capture {
     surface: SceGxmColorSurface,
     target: *mut SceGxmRenderTarget,
     texture: SceGxmTexture,
-    _memory: GpuBlock,
+    memory: GpuBlock,
 }
 
 /// Where a texture's texels lie.
@@ -125,6 +125,8 @@ pub(super) struct DrawListState {
     /// lie in one block, and the block is freed with its last texture.
     shared: Vec<Option<(GpuBlock, usize)>>,
     captures: HashMap<CaptureSlot, Capture>,
+    /// The save thumbnail's targets, [`THUMB_STAGES`], made on the first thumbnail.
+    thumb: Vec<Capture>,
     white: SceGxmTexture,
     vertices: GpuBlock,
     /// The frame's vertex bytes, built here and copied into `vertices` in one write; kept so its capacity is reused.
@@ -168,6 +170,7 @@ impl Renderer {
             submits: 0,
             shared: Vec::new(),
             captures: HashMap::new(),
+            thumb: Vec::new(),
             // SAFETY: SceGxmTexture is plain words; it is initialised below before use.
             white: unsafe { core::mem::zeroed() },
             vertices: GpuBlock::new(Kind::Uncached, MAX_QUADS * QUAD_BYTES, Mapping::Read)?,
@@ -792,6 +795,100 @@ impl Renderer {
         Ok(())
     }
 
+    /// The displayed frame scaled on the GPU to `width` x `height` RGBA8, rows packed, for a save's thumbnail: halved
+    /// twice, each texel one bilinear tap between four, then scaled bilinearly to the size. Within 4.6 of 255 of the
+    /// box mean `saves::slot::Thumbnail::scaled` takes (files-21's frames), and the frame's 2 MB never reach the CPU.
+    ///
+    /// # Errors
+    /// The failing SCE call or allocation.
+    pub fn thumbnail(&mut self, width: u32, height: u32) -> Result<Vec<u8>, Error> {
+        let sizes = [
+            (WIDTH / 2, HEIGHT / 2),
+            (WIDTH / 4, HEIGHT / 4),
+            (width, height),
+        ];
+        let mut display = linear_texture(
+            self.blocks[self.front].base(),
+            TexelFormat::A8B8G8R8,
+            PITCH,
+            HEIGHT,
+        )?;
+        set_sampler(&mut display, Filter::Linear)?;
+        // The vertex block holds the last draw list's vertices, which the GPU may still read.
+        self.wait_gpu();
+        let program = self.fragment_program(Fragment::Texture, Write::Opaque)?;
+        let state = self.draw_list_state()?;
+        if state.thumb.is_empty() {
+            state.thumb = sizes
+                .iter()
+                .map(|&(width, height)| new_target(width, height))
+                .collect::<Result<_, _>>()?;
+        }
+        state.staging.clear();
+        for &(width, height) in &sizes {
+            let (right, bottom) = (pixels(width), pixels(height));
+            let quad = Quad {
+                source: Source::Texture(TextureId(0)),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                corners: [[0.0, 0.0], [0.0, bottom], [right, 0.0], [right, bottom]],
+                colour: [1.0; 4],
+                program: Program::Texture,
+                blend: Blend::Opaque,
+                pc_texels: None,
+            };
+            push_vertex_bytes(&mut state.staging, &quad);
+        }
+        state
+            .vertices
+            .write(0, &state.staging)
+            .map_err(|_| Error::Invalid("thumbnail quads overrun the vertex block"))?;
+        let stages: Vec<_> = state
+            .thumb
+            .iter()
+            .map(|stage| (stage.target, &raw const stage.surface, stage.texture))
+            .collect();
+        let mut source = display;
+        for (index, &(target, surface, texture)) in stages.iter().enumerate() {
+            // SAFETY: every handle is live; the surface belongs to the target drawn, and the depth/stencil surface is
+            // the renderer's own, larger than the target.
+            check("sceGxmBeginScene", unsafe {
+                sceGxmBeginScene(
+                    self.context,
+                    0,
+                    target,
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    surface,
+                    &raw const self.depth_stencil,
+                )
+            })?;
+            self.set_viewport();
+            let drawn = self.draw_run(program, Fragment::Texture, &source, index, 1);
+            // SAFETY: a scene is open on this context; null notifications mean "none".
+            let ended = check("sceGxmEndScene", unsafe {
+                sceGxmEndScene(self.context, core::ptr::null(), core::ptr::null())
+            });
+            drawn?;
+            ended?;
+            source = texture;
+        }
+        self.wait_gpu();
+        let state = self.draw_list_state()?;
+        let out = state
+            .thumb
+            .last()
+            .ok_or(Error::Invalid("thumbnail target missing"))?;
+        let row_bytes = width as usize * 4;
+        let pitch_bytes = width.next_multiple_of(8) as usize * 4;
+        let texels = out.memory.read(pitch_bytes * height as usize);
+        Ok(texels
+            .chunks_exact(pitch_bytes)
+            .flat_map(|row| &row[..row_bytes])
+            .copied()
+            .collect())
+    }
+
     /// Releases what [`DrawListState`] made with the patcher; called from `Drop` before the patcher goes.
     pub(super) fn release_draw_list(&mut self) {
         let Some(state) = self.draw_list.take() else {
@@ -810,18 +907,33 @@ impl Renderer {
             for &id in &state.ids {
                 sceGxmShaderPatcherUnregisterProgram(self.patcher, id);
             }
-            for capture in state.captures.values() {
+            for capture in state.captures.values().chain(&state.thumb) {
                 sceGxmDestroyRenderTarget(capture.target);
             }
         }
     }
 }
 
+fn pixels(extent: u32) -> f32 {
+    f32::from(u16::try_from(extent).unwrap_or(u16::MAX))
+}
+
 fn new_capture() -> Result<Capture, Error> {
-    let memory = GpuBlock::new(Kind::Cdram, FRAME_BYTES, Mapping::ReadWrite)?;
+    new_target(WIDTH, HEIGHT)
+}
+
+/// A `width` x `height` colour surface whose rows lie `width` rounded up to 8 texels apart, as a linear texture's do,
+/// with its own render target and a bilinear texture over it.
+fn new_target(width: u32, height: u32) -> Result<Capture, Error> {
+    let pitch = width.next_multiple_of(8);
+    let memory = GpuBlock::new(
+        Kind::Cdram,
+        (pitch * height * 4) as usize,
+        Mapping::ReadWrite,
+    )?;
     // SAFETY: SceGxmColorSurface is plain words; sceGxmColorSurfaceInit fills it below.
     let mut surface: SceGxmColorSurface = unsafe { core::mem::zeroed() };
-    // SAFETY: the surface is writable and the block holds a PITCH x HEIGHT A8B8G8R8 image.
+    // SAFETY: the surface is writable and the block holds a pitch x height A8B8G8R8 image.
     check("sceGxmColorSurfaceInit", unsafe {
         sceGxmColorSurfaceInit(
             &raw mut surface,
@@ -829,16 +941,16 @@ fn new_capture() -> Result<Capture, Error> {
             SCE_GXM_COLOR_SURFACE_LINEAR,
             SCE_GXM_COLOR_SURFACE_SCALE_NONE,
             SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
-            WIDTH,
-            HEIGHT,
-            PITCH,
+            width,
+            height,
+            pitch,
             memory.base(),
         )
     })?;
     let params = SceGxmRenderTargetParams {
         flags: 0,
-        width: u16::try_from(WIDTH).unwrap_or(u16::MAX),
-        height: u16::try_from(HEIGHT).unwrap_or(u16::MAX),
+        width: u16::try_from(width).unwrap_or(u16::MAX),
+        height: u16::try_from(height).unwrap_or(u16::MAX),
         scenesPerFrame: 1,
         multisampleMode: 0,
         multisampleLocations: 0,
@@ -849,13 +961,13 @@ fn new_capture() -> Result<Capture, Error> {
     check("sceGxmCreateRenderTarget", unsafe {
         sceGxmCreateRenderTarget(&raw const params, &raw mut target)
     })?;
-    let mut texture = linear_texture(memory.base(), TexelFormat::A8B8G8R8, PITCH, HEIGHT)?;
+    let mut texture = linear_texture(memory.base(), TexelFormat::A8B8G8R8, pitch, height)?;
     set_sampler(&mut texture, Filter::Linear)?;
     Ok(Capture {
         surface,
         target,
         texture,
-        _memory: memory,
+        memory,
     })
 }
 
