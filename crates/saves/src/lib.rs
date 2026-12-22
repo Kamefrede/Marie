@@ -8,7 +8,7 @@
 use natives::{ChoiceOption, Command};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -169,6 +169,7 @@ impl Writer {
                 self.0.push(u8::from(*hide));
             }
             Command::Layer {
+                parent,
                 id,
                 src,
                 position,
@@ -179,6 +180,7 @@ impl Writer {
                 ease_out,
             } => {
                 self.0.push(1);
+                self.option(parent.as_deref(), Self::str);
                 self.str(id);
                 self.option(src.as_deref(), Self::str);
                 for point in [position, center] {
@@ -334,6 +336,7 @@ impl<'a> Reader<'a> {
                 hide: self.flag()?,
             },
             1 => Command::Layer {
+                parent: self.option(Self::str)?,
                 id: self.str()?,
                 src: self.option(Self::str)?,
                 position: self.option(Self::point)?,

@@ -100,13 +100,7 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
 /// block, message 172 naming speaker [`SPEAKER`], message 0 (4 glyphs, a click pause, 6 glyphs) revealed by `_ms_out` and a key wait twice, message 1 (2 glyphs) the same once, a choice of two,
 /// with texts, then the character's next expression, then the end.
 fn exec() -> Exec {
-    let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
-    text.extend([0x07, 0x06]);
-    text.extend("yyyyyy\0".encode_utf16());
-    let first = u32::try_from(text.len() * 2).unwrap();
-    text.extend("zz\0".encode_utf16());
-    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-    let tags = [
+    script(&[
         "<msgframe src='novel'>",
         "<msgframe visibility='false'>",
         "<message color='red'>",
@@ -118,7 +112,17 @@ fn exec() -> Exec {
         "<layer id='1' opacity='1' time='300ms'>",
         "<layerwait>",
         "<char na='a' dr='' ex='frown' pl='' tm='100'>",
-    ];
+    ])
+}
+
+/// `main` running `tags`, with [`exec`]'s messages and choice before the last tag.
+fn script(tags: &[&str]) -> Exec {
+    let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
+    text.extend([0x07, 0x06]);
+    text.extend("yyyyyy\0".encode_utf16());
+    let first = u32::try_from(text.len() * 2).unwrap();
+    text.extend("zz\0".encode_utf16());
+    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
     let mut data = Vec::new();
     let mut labels = Vec::new();
     for label in ["left", "right", SPEAKER] {
@@ -569,4 +573,62 @@ fn a_failed_load_leaves_the_game_as_it_was() {
         assert!(tried.load(loaded, &mut Fixed).is_err());
         common::steps_alike(&mut tried, &mut untouched, 20, &mut Fixed);
     }
+}
+
+/// `<layerclear id>` takes off only the story layer of that `id` and `parent`: the other layer and the character stay,
+/// a clear of a layer not shown (another id, or the right id under another parent) changes nothing and is counted, and
+/// a save after the clear loads the same screen.
+#[test]
+fn a_layerclear_by_id_takes_off_that_layer_alone_and_a_load_keeps_it_off() {
+    let exec = script(&[
+        "<msgframe src='novel'>",
+        "<char na='a' dr='d' ex='smile' pl='l' tm='0'>",
+        "<layer id='1' src='p' position='50,0'>",
+        "<layer id='2' src='p' position='200,0'>",
+        "<layer parent='cutin' id='3' src='p' position='300,0'>",
+        "<layerclear id='1'>",
+        "<layerclear id='9'>",
+        "<layerclear id='2' parent='cutin'>",
+        "<layerclear id='3' parent='cutin' time='0.5'>",
+        "<layerwait>",
+        "<char na='a' dr='' ex='frown' pl='' tm='0'>",
+    ]);
+    let pictures = |engine: &Engine<'_>| -> Vec<(TextureId, f32)> {
+        engine
+            .scene
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.content {
+                Content::Picture(tiles) => Some((tiles[0].texture, layer.offset[0].round())),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut log = Log::default();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut log, &mut Fixed).unwrap();
+    };
+    let not_shown = log
+        .0
+        .iter()
+        .filter(|event| event.contains("layerclear of a layer not shown"))
+        .count();
+    assert_eq!(not_shown, 2, "id 9, and id 2 under parent cutin");
+    // Layer 2 moved by position 200, 1.2 * 200 display pixels; the character stands at the left, 1.2 * (200 - 400).
+    let kept = [(STORY, 10.0 + 240.0), (TextureId(2), 10.0 - 240.0)];
+    assert_eq!(pictures(&engine), kept);
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let bytes = save.to_bytes().unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Fixed)
+        .unwrap();
+    for _ in 0..LOAD_FADE_FRAMES {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_eq!(pictures(&loaded), kept);
 }

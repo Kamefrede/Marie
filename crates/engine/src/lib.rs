@@ -541,7 +541,8 @@ pub struct Engine<'a> {
     /// The filters `MALIE_CGFILTER` and `MALIE_CHARFILTER` last set: on the `<cg>` picture and on each character.
     cg_filter: Option<gfx::Filter>,
     chara_filter: Option<gfx::Filter>,
-    stories: BTreeMap<String, Story>,
+    /// Keyed by `id`, then `parent`, as the PC keys its layers by both (`0x64dfb6`, `0x64dfcb`): drawn in `id` order.
+    stories: BTreeMap<(String, Option<String>), Story>,
     /// Drawn in arrival order.
     charas: Vec<Chara>,
     /// Characters a `<charclear>` took off, fading out over the characters.
@@ -1665,7 +1666,7 @@ impl<'a> Engine<'a> {
                 }
                 Command::Effect { .. }
                 | Command::Layer { src: None, .. }
-                | Command::LayerClear
+                | Command::LayerClear { .. }
                 | Command::CharClear { .. }
                 | Command::Message(_)
                 | Command::MessageClear
@@ -1861,6 +1862,7 @@ impl<'a> Engine<'a> {
         sink: &mut impl Sink,
     ) -> bool {
         let Command::Layer {
+            parent,
             id,
             src,
             position,
@@ -1893,7 +1895,8 @@ impl<'a> Engine<'a> {
                 self.play(Audio::Picture { path: path.clone() }, sink);
             }
         }
-        let story = self.stories.entry(id.clone()).or_insert_with(|| {
+        let key = (id.clone(), parent.clone());
+        let story = self.stories.entry(key).or_insert_with(|| {
             let centre = center.unwrap_or([0.0, 0.0]);
             Story {
                 base: None,
@@ -2020,6 +2023,27 @@ impl<'a> Engine<'a> {
     }
 
     /// Takes character `name` (none: every character) off the screen, fading it out over `ms` from `time`.
+    /// Applies a `<layerclear>`: the story layer of `parent` and `id` goes, or every story layer and character without
+    /// an `id`. A layer that is not shown leaves the screen as it is, counted as an unknown tag.
+    fn clear_layers(&mut self, parent: Option<&str>, id: Option<&str>, sink: &mut impl Sink) {
+        let Some(id) = id else {
+            self.stories.clear();
+            self.charas.clear();
+            self.exits.clear();
+            return;
+        };
+        if self
+            .stories
+            .remove(&(id.to_owned(), parent.map(str::to_owned)))
+            .is_none()
+        {
+            sink.event(&Event::Unknown {
+                kind: "tag",
+                name: "layerclear of a layer not shown",
+            });
+        }
+    }
+
     fn clear_charas(&mut self, name: Option<&str>, ms: u32, time: Micros) {
         let (cleared, kept) = std::mem::take(&mut self.charas)
             .into_iter()
@@ -2338,10 +2362,8 @@ impl<'a> Engine<'a> {
             self.absent_masks.len(),
         );
         let applied = match &command {
-            Command::LayerClear => {
-                self.stories.clear();
-                self.charas.clear();
-                self.exits.clear();
+            Command::LayerClear { parent, id } => {
+                self.clear_layers(parent.as_deref(), id.as_deref(), sink);
                 true
             }
             Command::CharClear { name, ms } => {
@@ -2464,7 +2486,7 @@ impl<'a> Engine<'a> {
                 self.late_layers
                     .push((self.frame, format!("character {name}"), frames));
             }
-            Command::LayerClear
+            Command::LayerClear { .. }
             | Command::CharClear { .. }
             | Command::Message(_)
             | Command::MessageClear
@@ -2611,7 +2633,10 @@ fn clear_frame() -> Command {
 fn clear() -> [Command; 3] {
     [
         Command::MusicStop { fade: 0.0 },
-        Command::LayerClear,
+        Command::LayerClear {
+            parent: None,
+            id: None,
+        },
         clear_frame(),
     ]
 }

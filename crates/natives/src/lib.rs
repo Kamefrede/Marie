@@ -98,14 +98,19 @@ pub enum Command {
         /// `msg-hide` (default 1): the message window hides before the transition, which waits for the hide's fade.
         hide: bool,
     },
-    /// `<layerclear>`: every story layer above the picture goes.
-    LayerClear,
+    /// `<layerclear>`: with an `id`, the story layer of that `parent` and `id` goes, as the PC keys its layers by both
+    /// (`0x64dfb6`, `0x64dfcb`); without one, every story layer and character goes.
+    LayerClear {
+        parent: Option<String>,
+        id: Option<String>,
+    },
     /// `<layer parent='back'>` with a movie source: movie `src` becomes the background and plays once.
     Movie { src: String },
     /// `<layer>`: story layer `id` takes picture `src` if given, and tweens to the given values over `ms`.
     /// Positions are in the 800x600 picture page: page point `center` is drawn at `position`, scaled by `scale`
     /// about it. `ease_out` is the tag's `accel='-1'`: the tweens slow towards their end instead of running linearly.
     Layer {
+        parent: Option<String>,
         id: String,
         src: Option<String>,
         position: Option<[f32; 2]>,
@@ -365,7 +370,10 @@ impl<'a> Natives<'a> {
                     ms: attr("time").map_or(0, tag::seconds),
                 });
             }
-            "layerclear" => self.commands.push(Command::LayerClear),
+            "layerclear" => self.commands.push(Command::LayerClear {
+                parent: attr("parent").map(str::to_owned),
+                id: attr("id").map(str::to_owned),
+            }),
             "layerwait" if attr("type") == Some("movie") => return Some(Wait::Movie),
             "layerwait" => return Some(Wait::Layers),
             "movie" => return self.movie(attr("src").unwrap_or_default(), sink),
@@ -567,8 +575,8 @@ impl<'a> Natives<'a> {
     }
 
     fn layer(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
-        const TAKEN: [&str; 8] = [
-            "id", "src", "position", "center", "scale", "opacity", "time", "accel",
+        const TAKEN: [&str; 9] = [
+            "parent", "id", "src", "position", "center", "scale", "opacity", "time", "accel",
         ];
         if tag::attr(attrs, "parent") == Some("back") {
             self.movie_layer(attrs, sink);
@@ -593,6 +601,7 @@ impl<'a> Natives<'a> {
             }
         };
         self.commands.push(Command::Layer {
+            parent: tag::attr(attrs, "parent").map(str::to_owned),
             id: id.to_owned(),
             src: tag::attr(attrs, "src")
                 .filter(|src| !src.is_empty())
