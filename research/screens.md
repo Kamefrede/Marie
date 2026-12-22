@@ -430,3 +430,41 @@ offsets**: `mb_yesno` is VA `0x7191d8`, `mb_yes` `0x7194fc`, `mb_input` `0x71919
 | `0x53d9ef`, `0x57e7f2`, `0x61f50e`, `0x64ce77` | both | from a register: **unread** |
 
 Which site the title's End, the quick save notice and the menu's buttons reach: **unread**.
+
+## The Save screen, drawn (screens-8 run 4's draw list, read in screens-9)
+
+Evidence: `~/.cache/marie/evidence/screens-9/` (`save-frames.txt`, `save-alpha.txt`, `f2140.txt`, `scripts/cut.py`,
+`frames.py`, `pulse.py`, `frame-draws.py`). Times are run 4's trace ms; frames are its draw-list frames. The 278 MB trace
+is deleted. Places are SVG px (`scale(0.8)`) unless marked logical.
+
+| Element | Place | State and look | Trace |
+|---|---|---|---|
+| base | `Sprite3D` with no picture, rect 0,-96 1024×672 (logical), drawn first | opaque under everything | frame 2140, window `0x9789f30` |
+| `frame` | 0,0 1280×720 | full screen, alpha 1 | `0xb6c2ef8` |
+| `save_text` | 0,96 1224×48 | the header, alpha 1 | `0xd645978` |
+| slot base `save_0` | 512×156 picture per slot | same picture for empty and filled slots | `0x1d5d588` … |
+| `cursor` (focus) | 124,172 to 632,320 (slot 1's box) | blend `INVDESTCOLOR`, `ONE` (the SVG's `Add` = screen); pulses, see below | `0xb6cffb8` |
+| `pagenext_n` / `pageprev_n` | 1212,380 44×64 / 24,380 44×64 | normal pictures; `_o` read but not drawn without a hover | `0xb6dab78`, `0xb6eb0e0` |
+| tabs | `save_c` 348,0 286×69 (this mode), `load_n` 644,0 288×72 | `_c` = chosen, `_n` = other mode | `0xb7010b0`, `0xbf227d0` |
+| page row | 8 pictures at y 668, 28×28, x 488, 540, 588, 640, 688, 740, 788, 840: `page_01`, then `off_dot` and `page_01_n` alternating | the page row's content per picture: **unread** | `0xc3eea98` … `0xd5ab230` |
+| `back_n` | 940,672 292×48 | normal | `0xd5b0490` |
+
+**Slots.** 6 a page, 2 columns × 3 rows. Slot origins (logical): x 99.2 and 516.8, y 136.8, 268, 399.2. That is a step of
+417.6 × 131.2 logical, 522 × 164 px, from 124,171 px. Frame 2132, windows `0x1d5d588`-`0xd645618`.
+
+| Slot | Draws | Trace |
+|---|---|---|
+| empty | `save_0` and one `RICHTEXT3D` of 4 glyph quads (frame 2140: 6 slots, 24 text quads) | frames 2133-2851 |
+| filled (slot 1 after the save) | `save_0`, the thumbnail (a picture named `Save 1.DFXSave`, at slot +19,+19, 197×111), the `new` badge (slot +12,+9, 40×16), and 20 text quads (frame total 40 = 20 + 5 × 4) | frame 2852 on, windows `0x1d5d978`, `0x1d5da08` |
+
+| Motion | Value | Trace |
+|---|---|---|
+| Open fade | a mask effect, `time` 0.5 s. Under Wine the build took one 1.1 s frame (2132), so `progress` went 0 then 1: no in-between frame was drawn. From frame 2133 the story draws nothing (113 quads → 24) | `mask_tick` 30832.4, 31004.8 |
+| Close fade (right click) | the same mask effect, 0.5 s, `progress` linear in time: 0.478 at 239 ms, 0.836 at 418 ms. The story draws again from the first close frame (113 quads + 5 sprites), the screen's sprites drop from frame 3033 | frames 3025-3033, 75550-76170 |
+| Focus pulse | the cursor's alpha runs 0.5 → 1 → 0.5, each half one 1000 ms tween of curve `0x63f190`, eased sine in-out: `0.5 + 0.5·(1 - cos(π t/1000))/2` fits frame 2133 (t 172, 0.536) and 2140 (t 439, 0.7024). The "two pulses" the build logs every 2 s are these two halves of one pulse | frames 2132-2171 |
+| Hover | a second cursor window `0xb6d0048` at the same box, `expo` 0 → 1 over 300 ms (0.4888 at t 29, 0.9308 at frame 2715), drawn over the focus pulse; it fades out expo when the screen closes (0.0574, 0.0086) | `tween_ease` 57409; frames 2713-2721, 3023-3024 |
+| Comment box close | alpha `expo` 1 → 0 and the box slides down 10 logical px with it (`at` y 0.27 → 9.997) | frames 2836-2849 |
+
+**Sounds.** Hovering slot 1 (57358.7) plays nothing. The only sound on the screen in this run is the comment box's Escape
+(`cancel.ogg`, 65386.9). The right click that closes the screen plays none. Sounds on key focus moves and the page buttons:
+**untested**.
