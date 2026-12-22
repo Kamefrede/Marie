@@ -1,5 +1,6 @@
 //! The mixer: one stereo output fed by four channels (BGM, sound effects, voice, system voice), each with its own
-//! volume and fade. The platform pushes decoded PCM into a channel through a [`Feeder`] and pulls mixed grains out of
+//! volume and fade, and by a pool of one-shots: short [`Clip`]s decoded whole before the mixer is made, which overlap
+//! and cut nothing. The platform pushes decoded PCM into a channel through a [`Feeder`] and pulls mixed grains out of
 //! the [`Mixer`]. Each channel's PCM waits in a fixed ring, so sound memory is set when the mixer is made. The mixer
 //! does no I/O, starts no threads and reads no clock: a channel's position is the number of frames mixed since it
 //! started.
@@ -26,6 +27,8 @@ pub enum Error {
     Channels(u16),
     /// This many frames do not fit in the channel's ring now.
     Full(usize),
+    /// No clip has this index.
+    Clip(usize),
 }
 
 impl fmt::Display for Error {
@@ -34,6 +37,7 @@ impl fmt::Display for Error {
             Self::Rate { pcm, output } => write!(f, "audio: {pcm} Hz PCM into a {output} Hz mixer"),
             Self::Channels(count) => write!(f, "audio: {count}-channel PCM"),
             Self::Full(frames) => write!(f, "audio: {frames} frames overflow the ring"),
+            Self::Clip(index) => write!(f, "audio: no clip {index}"),
         }
     }
 }
@@ -64,6 +68,69 @@ pub fn fade_frames(fade_time: f32, rate: u32) -> u32 {
     let frames = frames as u32;
     frames
 }
+
+/// The gain of the PC's sound volume `volume` (0-100): `malie_fabula.exe` `0x535a40` and `0x696c50` hand `DirectSound`
+/// `-0.4 * (100 - volume)^2` hundredths of a dB, and silence at 0.
+#[must_use]
+pub fn pc_gain(volume: u32) -> f32 {
+    let volume = volume.min(100);
+    if volume == 0 {
+        return 0.0;
+    }
+    let attenuation = f64::from(100 - volume).powi(2);
+    // The cast loses nothing a 16-bit sample can hear.
+    #[expect(clippy::cast_possible_truncation, reason = "a gain in 0..=1")]
+    let gain = 10_f64.powf(-attenuation * 0.4 / 2000.0) as f32;
+    gain
+}
+
+/// The PC's `SystemSE` volume, `malie.ini` `[SOUNDDEFAULTVOLUME]`'s default for the system sounds' kind 3.
+pub const SYSTEM_SE_VOLUME: u32 = 40;
+
+/// A short sound decoded whole, for the one-shot pool.
+#[derive(Debug)]
+pub struct Clip {
+    channels: u16,
+    samples: Box<[i16]>,
+}
+
+impl Clip {
+    /// # Errors
+    ///
+    /// When `format` is not `rate`, or not mono or stereo.
+    pub fn new(format: codec::Pcm, samples: Vec<i16>, rate: u32) -> Result<Self, Error> {
+        if format.rate != rate {
+            return Err(Error::Rate {
+                pcm: format.rate,
+                output: rate,
+            });
+        }
+        if !matches!(format.channels, 1 | 2) {
+            return Err(Error::Channels(format.channels));
+        }
+        Ok(Self {
+            channels: format.channels,
+            samples: samples.into_boxed_slice(),
+        })
+    }
+
+    fn frames(&self) -> usize {
+        self.samples.len() / usize::from(self.channels)
+    }
+
+    fn frame(&self, index: usize) -> [i16; 2] {
+        match self.channels {
+            1 => [self.samples[index]; 2],
+            _ => [self.samples[index * 2], self.samples[index * 2 + 1]],
+        }
+    }
+}
+
+/// One-shots that play at once. The PC's system sounds last up to 176 ms (`focus`); at a press every 100 ms two
+/// focus sounds overlap, with a hover and a click on top. A fifth takes the lane of the oldest.
+pub const ONE_SHOT_LANES: usize = 4;
+/// One-shot plays the feeder may queue between two grains.
+const SHOT_QUEUE: usize = 16;
 
 /// Frames each channel's ring holds: about 1.49 s at 44.1 kHz, 256 KiB of packed stereo frames. A power of two, so a
 /// position maps to its slot with a mask.
@@ -137,21 +204,34 @@ struct Shared {
     underruns: AtomicU64,
     /// Per channel: output frames where it was open and empty.
     starved: [AtomicU64; 4],
+    clips: Box<[Clip]>,
+    clip_gain: f32,
+    /// Clip indices to start, single-producer, single-consumer like a lane's ring.
+    shots: [AtomicUsize; SHOT_QUEUE],
+    shot_head: AtomicUsize,
+    shot_tail: AtomicUsize,
 }
 
-/// Makes a mixer and the feeder that fills it. Each may live on its own thread: they share no lock, and neither
-/// allocates after this call.
+/// Makes a mixer and the feeder that fills it, with `clips` for [`Feeder::one_shot`] played at `clip_gain`. Each may
+/// live on its own thread: they share no lock, and neither allocates after this call.
 #[must_use]
-pub fn mixer(rate: u32) -> (Feeder, Mixer) {
+pub fn mixer(rate: u32, clips: Vec<Clip>, clip_gain: f32) -> (Feeder, Mixer) {
     let shared = Arc::new(Shared {
         rate,
         lanes: [Lane::new(), Lane::new(), Lane::new(), Lane::new()],
         underruns: AtomicU64::new(0),
         starved: [const { AtomicU64::new(0) }; 4],
+        clips: clips.into_boxed_slice(),
+        clip_gain,
+        shots: [const { AtomicUsize::new(0) }; SHOT_QUEUE],
+        shot_head: AtomicUsize::new(0),
+        shot_tail: AtomicUsize::new(0),
     });
     let mixer = Mixer {
         shared: Arc::clone(&shared),
         tracks: [Track::new(), Track::new(), Track::new(), Track::new()],
+        voices: [None; ONE_SHOT_LANES],
+        shots_started: 0,
     };
     (
         Feeder {
@@ -286,6 +366,27 @@ impl Feeder {
         self.lane(channel).queued()
     }
 
+    /// Plays clip `index` once from the next grain, over whatever plays.
+    ///
+    /// # Errors
+    ///
+    /// When no clip has this index, or [`SHOT_QUEUE`] plays already wait for the next grain.
+    pub fn one_shot(&mut self, index: usize) -> Result<(), Error> {
+        let shared = &self.shared;
+        if index >= shared.clips.len() {
+            return Err(Error::Clip(index));
+        }
+        let tail = shared.shot_tail.load(Ordering::Relaxed);
+        if tail.wrapping_sub(shared.shot_head.load(Ordering::Acquire)) == SHOT_QUEUE {
+            return Err(Error::Full(1));
+        }
+        shared.shots[tail % SHOT_QUEUE].store(index, Ordering::Relaxed);
+        shared
+            .shot_tail
+            .store(tail.wrapping_add(1), Ordering::Release);
+        Ok(())
+    }
+
     /// Frames `channel`'s ring can take now.
     #[must_use]
     pub fn free(&self, channel: Channel) -> usize {
@@ -402,11 +503,23 @@ impl Track {
     }
 }
 
-/// The output side: mixes up to four channels into interleaved stereo 16-bit frames at one sample rate.
+/// A one-shot playing in a lane.
+#[derive(Clone, Copy, Debug)]
+struct Voice {
+    clip: usize,
+    position: usize,
+    /// The count of one-shots started before this one, so the oldest gives way.
+    order: u64,
+}
+
+/// The output side: mixes up to four channels and the one-shots into interleaved stereo 16-bit frames at one sample
+/// rate.
 #[derive(Debug)]
 pub struct Mixer {
     shared: Arc<Shared>,
     tracks: [Track; 4],
+    voices: [Option<Voice>; ONE_SHOT_LANES],
+    shots_started: u64,
 }
 
 impl Mixer {
@@ -421,8 +534,15 @@ impl Mixer {
         self.tracks[channel as usize].position
     }
 
+    /// One-shots playing now.
+    #[must_use]
+    pub fn one_shots(&self) -> usize {
+        self.voices.iter().flatten().count()
+    }
+
     /// Fills `out` (interleaved stereo) with the next `out.len() / 2` frames of the mix. Sums clamp to 16 bits.
     pub fn mix(&mut self, out: &mut [i16]) {
+        self.start_shots();
         let mut sums = [[0_i32; 2]; 1024];
         let mut underruns = 0;
         for chunk in out.chunks_mut(sums.len() * 2) {
@@ -441,6 +561,7 @@ impl Mixer {
                     count.fetch_add(dry as u64, Ordering::Relaxed);
                 }
             }
+            self.mix_voices(sums);
             underruns += starved[..frames].iter().filter(|&&starved| starved).count();
             for (frame, sum) in chunk.as_chunks_mut::<2>().0.iter_mut().zip(sums.iter()) {
                 for (slot, side) in frame.iter_mut().zip(sum) {
@@ -452,6 +573,48 @@ impl Mixer {
         self.shared
             .underruns
             .fetch_add(underruns as u64, Ordering::Relaxed);
+    }
+
+    /// Gives each queued play a free lane, or the oldest one's.
+    fn start_shots(&mut self) {
+        let shared = &self.shared;
+        let tail = shared.shot_tail.load(Ordering::Acquire);
+        let mut head = shared.shot_head.load(Ordering::Relaxed);
+        while head != tail {
+            let clip = shared.shots[head % SHOT_QUEUE].load(Ordering::Relaxed);
+            head = head.wrapping_add(1);
+            // `None` orders before any `Some`, so a free lane wins over the oldest.
+            let lane = (0..ONE_SHOT_LANES)
+                .min_by_key(|&lane| self.voices[lane].map(|voice| voice.order))
+                .unwrap_or(0);
+            self.voices[lane] = Some(Voice {
+                clip,
+                position: 0,
+                order: self.shots_started,
+            });
+            self.shots_started += 1;
+        }
+        shared.shot_head.store(head, Ordering::Release);
+    }
+
+    fn mix_voices(&mut self, sums: &mut [[i32; 2]]) {
+        let shared = &self.shared;
+        for slot in &mut self.voices {
+            let Some(voice) = slot else {
+                continue;
+            };
+            let clip = &shared.clips[voice.clip];
+            let end = clip.frames().min(voice.position + sums.len());
+            for (sum, index) in sums.iter_mut().zip(voice.position..end) {
+                for (side, sample) in sum.iter_mut().zip(clip.frame(index)) {
+                    *side += scale(sample, shared.clip_gain);
+                }
+            }
+            voice.position = end;
+            if end == clip.frames() {
+                *slot = None;
+            }
+        }
     }
 }
 
@@ -536,7 +699,7 @@ mod tests {
 
     #[test]
     fn one_channel_at_full_volume_passes_through_exactly() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Voice);
         feeder
             .push(Channel::Voice, STEREO, &[1, -1, 32_767, -32_768, 7, 9])
@@ -549,7 +712,7 @@ mod tests {
 
     #[test]
     fn mono_spreads_to_both_sides() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Se);
         feeder.push(Channel::Se, MONO, &[5, -6]).unwrap();
         feeder.play(Channel::Se);
@@ -558,7 +721,7 @@ mod tests {
 
     #[test]
     fn channels_sum_and_clamp() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         for channel in CHANNELS {
             feeder.start(channel);
         }
@@ -577,7 +740,7 @@ mod tests {
 
     #[test]
     fn volume_scales_and_rounds() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Bgm);
         feeder.fade(Channel::Bgm, 0.5, 0);
         feeder
@@ -589,7 +752,7 @@ mod tests {
 
     #[test]
     fn a_fade_out_takes_only_the_frames_it_needs_then_ends_the_channel() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1000; 2]).unwrap();
         feeder.fade_out(Channel::Bgm, 4);
@@ -608,7 +771,7 @@ mod tests {
 
     #[test]
     fn a_fade_out_shorter_than_the_queue_ends_the_channel_at_once() {
-        let (mut feeder, _mixer) = mixer(RATE);
+        let (mut feeder, _mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1000; 8]).unwrap();
         feeder.fade_out(Channel::Bgm, 4);
@@ -619,7 +782,7 @@ mod tests {
 
     #[test]
     fn a_fade_ramps_linearly_and_lands_on_its_target() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[10_000; 6]).unwrap();
         feeder.play(Channel::Bgm);
@@ -635,7 +798,7 @@ mod tests {
 
     #[test]
     fn an_open_channel_that_runs_dry_counts_underruns() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1]).unwrap();
         feeder.play(Channel::Bgm);
@@ -650,7 +813,7 @@ mod tests {
 
     #[test]
     fn start_restarts_and_stop_silences() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Voice);
         feeder.push(Channel::Voice, MONO, &[4, 4, 4]).unwrap();
         feeder.play(Channel::Voice);
@@ -669,7 +832,7 @@ mod tests {
 
     #[test]
     fn a_grain_between_start_and_the_first_push_plays_and_counts_nothing() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Voice);
         assert_eq!(mix(&mut mixer, 512), vec![0; 1024]);
         assert_eq!(mixer.position(Channel::Voice), 0);
@@ -683,7 +846,7 @@ mod tests {
 
     #[test]
     fn a_short_first_packet_waits_for_the_fill_pass_and_counts_nothing() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1; 128]).unwrap();
         assert_eq!(mix(&mut mixer, 512), vec![0; 1024]);
@@ -698,7 +861,7 @@ mod tests {
 
     #[test]
     fn a_file_that_ends_in_its_first_fill_pass_plays() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Se);
         feeder.push(Channel::Se, MONO, &[3]).unwrap();
         feeder.end(Channel::Se);
@@ -708,7 +871,7 @@ mod tests {
 
     #[test]
     fn pcm_at_another_rate_or_layout_is_refused() {
-        let (mut feeder, _mixer) = mixer(RATE);
+        let (mut feeder, _mixer) = mixer(RATE, Vec::new(), 1.0);
         let other = codec::Pcm {
             rate: 48_000,
             channels: 2,
@@ -732,7 +895,7 @@ mod tests {
 
     #[test]
     fn a_restart_counts_only_the_new_file_as_queued() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Voice);
         feeder.push(Channel::Voice, MONO, &[1; 10]).unwrap();
         feeder.stop(Channel::Voice);
@@ -748,7 +911,7 @@ mod tests {
 
     #[test]
     fn the_ring_refuses_what_does_not_fit_and_wraps_around() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         feeder.start(Channel::Bgm);
         let full = vec![1; RING_FRAMES * 2];
         feeder.push(Channel::Bgm, STEREO, &full).unwrap();
@@ -763,7 +926,7 @@ mod tests {
 
     #[test]
     fn a_feeder_thread_and_a_mixer_thread_pass_every_sample_in_order() {
-        let (mut feeder, mut mixer) = mixer(RATE);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
         let total: i16 = 30_000;
         feeder.start(Channel::Bgm);
         let producer = std::thread::spawn(move || {
@@ -795,6 +958,63 @@ mod tests {
             u64::from(total.cast_unsigned())
         );
         drop(feeder);
+    }
+
+    fn clips(lengths: &[usize]) -> Vec<Clip> {
+        lengths
+            .iter()
+            .zip(1..)
+            .map(|(&frames, value)| Clip::new(MONO, vec![value; frames], RATE).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn one_shots_overlap_and_cut_no_channel() {
+        let (mut feeder, mut mixer) = mixer(RATE, clips(&[3, 2]), 1.0);
+        feeder.start(Channel::Se);
+        feeder.push(Channel::Se, MONO, &[100; 4]).unwrap();
+        feeder.end(Channel::Se);
+        feeder.one_shot(0).unwrap();
+        feeder.one_shot(1).unwrap();
+        let left: Vec<i16> = mix(&mut mixer, 4).into_iter().step_by(2).collect();
+        assert_eq!(left, [103, 103, 101, 100]);
+        feeder.one_shot(1).unwrap();
+        assert_eq!(mix(&mut mixer, 3), [2, 2, 2, 2, 0, 0]);
+        assert_eq!(mixer.one_shots(), 0);
+        assert_eq!(feeder.underruns(), 0);
+    }
+
+    #[test]
+    fn a_play_with_every_lane_busy_takes_the_oldest_lane() {
+        let (mut feeder, mut mixer) = mixer(RATE, clips(&[10, 10]), 1.0);
+        feeder.one_shot(1).unwrap();
+        mix(&mut mixer, 1);
+        for _ in 1..ONE_SHOT_LANES {
+            feeder.one_shot(0).unwrap();
+        }
+        mix(&mut mixer, 1);
+        feeder.one_shot(0).unwrap();
+        let left: Vec<i16> = mix(&mut mixer, 1).into_iter().step_by(2).collect();
+        let lanes = i16::try_from(ONE_SHOT_LANES).unwrap();
+        assert_eq!(left, [lanes]);
+        assert_eq!(mixer.one_shots(), ONE_SHOT_LANES);
+    }
+
+    #[test]
+    fn one_shots_play_at_the_pool_gain_and_refuse_an_unknown_clip() {
+        let loud = Clip::new(MONO, vec![10_000; 2], RATE).unwrap();
+        let (mut feeder, mut mixer) = mixer(RATE, vec![loud], pc_gain(40));
+        assert_eq!(feeder.one_shot(1), Err(Error::Clip(1)));
+        feeder.one_shot(0).unwrap();
+        assert_eq!(mix(&mut mixer, 1), [1_905, 1_905]);
+    }
+
+    #[test]
+    fn the_pc_volume_curve_is_quadratic_in_decibels() {
+        assert!((pc_gain(40) - 0.190_546).abs() < 1e-6);
+        assert!((pc_gain(70) - 0.660_693).abs() < 1e-6);
+        assert!((pc_gain(100) - 1.0).abs() < f32::EPSILON);
+        assert!(pc_gain(0).abs() < f32::EPSILON);
     }
 
     #[test]
