@@ -1316,6 +1316,7 @@ impl<'a> Engine<'a> {
             if self.rest == Some(Wait::Movie) {
                 self.natives.end_movie(sink);
             }
+            self.natives.standing = self.standing();
             let mut stop = Stop::Wait(Wait::TitlePoint);
             // The title point only marks where a scenario's end resumes; the PC runs on past it in the same frame.
             while stop == Stop::Wait(Wait::TitlePoint) {
@@ -1888,11 +1889,15 @@ impl<'a> Engine<'a> {
     fn run_ahead(&self, picks: Vec<u32>, commands: &mut Vec<Command>) -> Ahead {
         let mut vm = self.vm.clone();
         let mut natives = self.natives.speculative(picks);
+        natives.standing = self.standing();
         let mut messages = 0;
         loop {
             let Ok(stop) = vm.run(&mut natives, &mut Silent, LOOKAHEAD_BUDGET) else {
                 return Ahead::Other;
             };
+            for command in &natives.commands {
+                natives.standing.take(command);
+            }
             commands.append(&mut natives.commands);
             match stop {
                 Stop::Wait(
@@ -1911,6 +1916,19 @@ impl<'a> Engine<'a> {
                 | Stop::End => return Ahead::Other,
             }
         }
+    }
+
+    /// Where the characters stand once the held commands apply.
+    fn standing(&self) -> natives::Standing {
+        let shown = self
+            .charas
+            .iter()
+            .map(|chara| (chara.name.clone(), chara.x));
+        let mut standing = natives::Standing::new(shown.collect());
+        for command in &self.held {
+            standing.take(command);
+        }
+        standing
     }
 
     /// When the last running layer or character tween ends.

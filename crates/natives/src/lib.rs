@@ -85,6 +85,8 @@ const SLOTS: u32 = 15;
 /// Every slot's y: the configured `ScreenHeight` (`0x517320`'s second word, `0x61e950`) plus the table's 0. The PC's
 /// `<char pl='c'>` stands at `400 600 0` (choice-4 run 1, the `<layerclear parent='chara'>` a charclear expands into).
 const SLOT_Y: i32 = 600;
+/// The page x a character stands at without a place.
+const CHARA_CENTRE: f32 = 400.0;
 
 /// Messages 104 and 105: an argument of 0 or none hands the text back to the player's speed or the configured size.
 fn text_style(code: u32, rest: &[u32]) -> Command {
@@ -308,6 +310,63 @@ struct Slide {
     ms: u32,
 }
 
+/// Where each character on screen stands, by page x, as the commands issued so far leave the screen: a `<char pl>`
+/// asks it whether another character stands in its slot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Standing(Vec<(String, f32)>);
+
+impl Standing {
+    /// The characters `standing` names, each at its page x.
+    #[must_use]
+    pub const fn new(standing: Vec<(String, f32)>) -> Self {
+        Self(standing)
+    }
+
+    /// Takes `command` as the frame step applies it.
+    pub fn take(&mut self, command: &Command) {
+        match command {
+            Command::Cg { .. } | Command::CharClear { name: None, .. } => self.0.clear(),
+            Command::CharClear {
+                name: Some(name), ..
+            } => self.0.retain(|(standing, _)| standing != name),
+            Command::SlotLeave { name, x } => self
+                .0
+                .retain(|(standing, at)| standing == name || (at - x).abs() >= 0.5),
+            Command::Layer {
+                parent: Some(parent),
+                id,
+                src: None,
+                position: Some([x, _]),
+                ..
+            } if parent == "chara" => {
+                if let Some(standing) = self.0.iter_mut().find(|(name, _)| name == id) {
+                    standing.1 = *x;
+                }
+            }
+            Command::Char { name, place, .. } => {
+                let at = self.0.iter().position(|(standing, _)| standing == name);
+                let x = place
+                    .or_else(|| at.map(|at| self.0[at].1))
+                    .unwrap_or(CHARA_CENTRE);
+                match at {
+                    Some(at) => self.0[at].1 = x,
+                    None => self.0.push((name.clone(), x)),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The character other than `name` standing at page x `x`, if one does.
+    #[must_use]
+    pub fn other_at(&self, name: &str, x: f32) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(standing, at)| standing != name && (at - x).abs() < 0.5)
+            .map(|(standing, _)| standing.as_str())
+    }
+}
+
 #[derive(Clone)]
 pub struct Natives<'a> {
     exec: &'a Exec,
@@ -328,6 +387,8 @@ pub struct Natives<'a> {
     built: Option<String>,
     /// What messages 158 to 161 set for message 162's slide.
     slide: Slide,
+    /// The characters on screen before [`Natives::commands`] apply; the frame step sets it before each run.
+    pub standing: Standing,
     /// What the next `System_GetResult` outside a choice returns.
     pub result: u32,
 }
@@ -349,6 +410,7 @@ impl<'a> Natives<'a> {
             effect_loop: false,
             built: None,
             slide: Slide::default(),
+            standing: Standing::default(),
             result: 0,
         }
     }
@@ -498,7 +560,7 @@ impl<'a> Natives<'a> {
                     tag::millis,
                 ),
             }),
-            "char" => self.char(&attrs, sink),
+            "char" => return self.char(&attrs, sink),
             "layer" => self.layer(&attrs, sink),
             // The PC's handler (`0x64cfe0`) stops every playing effect at once before it reads the tag, then plays
             // `src` at `volume` × 100 (`0x6264c0`, default 1), setting the channel's loop word from `loop='true'`
@@ -552,11 +614,14 @@ impl<'a> Natives<'a> {
         None
     }
 
-    fn char(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
+    /// `<char>`. Into a slot another character stands in, the PC's handler (`0x65eb30`-`0x65ebc9`) first runs
+    /// `<charclear src='other' time='T'>` and `<wait time='T'>`, T `tm` in ms or else `time` in seconds (0.5 s by
+    /// default), so the other fades out as this one fades in, and the script waits T.
+    fn char(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) -> Option<Wait> {
         let attr = |key| tag::attr(attrs, key).filter(|value| !value.is_empty());
         let (Some(name), Some(expression)) = (attr("na"), attr("ex")) else {
             self.count(Unknown::Tag("char without na or ex".to_owned()), sink);
-            return;
+            return None;
         };
         let place = attr("pl").and_then(|place| {
             let x = tag::char_place(place);
@@ -565,13 +630,40 @@ impl<'a> Natives<'a> {
             }
             x
         });
+        let ms = attr("tm").map_or(0, tag::millis);
+        let wait = place.and_then(|x| self.clear_slot(name, x, attr("tm"), attr("time")));
         self.commands.push(Command::Char {
             name: name.to_owned(),
             dress: attr("dr").map(str::to_owned),
             expression: expression.to_owned(),
             place,
-            ms: attr("tm").map_or(0, tag::millis),
+            ms,
         });
+        wait
+    }
+
+    /// The other character standing at page x `x`, once the commands issued so far apply, leaves over `tm` or `time`.
+    fn clear_slot(
+        &mut self,
+        name: &str,
+        x: f32,
+        tm: Option<&str>,
+        time: Option<&str>,
+    ) -> Option<Wait> {
+        let mut standing = self.standing.clone();
+        for command in &self.commands {
+            standing.take(command);
+        }
+        let other = standing.other_at(name, x)?.to_owned();
+        let ms = tm.map_or_else(
+            || time.map_or(CHARCLEAR_DEFAULT_MS, tag::seconds),
+            tag::millis,
+        );
+        self.commands.push(Command::CharClear {
+            name: Some(other),
+            ms,
+        });
+        Some(Wait::Time(ms))
     }
 
     /// `<layercamera>`'s position, zoom and time in seconds (`0x655dd0`). The PC's handler (`0x657860`) never reads

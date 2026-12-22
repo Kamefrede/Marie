@@ -1,6 +1,7 @@
-//! Messages 158 to 162 slide a character to a slot, as the PC's `chara` layer class does (`0x65d850`, `0x65dd90`): the
-//! character standing in that slot leaves over 0.35 s, the named one moves there through a `<layer parent='chara'>`,
-//! and the script waits for the move with `<layerwait parent='chara'>`.
+//! The PC's `chara` layer class places characters by a slot table (`0x7bd488`). Messages 158 to 162 slide a character
+//! to a slot (`0x65d850`, `0x65dd90`): the character standing in that slot leaves over 0.35 s, the named one moves there
+//! through a `<layer parent='chara'>`, and the script waits for the move with `<layerwait parent='chara'>`. A `<char pl>`
+//! into a slot another character stands in clears that one and waits for the clear.
 
 use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -234,4 +235,50 @@ fn message_162_without_a_character_does_nothing() {
     assert_eq!(tags.0.len(), 1);
     assert!(engine.natives.unknown.is_empty());
     assert_eq!(drawn(&first), [(B, edge(400.0))]);
+}
+
+/// Character a stands in slot c; `<char pl='c' tm='350'>` places b there. The PC's `<char>` (`0x65eb30`-`0x65ebc9`)
+/// clears a over 350 ms as b fades in over the same 350 ms, and waits 350 ms: the next tag runs at frame 11.
+#[test]
+fn a_character_placed_where_another_stands_clears_it_and_waits_for_the_clear() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='c' tm='0'>"),
+        Step::Tag("<char na='b' dr='d' ex='e' pl='c' tm='350'>"),
+        Step::Tag("<wait time='0'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 2, "the script waits after b's <char>");
+    assert!(engine.natives.unknown.is_empty());
+
+    let mut crossing = None;
+    for frame in 1..=10 {
+        let list = engine.step(&mut tags, &mut Fixed).unwrap();
+        assert_eq!(tags.0.len(), 2, "frame {frame}");
+        if frame == 5 {
+            crossing = Some(list);
+        }
+    }
+    let mut both = drawn(&crossing.unwrap());
+    both.sort_by_key(|&(texture, _)| texture.0);
+    assert_eq!(both, [(A, edge(400.0)), (B, edge(400.0))]);
+
+    let cleared = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 3, "350 ms is frame 11");
+    assert_eq!(drawn(&cleared), [(B, edge(400.0))]);
+}
+
+/// The same character moving to another slot clears nothing and waits for nothing.
+#[test]
+fn a_character_changing_its_own_slot_does_not_wait() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' pl='c' tm='0'>"),
+        Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='350'>"),
+        Step::Tag("<wait time='0'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 3);
 }
