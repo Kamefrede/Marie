@@ -30,6 +30,7 @@ mod archives;
 mod drawlist;
 mod movie;
 mod reveal;
+mod slots;
 mod sound;
 
 use std::collections::{BTreeSet, HashMap};

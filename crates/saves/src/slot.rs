@@ -1,0 +1,461 @@
+//! The slot files: one file a slot, our own head before the [`Save`], kept by a platform's [`Store`].
+//!
+//! A file is `MRSH`, a `u32` version, the head's length, the head (the comment, the label id, the thumbnail), then the
+//! save's bytes. The head is read alone, so a page of six slots costs six small reads. The slot's date is the file's
+//! own time, as the PC's (`FindFirstFileW`'s write time, screens-10): the head holds none.
+
+use crate::{Reader, Save, Writer};
+
+const MAGIC: &[u8; 4] = b"MRSH";
+pub const HEAD_VERSION: u32 = 1;
+/// Slots the Save and Load screens page through: 8 pages of 6 (`itemMax: 48`, screens-8).
+pub const SLOTS: u32 = 48;
+/// The slot's thumbnail place on the PC's screen, in SVG px (`item_thumbnl`, `file.svg`).
+pub const THUMB_WIDTH: u16 = 197;
+pub const THUMB_HEIGHT: u16 = 111;
+const THUMB_BYTES: usize = THUMB_WIDTH as usize * THUMB_HEIGHT as usize * 4;
+/// The longest comment a head keeps, in bytes.
+pub const COMMENT_MAX: usize = 256;
+/// Bytes that always hold a whole head: the prefix, the comment, the label and the thumbnail.
+pub const HEAD_MAX: usize = 12 + 4 + COMMENT_MAX + 4 + 4 + THUMB_BYTES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Save,
+    Quick,
+    Auto,
+}
+
+/// A slot: its kind and its number from 1, as the PC's `Save <n>`, `Quick Save <n>` and `Auto Save <n>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Slot {
+    pub kind: Kind,
+    pub number: u32,
+}
+
+impl Slot {
+    #[must_use]
+    pub const fn save(number: u32) -> Self {
+        Self {
+            kind: Kind::Save,
+            number,
+        }
+    }
+
+    #[must_use]
+    pub fn file_name(self) -> String {
+        let kind = match self.kind {
+            Kind::Save => "save",
+            Kind::Quick => "quick",
+            Kind::Auto => "auto",
+        };
+        format!("{kind}-{:02}.msv", self.number)
+    }
+
+    #[must_use]
+    pub fn from_file_name(name: &str) -> Option<Self> {
+        let stem = name.strip_suffix(".msv")?;
+        let (kind, number) = stem.split_once('-')?;
+        let kind = match kind {
+            "save" => Kind::Save,
+            "quick" => Kind::Quick,
+            "auto" => Kind::Auto,
+            _ => return None,
+        };
+        let number = number.parse().ok()?;
+        Some(Self { kind, number })
+    }
+}
+
+/// The story's frame without any screen over it, RGBA8, [`THUMB_WIDTH`] × [`THUMB_HEIGHT`]: six are 0.5 MiB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thumbnail(pub Vec<u8>);
+
+impl Thumbnail {
+    /// A whole RGBA8 frame `width` × `height` averaged down to the thumbnail, each texel the mean of the frame's
+    /// texels it covers. Every platform's capture ends here.
+    #[must_use]
+    pub fn scaled(width: usize, height: usize, rgba: &[u8]) -> Self {
+        let (out_width, out_height) = (usize::from(THUMB_WIDTH), usize::from(THUMB_HEIGHT));
+        let mut out = Vec::with_capacity(THUMB_BYTES);
+        for y in 0..out_height {
+            let rows = y * height / out_height
+                ..((y + 1) * height / out_height).max(y * height / out_height + 1);
+            for x in 0..out_width {
+                let columns = x * width / out_width
+                    ..((x + 1) * width / out_width).max(x * width / out_width + 1);
+                let mut sum = [0usize; 4];
+                for row in rows.clone() {
+                    for column in columns.clone() {
+                        let at = (row * width + column) * 4;
+                        for (total, value) in sum.iter_mut().zip(&rgba[at..at + 4]) {
+                            *total += usize::from(*value);
+                        }
+                    }
+                }
+                let count = rows.len() * columns.len();
+                out.extend(sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX)));
+            }
+        }
+        Self(out)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head {
+    pub comment: String,
+    /// The script label the story stood in, for the slot's title.
+    pub label: u32,
+    pub thumbnail: Thumbnail,
+}
+
+/// A file in the store and its write time, seconds since the Unix epoch in the player's local time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub time: u64,
+}
+
+/// Where a platform keeps the slot files. A write goes to a new file that is then renamed over the old one, so a
+/// crash or a full card leaves the old save whole.
+pub trait Store {
+    /// # Errors
+    /// When the store cannot be listed.
+    fn list(&self) -> Result<Vec<Entry>, String>;
+    /// The file's first `len` bytes, or all of it when shorter.
+    /// # Errors
+    /// When the file cannot be read.
+    fn read(&self, name: &str, len: usize) -> Result<Vec<u8>, String>;
+    /// # Errors
+    /// When the new file cannot be written or renamed; the old one then stands.
+    fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), String>;
+    /// The story's frame as it stands without any screen over it, scaled to the thumbnail.
+    /// # Errors
+    /// When the platform cannot read its frame back.
+    fn thumbnail(&mut self) -> Result<Thumbnail, String>;
+}
+
+/// What a slot shows on the Save and Load screens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    Empty,
+    Filled {
+        head: Head,
+        time: u64,
+    },
+    /// A file this build cannot read: shown as such, and overwritten only after a question.
+    Unreadable,
+    /// A file from a newer build: shown as such, and overwritten only after a question.
+    Newer(u32),
+}
+
+impl State {
+    /// Whether saving over the slot asks first.
+    #[must_use]
+    pub const fn asks_before_save(&self) -> bool {
+        !matches!(self, Self::Empty)
+    }
+}
+
+/// # Errors
+/// When the head's fields do not fit: a comment over [`COMMENT_MAX`] bytes or a thumbnail of the wrong size.
+pub fn to_bytes(head: &Head, save: &Save) -> Result<Vec<u8>, String> {
+    if head.comment.len() > COMMENT_MAX {
+        return Err(format!("a comment of {} bytes", head.comment.len()));
+    }
+    if head.thumbnail.0.len() != THUMB_BYTES {
+        return Err(format!("a thumbnail of {} bytes", head.thumbnail.0.len()));
+    }
+    let mut fields = Writer(Vec::new());
+    fields.str(&head.comment);
+    fields.u32(head.label);
+    fields.u32(u32::from(THUMB_WIDTH) | u32::from(THUMB_HEIGHT) << 16);
+    fields.0.extend_from_slice(&head.thumbnail.0);
+    let mut out = Writer(MAGIC.to_vec());
+    out.u32(HEAD_VERSION);
+    out.len(fields.0.len());
+    out.0.extend_from_slice(&fields.0);
+    out.0.extend_from_slice(&save.to_bytes()?);
+    Ok(out.0)
+}
+
+enum Parsed<'a> {
+    Head(Head, &'a [u8]),
+    Newer(u32),
+}
+
+fn parse(bytes: &[u8]) -> Result<Parsed<'_>, String> {
+    let mut input = Reader(bytes);
+    if input.take(4)? != MAGIC {
+        return Err("not a slot file".into());
+    }
+    let version = input.u32()?;
+    if version > HEAD_VERSION {
+        return Ok(Parsed::Newer(version));
+    }
+    if version != HEAD_VERSION {
+        return Err(format!("slot version {version}"));
+    }
+    let len = input.u32()? as usize;
+    let mut fields = Reader(input.take(len)?);
+    let comment = fields.str()?;
+    let label = fields.u32()?;
+    if fields.u32()? != u32::from(THUMB_WIDTH) | u32::from(THUMB_HEIGHT) << 16 {
+        return Err("a thumbnail of another size".into());
+    }
+    let thumbnail = Thumbnail(fields.take(THUMB_BYTES)?.to_vec());
+    if !fields.0.is_empty() {
+        return Err(format!("{} bytes after the head", fields.0.len()));
+    }
+    Ok(Parsed::Head(
+        Head {
+            comment,
+            label,
+            thumbnail,
+        },
+        input.0,
+    ))
+}
+
+/// Every slot of `kind` the store holds, by number, with its state; a missing number is [`State::Empty`].
+/// # Errors
+/// When the store cannot be listed. A file that cannot be read or parsed is [`State::Unreadable`], not an error.
+pub fn page(
+    store: &impl Store,
+    kind: Kind,
+    numbers: std::ops::Range<u32>,
+) -> Result<Vec<State>, String> {
+    let entries = store.list()?;
+    Ok(numbers
+        .map(|number| {
+            let slot = Slot { kind, number };
+            let name = slot.file_name();
+            let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
+                return State::Empty;
+            };
+            match store.read(&name, HEAD_MAX).map(|bytes| {
+                parse(&bytes).map(|parsed| match parsed {
+                    Parsed::Head(head, _) => State::Filled {
+                        head,
+                        time: entry.time,
+                    },
+                    Parsed::Newer(version) => State::Newer(version),
+                })
+            }) {
+                Ok(Ok(state)) => state,
+                Ok(Err(_)) | Err(_) => State::Unreadable,
+            }
+        })
+        .collect())
+}
+
+/// The newest filled slot of `kind`, for the screens' `new` badge.
+/// # Errors
+/// When the store cannot be listed.
+pub fn newest(store: &impl Store, kind: Kind) -> Result<Option<Slot>, String> {
+    let entries = store.list()?;
+    Ok(entries
+        .iter()
+        .filter_map(|entry| Some((Slot::from_file_name(&entry.name)?, entry.time)))
+        .filter(|(slot, _)| slot.kind == kind)
+        .max_by_key(|(slot, time)| (*time, slot.number))
+        .map(|(slot, _)| slot))
+}
+
+/// # Errors
+/// When the file is missing, unreadable, newer, or its save is not of this build.
+pub fn load(store: &impl Store, slot: Slot) -> Result<(Head, Save), String> {
+    let name = slot.file_name();
+    let bytes = store.read(&name, usize::MAX)?;
+    match parse(&bytes).map_err(|error| format!("{name}: {error}"))? {
+        Parsed::Head(head, save) => Ok((
+            head,
+            Save::from_bytes(save).map_err(|error| format!("{name}: {error}"))?,
+        )),
+        Parsed::Newer(version) => Err(format!(
+            "{name}: slot version {version}, this build reads {HEAD_VERSION}"
+        )),
+    }
+}
+
+/// # Errors
+/// When the head does not fit or the store cannot write; the slot's old file then stands.
+pub fn store(store: &mut impl Store, slot: Slot, head: &Head, save: &Save) -> Result<(), String> {
+    store.write(&slot.file_name(), &to_bytes(head, save)?)
+}
+
+/// A store in memory, for tests and tools. Its clock counts writes, so the latest write is the newest.
+#[derive(Default)]
+pub struct Memory {
+    pub files: Vec<(Entry, Vec<u8>)>,
+    pub clock: u64,
+    /// The thumbnail [`Store::thumbnail`] gives.
+    pub frame: Option<Thumbnail>,
+    /// Makes the next write fail, as a full card does.
+    pub full: bool,
+}
+
+impl Store for Memory {
+    fn list(&self) -> Result<Vec<Entry>, String> {
+        Ok(self.files.iter().map(|(entry, _)| entry.clone()).collect())
+    }
+
+    fn read(&self, name: &str, len: usize) -> Result<Vec<u8>, String> {
+        let (_, bytes) = self
+            .files
+            .iter()
+            .find(|(entry, _)| entry.name == name)
+            .ok_or_else(|| format!("{name}: no such file"))?;
+        Ok(bytes[..len.min(bytes.len())].to_vec())
+    }
+
+    fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        if self.full {
+            return Err(format!("{name}: no space"));
+        }
+        self.clock += 1;
+        let entry = Entry {
+            name: name.into(),
+            time: self.clock,
+        };
+        self.files.retain(|(kept, _)| kept.name != name);
+        self.files.push((entry, bytes.to_vec()));
+        Ok(())
+    }
+
+    fn thumbnail(&mut self) -> Result<Thumbnail, String> {
+        self.frame.clone().ok_or_else(|| "no frame".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn save(frame: u64) -> Save {
+        Save {
+            frame,
+            vm: vm::State {
+                memory: vec![1, 2, 3],
+                stack: vec![4],
+                ip: 5,
+                sp: 6,
+                fp: 7,
+            },
+            natives: natives::State {
+                options: None,
+                shown: None,
+                unanswered: None,
+                track: 0,
+                effect_loop: false,
+                records: Vec::new(),
+            },
+            page: vec![8],
+            reveal: [0, 1],
+            speaker: None,
+            scene: Vec::new(),
+        }
+    }
+
+    fn head(label: u32) -> Head {
+        Head {
+            comment: String::new(),
+            label,
+            thumbnail: Thumbnail(vec![0x5a; THUMB_BYTES]),
+        }
+    }
+
+    #[test]
+    fn a_saved_slot_lists_and_loads_whole() {
+        let mut memory = Memory::default();
+        store(&mut memory, Slot::save(2), &head(9), &save(40)).unwrap();
+        let states = page(&memory, Kind::Save, 1..7).unwrap();
+        assert_eq!(states[0], State::Empty);
+        assert_eq!(
+            states[1],
+            State::Filled {
+                head: head(9),
+                time: 1
+            }
+        );
+        assert!(states[1].asks_before_save());
+        assert!(!states[0].asks_before_save());
+        assert_eq!(load(&memory, Slot::save(2)).unwrap(), (head(9), save(40)));
+    }
+
+    #[test]
+    fn a_page_reads_only_the_heads() {
+        let mut memory = Memory::default();
+        store(&mut memory, Slot::save(1), &head(1), &save(1)).unwrap();
+        let bytes = to_bytes(&head(1), &save(1)).unwrap();
+        let head_len = bytes.len() - save(1).to_bytes().unwrap().len();
+        assert!(head_len <= HEAD_MAX);
+        assert!(matches!(parse(&bytes[..head_len]), Ok(Parsed::Head(..))));
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_save() {
+        let mut memory = Memory::default();
+        store(&mut memory, Slot::save(1), &head(1), &save(1)).unwrap();
+        memory.full = true;
+        assert!(store(&mut memory, Slot::save(1), &head(2), &save(2)).is_err());
+        assert_eq!(load(&memory, Slot::save(1)).unwrap(), (head(1), save(1)));
+    }
+
+    #[test]
+    fn an_unreadable_or_newer_file_shows_as_such_and_asks() {
+        let mut memory = Memory::default();
+        memory
+            .write(&Slot::save(1).file_name(), b"garbage")
+            .unwrap();
+        let mut newer = to_bytes(&head(1), &save(1)).unwrap();
+        newer[4..8].copy_from_slice(&(HEAD_VERSION + 1).to_le_bytes());
+        memory.write(&Slot::save(2).file_name(), &newer).unwrap();
+        let states = page(&memory, Kind::Save, 1..3).unwrap();
+        assert_eq!(states, [State::Unreadable, State::Newer(HEAD_VERSION + 1)]);
+        assert!(states.iter().all(State::asks_before_save));
+        assert!(load(&memory, Slot::save(2)).is_err());
+    }
+
+    #[test]
+    fn the_newest_slot_is_the_latest_written() {
+        let mut memory = Memory::default();
+        assert_eq!(newest(&memory, Kind::Save).unwrap(), None);
+        store(&mut memory, Slot::save(5), &head(1), &save(1)).unwrap();
+        store(&mut memory, Slot::save(3), &head(1), &save(1)).unwrap();
+        store(&mut memory, Slot::save(3), &head(1), &save(1)).unwrap();
+        store(
+            &mut memory,
+            Slot {
+                kind: Kind::Quick,
+                number: 1,
+            },
+            &head(1),
+            &save(1),
+        )
+        .unwrap();
+        assert_eq!(newest(&memory, Kind::Save).unwrap(), Some(Slot::save(3)));
+    }
+
+    #[test]
+    fn a_frame_scales_to_the_thumbnail() {
+        let (width, height) = (960, 544);
+        let mut rgba = vec![0; width * height * 4];
+        for pixel in rgba.chunks_mut(4).take(width * height / 2) {
+            pixel.copy_from_slice(&[200, 100, 50, 255]);
+        }
+        let thumbnail = Thumbnail::scaled(width, height, &rgba);
+        assert_eq!(thumbnail.0.len(), THUMB_BYTES);
+        assert_eq!(thumbnail.0[..4], [200, 100, 50, 255]);
+        assert_eq!(thumbnail.0[THUMB_BYTES - 4..], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn file_names_round_trip() {
+        for kind in [Kind::Save, Kind::Quick, Kind::Auto] {
+            let slot = Slot { kind, number: 48 };
+            assert_eq!(Slot::from_file_name(&slot.file_name()), Some(slot));
+        }
+        assert_eq!(Slot::from_file_name("save-01.msv.new"), None);
+    }
+}
