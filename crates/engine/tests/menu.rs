@@ -1,6 +1,7 @@
 //! The menu over a page wait in play mode: it opens only there, the script waits under it, and its buttons, Escape and
 //! a click under the bar close it without turning the page.
 
+use engine::file_screen::Mode as FileMode;
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, SystemSe};
 use format::exec::{Exec, Function, Label};
 use gfx::{Blend, TextureId};
@@ -298,6 +299,8 @@ fn the_arrows_move_the_focus_and_save_opens_the_save_screen() {
 const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <image id='hit' x='124' y='172' width='508' height='148' xlink:href='./cursor.png'/>
     <defs><rect id='item_thumbnl' x='143' y='190' width='197' height='111' fill=''/></defs>
+    <ui:button id='save_chk' x='349' y='0' width='290' height='80'/>
+    <ui:button id='load_chk' x='647' y='0' width='290' height='80'/>
     </g></svg>";
 
 /// [`Menu`] with `file.svg` and its thumbnail uploads counted.
@@ -758,6 +761,39 @@ fn load_turns_to_the_quick_page_and_loads_the_quick_save() {
     step(&mut engine, &mut store, &mut pictures, 40);
     assert!(engine.file.is_none(), "the pick closes the screen");
     assert_eq!(engine.page, [7], "the quick slot's page");
+}
+
+/// Load's Save tab, clicked on the quick page, turns the screen to Save's page 1 with no sound and no mask, and the
+/// Load tab turns it back to Load's page 1 (files-12 run 2, 35315 ms: the Save tab from the quick page shows slots
+/// 0-5 with no new dialog).
+#[test]
+fn the_save_and_load_tabs_switch_the_screen_to_page_1() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory::default();
+    input(&mut engine, Input::Menu);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Tap { x: 222.0, y: 30.0 });
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+    );
+    let shown = |engine: &Engine<'_>| engine.file.as_ref().map(|(file, _)| (file.mode, file.page));
+    for _ in 0..2 {
+        input(&mut engine, Input::PagePrev);
+        step(&mut engine, &mut store, &mut pictures, 1);
+    }
+    assert_eq!(shown(&engine), Some((FileMode::Load, 8)), "the quick page");
+    assert_eq!(input(&mut engine, at(400.0, 40.0)), NONE, "no sound");
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert_eq!(shown(&engine), Some((FileMode::Save, 0)));
+    assert!(engine.dialog_sweep.is_none(), "no mask");
+    input(&mut engine, at(700.0, 40.0));
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert_eq!(shown(&engine), Some((FileMode::Load, 0)));
 }
 
 /// The display point at page point `x`, `y` of a file under `scale(0.8)`.

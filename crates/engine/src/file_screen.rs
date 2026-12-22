@@ -77,11 +77,15 @@ pub enum Target {
     Next,
     /// A page's button: its dot, or the quick or the auto page's tab.
     Page(u32),
+    /// The Save or the Load tab at the top: `save_chk`, `load_chk`.
+    Tab(Mode),
     Back,
 }
 
 pub struct FileScreen {
     pub mode: Mode,
+    /// Whether the Save tab takes a click: not over the title, which has no story to save.
+    pub can_save: bool,
     /// The page on show, 0 to 7.
     pub page: u32,
     /// The page's six slots as the store holds them.
@@ -110,6 +114,7 @@ impl FileScreen {
     pub fn new(mode: Mode, opened: Micros) -> Self {
         Self {
             mode,
+            can_save: true,
             page: 0,
             slots: Vec::new(),
             newest: None,
@@ -127,7 +132,13 @@ impl FileScreen {
     fn targets() -> impl Iterator<Item = Target> {
         (0..PER_PAGE)
             .map(Target::Slot)
-            .chain([Target::Prev, Target::Next, Target::Back])
+            .chain([
+                Target::Prev,
+                Target::Next,
+                Target::Back,
+                Target::Tab(Mode::Save),
+                Target::Tab(Mode::Load),
+            ])
             .chain((0..LOAD_PAGES).map(Target::Page))
     }
 
@@ -224,6 +235,8 @@ impl FileScreen {
                 "pageprev_btn" => Some(Target::Prev),
                 "pagenext_btn" => Some(Target::Next),
                 "back_btn" => Some(Target::Back),
+                "save_chk" => Some(Target::Tab(Mode::Save)),
+                "load_chk" => Some(Target::Tab(Mode::Load)),
                 _ => page_of(id).filter(|page| *page < pages).map(Target::Page),
             })
     }
@@ -291,6 +304,16 @@ impl FileScreen {
             }
             Target::Next => return (None, Some((self.page + 1) % pages)),
             Target::Page(page) => return (None, Some(page)),
+            // The other mode's tab turns the screen to that mode's first page as a page turn does: on the PC the same
+            // 300 ms `expo` tween as a page turn, no sound, no mask, no new dialog (files-12 run 2, 35315 ms). Over the
+            // title the PC's Save tab is unread: ours takes no click there.
+            Target::Tab(mode) if mode == self.mode || (mode == Mode::Save && !self.can_save) => {
+                return (None, None);
+            }
+            Target::Tab(mode) => {
+                self.mode = mode;
+                return (None, Some(0));
+            }
             Target::Back => Command::Back,
             Target::Slot(index) => {
                 let slot = self.slot(index);
@@ -773,6 +796,7 @@ mod tests {
         <image id='q' x='4' y='673' width='214' height='47' xlink:href='./page_quick_c.png'/>
         <ui:button id='page_quick_opt' tabstop='' x='4' y='673' width='214' height='47' on='#q'/>
         <ui:button id='page_auto_opt' tabstop='' x='224' y='673' width='214' height='47' on='#a'/>
+        <ui:button id='save_chk' x='349' y='0' width='290' height='80'/>
         </g></svg>";
 
     /// The file and a one-tile picture for every href; uploads count up and frees are kept.
@@ -971,6 +995,20 @@ mod tests {
         };
         assert_eq!(load.picked, Some((Command::Load(auto_2), 4)));
         assert_eq!(FileScreen::page_slots(QUICK_PAGE), (Kind::Quick, 1..7));
+    }
+
+    /// Over the title the Save tab takes no click; over the story it turns Load to Save's page 1.
+    #[test]
+    fn the_save_tab_takes_no_click_over_the_title() {
+        let tab = px_centre(349.0, 0.0, 290.0, 80.0);
+        let tap = Input::Tap { x: tab.0, y: tab.1 };
+        let mut title = screen(Mode::Load);
+        title.can_save = false;
+        assert_eq!(title.input(1, tap), (None, None));
+        assert_eq!(title.mode, Mode::Load);
+        let mut story = screen(Mode::Load);
+        assert_eq!(story.input(1, tap), (None, Some(0)));
+        assert_eq!(story.mode, Mode::Save);
     }
 
     /// The PC's cursor alphas at 172 and 439 ms into the pulse (screens-9, frames 2133 and 2140).

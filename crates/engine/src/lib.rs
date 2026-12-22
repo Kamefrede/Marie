@@ -1793,6 +1793,9 @@ impl<'a> Engine<'a> {
                 // The title's Load sound is unread: `ok`, as its other buttons, is assumed.
                 self.play(Audio::System(SystemSe::Ok), sink);
                 self.open_file(file_screen::Mode::Load, time);
+                if let Some((file, _)) = &mut self.file {
+                    file.can_save = false;
+                }
             }
             title::Action::Config => {
                 // Assumed: `ok`, as the title's other buttons; Config's open over the title is unread, so it opens
