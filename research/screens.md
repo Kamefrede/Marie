@@ -177,6 +177,9 @@ They go through `engine::Pictures` and its eviction like any picture, with no fr
 | Backlog | 6 | 0.18 MB | 17 ms | 14 ms |
 | Extra, CG tab | 44 | 2.64 MB | 249 ms | 63 ms |
 
+The table counts level 0 alone. The installed packs also hold the box level the PC blends in, 10.1 MB for these 151 pictures against
+8.0, so every read is about 1.26 times the table's: Load/Save about 320 ms (dialog-1, `formats.out`).
+
 Predicted from the card's measured read rate; the cost of opening each file (an estimated 3-4 ms) comes on top and is not
 measured. So a screen's pictures are asked for at the button press, and load under the 0.5 s fade that closes the screen before it.
 Source: `~/.cache/marie/evidence/screens-challenger/` (`opens.out`, `compare.csv`).
@@ -245,5 +248,5 @@ runs; Save also needs the save-allowed flag.
 whole, no skip or auto, logged `openDialog: menu` 21 ms later, not Config, though malie.ini binds `MouseRButtonClick=GameConfig`.
 The menu opens with one sound, then a second sound and a 300 ms sine tween; it closes with a sound and a 300 ms expo
 fade from 1 to 0, ending in `App_EndModal 10014`. Escape posted to `APP` did not close it; a left click did, and that
-click did not turn the page. Under the 8.8 s menu the script made no call: the page wait held, and the music lane kept
-running. A timed wait, a layer tween, a typing page or a voice under a screen: **untested**.
+click did not turn the page. Under the 8.8 s menu the script made no call and the music kept playing. That says
+nothing about the story's clock: a page wait never ends by itself. A timed wait, a layer tween, a typing page or a voice under a screen: **untested**.

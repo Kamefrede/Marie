@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! <scaled ms> click <window class> <x> <y>   x, y in the engine's 1024x600 logical screen
+//!                                                `rclick` in its place presses the right button
 //! <scaled ms> move <window class> <x> <y>    the pointer moves there, no button
 //! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
 //! <scaled ms> command <window class> <menu command id>
@@ -148,7 +149,7 @@ enum Action {
     Click {
         x: i32,
         y: i32,
-        /// `rclick`: malie.ini's `[SHORTCUT]` binds the right button to Config.
+        /// `rclick`: at a page wait it opens the menu.
         right: bool,
     },
     /// The pointer moves there with no button pressed: the title's buttons show their hover state.
@@ -879,6 +880,26 @@ fn hold_keys(hold: Duration, released: Option<&AtomicBool>) -> bool {
     false
 }
 
+/// Puts the cursor at the page point (`x`, `y`) of `window`; returns the mouse messages' lParam and the place's trace fields.
+fn point_at(window: HWND, x: i32, y: i32) -> (isize, String) {
+    let (width, height) = client_size(window);
+    let px = x * width / LOGICAL_WIDTH;
+    let py = y * height / LOGICAL_HEIGHT;
+    let mut screen = POINT { x: px, y: py };
+    // SAFETY: `window` is a live window; `screen` holds a client point and receives the screen point.
+    unsafe { ClientToScreen(window, &raw mut screen) };
+    set_cursor(screen.x, screen.y);
+    let position = lparam(
+        u16::try_from(px).unwrap_or(0),
+        u16::try_from(py).unwrap_or(0),
+    );
+    let place = format!(
+        "\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"screen\":[{},{}]",
+        screen.x, screen.y
+    );
+    (position, place)
+}
+
 /// Posts one input and logs it as an `input` event that starts with `label` (its time or its trigger). A key input with
 /// `released` holds until that flag turns true, its hold time being the cap.
 fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>) {
@@ -894,51 +915,36 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
     }
     match action {
         Action::Click { x, y, right } => {
-            let (button, down, up, held, name) = if *right {
-                (VK_RBUTTON, WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON, "rclick")
+            let (name, button, flag, down, up) = if *right {
+                (
+                    "rclick",
+                    VK_RBUTTON,
+                    MK_RBUTTON,
+                    WM_RBUTTONDOWN,
+                    WM_RBUTTONUP,
+                )
             } else {
-                (VK_LBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON, "click")
+                (
+                    "click",
+                    VK_LBUTTON,
+                    MK_LBUTTON,
+                    WM_LBUTTONDOWN,
+                    WM_LBUTTONUP,
+                )
             };
-            let (width, height) = client_size(window);
-            let px = x * width / LOGICAL_WIDTH;
-            let py = y * height / LOGICAL_HEIGHT;
-            let mut screen = POINT { x: px, y: py };
-            // SAFETY: `window` is a live window; `screen` holds a client point and receives the screen point.
-            unsafe { ClientToScreen(window, &raw mut screen) };
-            set_cursor(screen.x, screen.y);
-            let position = lparam(
-                u16::try_from(px).unwrap_or(0),
-                u16::try_from(py).unwrap_or(0),
-            );
+            let (position, place) = point_at(window, *x, *y);
             set_held(button, true);
             let pressed = send(window, WM_MOUSEMOVE, 0, position)
-                & send(window, down, usize::try_from(held).unwrap_or(1), position);
+                & send(window, down, usize::try_from(flag).unwrap_or(1), position);
             std::thread::sleep(HOLD);
-            let released = send(window, up, 0, position);
+            let ok = pressed & send(window, up, 0, position);
             set_held(button, false);
-            let ok = pressed & released;
-            trace::event(&format!(
-                "{head},\"action\":\"{name}\",\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"screen\":[{},{}],\"ok\":{ok}",
-                screen.x, screen.y
-            ));
+            trace::event(&format!("{head},\"action\":\"{name}\",{place},\"ok\":{ok}"));
         }
         Action::Move { x, y } => {
-            let (width, height) = client_size(window);
-            let px = x * width / LOGICAL_WIDTH;
-            let py = y * height / LOGICAL_HEIGHT;
-            let mut screen = POINT { x: px, y: py };
-            // SAFETY: `window` is a live window; `screen` holds a client point and receives the screen point.
-            unsafe { ClientToScreen(window, &raw mut screen) };
-            set_cursor(screen.x, screen.y);
-            let position = lparam(
-                u16::try_from(px).unwrap_or(0),
-                u16::try_from(py).unwrap_or(0),
-            );
+            let (position, place) = point_at(window, *x, *y);
             let ok = send(window, WM_MOUSEMOVE, 0, position);
-            trace::event(&format!(
-                "{head},\"action\":\"move\",\"x\":{x},\"y\":{y},\"client\":[{width},{height}],\"px\":[{px},{py}],\"screen\":[{},{}],\"ok\":{ok}",
-                screen.x, screen.y
-            ));
+            trace::event(&format!("{head},\"action\":\"move\",{place},\"ok\":{ok}"));
         }
         Action::Keys { name, keys, hold } => {
             let mut ok = true;
@@ -987,7 +993,14 @@ mod tests {
         let inputs = parse(plan).expect("valid plan").timed;
         let times: Vec<u64> = inputs.iter().map(|input| input.scaled_ms).collect();
         assert_eq!(times, [4000, 9000, 12000]);
-        assert!(matches!(inputs[0].action, Action::Click { x: 512, y: 300, right: false }));
+        assert!(matches!(
+            inputs[0].action,
+            Action::Click {
+                x: 512,
+                y: 300,
+                right: false
+            }
+        ));
         assert_eq!(inputs[0].window, "ImageWnd");
         let Action::Keys { keys, hold, .. } = &inputs[1].action else {
             panic!("a key input")
@@ -1018,7 +1031,14 @@ mod tests {
         let inputs = parse(plan).expect("valid plan").timed;
         let times: Vec<u64> = inputs.iter().map(|input| input.scaled_ms).collect();
         assert_eq!(times, [20000, 28000, 36000, 44000, 52000]);
-        assert!(matches!(inputs[4].action, Action::Click { x: 512, y: 300, right: false }));
+        assert!(matches!(
+            inputs[4].action,
+            Action::Click {
+                x: 512,
+                y: 300,
+                right: false
+            }
+        ));
 
         let error = parse("every 0 1000 2000 click APP 1 1\n").err();
         assert_eq!(
@@ -1076,7 +1096,14 @@ mod tests {
                 "ImageWnd"
             )
         );
-        assert!(matches!(pause.action, Action::Click { x: 512, y: 300, right: false }));
+        assert!(matches!(
+            pause.action,
+            Action::Click {
+                x: 512,
+                y: 300,
+                right: false
+            }
+        ));
         assert_eq!(
             (&tag.on, tag.after, tag.max),
             (&On::Tag("layerwait".to_owned()), Duration::ZERO, None)
@@ -1164,7 +1191,14 @@ mod tests {
                 Some(2)
             )
         );
-        assert!(matches!(wait.action, Action::Click { x: 512, y: 300, right: false }));
+        assert!(matches!(
+            wait.action,
+            Action::Click {
+                x: 512,
+                y: 300,
+                right: false
+            }
+        ));
         assert_eq!(shake.on, On::Hook("shake_build".to_owned()));
 
         let error = parse("on-hook\n").err();
