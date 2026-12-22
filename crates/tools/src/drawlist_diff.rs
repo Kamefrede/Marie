@@ -811,7 +811,8 @@ fn reveal_clock(events: &[Value]) -> (i64, Clocks, Segments) {
                 if let Some(start) =
                     start.filter(|&start| segment.is_none_or(|(known, _)| known != start))
                 {
-                    let found = segment_start(&passes, start, fade_end, ms_outs.checked_sub(1));
+                    let found =
+                        segment_start(&passes, start, fade_end.take(), ms_outs.checked_sub(1));
                     let built = show_built.take();
                     if let Some((latched, start_at)) = found {
                         let first = match (start_at, built) {
@@ -3384,6 +3385,53 @@ mod tests {
         let PcRun { frames, .. } = read_pc(&pc).unwrap_or_default();
         let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
         assert_eq!(reveals[2..], [Some(127_289_785_000), Some(127_289_796_000)]);
+    }
+
+    /// A window show's fade end starts only the segment after it (page-reveal-3, choice-4 run 1 frames 4062-4064,
+    /// clock scale 4): page 531 latched its start on frame 4063, whose pass was past a show fade that ended 307 s
+    /// before, and frame 4062 had no pass, so the stale end started the segment there; marie's records drew none of
+    /// pages 527 and 531 (`r_1_1_b`: 364 glyph lines only on the PC). The segment starts at its `_ms_out`, and a marie
+    /// page a glyph behind there is still reported.
+    #[test]
+    fn a_window_shows_fade_end_starts_only_the_next_segment() {
+        let pc = write(
+            "pc-stale-fade-end.jsonl",
+            &[
+                r#"{"ev":"tween_build","frame":1,"ms":3035485,"target":"0x4133358","start":0,"end":300,"window":"0x4133358"}"#,
+                r#"{"ev":"tween_tick","frame":1,"ms":3035486,"base":3035485,"now":1}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":3035490,"clock":3035485,"now":436000}"#,
+                r#"{"ev":"tween_tick","frame":2,"ms":3035790,"base":3035485,"now":305}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":3035795,"clock":3035788,"now":436303}"#,
+                r#"{"ev":"text_speed","frame":3,"ms":3035800,"now":436310,"start":436303}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":3035810,"clock":3035800,"now":436310}"#,
+                r#"{"ev":"dl_frame","frame":4062,"ms":3343161,"clock":3343049,"now":750064}"#,
+                r#"{"ev":"tween_build","frame":4063,"ms":3343161,"target":"0x1ddf7b8","start":0,"end":1000,"window":"0x41329c0"}"#,
+                r#"{"ev":"tween_tick","frame":4063,"ms":3343165,"base":3343161,"now":4}"#,
+                r#"{"ev":"dl_frame","frame":4063,"ms":3343293,"clock":3343161,"now":750176}"#,
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"text_speed","frame":4064,"ms":3343421,"now":750432,"start":750176}"#,
+                r#"{"ev":"tween_tick","frame":4064,"ms":3343421,"base":3343161,"now":260}"#,
+                r#"{"ev":"dl_frame","frame":4064,"ms":3343449,"clock":3343293,"now":750432}"#,
+            ],
+        );
+        let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
+        let out = calls.iter().find(|call| call.name == "_ms_out");
+        assert_eq!(out.map(|call| call.us), Some(3_343_165_000));
+        let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
+        assert_eq!(
+            reveals[4..],
+            [Some(3_343_165_000), Some(3_343_421_000)],
+            "the page reveals from its call, not from the old show's end"
+        );
+
+        let pc_frame = Frame {
+            us: 3_343_421_000,
+            quads: vec![glyph(0xff)],
+            ..Frame::default()
+        };
+        let behind = [frame(3_343_421_000, glyph(0x00))];
+        let (_, ordinary) = within_and_ordinary(std::slice::from_ref(&pc_frame), &behind);
+        assert_eq!(ordinary.len(), 1, "{ordinary:?}");
     }
 
     /// The page at 57.33 s (window-fade-20, window-fade-11 run 1 frames 2055-2059): frame 2057 is inside the window
