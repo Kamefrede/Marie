@@ -33,8 +33,28 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
 - `<layerwait>` holds the script until every running layer and character tween ends (architecture §2.3). This trace
   runs in skip mode, where 54 `<layerwait>` block 0.0-0.2 ms, so normal-pace blocking is still unmeasured.
 
+## How the PC changes a character's picture: the `OL3D` crossfade
+
+Read from `OL3D`'s draw callback in `malie_fabula.exe` (`0x51e250`, chara-fade). An `OL3D` window holds the new
+pictures (list at `[obj+0x1c]`) and the old ones (`[obj+0x1c]+0x20`), two capture slots `OL3D_0$` and `OL3D_1$`
+(render-target textures), and a progress p (`[obj+0x44]`, 0 to 1). Each frame of a change:
+
+1. R is the union of the old and new pictures' screen rects.
+2. `StretchRect` copies R of the current target into both slots: what lies under the characters.
+3. The old pictures draw into slot 1, which then draws onto the screen at full alpha. If the old picture has
+   `pixelate=true`, the old draws straight onto the screen instead.
+4. The new pictures draw into slot 0, which then draws over R with alpha p, or through a rule picture when the
+   window has one (`[obj+0x68]`).
+
+The screen shows (1-p) x (under + old) + p x (under + new): a crossfade of the whole area. No character picture is
+drawn below full alpha. Where old and new both cover a pixel, the background never shows. Outside a change, the
+window draws one side at full alpha.
+
+In choice-4's trace, 33 changes follow a char layer with time 0.35 s (one, a `<layerclear>`, 0.5 s). The two
+changes without a load stall are linear in the frame's `clock` over the tag's time. Stalled frames do not follow
+`clock` yet (chara-fade's fit-all.txt).
+
 ## Not settled
 
 - Draw order among characters (the expansion's third `position` value: `c` 0, `l` 2, `r` 4) and among `cutin` layers.
-- Whether the old expression fades out or stays under the new one.
 - Whether `<charclear>` fades.
