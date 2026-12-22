@@ -1,7 +1,9 @@
 //! Single-frame back-buffer readback, so a pixel prediction can be checked against one known Present.
 //!
 //! `MARIE_RECORDER_GRAB` picks the Presents: `mask` grabs every frame in which the mask update (`mask.rs`) ran, and
-//! `<first>-<last>` grabs that range of frame numbers (Presents so far, as every event's `frame`). Each grab copies the
+//! `<first>-<last>` grabs that range of frame numbers (Presents so far, as every event's `frame`), and `filter:<n>` grabs
+//! `n` frames from the first load of a filtered picture (`name.dzi@filter`, `drawlist/texture.rs`), whose frame number
+//! moves from run to run. Each grab copies the
 //! back buffer before `Present` (`GetRenderTargetData` into one system-memory surface) and writes it as a binary PPM
 //! `frame-<n>.ppm` under `MARIE_RECORDER_GRAB_DIR`, then logs a `grab` event with its result.
 #![allow(unsafe_code)]
@@ -9,7 +11,7 @@
 use core::ffi::c_void;
 use std::io::Write as _;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::{reveal, trace};
 
@@ -47,6 +49,7 @@ type UnlockRect = extern "system" fn(*mut c_void) -> i32;
 enum Pick {
     Mask,
     Frames(u32, u32),
+    Filtered(u32),
 }
 
 static PICK: OnceLock<Option<Pick>> = OnceLock::new();
@@ -55,12 +58,17 @@ static DIR: OnceLock<String> = OnceLock::new();
 static MASK_TICKED: AtomicBool = AtomicBool::new(false);
 /// The system-memory copy, made at the first grab and kept for the device's life.
 static SURFACE: AtomicUsize = AtomicUsize::new(0);
+/// The frame of the first filtered picture's load, 0 before it.
+static FILTERED_FROM: AtomicU32 = AtomicU32::new(0);
 
 fn pick() -> Option<&'static Pick> {
     PICK.get_or_init(|| {
         let value = std::env::var("MARIE_RECORDER_GRAB").ok()?;
         if value == "mask" {
             return Some(Pick::Mask);
+        }
+        if let Some(count) = value.strip_prefix("filter:") {
+            return Some(Pick::Filtered(count.parse().ok()?));
         }
         let (first, last) = value.split_once('-')?;
         Some(Pick::Frames(first.parse().ok()?, last.parse().ok()?))
@@ -73,6 +81,11 @@ pub fn mask_ticked() {
     MASK_TICKED.store(true, Ordering::Relaxed);
 }
 
+/// A picture named `name.dzi@filter` loaded in `frame`.
+pub fn filtered_loaded(frame: u32) {
+    let _ = FILTERED_FROM.compare_exchange(0, frame.max(1), Ordering::Relaxed, Ordering::Relaxed);
+}
+
 /// Before `Present` on `device`: grabs the back buffer when this frame is picked.
 pub fn before_present(device: *mut c_void) {
     let ticked = MASK_TICKED.swap(false, Ordering::Relaxed);
@@ -81,6 +94,10 @@ pub fn before_present(device: *mut c_void) {
         None => false,
         Some(Pick::Mask) => ticked,
         Some(Pick::Frames(first, last)) => (*first..=*last).contains(&frame),
+        Some(Pick::Filtered(count)) => {
+            let from = FILTERED_FROM.load(Ordering::Relaxed);
+            from != 0 && (from..from + count).contains(&frame)
+        }
     };
     if !picked {
         return;
