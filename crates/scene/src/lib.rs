@@ -2,6 +2,7 @@
 //! [`Scene::frame`] builds the [`DrawList`] for one frame time; the same scene and time give the same list on every
 //! platform.
 
+pub mod filter;
 pub mod probe;
 pub mod screen;
 pub mod text;
