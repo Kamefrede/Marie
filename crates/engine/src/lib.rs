@@ -2306,8 +2306,11 @@ impl<'a> Engine<'a> {
     }
 
     /// The choice's auto save from when its thumbnail is due: asks for the frame, waits for the platform to capture
-    /// it, then saves.
+    /// it, then saves. A pick made before then drops it: the choice it would save is gone.
     fn auto_io(&mut self, store: &mut impl saves::slot::Store, due: Micros, asked: bool) {
+        if self.choice().is_none() {
+            return;
+        }
         // The display holds the frame the last step drew, one before `self.frame`.
         if !asked {
             let asks = frame_time(self.frame.saturating_sub(1)) >= due;

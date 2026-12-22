@@ -962,3 +962,31 @@ fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
     }
     assert_eq!(auto_slots(&store), [1], "no second auto save");
 }
+
+/// A pick made before the auto save is due drops it: nothing is saved past the choice, and nothing fails. What the PC
+/// does with so fast a pick is unmeasured.
+#[test]
+fn a_pick_before_the_auto_save_is_due_drops_it() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    play_to_choice(&mut engine, &mut store, 3);
+    engine.answer(PICK, &mut Log::default()).unwrap();
+    for _ in 0..40 {
+        // The platform's capture.
+        engine.wants_thumbnail = false;
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_eq!(auto_slots(&store), Vec::<u32>::new());
+    assert!(
+        !engine
+            .run
+            .missing
+            .iter()
+            .any(|(_, what)| what.starts_with("auto save")),
+        "{:?}",
+        engine.run.missing
+    );
+}
