@@ -298,7 +298,8 @@ fn skip_turns_a_typed_page_a_frame() {
 const TAG: u8 = 1;
 
 /// `main`: message 7, a story layer fading in over 2 s and `<layerwait>`, then messages 8 and 9.
-fn exec_layer_wait() -> Exec {
+/// Pages 7, 8 and 9, the first with tags `tags` after its message.
+fn exec_tags(tags: &[&str]) -> Exec {
     let mut code = Vec::new();
     let mut data = Vec::new();
     for message in [7, 8, 9] {
@@ -307,11 +308,7 @@ fn exec_layer_wait() -> Exec {
         if message != 7 {
             continue;
         }
-        for text in [
-            "<layer id='1' src='p' opacity='0'>",
-            "<layer id='1' opacity='1' time='2000ms'>",
-            "<layerwait>",
-        ] {
+        for text in tags {
             let offset = u16::try_from(data.len()).unwrap();
             data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
             code.push(0x0A);
@@ -333,7 +330,11 @@ fn exec_layer_wait() -> Exec {
 /// ours 12.53 s, each waiting out its tween).
 #[test]
 fn skip_ends_a_layer_wait_at_once() {
-    let exec = exec_layer_wait();
+    let exec = exec_tags(&[
+        "<layer id='1' src='p' opacity='0'>",
+        "<layer id='1' opacity='1' time='2000ms'>",
+        "<layerwait>",
+    ]);
     let mut store = saves::slot::Memory::default();
     let mut first = boot(&exec, &mut store);
     first.set_config("SkipMode", "all".to_owned());
@@ -343,4 +344,20 @@ fn skip_ends_a_layer_wait_at_once() {
     engine.skip.held = true;
     steps(&mut engine, 20);
     assert_eq!(engine.page, [7, 8, 9], "the 2 s layer wait passed");
+}
+
+/// Skip ends an `<ef>` at once: the effect's update (`0x5420d0`) ends it when its done flag is set or the skip check
+/// `0x5096f0` holds (leftovers-3, `ma_11_11_d`: 2 of them in 0.00 s of the PC's frames, ours 2.13 s).
+#[test]
+fn skip_ends_an_effect_at_once() {
+    let exec = exec_tags(&["<ef src='effect1'>"]);
+    let mut store = saves::slot::Memory::default();
+    let mut first = boot(&exec, &mut store);
+    first.set_config("SkipMode", "all".to_owned());
+    first.store_system(&mut store).unwrap();
+
+    let mut engine = boot(&exec, &mut store);
+    engine.skip.held = true;
+    steps(&mut engine, 20);
+    assert_eq!(engine.page, [7, 8, 9], "the 1 s effect passed");
 }

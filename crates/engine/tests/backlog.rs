@@ -665,16 +665,18 @@ fn l_r_the_track_and_the_knob_scroll_the_backlog_through_the_engine() {
         input(&mut engine, engine::Input::PagePrev);
     }
     step(&mut engine, &mut pictures, 1);
+    // Scrolled to its first line's top, inside the entry: entry 9's top comes into the view.
     assert_eq!(
         view(&engine),
-        Some(0..9),
-        "L selects the entry before, scrolled into view"
+        Some(0..10),
+        "L selects the entry before, scrolled into view by its rect"
     );
     for _ in 0..11 {
         input(&mut engine, engine::Input::PageNext);
     }
     step(&mut engine, &mut pictures, 1);
-    assert_eq!(view(&engine), Some(3..12));
+    // The last line's bottom on the view's bottom, short of the list's end: entry 2's foot shows.
+    assert_eq!(view(&engine), Some(2..12));
 
     // The track above the knob: one page, which clamps to the top.
     let [x, y] = at([932.8, 90.0]);
@@ -763,4 +765,37 @@ fn the_backlog_replays_an_entrys_voice_and_its_close_lets_it_play_on() {
     input(&mut engine, engine::Input::Cancel);
     step(&mut engine, &mut pictures, 90);
     assert_eq!(voices(std::mem::take(&mut engine.audio)), [""; 0]);
+}
+
+#[test]
+fn every_open_but_the_first_scrolls_the_last_item_into_view_by_its_rect() {
+    let exec = exec(6);
+    let (mut engine, mut pictures) = twelve_open(&exec);
+    assert_eq!(view(&engine), Some(3..12), "the first open: the list's end");
+    input(&mut engine, engine::Input::Cancel);
+    step(&mut engine, &mut pictures, 14);
+    assert!(engine.backlog_screen.is_none());
+
+    input(&mut engine, engine::Input::Back);
+    lay_out_backlog(&mut engine, &exec);
+    step(&mut engine, &mut pictures, 14);
+    // The last line's bottom on the view's bottom, short of the end: entry 2's foot shows (the PC's 464 against 466).
+    assert_eq!(view(&engine), Some(2..12), "a later open");
+}
+
+/// The PC's reopen after a quick load (backlog-10 f4232) is a later open too: 464, not 466.
+#[test]
+fn a_load_does_not_make_the_next_open_the_first_again() {
+    let exec = exec(6);
+    let (mut engine, mut pictures) = twelve_open(&exec);
+    input(&mut engine, engine::Input::Cancel);
+    step(&mut engine, &mut pictures, 14);
+    let save = engine.save().unwrap();
+    engine.load(save, &mut pictures).unwrap();
+    step(&mut engine, &mut pictures, 20);
+
+    input(&mut engine, engine::Input::Back);
+    lay_out_backlog(&mut engine, &exec);
+    step(&mut engine, &mut pictures, 14);
+    assert_eq!(view(&engine), Some(2..12));
 }

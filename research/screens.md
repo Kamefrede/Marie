@@ -1255,7 +1255,13 @@ logical screen, 1:1 with 1280x720 px less 118,98).
 - **The last entry's 2 px.** The open draws the last entry's mark at window y 509 and 546; the End key draws it at 511 and 548
   (run1 f284 against f376), and run2's reopen without a load draws it at 511 and 548 too. So the reopen's 2 px (f4232) is the
   scroll the first open picks, not a load or a different `UpdateLog` height: End and every later open sit at the scroll's end, the
-  first open 2 px short of it. What sets the first open's value is unread.
+  first open 2 px short of it. Read in leftovers-4: End (`0x57d0a0`) puts the end's value in `0x84a254`, selects the last item
+  (`0x6731d0` -> `0x674e60`), which scrolls the list by the item's rect (below the view: its last line's bottom less the
+  view's height, `0x674f8b`-`0x674f9b`; above: its top) and notifies (`0x676530` with 1 -> `0x57cea2`), writing the new
+  scroll over `0x84a254`; then the bar (`0x57d270`, `SIF_POS`) and the list (`0x57d250`) take `0x84a254`. The first open
+  gets no notice and keeps the end. The bar's value is px; its knob's travel is cut to whole px (547 x 464 / 466 = 544,
+  the PC's knob top 631 against the end's 634). Ours does all of it: 0 differences at the open, the top and the reopen
+  (`evidence/leftovers-4/backlog/diff-*.txt`).
 
 ## The backlog's voice replay and marks, run (backlog-14, r_1_1_e, two Wine runs, clock 1, draw list on)
 

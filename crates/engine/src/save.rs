@@ -355,7 +355,7 @@ impl Engine<'_> {
     /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
     /// does a frame after the segment shows whole. Global (class 3) variables keep their current values, as the PC's
     /// slot load skips them (`malie_fabula.exe` `0x638610` -> `0x6278b0` -> `0x681910` -> `0x6829b0` with 0).
-    /// Nothing else outlives the game left: only [`Engine::run`] and the natives' unused picks carry over, and the
+    /// Nothing else outlives the game left: only [`Engine::run`], the natives' unused picks and the screens' own memory carry over, and the
     /// backlog takes the save's log, as the PC's save holds its log (backlog-11).
     ///
     /// # Errors
@@ -394,6 +394,7 @@ impl Engine<'_> {
         fresh.run_changes = fresh.run.changes.len();
         fresh.natives = self.natives.fresh();
         fresh.file_page = self.file_page;
+        fresh.backlog_opening = self.backlog_opening;
         *self = fresh;
         self.natives.restore(save.natives);
         let at_choice = self.choice().is_some();

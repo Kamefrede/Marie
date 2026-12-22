@@ -35,8 +35,6 @@ const KNOB_HALF: f32 = 19.2;
 const BAR_X: [f32; 2] = [924.8, 940.8];
 /// `bl_close_btn`, 916,40 225×45 SVG px.
 const CLOSE: [f32; 4] = [732.8, 32.0, 912.8, 68.0];
-/// `slider_sb`'s `page`, in entries: the bar's value counts entries (a hypothesis, "The backlog's scroll").
-const PAGE: usize = 10;
 /// `knob_bl_over`'s additive copy's `animate`: opacity 0 to 1 over 0.2 s, frozen (run4 f3115 alpha 0xb1, f3116 0xff).
 const KNOB_GLOW: Micros = 200_000;
 /// The pointer's item: a half-alpha yellow bar behind each of its lines (backlog-14, `0x80ffff00`).
@@ -49,6 +47,13 @@ pub enum Command {
     Close,
     /// Plays entry `0`'s voice `1` from its start, a voice it already plays too (backlog-14).
     Replay(usize, usize),
+}
+
+/// Which open of the process this is: the first keeps the list's end, every later one scrolls the last item into view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    First,
+    Later,
 }
 
 /// The backlog while it stands open.
@@ -77,23 +82,28 @@ pub struct BacklogScreen {
     selected: Option<(usize, usize)>,
     /// The item under the pointer.
     hover: Option<(usize, usize)>,
-    /// The bar's value: the entry at the view's top, or at [`Self::last`] the list's end at the view's bottom.
-    value: usize,
+    /// The bar's value, as the PC's (`0x84a254`): how far the list has moved up, in page px, 0 to [`Self::last`].
+    scroll: f32,
     /// Since when the pointer stands on the knob: `knob_bl_over`'s second, additive `knob_bl` fades in over 0.2 s.
     knob_over: KnobOver<()>,
-    /// A knob drag: the press's page y and the value then.
-    drag: Option<(f32, usize)>,
+    /// A knob drag: the press's page y and the scroll then.
+    drag: Option<(f32, f32)>,
 }
 
 impl BacklogScreen {
     /// Opens on entries `svg_heights` tall in SVG px with their `svg_lines` (`[left, top, right, bottom]` from each
     /// entry's top) and their `items` (each voice's first and last line), as the platform lays them out, at the list's
     /// end with the last item selected, as the PC does (frame 3189: the knob at the bar's bottom; backlog-14 f284).
+    /// The PC's End (`0x57d0a0`) keeps the end's scroll for the bar, then selects the last item, which scrolls a fresh
+    /// list (scroll 0) by the item's rect, its last line's bottom less the view, and that scroll's notice
+    /// (`0x676530` -> `0x57cea2`) writes over the end's: 2 px short of the end at every open but the first
+    /// ([`Opening::Later`]), which gets no notice and keeps the end (leftovers-3 run 2: 466 then 464).
     #[must_use]
     pub fn new(
         svg_heights: &[f32],
         svg_lines: &[Vec<[f32; 4]>],
         items: &[Vec<[usize; 2]>],
+        opening: Opening,
     ) -> Self {
         let heights: Vec<f32> = svg_heights
             .iter()
@@ -122,40 +132,26 @@ impl BacklogScreen {
             items: items.to_vec(),
             hover: None,
             knob_over: KnobOver::default(),
-            value: 0,
+            scroll: 0.0,
             drag: None,
         };
-        screen.value = screen.last();
+        match screen.selected.filter(|_| opening == Opening::Later) {
+            Some(item) => screen.select(item),
+            None => screen.scroll = screen.last(),
+        }
         screen
     }
 
-    /// The largest value: the first entry from which the rest fit in the view.
-    fn last(&self) -> usize {
-        let view = VIEW[1] - VIEW[0];
-        let mut below = 0.0;
-        for (index, height) in self.heights.iter().enumerate().rev() {
-            below += height;
-            if below > view {
-                return index + 1;
-            }
-        }
-        0
+    /// The largest scroll: the list's height less the view's (`0x57d0a0`), 0 when the list fits.
+    fn last(&self) -> f32 {
+        let total: f32 = self.heights.iter().sum();
+        (total - (VIEW[1] - VIEW[0])).max(0.0)
     }
 
+    /// How far the list has moved up, in page px.
     #[must_use]
-    pub const fn value(&self) -> usize {
-        self.value
-    }
-
-    /// How far the list has moved up: the entries above the value, or at the end the list's height less the view.
-    #[must_use]
-    pub fn offset(&self) -> f32 {
-        let last = self.last();
-        if self.value == last && last > 0 {
-            let total: f32 = self.heights.iter().sum();
-            return total - (VIEW[1] - VIEW[0]);
-        }
-        self.heights[..self.value].iter().sum()
+    pub const fn offset(&self) -> f32 {
+        self.scroll
     }
 
     /// The entries drawn, each with its top's page y: those that start above the view's bottom and end below its top,
@@ -177,30 +173,33 @@ impl BacklogScreen {
         shown
     }
 
-    /// The knob's centre y, linear in the value between the bar's ends; at the top when nothing scrolls (screens-15:
-    /// four entries in view, the knob at 88.8).
+    /// The knob's centre y, the scroll's share of the bar's travel in whole SVG px, cut toward the top (leftovers-4: at
+    /// 464 of 466 the PC's knob stands 3 px above the end, 547 x 464 / 466 = 544.65 cut to 544); at the top when nothing
+    /// scrolls (screens-15: four entries in view, the knob at 88.8).
     #[must_use]
     pub fn knob(&self) -> f32 {
-        let last = self.last();
-        if last == 0 {
+        let last = (self.last() / SVG_SCALE).round();
+        if last <= 0.0 {
             return KNOB[0];
         }
-        #[expect(clippy::cast_precision_loss, reason = "at most 32 entries")]
-        let share = self.value as f32 / last as f32;
-        share.mul_add(KNOB[1] - KNOB[0], KNOB[0])
+        let scroll = (self.scroll / SVG_SCALE).round();
+        let travel = ((KNOB[1] - KNOB[0]) / SVG_SCALE).round();
+        let moved = (scroll * travel / last).floor();
+        moved.mul_add(SVG_SCALE, KNOB[0])
     }
 
-    fn set(&mut self, value: usize) {
-        self.value = value.min(self.last());
+    fn set(&mut self, scroll: f32) {
+        self.scroll = scroll.clamp(0.0, self.last());
     }
 
+    /// A track step: the bar's page is the view, or the range plus one when that is less (`0x57cfc3`).
     fn page(&mut self, down: bool) {
-        let value = if down {
-            self.value + PAGE
+        let page = (VIEW[1] - VIEW[0]).min(self.last() + SVG_SCALE);
+        self.set(if down {
+            self.scroll + page
         } else {
-            self.value.saturating_sub(PAGE)
-        };
-        self.set(value);
+            self.scroll - page
+        });
     }
 
     #[must_use]
@@ -208,19 +207,24 @@ impl BacklogScreen {
         self.selected
     }
 
-    /// Selects entry `index` and scrolls the least that shows it whole: up to its top when it starts above the view,
-    /// down to its end when it ends below (`0x674e60` read in part: one branch for each side).
+    /// Selects an item and scrolls the least that shows its rect, its first line's top to its last line's bottom: to
+    /// its top when it starts above the view, else to its bottom less the view when it ends below (`0x674f83` to
+    /// `0x674f9b`).
     fn select(&mut self, item: (usize, usize)) {
         self.selected = Some(item);
-        let index = item.0;
-        let above: f32 = self.heights[..index].iter().sum();
-        let bottom = above + self.heights[index];
-        if above < self.offset() {
-            self.set(index);
+        let (entry, voice) = item;
+        let lines = self.item_lines(entry, voice);
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
             return;
-        }
-        while self.value < self.last() && bottom - self.offset() > VIEW[1] - VIEW[0] {
-            self.value += 1;
+        };
+        let above: f32 = self.heights[..entry].iter().sum();
+        let top = above + first[1];
+        let bottom = above + last[3];
+        let view = VIEW[1] - VIEW[0];
+        if top < self.scroll {
+            self.set(top);
+        } else if bottom > self.scroll + view {
+            self.set(bottom - view);
         }
     }
 
@@ -329,8 +333,8 @@ impl BacklogScreen {
             }
             Input::Hover { x, y } => {
                 let [x, y] = from_display(x, y);
-                if let Some((from, value)) = self.drag {
-                    self.drag_to(y, from, value);
+                if let Some((from, scroll)) = self.drag {
+                    self.drag_to(y, from, scroll);
                 }
                 self.hover = self.hit(x, y);
                 if self.knob_hover(time, x, y) {
@@ -372,29 +376,20 @@ impl BacklogScreen {
         }
         let knob = self.knob();
         if (y - knob).abs() <= KNOB_HALF {
-            self.drag = Some((y, self.value));
+            self.drag = Some((y, self.scroll));
             return;
         }
         self.page(y > knob);
     }
 
-    /// The value under a drag now at page y `y`, from the press at `from` on value `value`.
-    fn drag_to(&mut self, y: f32, from: f32, value: usize) {
+    /// The scroll under a drag now at page y `y`, from the press at `from` on scroll `scroll`.
+    fn drag_to(&mut self, y: f32, from: f32, scroll: f32) {
         let last = self.last();
-        if last == 0 {
+        if last <= 0.0 {
             return;
         }
-        #[expect(clippy::cast_precision_loss, reason = "at most 32 entries")]
-        let per_entry = (KNOB[1] - KNOB[0]) / last as f32;
-        let moved = ((y - from) / per_entry).round();
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "clamped to 0..=32 entries first"
-        )]
-        let target = (value as f32 + moved).clamp(0.0, last as f32) as usize;
-        self.set(target);
+        let per_px = last / (KNOB[1] - KNOB[0]);
+        self.set((y - from).mul_add(per_px, scroll));
     }
 }
 
@@ -582,7 +577,7 @@ mod tests {
             .iter()
             .map(|lines: &Vec<[f32; 4]>| vec![[0, lines.len() - 1]])
             .collect();
-        BacklogScreen::new(heights, &lines, &items)
+        BacklogScreen::new(heights, &lines, &items, Opening::First)
     }
 
     /// Twelve entries of the heights backlog-1's run drew at its top and at its end (`cut.txt`).
@@ -653,7 +648,7 @@ mod tests {
                 (11, 476.0)
             ]
         );
-        screen.set(0);
+        screen.set(0.0);
         // f3220: eight entries, the last running 20 px past the view's bottom, unclipped.
         assert_eq!(
             tops(&screen),
@@ -678,9 +673,19 @@ mod tests {
     }
 
     #[test]
+    fn the_knob_cuts_its_travel_to_whole_svg_px_as_the_pcs_reopen() {
+        let mut screen = twelve();
+        screen.set(464.0 * SVG_SCALE);
+        // The PC's knob top at 631 against 634 at the end: 547 x 464 / 466 = 544.65 cut to 544.
+        assert!((screen.knob() - 544.0f32.mul_add(SVG_SCALE, KNOB[0])).abs() < 0.01);
+        screen.set(screen.last());
+        assert!((screen.knob() - KNOB[1]).abs() < 0.01);
+    }
+
+    #[test]
     fn a_list_shorter_than_the_view_does_not_scroll() {
         let mut screen = open(&[125.0; 3]);
-        assert_eq!(screen.value(), 0);
+        assert!(screen.offset().abs() < 0.01);
         screen.input(0, Input::PagePrev);
         assert_eq!(screen.in_view()[0], (0, VIEW[0]));
         assert!(
@@ -694,18 +699,18 @@ mod tests {
         let mut screen = twelve();
         screen.input(0, press([932.8, 90.0]));
         screen.input(0, tap([932.8, 90.0]));
-        assert_eq!(screen.value(), 0);
+        assert!(screen.offset().abs() < 0.01);
         assert!((screen.knob() - KNOB[0]).abs() < 0.01);
         assert_eq!(screen.in_view()[0], (0, VIEW[0]));
         screen.input(0, press([932.8, 520.0]));
         screen.input(0, tap([932.8, 520.0]));
-        assert_eq!(screen.value(), screen.last());
+        assert!((screen.offset() - screen.last()).abs() < 0.01);
     }
 
     #[test]
     fn the_pad_selects_an_entry_into_view_and_the_knob_drag_follows_the_pointer() {
         let mut screen = open(&[125.0; 12]);
-        let end = screen.value();
+        let end = screen.offset();
         assert_eq!(
             screen.selected(),
             Some((11, 0)),
@@ -713,7 +718,7 @@ mod tests {
         );
         screen.input(0, Input::Back);
         assert_eq!(
-            (screen.selected(), screen.value()),
+            (screen.selected(), screen.offset()),
             (Some((10, 0)), end),
             "in view: no scroll"
         );
@@ -726,10 +731,12 @@ mod tests {
         for _ in 0..6 {
             screen.input(0, Input::PageNext);
         }
+        // The last line's bottom, 37 + 25 SVG px into the last entry, less the view.
+        let bottom = 11.0f32.mul_add(125.0, 62.0) * SVG_SCALE;
         assert_eq!(
-            (screen.selected(), screen.value()),
-            (Some((11, 0)), end),
-            "down to its end"
+            (screen.selected(), screen.offset()),
+            (Some((11, 0)), bottom - (VIEW[1] - VIEW[0])),
+            "down to its last line's bottom"
         );
         assert_eq!(
             screen.input(0, Input::Confirm),
@@ -737,11 +744,12 @@ mod tests {
         );
         let knob = screen.knob();
         screen.input(0, press([932.8, knob]));
-        let [x, y] = to_display([932.8, KNOB[0]]);
+        // Past the bar's top: the knob's whole-px cut leaves it short of the end's place.
+        let [x, y] = to_display([932.8, KNOB[0] - 10.0]);
         screen.input(0, Input::Hover { x, y });
-        assert_eq!(screen.value(), 0);
-        screen.input(0, tap([932.8, KNOB[0]]));
-        assert_eq!(screen.value(), 0);
+        assert!(screen.offset().abs() < 0.01);
+        screen.input(0, tap([932.8, KNOB[0] - 10.0]));
+        assert!(screen.offset().abs() < 0.01);
     }
 
     #[test]
@@ -792,6 +800,7 @@ mod tests {
             &[64.0, 101.0],
             &[vec![line(12.0)], vec![line(12.0), line(49.0)]],
             &[vec![[0, 0]], vec![[0, 0], [1, 1]]],
+            Opening::First,
         );
         assert_eq!(
             screen.selected(),

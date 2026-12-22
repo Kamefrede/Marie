@@ -898,6 +898,8 @@ pub struct Engine<'a> {
     pub wants_thumbnail: bool,
     /// The open backlog.
     pub backlog_screen: Option<backlog_screen::Open>,
+    /// Which open of the process the backlog's next is.
+    backlog_opening: backlog_screen::Opening,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1430,6 +1432,7 @@ impl<'a> Engine<'a> {
             quick: None,
             wants_thumbnail: false,
             backlog_screen: None,
+            backlog_opening: backlog_screen::Opening::First,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -2264,8 +2267,9 @@ impl<'a> Engine<'a> {
         items: &[Vec<[usize; 2]>],
     ) {
         self.backlog_screen = Some(backlog_screen::Open::Shown(Box::new(
-            backlog_screen::BacklogScreen::new(heights, lines, items),
+            backlog_screen::BacklogScreen::new(heights, lines, items, self.backlog_opening),
         )));
+        self.backlog_opening = backlog_screen::Opening::Later;
     }
 
     /// The open backlog's input: none until its heights are in, then the screen's own.
@@ -2510,6 +2514,11 @@ impl<'a> Engine<'a> {
         match self.rest {
             // The PC's skip passes `<layerwait>` at once too (leftovers-3: 25 in 0.72 s of its frames).
             Some(Wait::Time(_) | Wait::Layers | Wait::Layer { .. }) => {
+                self.resume_at = Some(self.frame);
+            }
+            // The effect's update (`0x5420d0`) ends it once its done flag is set or the skip check `0x5096f0` holds.
+            Some(Wait::Effect) => {
+                self.effect = None;
                 self.resume_at = Some(self.frame);
             }
             Some(Wait::Movie) => self.skip_movie(),
