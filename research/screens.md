@@ -380,6 +380,25 @@ That self-turned page shifted every later page wait, so run 3's title, voice-by-
 Button sounds so far: a button that runs an action (qsave, config) plays `ok.ogg` after the close starts; closing without one
 (Escape, `close_btn`) plays `check.ogg`; backlog plays nothing (screens-7).
 
+## A save from the menu (screens-8 run 4, one Wine run, r_6_6_i, clock 1, draw list on): partial
+
+Evidence: `~/.cache/marie/evidence/screens-8/` (`saveload-key.txt`, `scripts/plan-saveload.txt`). Times are run 4's trace ms.
+The load half did not run: the plan's right click to leave the Save screen closed it (`App_EndModal 0`), so the next right
+click and the Load click met no menu and turned the page.
+
+| Step | What the PC does | Trace |
+|---|---|---|
+| Return on the menu's first focus | it is Save: `ok.ogg`, `hideFrame`, 300 ms close, `App_EndModal 1029`, `openDialog: save` 78 ms after the modal loop ends | 29411.1-29883.7 |
+| The Save screen builds | `file.svg`; `itemMax: 48`; `item create 0`-`5`: **6 slots a page, 48 slots** (8 pages); `setFocus 0 FILELIST` 923 ms after `openDialog`. A 1280×1024 `X8R8G8B8` render target (pool 0, from `0x53762b`) is made as it opens; a 300 ms tween curve `0x63f860` and a 1000 ms tween curve `0x63f190` start; a pair of 1000 ms `0x63f190` tweens then restarts every ~2 s while the screen is open (a pulse; which window: **unread**) | 29885.1-30832.4 |
+| Pointer onto slot 1 (px 378,246) | `hit 0` | 57380.9 |
+| Click on the empty slot 1 | `o click 0`; **no yes/no box**: `mb_input.svg` opens (the comment box: a `TextEdit3D`, `setFocus 6 SVGUITEXTEDIT`, 500 ms open tween curve `0x63f590`) | 57864.0-57982.3 |
+| Escape in the comment box | `cancel.ogg`, `App_EndModal 7`, a 500 ms close tween curve `0x63f860`; **the save still runs**, with no comment | 65359-65387.3 |
+| The save | `setFocus 0 FILELIST`; a 1280×1024 `X8R8G8B8` system-memory texture via `0x661575` <- `0x638cf1` (the capture, 665 ms after the box's answer: the box has faded); `read.dat` 23,888 B and `global.dat` 1,312 B rewritten; `Save 1.DFXSave`, 119,354 B, in `documents/My Games/light/<title>/save/`; slot 0 rebuilt (`item create 0`, `insertThumbnl 0 0`) | 65927.3-66239.8 |
+| Right click on the Save screen | closes it: `App_EndModal 0`, no sound logged; the same 1280×1024 render target is made again and a 1000 ms tween curve `0x63f860` starts | 75460.7-75546.9 |
+
+Slot files: `Save <n>.DFXSave` and `Quick Save <n>.DFXSave` (screens-8 run 1), both starting `RGMH` version 1. The thumbnail's
+stored size and format inside the file: **unread** (the capture is the full 1280×1024 back buffer copy).
+
 ## Where a box's prompt comes from (screens-8, static read of `malie_fabula.exe`)
 
 Evidence: `~/.cache/marie/evidence/screens-8/exe.dis` (`objdump -d`; deleted at the end, remade by the command). Addresses are
