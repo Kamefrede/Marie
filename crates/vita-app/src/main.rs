@@ -229,6 +229,10 @@ mod vita {
         length: u64,
         packets: Vec<u64>,
         opened_us: u64,
+        /// Process time of the last poll, and the time awake since the open: each poll adds at most a frame, so a
+        /// sleep or a stalled frame thread does not use up [`FIRST_FRAME_US`] while the decoder cannot run either.
+        polled_us: u64,
+        awake_us: u64,
     }
 
     /// The open pack files the I/O thread reads, indexed by [`Entry::archive`]: the worker opens a pack into a free
@@ -291,6 +295,8 @@ mod vita {
                         length,
                         packets,
                         opened_us,
+                        polled_us: opened_us,
+                        awake_us: 0,
                     },
                 );
             }
@@ -452,17 +458,18 @@ mod vita {
         }
 
         /// Pauses each opening movie on its first frame and makes its layer; one with no first frame within
-        /// [`FIRST_FRAME_US`] fails.
+        /// [`FIRST_FRAME_US`] of awake, stepped time fails.
         fn open_movies(&mut self) {
             let keys: Vec<String> = self.opening.keys().cloned().collect();
             for key in keys {
                 let Some(mut opening) = self.opening.remove(&key) else {
                     continue;
                 };
+                let now = process_time_us();
+                opening.awake_us += (now - opening.polled_us).min(engine::frame_time(1));
+                opening.polled_us = now;
                 let Some(first) = opening.movie.take_video() else {
-                    if opening.movie.is_active()
-                        && process_time_us() - opening.opened_us <= FIRST_FRAME_US
-                    {
+                    if opening.movie.is_active() && opening.awake_us <= FIRST_FRAME_US {
                         self.opening.insert(key, opening);
                     } else {
                         self.residency.failed(&key);
