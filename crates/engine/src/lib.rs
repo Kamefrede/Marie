@@ -233,6 +233,15 @@ pub trait Pictures {
     fn look_ahead(&mut self, _on: bool) {}
 }
 
+/// Where a lookahead run stopped.
+enum Ahead {
+    /// At an unanswered choice, with its enabled options.
+    Choice(Vec<u32>),
+    /// Where the title dialog opens: at it, or at the scenario's end, which returns to it.
+    Title,
+    Other,
+}
+
 /// How a story picture is drawn.
 pub enum Found {
     /// Through [`Pictures::picture`].
@@ -1117,6 +1126,7 @@ impl<'a> Engine<'a> {
         }
         let drawing = Instant::now();
         self.end_finished(time);
+        self.ask_close_mask(pictures);
         self.start_dialog_sweep(time, pictures);
         self.scene.layers = self.stage_layers(time);
         self.staged = self.scene.layers.len();
@@ -1137,6 +1147,14 @@ impl<'a> Engine<'a> {
         self.times.draw_us = micros(drawing.elapsed());
         self.frame += 1;
         Ok(list)
+    }
+
+    /// Asks for the close's mask on every frame the logo or the title shows, so a slow load is resident by the close.
+    fn ask_close_mask(&self, pictures: &mut impl Pictures) {
+        if self.logo.is_some() || self.title.is_some() {
+            // A failed load is reported when the sweep starts.
+            let _ = pictures.mask(title::CLOSE_MASK);
+        }
     }
 
     /// Starts a due dialog sweep once its mask has loaded, from the screen the last frame showed, as the PC captures
@@ -1483,10 +1501,15 @@ impl<'a> Engine<'a> {
     /// Returns the messages it ran past.
     fn look_ahead(&self, pictures: &mut impl Pictures) -> Vec<u32> {
         let mut commands = Vec::new();
-        if let Some(options) = self.run_ahead(Vec::new(), &mut commands) {
-            for pick in options {
-                self.run_ahead(vec![pick], &mut commands);
+        let mut title = false;
+        match self.run_ahead(Vec::new(), &mut commands) {
+            Ahead::Choice(options) => {
+                for pick in options {
+                    title |= matches!(self.run_ahead(vec![pick], &mut commands), Ahead::Title);
+                }
             }
+            Ahead::Title => title = true,
+            Ahead::Other => {}
         }
         let mut dresses: BTreeMap<&str, &str> = self
             .charas
@@ -1505,6 +1528,10 @@ impl<'a> Engine<'a> {
         }
         let mut requested = 0;
         pictures.look_ahead(true);
+        if title {
+            // The title dialog opens through this mask's sweep.
+            let _ = pictures.mask(title::OPEN_MASK);
+        }
         for command in &commands {
             if requested == LOOKAHEAD_PICTURES {
                 break;
@@ -1605,23 +1632,31 @@ impl<'a> Engine<'a> {
     }
 
     /// Runs a copy of the script [`LOOKAHEAD_MESSAGES`] message waits ahead with choices answered from `picks`, adding the scene
-    /// commands it issues. Returns the enabled options when it stops at an unanswered choice.
-    fn run_ahead(&self, picks: Vec<u32>, commands: &mut Vec<Command>) -> Option<Vec<u32>> {
+    /// commands it issues. Returns where it stopped.
+    fn run_ahead(&self, picks: Vec<u32>, commands: &mut Vec<Command>) -> Ahead {
         let mut vm = self.vm.clone();
         let mut natives = self.natives.speculative(picks);
         let mut messages = 0;
         loop {
-            let stop = vm.run(&mut natives, &mut Silent, LOOKAHEAD_BUDGET).ok()?;
+            let Ok(stop) = vm.run(&mut natives, &mut Silent, LOOKAHEAD_BUDGET) else {
+                return Ahead::Other;
+            };
             commands.append(&mut natives.commands);
             match stop {
                 Stop::Wait(
                     Wait::Transition | Wait::Layers | Wait::Movie | Wait::Effect | Wait::Time(_),
                 ) => {}
                 Stop::Wait(Wait::Key) if messages + 1 < LOOKAHEAD_MESSAGES => messages += 1,
-                Stop::Wait(Wait::Unanswered) => return natives.unanswered.take(),
-                Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::TitlePoint | Wait::ScenarioEnd)
+                Stop::Wait(Wait::Unanswered) => {
+                    return natives
+                        .unanswered
+                        .take()
+                        .map_or(Ahead::Other, Ahead::Choice);
+                }
+                Stop::Wait(Wait::Dialog(TITLE_DIALOG) | Wait::ScenarioEnd) => return Ahead::Title,
+                Stop::Wait(Wait::Key | Wait::Dialog(_) | Wait::TitlePoint)
                 | Stop::Budget
-                | Stop::End => return None,
+                | Stop::End => return Ahead::Other,
             }
         }
     }

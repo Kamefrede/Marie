@@ -3,6 +3,9 @@
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use engine::title_screen::Sweep;
 use engine::{Audio, Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::{Blend, TextureId};
@@ -673,4 +676,117 @@ fn the_scenario_after_the_close_starts_on_the_pc_step() {
         })
         .collect();
     assert_eq!(starts, [step], "the movie's clock starts on the PC step");
+}
+
+/// [`Title`] whose masks load 400 ms, 12 frames, after their first request, and whose loaded masks stay only while
+/// pinned, as under a full picture budget: asked for on the frame, or named by the last lookahead.
+#[derive(Default)]
+struct SlowMasks {
+    frame: u64,
+    /// Each loading or loaded mask with the frame of its first request.
+    loads: BTreeMap<String, u64>,
+    asked: BTreeSet<String>,
+    ahead: BTreeSet<String>,
+    looking_ahead: bool,
+}
+
+const MASK_LOAD_FRAMES: u64 = 12;
+
+impl SlowMasks {
+    /// Starts `frame`, dropping the masks the last frame did not pin.
+    fn start(&mut self, frame: u64) {
+        let pinned: BTreeSet<String> = self.asked.union(&self.ahead).cloned().collect();
+        self.loads.retain(|name, _| pinned.contains(name));
+        self.asked.clear();
+        self.frame = frame;
+    }
+}
+
+impl Pictures for SlowMasks {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Title.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        if self.looking_ahead {
+            self.ahead.insert(name.to_owned());
+        } else {
+            self.asked.insert(name.to_owned());
+        }
+        let asked = *self.loads.entry(name.to_owned()).or_insert(self.frame);
+        if self.frame < asked + MASK_LOAD_FRAMES {
+            return Ok(None);
+        }
+        Title.mask(name)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Title.screen(path)
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        Title.screen_picture(path)
+    }
+
+    fn look_ahead(&mut self, on: bool) {
+        if on {
+            self.ahead.clear();
+        }
+        self.looking_ahead = on;
+    }
+}
+
+/// Steps once with `pictures`, returning the mask texture the frame's dialog sweep draws, 0 while the sweep waits
+/// for its mask; no sweep, none.
+fn sweep_mask(engine: &mut Engine<'_>, pictures: &mut SlowMasks) -> Option<u32> {
+    pictures.start(engine.frame);
+    engine.step(&mut Ignore, pictures).unwrap();
+    match engine.dialog_sweep? {
+        Sweep::Due { .. } => Some(0),
+        Sweep::Running { .. } => sweep(engine).map(|(mask, ..)| mask),
+    }
+}
+
+#[test]
+fn masks_that_load_slowly_are_resident_before_their_sweeps() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let mut pictures = SlowMasks::default();
+    let mut swept = Vec::new();
+    // A first boot: the close after the logo, the prologue's page, its end and the title's return, whose logo opens
+    // the dialog through center1 and whose title then waits.
+    while engine.title.is_none() {
+        assert!(
+            engine.frame < 2 * SCENARIO_FRAME + 60,
+            "the title never returns"
+        );
+        if let Some(mask) = sweep_mask(&mut engine, &mut pictures) {
+            swept.push((engine.frame - 1, mask));
+        }
+    }
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    while !engine.page.contains(&8) {
+        assert!(
+            engine.frame < 3 * SCENARIO_FRAME,
+            "New Game never starts the story"
+        );
+        if let Some(mask) = sweep_mask(&mut engine, &mut pictures) {
+            swept.push((engine.frame - 1, mask));
+        }
+    }
+
+    let unswept: Vec<u64> = swept
+        .iter()
+        .filter(|(_, mask)| *mask == 0)
+        .map(|(frame, _)| *frame)
+        .collect();
+    assert_eq!(
+        unswept,
+        Vec::from_iter(0..MASK_LOAD_FRAMES),
+        "only the first boot's opening, due on the first frame, waits for its mask"
+    );
+    let count = |texture| swept.iter().filter(|(_, mask)| *mask == texture).count();
+    // Each 1 s opening and each close: their sweep frames and the step after.
+    assert_eq!((count(CENTER1), count(CENTER2)), (2 * 31, 2 * CLOSE_FRAMES));
+    assert_eq!(engine.missing_masks, []);
 }
