@@ -293,3 +293,14 @@ fn a_save_under_the_menu_loads_as_the_page_without_it() {
     steps(&mut engine, 3);
     assert_eq!(engine.page, [7, 8]);
 }
+
+/// Every box asks from the platform's prompt table, set once at boot: a load must not empty it.
+#[test]
+fn a_box_still_asks_after_a_load() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    engine.translation = b"key,text".to_vec();
+    let save = engine.save().unwrap();
+    engine.load(save, &mut Menu).unwrap();
+    assert_eq!(engine.translation, b"key,text");
+}
