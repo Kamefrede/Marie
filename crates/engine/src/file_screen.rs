@@ -214,7 +214,7 @@ impl FileScreen {
     }
 
     /// Restarts the pulse at `time` when the focus moved to another slot.
-    fn refocus(&mut self, time: Micros) {
+    const fn refocus(&mut self, time: Micros) {
         let focus = self.focus();
         if self.focused.0 != focus {
             self.focused = (focus, time);
@@ -444,7 +444,7 @@ impl FileScreen {
         // 2140); its colour is unread, black assumed.
         let mut layers = vec![fill(DISPLAY, [0, 0, 0, 255], 1.0)];
         let mut buttons = Vec::new();
-        for each in placed.iter() {
+        for each in &placed {
             let Paint::Picture(href) = each.paint else {
                 continue;
             };
