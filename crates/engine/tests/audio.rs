@@ -655,12 +655,18 @@ fn a_click_that_ends_a_key_wait_fades_the_voice_out_over_300_ms() {
     for _ in 0..10 {
         engine.step(&mut sounds, &mut NoPictures).unwrap();
     }
-    assert_eq!(engine.audio.last(), Some(&Audio::Voice { name: "v1".into() }));
+    assert_eq!(
+        engine.audio.last(),
+        Some(&Audio::Voice { name: "v1".into() })
+    );
     assert_eq!(engine.end, None, "the script waits on the page");
 
     engine.input(Input::Confirm, &mut sounds).unwrap();
     engine.step(&mut sounds, &mut NoPictures).unwrap();
 
     assert_eq!(engine.audio.last(), Some(&Audio::VoiceStop { ms: 300 }));
-    assert_eq!(sounds.0.last().map(String::as_str), Some("voice None Some(0.0) Some(0.3)"));
+    assert_eq!(
+        sounds.0.last().map(String::as_str),
+        Some("voice None Some(0.0) Some(0.3)")
+    );
 }
