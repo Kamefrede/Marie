@@ -535,3 +535,63 @@ pages (its time a page, fades, movies, voices) needs a save tree with read marks
 
 Menu codes so far: save 1029, load 1028, qsave 1020, skip 1022, backlog 1002, config 1030, Escape 2, `close_btn` 10014.
 Button sounds: load and skip play none (as backlog), against `ok.ogg` for qsave, config and save.
+
+## The load's fade, auto from the menu, and the title from the menu (screens-11, screens-10's kept traces)
+
+Evidence: `~/.cache/marie/evidence/screens-10/` (`load-fade.txt` from `scripts/menu-frames.py load/trace.jsonl 34980 35720`,
+`auto-pages.txt`, `auto-calls.txt`; the auto and title runs' plans are `scripts/plan-auto.txt`, `plan-title.txt`). Times are each
+run's trace ms; `now` is the draw list's frame clock. The traces were deleted once read.
+
+**The load's 500 ms fade out (load run).** `begin fade out 500` is a full-screen black quad: window `0x414cfd8`, `Sprite3D`,
+picture none, colour `0xff000000`, rect 0,0 2048×2048, group 0, identity matrix. It is the **last draw of every frame**
+(draw order 109 of 109 on frame 2079), so it covers the whole Load screen, hovered slot included. Its alpha is **linear over
+500 ms** of the frame clock from the click's frame (2074, `now` 32614):
+
+| Frame | `now` | alpha | (now - 32614) / 500 |
+|---|---|---|---|
+| 2074 | 32614 | not drawn | 0 |
+| 2075 | 32682 | 0.134 | 0.136 |
+| 2076 | 32766 | 0.302 | 0.304 |
+| 2077 | 32808 | 0.386 | 0.388 |
+| 2078 | 32856 | 0.482 | 0.484 |
+| 2079 | 32962 | 0.696 | 0.696 |
+| 2080 | 33054 | 0.878 | 0.880 |
+| 2081 | 33108 | 0.986 | 0.988 |
+| 2082 | 33217 | 1.000 | (clamped) |
+
+`App_EndModal 0` logs on frame 2081, the load runs after frame 2082, and frames 2083-2158 draw nothing (screens-10). The
+slot's own hover tween keeps running under the black (alpha 0.63 -> 0.50 -> 0.58, frames 2074-2082).
+
+**Auto from the menu (auto run, 458,30 logical).**
+
+| Step | What the PC does | Trace (auto run) |
+|---|---|---|
+| Click | **no sound**; `setFocus 0 Button3D`, `hideFrame`, the 300 ms expo close (`0x63f860`), `App_EndModal 1051` | 27810.7-28143.4 |
+| At once | `systemvoice.csv` opened, then the script goes on from the page wait without a click: `_ms_clear` 60 ms after the modal ends | 28172.4-28203.8 |
+| Each segment | revealed as usual, then turned by itself: no input in the run after the click | 30512.6-58243.2 |
+
+The wait per segment, from the trace's `text_range` (letters = the range's length) and `text_fade` (the reveal reaching 1).
+The prologue has **no voice**, so the voice's end is not measured.
+
+| Range | Letters | Reveal (range to fade 1) | Fade 1 to next `_ms_out` | `_ms_pause` to next `_ms_out` | Range start to next range |
+|---|---|---|---|---|---|
+| 0-145 | 145 | 3740 | 5010 | 4822 | 8750 |
+| 145-216 | 71 | 1800 | 4339 | 3415 | 6139 |
+| 216-305 | 89 | 2356 | 5033 | 4091 | 7389 |
+| 305-363 | 58 | 1551 | 3900 | 3536 | 5451 |
+
+Only the range start to the next range grows with the letters, and not linearly (52.9, 62.5 and 24.3 ms a letter between
+pairs). Wine's 50-160 ms frames blur each figure by up to one frame; the formula needs the exe's auto wait (`exe+0x31abd0`-
+`0x31b1f8`, `autospeed`): **unread**. What turns auto off: **not run** (no input after the click). The mark: no window object
+is drawn after the click that was not drawn before the menu (first-seen windows from 26000 ms), so the PC shows **no auto
+mark** in the draw list (checked by window object, not by pixels).
+
+**Title from the menu (title run, 855,30 logical).**
+
+| Step | What the PC does | Trace (title run) |
+|---|---|---|
+| Click | `ok.ogg` (kind 3), `hideFrame`, the 300 ms expo close, `App_EndModal 1033` | 27132.6-27458.2 |
+| The box | `mb_yesno.svg` with `systemvoice.csv`, 19 ms after the modal loop ends; two `text_page`s typeset (7 and 43 letters) and the 500 ms `0x63f590` open fade, as End's box | 27476.7-27576.5 |
+| The prompt | 43 letters: of `data/system/translation.csv`'s 40 rows only **row 12** has an English text of 43 characters (line breaks dropped, spaces kept, the count that matched End's row 14 at 33); its key's FNV-1a 64 over Shift-JIS with CR, LF, tab and space dropped is `0x6ae428f99475eedc`. Matched by length only: the exe site that pushes it is **unread** | 27575.7 |
+
+The run clicked nothing on the box, so the fades to the title and the music after Yes are **not run**.
