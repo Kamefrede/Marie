@@ -322,3 +322,98 @@ fn an_effects_volume_is_its_play_volume_and_a_bare_se_volume_stops_it() {
     assert_eq!(played[0], 1_429, "{:?}", engine.audio);
     assert_eq!(stopped, [0, 0]);
 }
+
+/// Plays music `commands` through `feeder` as both platforms do, every track a constant: `07` at 1,000, others at
+/// 10,000, queued `frames` long.
+fn play_music(feeder: &mut audio::Feeder, commands: &[Audio], frames: usize) {
+    let rate = feeder.rate();
+    let mono = codec::Pcm { rate, channels: 1 };
+    let music = audio::Channel::Bgm;
+    for command in commands {
+        match command {
+            Audio::Music { src, volume, fade } => {
+                feeder.set_music_aside();
+                if let Some(volume) = volume {
+                    feeder.fade(music, *volume, audio::fade_frames(*fade, rate));
+                }
+                if let Some(src) = src {
+                    let level = if src == "07" { 1_000 } else { 10_000 };
+                    feeder.start(music);
+                    feeder.push(music, mono, &vec![level; frames]).unwrap();
+                    feeder.play(music);
+                }
+            }
+            Audio::MusicStop { fade } => {
+                let fade = audio::fade_frames(*fade, rate);
+                feeder.fade_out(music, fade);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `main`: message 140 starts track 7, message 141 fades it out over 3,000 ms, message 140 starts track 9, then a
+/// key wait. As on the PC (sound-volume-6 run 2, overlap-2.txt): track 9 plays at once at play volume 100 while
+/// track 7 runs its own fade to its end under it, and nothing fades track 9. A save there holds track 9 alone, so a
+/// load (both platforms load only at start, into a fresh mixer) starts track 9 with nothing under it.
+#[test]
+fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() {
+    let exec = exec_with("", "");
+    let mut code = Vec::new();
+    for (message, first, second) in [(140_u8, 7_u8, 0_u32), (141, 0, 3_000), (140, 9, 0)] {
+        code.push(0x0D);
+        code.extend(second.to_le_bytes());
+        code.extend([0x11, first, 0x11, message, 0x0F, 0x04, 1, 4, 0x0E]);
+    }
+    code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
+    let exec = Exec { code, ..exec };
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        engine
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        assert!(engine.frame < 60, "no key wait reached");
+    };
+    let [first, stop, second] = &engine.audio[..] else {
+        panic!("{:?}", engine.audio);
+    };
+
+    // At 1 kHz a frame is an engine ms.
+    let (mut feeder, mut mixer) = audio::mixer(1_000, Vec::new(), audio::Volumes::PC);
+    let mut mix = |frames: usize| {
+        let mut out = vec![0_i16; frames * 2];
+        mixer.mix(&mut out);
+        out.into_iter().step_by(2).collect::<Vec<_>>()
+    };
+    play_music(&mut feeder, std::slice::from_ref(first), 5_000);
+    play_music(&mut feeder, std::slice::from_ref(stop), 5_000);
+    mix(2_170);
+    play_music(&mut feeder, std::slice::from_ref(second), 5_000);
+    let overlap = mix(1_000);
+    // Track 9 alone is 2,483 (-12.1 dB, the PC's -1210); track 7 adds its fade's 830 ms tail on top.
+    assert!(overlap[0] > 2_483 + 20, "{}", overlap[0]);
+    assert!(overlap[..800].iter().all(|&sample| sample > 2_483));
+    assert!(overlap[830..].iter().all(|&sample| sample == 2_483));
+    assert_eq!(feeder.underruns(), 0);
+
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded.load(save, &mut NoPictures).unwrap();
+    loaded
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+    let music: Vec<_> = loaded
+        .audio
+        .iter()
+        .filter(|command| matches!(command, Audio::Music { .. } | Audio::MusicStop { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(music, std::slice::from_ref(second));
+    let (mut feeder, mut mixer) = audio::mixer(1_000, Vec::new(), audio::Volumes::PC);
+    play_music(&mut feeder, &music, 5_000);
+    let mut out = vec![0_i16; 200];
+    mixer.mix(&mut out);
+    assert!(out.iter().all(|&sample| sample == 2_483));
+}

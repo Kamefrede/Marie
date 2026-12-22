@@ -29,7 +29,7 @@ pub struct Sound {
     commands: mpsc::Sender<Audio>,
     meter: Meter,
     /// Per channel, the starved frames already written to the underrun log.
-    logged: [u64; 4],
+    logged: [u64; 5],
 }
 
 impl Sound {
@@ -87,7 +87,7 @@ impl Sound {
         Ok(Self {
             commands,
             meter,
-            logged: [0; 4],
+            logged: [0; 5],
         })
     }
 
@@ -112,13 +112,7 @@ impl Sound {
         step_us: u64,
         submit_us: u64,
     ) -> io::Result<()> {
-        let channels = [
-            Channel::Bgm,
-            Channel::Se,
-            Channel::Voice,
-            Channel::SystemVoice,
-        ];
-        for (channel, logged) in channels.into_iter().zip(&mut self.logged) {
+        for (channel, logged) in audio::CHANNELS.into_iter().zip(&mut self.logged) {
             let starved = self.meter.starved(channel);
             if starved == *logged {
                 continue;
@@ -150,7 +144,8 @@ struct Stream {
 struct Decoder {
     vfs: Arc<Vfs<Archives>>,
     feeder: Feeder,
-    /// At most one per channel: a new file on a channel replaces the one playing there.
+    /// At most one per channel: a new file on a channel replaces the one playing there. The two music streams
+    /// trade channels when a track is set aside, so its fade decodes on and the new track reuses the other's tables.
     streams: Vec<Stream>,
 }
 
@@ -216,6 +211,15 @@ impl Decoder {
                 return Ok(());
             }
         };
+        if channel == Channel::Bgm && path.is_some() && self.feeder.set_music_aside() {
+            for stream in &mut self.streams {
+                stream.channel = match stream.channel {
+                    Channel::Bgm => Channel::FadingBgm,
+                    Channel::FadingBgm => Channel::Bgm,
+                    other => other,
+                };
+            }
+        }
         if let Some(volume) = volume {
             self.feeder.fade(channel, volume, fade);
         }
@@ -288,7 +292,7 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
             Decoded::Packet(format, samples) => (format, samples),
             // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
             Decoded::Ended => {
-                if stream.channel == Channel::Bgm {
+                if matches!(stream.channel, Channel::Bgm | Channel::FadingBgm) {
                     if stream.vorbis.rewind() {
                         stream.read = 0;
                         continue;
