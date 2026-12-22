@@ -147,6 +147,10 @@ struct Frame {
     /// How long before the frame's time the PC's previous `Present` ran, in us: the PC reads its camera's clock
     /// somewhere in that window, not at the tween pass ([`camera_time`]).
     camera_window: Option<i64>,
+    /// The PC's clock in engine us when the frame ticked its scene change's mask (`mask_tick`'s `clock`): a transition's
+    /// opacity reads that clock, not the frame's tween pass (layer-camera-13: floor(255 x (1 - (clock - start) / time))
+    /// on it in 119 of 119 frames).
+    effect_us: Option<i64>,
 }
 
 fn hex(value: &Value) -> Option<u32> {
@@ -625,6 +629,8 @@ struct PcCalls {
     last_pass: Option<(i64, i64)>,
     /// The latest sweep start: every tick of one sweep logs the same start.
     last_sweep: Option<i64>,
+    /// The mask clock of the frame being built ([`Frame::effect_us`]).
+    effect_us: Option<i64>,
     /// Frames presented so far.
     frames: usize,
     /// The time of the last presented frame's tween pass, from its `clock`: a script call after its `Present` reads
@@ -734,9 +740,11 @@ impl PcCalls {
         }
     }
 
-    /// A `mask_tick` with its sweep's start at `start_us`. The sweep anchors the frame the tick is in, but its start
-    /// can precede calls of that frame that were timed before the tick: it goes before them.
-    fn mask_tick(&mut self, start_us: i64) {
+    /// A `mask_tick`, its sweep's start at `start` and the frame's mask clock at `clock`. The sweep anchors the frame the
+    /// tick is in, but its start can precede calls of that frame that were timed before the tick: it goes before them.
+    fn mask_tick(&mut self, event: &Value) {
+        let start_us = event["start"].as_i64().unwrap_or(0) * 1000;
+        self.effect_us = event["clock"].as_i64().map(|clock| clock * 1000);
         self.restart_pictures();
         if self.last_sweep == Some(start_us) {
             return;
@@ -779,6 +787,7 @@ impl PcCalls {
             loading: self.loading,
             picture_shift: self.picture_shift(),
             camera_window: window,
+            effect_us: self.effect_us.take(),
             ..Frame::default()
         }
     }
@@ -864,7 +873,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 let fill = window.and_then(window_fill);
                 draws.entry(frame).or_default().push((event, fill));
             }
-            Some("mask_tick") => calls.mask_tick(event["start"].as_i64().unwrap_or(0) * 1000),
+            Some("mask_tick") => calls.mask_tick(&event),
             Some("tween_build") => calls.tween_build(&event),
             Some("tween_tick") => {
                 let (base, update) = tween_update(&event);
@@ -2440,16 +2449,39 @@ fn named(pc: &Frame, record: Option<Frame>) -> BTreeMap<String, Quad> {
 /// One tick of the PC's clock, in us: it reads whole ms.
 const CLOCK_TICK: i64 = 1000;
 
-/// Marie's record a PC frame aligned to `us` is compared with: the record shown at `us`, its scene quads taken from
-/// the record at `picture_us` ([`picture_us`]). With `exact` only records written at exactly those times count.
-fn shown(marie: &[Frame], us: i64, picture_us: Option<i64>, exact: bool) -> Option<Frame> {
+/// Marie's time for the effect clock of the PC frame `frame`, aligned to `us` ([`Frame::effect_us`]).
+fn effect_us(frame: &Frame, us: i64) -> Option<i64> {
+    Some(us - (frame.us - frame.effect_us?))
+}
+
+/// Marie's record the PC frame `pc` aligned to `us` is compared with: the record shown at `us`, its scene quads taken
+/// from the record at `picture_us` ([`picture_us`]) and its transitions from the record at its effect clock's time
+/// ([`effect_us`]). With `exact` only records written at exactly those times count.
+fn shown(
+    marie: &[Frame],
+    pc: &Frame,
+    us: i64,
+    picture_us: Option<i64>,
+    exact: bool,
+) -> Option<Frame> {
     let at = |us: i64| record_at(marie, us).filter(|record| !exact || record.us == us);
     let page = at(us)?;
+    let effect_us = effect_us(pc, us);
     let pictures = picture_us.and_then(at);
-    if exact && picture_us.is_some() && pictures.is_none() {
+    let effect = effect_us.and_then(at);
+    if exact
+        && (picture_us.is_some() && pictures.is_none() || effect_us.is_some() && effect.is_none())
+    {
         return None;
     }
-    Some(pictures.map_or_else(|| page.clone(), |pictures| on_picture_clock(page, pictures)))
+    let scene = pictures.map_or_else(
+        || page.clone(),
+        |pictures| on_picture_clock(page, pictures, scene_clocked),
+    );
+    Some(match effect {
+        Some(effect) => on_picture_clock(&scene, effect, |quad| quad.kind == Kind::Transition),
+        None => scene,
+    })
 }
 
 /// A field's values to weigh against a clock tick: a dest's four edges, a colour's four channels.
@@ -2505,7 +2537,7 @@ fn camera_time(pc: &Frame, marie: &[Frame], us: i64, picture_us: Option<i64>) ->
         .map(|back| us - back * CLOCK_TICK)
         .find(|&at| {
             let picture_at = picture_us.map(|picture| picture - (us - at));
-            shown(marie, at, picture_at, true).is_some_and(|record| {
+            shown(marie, pc, at, picture_at, true).is_some_and(|record| {
                 pair_frame(pc, &record).iter().all(|paired| match paired {
                     Paired::Quads(_, ours, theirs) => {
                         !scene_clocked(theirs)
@@ -2634,14 +2666,15 @@ fn findings(
         let (index, us) = (*index, *us);
         let ours = &pc[index];
         let picture = picture_us(pc, anchors, index, us);
-        let (Some(page), Some(theirs)) = (record_at(marie, us), shown(marie, us, picture, false))
+        let (Some(page), Some(theirs)) =
+            (record_at(marie, us), shown(marie, ours, us, picture, false))
         else {
             continue;
         };
         out.gaps.push(us - page.us);
         out.counts[0] += ours.quads.len();
         out.counts[1] += theirs.quads.len();
-        let ticked = |by: i64| shown(marie, us + by, picture.map(|picture| picture + by), true);
+        let ticked = |by: i64| shown(marie, ours, us + by, picture.map(|at| at + by), true);
         let (before, after) = (ticked(-CLOCK_TICK), ticked(CLOCK_TICK));
         let (before, after) = (named(ours, before), named(ours, after));
         let labelled = |finding: String| {
@@ -2740,15 +2773,16 @@ fn scene_clocked(quad: &Quad) -> bool {
 /// The directory of the scene's pictures and movies in marie's texture names.
 const SCENE_DIR: &str = ":data/picture/";
 
-/// `page`, the record at the frame's anchored time, with its scene quads ([`scene_clocked`]) taken from `pictures`,
-/// the record at the PC's picture clock ([`Frame::picture_shift`]), in their places.
-fn on_picture_clock(page: &Frame, pictures: &Frame) -> Frame {
-    let mut scene = pictures.quads.iter().filter(|quad| scene_clocked(quad));
+/// `page`, the record at the frame's anchored time, with its quads on another clock (`clocked`) taken from `pictures`,
+/// the record at that clock's time (the PC's picture clock, [`Frame::picture_shift`], or its effect clock,
+/// [`Frame::effect_us`]), in their places.
+fn on_picture_clock(page: &Frame, pictures: &Frame, clocked: fn(&Quad) -> bool) -> Frame {
+    let mut scene = pictures.quads.iter().filter(|quad| clocked(quad));
     let mut quads: Vec<Quad> = page
         .quads
         .iter()
         .filter_map(|quad| {
-            if scene_clocked(quad) {
+            if clocked(quad) {
                 scene.next().cloned()
             } else {
                 Some(quad.clone())
@@ -3025,7 +3059,13 @@ fn times(
     let aligned = aligned(&pc, &marie, &anchors, offset)?;
     let picture_times: Vec<i64> = aligned
         .iter()
-        .filter_map(|&(index, us, _)| picture_us(&pc, &anchors, index, us))
+        .flat_map(|&(index, us, _)| {
+            [
+                picture_us(&pc, &anchors, index, us),
+                effect_us(&pc[index], us),
+            ]
+        })
+        .flatten()
         .collect();
     let camera_times: Vec<i64> = aligned
         .iter()
@@ -3066,10 +3106,10 @@ fn scene_moves(previous: &Frame, frame: &Frame) -> bool {
 
 /// Each aligned time once, ascending, as `ms@prev@prevprev` with the PC's two frames before it, fewer where the PC
 /// has fewer, then `@reveal`, the frame's reveal clock, when it has both and the trace logs the clock. A frame whose
-/// pictures run ahead after a resource cache wait names its picture clock's time ([`picture_us`]) too, in
-/// `picture_times`, alone: only its scene quads are compared, and a frame's own time wins where the two meet. Each
-/// time is named again one PC clock tick before and after, its passes moved with it ([`within_a_tick`]); a frame's own
-/// time wins where a tick's lands on it. A picture time only needs marie's scene at that time, which no pass or reveal
+/// pictures run ahead after a resource cache wait names its picture clock's time ([`picture_us`]) too, and a frame
+/// that ticks a scene change its effect clock's time ([`effect_us`]), in `picture_times`, alone: only its scene quads
+/// are compared, and a frame's own time wins where the two meet. Each time is named again one PC clock tick before and
+/// after, its passes moved with it ([`within_a_tick`]); a frame's own time wins where a tick's lands on it. A picture time only needs marie's scene at that time, which no pass or reveal
 /// moves, so a frame's tick wins where it lands on one (window-fade-20: glyphs 56 at 49,424.333 and 25 at 58,107.333
 /// were weighed against a bare picture time's record 1 ms before, its page revealed at another time). The whole ms
 /// in a moving frame's camera window, `camera_times` ([`camera_time`]), are named bare and give way to every other time.
@@ -3369,6 +3409,47 @@ mod tests {
     /// picture's colour comes from its window, and the frames after the dialog's `setFocus`, `showLogo` and
     /// `_ms_clear` keep their distance from those calls, from the exact time of the call's frame (frame 226's
     /// 7,533.333 ms, not the trace's whole 7533). The close's `setFocus NULL` is no anchor.
+    #[test]
+    fn a_transition_compares_at_its_frame_s_effect_clock() {
+        let pc = write(
+            "pc-effect-clock.jsonl",
+            &[
+                r#"{"ev":"mask_tick","frame":0,"ms":1016,"clock":1000,"start":1000,"time":1,"progress":0}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"clear","ret":"0x517106","stack":["0x62bb4d"],"rect":null,"color":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":2,"call":"dpup","ret":"0x510352","class":"EFFECT_overlap","fvf":"0x102","blend":[1,5,6,1],"stage0":[4,2,3,4,2,3],"tfactor":"0xffffffff","v":[[0,0,0,0,0],[1280,720,0,1,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1016}"#,
+            ],
+        );
+        let marie = write(
+            "marie-effect-clock.jsonl",
+            &[
+                r#"{"ev":"dl_clear","frame":0,"target":"display","color":"0xff000000","rect":null}"#,
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"capture:0","fill":"0xffffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+                r#"{"ev":"dl_clear","frame":1,"target":"display","color":"0xff000000","rect":null}"#,
+                r#"{"ev":"dl_quad","frame":1,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"capture:0","fill":"0xfbffffff","blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":16,"quads":1}"#,
+            ],
+        );
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+        assert_eq!(pc_frames[0].effect_us, Some(1_000_000));
+        let compared = findings(
+            &pc_frames,
+            &marie_frames,
+            &[],
+            &[(0, 16_000, String::new())],
+        );
+        let texts: Vec<&str> = compared
+            .findings
+            .iter()
+            .map(|finding| finding.text.as_str())
+            .collect();
+        assert_eq!(texts, Vec::<&str>::new());
+    }
+
     #[test]
     fn window_alpha_and_script_call_anchors() {
         let pc = write(
@@ -3714,7 +3795,7 @@ mod tests {
                 "the frame after _ms_out pairs at its anchor"
             );
             let picture = picture_us(&pc_frames, &anchors, *index, *us);
-            shown(&marie_frames, *us, picture, false)
+            shown(&marie_frames, &pc_frames[*index], *us, picture, false)
                 .map_or_else(Vec::new, |theirs| diff_frame(&pc_frames[*index], &theirs))
         };
         let wait = r#"{"ev":"log","text":"ResourceCache_wait 2"}"#;
