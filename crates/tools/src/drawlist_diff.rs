@@ -37,9 +37,10 @@
 //! before the draw. Two frames of one file differ as one finding, marie's frame minus the PC's, so a steady offset
 //! reads as one span. The PC's frame clear (`0x517106`) pairs with marie's display `dl_clear` by colour and rect.
 //!
-//! Marie draws a DZI picture as one quad per tile; the PC draws one quad per picture. A run of one DZI file's tile
-//! quads that tiles one rect seamlessly (edge to edge, same colour and blend) is compared as one quad over that rect;
-//! a run that does not stays per tile and is a finding.
+//! Marie draws a DZI picture as one quad per tile, in row-major order, and none for a fully transparent tile; the PC
+//! draws one quad per picture. A run of one DZI file's tile quads splits into pictures where the order restarts; a
+//! picture whose tiles sit on one grid with no overlap (same colour and blend, whole cells may be missing) is compared
+//! as one quad over their union; one that does not stays per tile and is a finding.
 //!
 //! A PC draw's colour is texture stage 0's factor: its colour and alpha ops over the vertex diffuse and `TFACTOR`, the
 //! texture counting as white. Traces from before the recorder logged `stage0` take the vertex diffuse, else the
@@ -1058,11 +1059,14 @@ fn dzi_file(quad: &Quad) -> Option<&str> {
     Some(&texture[..file.len() + level.len()])
 }
 
-/// The one rect that `quads` cover edge to edge with no gap or overlap, when they share colour and blend.
+/// The one rect that `quads` tile on one grid with no overlap, when they share colour and blend. A DZI's fully
+/// transparent tiles have no file and draw nothing, so whole grid cells may be missing; a tile off the grid, or narrower
+/// or shorter than the grid's pitch short of the rect's right or bottom edge, is not a tiling. A picture whose missing
+/// cells line its edge gets a smaller rect than the PC's quad, a dest finding.
 fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
     let first = quads.first()?;
-    // Marie writes tile edges through f32 (924 as 923.99994): snap them to the PC sub-pixel grid, which keeps the sums below exact.
-    let snap = |rect: [f64; 4]| rect.map(|edge| (edge * SUBPIXEL).round() / SUBPIXEL);
+    // Marie writes tile edges through f32 (924 as 923.99994): snap them to the PC sub-pixel grid.
+    let snap = |rect: [f64; 4]| ordered(rect).map(|edge| (edge * SUBPIXEL).round() / SUBPIXEL);
     let rects: Vec<[f64; 4]> = quads
         .iter()
         .map(|quad| quad.dest.map(snap))
@@ -1073,7 +1077,6 @@ fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
     {
         return None;
     }
-    let area = |r: &[f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
     let union = rects.iter().copied().reduce(|a, b| {
         [
             a[0].min(b[0]),
@@ -1089,13 +1092,47 @@ fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
         .iter()
         .enumerate()
         .all(|(at, a)| rects[at + 1..].iter().all(|b| !overlap(a, b)));
-    let covered: f64 = rects.iter().map(area).sum();
-    // Exact once snapped: a gap or overlap shows in the sums.
-    (disjoint && covered.to_bits() == area(&union).to_bits()).then_some(union)
+    let pitch = [0, 1].map(|axis| {
+        rects
+            .iter()
+            .map(|rect| rect[axis + 2] - rect[axis])
+            .fold(0.0, f64::max)
+    });
+    let on_grid = rects.iter().all(|rect| {
+        (0..2).all(|axis| {
+            let offset = rect[axis] - union[axis];
+            let cell = (offset / pitch[axis]).round();
+            // Each snapped edge is off by up to half a step, so a cell's offset drifts one step per pitch.
+            let tolerance = (cell + 1.0) / SUBPIXEL;
+            let size = rect[axis + 2] - rect[axis];
+            cell.mul_add(-pitch[axis], offset).abs() <= tolerance
+                && ((size - pitch[axis]).abs() <= tolerance
+                    || rect[axis + 2].to_bits() == union[axis + 2].to_bits())
+        })
+    });
+    (disjoint && on_grid).then_some(union)
 }
 
-/// Folds each run of one DZI file's tile quads into one `dzi:<file>#<level>` quad over their union when they tile it
-/// seamlessly, since the PC draws one quad per picture; a run that does not stays per tile and is named in `unmerged`.
+/// Whether `next` goes on with `previous`'s picture in the row-major order marie draws a DZI's tiles in: beside it on
+/// the same row, or whole tile heights below it. One file's pictures drawn back to back split where this fails.
+fn continues(previous: &Quad, next: &Quad) -> bool {
+    let (Some(previous), Some(next)) = (previous.dest.map(ordered), next.dest.map(ordered)) else {
+        return true;
+    };
+    let near = |a: f64, b: f64| (a - b).abs() <= 2.0 * POSITION_TOLERANCE;
+    let beside =
+        next[0] >= previous[2] - POSITION_TOLERANCE || next[2] <= previous[0] + POSITION_TOLERANCE;
+    if near(next[1], previous[1]) {
+        return beside;
+    }
+    let height = previous[3] - previous[1];
+    let rows = ((next[1] - previous[1]) / height).round();
+    rows >= 1.0 && near(next[1], rows.mul_add(height, previous[1]))
+}
+
+/// Folds each picture of one DZI file's tile quads into one `dzi:<file>#<level>` quad over their union when they tile it
+/// seamlessly, since the PC draws one quad per picture; a picture that does not stays per tile and is named in
+/// `unmerged`.
 fn merge_tiles(frame: &mut Frame) {
     let mut out: Vec<Quad> = Vec::with_capacity(frame.quads.len());
     let mut quads = std::mem::take(&mut frame.quads).into_iter().peekable();
@@ -1105,7 +1142,10 @@ fn merge_tiles(frame: &mut Frame) {
             continue;
         };
         let mut run = vec![quad];
-        while let Some(next) = quads.next_if(|next| dzi_file(next) == Some(file.as_str())) {
+        while let Some(next) = quads.next_if(|next| {
+            dzi_file(next) == Some(file.as_str())
+                && run.last().is_some_and(|last| continues(last, next))
+        }) {
             run.push(next);
         }
         if run.len() == 1 {
@@ -1113,7 +1153,9 @@ fn merge_tiles(frame: &mut Frame) {
             continue;
         }
         let Some(union) = seamless(&run) else {
-            frame.unmerged.push(file);
+            if !frame.unmerged.contains(&file) {
+                frame.unmerged.push(file);
+            }
             out.extend(run);
             continue;
         };
@@ -3004,6 +3046,86 @@ mod tests {
                 r"picture: only in marie, dzi:a/gap.dzi#0/gap\0\0 at [300.0, 400.0, 512.0, 500.0]",
             ]
         );
+    }
+
+    /// A character's base and expression tiles with its transparent cells missing, then one file's two pictures
+    /// drawn back to back: each merges into its picture's quad. An expression tile shifted 3 px off the grid does not.
+    #[test]
+    fn dzi_pictures_with_missing_cells_merge_and_a_shifted_tile_does_not() {
+        let tile = |name: &str, dest: [f64; 4]| {
+            format!(
+                r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":{dest:?},"src":[0,0,1,1],"texture":"dzi:a/{name}","fill":"0xffffffff","blend":[1,5,6,1]}}"#
+            )
+        };
+        let cell = |column: f64, row: f64, width: f64| {
+            let (x, y) = (
+                column.mul_add(204.8, 236.800_02),
+                row.mul_add(204.8, -24.000_015),
+            );
+            [x, y, x + width, y + 204.8]
+        };
+        let character = |shift: f64| {
+            vec![
+                tile("chara.dzi#0/face-1", cell(1.0, 0.0, 204.8)),
+                tile("chara.dzi#0/face-2", cell(2.0, 0.0, 204.8)),
+                tile("chara.dzi#0/body-5", cell(1.0, 1.0, 204.8)),
+                tile("chara.dzi#0/face-6", {
+                    let [l, t, r, b] = cell(2.0, 1.0, 204.8);
+                    [l + shift, t, r + shift, b]
+                }),
+                tile("chara.dzi#0/body-8", cell(0.0, 2.0, 204.8)),
+                tile("chara.dzi#0/body-9", cell(1.0, 2.0, 204.8)),
+                tile("chara.dzi#0/body-10", cell(2.0, 2.0, 204.8)),
+                tile("chara.dzi#0/body-11", cell(3.0, 2.0, 167.2)),
+            ]
+        };
+        let option = |top: f64| {
+            (0..4).map(move |column| {
+                let left = f64::from(column).mul_add(256.0, 171.25);
+                let right = if column == 3 { 1107.25 } else { left + 256.0 };
+                tile(
+                    &format!("select.dzi#0/normal-{column}"),
+                    [left, top, right, top + 72.0],
+                )
+            })
+        };
+        let marie = |shift: f64, name: &str| {
+            let mut lines = character(shift);
+            lines.extend(option(363.0));
+            lines.extend(option(435.5));
+            lines.push(r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":16}"#.to_owned());
+            let path = write(name, &lines.iter().map(String::as_str).collect::<Vec<_>>());
+            read_marie(&path).unwrap_or_default().swap_remove(0)
+        };
+
+        let merged = marie(0.0, "marie-cells.jsonl");
+        let quads: Vec<(Option<&str>, Option<[f64; 4]>)> = merged
+            .quads
+            .iter()
+            .map(|quad| (quad.texture.as_deref(), quad.dest))
+            .collect();
+        assert_eq!(
+            quads,
+            [
+                (
+                    Some("dzi:a/chara.dzi#0"),
+                    Some([236.800_781_25, -24.0, 1_018.398_437_5, 590.398_437_5])
+                ),
+                (
+                    Some("dzi:a/select.dzi#0"),
+                    Some([171.25, 363.0, 1107.25, 435.0])
+                ),
+                (
+                    Some("dzi:a/select.dzi#0"),
+                    Some([171.25, 435.5, 1107.25, 507.5])
+                ),
+            ]
+        );
+        assert_eq!(merged.unmerged, Vec::<String>::new());
+
+        let shifted = marie(3.0, "marie-shifted.jsonl");
+        assert_eq!(shifted.unmerged, ["dzi:a/chara.dzi#0"]);
+        assert_eq!(shifted.quads.len(), 8 + 2);
     }
 
     /// The PC's logo call starts its tweens, and its tween pass runs a few ms before each `Present`: the call is
