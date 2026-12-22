@@ -25,7 +25,8 @@
 //! first choice the log does not answer.
 //!
 //! `tools script-sweep <data-dir> <out.txt>` counts every tag, message code and native marie's natives do not take,
-//! over the whole script from every named label and over the play a player reaches by choices, with their labels.
+//! over the whole script from every named label and over the play a player reaches by choices, with their labels, and
+//! every picture, mask, movie, sound and effect name marie resolves to no file or reader, by id.
 //!
 //! `tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>]` lines that trace's script calls, natives, tags and anchors up
 //! against a recorder trace, reports per-kind matched counts, the `MALIE_WAIT` timing and the first mismatch. With a
@@ -64,6 +65,7 @@ mod frame_compare;
 mod global_save;
 mod replay;
 mod scene_frame;
+mod script_assets;
 mod script_sweep;
 mod sound_rates;
 mod tag_text;

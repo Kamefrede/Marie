@@ -11,6 +11,8 @@
 //! A `<char pl>` that, as the commands leave the screen, places a character where another stands counts as kind `screen`,
 //! as does a `<layer parent='chara'>` that moves a standing character to an x no slot stands at: marie draws a
 //! character by its slot's depth, which such a move leaves unknown.
+//! Last, every picture, mask, movie, sound and effect a command names that marie resolves to nothing
+//! ([`crate::script_assets`]), by id.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -100,6 +102,8 @@ struct Tally {
     entered: Option<String>,
     /// Gap -> label -> count.
     gaps: BTreeMap<Gap, BTreeMap<String, u64>>,
+    /// Each file a command names, by label.
+    asked: crate::script_assets::Asked,
     /// Label -> effects that crowd a fading effect, `[loose, strict]` (see [`EffectClock`]).
     crowded: BTreeMap<String, [u64; 2]>,
     /// Effects set aside, and the shortest loose time between two set-asides.
@@ -153,6 +157,14 @@ fn step(
 ) -> Next {
     let stop = vm.run(natives, tally, 1);
     for command in natives.commands.drain(..) {
+        for asked in crate::script_assets::requests(&command) {
+            *tally
+                .asked
+                .entry(asked)
+                .or_default()
+                .entry(tally.label.clone())
+                .or_default() += 1;
+        }
         if let natives::Command::Char {
             name,
             place: Some(x),
@@ -414,13 +426,21 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
         .insert("capped at the state limit".to_owned(), capped);
     let reached_labels: BTreeSet<&str> = reached.keys().map(String::as_str).collect();
 
-    let report = render(
+    let mut report = render(
         &labels,
         &all,
         &label_cuts,
         &play,
         &play_cuts,
         &reached_labels,
+    );
+    let files = crate::script_assets::Files::new(archives.paths());
+    report += &crate::script_assets::render(
+        &files,
+        &all.asked,
+        &play.asked,
+        &reached_labels,
+        &mut |path| archives.read(path).ok(),
     );
     std::fs::write(out, report).map_err(|error| format!("{}: {error}", out.display()))?;
     println!(

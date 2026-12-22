@@ -857,6 +857,12 @@ fn then(tweens: &mut Vec<Tween>, delay: Micros, duration: Micros, to: f32, ease:
     });
 }
 
+/// Whether `<ef src>` names a builder marie plays; the PC ignores any other name.
+#[must_use]
+pub fn effect_built(src: &str) -> bool {
+    Effect::build(src, 0).is_some()
+}
+
 impl Effect {
     /// The passes builder `src` sets up (ef-12 report, finding 1), or none for a name the PC ignores.
     fn build(src: &str, start: Micros) -> Option<Self> {
