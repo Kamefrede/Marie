@@ -659,12 +659,11 @@ impl Scene {
             passes.len(),
             &mut marks,
         );
-        let mut shown_slot = overlap.slot;
-        if let Some(blur) = overlap.blur {
+        let shown_slot = overlap.blur.map_or(overlap.slot, |blur| {
             let (blurs, last) = shade_passes(overlap.captured, time, [overlap.slot, blur]);
             passes.extend(blurs);
-            shown_slot = last;
-        }
+            last
+        });
         let progress = overlap.progress.at(time);
         let old = |program, blend, alpha| {
             picture_area(Source::Capture(shown_slot), AREA_UV, program, blend, alpha)
@@ -720,8 +719,11 @@ fn shade_passes(
     let done = shade_steps(captured, time.saturating_sub(frame).max(captured));
     let due = shade_steps(captured, time);
     let slot = |step: u64| slots[usize::from(step % 2 == 1)];
-    let along = SHADE_TAP * to_f32(WIDTH as u64) / PC_SIZE[0];
-    let [du, dv] = [along / to_f32(WIDTH as u64), along / to_f32(HEIGHT as u64)];
+    let along = SHADE_TAP * to_f32(u64::from(WIDTH)) / PC_SIZE[0];
+    let [du, dv] = [
+        along / to_f32(u64::from(WIDTH)),
+        along / to_f32(u64::from(HEIGHT)),
+    ];
     let taps = [
         ([du, dv], 0.375),
         ([-du, -dv], 0.375),
@@ -737,7 +739,12 @@ fn shade_passes(
                 .map(|&([u, v], weight)| Quad {
                     source: Source::Capture(slot(step - 1)),
                     uv: [u, v, 1.0 + u, 1.0 + v],
-                    corners: rect(0.0, 0.0, to_f32(WIDTH as u64), to_f32(HEIGHT as u64)),
+                    corners: rect(
+                        0.0,
+                        0.0,
+                        to_f32(u64::from(WIDTH)),
+                        to_f32(u64::from(HEIGHT)),
+                    ),
                     colour: [weight, weight, weight, 1.0],
                     program: Program::Texture,
                     blend: Blend::Sum,

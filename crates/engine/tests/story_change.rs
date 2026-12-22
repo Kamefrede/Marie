@@ -148,7 +148,7 @@ fn frames(tags: &[&str], to: u64) -> Vec<(Shown, Shown)> {
         let slot = list
             .passes
             .iter()
-            .find(|pass| pass.target == Target::Capture(CaptureSlot(2)))
+            .find(|pass| pass.target == Target::Capture(CaptureSlot(3)))
             .map_or_else(Vec::new, |pass| {
                 pass_textures(pass)
                     .into_iter()
@@ -303,7 +303,7 @@ fn slot_draws(list: &gfx::DrawList) -> Vec<gfx::Program> {
     display
         .quads
         .iter()
-        .filter(|quad| quad.source == Source::Capture(CaptureSlot(2)))
+        .filter(|quad| quad.source == Source::Capture(CaptureSlot(3)))
         .map(|quad| quad.program)
         .collect()
 }
@@ -337,7 +337,7 @@ fn a_masked_src_wipes_the_new_picture_in_through_its_rule() {
     let inverse = lists[1]
         .passes
         .iter()
-        .find(|pass| pass.target == Target::Capture(CaptureSlot(3)))
+        .find(|pass| pass.target == Target::Capture(CaptureSlot(4)))
         .expect("the mask's inverse is built in slot 3");
     assert_eq!(inverse.clear, [255, 255, 255, 0]);
     assert_eq!(inverse.quads[0].source, Source::Texture(MASK));
@@ -346,10 +346,10 @@ fn a_masked_src_wipes_the_new_picture_in_through_its_rule() {
     let new = lists[1]
         .passes
         .iter()
-        .find(|pass| pass.target == Target::Capture(CaptureSlot(2)))
+        .find(|pass| pass.target == Target::Capture(CaptureSlot(3)))
         .expect("the new picture fills slot 2");
     assert_eq!(pass_textures(new), [(SMILE, 10.0, 1.0)]);
-    assert_eq!(new.quads[1].source, Source::Capture(CaptureSlot(3)));
+    assert_eq!(new.quads[1].source, Source::Capture(CaptureSlot(4)));
     assert_eq!(new.quads[1].blend, gfx::Blend::ReplaceAlpha);
     assert_eq!(
         textures(&lists[1]),

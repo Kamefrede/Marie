@@ -168,7 +168,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     // The story layer moved by position 50 (1.2 * 50 display pixels), fully shown; the expression change fills
     // slot 2 before the display, at p 0 the old expression alone, and the display draws the slot over the layer.
     let crossfade = &resumed.passes[0];
-    assert_eq!(crossfade.target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(crossfade.target, Target::Capture(CaptureSlot(3)));
     assert_eq!(crossfade.clear, [0, 0, 0, 0]);
     assert_eq!(pass_textures(crossfade), [(SMILE, 10.0 + 240.0, 1.0)]);
     assert_eq!(textures(&resumed), [(STORY, 70.0, 1.0)]);
@@ -223,7 +223,7 @@ fn a_change_during_a_fade_starts_from_the_running_change_s_end() {
     ]);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let first = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
-    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(3)));
     assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
     // The slot is drawn over the pictures' area only, rounded out to PC pixels (3/4 of a display pixel, counted from
     // the picture area's top, 2 display rows down), and sampled at the same place: display 10..110 x 20..120 is PC
@@ -231,7 +231,7 @@ fn a_change_during_a_fade_starts_from_the_running_change_s_end() {
     let over = first.passes[1].quads.last().unwrap();
     assert_eq!(
         (over.source, over.blend),
-        (Source::Capture(CaptureSlot(2)), gfx::Blend::Over)
+        (Source::Capture(CaptureSlot(3)), gfx::Blend::Over)
     );
     assert_eq!(over.corners[0], [9.75, 20.0]);
     assert_eq!(over.corners[3], [110.25, 120.5]);
@@ -278,7 +278,7 @@ fn a_tall_characters_crossfade_stays_within_the_picture_area() {
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let first = engine.step(&mut Tags::default(), &mut Tall).unwrap();
     let over = first.passes[1].quads.last().unwrap();
-    assert_eq!(over.source, Source::Capture(CaptureSlot(2)));
+    assert_eq!(over.source, Source::Capture(CaptureSlot(3)));
     assert_eq!([over.corners[0][1], over.corners[3][1]], [2.0, 542.0]);
     assert_eq!([over.uv[1], over.uv[3]], [2.0 / 544.0, 542.0 / 544.0]);
 }
@@ -297,7 +297,7 @@ fn charclear_fades_the_characters_out_over_half_a_second() {
     let mut tags = Tags::default();
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["char", "charclear", "layerwait"]);
-    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(3)));
     assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
     assert_eq!(textures(&first), []);
 
@@ -374,7 +374,7 @@ fn a_layerclear_with_a_time_fades_the_layer_out_as_a_charclear_does() {
     let mut tags = Tags::default();
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["layer", "layerclear", "layerwait"]);
-    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(3)));
     assert_eq!(pass_textures(&first.passes[0]), [(STORY, 70.0, 1.0)]);
     assert_eq!(textures(&first), []);
 
