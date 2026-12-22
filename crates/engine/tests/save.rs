@@ -801,3 +801,92 @@ fn auto_turns_through_a_timed_wait_and_waits_at_a_choice() {
         "the script runs on to its end after the pick"
     );
 }
+
+/// Runs a play-mode `engine` as a platform does, the store read around each step, the thumbnail captured when asked
+/// and the reader's Confirm every tenth frame, until its choice shows and `after` more frames pass.
+fn play_to_choice(engine: &mut Engine<'_>, store: &mut saves::slot::Memory, after: u64) {
+    let mut shown = None;
+    while shown.is_none_or(|at| engine.frame < at + after) {
+        assert!(engine.frame < 600, "the choice shows");
+        if std::mem::take(&mut engine.wants_thumbnail) {
+            store.frame = Some(saves::slot::Thumbnail(vec![
+                7;
+                usize::from(
+                    saves::slot::THUMB_WIDTH
+                ) * usize::from(
+                    saves::slot::THUMB_HEIGHT
+                ) * 4
+            ]));
+        }
+        engine.file_io(store, &mut Fixed).unwrap();
+        if shown.is_none() && engine.frame % 10 == 9 {
+            engine
+                .input(engine::Input::Confirm, &mut Log::default())
+                .unwrap();
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+        engine.file_io(store, &mut Fixed).unwrap();
+        if shown.is_none() && engine.choice().is_some() {
+            shown = Some(engine.frame);
+        }
+    }
+}
+
+fn auto_slots(store: &saves::slot::Memory) -> Vec<u32> {
+    let mut numbers: Vec<u32> = store
+        .files
+        .iter()
+        .filter_map(|(entry, _)| saves::slot::Slot::from_file_name(&entry.name))
+        .filter(|slot| slot.kind == saves::slot::Kind::Auto)
+        .map(|slot| slot.number)
+        .collect();
+    numbers.sort_unstable();
+    numbers
+}
+
+/// A shown choice takes one auto save into the slot after the newest auto slot, a ring of six, while `AutoSave` is on,
+/// and none while it is off (files-13: message 117 asks for it; files-9: `0x61e170` once a page, `0x627bc0`'s slot).
+#[test]
+fn a_shown_choice_takes_one_auto_save_into_the_next_auto_slot() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    play_to_choice(&mut engine, &mut store, 30);
+    assert_eq!(auto_slots(&store), [1], "one auto save at the choice");
+    let (head, _) = saves::slot::load(
+        &store,
+        saves::slot::Slot::from_file_name(&store.files[0].0.name).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        head.thumbnail.0.iter().all(|&byte| byte == 7),
+        "the frame's thumbnail"
+    );
+
+    let mut again = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    again.run.mode = engine::Mode::Play;
+    play_to_choice(&mut again, &mut store, 3);
+    assert_eq!(auto_slots(&store), [1, 2], "the slot after the newest");
+    for _ in 0..5 {
+        let mut next = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        next.run.mode = engine::Mode::Play;
+        play_to_choice(&mut next, &mut store, 3);
+    }
+    assert_eq!(auto_slots(&store), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        saves::slot::newest(&store, saves::slot::Kind::Auto).unwrap(),
+        Some(saves::slot::Slot {
+            kind: saves::slot::Kind::Auto,
+            number: 1
+        }),
+        "the seventh wraps to slot 1"
+    );
+
+    let mut off = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    off.run.mode = engine::Mode::Play;
+    off.set_config("AutoSave", "FALSE".to_owned());
+    let mut quiet = saves::slot::Memory::default();
+    play_to_choice(&mut off, &mut quiet, 3);
+    assert_eq!(auto_slots(&quiet), Vec::<u32>::new(), "AutoSave off");
+}

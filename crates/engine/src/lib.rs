@@ -858,6 +858,8 @@ pub struct Engine<'a> {
     asking: Ask,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
     quick: Option<Quick>,
+    /// An auto save a shown choice asked for, done by the first [`Engine::file_io`] after the thumbnail's capture.
+    auto_save_due: bool,
     /// Set by the input that opens the menu, while the display still holds the story's frame: the platform captures
     /// that frame for a save's thumbnail before the next step, then clears it.
     pub wants_thumbnail: bool,
@@ -1360,6 +1362,7 @@ impl<'a> Engine<'a> {
             config: None,
             asking: Ask::Quit,
             quick: None,
+            auto_save_due: false,
             wants_thumbnail: false,
             menu: None,
             quitting: None,
@@ -2279,6 +2282,25 @@ impl<'a> Engine<'a> {
         self.asking = Ask::Notice;
     }
 
+    /// Saves into the auto slot after the newest one, the six in a ring, as the PC's `0x627bc0` picks it (files-9),
+    /// with no notice.
+    fn auto_save(&mut self, store: &mut impl saves::slot::Store) {
+        let saved = saves::slot::newest(store, saves::slot::Kind::Auto).and_then(|newest| {
+            let number = newest.map_or(1, |slot| slot.number % file_screen::PER_PAGE + 1);
+            let slot = saves::slot::Slot {
+                kind: saves::slot::Kind::Auto,
+                number,
+            };
+            self.save_slot(store, slot)?;
+            self.store_system(store)
+        });
+        if let Err(error) = saved {
+            self.run
+                .missing
+                .push((self.frame, format!("auto save: {error}")));
+        }
+    }
+
     /// The menu's quick load asks first, as the PC's `0x64ef00` does: with no quick slot nothing opens (screens-2); a
     /// slot this build cannot read gets the PC's missing-file notice (small choice: our store tells no missing file
     /// from no save); a readable one gets a yes/no question.
@@ -2370,6 +2392,10 @@ impl<'a> Engine<'a> {
             }
             black @ Some(Quick::Load(..)) => self.quick = black,
             None => {}
+        }
+        if self.auto_save_due && !self.wants_thumbnail {
+            self.auto_save_due = false;
+            self.auto_save(store);
         }
         let time = frame_time(self.frame);
         let Some((file, _)) = &mut self.file else {
@@ -2620,6 +2646,14 @@ impl<'a> Engine<'a> {
             }
             Stop::Wait(Wait::ScenarioEnd) => self.end_scenario()?,
             Stop::End => self.end = Some(End::Script),
+            // The PC's message 117, which shows a choice, asks for an auto save (`0x64b569` -> `0x651f20(0)` ->
+            // `0x652250`), taken on a later frame step once the `AutoSave` item is on (`0x61e170`; files-9, files-13).
+            Stop::Wait(Wait::Unanswered)
+                if self.run.mode == Mode::Play && self.config("AutoSave") == "TRUE" =>
+            {
+                self.auto_save_due = true;
+                self.wants_thumbnail = true;
+            }
             Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
         }
         Ok(())
