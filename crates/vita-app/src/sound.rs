@@ -28,6 +28,11 @@ const MIXER_PRIORITY: i32 = 64;
 const DECODE_PRIORITY: i32 = 120;
 /// Every file is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
 const CHUNK: u64 = 16 * 1024;
+/// A started file plays once this much is queued, a tenth of a second, and fills on to [`AHEAD`] from there. Holding it
+/// for a whole second started a track 551 ms late in the emulator (evidence frame-pace-16); a tenth decodes in about 6 ms on the Vita.
+const OPEN_AT: usize = RATE as usize / 10;
+/// The frames a playing channel is kept ahead by.
+const AHEAD: usize = RATE as usize;
 
 pub struct Sound {
     commands: mpsc::Sender<Audio>,
@@ -67,10 +72,12 @@ impl Sound {
         let (feeder, mut mixer) = audio::mixer(RATE, clips, audio::Volumes::PC);
         let meter = feeder.meter();
         let (commands, received) = mpsc::channel();
+        let grains_out = Arc::new(AtomicU32::new(0));
         let mut decoder = Decoder {
             vfs,
             feeder,
             streams: Vec::new(),
+            grains_out: Arc::clone(&grains_out),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
@@ -90,6 +97,7 @@ impl Sound {
             let mut grain = vec![0; GRAIN * 2];
             loop {
                 mixer.mix(&mut grain);
+                grains_out.fetch_add(1, Ordering::Relaxed);
                 if let Some(log_file) = &mut grains
                     && let Err(error) =
                         log_grain(log_file, mixed_frame.load(Ordering::Relaxed), &grain)
@@ -168,10 +176,21 @@ struct Stream {
     entry: Entry,
     read: u64,
     vorbis: codec::VorbisStream,
-    started: bool,
+    fill: Fill,
     playing: bool,
     /// Back to the first packet at the end: music always, an effect when the script asks.
     looping: bool,
+}
+
+/// How far a file's start has come.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    /// No packet queued yet.
+    Empty,
+    /// Started on its channel, held until [`OPEN_AT`] frames are queued.
+    Held,
+    /// The mixer plays it, or the file ended.
+    Open,
 }
 
 struct Decoder {
@@ -180,6 +199,8 @@ struct Decoder {
     /// At most one per channel: a new file on a channel replaces the one playing there. The two music streams
     /// trade channels when a track is set aside, so its fade decodes on and the new track reuses the other's tables.
     streams: Vec<Stream>,
+    /// Grains the mixer has output, so the log can say which grain a file opened at.
+    grains_out: Arc<AtomicU32>,
 }
 
 impl Decoder {
@@ -196,12 +217,23 @@ impl Decoder {
             }
             let vfs = &self.vfs;
             let feeder = &mut self.feeder;
-            for stream in self.streams.iter_mut().filter(|stream| stream.playing) {
-                stream.playing = feed(vfs, feeder, stream).unwrap_or_else(|error| {
-                    log(&format!("marie: sound {:?}: {error}", stream.channel));
-                    feeder.stop(stream.channel);
-                    false
-                });
+            // New files first open, each in turn, so one file's fill to a second delays no other file's start.
+            for target in [OPEN_AT, AHEAD] {
+                for stream in self.streams.iter_mut().filter(|stream| stream.playing) {
+                    let opened = stream.fill == Fill::Open;
+                    stream.playing = feed(vfs, feeder, stream, target).unwrap_or_else(|error| {
+                        log(&format!("marie: sound {:?}: {error}", stream.channel));
+                        feeder.stop(stream.channel);
+                        false
+                    });
+                    if stream.fill == Fill::Open && !opened {
+                        log(&format!(
+                            "marie: sound {:?} opens at grain {}",
+                            stream.channel,
+                            self.grains_out.load(Ordering::Relaxed)
+                        ));
+                    }
+                }
             }
         }
     }
@@ -305,7 +337,7 @@ impl Decoder {
                 stream.entry = entry;
                 stream.read = 0;
                 stream.vorbis.restart();
-                stream.started = false;
+                stream.fill = Fill::Empty;
                 stream.playing = true;
                 stream.looping = looping;
             }
@@ -314,7 +346,7 @@ impl Decoder {
                 entry,
                 read: 0,
                 vorbis: codec::VorbisStream::new(RATE),
-                started: false,
+                fill: Fill::Empty,
                 playing: true,
                 looping,
             }),
@@ -351,22 +383,27 @@ impl Decoder {
             self.feeder.fade(channel, 0.0, frames);
             return;
         };
-        if stream.started {
-            self.feeder.fade_out(channel, frames);
-            stream.playing = !self.feeder.closed(channel);
-        } else {
+        if stream.fill == Fill::Empty {
             self.feeder.stop(channel);
             stream.playing = false;
+        } else {
+            self.feeder.fade_out(channel, frames);
+            stream.playing = !self.feeder.closed(channel);
         }
     }
 }
 
-/// Decodes `stream` a packet at a time, reading a chunk whenever the decoder runs out of whole pages, until a second
-/// is queued, the ring has no room for a packet, or the file ends; false once it ended. The channel starts with its
-/// first packet and plays once the pass has queued what it could, so a file's start is no underrun.
-fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result<bool, String> {
+/// Decodes `stream` a packet at a time, reading a chunk whenever the decoder runs out of whole pages, until `target`
+/// frames are queued, the ring has no room for a packet, or the file ends; false once it ended. The channel starts
+/// with its first packet and plays once [`OPEN_AT`] frames are queued, so a file's start is no underrun.
+fn feed(
+    vfs: &Vfs<Archives>,
+    feeder: &mut Feeder,
+    stream: &mut Stream,
+    target: usize,
+) -> Result<bool, String> {
     let size = u64::from(stream.entry.size);
-    while feeder.queued(stream.channel) < RATE as usize
+    while feeder.queued(stream.channel) < target
         && feeder.free(stream.channel) >= codec::MAX_PACKET_FRAMES
     {
         let (format, samples) = match stream
@@ -388,6 +425,7 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
                     ));
                 }
                 feeder.end(stream.channel);
+                stream.fill = Fill::Open;
                 return Ok(false);
             }
             Decoded::Starved if stream.read < size => {
@@ -396,9 +434,9 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
             }
             Decoded::Starved => return Err("the file ends mid-packet".to_owned()),
         };
-        if !stream.started {
+        if stream.fill == Fill::Empty {
             feeder.start(stream.channel);
-            stream.started = true;
+            stream.fill = Fill::Held;
         }
         feeder
             .push(stream.channel, format, samples)
@@ -408,6 +446,7 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
         }
     }
     feeder.play(stream.channel);
+    stream.fill = Fill::Open;
     Ok(true)
 }
 
