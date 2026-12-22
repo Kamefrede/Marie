@@ -89,7 +89,7 @@ const SLOT_LEAVE_MS: u32 = 350;
 /// [`VOICE_CUT_MS`]. A constant until the Config screen is built.
 const VOICE_CUT: bool = true;
 /// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
-/// (script-fixes-34 run 1, `voice-1.txt`: 4 of 4 clicks over a voice).
+/// (script-fixes-34 run 1, `voice-1.txt`: 4 fades, each on a click, none without one).
 const VOICE_CUT_MS: u32 = 300;
 
 /// The time of frame `frame`.

@@ -645,7 +645,7 @@ fn a_sound_loop_and_a_misspelt_fadetime_play_the_track_as_without_them() {
 }
 
 /// Config's `VoiceCut`, on by default: the reader's click that ends a key wait fades the voice out over 300 ms, as the
-/// PC does (script-fixes-34 run 1: 4 of 4 clicks over a voice), and the voice plays on until then.
+/// PC does (script-fixes-34 run 1: 4 fades, each on a click), and the voice plays on until then.
 #[test]
 fn a_click_that_ends_a_key_wait_fades_the_voice_out_over_300_ms() {
     let exec = exec();
