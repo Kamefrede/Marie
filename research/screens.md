@@ -477,3 +477,61 @@ is deleted. Places are SVG px (`scale(0.8)`) unless marked logical.
 **Sounds.** Hovering slot 1 (57358.7) plays nothing. The only sound on the screen in this run is the comment box's Escape
 (`cancel.ogg`, 65386.9). The right click that closes the screen plays none. Sounds on key focus moves and the page buttons:
 **untested**.
+
+## A load from the menu, the slot file's head, and skip (screens-10, Wine runs at clock 1, draw list on)
+
+Evidence: `~/.cache/marie/evidence/screens-10/` (`report.md`, `load-events.txt`, `load-after.txt`, `skip-events.txt`,
+`scripts/plan-*.txt`, `scripts/pages.py`). One test a run. The load run used the save tree of a save run (Return on the menu =
+Save, slot 1, Escape in the comment box), so it loaded that run's `Save 1.DFXSave`. Times are each run's trace ms.
+
+**A load (load run).** The plan's Return 13 s after the page wait landed after the load and turned the restored page; the
+facts below end before it.
+
+| Step | What the PC does | Trace (load run) |
+|---|---|---|
+| Click on the menu's Load (pointer moved 400 ms before) | **no sound**; `hideFrame`, the 300 ms expo close (curve `0x63f860`), `App_EndModal 1028`, `openDialog: load` on the modal loop's end | 27887.1-28256.9 |
+| The Load screen builds | `setFocus 0 FILELIST` 952 ms after `openDialog`; the same 1000 ms `0x63f190` pulse pairs as the Save screen, every ~2 s | 28256.9-29255.1 |
+| Pointer onto slot 1 | the hover tween, 300 ms `0x63f860`, as on the Save screen | 34496.9 |
+| Click on the filled slot 1 | **no yes/no box and no sound**: a 500 ms `0x63f860` tween and `begin fade out 500` 17 ms after the click; `App_EndModal 0` 555 ms after it | 34988.1-35543.1 |
+| `loadgame` | 656 ms after the click: the file is read, `GlobalLoad(1):8264`, then the flags, then the VM state (`read 'SPST' 8272, 2974`) | 35643.7-35684.2 |
+| What the screen shows | from the load's first frame (2083) to frame 2158: **nothing but the clear** (0 quads, one `dpup`); an object `0x414c630` fades its elements 4 and 5 out (alpha 0.22/0.32 at 35687.9 to 0.014/0.020 at 35808.1) | frames 2083-2158 |
+| The story stands again | frame 2159 draws picture, window and text together (31 quads): **1,189 ms after the slot click**. No music or voice starts on the load itself: the saved page had none playing; the first music (`bgm/25`, `ds_play` at 39055.2) follows the next page's turn | 36177.5 |
+
+So the PC's load from a slot is: click, 500 ms fade out, a black gap while the file loads (under Wine ~530 ms), then the
+whole page at once, with no fade in seen in the draw list. The order "music, picture, window, text" could not be told apart
+on this page (no music; picture, window and text share frame 2159). The `begin fade out` alpha per frame: **unread**.
+
+**The slot file (static, `Save 1.DFXSave` of the save run, 116,624 B).** Little-endian.
+
+| Offset | Length | Holds |
+|---|---|---|
+| 0x0000 | 4 | `RGMH` |
+| 0x0004 | 4 | version, 1 |
+| 0x0008 | 4 | offset of the state block, 8232 (`0x2028`): the head is fixed size |
+| 0x000c | 4 | the state block's length, 5938 |
+| 0x0010 | 4 | 0 (purpose **unread**; the comment was empty) |
+| 0x0014 | 4 | the thumbnail's length, 102,454 |
+| 0x0024 | 60 | the game's title, UTF-16, NUL-ended; zeros after it |
+| 0x0828 | 14 | the slot's label, UTF-16 `Save 1` with its NUL (no comment was typed: whether a comment goes here or beside it is **unread**) |
+| 0x2028 | 5938 | the state: `ROU1`, version 4, `MALIESYSTEM`, an `SPST` block of 2974 B (the VM's, per the load's log) |
+| 0x3b5a | 102,454 | the thumbnail: a whole Windows **BMP**, 54 B header, **213×160, 24-bit**, bottom-up, rows padded to 640 B |
+
+8232 + 5938 + 102,454 = 116,624: nothing follows. **No date in the file**: no SYSTEMTIME year, Unix time or FILETIME near the
+run's clock in the first 14,170 B. The Save and Load screens look up each slot with `FindFirstFileW` (107 `Save <n>`, 24
+`Quick Save <n>`, 18 `Auto Save <n>` lookups in the save run), whose result carries the file's write time, so the slot's date
+is most likely the file's own time (static address: **unread**). The thumbnail is 213×160 stored and drawn 197×111 px in the
+slot (screens-9). `Auto Save <n>.DFXSave` is a third slot kind.
+
+**Skip from the menu (skip run, fresh save tree, so every page unread).**
+
+| Step | What the PC does | Trace (skip run) |
+|---|---|---|
+| Pointer onto skip (596,30 logical) | `OVER` at once | 28101.2 |
+| Click | **no sound**; `hideFrame`, the 300 ms expo close, `App_EndModal 1022`, then `systemvoice.csv` opened | 28499.5-28886.2 |
+| The next 29 s | **nothing moves**: no page turn, no `text_page`, every frame 31 quads to the run's end (58001) | frames to 58001 |
+
+With the default config, skip on an unread page does nothing: it does not even turn the page it starts on. Skip over read
+pages (its time a page, fades, movies, voices) needs a save tree with read marks: **not run**.
+
+Menu codes so far: save 1029, load 1028, qsave 1020, skip 1022, backlog 1002, config 1030, Escape 2, `close_btn` 10014.
+Button sounds: load and skip play none (as backlog), against `ok.ogg` for qsave, config and save.
