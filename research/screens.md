@@ -660,7 +660,7 @@ pointer moved 400 ms before; nothing after). Times are the trace's ms.
 | Click on config | `ok.ogg`, `App_EndModal 1030` 344 ms after the click | 29075.7-29419.7 |
 | Build | `openDialog: config` 27 ms later; `config/config.svg` opened twice | 29447.0-29456.4 |
 | Ready | `setFocus 5028 SVGButton`, 5.9 s after `openDialog` under Wine | 35395.6 |
-| Settings file | the exe names `maliecfg.ini` in the save tree's `appdata/light/<title>/` at start; after an unchanged Config visit the tree holds no such file (only `global.dat`, `cgmode.dat`), so the file is written on a change or on exit, and a new player runs on built-in defaults: **which** is unread | 434.3 |
+| Settings file | the exe names `maliecfg.ini` in the save tree's `appdata/light/<title>/` at start, but the Config items live in the registry, `HKEY_CURRENT_USER\Software\light\<title>` (script-fixes-33, "Config's items, keys and defaults"); `maliecfg.ini` carries only `[DIRECT3D]` and `FPS` | 434.3 |
 
 Each page's elements, places, defaults and sounds, and which change applies at once: **not measured**. The backlog's second
 run (keys gated on `setFocus 4007`) never opened the backlog: its menu click at the ninth segment wait met no menu (inputs at
@@ -706,7 +706,11 @@ How the loader reads (`0x62ace0`, logs `Config: load`): every key is looked up i
 (`0x62b700`) is true when its value equals `TRUE`, else the default; an int key (`0x62b790`) is `_wtoi` of its value, else the default; a
 colour key (`0x62b750`) is parsed by `0x65f050`. Some defaults come from `malie.ini [SYSTEM]` first (`0x639fb0` int, `0x639fd0` string)
 and fall back to a constant. A key absent from the store takes the default, so the "new player" column is what a fresh install runs on,
-given `malie.ini` as shipped. The store is saved as `maliecfg.ini` (screens-11); the saver: `i saveConfig` at `0x766928`, **unread**.
+given `malie.ini` as shipped. The store is the registry, not a file: its lookup `0x699fe0` opens `HKEY_CURRENT_USER`
+(`push 0x80000001`, `0x699fe9`) under the key `Software\light\<title>`, where a Wine run's `user.reg` also holds the exe's `InstallDir`
+and `SaveDataCode`; values are strings, so `SkipMode` = `all` and `SkipSpeedHigh` = `TRUE` go in as `REG_SZ` (script-fixes-33).
+`maliecfg.ini` (path set by `0x50a8f0`) holds only the profile keys read through `0x50a6a0`-`0x50a6e0`: `[DIRECT3D]` and `FPS`.
+The saver: `i saveConfig` at `0x766928`, **unread**.
 
 **Game page (`game.svg`)**, eight two-value options, each a pair of `ui:button`s 238×55:
 
