@@ -275,6 +275,10 @@ round; never feed a run's own output file back as its input in the same command.
 
 Exit 1 means differences were found. The header gives the frames compared, the anchors (shared script calls, as
 `label@PC ms/marie ms`) and the time gap to marie's record (0 at the fixpoint; a large max means a record is missing).
+The anchors are script calls, dialog calls, sweep starts, window fades and the `<ef>`, `<layer>` and `<shake>` tags; a
+tag pairs by all its attributes, so the PC's `<layer>` tags a `<char>` or `<cg>` makes pair with nothing. Each tag's tween
+keeps its time since its own tag: the PC's decode hold on a `<layer>` (151 ms in re_9_9_f) and its late end of a `<wait>`
+(4 ms before r_6_6_i's `<shake>`) are machine time, not behaviour (layer-camera-11).
 Then two lists, each line `marie ms first..last xN: [label] finding`:
 
 - "difference spans": ordinary differences. `only in marie` or `only on the PC` is a quad on one side; `fill A vs PC B:

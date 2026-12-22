@@ -10,8 +10,9 @@
 //!
 //! Frames align by engine ms. The PC's clock starts at an arbitrary value, so with `--trace <marie trace.jsonl>` the
 //! two runs are anchored on the script calls both made (the PC recorder's `script_call` and its
-//! `svgScript_callFunction` log lines, its `setFocus <n> <layer>` log line as a dialog opens, its `<ef>` tags and each
-//! mask sweep's start (`mask_tick`'s `start`); marie's `call`, `dialog_call`, `ef` tags and `sweep` starts; matched as a longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
+//! `svgScript_callFunction` log lines, its `setFocus <n> <layer>` log line as a dialog opens, its `<ef>`, `<layer>` and
+//! `<shake>` tags and each mask sweep's start (`mask_tick`'s `start`); marie's `call`, `dialog_call`, those tags and `sweep`
+//! starts; matched as a longest common subsequence by name): a PC frame keeps its distance from the latest anchor at or before it, and its
 //! findings are keyed by marie's label at that anchor. Without a trace both sides are anchored at their first frame
 //! that draws a quad; `--offset-ms` gives the marie ms that matches the PC's first `dl_frame` instead. Each PC frame is
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
@@ -197,9 +198,12 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
                 || line.contains("\"text_speed\"")
                 || line.contains(DIALOG_CALL)
                 || line.contains(DIALOG_OPEN)
-                || line.contains(EF_TAG)
                 || line.contains(RESOURCE_WAIT)
-                || (line.contains("\"tag\"") && line.contains(TAG_SRC))
+                || (line.contains("\"tag\"")
+                    && (line.contains(TAG_SRC)
+                        || ANCHOR_TAGS
+                            .iter()
+                            .any(|tag| line.contains(&format!("<{tag} ")))))
                 || line.contains("\"mask_tick\"")
                 || line.contains("\"label_jump\"")
         })
@@ -211,8 +215,11 @@ fn read_lines(path: &Path) -> Result<Vec<Value>, String> {
 const DIALOG_CALL: &str = "svgScript_callFunction ";
 /// The PC's log line as a dialog opens and takes the focus (`setFocus NULL` is its close), followed by the focus.
 const DIALOG_OPEN: &str = "setFocus ";
-/// The start of the PC's `<ef>` tag text, followed by the effect's name.
-const EF_TAG: &str = "<ef src='";
+/// The tags that anchor ([`tag_call`]): `<ef>`, and the tags that start a picture's tweens at their own time. The PC can
+/// hold the script on a `<layer>` tag while it decodes the picture under Wine (layer-camera-9: 151 ms in a scene), load
+/// time, not behaviour, and ends a `<wait>` on its next frame (layer-camera-11: a `<shake>` 4-5 ms after marie's), its
+/// frame grain: a tween keeps its time since its own tag on each side.
+const ANCHOR_TAGS: [&str; 3] = ["ef", "layer", "shake"];
 /// The PC's log line as a script call waits for its resource cache: `_ms_message` waits for the page's text textures,
 /// made on a loader thread while frames go on. Load time under Wine is not behaviour: marie makes them at once, so its
 /// `_ms_message` and `_ms_out` are at one time (window-fade-14: the PC's 10 frames of `ResourceCache_wait 21` at
@@ -466,14 +473,41 @@ fn resource_wait(event: &Value) -> bool {
         .is_some_and(|text| text.starts_with(RESOURCE_WAIT))
 }
 
-/// A PC `<ef src='effectN'>` tag as the call name marie's `ef` tag reads as. The recorder logs each tag twice (its
-/// `native` and its `log` source); only the `log` one is taken.
-fn ef_tag(event: &Value) -> Option<String> {
-    let src = event["text"]
+/// A PC tag of [`ANCHOR_TAGS`] as its call name ([`tag_call`]). The recorder logs each tag twice (its `native` and its
+/// `log` source); only the `log` one is taken.
+fn pc_tag(event: &Value) -> Option<String> {
+    let text = event["text"]
         .as_str()?
-        .strip_prefix(EF_TAG)?
-        .strip_suffix("'>")?;
-    Some(format!("<ef {src}>"))
+        .strip_prefix('<')?
+        .strip_suffix('>')?;
+    let (name, attrs) = text.split_once(' ')?;
+    let attrs = attrs
+        .split("' ")
+        .map(|pair| {
+            let (key, value) = pair.split_once("='")?;
+            Some((key, value.trim_end_matches('\'')))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    tag_call(name, attrs)
+}
+
+/// A tag of [`ANCHOR_TAGS`] as the call name both sides give it: `<ef effectN>` by its effect, the others by all their
+/// attributes, sorted. The PC's `<layer>` tags a `<char>` or `<cg>` makes carry attributes no script `<layer>` writes,
+/// so they pair with nothing.
+fn tag_call<'a>(name: &str, mut attrs: Vec<(&'a str, &'a str)>) -> Option<String> {
+    if !ANCHOR_TAGS.contains(&name) {
+        return None;
+    }
+    if name == "ef" {
+        let (_, src) = attrs.iter().find(|(key, _)| *key == "src")?;
+        return Some(format!("<ef {src}>"));
+    }
+    attrs.sort_unstable();
+    let attrs: Vec<String> = attrs
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    Some(format!("<{name} {}>", attrs.join(" ")))
 }
 
 /// The picture a PC `<layer>` tag native is loading, by its `src`. The PC presents frames inside the native while it
@@ -780,7 +814,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
             }
             Some("tag") if event["source"] == "native" => calls.restart_pictures(),
             Some("tag") if event["source"] == "log" => {
-                if let Some(name) = ef_tag(&event) {
+                if let Some(name) = pc_tag(&event) {
                     calls.call(name);
                 }
             }
@@ -1783,7 +1817,7 @@ struct Anchor {
 /// One of marie's calls: name, engine time in us, the label entered last before it.
 type MarieCall = (String, i64, String);
 
-/// Marie's run from its `trace.jsonl`: where it starts (the header's `start`), and its script calls and `<ef>` tags:
+/// Marie's run from its `trace.jsonl`: where it starts (the header's `start`), and its script calls and anchoring tags:
 /// name, engine time in us, and the last label entered before the call. The time is the call's `start_us`, the PC step
 /// it models, else its frame's exact time: the trace's `t` is cut to a whole ms.
 ///
@@ -1813,9 +1847,6 @@ fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
                 continue;
             }
             Some("call" | "dialog_call") => name,
-            Some("tag") if name == "ef" => {
-                format!("<ef {}>", event["attrs"]["src"].as_str().unwrap_or(""))
-            }
             Some("tag") if name == "msgframe" => {
                 if matches!(
                     event["attrs"]["visibility"].as_str(),
@@ -1824,6 +1855,18 @@ fn read_marie_calls(path: &Path) -> Result<(String, Vec<MarieCall>), String> {
                     held_from = Some(calls.len());
                 }
                 continue;
+            }
+            Some("tag") => {
+                let attrs = event["attrs"].as_object().map_or_else(Vec::new, |attrs| {
+                    attrs
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.as_str().unwrap_or("")))
+                        .collect()
+                });
+                let Some(call) = tag_call(&name, attrs) else {
+                    continue;
+                };
+                call
             }
             Some(kind @ ("sweep" | "window")) => {
                 let us = event["start_us"].as_i64().unwrap_or(0);
@@ -3736,6 +3779,72 @@ mod tests {
                 (0, 0, "main".to_owned()),
                 (1, 2_500_000, "main".to_owned()),
                 (2, 2_600_000, "main".to_owned())
+            ]
+        );
+    }
+
+    /// A `<layer>` tag anchors its tween at its own time on each side: the PC holds the script 150 ms on the first tag
+    /// while it decodes the picture, marie runs both in one frame, and the frames after the second keep their time
+    /// since it. The PC's `<layer>` a `<char>` makes pairs with nothing.
+    #[test]
+    fn layer_tags_anchor_their_tweens() {
+        let pc = write(
+            "pc-layer.jsonl",
+            &[
+                r#"{"ev":"script_call","name":"run"}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                r#"{"ev":"tag","source":"log","text":"<layer parent='chara' type='char' id='ke' char-src='ke a' wipe-src='' opacity='1'>"}"#,
+                r#"{"ev":"tag","source":"native","text":"<layer id='03' scale='5' src='75_d'>"}"#,
+                r#"{"ev":"tag","source":"log","text":"<layer id='03' scale='5' src='75_d'>"}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":5150}"#,
+                r#"{"ev":"tag","source":"log","text":"<layer id='03' scale='1' time='150ms'>"}"#,
+                r#"{"ev":"tween_build","ms":5160}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":5160}"#,
+                r#"{"ev":"dl_frame","frame":4,"ms":5260}"#,
+            ],
+        );
+        let marie = write(
+            "marie-layer.jsonl",
+            &[
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":2000,"quads":0}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":2100,"quads":0}"#,
+            ],
+        );
+        let trace = write(
+            "trace-layer.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":2000,"f":60,"k":"tag","name":"layer","attrs":{"src":"75_d","id":"03","scale":"5"}}"#,
+                r#"{"seq":3,"t":2000,"f":60,"k":"tag","name":"layer","attrs":{"id":"03","time":"150ms","scale":"1"}}"#,
+            ],
+        );
+        let Loaded {
+            pc: pc_frames,
+            marie: marie_frames,
+            anchors,
+        } = load(&pc, &marie, Some(&trace), false).unwrap_or_default();
+        assert_eq!(
+            anchors
+                .iter()
+                .map(|anchor| (anchor.pc_us, anchor.marie_us))
+                .collect::<Vec<_>>(),
+            [
+                (5_000_000, 0),
+                (5_100_000, 2_000_000),
+                (5_160_000, 2_000_000)
+            ]
+        );
+        let pairs = aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default();
+        assert_eq!(
+            pairs,
+            [
+                (0, 0, "main".to_owned()),
+                (3, 2_000_000, "main".to_owned()),
+                (4, 2_100_000, "main".to_owned())
             ]
         );
     }
