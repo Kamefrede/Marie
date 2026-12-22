@@ -1092,6 +1092,7 @@ impl<'a> Engine<'a> {
                         .and_then(|enabled| enabled.get(focus).copied())
                 });
                 if let Some(picked) = picked {
+                    self.play(Audio::System(SystemSe::Ok), sink);
                     self.answer(picked, sink)?;
                 }
             }

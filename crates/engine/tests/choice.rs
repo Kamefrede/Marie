@@ -177,11 +177,11 @@ fn a_disabled_option_or_no_open_choice_is_refused() {
     assert_eq!(log.0, ["choice 2 of 3", "tag two"]);
 }
 
-/// The choice's screen sounds as on the PC (choice-4 run 1): focus on each key move, mouseover when the pointer
-/// enters an option, ok on a clicked pick. A move within an option or off them, Return's pick, and a restored pick
-/// play nothing.
+/// The choice's screen sounds as on the PC (choice-4 run 1, title-music run 1): focus on each key move, mouseover
+/// when the pointer enters an option, ok on a pick by click or Return. A move within an option or off them, Return
+/// with no option focused, and a restored pick play nothing.
 #[test]
-fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_click() {
+fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     let exec = exec();
     let point = |option: usize| {
         (0..544)
@@ -219,11 +219,14 @@ fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_click() 
     assert_eq!(engine.choice(), None, "the click picked");
 
     let mut engine = open();
+    engine.input(Input::Confirm, &mut Log::default()).unwrap();
+    assert!(engine.choice().is_some(), "Return with no option focused");
+    assert_eq!(sounds(&mut engine), [], "Return with no option focused");
     engine.input(Input::Forward, &mut Log::default()).unwrap();
     sounds(&mut engine);
     engine.input(Input::Confirm, &mut Log::default()).unwrap();
     assert_eq!(engine.choice(), None, "Return picked");
-    assert_eq!(sounds(&mut engine), [], "Return's pick");
+    assert_eq!(sounds(&mut engine), system(SystemSe::Ok), "Return's pick");
 
     let mut engine = open();
     engine.answer(1, &mut Log::default()).unwrap();
