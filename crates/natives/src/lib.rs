@@ -109,7 +109,7 @@ pub enum Command {
     Movie { src: String },
     /// `<layer>`: story layer `id` takes picture `src` if given, and tweens to the given values over `ms`.
     /// Positions are in the 800x600 picture page: page point `center` is drawn at `position`, scaled by `scale`
-    /// about it. `ease_out` is the tag's `accel='-1'`: the tweens slow towards their end instead of running linearly.
+    /// about it. `accel` is the tag's: -1 slows the tweens towards their end, 1 starts them slow, 0 runs them linearly.
     Layer {
         parent: Option<String>,
         id: String,
@@ -119,7 +119,7 @@ pub enum Command {
         scale: Option<f32>,
         opacity: Option<f32>,
         ms: u32,
-        ease_out: bool,
+        accel: i8,
     },
     /// `<char>`: character `name` shows `expression` in `dress` (none: the dress it wears) at page x `place` (none:
     /// where it stands), cross-fading over `ms`. The script does not wait for it.
@@ -595,12 +595,13 @@ impl<'a> Natives<'a> {
             }
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
-        let ease_out = match tag::attr(attrs, "accel").map(str::trim) {
-            None => false,
-            Some("-1") => true,
+        let accel = match tag::attr(attrs, "accel").map(str::trim) {
+            None => 0,
+            Some("-1") => -1,
+            Some("1") => 1,
             Some(other) => {
                 self.count(Unknown::Tag(format!("layer accel={other}")), sink);
-                false
+                0
             }
         };
         self.commands.push(Command::Layer {
@@ -615,7 +616,7 @@ impl<'a> Natives<'a> {
             opacity: number("opacity"),
             // The layer handler reads `time` through the seconds reader `<wait>` uses (`0x655dd0` at `0x659a43`).
             ms: tag::attr(attrs, "time").map_or(0, tag::seconds),
-            ease_out,
+            accel,
         });
     }
 

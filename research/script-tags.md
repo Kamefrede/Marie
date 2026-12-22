@@ -19,7 +19,7 @@ not what the value does, unless the column says so.
 | 5 | `cg wipe` (`circle1`, `circle2`, `shade`) | 3 | `0x64e66a`, inside the `<cg>` time reader `0x64e610` | silently ignored | an even fade where the PC wipes | 85 |
 | 6 | `layer char-src` | 10 | `0x659dd5`, `0x659f14` (layer handler) | counted, layer drawn without it | a character drawn as a story layer is missing | 86 |
 | 7 | `layer mask-src` | 3 | `0x659519`, `0x659827`, `0x659b23` | counted, the layer fades evenly | an even fade where the PC masks | 86 |
-| 8 | `layer accel=1` | 48 of 221 `accel` (173 are `-1`) | `0x6577b9`, `0x65d9ca` | counted, the tween runs linearly | tween speed curve differs | 87 |
+| 8 | `layer accel=1` | 48 of 221 `accel` (173 are `-1`) | `0x6577b9`, `0x65d9ca` | fixed (script-fixes-2): easeInSine, the transition the accel reader `0x6577b0` maps 1 to (id 0x1f in the name table `0x51cbf0`) | none now | 87 |
 | 9 | `se loop=true` | 1 | `0x6264e5` in the play call `0x6264c0` the `<se>` handler uses | silently ignored | an effect plays once where the PC loops it | 88 |
 | 10 | `layerwait id` / `parent` | 6 / 1 | `0x65a115`, `0x65a18e` (dispatch `0x6591a5`) | ignored: waits for every running tween | the script resumes later than the PC | 89 |
 | 11 | `scene caption` | 13 | `0x64cef4`, then `0x648730`, which opens `scene.dat` (`0x76891c`) | whole tag counted, not taken | unknown: `scene.dat` suggests the Extra scene list | 90 |

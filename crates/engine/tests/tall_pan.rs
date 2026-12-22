@@ -63,6 +63,13 @@ const EASED_PAN: [&str; 3] = [
     "<layerwait>",
 ];
 
+/// The same pan with `accel='1'`, which the PC reads as easeInSine (`0x6577b0` maps 1 to transition 0x1f).
+const EASED_IN_PAN: [&str; 3] = [
+    "<layer id='01' src='01_a' position='0,-600' scale='1'>",
+    "<layer id='01' position='0,0' accel='1' time='2000ms'>",
+    "<layerwait>",
+];
+
 fn exec(tags: &[&str]) -> Exec {
     let mut data = Vec::new();
     let mut code = Vec::new();
@@ -167,6 +174,30 @@ fn an_accel_minus_one_pan_slows_towards_its_end_as_the_pc_does() {
     );
     // Frame 30 is 1 s, half of 2 s: easeOutSine has covered sin(pi/4) of the way, where linear covers half.
     let left = 600.0 * (1.0 - core::f32::consts::FRAC_PI_4.sin());
+    let [top, _] = span(&frames[30]);
+    assert!(
+        (top - 1.2f32.mul_add(-left, PAGE_TOP)).abs() < 1e-2,
+        "halfway: top {top}"
+    );
+    let [top, _] = span(frames.last().unwrap());
+    assert!((top - PAGE_TOP).abs() < 1e-3, "ends top-first: top {top}");
+}
+
+#[test]
+fn an_accel_one_pan_starts_slow_as_the_pc_does() {
+    let exec = exec(&EASED_IN_PAN);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+
+    let frames: Vec<gfx::DrawList> = std::iter::from_fn(|| {
+        engine
+            .end
+            .is_none()
+            .then(|| engine.step(&mut Quiet, &mut Tall).unwrap())
+    })
+    .collect();
+
+    // Frame 30 is 1 s, half of 2 s: easeInSine has covered 1 - cos(pi/4) of the way, where linear covers half.
+    let left = 600.0 * core::f32::consts::FRAC_PI_4.cos();
     let [top, _] = span(&frames[30]);
     assert!(
         (top - 1.2f32.mul_add(-left, PAGE_TOP)).abs() < 1e-2,

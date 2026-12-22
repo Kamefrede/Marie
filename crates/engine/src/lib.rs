@@ -1870,15 +1870,17 @@ impl<'a> Engine<'a> {
             scale,
             opacity,
             ms,
-            ease_out,
+            accel,
         } = command
         else {
             return true;
         };
-        let ease = if *ease_out {
-            Ease::OutSine
-        } else {
-            Ease::Linear
+        // The PC's accel reader (`0x6577b0`) maps -1 to transition 0x20 and 1 to 0x1f, which its transition-name
+        // table (`0x51cbf0`) names easeOutSine and easeInSine.
+        let ease = match accel {
+            -1 => Ease::OutSine,
+            1 => Ease::InSine,
+            _ => Ease::Linear,
         };
         let shown = match src.as_deref().map(|src| story_source(src, time, pictures)) {
             Some(Ok(Some(shown))) => Some(shown),
