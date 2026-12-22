@@ -307,3 +307,23 @@ or the caller (`title.nut`'s `openDialog("end")`); where exactly is **unread**. 
 (`exe+0x3181d8`, beside `FILELIST`'s strings), `mb_input` (`0x31819c`), `mb_yes` (`0x3184fc`); `systemvoice` (`0x31abe4`) and its
 `sound#systemvoice_yes_opt`/`_no_opt` (`0x323930`, `0x323964`) say a box can speak its prompt when that option is on. The full list of
 prompts: **unread**.
+
+## The menu (screens-7, one Wine run, r_6_6_i, clock 1, draw list on): partial
+
+Evidence: `~/.cache/marie/evidence/screens-7/` (`report.md`, `menu-events.txt`, `menu-key.txt`, `scripts/plan-menu.txt`).
+Times are the trace's ms. A key's `input` event is logged at its release (100 ms hold), so the press is 100 ms before it.
+The trace (75 MB) is deleted; the draw list was not read, so the fade's alpha per frame is **unread**.
+
+| Event | What the PC does | Trace |
+|---|---|---|
+| Open (right click at a page wait) | `openDialog: menu` 70 ms after the click, `check.ogg` (kind 3) at once, then `menu.svg` and `frame` + ten `*_o` pictures read (~250 ms), 11 buttons bound to `0x578870`, then one 300 ms tween, curve `0x640080`, then `GETFOCUS` and `focus.ogg` | 27793.2-28049.7 |
+| Focus at open | `setFocus 10000 SVGButton` after a `Button3D` focus 0; which button holds it: **unread** (the draw list says) | 28049.7 |
+| Hover | `OVER`/`OUT` logged, **no sound** (unlike the yes/no box's `mouseover.ogg`) | 29341.6-30093.9 |
+| Right, Left, Tab | each moves the focus (`focus : <widget>`) and plays `focus.ogg` (kind 3), ~70 ms after the press | 31198.5, 31785.1, 32376.6, 32930.0 |
+| Escape (sent to `ImageWnd`) | closes: `check.ogg`, `hideFrame`, a 300 ms tween curve `0x63f860`, `App_EndModal 2` 355 ms later | 33542.3-33901.2 |
+| Click on qsave | `check.ogg`, `hideFrame`, the same 300 ms close, `App_EndModal 10014` (the code a left click on empty space gave in screens-4); no save file logged: **unproven** whether qsave ran | 43940.4-44370.8 |
+| Click on backlog | no sound, `hideFrame`, 300 ms close, `App_EndModal 1002` (`0x3ea`), then `openDialog: backlog` 242 ms later; the backlog reads `config\tab_*` pictures (it is a Config page) | 50228.0-50830.4 |
+
+Sounds on this menu: `check.ogg` opens and closes it, `focus.ogg` moves the focus, the backlog button closes it silently.
+A left click with no menu open, at 35428.9, turned the page, so the plan's voice click (38929.5) met no menu: voice, skip and
+auto clicks are **untested**, as are Return on the menu and Escape inside the backlog (sent, results unread).
