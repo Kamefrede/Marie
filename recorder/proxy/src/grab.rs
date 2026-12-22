@@ -3,7 +3,7 @@
 //! `MARIE_RECORDER_GRAB` picks the Presents: `mask` grabs every frame in which the mask update (`mask.rs`) ran, and
 //! `<first>-<last>` grabs that range of frame numbers (Presents so far, as every event's `frame`), and `filter:<n>` grabs
 //! `n` frames from the first load of a filtered picture (`name.dzi@filter`, `drawlist/texture.rs`), whose frame number
-//! moves from run to run. Each grab copies the
+//! moves from run to run, and `shade:<n>` grabs `n` frames from the first `<cg wipe='shade'>` tag. Each grab copies the
 //! back buffer before `Present` (`GetRenderTargetData` into one system-memory surface) and writes it as a binary PPM
 //! `frame-<n>.ppm` under `MARIE_RECORDER_GRAB_DIR`, then logs a `grab` event with its result.
 #![allow(unsafe_code)]
@@ -50,6 +50,7 @@ enum Pick {
     Mask,
     Frames(u32, u32),
     Filtered(u32),
+    Shade(u32),
 }
 
 static PICK: OnceLock<Option<Pick>> = OnceLock::new();
@@ -60,12 +61,17 @@ static MASK_TICKED: AtomicBool = AtomicBool::new(false);
 static SURFACE: AtomicUsize = AtomicUsize::new(0);
 /// The frame of the first filtered picture's load, 0 before it.
 static FILTERED_FROM: AtomicU32 = AtomicU32::new(0);
+/// The frame of the first shade tag, 0 before it.
+static SHADE_FROM: AtomicU32 = AtomicU32::new(0);
 
 fn pick() -> Option<&'static Pick> {
     PICK.get_or_init(|| {
         let value = std::env::var("MARIE_RECORDER_GRAB").ok()?;
         if value == "mask" {
             return Some(Pick::Mask);
+        }
+        if let Some(count) = value.strip_prefix("shade:") {
+            return Some(Pick::Shade(count.parse().ok()?));
         }
         if let Some(count) = value.strip_prefix("filter:") {
             return Some(Pick::Filtered(count.parse().ok()?));
@@ -86,6 +92,13 @@ pub fn filtered_loaded(frame: u32) {
     let _ = FILTERED_FROM.compare_exchange(0, frame.max(1), Ordering::Relaxed, Ordering::Relaxed);
 }
 
+/// The script ran tag `text` in `frame`.
+pub fn tag_ran(text: &str, frame: u32) {
+    if text.contains("wipe='shade'") {
+        let _ = SHADE_FROM.compare_exchange(0, frame.max(1), Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
 /// Before `Present` on `device`: grabs the back buffer when this frame is picked.
 pub fn before_present(device: *mut c_void) {
     let ticked = MASK_TICKED.swap(false, Ordering::Relaxed);
@@ -96,6 +109,10 @@ pub fn before_present(device: *mut c_void) {
         Some(Pick::Frames(first, last)) => (*first..=*last).contains(&frame),
         Some(Pick::Filtered(count)) => {
             let from = FILTERED_FROM.load(Ordering::Relaxed);
+            from != 0 && (from..from + count).contains(&frame)
+        }
+        Some(Pick::Shade(count)) => {
+            let from = SHADE_FROM.load(Ordering::Relaxed);
             from != 0 && (from..from + count).contains(&frame)
         }
     };

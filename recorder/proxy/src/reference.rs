@@ -191,9 +191,11 @@ extern "C" fn dispatch_hook(functions: u32, id: u32, args: *const u32, count: u3
     ));
     // SAFETY: a non-null entry's fourth word is the native's address.
     if !entry.is_null() && unsafe { entry.add(3).read() } as usize == at(TAG_NATIVE) {
+        let text = tag_text(args, count);
+        crate::grab::tag_ran(&text, crate::reveal::frames());
         trace::event(&format!(
             "\"ev\":\"tag\",\"source\":\"native\",\"text\":{}",
-            trace::string(&tag_text(args, count))
+            trace::string(&text)
         ));
     }
     if name == SEND_MESSAGE
