@@ -115,6 +115,57 @@ pub const fn pace(frame: u64, elapsed: Micros) -> Pace {
     }
 }
 
+/// A device's frame clock: frame N comes due N/30 s after the clock's frame 0, on a device clock in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    /// The device time of frame 0.
+    origin: Micros,
+    next: u64,
+    /// The device time the last frame's wait ended: its work starts there.
+    woke: Micros,
+}
+
+/// The most device time a frame's unmeasured work (text, submit, the display's wait, logs) takes.
+///
+/// A longer jump of the clock between two frames that the frame's measured work does not explain is a suspend the clock
+/// counted.
+pub const SUSPEND: Micros = 1_000_000;
+
+impl Clock {
+    /// A clock at `frame`'s time at device time `now`: a save's frame starts it there.
+    #[must_use]
+    pub const fn start(frame: u64, now: Micros) -> Self {
+        Self {
+            origin: now.saturating_sub(frame_time(frame)),
+            next: frame,
+            woke: now,
+        }
+    }
+
+    /// What to do with `frame` at device time `now` ([`pace`]), after the last frame's measured work (its step and loads)
+    /// took `worked` us. A frame the engine jumped to restarts the clock at it, and so does a suspend: a jump of the clock
+    /// that `worked` leaves more than [`SUSPEND`] unexplained, whether or not the resume was heard yet.
+    pub const fn pace(&mut self, frame: u64, now: Micros, worked: Micros) -> Pace {
+        let unexplained = now.saturating_sub(self.woke).saturating_sub(worked);
+        if frame != self.next || unexplained > SUSPEND {
+            *self = Self::start(frame, now);
+        }
+        self.next = frame + 1;
+        let pace = pace(frame, now.saturating_sub(self.origin));
+        self.woke = match pace {
+            Pace::Wait(us) => now + us,
+            Pace::Skip | Pace::Draw => now,
+        };
+        pace
+    }
+
+    /// The device came back from a suspend: the next frame restarts the clock, so the story goes on from the frame it
+    /// slept on, its sound with it, whether or not the device clock counted the sleep.
+    pub const fn resumed(&mut self) {
+        self.next = u64::MAX;
+    }
+}
+
 /// The first frame whose time is `time` or later.
 #[must_use]
 pub const fn first_frame_at(time: Micros) -> u64 {

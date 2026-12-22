@@ -10,6 +10,7 @@ mod input;
 mod jpeg;
 mod memory;
 mod movie;
+mod power;
 #[cfg(feature = "shacccg")]
 mod shacccg;
 mod storage;
@@ -30,6 +31,7 @@ pub use input::{Buttons, Controls, Sample};
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
 pub use memory::{Free, free_memory};
 pub use movie::{AudioFormat, AudioReport, Movie, VideoFrame};
+pub use power::{listen_for_resumes, take_resumed};
 #[cfg(feature = "shacccg")]
 pub use shacccg::{ShaderCompiler, Stage};
 pub use storage::Archives;

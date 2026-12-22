@@ -1213,7 +1213,7 @@ mod vita {
             }
             _ => {}
         }
-        Ok(())
+        platform_vita::listen_for_resumes().map_err(|error| error.to_string())
     }
 
     /// Lists the run's missing pictures, late starts and late layers after its changes.
@@ -1627,37 +1627,25 @@ mod vita {
         Exec::parse(&read(vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())
     }
 
-    /// The process clock the frame loop runs on ([`engine::pace`]).
-    struct Clock {
-        /// The process time of frame 0.
-        origin: u64,
-        next: u64,
-    }
-
-    impl Clock {
-        /// A clock at `frame`'s time now: a save's frame starts it there.
-        fn start(frame: u64) -> Self {
-            Self {
-                origin: process_time_us() - engine::frame_time(frame),
-                next: frame,
-            }
+    /// Waits for `frame` when it is early on the process clock; whether the clock is still near enough to draw it. A resume,
+    /// heard or seen in a jump of the clock the last frame's step and loads (`worked`) do not explain, restarts the clock at
+    /// `frame`.
+    fn draws(clock: &mut engine::Clock, frame: u64, worked: u64) -> bool {
+        if platform_vita::take_resumed() {
+            log(&format!(
+                "marie: resumed before frame {frame} at process time {} us, wall {:?}",
+                process_time_us(),
+                std::time::SystemTime::now()
+            ));
+            clock.resumed();
         }
-
-        /// Waits for `frame` when it is early; whether the clock is still near enough to draw it. A frame the engine jumped to
-        /// restarts the clock at it.
-        fn draws(&mut self, frame: u64) -> bool {
-            if frame != self.next {
-                *self = Self::start(frame);
+        match clock.pace(frame, process_time_us(), worked) {
+            engine::Pace::Wait(us) => {
+                std::thread::sleep(std::time::Duration::from_micros(us));
+                true
             }
-            self.next = frame + 1;
-            match engine::pace(frame, process_time_us() - self.origin) {
-                engine::Pace::Wait(us) => {
-                    std::thread::sleep(std::time::Duration::from_micros(us));
-                    true
-                }
-                engine::Pace::Draw => true,
-                engine::Pace::Skip => false,
-            }
+            engine::Pace::Draw => true,
+            engine::Pace::Skip => false,
         }
     }
 
@@ -1682,7 +1670,8 @@ mod vita {
         let max_frames = max_frames();
         site(c"frame loop");
         let mut ppms = compares()?.then_some(0);
-        let mut clock = Clock::start(engine.frame);
+        let mut clock = engine::Clock::start(engine.frame, process_time_us());
+        let mut worked = 0;
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -1693,7 +1682,7 @@ mod vita {
                 break format!("{end:?}");
             }
             // A change frame or a shot is benchmark output, so it is drawn even when the clock has passed it.
-            let draw = clock.draws(frame) || ppms.is_some() || shots.contains(&frame);
+            let draw = draws(&mut clock, frame, worked) || ppms.is_some() || shots.contains(&frame);
             sample_memory(&mut memory, frame, &loader)?;
             try_save(&engine, &mut save_at)?;
             for input in player.inputs(frame) {
@@ -1705,12 +1694,11 @@ mod vita {
             loader.end_frame(frame, engine.textures());
             loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
             let stepped = process_time_us();
+            worked = stepped - started;
             let audio = std::mem::take(&mut engine.audio);
             if let Some(sound) = &sound {
-                sound.play(
-                    u32::try_from(frame).map_err(|error| error.to_string())?,
-                    audio,
-                );
+                let frame = u32::try_from(frame).map_err(|error| error.to_string())?;
+                sound.play(frame, audio);
             }
             text.typeset(&exec, &engine)?;
             let typeset = process_time_us();

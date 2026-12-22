@@ -1,0 +1,95 @@
+//! Hearing the device come back from a suspend: a power callback served by a thread of its own.
+
+use core::ffi::{c_int, c_void};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use vitasdk_sys::{
+    SCE_POWER_CB_APP_RESUME, SCE_POWER_CB_SYSTEM_RESUME, SceSize, sceKernelCreateCallback,
+    sceKernelCreateThread, sceKernelDelayThreadCB, sceKernelStartThread, scePowerRegisterCallback,
+};
+
+use crate::{Error, check, log, process_time_us};
+
+static RESUMED: AtomicBool = AtomicBool::new(false);
+
+/// A resume from sleep (the power button) or from the PS button's home screen.
+const RESUMES: c_int = (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME).cast_signed();
+const STACK_SIZE: u32 = 16 * 1024;
+/// The highest user priority, as the mixer: the callback is short and the clock needs it before the next frame.
+const PRIORITY: c_int = 64;
+/// Any core.
+const AFFINITY: c_int = 0;
+
+unsafe extern "C" fn on_power(
+    _id: c_int,
+    _count: c_int,
+    kinds: c_int,
+    _user: *mut c_void,
+) -> c_int {
+    log(&format!(
+        "power: kinds {kinds:#x} at process time {} us",
+        process_time_us()
+    ));
+    if kinds & RESUMES != 0 {
+        RESUMED.store(true, Ordering::Release);
+    }
+    0
+}
+
+/// Callbacks run only on the thread that created them, while it waits in a `CB` call.
+unsafe extern "C" fn listen(_args: SceSize, _argp: *mut c_void) -> c_int {
+    // SAFETY: the name is a NUL-terminated literal, `on_power` matches SceKernelCallbackFunction and reads no user data.
+    let callback = unsafe {
+        sceKernelCreateCallback(
+            c"marie power".as_ptr(),
+            0,
+            Some(on_power),
+            core::ptr::null_mut(),
+        )
+    };
+    let registered = check("sceKernelCreateCallback", callback).and_then(|callback| {
+        // SAFETY: `callback` is a live callback id that is never deleted.
+        check("scePowerRegisterCallback", unsafe {
+            scePowerRegisterCallback(callback)
+        })
+    });
+    if let Err(error) = registered {
+        log(&format!("power: {error}; resumes go unheard"));
+        return 0;
+    }
+    loop {
+        // SAFETY: no preconditions; it serves this thread's callbacks while it waits.
+        unsafe { sceKernelDelayThreadCB(u32::MAX) };
+    }
+}
+
+/// Starts the thread that hears resumes; [`take_resumed`] reports them.
+///
+/// # Errors
+/// The thread could not be created or started.
+pub fn listen_for_resumes() -> Result<(), Error> {
+    // SAFETY: the name is a NUL-terminated literal, the entry matches SceKernelThreadEntry, and a null option
+    // pointer means "no options".
+    let thread = check("sceKernelCreateThread", unsafe {
+        sceKernelCreateThread(
+            c"marie power".as_ptr(),
+            Some(listen),
+            PRIORITY,
+            STACK_SIZE,
+            0,
+            AFFINITY,
+            core::ptr::null(),
+        )
+    })?;
+    // SAFETY: `thread` is a live thread id; the entry reads no arguments.
+    check("sceKernelStartThread", unsafe {
+        sceKernelStartThread(thread, 0, core::ptr::null_mut())
+    })
+    .map(drop)
+}
+
+/// Whether the device resumed since the last call.
+#[must_use]
+pub fn take_resumed() -> bool {
+    RESUMED.swap(false, Ordering::AcqRel)
+}

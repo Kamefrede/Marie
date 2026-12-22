@@ -60,3 +60,18 @@ until the chain is remade. Segment 1 and the title run start from a first boot a
 Run any play segment with `grains.txt` in its folder, then `python3 -I evidence/frame-pace/scripts/pace.py <run>/out`. The pass mark,
 after its first second: process time 30.00 fps (29.97-30.03), 2.871 grains a frame (2.85-2.89, the sound card's own clock), and 0
 drawn frames more than one frame late outside loads. Before the fix the Vita drew 6,170 frames within 167 s (hw-proto-run1).
+
+## A play segment: suspend and resume (row 98), new
+
+vita-agent cannot suspend the Vita (its `system poweroff` is a full power-off, `screen off` does not suspend), so this one step is
+the owner's. In a play segment with music, on a text page: press the power button once, wait about 60 s by a clock, press it again,
+and let the segment run on to its end. Note the wait. vita-agent's Wi-Fi drops through the sleep; `serve` reconnects.
+
+- The clock across the sleep: in `out/frames.csv`, the `at_us` step between the frame before and the frame after the resume. About
+  the wait: the process clock counts a sleep. Under 1 s: it does not. Either way passes; it settles which.
+- Passes: the run ends `end ok` (every archive read after the resume succeeded: data1.dat for the music, data4.dat, the packs);
+  the music goes on where it stopped; `pace.py` reports 0 drawn frames more than one frame late after the resume's first second
+  (before the fix a counted sleep stepped every slept frame at once). `tty.txt`, if it caught it, shows `power: kinds 0x...` and
+  `marie: resumed before frame N`.
+- A failed read after the resume (`end fatal ... sceIoPread returned ...`) means open files do not survive a suspend: every read must
+  then reopen its file once and go on.
