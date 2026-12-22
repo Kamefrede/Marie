@@ -1523,9 +1523,13 @@ mod vita {
 
         /// Lays out the shown page and rasterises glyphs of the pages ahead.
         fn typeset(&mut self, exec: &Exec, engine: &Engine<'_>) -> Result<(), String> {
-            let name = engine.name_plate().map(|(name, _)| name);
-            self.window
-                .typeset(exec, &engine.page, engine.align, engine.text_boxes(), name)?;
+            self.window.typeset(
+                exec,
+                &engine.page,
+                engine.align,
+                engine.text_boxes(),
+                engine.name(),
+            )?;
             self.window.prepare(exec, &engine.ahead, GLYPHS_AHEAD)
         }
 
@@ -1539,9 +1543,8 @@ mod vita {
             self.window.upload(renderer)?;
             self.window.colour =
                 engine::message_window::text_colour(engine.window.color.as_deref());
-            let name_alpha = engine.name_plate().map_or(0.0, |(_, alpha)| alpha);
             self.window
-                .extend(list, engine.reveal(), engine.text_alpha(), name_alpha);
+                .extend(list, engine.reveal(), engine.text_alpha());
             self.labels
                 .draw(&engine.choice_screen.labels, list, renderer)
         }

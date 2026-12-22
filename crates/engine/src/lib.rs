@@ -1448,15 +1448,13 @@ impl<'a> Engine<'a> {
         // shows, the first `text_range` 0-4 ms after the show returns).
         self.window.hidden = false;
         let shown = self.message_window.show(true, time);
-        let plate = self.plate().map(str::to_owned);
-        self.message_window.show_name(plate.as_deref(), shown);
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;
         self.reveal_cut = None;
     }
 
-    /// The end of a load's restore at `time`: the window shows with its fade and the name plate after it, and the saved
+    /// The end of a load's restore at `time`: the window shows with its fade, the saved speaker's name with it, and the saved
     /// page shows whole on the fade's last frame, as the PC's quick load does (load-resume: `msgframe_show 1`, then
     /// the plate's easeOutExpo, then `text_page` with `text_fade` 1, no re-reveal). Compare mode's key wait resumes
     /// after it, as after a reveal.
@@ -1466,8 +1464,6 @@ impl<'a> Engine<'a> {
         let shown = self.message_window.show(true, time);
         // The restore's show is no script's: the unbroken run traced its own show before the save.
         self.traced_fade = (self.message_window.fade_start(), true);
-        let plate = self.plate().map(str::to_owned);
-        self.message_window.show_name(plate.as_deref(), shown);
         self.reveal_start = shown;
         self.reveal_cut = Some(shown);
         if self.mode == Mode::Compare && self.rest == Some(Wait::Key) {
@@ -1476,8 +1472,12 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The name the speaker name plate shows: the page's speaker when the window's frame has a name box.
-    fn plate(&self) -> Option<&str> {
+    /// The speaker's name the window shows in its name box, from message 172 until `_ms_clear`, as the page text at
+    /// [`Self::text_alpha`] (choice-4 run 1: the name's glyphs draw from the `MALIE_NAME` call's frame, at the window's
+    /// fade on a show and at full alpha on the frame `name_show` starts the plate's, and none from the `_ms_clear`
+    /// frame on: 57 of 58 appearances and every drop in the run).
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
         let framed = self.text_boxes().name.is_some();
         self.speaker.as_deref().filter(|_| framed)
     }
@@ -1495,13 +1495,6 @@ impl<'a> Engine<'a> {
             frame_time(self.frame.saturating_sub(2)),
             frame_time(self.frame.saturating_sub(3)),
         )
-    }
-
-    /// The speaker name plate the frame last stepped shows: its name and alpha, none while it is hidden.
-    #[must_use]
-    pub fn name_plate(&self) -> Option<(&str, f32)> {
-        self.message_window
-            .name_plate(frame_time(self.frame.saturating_sub(1)))
     }
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at

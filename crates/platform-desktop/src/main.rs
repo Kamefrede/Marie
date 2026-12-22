@@ -1244,23 +1244,14 @@ impl TextLog {
         let (page, reveal) = (&engine.page, engine.reveal());
         let frame = engine.frame.saturating_sub(1);
         self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
-        let name = engine.name_plate();
-        self.plate(name.map(|(name, _)| name), engine.text_boxes().name)?;
-        let changed = self.window.typeset(
-            exec,
-            page,
-            engine.align,
-            engine.text_boxes(),
-            name.map(|(name, _)| name),
-        )?;
+        let name = engine.name();
+        self.plate(name, engine.text_boxes().name)?;
+        let changed = self
+            .window
+            .typeset(exec, page, engine.align, engine.text_boxes(), name)?;
         self.window.upload(renderer)?;
         let before = display_quads(list);
-        self.window.extend(
-            list,
-            reveal,
-            engine.text_alpha(),
-            name.map_or(0.0, |(_, alpha)| alpha),
-        );
+        self.window.extend(list, reveal, engine.text_alpha());
         let window_quads = display_quads(list) - before;
         self.labels
             .draw(&engine.choice_screen.labels, list, renderer)?;
@@ -1311,13 +1302,8 @@ impl TextLog {
                 quads: Vec::new(),
             }],
         };
-        let name_alpha = engine.name_plate().map_or(0.0, |(_, alpha)| alpha);
-        self.window.extend(
-            &mut list,
-            engine.reveal_at(reveal),
-            window_alpha,
-            name_alpha,
-        );
+        self.window
+            .extend(&mut list, engine.reveal_at(reveal), window_alpha);
         list.passes.pop().map_or_else(Vec::new, |pass| pass.quads)
     }
 }

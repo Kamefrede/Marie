@@ -39,15 +39,6 @@ pub struct MessageWindow {
     /// The window's alpha tween, as `0x661df0` builds it: from the alpha it had, to 1 (shown) or 0 (hidden), from
     /// engine time `start`, easeOutSine.
     fade: Fade,
-    /// The speaker name plate's fade and the name it shows, kept through its hide: easeOutExpo over 0.3 s, the tween
-    /// default (`0x63f860`), from the frame the window's own fade ends (recorder-wine-16: `0x662600` calls the window's
-    /// `0x661df0`, which returns once its fade has run, then the plate's `0x662330`).
-    ///
-    /// **Assumed**, the plate's open points in one place: the name glyphs show at the plate's alpha, as if composited
-    /// under frame elements 6 and 7 (recorder-wine-16 logged P on those elements and the glyph colour at full alpha in
-    /// 10 of 14 shows, but took no pixel capture), and so the plate shows alone for 0.3 s after the window hides.
-    name_fade: Fade,
-    name: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -90,7 +81,7 @@ pub(crate) fn out_expo(progress: f32) -> f32 {
 impl MessageWindow {
     /// Starts showing (`shown`) or hiding the window at engine time `time`, from the alpha it has then, and returns
     /// when `0x661df0` would return: once the fade has run. Nothing starts when it already goes that way, as
-    /// `0x661df0` returns at once when `[0x8912fc]` already equals `shown`. A hide hides the name plate after it.
+    /// `0x661df0` returns at once when `[0x8912fc]` already equals `shown`.
     pub fn show(&mut self, shown: bool, time: Micros) -> Micros {
         if self.fade.shown == shown {
             return time;
@@ -100,38 +91,7 @@ impl MessageWindow {
             from: self.fade.alpha(time, out_sine),
             shown,
         };
-        let end = time + FADE;
-        if !shown {
-            self.show_name(None, end);
-        }
-        end
-    }
-
-    /// Shows the name plate with `name`, or hides it on `None`, at engine time `time`, as the PC does at each
-    /// segment's reveal start (recorder-wine-14: `name_show` on `_ms_out`'s show frame, 7 of 8 hides there too), once
-    /// the window's own show has returned.
-    pub fn show_name(&mut self, name: Option<&str>, time: Micros) {
-        if let Some(name) = name {
-            self.name = Some(name.to_owned());
-        }
-        let shown = name.is_some();
-        if self.name_fade.shown == shown {
-            return;
-        }
-        self.name_fade = Fade {
-            start: time,
-            from: self.name_fade.alpha(time, out_expo),
-            shown,
-        };
-    }
-
-    /// The name plate's name and alpha at engine time `time`, its own and not the window's (`0x6505c0` sets frame
-    /// elements 6 and 7 to the plate's alpha alone); none while it is hidden.
-    #[must_use]
-    pub fn name_plate(&self, time: Micros) -> Option<(&str, f32)> {
-        let alpha = self.name_fade.alpha(time, out_expo);
-        let name = self.name.as_deref()?;
-        (alpha > 0.0).then_some((name, alpha))
+        time + FADE
     }
 
     /// The frame art's alpha, before [`OPACITY`], drawn when the two tween passes before ran at `prev` and `prevprev`:
@@ -507,93 +467,6 @@ mod tests {
             Some([203, 444, 491, 469]),
             "the PC's name box"
         );
-    }
-
-    /// recorder-wine-16's alpha per ms for the plate's show (its hide is one minus it), from the tween's start.
-    const PLATE_SHOW: [(u64, f32); 13] = [
-        (0, 0.000),
-        (17, 0.325),
-        (33, 0.534),
-        (50, 0.686),
-        (67, 0.788),
-        (83, 0.854),
-        (100, 0.902),
-        (133, 0.955),
-        (167, 0.980),
-        (200, 0.991),
-        (233, 0.996),
-        (267, 0.999),
-        (300, 1.000),
-    ];
-
-    fn plate_alpha(window: &MessageWindow, time: u64) -> f32 {
-        window.name_plate(time).map_or(0.0, |(_, alpha)| alpha)
-    }
-
-    #[test]
-    fn the_plate_fades_on_an_out_expo_after_the_window_fades_in_and_out() {
-        let mut window = MessageWindow::default();
-        let shown = window.show(true, 1_000_000);
-        assert_eq!(
-            shown, 1_300_000,
-            "the window's show returns once its fade has run"
-        );
-        window.show_name(Some("A"), shown);
-        assert_eq!(
-            window.name_plate(1_150_000),
-            None,
-            "nothing while the window fades in"
-        );
-        for (ms, alpha) in PLATE_SHOW {
-            let got = plate_alpha(&window, shown + ms * 1000);
-            assert!(
-                (got - alpha).abs() < 1e-3,
-                "show at {ms} ms: {got}, not {alpha}"
-            );
-        }
-
-        let hidden = window.show(false, 2_000_000);
-        assert_eq!(hidden, 2_300_000);
-        assert!(
-            (plate_alpha(&window, 2_150_000) - 1.0).abs() < 1e-6,
-            "the plate keeps its alpha, not the window's, while the window fades out"
-        );
-        for (ms, alpha) in PLATE_SHOW {
-            let got = plate_alpha(&window, hidden + ms * 1000);
-            assert!((got - (1.0 - alpha)).abs() < 1e-3, "hide at {ms} ms: {got}");
-        }
-        assert_eq!(window.name_plate(hidden + 300_000), None);
-    }
-
-    #[test]
-    fn the_name_plate_shows_with_a_speaker_and_hides_at_the_next_segment_without_one() {
-        let mut window = MessageWindow::default();
-        let shown = window.show(true, 0);
-        window.show_name(Some("A"), shown);
-        let plate = |window: &MessageWindow, ms: u64| {
-            window
-                .name_plate(ms * 1000)
-                .map(|(name, alpha)| (name.to_owned(), (alpha * 1000.0).round()))
-        };
-        assert_eq!(plate(&window, 300), None, "fades in from nothing");
-        assert_eq!(plate(&window, 600), Some(("A".to_owned(), 1000.0)));
-
-        let shown = window.show(true, 700_000);
-        assert_eq!(shown, 700_000, "an already shown window returns at once");
-        window.show_name(Some("B"), shown);
-        assert_eq!(
-            plate(&window, 700),
-            Some(("B".to_owned(), 1000.0)),
-            "a new speaker swaps the name"
-        );
-
-        window.show_name(None, 800_000);
-        assert_eq!(
-            plate(&window, 850),
-            Some(("B".to_owned(), 314.0)),
-            "the hide keeps the name while it fades"
-        );
-        assert_eq!(plate(&window, 1100), None);
     }
 
     #[test]

@@ -478,36 +478,15 @@ fn a_load_shows_the_page_whole_once_the_window_has_faded_in() {
     }
 }
 
-/// recorder-wine-16's plate alpha per ms from its show's start, at the 30 fps frames' times (load-resume run-1: on a
-/// quick load the plate's easeOutExpo starts as the window's 0.3 s show returns).
-const PC_PLATE_SHOW: [f32; 6] = [0.534, 0.788, 0.902, 0.955, 0.980, 0.991];
-
+/// The saved page's speaker shows with the page through the load's window fade, as the PC's name glyphs fade in with
+/// the window (choice-4 run 1 frames 1237-1244).
 #[test]
-fn a_load_fades_the_name_plate_in_after_the_window() {
+fn a_load_shows_the_speakers_name_with_the_window() {
     let exec = exec();
     let mut loaded = load_first_save(&exec, engine::Mode::Compare);
-    let mut plates = Vec::new();
-    while plates.len() < usize::try_from(LOAD_FADE_FRAMES).unwrap() + 1 + PC_PLATE_SHOW.len() {
+    for frame in 0..=LOAD_FADE_FRAMES {
         loaded.step(&mut Log::default(), &mut Fixed).unwrap();
-        plates.push(
-            loaded
-                .name_plate()
-                .map(|(name, alpha)| (name.to_owned(), alpha)),
-        );
-    }
-    let (fading, showing) = plates.split_at(usize::try_from(LOAD_FADE_FRAMES).unwrap() + 1);
-    assert!(
-        fading.iter().all(Option::is_none),
-        "no plate until the window's fade has run: {fading:?}"
-    );
-    for (frame, (plate, pc)) in showing.iter().zip(PC_PLATE_SHOW).enumerate() {
-        let (name, alpha) = plate.as_ref().expect("the plate shows after the window");
-        assert_eq!(name, SPEAKER);
-        assert!(
-            (alpha - pc).abs() < 0.01,
-            "frame {} after the window's fade: {alpha}, the PC {pc}",
-            frame + 1
-        );
+        assert_eq!(loaded.name(), Some(SPEAKER), "frame {frame} of the load");
     }
 }
 
