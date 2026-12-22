@@ -8,6 +8,7 @@
 //! <scaled ms> click <window class> <x> <y>   x, y in the engine's 1024x600 logical screen
 //!                                                `rclick` in its place presses the right button
 //! <scaled ms> move <window class> <x> <y>    the pointer moves there, no button
+//! <scaled ms> drag <window class> <x0> <y0> <x1> <y1>   the left button pressed at the first point, released at the second
 //! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
 //! <scaled ms> command <window class> <menu command id>
 //! every <period scaled ms> <first scaled ms> <last scaled ms> <click or key line without its time>
@@ -927,6 +928,27 @@ fn point_at(window: HWND, x: i32, y: i32) -> (isize, String) {
     (position, place)
 }
 
+/// Presses the left button at `from`, moves it to `to` in [`DRAG_STEPS`] and releases it there; returns the end's trace
+/// fields and whether every message was posted.
+fn drag(window: HWND, from: (i32, i32), to: (i32, i32)) -> (String, bool) {
+    let held = usize::try_from(MK_LBUTTON).unwrap_or(1);
+    let (mut position, mut place) = point_at(window, from.0, from.1);
+    set_held(VK_LBUTTON, true);
+    let mut ok =
+        send(window, WM_MOUSEMOVE, 0, position) & send(window, WM_LBUTTONDOWN, held, position);
+    for step in 1..=DRAG_STEPS {
+        std::thread::sleep(HOLD);
+        let x = from.0 + (to.0 - from.0) * step / DRAG_STEPS;
+        let y = from.1 + (to.1 - from.1) * step / DRAG_STEPS;
+        (position, place) = point_at(window, x, y);
+        ok &= send(window, WM_MOUSEMOVE, held, position);
+    }
+    std::thread::sleep(HOLD);
+    ok &= send(window, WM_LBUTTONUP, 0, position);
+    set_held(VK_LBUTTON, false);
+    (place, ok)
+}
+
 /// Posts one input and logs it as an `input` event that starts with `label` (its time or its trigger). A key input with
 /// `released` holds until that flag turns true, its hold time being the cap.
 fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>) {
@@ -969,23 +991,11 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
             trace::event(&format!("{head},\"action\":\"{name}\",{place},\"ok\":{ok}"));
         }
         Action::Drag { from, to } => {
-            let (start, start_place) = point_at(window, from.0, from.1);
-            set_held(VK_LBUTTON, true);
-            let mut ok = send(window, WM_MOUSEMOVE, 0, start)
-                & send(window, WM_LBUTTONDOWN, usize::try_from(MK_LBUTTON).unwrap_or(1), start);
-            let mut place = start_place;
-            let mut end = start;
-            for step in 1..=DRAG_STEPS {
-                std::thread::sleep(HOLD);
-                let x = from.0 + (to.0 - from.0) * step / DRAG_STEPS;
-                let y = from.1 + (to.1 - from.1) * step / DRAG_STEPS;
-                (end, place) = point_at(window, x, y);
-                ok &= send(window, WM_MOUSEMOVE, usize::try_from(MK_LBUTTON).unwrap_or(1), end);
-            }
-            std::thread::sleep(HOLD);
-            ok &= send(window, WM_LBUTTONUP, 0, end);
-            set_held(VK_LBUTTON, false);
-            trace::event(&format!("{head},\"action\":\"drag\",\"from\":[{},{}],{place},\"ok\":{ok}", from.0, from.1));
+            let (place, ok) = drag(window, *from, *to);
+            trace::event(&format!(
+                "{head},\"action\":\"drag\",\"from\":[{},{}],{place},\"ok\":{ok}",
+                from.0, from.1
+            ));
         }
         Action::Move { x, y } => {
             let (position, place) = point_at(window, *x, *y);
