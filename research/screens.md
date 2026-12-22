@@ -199,8 +199,8 @@ Evidence: `~/.cache/marie/evidence/screens-3/` (`report.md`, `switch-53c892.txt`
 | Message window buttons | `save_btn 0x405`, `load_btn 0x404`, `config_btn 0x406`, `qsave_btn 0x3fc`, `qload_btn 0x3fb`, `auto_chk 0x41b`, `voice_btn 0x41a`, `prevselect_btn 0x44c` | `0x651010` |
 
 **What it changes in the design:** Escape (Circle on the Vita) is "cancel the mode": it leaves skip, then a timed wait,
-then auto, and only with none of them running opens the menu. That explains screens-2's Escape at a page wait. Load, Save
-and Config open from the menu's buttons (run after the menu closes) and from the message window's own buttons.
+then auto, and only with none of them running opens the menu. screens-2's Escape ended a page wait 6 ms after it began, which
+fits the timed-wait case: **unproven**, since what sets `0x7e5708` is not traced to a script wait. Load, Save and Config open from the menu's buttons (run after the menu closes) and from the message window's own buttons.
 
 **Posting the commands does not reach it (screens-3 run 1).** `GAME_SCREEN` is the engine's own screen object, not a Win32
 window (the recorder found no window, `ok:false`). `WM_COMMAND 0x404` posted to `APP` opened nothing: `APP`'s handler
