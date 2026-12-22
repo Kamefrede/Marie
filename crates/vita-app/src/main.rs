@@ -1561,8 +1561,13 @@ mod vita {
                 inputs.push(Input::Forward);
             }
             // R is the Vita's skip button (research/controls.md), standing in for the PC's Shift+Ctrl.
+            // L and R also turn a paged screen's page; each screen takes only the inputs it knows.
             if pressed.has(Buttons::R) {
                 inputs.push(Input::Skip);
+                inputs.push(Input::PageNext);
+            }
+            if pressed.has(Buttons::L) {
+                inputs.push(Input::PagePrev);
             }
             match (self.last.touch, now.touch) {
                 (_, Some([x, y])) if self.last.touch != now.touch => {

@@ -3,10 +3,14 @@
 //! Six slots a page, eight pages, and what a pick on a slot asks of its caller (research/screens.md, "The Save
 //! screen, drawn" and "A load from the menu").
 
-use saves::slot::{Kind, SLOTS, Slot, State};
-use scene::{Ease, Micros, Tween};
+use gfx::{Blend, TextureId};
+use saves::slot::{Kind, SLOTS, Slot, State, THUMB_HEIGHT, THUMB_WIDTH};
+use scene::screen::{Paint, Placed};
+use scene::text::Label;
+use scene::{Content, Ease, Layer, Micros, Tile, Tween};
 
-use crate::dialog::{Buttons, Dialog, to_display};
+use crate::dialog::{Buttons, Dialog, SCALE, TOP, to_display};
+use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/file/file.svg";
@@ -26,6 +30,13 @@ const HOVER: Micros = 300_000;
 const SLOT_STEP: [f32; 2] = [522.0 * 0.8, 164.0 * 0.8];
 /// The template's hit box, the first slot's place: `cursor` and `hit` share it.
 const HIT: &str = "hit";
+const CURSOR: &str = "./cursor.png";
+/// What a slot's texts say on the PC is unread (screens-9 counts 4 glyphs on an empty slot and 20 on a filled one):
+/// the number and the date are **assumed**, at one size a label, as the boxes' heights allow.
+const NUM_SIZE: u32 = 20;
+const DATE_SIZE: u32 = 16;
+/// The text a slot this build cannot load shows in its comment box: ours, the PC has no such state.
+const UNREADABLE: &str = "Unreadable";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -69,6 +80,12 @@ pub struct FileScreen {
     /// the hover run from there.
     buttons: Buttons<Target>,
     dialog: Option<Dialog>,
+    /// The page's thumbnails as uploaded, by slot index; freed when the page changes or the screen closes.
+    thumbnails: Vec<(u32, TextureId)>,
+    /// The slots' texts as the last frame drew them.
+    pub labels: Vec<Label>,
+    /// What failed to load, reported once each.
+    reported: Vec<String>,
     pub opened: Micros,
     /// The pick and when it was made: the close or the load's black runs from there.
     pub picked: Option<(Command, Micros)>,
@@ -84,6 +101,9 @@ impl FileScreen {
             newest: None,
             buttons: Buttons::new(Self::targets(), Some(Target::Slot(0)), opened),
             dialog: None,
+            thumbnails: Vec::new(),
+            labels: Vec::new(),
+            reported: Vec::new(),
             opened,
             picked: None,
         }
@@ -168,8 +188,16 @@ impl FileScreen {
             })
     }
 
-    /// Shows page `page` with `slots`, as the store read them, the focus on its first slot.
-    pub fn show(&mut self, time: Micros, page: u32, slots: Vec<State>) {
+    /// Shows page `page` with `slots`, as the store read them, the focus on its first slot. The old page's
+    /// thumbnails are freed; the new page's upload on the next draw.
+    pub fn show(
+        &mut self,
+        time: Micros,
+        page: u32,
+        slots: Vec<State>,
+        pictures: &mut impl Pictures,
+    ) {
+        self.free(pictures);
         self.page = page % PAGES;
         self.slots = slots;
         self.buttons
@@ -194,8 +222,10 @@ impl FileScreen {
                 return (moves.then_some(SystemSe::Focus), None);
             }
             Input::Skip => return (None, None),
- Target::Back,=>            // A right click closes the PC's screen, with no sound (screens-8 run 4, 75460.7).
-            Input::Cancel | Input::Menu => Target::Back,=> Target::Back,
+            Input::PagePrev => Target::Prev,
+            Input::PageNext => Target::Next,
+            // A right click closes the PC's screen, with no sound (screens-8 run 4, 75460.7).
+            Input::Cancel | Input::Menu => Target::Back,
             Input::Confirm => Target::Slot(self.focus()),
             Input::Tap { x, y } => match self.target_at(x, y) {
                 Some(target) => target,
@@ -291,6 +321,345 @@ impl FileScreen {
     }
 }
 
+impl FileScreen {
+    /// Frees the page's thumbnails: at a page turn, and by the caller when the screen closes.
+    pub fn free(&mut self, pictures: &mut impl Pictures) {
+        for (_, texture) in self.thumbnails.drain(..) {
+            pictures.free(texture);
+        }
+    }
+
+    /// Button `id`'s state: the mode's tab and the page on show hold `on`, the arrows and back light by the pointer.
+    fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
+        let tab = match self.mode {
+            Mode::Save => "save_chk",
+            Mode::Load => "load_chk",
+        };
+        let page = format!("page_{:02}_opt", self.page + 1);
+        if id == tab || id == page {
+            return ("on", 0.0);
+        }
+        let target = match id {
+            "pageprev_btn" => Target::Prev,
+            "pagenext_btn" => Target::Next,
+            "back_btn" => Target::Back,
+            _ => return ("off", 0.0),
+        };
+        let (name, since) = self.buttons.state(target, time, true);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an animate's seconds, far below 2^24 us"
+        )]
+        let seconds = since as f32 / 1_000_000.0;
+        (name, seconds)
+    }
+
+    /// Loads what `time` shows and returns its layers, the story drawing nothing under them. Failures join `missing`
+    /// once.
+    pub fn draw(
+        &mut self,
+        frame: u64,
+        time: Micros,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) -> Vec<Layer> {
+        let mut failed = Vec::new();
+        match self.load(pictures) {
+            Ok(true) => {}
+            Ok(false) => return Vec::new(),
+            Err(error) => {
+                failed.push(error);
+            }
+        }
+        self.upload_thumbnails(pictures, &mut failed);
+        let mut layers = self.dialog.as_ref().map_or_else(Vec::new, |dialog| {
+            let mut layers = self.layers(dialog, time, pictures, &mut failed);
+            layers.extend(self.cursors(dialog, time, pictures, &mut failed));
+            layers
+        });
+        let black = self.load_black(time);
+        if black > 0.0 {
+            layers.push(fill(DISPLAY, [0, 0, 0, 255], black));
+        }
+        for error in failed {
+            if !self.reported.contains(&error) {
+                missing.push((frame, format!("file screen: {error}")));
+                self.reported.push(error);
+            }
+        }
+        layers
+    }
+
+    fn upload_thumbnails(&mut self, pictures: &mut impl Pictures, failed: &mut Vec<String>) {
+        for (index, state) in (0..PER_PAGE).zip(&self.slots) {
+            let State::Filled { head, .. } = state else {
+                continue;
+            };
+            if self.thumbnails.iter().any(|(each, _)| *each == index) {
+                continue;
+            }
+            match pictures.upload(
+                u32::from(THUMB_WIDTH),
+                u32::from(THUMB_HEIGHT),
+                &head.thumbnail.0,
+            ) {
+                Ok(texture) => self.thumbnails.push((index, texture)),
+                Err(error) => failed.push(error),
+            }
+        }
+    }
+
+    fn layers(
+        &self,
+        dialog: &Dialog,
+        time: Micros,
+        pictures: &mut impl Pictures,
+        failed: &mut Vec<String>,
+    ) -> Vec<Layer> {
+        let alpha = self.mask(time);
+        let placed = dialog.resolve(|id| self.state(id, time));
+        let template = |id: &str| dialog.rect(id).unwrap_or_default();
+        let slot_picture = match self.mode {
+            Mode::Save => "save_0",
+            Mode::Load => "load_0",
+        };
+        let mut picture = |href: &str| picture(pictures, dialog, href, failed);
+        // The PC's base: a picture-less sprite over the whole page, opaque under everything (screens-9, frame
+        // 2140); its colour is unread, black assumed.
+        let mut layers = vec![fill(DISPLAY, [0, 0, 0, 255], alpha)];
+        for each in placed
+            .iter()
+            .filter(|each| matches!(each.paint, Paint::Picture(href) if href != CURSOR))
+        {
+            let Paint::Picture(href) = each.paint else {
+                continue;
+            };
+            if let Some(found) = picture(href) {
+                layers.push(layer(
+                    each,
+                    each.rect,
+                    Tween::constant(each.opacity * alpha),
+                    found,
+                ));
+            }
+        }
+        let header = match self.mode {
+            Mode::Save => "./save_text.png",
+            Mode::Load => "./load_text.png",
+        };
+        if let Some(found) = picture(header) {
+            let id = header.trim_start_matches("./").trim_end_matches(".png");
+            let rect = template(id);
+            layers.push(layer(
+                &plain(rect, false),
+                rect,
+                Tween::constant(alpha),
+                found,
+            ));
+        }
+        let base = template(slot_picture);
+        let base = [base[0], base[1], base[2] - base[0], base[3] - base[1]];
+        let [item_x, item_y, ..] = template("item_base");
+        for index in 0..PER_PAGE {
+            let offset = Self::slot_offset(index);
+            if let Some(found) = picture(&format!("./{slot_picture}.png")) {
+                let rect = place([item_x, item_y, item_x + base[2], item_y + base[3]], offset);
+                layers.push(layer(
+                    &plain(rect, false),
+                    rect,
+                    Tween::constant(alpha),
+                    found,
+                ));
+            }
+            let filled = matches!(self.slots.get(index as usize), Some(State::Filled { .. }));
+            if let Some((_, texture)) = self.thumbnails.iter().find(|(each, _)| *each == index) {
+                let [left, top, right, bottom] = place(template("item_thumbnl"), offset);
+                layers.push(thumbnail(*texture, [left, top, right, bottom], alpha));
+            }
+            let number = self.page * PER_PAGE + index + 1;
+            let newest = self.newest == Some(Slot::save(number));
+            if filled
+                && newest
+                && let Some(found) = picture("./new.png")
+            {
+                let rect = place(template("new"), offset);
+                layers.push(layer(
+                    &plain(rect, false),
+                    rect,
+                    Tween::constant(alpha),
+                    found,
+                ));
+            }
+        }
+        layers
+    }
+
+    /// The focus cursor at its pulse and the hover cursor at its ease, screen-blended over the slots.
+    fn cursors(
+        &self,
+        dialog: &Dialog,
+        time: Micros,
+        pictures: &mut impl Pictures,
+        failed: &mut Vec<String>,
+    ) -> Vec<Layer> {
+        let alpha = self.mask(time);
+        let over = self.buttons.over();
+        [
+            (Some(Target::Slot(self.focus())), self.pulse(time)),
+            (over, over.map_or(0.0, |over| self.hover(over, time))),
+        ]
+        .into_iter()
+        .filter_map(|(target, cursor)| {
+            let Some(Target::Slot(index)) = target else {
+                return None;
+            };
+            let found = picture(pictures, dialog, CURSOR, failed)?;
+            let rect = place(dialog.rect(HIT)?, Self::slot_offset(index));
+            Some(layer(
+                &plain(rect, true),
+                rect,
+                Tween::constant(cursor * alpha),
+                found,
+            ))
+        })
+        .collect()
+    }
+
+    /// The page's slot texts at `time`, in display pixels: each slot's number, and a filled slot's date or an
+    /// unreadable slot's mark.
+    #[must_use]
+    pub fn texts(&self, time: Micros) -> Vec<Label> {
+        let Some(dialog) = &self.dialog else {
+            return Vec::new();
+        };
+        let alpha = self.mask(time);
+        let label = |id: &str, index: u32, text: String, size: u32| {
+            let [left, top, right, bottom] = dialog.rect(id)?;
+            let [dx, dy] = Self::slot_offset(index);
+            let [left, top] = to_display([left + dx, top + dy]);
+            let [right, bottom] = to_display([right + dx, bottom + dy]);
+            Some(Label {
+                text,
+                size,
+                rect: [left, top, right, bottom],
+                shift: [0.0, 0.0],
+                colour: [1.0; 4],
+                opacity: alpha,
+            })
+        };
+        (0..PER_PAGE)
+            .flat_map(|index| {
+                let number = self.page * PER_PAGE + index + 1;
+                let second = match self.slots.get(index as usize) {
+                    Some(State::Filled { time, .. }) => {
+                        label("item_date", index, date(*time), DATE_SIZE)
+                    }
+                    Some(State::Unreadable | State::Newer(_)) => {
+                        label("item_comment", index, UNREADABLE.to_owned(), DATE_SIZE)
+                    }
+                    _ => None,
+                };
+                [
+                    label("item_num", index, format!("No. {number:03}"), NUM_SIZE),
+                    second,
+                ]
+            })
+            .flatten()
+            .collect()
+    }
+}
+
+const DISPLAY: [f32; 4] = [0.0, 0.0, 960.0, 544.0];
+
+fn picture(
+    pictures: &mut impl Pictures,
+    dialog: &Dialog,
+    href: &str,
+    failed: &mut Vec<String>,
+) -> Option<Layer> {
+    pictures
+        .screen_picture(&dialog.picture(href))
+        .unwrap_or_else(|error| {
+            failed.push(error);
+            None
+        })
+}
+
+const fn place([left, top, right, bottom]: [f32; 4], [dx, dy]: [f32; 2]) -> [f32; 4] {
+    [left + dx, top + dy, right + dx, bottom + dy]
+}
+
+/// A placed picture of no button at page rect `rect`, screen-blended when `add`.
+const fn plain(rect: [f32; 4], add: bool) -> Placed<'static> {
+    Placed {
+        paint: Paint::Fill([0; 4]),
+        rect,
+        opacity: 1.0,
+        add,
+        button: None,
+    }
+}
+
+/// A fill of `colour` over display rect `rect` at `alpha`.
+const fn fill(rect: [f32; 4], colour: [u8; 4], alpha: f32) -> Layer {
+    Layer {
+        content: Content::Fill { colour, rect },
+        scale: [1.0, 1.0],
+        turn: 0.0,
+        offset: [0.0, 0.0],
+        opacity: Tween::constant(alpha),
+        blend: Blend::Alpha,
+        filter: None,
+    }
+}
+
+/// A slot's thumbnail over page rect `rect`.
+fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4], alpha: f32) -> Layer {
+    let size = [u32::from(THUMB_WIDTH), u32::from(THUMB_HEIGHT)];
+    Layer {
+        content: Content::Picture(vec![Tile {
+            texture,
+            x: 0,
+            y: 0,
+            width: size[0],
+            height: size[1],
+            shown: size,
+            border: 0,
+        }]),
+        scale: [
+            (right - left) * SCALE / f32::from(THUMB_WIDTH),
+            (bottom - top) * SCALE / f32::from(THUMB_HEIGHT),
+        ],
+        turn: 0.0,
+        offset: [left * SCALE, top.mul_add(SCALE, TOP)],
+        opacity: Tween::constant(alpha),
+        blend: Blend::Alpha,
+        filter: None,
+    }
+}
+
+/// `time`, seconds since the epoch in the player's local time, as the PC's `%04d/%02d/%02d %02d:%02d:%02d`.
+fn date(time: u64) -> String {
+    let days = time / 86_400;
+    let seconds = time % 86_400;
+    // Howard Hinnant's days-to-civil, for days since 1970-01-01.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}/{month:02}/{day:02} {:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
 fn linear(start: Micros, duration: Micros, time: Micros) -> f32 {
     Tween {
         start,
@@ -311,15 +680,41 @@ mod tests {
     /// `file.svg`'s template rects, its arrows and back, under its root scale.
     const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
         <g id='list_base'><image id='hit' x='124' y='172' width='508' height='148' xlink:href='./cursor.png'/></g>
-        <defs><rect id='item_thumbnl' x='143' y='190' width='197' height='111' fill=''/></defs>
+        <defs><image id='save_0' x='124' y='496' width='512' height='156' xlink:href='./save_0.png'/>
+        <image id='save_text' x='0' y='96' width='1224' height='48' xlink:href='./save_text.png'/>
+        <rect id='item_base' x='124' y='171' width='510' height='153' fill=''/>
+        <rect id='item_thumbnl' x='143' y='190' width='197' height='111' fill=''/>
+        <rect id='item_num' x='355' y='186' width='264' height='27' fill=''/>
+        <rect id='item_comment' x='355' y='243' width='264' height='63' fill=''/>
+        <rect id='item_date' x='355' y='217' width='264' height='18' fill=''/>
+        <image id='new' x='136' y='180' width='40' height='16' xlink:href='./new.png'/></defs>
         <ui:button tabstop='' id='pagenext_btn' x='1214' y='380' width='42' height='62' off='#n'/>
         <ui:button tabstop='' id='pageprev_btn' x='25' y='380' width='42' height='62' off='#p'/>
         <ui:button tabstop='' id='back_btn' x='944' y='673' width='284' height='47' off='#b'/>
         </g></svg>";
 
-    struct Svg;
+    /// The file and a one-tile picture for every href; uploads count up and frees are kept.
+    #[derive(Default)]
+    struct Svg {
+        uploads: u32,
+        freed: Vec<TextureId>,
+    }
 
     impl Pictures for Svg {
+        fn screen_picture(&mut self, _path: &str) -> Result<Option<scene::Layer>, String> {
+            Ok(Some(fill([0.0, 0.0, 1.0, 1.0], [255; 4], 1.0)))
+        }
+
+        fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
+            assert_eq!(rgba.len(), (width * height * 4) as usize);
+            self.uploads += 1;
+            Ok(TextureId(100 + self.uploads))
+        }
+
+        fn free(&mut self, texture: TextureId) {
+            self.freed.push(texture);
+        }
+
         fn picture(&mut self, name: &str) -> Result<Option<scene::Layer>, String> {
             Err(format!("no picture {name}"))
         }
@@ -344,7 +739,10 @@ mod tests {
             head: Head {
                 comment: String::new(),
                 label: 0,
-                thumbnail: Thumbnail(Vec::new()),
+                thumbnail: Thumbnail(vec![
+                    0;
+                    usize::from(THUMB_WIDTH) * usize::from(THUMB_HEIGHT) * 4
+                ]),
             },
             time: 1,
         }
@@ -357,7 +755,7 @@ mod tests {
 
     fn screen(mode: Mode) -> FileScreen {
         let mut screen = FileScreen::new(mode, 0);
-        assert!(screen.load(&mut Svg).unwrap());
+        assert!(screen.load(&mut Svg::default()).unwrap());
         screen.show(
             0,
             0,
@@ -369,6 +767,7 @@ mod tests {
                 State::Empty,
                 State::Empty,
             ],
+            &mut Svg::default(),
         );
         screen
     }
@@ -423,10 +822,12 @@ mod tests {
         assert_eq!(file.input(1, Input::Tap { x, y }).1, Some(PAGES - 1));
         let (x, y) = px_centre(1214.0, 380.0, 42.0, 62.0);
         assert_eq!(file.input(1, Input::Tap { x, y }).1, Some(1));
+        assert_eq!(file.input(1, Input::PagePrev).1, Some(PAGES - 1));
+        assert_eq!(file.input(1, Input::PageNext).1, Some(1));
         let (x, y) = px_centre(944.0, 673.0, 284.0, 47.0);
         file.input(1, Input::Tap { x, y });
         assert_eq!(file.picked, Some((Command::Back, 1)));
-        file.show(2, 7, Vec::new());
+        file.show(2, 7, Vec::new(), &mut Svg::default());
         assert_eq!(file.page_slots(), 43..49);
     }
 
@@ -467,6 +868,58 @@ mod tests {
         assert_eq!(file.picked, Some((Command::Back, MASK)));
         assert!((file.mask(MASK + 239_000) - 0.522).abs() < 0.001);
         assert!(file.done(2 * MASK));
+    }
+
+    /// The opaque base first, one thumbnail for the filled slot, the focus cursor screen-blended on slot 1 at its
+    /// pulse, all under the open mask.
+    #[test]
+    fn the_page_draws_over_an_opaque_base_with_its_thumbnail_and_cursor() {
+        let mut file = screen(Mode::Save);
+        let mut pictures = Svg::default();
+        let time = MASK / 2 + 172_000;
+        let layers = file.draw(0, time, &mut pictures, &mut Vec::new());
+        assert!(matches!(
+            layers[0].content,
+            Content::Fill {
+                colour: [0, 0, 0, 255],
+                ..
+            }
+        ));
+        assert_eq!(pictures.uploads, 1);
+        let thumbnails: Vec<&Layer> = layers
+            .iter()
+            .filter(|layer| {
+                matches!(&layer.content, Content::Picture(tiles) if tiles[0].texture == TextureId(101))
+            })
+            .collect();
+        assert_eq!(thumbnails.len(), 1);
+        let [x, y] = to_display([(143.0 + 522.0) * 0.8, 190.0 * 0.8]);
+        assert!((thumbnails[0].offset[0] - x).abs() < 1e-3);
+        assert!((thumbnails[0].offset[1] - y).abs() < 1e-3);
+        let cursor = layers.last().unwrap();
+        assert_eq!(cursor.blend, Blend::Screen);
+        let want = file.pulse(time) * file.mask(time);
+        assert!((cursor.opacity.at(time) - want).abs() < 1e-5);
+        file.draw(1, time, &mut pictures, &mut Vec::new());
+        assert_eq!(pictures.uploads, 1, "a thumbnail uploads once a page");
+        file.show(time, 1, Vec::new(), &mut pictures);
+        assert_eq!(pictures.freed, [TextureId(101)]);
+    }
+
+    /// Slot numbers on every slot, a date on the filled one, a mark on the unreadable one.
+    #[test]
+    fn the_slots_say_their_number_and_date() {
+        let file = screen(Mode::Load);
+        let texts: Vec<String> = file
+            .texts(MASK)
+            .into_iter()
+            .map(|label| label.text)
+            .collect();
+        assert_eq!(texts.len(), 8);
+        assert_eq!(texts[0], "No. 001");
+        assert_eq!(texts[2], "1970/01/01 00:00:01");
+        assert_eq!(texts[4], UNREADABLE);
+        assert_eq!(date(1_766_403_000), "2025/12/22 11:30:00");
     }
 
     /// The hover's expo in, with no sound: the PC plays none on entering a slot (screens-9, 57358.7).

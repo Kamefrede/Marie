@@ -130,7 +130,7 @@ impl YesNo {
             Input::Tap { x, y } => dialog.hits(ORIGIN, x, y).find_map(Answer::of)?,
             Input::Confirm => focus,
             Input::Cancel => Answer::No,
-            Input::Skip | Input::Menu => return None,
+            Input::Skip | Input::Menu | Input::PagePrev | Input::PageNext => return None,
         };
         self.answer = Some((answered, time));
         Some(match answered {

@@ -158,7 +158,9 @@ impl Menu {
                 }
             }
             Input::Confirm => self.buttons.focus(),
-            Input::Skip | Input::Cancel | Input::Menu => return None,
+            Input::Skip | Input::Cancel | Input::Menu | Input::PagePrev | Input::PageNext => {
+                return None;
+            }
         };
         if input == Input::Confirm && command.is_none() {
             return None;

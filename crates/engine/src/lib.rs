@@ -328,6 +328,20 @@ pub trait Pictures {
         ))
     }
 
+    /// Uploads a `width` x `height` RGBA picture the caller owns, such as a save slot's thumbnail, until it
+    /// [`Pictures::free`]s it.
+    ///
+    /// # Errors
+    /// When the platform cannot hold it, or does not draw screens yet (the default).
+    fn upload(&mut self, width: u32, height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
+        Err(format!(
+            "a {width}x{height} upload: not drawn on this platform yet"
+        ))
+    }
+
+    /// Frees a texture [`Pictures::upload`] gave.
+    fn free(&mut self, _texture: TextureId) {}
+
     /// Marks the calls that follow, until the next call with `false`, as lookahead requests: the platform may
     /// refuse a new one that would exceed its byte budget, and pins the ones it takes until the next lookahead.
     fn look_ahead(&mut self, _on: bool) {}
@@ -670,11 +684,15 @@ pub enum Input {
     /// Skips a full-screen movie: Shift+Ctrl on the PC, as its skip keys; never a click, Return or Escape
     /// (research/pc-reference-hooks.md "What ends the movie wait").
     Skip,
+    /// L on the Vita, `PageUp` on the desktop: a paged screen's previous page.
+    PagePrev,
+    /// R on the Vita, `PageDown` on the desktop: a paged screen's next page.
+    PageNext,
 }
 
 impl Input {
-    /// A scripted input line, `<frame> <input>`: `confirm`, `cancel`, `back`, `forward`, `skip`, `menu`, `hover <x> <y>` or `tap <x> <y>` in
-    /// display pixels.
+    /// A scripted input line, `<frame> <input>`: `confirm`, `cancel`, `back`, `forward`, `skip`, `menu`,
+    /// `pageprev`, `pagenext`, `hover <x> <y>` or `tap <x> <y>` in display pixels.
     #[must_use]
     pub fn parse_line(line: &str) -> Option<(u64, Self)> {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -686,6 +704,8 @@ impl Input {
             ["forward"] => Self::Forward,
             ["skip"] => Self::Skip,
             ["menu"] => Self::Menu,
+            ["pageprev"] => Self::PagePrev,
+            ["pagenext"] => Self::PageNext,
             ["hover", x, y] => {
                 let (x, y) = point(x, y)?;
                 Self::Hover { x, y }
@@ -1373,7 +1393,7 @@ impl<'a> Engine<'a> {
                 None
             }
             Input::Confirm => Some(title.focus()),
-            Input::Skip | Input::Cancel | Input::Menu => None,
+            Input::Skip | Input::Cancel | Input::Menu | Input::PagePrev | Input::PageNext => None,
         };
         if let Some(sound) = sound {
             self.play(Audio::System(sound), sink);
@@ -1456,7 +1476,7 @@ impl<'a> Engine<'a> {
                     self.answer(picked, sink)?;
                 }
             }
-            Input::Skip | Input::Cancel | Input::Menu => {}
+            Input::Skip | Input::Cancel | Input::Menu | Input::PagePrev | Input::PageNext => {}
         }
         Ok(())
     }
