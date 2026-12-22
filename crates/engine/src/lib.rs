@@ -826,9 +826,18 @@ enum Quick {
     /// The question's Yes, and when its black started: the slot loads once the black is whole, as the Load screen's
     /// pick does (files-8: `begin fade out 500` on the frame after the box's close, linear, then `loadgame`).
     Load(saves::slot::Slot, Micros),
-    /// A shown choice's auto save, done by the first [`Engine::file_io`] after the platform captured the thumbnail.
-    Auto,
+    /// A shown choice's auto save: from when its thumbnail is due, the first [`Engine::file_io`] asks for the frame,
+    /// and the next one, once the platform captured it, saves.
+    Auto {
+        due: Micros,
+        asked: bool,
+    },
 }
+
+/// How long after message 117 the PC writes the choice's auto save, its options whole by then (files-18 run 4: the
+/// file 418 ms on, its thumbnail the choice with its options, `files-18/keep/frame-2087.ppm`). The options' 500 ms
+/// `expo` fade in stands at 0.997 there.
+const AUTO_SAVE_DELAY: Micros = 418_000;
 
 /// The menu's Title prompt: `translation.csv` row 12 (screens-11, matched by length).
 const TITLE_PROMPT: u64 = 0x6ae4_28f9_9475_eedc;
@@ -2296,6 +2305,23 @@ impl<'a> Engine<'a> {
         self.asking = Ask::Notice;
     }
 
+    /// The choice's auto save from when its thumbnail is due: asks for the frame, waits for the platform to capture
+    /// it, then saves.
+    fn auto_io(&mut self, store: &mut impl saves::slot::Store, due: Micros, asked: bool) {
+        // The display holds the frame the last step drew, one before `self.frame`.
+        if !asked {
+            let asks = frame_time(self.frame.saturating_sub(1)) >= due;
+            self.wants_thumbnail |= asks;
+            self.quick = Some(Quick::Auto { due, asked: asks });
+            return;
+        }
+        if self.wants_thumbnail {
+            self.quick = Some(Quick::Auto { due, asked });
+            return;
+        }
+        self.auto_save(store);
+    }
+
     /// Saves into the auto slot after the newest one, the six in a ring, as the PC's `0x627bc0` picks it (files-9),
     /// with no notice.
     fn auto_save(&mut self, store: &mut impl saves::slot::Store) {
@@ -2411,8 +2437,7 @@ impl<'a> Engine<'a> {
                 return self.quick_load(store, slot, pictures);
             }
             black @ Some(Quick::Load(..)) => self.quick = black,
-            Some(Quick::Auto) if self.wants_thumbnail => self.quick = Some(Quick::Auto),
-            Some(Quick::Auto) => self.auto_save(store),
+            Some(Quick::Auto { due, asked }) => self.auto_io(store, due, asked),
             None => {}
         }
         let time = frame_time(self.frame);
@@ -2666,12 +2691,16 @@ impl<'a> Engine<'a> {
             Stop::Wait(Wait::ScenarioEnd) => self.end_scenario()?,
             Stop::End => self.end = Some(End::Script),
             // The PC's message 117, which shows a choice, asks for an auto save (`0x64b569` -> `0x651f20(0)` ->
-            // `0x652250`), taken on a later frame step once the `AutoSave` item is on (`0x61e170`; files-9, files-13).
+            // `0x652250`), taken on a later frame step once the `AutoSave` item is on (`0x61e170`; files-9, files-13),
+            // its thumbnail the choice with its options drawn. A load restores a choice with no stop here, so it takes
+            // no second auto save, as the PC's (files-18 run 4, 89805 ms).
             Stop::Wait(Wait::Unanswered)
                 if self.run.mode == Mode::Play && self.config("AutoSave") == "TRUE" =>
             {
-                self.quick = Some(Quick::Auto);
-                self.wants_thumbnail = true;
+                self.quick = Some(Quick::Auto {
+                    due: frame_time(self.frame) + AUTO_SAVE_DELAY,
+                    asked: false,
+                });
             }
             Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
         }

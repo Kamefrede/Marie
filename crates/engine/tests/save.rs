@@ -866,12 +866,12 @@ fn a_shown_choice_takes_one_auto_save_into_the_next_auto_slot() {
 
     let mut again = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     again.run.mode = engine::Mode::Play;
-    play_to_choice(&mut again, &mut store, 3);
+    play_to_choice(&mut again, &mut store, 15);
     assert_eq!(auto_slots(&store), [1, 2], "the slot after the newest");
     for _ in 0..5 {
         let mut next = Engine::new(&exec, Vec::new(), WHITE).unwrap();
         next.run.mode = engine::Mode::Play;
-        play_to_choice(&mut next, &mut store, 3);
+        play_to_choice(&mut next, &mut store, 15);
     }
     assert_eq!(auto_slots(&store), [1, 2, 3, 4, 5, 6]);
     assert_eq!(
@@ -889,4 +889,76 @@ fn a_shown_choice_takes_one_auto_save_into_the_next_auto_slot() {
     let mut quiet = saves::slot::Memory::default();
     play_to_choice(&mut off, &mut quiet, 3);
     assert_eq!(auto_slots(&quiet), Vec::<u32>::new(), "AutoSave off");
+}
+
+/// The choice's auto save takes its thumbnail 418 ms after message 117, its options whole by then, as the PC writes
+/// it (files-18 run 4: the file 418 ms on, its thumbnail the choice with its options). A load of that save shows the
+/// choice again and takes no second auto save, neither at the load nor at the pick (files-18 run 4, 89805 ms).
+#[test]
+fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    let mut shown = None;
+    let mut asked = None;
+    while asked.is_none() {
+        assert!(engine.frame < 600, "the thumbnail is asked for");
+        if std::mem::take(&mut engine.wants_thumbnail) {
+            asked = Some(engine.frame);
+            store.frame = Some(saves::slot::Thumbnail(vec![
+                9;
+                usize::from(
+                    saves::slot::THUMB_WIDTH
+                ) * usize::from(
+                    saves::slot::THUMB_HEIGHT
+                ) * 4
+            ]));
+        }
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+        if shown.is_none() && engine.frame % 10 == 9 {
+            engine
+                .input(engine::Input::Confirm, &mut Log::default())
+                .unwrap();
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+        if shown.is_none() && engine.choice().is_some() {
+            shown = Some(engine.frame);
+        }
+    }
+    let (shown, asked) = (shown.unwrap(), asked.unwrap());
+    // `shown` is the frame after message 117's; `asked` the one after the frame captured: 13 frames, 433 ms on.
+    assert_eq!(
+        asked - shown,
+        13,
+        "the first frame 418 ms after message 117"
+    );
+    assert_eq!(auto_slots(&store), [1], "saved once captured");
+    let slot = saves::slot::Slot {
+        kind: saves::slot::Kind::Auto,
+        number: 1,
+    };
+    let (head, _) = saves::slot::load(&store, slot).unwrap();
+    assert!(
+        head.thumbnail.0.iter().all(|&byte| byte == 9),
+        "the frame captured at the ask"
+    );
+
+    let mut log = Log::default();
+    engine.load_slot(&store, slot, &mut Fixed).unwrap();
+    for _ in 0..30 {
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.step(&mut log, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+    }
+    assert!(engine.choice().is_some(), "the choice shows again");
+    assert!(!engine.wants_thumbnail, "no frame asked for");
+    engine.answer(PICK, &mut log).unwrap();
+    for _ in 0..60 {
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+        engine.step(&mut log, &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+    }
+    assert_eq!(auto_slots(&store), [1], "no second auto save");
 }
