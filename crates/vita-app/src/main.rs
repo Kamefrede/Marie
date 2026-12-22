@@ -16,7 +16,8 @@
 //! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
 //! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
 //! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended. `shots.txt`,
-//! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does.
+//! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does. `skips.txt`, when present, holds N:
+//! every Nth frame goes undrawn, as when the clock has passed it, unless a capture, a shot or `compare.txt` needs it.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
 //! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
 //! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
@@ -261,6 +262,8 @@ mod vita {
         /// Set while the engine's lookahead asks for pictures.
         ahead: bool,
         frame: u64,
+        /// The last frame drawn: the GPU finished every frame before it.
+        drawn: Option<u64>,
         /// The resident movie by the texture it draws into; `SceAvPlayer` plays one at a time.
         movies: HashMap<TextureId, Playing>,
         /// Movies waiting for their first frame, by key, with the time they opened: the frame thread polls them so
@@ -352,21 +355,34 @@ mod vita {
             stats
         }
 
-        /// Ends `frame`: pictures past the budget that the engine no longer draws are evicted.
-        fn end_frame(&mut self, frame: u64, referenced: impl IntoIterator<Item = TextureId>) {
+        /// Ends `frame`: pictures past the budget that the engine no longer draws are evicted, and the evicted textures
+        /// the GPU no longer reads are freed ([`Loader::free_fenced`]).
+        fn end_frame(
+            &mut self,
+            frame: u64,
+            referenced: impl IntoIterator<Item = TextureId>,
+        ) -> Result<(), String> {
             for key in self.residency.end_frame(frame, referenced) {
                 self.slots.remove(&key);
             }
             self.frame = frame + 1;
+            self.free_fenced()
         }
 
-        /// Draws `frame`, then frees the evicted textures the GPU no longer reads: the renderer's `submit` waits for
-        /// the GPU before it draws, so every frame before `frame` is done.
+        /// Draws `frame`.
         fn submit(&mut self, frame: u64, list: &gfx::DrawList) -> Result<(), String> {
             self.renderer
                 .submit(list)
                 .map_err(|error| error.to_string())?;
-            let Some(completed) = frame.checked_sub(1) else {
+            self.drawn = Some(frame);
+            Ok(())
+        }
+
+        /// Frees the evicted textures the GPU no longer reads, on every frame, drawn or not: a run of undrawn frames
+        /// would otherwise hold their memory while the residency counts it free. The renderer's `submit` waits for the
+        /// GPU before it draws, so every frame before the last drawn one is done.
+        fn free_fenced(&mut self) -> Result<(), String> {
+            let Some(completed) = self.drawn.and_then(|drawn| drawn.checked_sub(1)) else {
                 return Ok(());
             };
             for texture in self.residency.fenced(completed) {
@@ -1158,6 +1174,23 @@ mod vita {
         }
     }
 
+    /// `skips.txt`'s N: every Nth frame is stepped without drawing, as when the clock has passed it, unless it must be
+    /// drawn. It proves that an undrawn frame loses nothing.
+    fn skips() -> Result<Option<u64>, String> {
+        let path = format!("{DIR}/skips.txt");
+        match fs::read_to_string(&path) {
+            Ok(text) => match text.trim().parse() {
+                Ok(every) if every >= 2 => Ok(Some(every)),
+                _ => Err(format!(
+                    "{path}: not a period of 2 frames or more: {}",
+                    text.trim()
+                )),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{path}: {error}")),
+        }
+    }
+
     /// data4, with whichever of the PC copy's `data1`-`data3` are present under it, merged as the PC merges them (a
     /// later archive's file overrides an earlier one). Pictures and sound share the one index: some story pictures
     /// (`blood/N`) sit only in `data1`-`data3`, and sound only there; a second index of `data1` and `data2` for
@@ -1233,6 +1266,7 @@ mod vita {
             residency: Residency::new(PICTURE_BUDGET),
             ahead: false,
             frame: 0,
+            drawn: None,
             movies: HashMap::new(),
             opening: HashMap::new(),
         };
@@ -1679,8 +1713,8 @@ mod vita {
 
     /// Waits for `frame` when it is early on the process clock; whether the clock is still near enough to draw it. A resume,
     /// heard or seen in a jump of the clock the last frame's step and loads (`worked`) do not explain, restarts the clock at
-    /// `frame`.
-    fn draws(clock: &mut engine::Clock, frame: u64, worked: u64) -> bool {
+    /// `frame`. With `skips` ([`skips`]), every `skips`th frame is not drawn either.
+    fn draws((clock, skips): &mut (engine::Clock, Option<u64>), frame: u64, worked: u64) -> bool {
         if platform_vita::take_resumed() {
             log(&format!(
                 "marie: resumed before frame {frame} at process time {} us, wall {:?}",
@@ -1689,14 +1723,15 @@ mod vita {
             ));
             clock.resumed();
         }
-        match clock.pace(frame, process_time_us(), worked) {
+        let paced = match clock.pace(frame, process_time_us(), worked) {
             engine::Pace::Wait(us) => {
                 std::thread::sleep(std::time::Duration::from_micros(us));
                 true
             }
             engine::Pace::Draw => true,
             engine::Pace::Skip => false,
-        }
+        };
+        paced && skips.is_none_or(|every| !frame.is_multiple_of(every))
     }
 
     fn run(spool: &mut Spool) -> Result<String, String> {
@@ -1713,14 +1748,13 @@ mod vita {
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, &mut loader)?;
-        let mut save_at = save_at()?;
-        let shots = shots()?;
+        let (mut save_at, shots, skips) = (save_at()?, shots()?, skips()?);
         site(c"sound");
         let mut sound = start_sound(&vfs, spool)?;
         let max_frames = max_frames();
         site(c"frame loop");
         let mut ppms = compares()?.then_some(0);
-        let mut clock = engine::Clock::start(engine.frame, process_time_us());
+        let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
         let mut worked = 0;
         let end = loop {
             if engine.frame >= max_frames {
@@ -1742,7 +1776,7 @@ mod vita {
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
             let draw = draw || engine.scene.captures(engine::frame_time(frame));
-            loader.end_frame(frame, engine.textures());
+            loader.end_frame(frame, engine.textures())?;
             loader.play_movies(&engine.scene, frame, &mut movies)?;
             let stepped = process_time_us();
             worked = stepped - started;
