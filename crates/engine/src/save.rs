@@ -9,17 +9,17 @@ use crate::{Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
 /// its last file and its play volume where the last fade ends, and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
 /// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
-/// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. Each filter keeps its last setting. A `<shake>`
+/// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. Each filter keeps its last setting. The camera keeps one `<layercamera>` at its last targets until a `<cg>` resets it. A `<shake>`
 /// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
 /// is restored to fade.
 pub fn stand(standing: &mut Vec<Command>, command: &Command) {
     let snapped = match command {
         Command::Cg { src, .. } | Command::Movie { src } => {
-            standing.retain(|kept| {
-                !matches!(
-                    kept,
-                    Command::Cg { .. } | Command::Layer { .. } | Command::Char { .. }
-                )
+            let camera_reset = matches!(command, Command::Cg { .. });
+            standing.retain(|kept| match kept {
+                Command::Cg { .. } | Command::Layer { .. } | Command::Char { .. } => false,
+                Command::Camera { .. } => !camera_reset,
+                _ => true,
             });
             Command::Cg {
                 src: src.clone(),
@@ -62,6 +62,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             }
             snapped
         }
+        Command::Camera { position, zoom, .. } => fold_camera(standing, *position, *zoom),
         Command::Sound { src, volume, .. } => fold_sound(standing, src.as_ref(), *volume),
         Command::MusicStop { .. } => {
             standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
@@ -126,6 +127,30 @@ fn fold_sound(standing: &mut Vec<Command>, src: Option<&String>, volume: Option<
         src,
         volume,
         fade: 0.0,
+    }
+}
+
+/// Drops the standing `<layercamera>` and returns one at `position` and `zoom`, or, where those are unset, the
+/// targets the dropped one had, with no time.
+fn fold_camera(
+    standing: &mut Vec<Command>,
+    position: Option<[f32; 2]>,
+    zoom: Option<f32>,
+) -> Command {
+    let mut folded = (position, zoom);
+    standing.retain(|kept| {
+        let Command::Camera { position, zoom, .. } = kept else {
+            return true;
+        };
+        folded = (folded.0.or(*position), folded.1.or(*zoom));
+        false
+    });
+    let (position, zoom) = folded;
+    Command::Camera {
+        position,
+        zoom,
+        ms: 0,
+        curve: natives::Curve::Linear,
     }
 }
 

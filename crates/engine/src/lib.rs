@@ -3,6 +3,7 @@
 //! (scripted durations) or by input: the reader's advance in play mode, the next frame in compare mode (the default,
 //! so headless traces stay comparable).
 
+mod camera;
 pub mod choice_screen;
 pub mod message_window;
 pub mod residency;
@@ -12,6 +13,7 @@ pub mod title_screen;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+pub use camera::Camera;
 use choice_screen::ChoiceScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
@@ -613,6 +615,8 @@ pub struct Engine<'a> {
     pub message_window: MessageWindow,
     /// The running `<shake>`, if any.
     pub shake: Option<Shake>,
+    /// The `<layercamera>` over the stage.
+    pub camera: Camera,
     /// The running `<ef>`, if any.
     effect: Option<Effect>,
     /// How many of the scene's first layers [`Engine::stage_layers`] composed: the rest are the window and dialogs.
@@ -946,6 +950,7 @@ impl<'a> Engine<'a> {
             window: Window::default(),
             message_window: MessageWindow::default(),
             shake: None,
+            camera: Camera::default(),
             effect: None,
             staged: 0,
             titled: 0,
@@ -1681,6 +1686,7 @@ impl<'a> Engine<'a> {
                 | Command::MessageFrame { .. }
                 | Command::MessageColor { .. }
                 | Command::Shake { .. }
+                | Command::Camera { .. }
                 | Command::Se { .. }
                 | Command::Sound { .. }
                 | Command::MusicStop { .. }
@@ -1796,8 +1802,9 @@ impl<'a> Engine<'a> {
             .take_if(|effect| tail_start >= effect.start + EFFECT_LENGTH);
     }
 
-    /// The stage's layers at `time`, bottom first: the `<cg>` picture, story layers by id, then characters, moved by
-    /// the running `<shake>`.
+    /// The stage's layers at `time`, bottom first: the `<cg>` picture, story layers by id, then characters, seen
+    /// through the camera and moved by the running `<shake>`. **Assumed**: the `<cg>` picture takes the camera, as every
+    /// PC layer takes the current one (`0x657330`).
     fn stage_layers(&self, time: Micros) -> Vec<Layer> {
         let mut slots = CROSSFADE_SLOTS..;
         let crossfade = |slot: u8, progress: Tween, old: Vec<Layer>, new: Vec<Layer>| Layer {
@@ -1860,6 +1867,7 @@ impl<'a> Engine<'a> {
             .chain(stories)
             .chain(charas)
             .collect();
+        self.camera.apply(&mut layers, time);
         self.shake_layers(&mut layers, time);
         layers
     }
@@ -2254,7 +2262,7 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// Applies a window or screen command: the message window's look, a screen shake or a picture filter.
+    /// Applies a window or screen command: the message window's look, a screen shake, the camera or a picture filter.
     fn stage(&mut self, command: &Command, time: Micros) -> bool {
         match command.clone() {
             Command::MessageFrame { src, visible } => {
@@ -2273,6 +2281,12 @@ impl<'a> Engine<'a> {
             }
             Command::MessageColor { color } => self.window.color = Some(color),
             Command::Filter { character, text } => self.filter(character, &text),
+            Command::Camera {
+                position,
+                zoom,
+                ms,
+                curve,
+            } => self.camera.set(position, zoom, ms, curve, time),
             Command::Shake {
                 amplitude,
                 ms,
@@ -2455,6 +2469,9 @@ impl<'a> Engine<'a> {
             } => {
                 let changes = self.changes.len();
                 let applied = self.cg(src, mask.as_deref(), *ms, *hide, time, pictures);
+                if applied {
+                    self.camera = Camera::default();
+                }
                 self.trace_sweep(changes, sink);
                 applied
             }
@@ -2475,6 +2492,7 @@ impl<'a> Engine<'a> {
             Command::MessageFrame { .. }
             | Command::MessageColor { .. }
             | Command::Shake { .. }
+            | Command::Camera { .. }
             | Command::Filter { .. } => self.stage(&command, time),
         };
         if !applied {
@@ -2550,6 +2568,7 @@ impl<'a> Engine<'a> {
             | Command::MessageFrame { .. }
             | Command::MessageColor { .. }
             | Command::Shake { .. }
+            | Command::Camera { .. }
             | Command::Effect { .. }
             | Command::Se { .. }
             | Command::Sound { .. }

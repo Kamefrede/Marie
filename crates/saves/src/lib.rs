@@ -5,7 +5,7 @@
 //! Strings and lists carry a `u32` length, options a `0`/`1` byte. The screen is kept as the scene commands that build
 //! it, so a load asks the platform for its pictures by name like the script does.
 
-use natives::{ChoiceOption, Command};
+use natives::{ChoiceOption, Command, Curve};
 
 const MAGIC: &[u8; 4] = b"MRSV";
 pub const VERSION: u32 = 10;
@@ -20,7 +20,7 @@ pub struct Save {
     /// The page's records before the shown segment and at its end: the segment shows whole.
     pub reveal: [u32; 2],
     pub speaker: Option<String>,
-    /// `<cg>`, `<layer>`, `<char>`, `<sound>`, message 173, `<msgframe>` and `<message color>` commands that rebuild the
+    /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, message 173, `<msgframe>` and `<message color>` commands that rebuild the
     /// screen, the music, the text block's place and the window's look, in order, with their durations at 0.
     pub scene: Vec<Command>,
 }
@@ -235,9 +235,35 @@ impl Writer {
                 self.0.push(u8::from(*character));
                 self.str(text);
             }
+            Command::Camera { .. } => self.camera(command),
             other => return Err(format!("not a screen command: {other:?}")),
         }
         Ok(())
+    }
+
+    fn camera(&mut self, camera: &Command) {
+        let Command::Camera {
+            position,
+            zoom,
+            ms,
+            curve,
+        } = camera
+        else {
+            return;
+        };
+        self.0.push(8);
+        self.option(position.as_ref(), |out, [x, y]| {
+            out.f32(*x);
+            out.f32(*y);
+        });
+        self.option(zoom.as_ref(), |out, zoom| out.f32(*zoom));
+        self.u32(*ms);
+        self.0.push(match curve {
+            Curve::Linear => 0,
+            Curve::OutSine => 1,
+            Curve::InSine => 2,
+            Curve::InOutSine => 3,
+        });
     }
 }
 
@@ -369,6 +395,18 @@ impl<'a> Reader<'a> {
             7 => Command::Filter {
                 character: self.flag()?,
                 text: self.str()?,
+            },
+            8 => Command::Camera {
+                position: self.option(Self::point)?,
+                zoom: self.option(Self::f32)?,
+                ms: self.u32()?,
+                curve: match self.take(1)?[0] {
+                    0 => Curve::Linear,
+                    1 => Curve::OutSine,
+                    2 => Curve::InSine,
+                    3 => Curve::InOutSine,
+                    other => return Err(format!("camera curve {other}")),
+                },
             },
             other => return Err(format!("command tag {other}")),
         })

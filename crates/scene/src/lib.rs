@@ -622,7 +622,19 @@ fn layer_quads(
             }
         }
     }
+    quads.retain(on_display);
     quads
+}
+
+/// Whether any of `quad` can show: a zoomed camera puts most of a picture's tiles off the display, and a zoom of 8
+/// must not draw 64 displays of them.
+fn on_display(quad: &Quad) -> bool {
+    let [width, height] = [WIDTH, HEIGHT].map(|extent| to_f32(extent.into()));
+    let xs = quad.corners.map(|[x, _]| x);
+    let ys = quad.corners.map(|[_, y]| y);
+    let below = |values: [f32; 4], limit: f32| values.iter().all(|&value| value <= limit);
+    let above = |values: [f32; 4], limit: f32| values.iter().all(|&value| value >= limit);
+    !(below(xs, 0.0) || below(ys, 0.0) || above(xs, width) || above(ys, height))
 }
 
 /// The passes that fill the slots of the crossfades among `layers` at `time`, each its old and new pictures summed,

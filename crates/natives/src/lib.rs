@@ -183,9 +183,29 @@ pub enum Command {
         ms: u32,
         vertical: bool,
     },
+    /// `<layercamera>`: the camera over the stage tweens to `position` (the page point at the display's centre) and
+    /// `zoom` over `ms` along `curve`, each from its last target (research/layers-and-characters.md, `0x656af0`).
+    Camera {
+        position: Option<[f32; 2]>,
+        zoom: Option<f32>,
+        ms: u32,
+        curve: Curve,
+    },
     /// `<ef src=…>`: the screen is captured and effect SVG `src` (`$` in it names the capture) plays over it once.
     /// **Assumed**: the script does not wait for it (the PC's wait is not read).
     Effect { src: String },
+}
+
+/// A camera tween's curve by its `accel` (`0x6577b0`).
+///
+/// -1 is the PC's curve 0x20, the `<layer>` pan measured as easeOutSine; 1 (0x1f) and 2 (0x21) are **assumed**
+/// easeInSine and easeInOutSine, their neighbours in that table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Curve {
+    Linear,
+    OutSine,
+    InSine,
+    InOutSine,
 }
 
 /// Something the natives saw and the scene does not take yet.
@@ -458,17 +478,38 @@ impl<'a> Natives<'a> {
         });
     }
 
-    /// `<layercamera>` at the page centre and zoom 1 is the view the layers already have; any other camera is
-    /// counted, as no chapter-1 script moves it (`0x64bb11` hands the tag to the layer group at `0x64c366`).
+    /// `<layercamera>`'s position, zoom and time in seconds (`0x655dd0`). The PC's handler (`0x657860`) never reads
+    /// `opacity` or `src`, which 12 strings carry, so they are dropped as it drops them. A turn other than 0 is counted
+    /// until rotation is drawn.
     fn layer_camera(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
-        const TAKEN: [&str; 3] = ["position", "zoom", "time"];
-        let position = tag::attr(attrs, "position").and_then(tag::point);
-        let zoom = tag::attr(attrs, "zoom").and_then(|value| value.trim().parse::<f32>().ok());
-        let centred =
-            matches!(position, None | Some([400.0, 300.0])) && matches!(zoom, None | Some(1.0));
-        if !centred || attrs.iter().any(|&(key, _)| !TAKEN.contains(&key)) {
-            self.count(Unknown::Tag("layercamera off centre".to_owned()), sink);
+        const TAKEN: [&str; 7] = [
+            "position", "zoom", "time", "accel", "rotate", "opacity", "src",
+        ];
+        for &(key, _) in attrs {
+            if !TAKEN.contains(&key) {
+                self.count(Unknown::Tag(format!("layercamera {key}")), sink);
+            }
         }
+        let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse::<f32>().ok());
+        if number("rotate").is_some_and(|turn| turn != 0.0) {
+            self.count(Unknown::Tag("layercamera rotate".to_owned()), sink);
+        }
+        let curve = match tag::attr(attrs, "accel").map(str::trim) {
+            None => Curve::Linear,
+            Some("-1") => Curve::OutSine,
+            Some("1") => Curve::InSine,
+            Some("2") => Curve::InOutSine,
+            Some(other) => {
+                self.count(Unknown::Tag(format!("layercamera accel={other}")), sink);
+                Curve::Linear
+            }
+        };
+        self.commands.push(Command::Camera {
+            position: tag::attr(attrs, "position").and_then(tag::point),
+            zoom: number("zoom"),
+            ms: tag::attr(attrs, "time").map_or(0, tag::seconds),
+            curve,
+        });
     }
 
     /// The shake effect as `0x55cfd0` parses it: no effect when `amp` is 0 or `time` is not positive, otherwise the

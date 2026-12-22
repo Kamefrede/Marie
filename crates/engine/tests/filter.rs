@@ -94,7 +94,7 @@ enum Step {
 /// cleared as it starts; the `<cg>`'s cleared.
 const SCRIPT: [Step; 15] = [
     Step::Tag("<cg src='p' time='0'>"),
-    Step::Tag("<char na='a' dr='d' ex='smile' pl='l' tm='0'>"),
+    Step::Tag("<char na='a' dr='d' ex='smile' pl='r' tm='0'>"),
     Step::Pause,
     Step::Filter(false, "inv 100"),
     Step::Filter(true, "col darkslategray 20"),

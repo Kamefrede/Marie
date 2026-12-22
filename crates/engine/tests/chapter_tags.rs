@@ -231,8 +231,8 @@ fn the_shake_follows_the_pcs_three_sine_tweens() {
 }
 
 #[test]
-fn a_moved_camera_is_counted() {
-    let exec = exec(&["<layercamera position='200,300' zoom='2' time='500'>"]);
+fn a_turned_camera_is_counted() {
+    let exec = exec(&["<layercamera position='200,300' rotate='15' time='0.5'>"]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     engine.step(&mut Quiet, &mut NoPictures).unwrap();

@@ -77,10 +77,10 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: a character at the left, a story layer faded in over 300 ms, `<layerwait>`, then the character's next
+/// `main`: a character at the right, a story layer faded in over 300 ms, `<layerwait>`, then the character's next
 /// expression, then the end.
 const TAGS: [&str; 5] = [
-    "<char na='a' dr='d' ex='smile' pl='l' tm='100'>",
+    "<char na='a' dr='d' ex='smile' pl='r' tm='100'>",
     "<layer id='1' src='p' position='50,0' opacity='0'>",
     "<layer id='1' opacity='1' time='300ms'>",
     "<layerwait>",
@@ -143,12 +143,12 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(tags.0, ["char", "layer", "layer", "layerwait"]);
     assert_eq!(engine.missing, []);
     // The story layer is drawn under the character and starts transparent, so only the character shows, at
-    // opacity 0 on its first frame: page x 200 is 1.2 * (200 - 400) display pixels left of its picture's own place.
+    // opacity 0 on its first frame: page x 600 is 1.2 * (600 - 400) display pixels right of its picture's own place.
     assert_eq!(first.passes.len(), 1, "an entrance needs no crossfade");
     assert_eq!(textures(&first), []);
     assert_eq!(engine.scene.layers.len(), 2);
     let character = &engine.scene.layers[1];
-    assert!((character.offset[0] - (10.0 - 240.0)).abs() < 1e-3);
+    assert!((character.offset[0] - (10.0 + 240.0)).abs() < 1e-3);
 
     // 300 ms is frame 9: the script waits until then.
     for frame in 1..9 {
@@ -159,14 +159,13 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(tags.0.len(), 5);
     assert_eq!(engine.end, Some(engine::End::Script));
     // The story layer moved by position 50 (1.2 * 50 display pixels), fully shown; the expression change fills
-    // slot 2 before the display, at p 0 the old expression alone. The character stands left of the display, so the
-    // slot draws nothing over it.
+    // slot 2 before the display, at p 0 the old expression alone, and the display draws the slot over the layer.
     let crossfade = &resumed.passes[0];
     assert_eq!(crossfade.target, Target::Capture(CaptureSlot(2)));
     assert_eq!(crossfade.clear, [0, 0, 0, 0]);
-    assert_eq!(pass_textures(crossfade), [(SMILE, 10.0 - 240.0, 1.0)]);
+    assert_eq!(pass_textures(crossfade), [(SMILE, 10.0 + 240.0, 1.0)]);
     assert_eq!(textures(&resumed), [(STORY, 70.0, 1.0)]);
-    assert_eq!(resumed.passes[1].quads.len(), 1);
+    assert_eq!(resumed.passes[1].quads.len(), 2);
 
     // One frame in, p is a third of 100 ms: new at p's byte, old at what is left of 255, both summed.
     let midway = engine.step(&mut tags, &mut Fixed).unwrap();
@@ -184,7 +183,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(settled.passes.len(), 1);
     assert_eq!(
         textures(&settled),
-        [(STORY, 70.0, 1.0), (FROWN, 10.0 - 240.0, 1.0)]
+        [(STORY, 70.0, 1.0), (FROWN, 10.0 + 240.0, 1.0)]
     );
 }
 

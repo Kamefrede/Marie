@@ -1,0 +1,268 @@
+//! `<layercamera>` end to end: the stage seen through a zoom and a pan, each tween starting from the last target,
+//! the pan correction while a zoom runs, the `<cg>` reset, and a save and load keeping the camera.
+
+use engine::{Engine, MaskError, Pictures, frame_time};
+use format::exec::{Exec, Function, Label};
+use gfx::TextureId;
+use scene::{Content, Layer, Micros, Tile, Tween};
+use trace::{Event, Sink};
+
+/// A picture at display point (10, 20) of two 100x100 tiles: one at its corner, one over the display's centre.
+fn picture() -> Layer {
+    let tile = |x, y| Tile {
+        texture: TextureId(1),
+        x,
+        y,
+        width: 100,
+        height: 100,
+        shown: [100, 100],
+    };
+    Layer {
+        content: Content::Picture(vec![tile(0, 0), tile(400, 200)]),
+        scale: [1.0; 2],
+        offset: [10.0, 20.0],
+        opacity: Tween::constant(1.0),
+        blend: gfx::Blend::Alpha,
+        filter: None,
+    }
+}
+
+struct Fixed;
+
+impl Pictures for Fixed {
+    fn picture(&mut self, _: &str) -> Result<Option<Layer>, String> {
+        Ok(Some(picture()))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+}
+
+struct Quiet;
+
+impl Sink for Quiet {
+    fn event(&mut self, _: &Event<'_>) {}
+}
+
+/// `main`: each of `tags` in turn, message 0 joins the page, a key wait, then the end.
+fn exec(tags: &[&str]) -> Exec {
+    let mut data = Vec::new();
+    let mut code = Vec::new();
+    for tag in tags {
+        let offset = u8::try_from(data.len()).unwrap();
+        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        code.extend([0x09, offset, 0x04, 0, 1, 0x0E]);
+    }
+    code.extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
+    code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
+    let message: Vec<u8> = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let message_len = u32::try_from(message.len()).unwrap();
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![
+            Function {
+                name: "tag".into(),
+                id: 0,
+                offset: 0,
+            },
+            Function {
+                name: "FrameLayer_SendMessage".into(),
+                id: 1,
+                offset: 0,
+            },
+        ],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data,
+        code,
+        message_index: std::iter::once(0..message_len).collect(),
+        messages: message,
+    }
+}
+
+/// The engine once the script rests at its key wait, every tag applied.
+fn rested(exec: &Exec) -> Engine<'_> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    while engine.save().is_err() {
+        assert!(engine.frame < 300, "the script reaches its key wait");
+        engine.step(&mut Quiet, &mut Fixed).unwrap();
+    }
+    engine
+}
+
+/// Where the `<cg>` picture's display point `point` (unmoved by the camera) shows at `time`.
+fn shown(engine: &Engine<'_>, time: Micros, point: [f32; 2]) -> [f32; 2] {
+    let scene = engine.scene_at(time, time, time);
+    let back = &scene.layers[0];
+    [0, 1].map(|axis| back.scale[axis].mul_add(point[axis] - [10.0, 20.0][axis], back.offset[axis]))
+}
+
+/// The display point page point `page` shows at without a camera: the page fit to the display's width, centred in
+/// the picture area.
+fn display(page: [f32; 2]) -> [f32; 2] {
+    let at_centre = shown_centre();
+    [0, 1].map(|axis| (page[axis] - [400.0, 300.0][axis]).mul_add(1.2, at_centre[axis]))
+}
+
+/// The display point the page's centre shows at.
+const fn shown_centre() -> [f32; 2] {
+    [480.0, scene::AREA_HEIGHT.mul_add(0.5, scene::AREA_TOP)]
+}
+
+fn close(got: [f32; 2], expected: [f32; 2], what: &str) {
+    for axis in 0..2 {
+        assert!(
+            (got[axis] - expected[axis]).abs() < 0.01,
+            "{what}: {got:?} against {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn a_zoom_alone_scales_the_stage_about_the_display_centre() {
+    let exec = exec(&["<cg src='p' time='0'>", "<layercamera zoom='2' time='1'>"]);
+    let engine = rested(&exec);
+    let start = engine.camera.zoom.start;
+    let corner = display([200.0, 150.0]);
+
+    close(shown(&engine, start, corner), corner, "at the start");
+    let half = shown(&engine, start + 500_000, corner);
+    let expected = [0, 1]
+        .map(|axis| 1.5f32.mul_add(corner[axis] - shown_centre()[axis], shown_centre()[axis]));
+    close(half, expected, "halfway: zoom 1.5");
+    let end = [0, 1]
+        .map(|axis| 2.0f32.mul_add(corner[axis] - shown_centre()[axis], shown_centre()[axis]));
+    close(shown(&engine, start + 1_000_000, corner), end, "at the end");
+    assert!(
+        engine.natives.unknown.is_empty(),
+        "{:?}",
+        engine.natives.unknown
+    );
+}
+
+/// A pan under a zoom runs straight on the display: the page point it ends on moves to the centre at a steady rate.
+#[test]
+fn a_pan_during_a_zoom_runs_straight_on_the_display() {
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<layercamera position='600,300' zoom='2' time='1'>",
+    ]);
+    let engine = rested(&exec);
+    let start = engine.camera.zoom.start;
+    let target = display([600.0, 300.0]);
+
+    for quarter in 0..=4u8 {
+        let fraction = f32::from(quarter) / 4.0;
+        let time = start + Micros::from(quarter) * 250_000;
+        let expected = [0, 1]
+            .map(|axis| (shown_centre()[axis] - target[axis]).mul_add(fraction, target[axis]));
+        close(
+            shown(&engine, time, target),
+            expected,
+            &format!("{fraction}"),
+        );
+    }
+}
+
+#[test]
+fn a_second_tween_starts_from_the_old_target() {
+    let exec = exec(&[
+        "<layercamera zoom='3' time='10'>",
+        "<layercamera zoom='5' time='1'>",
+    ]);
+    let engine = rested(&exec);
+
+    assert_eq!(
+        engine.camera.zoom.from, 3.0,
+        "not where the first tween had got to"
+    );
+    assert_eq!(engine.camera.zoom.to, 5.0);
+    assert_eq!(engine.camera.zoom.duration, 1_000_000);
+}
+
+#[test]
+fn a_cg_resets_the_camera() {
+    let exec = exec(&[
+        "<layercamera position='450,150' zoom='3' time='0'>",
+        "<cg src='p' time='0'>",
+    ]);
+    let engine = rested(&exec);
+
+    assert_eq!(engine.camera, engine::Camera::default());
+    let time = frame_time(engine.frame);
+    close(
+        shown(&engine, time, [10.0, 20.0]),
+        [10.0, 20.0],
+        "the picture unmoved",
+    );
+}
+
+#[test]
+fn the_cg_macros_reset_string_is_taken() {
+    let exec = exec(&["<layercamera zoom='1' rotate='0' position='400 300 -300'>"]);
+    let engine = rested(&exec);
+
+    assert!(
+        engine.natives.unknown.is_empty(),
+        "{:?}",
+        engine.natives.unknown
+    );
+    assert_eq!(engine.camera, engine::Camera::default());
+}
+
+#[test]
+fn a_save_keeps_the_camera_at_its_targets() {
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<layercamera position='450,150' zoom='3' time='0.5' accel='-1'>",
+    ]);
+    let engine = rested(&exec);
+    let save = engine.save().unwrap().to_bytes().unwrap();
+
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
+        .unwrap();
+    for _ in 0..3 {
+        loaded.step(&mut Quiet, &mut Fixed).unwrap();
+    }
+
+    let time = frame_time(loaded.frame);
+    assert_eq!(loaded.camera.zoom.at(time), 3.0);
+    assert_eq!(
+        loaded.camera.position.map(|pan| pan.at(time)),
+        [450.0, 150.0]
+    );
+    let later = frame_time(engine.frame) + 1_000_000;
+    let point = display([450.0, 150.0]);
+    close(
+        shown(&loaded, time, point),
+        shown(&engine, later, point),
+        "the same view",
+    );
+}
+
+fn tiles_drawn(list: &gfx::DrawList) -> usize {
+    let quads = list.passes.iter().flat_map(|pass| &pass.quads);
+    quads
+        .filter(|quad| quad.source == gfx::Source::Texture(TextureId(1)))
+        .count()
+}
+
+#[test]
+fn a_zoom_of_eight_draws_only_the_tiles_on_the_display() {
+    let plain_exec = exec(&["<cg src='p' time='0'>"]);
+    let mut plain = rested(&plain_exec);
+    let zoomed_exec = exec(&["<cg src='p' time='0'>", "<layercamera zoom='8' time='0'>"]);
+    let mut zoomed = rested(&zoomed_exec);
+
+    assert_eq!(tiles_drawn(&plain.step(&mut Quiet, &mut Fixed).unwrap()), 2);
+    assert_eq!(
+        tiles_drawn(&zoomed.step(&mut Quiet, &mut Fixed).unwrap()),
+        1
+    );
+}
