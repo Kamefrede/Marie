@@ -817,7 +817,7 @@ const QUICK_SLOT: saves::slot::Slot = saves::slot::Slot {
     number: 1,
 };
 
-/// What the menu's quick buttons leave for the next [`Engine::file_io`].
+/// What the menu's quick buttons and a shown choice leave for the next [`Engine::file_io`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Quick {
     Save,
@@ -826,6 +826,8 @@ enum Quick {
     /// The question's Yes, and when its black started: the slot loads once the black is whole, as the Load screen's
     /// pick does (files-8: `begin fade out 500` on the frame after the box's close, linear, then `loadgame`).
     Load(saves::slot::Slot, Micros),
+    /// A shown choice's auto save, done by the first [`Engine::file_io`] after the platform captured the thumbnail.
+    Auto,
 }
 
 /// The menu's Title prompt: `translation.csv` row 12 (screens-11, matched by length).
@@ -858,8 +860,6 @@ pub struct Engine<'a> {
     asking: Ask,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
     quick: Option<Quick>,
-    /// An auto save a shown choice asked for, done by the first [`Engine::file_io`] after the thumbnail's capture.
-    auto_save_due: bool,
     /// Set by the input that opens the menu, while the display still holds the story's frame: the platform captures
     /// that frame for a save's thumbnail before the next step, then clears it.
     pub wants_thumbnail: bool,
@@ -1362,7 +1362,6 @@ impl<'a> Engine<'a> {
             config: None,
             asking: Ask::Quit,
             quick: None,
-            auto_save_due: false,
             wants_thumbnail: false,
             menu: None,
             quitting: None,
@@ -2391,11 +2390,9 @@ impl<'a> Engine<'a> {
                 return self.quick_load(store, slot, pictures);
             }
             black @ Some(Quick::Load(..)) => self.quick = black,
+            Some(Quick::Auto) if self.wants_thumbnail => self.quick = Some(Quick::Auto),
+            Some(Quick::Auto) => self.auto_save(store),
             None => {}
-        }
-        if self.auto_save_due && !self.wants_thumbnail {
-            self.auto_save_due = false;
-            self.auto_save(store);
         }
         let time = frame_time(self.frame);
         let Some((file, _)) = &mut self.file else {
@@ -2651,7 +2648,7 @@ impl<'a> Engine<'a> {
             Stop::Wait(Wait::Unanswered)
                 if self.run.mode == Mode::Play && self.config("AutoSave") == "TRUE" =>
             {
-                self.auto_save_due = true;
+                self.quick = Some(Quick::Auto);
                 self.wants_thumbnail = true;
             }
             Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
