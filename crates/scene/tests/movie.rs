@@ -149,3 +149,22 @@ fn mv_11_loops_on_its_own_packet_times_as_the_pc_does() {
         [180, 181, 182]
     );
 }
+
+/// Row 98: a frame stamped behind the shown packet counts a new loop only when it falls back by more than half the
+/// file; one packet early stays in the loop, so the picture does not stall a round.
+#[test]
+fn mv_11_counts_a_loop_only_on_a_fall_back_past_half_the_file() {
+    let (_, times) = packets("mv_11");
+    let count = times.len() as u64;
+    let at = |packet: usize| times[packet];
+    assert_eq!(scene::movie_shown(&times, 10, at(11)), 11);
+    assert_eq!(scene::movie_shown(&times, 10, at(9)), 9);
+    assert_eq!(scene::movie_shown(&times, count + 10, at(9)), count + 9);
+    assert_eq!(scene::movie_shown(&times, count - 1, at(0)), count);
+    assert_eq!(
+        scene::movie_shown(&times, 2 * count - 2, at(1)),
+        2 * count + 1
+    );
+    assert_eq!(scene::movie_shown(&times, 100, at(0)), count);
+    assert_eq!(scene::movie_shown(&times, 80, at(0)), 0);
+}

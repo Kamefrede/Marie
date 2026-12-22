@@ -11,7 +11,8 @@
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
 //! it when both are there; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
 //! frame and channel that starved; `movies.csv` gives, per frame and playing movie, the packet count its clock asks for,
-//! the frames taken, the taken frame's timestamp and the timestamp of the sound last handed to its port. `grains.txt`, when present, has the mixer write every grain it outputs, with the
+//! the frames taken, the taken frame's timestamp, the timestamp of the sound last handed to its port, the takes and the
+//! microseconds a second take waited for the GPU. `grains.txt`, when present, has the mixer write every grain it outputs, with the
 //! engine frame it was mixed in, to `out/grains.bin` (`sound`), to compare with the desktop's `audio.wav`.
 //! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
 //! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
@@ -226,20 +227,11 @@ mod vita {
     }
 
     impl Playing {
-        /// Counts `video` as shown: the packet nearest its timestamp, a loop further on when that packet comes before
-        /// the one shown. A player may hand the shown frame back again (the emulator does until its own clock moves
-        /// on), so takes are not counted.
+        /// Counts `video` as shown ([`scene::movie_shown`]). A player may hand the shown frame back again (the
+        /// emulator does until its own clock moves on), so takes are not counted.
         fn show(&mut self, video: &VideoFrame) {
             let since_us = video.timestamp_ms.saturating_sub(self.first_ms) * 1000;
-            let half = 1_000_000 / scene::MOVIE_FPS / 2;
-            let after = self.packets.partition_point(|&time| time < since_us + half);
-            let index = after.saturating_sub(1) as u64;
-            let packets = self.packets.len() as u64;
-            let (mut loops, shown_index) = (self.shown / packets, self.shown % packets);
-            if index < shown_index {
-                loops += 1;
-            }
-            self.shown = loops * packets + index;
+            self.shown = scene::movie_shown(&self.packets, self.shown, since_us);
         }
     }
 
@@ -423,8 +415,9 @@ mod vita {
         }
 
         /// Shows the packet each movie's clock in `clocks` names ([`scene::movie_packet`] over the file's presentation
-        /// times): the next decoded frame is taken while the shown count is behind, at most one a frame, as the decoder
-        /// hands a frame back on each take while the GPU may still read the one before. A movie loops unless it plays
+        /// times): the next decoded frame is taken while the shown count is behind. The decoder hands a frame back on each
+        /// take, and the GPU may still read the shown one, so a second take in a frame, which hands that one back, waits
+        /// for the GPU first; one that takes no new packet is not followed by another. A movie loops unless it plays
         /// once, set as its clock starts: the engine marks a full-screen movie after the loader opened it.
         /// Plays each movie layer to its clock and logs, per frame and movie, the frame taken against the player's sound
         /// in `movies`.
@@ -451,14 +444,23 @@ mod vita {
                     playing.started = true;
                 }
                 let count = scene::movie_packet(&playing.packets, playing.length, clock, once);
-                let taken = if count > playing.shown {
-                    playing.movie.take_video()
-                } else {
-                    None
-                };
-                let video_ms = taken.as_ref().map(|video| video.timestamp_ms);
-                if let Some(video) = taken {
+                let (mut video_ms, mut takes, mut gpu_wait_us) = (None, 0, 0);
+                let mut before = playing.shown;
+                while count > playing.shown && takes < 2 {
+                    if takes == 1 {
+                        // The second take hands back the frame the last draw list samples.
+                        if playing.shown == before {
+                            break;
+                        }
+                        gpu_wait_us = self.renderer.wait_gpu_us();
+                    }
+                    before = playing.shown;
+                    let Some(video) = playing.movie.take_video() else {
+                        break;
+                    };
+                    takes += 1;
                     playing.show(&video);
+                    video_ms = Some(video.timestamp_ms);
                     self.renderer
                         .point_movie(Some(texture), &video)
                         .map_err(|error| error.to_string())?;
@@ -466,7 +468,7 @@ mod vita {
                 let audio = playing.movie.audio();
                 writeln!(
                     movies,
-                    "{frame},{},{clock},{count},{},{},{},{}",
+                    "{frame},{},{clock},{count},{},{},{},{},{takes},{gpu_wait_us}",
                     process_time_us(),
                     playing.shown,
                     video_ms.map_or(String::new(), |ms| ms.to_string()),
@@ -1626,7 +1628,7 @@ mod vita {
         let mut movies = spooled(spool, &format!("{OUT}/movies.csv"))?;
         writeln!(
             movies,
-            "frame,at_us,clock_us,count,shown,video_ms,audio_ms,audio_samples"
+            "frame,at_us,clock_us,count,shown,video_ms,audio_ms,audio_samples,takes,gpu_wait_us"
         )
         .map_err(|error| error.to_string())?;
         Ok(movies)

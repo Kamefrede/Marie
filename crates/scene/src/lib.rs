@@ -164,6 +164,26 @@ pub fn movie_packet(packets: &[Micros], length: Micros, elapsed: Micros, once: b
     }
 }
 
+/// The shown count after a frame stamped `since` past the first packet.
+///
+/// That is the packet nearest `since`, in the loop of count `shown` ([`movie_packet`]'s count), or in the next loop when
+/// it falls back by more than half the file. A frame that comes one packet early is no new loop: counting one would
+/// stall the picture for a whole round.
+#[must_use]
+pub fn movie_shown(packets: &[Micros], shown: u64, since: Micros) -> u64 {
+    let count = packets.len() as u64;
+    if count == 0 {
+        return shown;
+    }
+    let half_frame = 1_000_000 / MOVIE_FPS / 2;
+    let index = packets
+        .partition_point(|&time| time < since + half_frame)
+        .saturating_sub(1) as u64;
+    let (loops, shown_index) = (shown / count, shown % count);
+    let looped = shown_index > index + count / 2;
+    (loops + u64::from(looped)) * count + index
+}
+
 impl Layer {
     /// The textures this layer draws from, none for a fill.
     #[must_use]
