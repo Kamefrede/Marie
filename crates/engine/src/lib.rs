@@ -964,6 +964,9 @@ pub struct Engine<'a> {
     /// Who speaks on the page, for its backlog entry: the PC keeps the last message 172 until `_ms_clear` files the
     /// entry (`0x652530`).
     pub speaker: Option<String>,
+    /// The page's voice, the PC's backlog voice slot (`0x890a68`): the last voice started, kept until `_ms_clear`
+    /// files the entry. The menu's Voice button replays it.
+    voice_slot: Option<String>,
     /// Pages cleared since the platform last took them, each with the alignment and the boxes it showed with.
     pub pages: Vec<(Vec<u32>, scene::text::Align, scene::text::Boxes)>,
     /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
@@ -1446,6 +1449,7 @@ impl<'a> Engine<'a> {
             text_speed: None,
             reveal_speed: scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED],
             speaker: None,
+            voice_slot: None,
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
@@ -1950,7 +1954,7 @@ impl<'a> Engine<'a> {
         let time = frame_time(self.frame);
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
-        self.close_menu(time);
+        self.close_menu(time, sink);
         self.end_test();
         let resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
@@ -2411,9 +2415,8 @@ impl<'a> Engine<'a> {
             && frame_time(self.frame) >= self.reveal_end()
     }
 
-    /// Acts on the menu's command once its close fade has ended: Title asks yes or no first; the rest are not yet
-    /// built, as the title's are not.
-    fn close_menu(&mut self, time: Micros) {
+    /// Acts on the menu's command once its close fade has ended: Title asks yes or no first.
+    fn close_menu(&mut self, time: Micros, sink: &mut impl Sink) {
         let Some(command) = self.menu.as_ref().and_then(|menu| menu.done(time)) else {
             return;
         };
@@ -2445,14 +2448,22 @@ impl<'a> Engine<'a> {
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
             // is assumed, as `0x662600` is unread.
             Some(menu::Command::Skip) => self.skip.on = true,
+            // `voice_btn` runs `0x41a`, the `V` key's replay of the slot (research/screens.md, "The menu").
+            Some(menu::Command::Voice) => {
+                if let Some(name) = self.voice_slot.clone() {
+                    self.play(
+                        Audio::Voice {
+                            name,
+                            volumes: None,
+                        },
+                        sink,
+                    );
+                }
+            }
             Some(menu::Command::Auto) => {
                 self.auto.on = true;
                 self.advance();
             }
-            Some(command) => self
-                .run
-                .missing
-                .push((self.frame, format!("menu: {} not yet", command.id()))),
         }
     }
 
@@ -3090,6 +3101,7 @@ impl<'a> Engine<'a> {
     /// `_ms_clear`: the page, its speaker and its reveal empty, and the platform gets the page.
     fn clear_page(&mut self) {
         self.speaker = None;
+        self.voice_slot = None;
         self.page_records = 0;
         self.page_pauses.clear();
         self.page_ends.clear();
@@ -4160,6 +4172,7 @@ impl<'a> Engine<'a> {
     fn sound(&mut self, command: &Command, sink: &mut impl Sink) -> bool {
         if let Command::Voice { name } = command {
             self.run.backlog.voice(name);
+            self.voice_slot = Some(name.clone());
         }
         let ends_with_its_page = matches!(
             command,

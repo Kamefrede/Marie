@@ -30,6 +30,7 @@ const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <ui:button tabstop='' id='load_btn' x='239' y='0' width='77' height='77'/>
     <ui:button tabstop='' id='qsave_btn' x='329' y='0' width='92' height='77'/>
     <ui:button tabstop='' id='qload_btn' x='600' y='0' width='80' height='77'/>
+    <ui:button tabstop='' id='voice_btn' x='690' y='0' width='80' height='77'/>
     <ui:button tabstop='' id='backlog_btn' x='780' y='0' width='76' height='77'/>
     <ui:button tabstop='' id='config_btn' x='900' y='0' width='76' height='77'/>
     <ui:button tabstop='' id='close_btn' x='0' y='77' width='1280' height='643'/>
@@ -1026,6 +1027,62 @@ fn the_menus_backlog_button_opens_the_backlog_after_the_menus_close() {
         Some(engine::backlog_screen::Open::Shown(_))
     ));
     assert_eq!(engine.page, [7], "the page stands");
+}
+
+/// `main`: voice `v`, message 7 and a page wait, `_ms_clear`, then message 8 and a page wait: a voiced page, then a
+/// silent one.
+fn voiced_exec() -> Exec {
+    let mut exec = exec();
+    let mut code = Vec::new();
+    call(&mut code, SEND_MESSAGE, &[0, 142, 0, vm::DATA_BASE]);
+    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
+    call(&mut code, SEND_MESSAGE, &[0, 221]);
+    call(&mut code, SEND_MESSAGE, &[0, 222]);
+    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 8]);
+    call(&mut code, SEND_MESSAGE, &[0, 221]);
+    code.push(0x05);
+    exec.code = code;
+    exec.data = "v\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    exec
+}
+
+fn voice_button(engine: &mut Engine<'_>) -> Vec<Audio> {
+    input(engine, Input::Menu);
+    steps(engine, 1);
+    let mut played = input(engine, Input::Tap { x: 545.0, y: 20.0 });
+    played.extend(steps(engine, CLOSE_FRAMES));
+    assert!(engine.menu.is_none());
+    played
+}
+
+/// The menu's Voice button replays the page's voice at the page wait, at the voice's own volumes, and none once
+/// `_ms_clear` has emptied the slot.
+#[test]
+fn the_menus_voice_button_replays_the_pages_voice_until_the_page_clears() {
+    let exec = voiced_exec();
+    let mut engine = at_page_wait(&exec);
+    let replayed: Vec<String> = voice_button(&mut engine)
+        .into_iter()
+        .filter_map(|audio| match audio {
+            Audio::Voice { name, volumes } => {
+                assert!(volumes.is_some(), "the voice's volumes travel with it");
+                Some(name)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replayed, ["v"]);
+    assert_eq!(engine.page, [7], "the page stands");
+
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 10);
+    assert_eq!(engine.page, [8]);
+    assert!(
+        !voice_button(&mut engine)
+            .iter()
+            .any(|audio| matches!(audio, Audio::Voice { .. })),
+        "a page with no voice replays none"
+    );
 }
 
 /// A time inside a frame shows Load's page slide at that time, as the PC's frames do: files-19 compared ours at 215 and
