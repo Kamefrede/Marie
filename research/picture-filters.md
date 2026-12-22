@@ -115,3 +115,26 @@ already filtered. The clear (seq 397,304) reloads the background unfiltered (fra
 alike (picture-filters-4 `switch-out.txt`: background plain at 3840, filtered from 3841; character plain at 3842, filtered from 3843;
 plain again from 3869 and 3870; one draw a frame, no OL3D). Whether a `<cg>` or a load ends a filter is not read yet: the message 190/191 handler is still open. The picture loader
 (`0x52e8b0`) splits the name at its last `@`, loads the plain picture (`0x52ea20`) and filters it (`0x50ab50`).
+
+## Blur on the Vita: a baked copy per pair in the packs (picture-filters-7)
+
+The count (`~/.cache/marie/evidence/picture-filters-7/scan.txt`, `pairs.txt`; script `scripts/blurscan`, which walks the code in
+order and pairs each `blur <n>` set with the `<cg>` names until the next clear and with the last `<cg>` before it):
+
+- 29 `blur` sets in 13 labels, all on `MALIE_CGFILTER`, amounts 1, 2, 3, 4, 5, 6, 8, 10, 15.
+- 28 distinct (picture, amount) pairs over 10 pictures, `black` left out. 22 of them are sets on a picture already shown
+  (the ramps of four or five steps in ka_9_h04, ma_10_m_10b, ma_13_13_g, ma_13_13_l1, re_12_12_b and re_12_12_e); 6 come by a
+  `<cg>` under the filter.
+- "Already shown" is the last `<cg>` in code order before the set: right inside one label, unverified where a label starts under
+  a `black` (re_10_10_l's `blur 1` shows no picture of its own).
+
+The cost of blurring at load (`blurtime.txt`, `scripts/blurtime`, host, busy, best of 7): `codec::blur` over 960x544 takes 25.6 ms
+at `blur 1`, 69.6 ms at 4, 253 ms at 15; over 1280x720 46 to 459 ms. The Vita expands a tile about 10 to 29 times slower than this
+host (vita-port-lessons.md, "What one tile costs": 154 µs host against 1.5-4.5 ms), so one 960x544 blur is about 0.26-0.74 s at
+`blur 1` and 2.5-7.3 s at `blur 15` on a worker (estimate). A ramp sets four or five amounts back to back on a shown picture and the
+PC cuts to each at once: the lookahead would need every step resident before the first set, 4-5 blurs, seconds of a core. That misses
+the budget.
+
+Taken: `tools vita-install` stores a blurred copy per pair as its own pack, blurred from the assembled level 0 by `codec::blur` before
+the encode, so the Vita loads it like any picture. Size estimate: a BC1 picture with its second level is about 0.6 MiB before LZ4 at
+1280x720, so 28 pairs are about 17 MiB on the card (estimate; no pack was built in this slice). The desktop blurs at load.
