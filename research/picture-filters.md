@@ -111,6 +111,7 @@ black. data4 never uses the hex forms.
 A set refilters pictures already on screen: after `MALIE_CGFILTER("inv 100")` (seq 395,648) the background on screen reloads as
 `bg_13a.dzi@inv 100` (new textures at frame 3,839, drawn at 3,840) with no `<cg>` between.
 `MALIE_CHARFILTER` (seq 396,112) does the same for the character on screen (drawn at 3,842) before the next `<char>`, which then loads
-already filtered. The clear (seq 397,304) reloads the background unfiltered (frames 3,867-3,868). Whether the switch is a cut or a
-fade, and whether a `<cg>` or a load ends a filter, is not read yet: the message 190/191 handler is still open. The picture loader
+already filtered. The clear (seq 397,304) reloads the background unfiltered (frames 3,867-3,868). The switch is a cut, on set and clear
+alike (picture-filters-4 `switch-out.txt`: background plain at 3840, filtered from 3841; character plain at 3842, filtered from 3843;
+plain again from 3869 and 3870; one draw a frame, no OL3D). Whether a `<cg>` or a load ends a filter is not read yet: the message 190/191 handler is still open. The picture loader
 (`0x52e8b0`) splits the name at its last `@`, loads the plain picture (`0x52ea20`) and filters it (`0x50ab50`).
