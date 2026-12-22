@@ -259,6 +259,10 @@ fi
 
 trace="$dest/trace.jsonl"
 [[ -f "$trace" ]] || { echo "FAIL: no $trace: the proxy did not load"; exit 1; }
+if plan_error=$(grep -m1 '"ev":"input_plan".*"error":' "$trace"); then
+  echo "FAIL: the input plan was refused and the run ended: $plan_error"
+  exit 1
+fi
 mkdir -p "$evidence"
 n=1
 while [[ -e "$evidence/run-$n-trace.jsonl" ]]; do n=$((n + 1)); done

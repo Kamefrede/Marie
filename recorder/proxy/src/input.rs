@@ -32,8 +32,9 @@
 //! (`wait_start`, `wait_cancel`, `wait_end`, `sestop_slot`, `sestop_kind`, `shake_build`, `message_color`, `msgframe_visible`, `msgframe_show`, `name_show`, `play_label`): in-story
 //! `wait`, `shake` and `sestop` tags never reach the debug log (recorder-wine-8), so `on-tag` cannot see them. Options:
 //! - `after <real ms>`: the delay from the event to the input (default 0).
-//! - `max <n>`: fire only the first n times.
-//! - `from <n>`: skip the first n - 1 times; with `max <n>` too, only the nth event fires (one input per page wait).
+//! - `max <n>`: ignore every event after the nth.
+//! - `from <n>`: ignore the events before the nth. Both count events, not firings: `from 2 max 2` fires on the second
+//!   event only, and a `max` below `from`, which could never fire, is refused.
 //! - `until "<engine log line>" [<n>]` or `until-call <function> [<n>]`: a key input stays held until that line is
 //!   logged, or the VM calls that script function, the nth time since the input fired (default 1), its hold time being
 //!   the cap. Under skip each `_ms_page` is still called, so `until-call _ms_page 48` releases skip at the 48th page.
@@ -472,6 +473,11 @@ fn parse_trigger(line: usize, text: &str) -> Result<Trigger, String> {
         let option = if stall { "stall" } else { "repeat" };
         return Err(format!("`{option}` needs a click input"));
     }
+    if let Some(max) = max.filter(|max| *max < from) {
+        return Err(format!(
+            "`from {from} max {max}` never fires: both count events, so event {from} alone is `from {from} max {from}`"
+        ));
+    }
     if revealed && !click {
         return Err("`revealed` needs a click input".to_owned());
     }
@@ -540,6 +546,8 @@ pub fn attach(exe: &Path, start: Instant, scale: u32) {
                 "\"ev\":\"input_plan\",\"found\":true,\"error\":{}",
                 trace::string(&error)
             ));
+            // A run without its inputs shows nothing: end it now. From a thread, as this one holds the loader's lock.
+            spawn(|| std::process::exit(2));
             return;
         }
     };
@@ -1304,6 +1312,12 @@ mod tests {
         assert_eq!((third.from, third.max), (3, Some(3)));
         assert_eq!((every.from, every.max), (1, None));
         assert!(parse("on-call _ms_page from x click ImageWnd 1 1\n").is_err());
+
+        let never = parse("on-call _ms_page from 2 max 1 click ImageWnd 531 30\n");
+        assert!(
+            never.is_err_and(|error| error.contains("never fires")),
+            "`max` counts events, so it cannot be below `from`"
+        );
     }
 
     #[test]
