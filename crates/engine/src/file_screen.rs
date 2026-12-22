@@ -308,11 +308,14 @@ impl FileScreen {
         };
         let pages = Self::pages(self.mode);
         let command = match picked {
-            // Next slides the new page in from the right (files-15 run 1). Prev's click never landed there: from the
-            // left assumed, as a dot's toward a lower page.
+            // The PC's prev arrow does nothing on page 1: its hover shows, its click turns no page (files-15 run 1,
+            // Load, 44458 and 46983 ms; files-16). Save's is unread: taken as Load's.
+            Target::Prev if self.page == 0 => return (None, None),
+            // Next slides the new page in from the right (files-15 run 1). Prev from the left assumed, as a dot's
+            // toward a lower page.
             Target::Prev => {
                 self.turn = Some(-1.0);
-                return (None, Some((self.page + pages - 1) % pages));
+                return (None, Some(self.page - 1));
             }
             // The PC's next arrow does nothing on Load's auto page, the last (files-12, run 1 of files-11).
             Target::Next if self.mode == Mode::Load && self.page + 1 == pages => {
@@ -973,14 +976,16 @@ mod tests {
     }
 
     #[test]
-    fn the_arrows_turn_the_page_and_wrap() {
+    fn the_arrows_turn_the_page_and_prev_stops_at_page_1() {
         let mut file = screen(Mode::Save);
         let (x, y) = px_centre(25.0, 380.0, 42.0, 62.0);
-        assert_eq!(file.input(1, Input::Tap { x, y }).1, Some(PAGES - 1));
+        assert_eq!(file.input(1, Input::Tap { x, y }).1, None);
+        assert_eq!(file.input(1, Input::PagePrev).1, None);
         let (x, y) = px_centre(1214.0, 380.0, 42.0, 62.0);
         assert_eq!(file.input(1, Input::Tap { x, y }).1, Some(1));
-        assert_eq!(file.input(1, Input::PagePrev).1, Some(PAGES - 1));
         assert_eq!(file.input(1, Input::PageNext).1, Some(1));
+        file.show(1, 1, Vec::new(), &mut Svg::default());
+        assert_eq!(file.input(1, Input::PagePrev).1, Some(0));
         let (x, y) = px_centre(944.0, 673.0, 284.0, 47.0);
         file.input(1, Input::Tap { x, y });
         assert_eq!(file.picked, Some((Command::Back, 1)));
@@ -995,7 +1000,7 @@ mod tests {
         let quick = px_centre(4.0, 673.0, 214.0, 47.0);
         let auto = px_centre(224.0, 673.0, 214.0, 47.0);
         let mut save = screen(Mode::Save);
-        assert_eq!(save.input(1, Input::PagePrev).1, Some(PAGES - 1));
+        assert_eq!(save.input(1, Input::PagePrev).1, None);
         assert_eq!(
             save.input(
                 1,
@@ -1008,7 +1013,7 @@ mod tests {
             None
         );
         let mut load = screen(Mode::Load);
-        assert_eq!(load.input(1, Input::PagePrev).1, Some(AUTO_PAGE));
+        assert_eq!(load.input(1, Input::PagePrev).1, None);
         assert_eq!(
             load.input(
                 1,

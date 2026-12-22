@@ -301,6 +301,8 @@ const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <defs><rect id='item_thumbnl' x='143' y='190' width='197' height='111' fill=''/></defs>
     <ui:button id='save_chk' x='349' y='0' width='290' height='80'/>
     <ui:button id='load_chk' x='647' y='0' width='290' height='80'/>
+    <ui:button id='page_quick_opt' x='4' y='673' width='214' height='47'/>
+    <ui:button id='page_auto_opt' x='224' y='673' width='214' height='47'/>
     </g></svg>";
 
 /// [`Menu`] with `file.svg` and its thumbnail uploads counted.
@@ -752,11 +754,15 @@ fn load_turns_to_the_quick_page_and_loads_the_quick_save() {
     );
     let page = |engine: &Engine<'_>| engine.file.as_ref().map(|(file, _)| file.page);
     assert_eq!(page(&engine), Some(0), "Load opens on page 1");
-    for want in [9, 8] {
-        input(&mut engine, Input::PagePrev);
-        step(&mut engine, &mut store, &mut pictures, 1);
-        assert_eq!(page(&engine), Some(want));
-    }
+    input(&mut engine, Input::PagePrev);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert_eq!(page(&engine), Some(0), "prev stops at page 1");
+    input(&mut engine, at(331.0, 696.0));
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert_eq!(page(&engine), Some(9), "the auto tab");
+    input(&mut engine, Input::PagePrev);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert_eq!(page(&engine), Some(8));
     input(&mut engine, Input::Confirm);
     step(&mut engine, &mut store, &mut pictures, 40);
     assert!(engine.file.is_none(), "the pick closes the screen");
@@ -782,10 +788,8 @@ fn the_save_and_load_tabs_switch_the_screen_on_its_page_or_page_1() {
         u64::from(CLOSE_FRAMES) + MASK_FRAMES,
     );
     let shown = |engine: &Engine<'_>| engine.file.as_ref().map(|(file, _)| (file.mode, file.page));
-    for _ in 0..2 {
-        input(&mut engine, Input::PagePrev);
-        step(&mut engine, &mut store, &mut pictures, 1);
-    }
+    input(&mut engine, at(111.0, 696.0));
+    step(&mut engine, &mut store, &mut pictures, 1);
     assert_eq!(shown(&engine), Some((FileMode::Load, 8)), "the quick page");
     assert_eq!(input(&mut engine, at(400.0, 40.0)), NONE, "no sound");
     step(&mut engine, &mut store, &mut pictures, 1);
