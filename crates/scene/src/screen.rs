@@ -98,6 +98,36 @@ pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
     found
 }
 
+/// The `<image>` or `<rect>` `id`'s place through its groups' transforms, in `<defs>` or not.
+///
+/// Left, top, right, bottom in the root's units: a template's place, such as the save slots' `item_*` rects.
+#[must_use]
+pub fn rect(screen: &Screen, id: &str) -> Option<[f32; 4]> {
+    fn walk(nodes: &[Node], at: Transform, id: &str) -> Option<[f32; 4]> {
+        nodes.iter().find_map(|node| match &node.kind {
+            Kind::Group {
+                transform,
+                children,
+                ..
+            } => walk(children, then(at, *transform), id),
+            Kind::Image {
+                rect: [x, y, width, height],
+                ..
+            }
+            | Kind::Rect {
+                rect: [x, y, width, height],
+                ..
+            } if node.id.as_deref() == Some(id) => {
+                let [left, top] = apply(at, [*x, *y]);
+                let [right, bottom] = apply(at, [x + width, y + height]);
+                Some([left, top, right, bottom])
+            }
+            _ => None,
+        })
+    }
+    walk(&screen.nodes, Transform::IDENTITY, id)
+}
+
 struct Walk<'s, 'a, F> {
     all: &'a [Node],
     /// The ids a button state names: drawn only by their button.

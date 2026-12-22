@@ -12,6 +12,12 @@ pub mod slot;
 const MAGIC: &[u8; 4] = b"MRSV";
 pub const VERSION: u32 = 17;
 
+/// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
+#[must_use]
+pub fn loads(prefix: &[u8]) -> bool {
+    prefix.len() >= 8 && prefix[..4] == *MAGIC && prefix[4..8] == VERSION.to_le_bytes()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
     pub frame: u64,

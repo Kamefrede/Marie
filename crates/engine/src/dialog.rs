@@ -58,6 +58,12 @@ impl Dialog {
         scene::screen::resolve(&self.screen, state)
     }
 
+    /// The `<image>` or `<rect>` `id`'s place in the root's units: left, top, right, bottom.
+    #[must_use]
+    pub fn rect(&self, id: &str) -> Option<[f32; 4]> {
+        scene::screen::rect(&self.screen, id)
+    }
+
     /// The picture path a placed `./name.png` href stands for.
     #[must_use]
     pub fn picture(&self, href: &str) -> String {

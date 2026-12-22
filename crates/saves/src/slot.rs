@@ -18,6 +18,8 @@ const THUMB_BYTES: usize = THUMB_WIDTH as usize * THUMB_HEIGHT as usize * 4;
 pub const COMMENT_MAX: usize = 256;
 /// Bytes that always hold a whole head: the prefix, the comment, the label and the thumbnail.
 pub const HEAD_MAX: usize = 12 + 4 + COMMENT_MAX + 4 + 4 + THUMB_BYTES;
+/// The save's magic and version after the head: what a page reads of it to tell a save this build loads.
+const SAVE_PREFIX: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -219,7 +221,8 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, String> {
 
 /// Every slot of `kind` the store holds, by number, with its state; a missing number is [`State::Empty`].
 /// # Errors
-/// When the store cannot be listed. A file that cannot be read or parsed is [`State::Unreadable`], not an error.
+/// When the store cannot be listed. A file that cannot be read or parsed, or whose save this build cannot load, is
+/// [`State::Unreadable`], not an error.
 pub fn page(
     store: &impl Store,
     kind: Kind,
@@ -233,12 +236,13 @@ pub fn page(
             let Some(entry) = entries.iter().find(|entry| entry.name == name) else {
                 return State::Empty;
             };
-            match store.read(&name, HEAD_MAX).map(|bytes| {
+            match store.read(&name, HEAD_MAX + SAVE_PREFIX).map(|bytes| {
                 parse(&bytes).map(|parsed| match parsed {
-                    Parsed::Head(head, _) => State::Filled {
+                    Parsed::Head(head, save) if crate::loads(save) => State::Filled {
                         head,
                         time: entry.time,
                     },
+                    Parsed::Head(..) => State::Unreadable,
                     Parsed::Newer(version) => State::Newer(version),
                 })
             }) {
@@ -415,6 +419,21 @@ mod tests {
         assert_eq!(states, [State::Unreadable, State::Newer(HEAD_VERSION + 1)]);
         assert!(states.iter().all(State::asks_before_save));
         assert!(load(&memory, Slot::save(2)).is_err());
+    }
+
+    /// A save of another `saves::VERSION` shows as unreadable on the page, before any load is tried.
+    #[test]
+    fn a_save_of_another_build_shows_unreadable_on_the_page() {
+        let mut memory = Memory::default();
+        let mut older = to_bytes(&head(1), &save(1)).unwrap();
+        let head_len = older.len() - save(1).to_bytes().unwrap().len();
+        older[head_len + 4..head_len + 8].copy_from_slice(&(crate::VERSION - 1).to_le_bytes());
+        memory.write(&Slot::save(1).file_name(), &older).unwrap();
+        assert_eq!(
+            page(&memory, Kind::Save, 1..2).unwrap(),
+            [State::Unreadable]
+        );
+        assert!(load(&memory, Slot::save(1)).is_err());
     }
 
     #[test]
