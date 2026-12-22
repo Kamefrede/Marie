@@ -483,10 +483,15 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     assert!(engine.title.is_some());
     assert_eq!(engine.page, [], "the scenario has not started");
     assert_eq!(engine.run.missing, []);
-    assert_eq!(engine.scene.layers.len(), 4);
-    let frame = &engine.scene.layers[0];
+    assert_eq!(
+        engine.scene.layers.len(),
+        5,
+        "the window's place, then the title's four"
+    );
+    assert_eq!(engine.scene.layers[0].content, Content::Window);
+    let frame = &engine.scene.layers[1];
     assert_eq!(frame.offset, [0.0, 2.0]);
-    let newgame = &engine.scene.layers[2];
+    let newgame = &engine.scene.layers[3];
     // x 524, y 408 of 1280x720 under scale(0.8), times 960/1024 to the display, y 2 px down; 232 art units over the
     // 232-pixel picture.
     assert_eq!(newgame.offset, [393.0, 308.0]);
@@ -758,10 +763,20 @@ fn through_open_sweep(engine: &mut Engine<'_>) {
         "the screen opens whole under one mask sweep"
     );
     while engine.dialog_sweep.is_some() {
-        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+        let list = engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+        let display = list.passes.len() - 1;
+        let swept = list.passes[display]
+            .quads
+            .iter()
+            .position(|quad| matches!(quad.source, gfx::Source::Capture(_)));
+        let mut labels = engine
+            .marks
+            .iter()
+            .filter(|mark| matches!(mark.text, scene::Text::Labels(_)));
         assert!(
-            engine.dialog_sweep.is_none() || engine.labels().is_empty(),
-            "the slot labels wait for the sweep"
+            swept
+                .is_none_or(|swept| labels.all(|mark| mark.pass == display && mark.index <= swept)),
+            "the slot labels draw under the sweep's mask, with the screen"
         );
     }
 }
@@ -991,12 +1006,13 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
         .scene
         .layers
         .iter()
+        .filter(|layer| layer.content != Content::Window)
         .map(|layer| (layer.tiles()[0].texture.0, layer.opacity.at(0)))
         .collect();
     let hidden = [1, LOGO_TEXTURE, 5, 6, 2, 7, 8, 9, 10].map(|texture| (texture, 0.01));
     assert_eq!(drawn, hidden);
     // The logo's layer: x 564, y 328 of 1280x720 under scale(0.8), times 960/1024, y 2 px down.
-    let logo = &engine.scene.layers[1];
+    let logo = &engine.scene.layers[2];
     assert_eq!(logo.offset, [423.0, 248.0]);
 }
 
@@ -1047,10 +1063,11 @@ fn the_dialog_opens_and_closes_through_its_mask_sweeps_and_the_close_holds_input
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
 
-    // The logo's end closes the dialog: 500 ms through center2 from its last frame, the frame and its 8 pictures.
+    // The logo's end closes the dialog: 500 ms through center2 from its last frame, the window's place, the frame and
+    // its 8 pictures.
     engine.step(&mut Ignore, &mut Title).unwrap();
     let closed = engine::frame_time(LOGO_END_FRAME);
-    assert_eq!(sweep(&engine), Some((CENTER2, closed, 500_000, 9)));
+    assert_eq!(sweep(&engine), Some((CENTER2, closed, 500_000, 10)));
     assert!(engine.logo.is_none());
     while engine.frame < SCENARIO_FRAME {
         engine.input(Input::Confirm, &mut Ignore).unwrap();

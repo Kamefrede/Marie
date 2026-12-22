@@ -991,8 +991,7 @@ fn run(
         loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
         engine.voice = sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
-        let scene_quads = display_quads(&list);
-        let window_quads = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
+        let labels = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         let at_lists = if let Some(recorder) = &mut recorder {
             let glyphs = text.glyph_codes();
             let movies = &loader.movies;
@@ -1004,8 +1003,7 @@ fn run(
             };
             let shown = drawlist::Shown {
                 list: &list,
-                scene_quads,
-                window_quads,
+                labels: &labels,
                 scene_at: |time, prev, prevprev| engine.scene_at(time, prev, prevprev),
                 window_at: |at, prev, prevprev| text.window_quads(&engine, at, prev, prevprev),
             };
@@ -1374,15 +1372,15 @@ impl TextLog {
         .map_err(|error| error.to_string())
     }
 
-    /// Draws the page `engine` showed on the frame it last stepped and the open choice's option texts, logs the page's
-    /// reveal, and logs its quads when it changed. Returns how many display quads the page and name plate took.
+    /// Draws the page `engine` showed on the frame it last stepped and the open screens' texts at their marks, logs the
+    /// page's reveal, and logs its quads when it changed. Returns each screen's label quads, in the marks' order.
     fn draw(
         &mut self,
         exec: &Exec,
         engine: &Engine<'_>,
         list: &mut DrawList,
         renderer: &mut render_wgpu::Renderer,
-    ) -> Result<usize, String> {
+    ) -> Result<Vec<Vec<gfx::Quad>>, String> {
         let (page, reveal) = (&engine.page, engine.reveal());
         let frame = engine.frame.saturating_sub(1);
         self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
@@ -1394,10 +1392,13 @@ impl TextLog {
             .window
             .typeset(exec, page, engine.align, engine.text_boxes(), name)?;
         self.window.upload(renderer)?;
-        let before = display_quads(list);
-        self.window.extend(list, reveal, engine.text_alpha());
-        let window_quads = display_quads(list) - before;
-        self.labels.draw(&engine.labels(), list, renderer)?;
+        let labels = scene::text::place(
+            list,
+            &engine.marks,
+            (&self.window, reveal, engine.text_alpha()),
+            &mut self.labels,
+            renderer,
+        )?;
         let records = if page.is_empty() {
             0
         } else {
@@ -1405,7 +1406,7 @@ impl TextLog {
         };
         self.reveal.frame(self.pages + 1, frame, records, reveal);
         if !changed {
-            return Ok(window_quads);
+            return Ok(labels);
         }
         for (index, record) in self.window.records.iter().enumerate() {
             let Some(slot) = self.window.typesetter.atlas.get(scene::text::key(record)) else {
@@ -1425,7 +1426,7 @@ impl TextLog {
             )
             .map_err(|error| error.to_string())?;
         }
-        Ok(window_quads)
+        Ok(labels)
     }
 
     /// The page and name plate quads [`Self::draw`] last drew, with the page faded for a record whose two tween passes
@@ -1438,25 +1439,11 @@ impl TextLog {
         prevprev: u64,
     ) -> Vec<gfx::Quad> {
         let window_alpha = engine.text_alpha_at(prev, prevprev);
-        let mut list = DrawList {
-            passes: vec![gfx::Pass {
-                target: Target::Display,
-                clear: [0; 4],
-                quads: Vec::new(),
-            }],
-        };
+        let mut quads = Vec::new();
         self.window
-            .extend(&mut list, engine.reveal_at(reveal), window_alpha);
-        list.passes.pop().map_or_else(Vec::new, |pass| pass.quads)
+            .extend(&mut quads, engine.reveal_at(reveal), window_alpha);
+        quads
     }
-}
-
-/// How many quads `list`'s display pass holds.
-fn display_quads(list: &DrawList) -> usize {
-    list.passes
-        .iter()
-        .rfind(|pass| pass.target == Target::Display)
-        .map_or(0, |pass| pass.quads.len())
 }
 
 fn summarise(engine: &Engine<'_>, end: &str) {

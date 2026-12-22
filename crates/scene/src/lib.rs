@@ -126,6 +126,28 @@ pub enum Content {
     Capture(CaptureSlot),
     /// A character's picture change: see [`Crossfade`]. Drawn over the display, moved by the layer's offset.
     Crossfade(Crossfade),
+    /// Where the message window's frame art and then the page text draw: over the layers below and under the screens
+    /// above. Without one they draw over every layer.
+    Window,
+    /// A screen's richtexts, which the platform draws at this place ([`Mark`]): over the screen's own layers, under the
+    /// next screen's, and inside a sweep's capture with the screen they belong to.
+    Labels(Vec<text::Label>),
+}
+
+/// Text the platform typesets and draws at a [`Mark`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Text {
+    /// The page and the speaker's name.
+    Page,
+    Labels(Vec<text::Label>),
+}
+
+/// Where a frame's [`Text`] goes: before quad `index` of pass `pass` of the frame's draw list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub pass: usize,
+    pub index: usize,
+    pub text: Text,
 }
 
 /// The PC's `OL3D` change of one character's pictures (research/layers-and-characters.md).
@@ -261,7 +283,11 @@ impl Layer {
         match &self.content {
             Content::Picture(tiles) => tiles,
             Content::Movie { tile, .. } => core::slice::from_ref(tile),
-            Content::Fill { .. } | Content::Capture(_) | Content::Crossfade(_) => &[],
+            Content::Fill { .. }
+            | Content::Capture(_)
+            | Content::Crossfade(_)
+            | Content::Window
+            | Content::Labels(_) => &[],
         }
     }
 
@@ -456,7 +482,9 @@ impl Scene {
                 Content::Fill { .. }
                 | Content::Picture(_)
                 | Content::Capture(_)
-                | Content::Crossfade(_) => None,
+                | Content::Crossfade(_)
+                | Content::Window
+                | Content::Labels(_) => None,
             })
             .collect()
     }
@@ -477,14 +505,24 @@ impl Scene {
     /// The draw list for frame time `time`.
     #[must_use]
     pub fn frame(&self, time: Micros) -> DrawList {
-        let mut list = self.layers_frame(time);
+        self.marked_frame(time).0
+    }
+
+    /// The draw list for frame time `time` and where its text goes, in the list's order.
+    #[must_use]
+    pub fn marked_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
+        let (mut list, mut marks) = self.layers_frame(time);
         let Some(effect) = self.effect.as_ref().filter(|effect| time >= effect.start) else {
-            return list;
+            return (list, marks);
         };
         let Some(display) = list.passes.pop() else {
-            return list;
+            return (list, marks);
         };
         if time == effect.start {
+            let shown = list.passes.len();
+            for mark in marks.iter_mut().filter(|mark| mark.pass == shown) {
+                mark.pass += 1;
+            }
             list.passes.push(Pass {
                 target: Target::Capture(effect.slot),
                 ..display.clone()
@@ -495,41 +533,94 @@ impl Scene {
             .quads
             .extend(layer_quads(&effect.layers, self.white, time, effect_drawn));
         list.passes.push(display);
-        list
+        (list, marks)
     }
 
-    /// The draw list for frame time `time` without the effect.
-    fn layers_frame(&self, time: Micros) -> DrawList {
-        let shown = |layers| Pass {
-            target: Target::Display,
+    /// `layers` drawn into `target` as pass `pass`, the window at their [`Content::Window`], each text's place added to
+    /// `marks`.
+    fn shown(
+        &self,
+        layers: &[Layer],
+        time: Micros,
+        target: Target,
+        pass: usize,
+        marks: &mut Vec<Mark>,
+    ) -> Pass {
+        let mut quads = Vec::new();
+        let mut mark = |quads: &Vec<Quad>, text| {
+            marks.push(Mark {
+                pass,
+                index: quads.len(),
+                text,
+            });
+        };
+        let mut windowed = false;
+        for layer in layers {
+            match &layer.content {
+                Content::Window => {
+                    windowed = true;
+                    quads.extend(layer_quads(&self.window, self.white, time, window_drawn));
+                    mark(&quads, Text::Page);
+                }
+                Content::Labels(labels) => mark(&quads, Text::Labels(labels.clone())),
+                _ => quads.extend(layer_quads(
+                    core::slice::from_ref(layer),
+                    self.white,
+                    time,
+                    window_drawn,
+                )),
+            }
+        }
+        if !windowed {
+            quads.extend(layer_quads(&self.window, self.white, time, window_drawn));
+            mark(&quads, Text::Page);
+        }
+        Pass {
+            target,
             clear: [0, 0, 0, 255],
-            quads: layer_quads(layers, self.white, time, window_drawn),
-        };
-        let with_window = |mut pass: Pass| {
-            pass.quads
-                .extend(layer_quads(&self.window, self.white, time, window_drawn));
-            pass
-        };
+            quads,
+        }
+    }
+
+    /// The draw list for frame time `time` without the effect, and where its text goes.
+    fn layers_frame(&self, time: Micros) -> (DrawList, Vec<Mark>) {
+        let mut marks = Vec::new();
         let Some(overlap) = self
             .overlap
             .as_ref()
             .filter(|overlap| time < overlap.progress.start + overlap.progress.duration)
         else {
             let mut passes = crossfade_passes(&self.layers, self.white, time);
-            passes.push(with_window(shown(&self.layers)));
-            return DrawList { passes };
+            passes.push(self.shown(
+                &self.layers,
+                time,
+                Target::Display,
+                passes.len(),
+                &mut marks,
+            ));
+            return (DrawList { passes }, marks);
         };
         if time < overlap.captured {
             let mut passes = crossfade_passes(&overlap.old, self.white, time);
-            passes.push(with_window(shown(&overlap.old)));
-            return DrawList { passes };
+            passes.push(self.shown(
+                &overlap.old,
+                time,
+                Target::Display,
+                passes.len(),
+                &mut marks,
+            ));
+            return (DrawList { passes }, marks);
         }
-        let mut display = with_window(shown(&self.layers));
         let mut passes = crossfade_passes(&self.layers, self.white, time);
         if time == overlap.captured {
             passes.extend(crossfade_passes(&overlap.old, self.white, time));
-            let mut quads = with_window(shown(&overlap.old)).quads;
-            quads.extend(overlap.mask.map(|mask| {
+            let target = Target::Capture(overlap.slot);
+            let mut capture = self.shown(&overlap.old, time, target, passes.len(), &mut marks);
+            // A story change sweeps the pictures under the page; a screen's sweep takes the page under it along.
+            if !screened(&overlap.old) {
+                marks.retain(|mark| mark.pass != passes.len() || mark.text != Text::Page);
+            }
+            capture.quads.extend(overlap.mask.map(|mask| {
                 picture_area(
                     Source::Texture(mask.texture),
                     mask.uv(),
@@ -538,12 +629,15 @@ impl Scene {
                     1.0,
                 )
             }));
-            passes.push(Pass {
-                target: Target::Capture(overlap.slot),
-                clear: [0, 0, 0, 255],
-                quads,
-            });
+            passes.push(capture);
         }
+        let mut display = self.shown(
+            &self.layers,
+            time,
+            Target::Display,
+            passes.len(),
+            &mut marks,
+        );
         let progress = overlap.progress.at(time);
         let old = |program, blend, alpha| {
             picture_area(
@@ -568,8 +662,17 @@ impl Scene {
                 pc_alpha(1.0 - progress),
             )),
         }
+        if !screened(&self.layers) {
+            let shown = passes.len();
+            for mark in marks
+                .iter_mut()
+                .filter(|mark| mark.pass == shown && mark.text == Text::Page)
+            {
+                mark.index = display.quads.len();
+            }
+        }
         passes.push(display);
-        DrawList { passes }
+        (DrawList { passes }, marks)
     }
 }
 
@@ -590,6 +693,15 @@ const fn picture_area(
         blend,
         pc_texels: None,
     }
+}
+
+/// Whether a screen lies over the page in `layers`: a layer past their [`Content::Window`] other than text.
+fn screened(layers: &[Layer]) -> bool {
+    layers
+        .iter()
+        .skip_while(|layer| layer.content != Content::Window)
+        .skip(1)
+        .any(|layer| !matches!(layer.content, Content::Labels(_)))
 }
 
 /// [`Tile::shown`] for a `size` tile at `at` in a `picture`-sized picture: the tile clipped to the picture.
@@ -700,6 +812,7 @@ fn layer_quads(
             Content::Crossfade(crossfade) => {
                 quads.extend(crossfade_quads(crossfade, white, time, [left, top]));
             }
+            Content::Window | Content::Labels(_) => {}
             Content::Picture(_) | Content::Movie { .. } => {
                 quads.extend(layer.tiles().iter().map(|tile| {
                     let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));

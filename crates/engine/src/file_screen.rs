@@ -385,6 +385,10 @@ impl FileScreen {
             layers.extend(buttons);
             layers
         });
+        let texts = self.texts();
+        if !texts.is_empty() {
+            layers.push(crate::text_layer(Content::Labels(texts)));
+        }
         let black = self.load_black(time);
         if black > 0.0 {
             layers.push(fill(DISPLAY, [0, 0, 0, 255], black));

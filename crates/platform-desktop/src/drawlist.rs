@@ -17,10 +17,8 @@ use scene::Scene;
 /// What a frame drew, and how to draw its scene and its page text at a record's time and two passes before.
 pub struct Shown<'a, S, W> {
     pub list: &'a DrawList,
-    /// The scene quads the display pass starts with.
-    pub scene_quads: usize,
-    /// The page and name plate quads after them; the option texts follow.
-    pub window_quads: usize,
+    /// Each screen's label quads, in the frame's marks' order.
+    pub labels: &'a [Vec<Quad>],
     pub scene_at: S,
     pub window_at: W,
 }
@@ -113,13 +111,6 @@ impl Recorder {
         S: Fn(u64, u64, u64) -> Scene,
         W: Fn(u64, u64, u64) -> Vec<Quad>,
     {
-        let text = shown
-            .list
-            .passes
-            .iter()
-            .rfind(|pass| pass.target == Target::Display)
-            .map_or(&[][..], |pass| &pass.quads[shown.scene_quads..]);
-        let labels = text.get(shown.window_quads..).unwrap_or_default();
         let mut written = Vec::new();
         while let Some(&[time, prev, prevprev, reveal]) = self.times.get(self.next) {
             if engine::frame_at(time) > frame {
@@ -130,7 +121,13 @@ impl Recorder {
                 continue;
             }
             let scene = (shown.scene_at)(time, prev, prevprev);
-            let mut at = scene.frame(time);
+            let (mut at, marks) = scene.marked_frame(time);
+            scene::text::splice(
+                &mut at,
+                &marks,
+                || (shown.window_at)(reveal, prev, prevprev),
+                shown.labels,
+            );
             // The scene captures only at the frame's own time, which a time inside the frame never equals: the
             // capture the frame took is in the screen the time shows, and names the transition's mask.
             let taken: Vec<Pass> = shown
@@ -145,16 +142,6 @@ impl Recorder {
                 .collect();
             let display_at = at.passes.len().saturating_sub(1);
             at.passes.splice(display_at..display_at, taken);
-            if let Some(display) = at
-                .passes
-                .iter_mut()
-                .rfind(|pass| pass.target == Target::Display)
-            {
-                display
-                    .quads
-                    .extend((shown.window_at)(reveal, prev, prevprev));
-                display.quads.extend_from_slice(labels);
-            }
             let mut movies = HashMap::new();
             for (texture, clock, once) in scene.movie_clocks(time) {
                 if let Some(packets) = count(texture, clock, once)? {
@@ -245,8 +232,7 @@ mod tests {
         let list = scene.frame(engine::frame_time(1));
         let shown = Shown {
             list: &list,
-            scene_quads: 0,
-            window_quads: 0,
+            labels: &[],
             scene_at: |time, prev, prevprev| {
                 asked.borrow_mut().push([time, prev, prevprev]);
                 scene.clone()
@@ -306,8 +292,7 @@ mod tests {
         let list = scene.frame(frame_time);
         let shown = Shown {
             list: &list,
-            scene_quads: 0,
-            window_quads: 0,
+            labels: &[],
             scene_at: |_, _, _| scene.clone(),
             window_at: |_, _, _| Vec::new(),
         };

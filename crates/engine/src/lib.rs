@@ -916,6 +916,8 @@ pub struct Engine<'a> {
     pub voice: bool,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
+    /// Where the last stepped frame's text goes in its draw list.
+    pub marks: Vec<scene::Mark>,
     /// All that outlives a load: [`Engine::load`] moves it whole.
     pub run: Run,
 }
@@ -1350,6 +1352,7 @@ impl<'a> Engine<'a> {
             voice: false,
             times: StepTimes::default(),
             run: Run::default(),
+            marks: Vec::new(),
         })
     }
 
@@ -1766,7 +1769,20 @@ impl<'a> Engine<'a> {
             self.stage_layers(time)
         };
         self.staged = self.scene.layers.len();
+        self.scene.layers.push(text_layer(Content::Window));
         let prevprev = frame_time(self.frame.saturating_sub(2));
+        self.draw_window(prevprev, pictures);
+        self.draw_dialogs(time, sink, pictures);
+        self.scene.effect = self.effect_at(time, prevprev);
+        let (list, marks) = self.scene.marked_frame(time);
+        self.marks = marks;
+        self.times.draw_us = micros(drawing.elapsed());
+        self.frame += 1;
+        Ok(list)
+    }
+
+    /// Sets the message window's frame art, as the passes before ran at `prevprev` and the one after.
+    fn draw_window(&mut self, prevprev: Micros, pictures: &mut impl Pictures) {
         let framed = self.message_window.draw(
             self.frame,
             frame_time(self.frame.saturating_sub(1)),
@@ -1780,12 +1796,6 @@ impl<'a> Engine<'a> {
             &mut self.run.missing,
         );
         self.scene.window = framed.to_vec();
-        self.draw_dialogs(time, sink, pictures);
-        self.scene.effect = self.effect_at(time, prevprev);
-        let list = self.scene.frame(time);
-        self.times.draw_us = micros(drawing.elapsed());
-        self.frame += 1;
-        Ok(list)
     }
 
     /// Ends a dialog's mask sweep that has run by `time`; returns when it ended. A return to the title then hides the
@@ -2166,6 +2176,8 @@ impl<'a> Engine<'a> {
         if let Some(yes_no) = &mut self.yes_no {
             let shown = yes_no.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend(shown);
+            let prompt = Content::Labels(yes_no.labels.clone());
+            self.scene.layers.push(text_layer(prompt));
         }
         if let Some(start) = self.quitting {
             self.scene.layers.push(Layer {
@@ -2206,6 +2218,10 @@ impl<'a> Engine<'a> {
             self.scene.layers.extend_from_slice(shown);
         } else {
             self.choice_screen.close();
+        }
+        if !self.choice_screen.labels.is_empty() {
+            let options = Content::Labels(self.choice_screen.labels.clone());
+            self.scene.layers.push(text_layer(options));
         }
     }
 
@@ -2531,26 +2547,6 @@ impl<'a> Engine<'a> {
             self.reader_wait = ReaderWait::Reveal;
             self.resume_at = Some(first_frame_at(shown) + 1);
         }
-    }
-
-    /// The richtexts the open screens draw: the choice's options and the yes/no box's prompt.
-    #[must_use]
-    pub fn labels(&self) -> Vec<scene::text::Label> {
-        let prompt = self.yes_no.iter().flat_map(|yes_no| &yes_no.labels);
-        // The slot labels draw over the scene, outside the mask sweep's capture: they wait for its end rather than show
-        // over the screen it sweeps away.
-        let slots = self
-            .file
-            .iter()
-            .filter(|_| self.dialog_sweep.is_none())
-            .flat_map(|(file, _)| file.texts());
-        self.choice_screen
-            .labels
-            .iter()
-            .chain(prompt)
-            .cloned()
-            .chain(slots)
-            .collect()
     }
 
     /// The prompt [`translation`] holds under `key`; a missing row is reported and the box asks nothing.
@@ -3993,6 +3989,19 @@ fn clear_frame() -> Command {
     Command::MessageFrame {
         src: Some(message_window::DEFAULT_FRAME.to_owned()),
         visible: Some(false),
+    }
+}
+
+/// A layer that only marks where `content`'s text draws ([`scene::Mark`]).
+pub(crate) const fn text_layer(content: Content) -> Layer {
+    Layer {
+        content,
+        scale: [1.0; 2],
+        turn: 0.0,
+        offset: [0.0, 0.0],
+        opacity: Tween::constant(1.0),
+        blend: gfx::Blend::Alpha,
+        filter: None,
     }
 }
 

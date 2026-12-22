@@ -1775,9 +1775,14 @@ mod vita {
             self.window.upload(renderer)?;
             self.window.colour =
                 engine::message_window::text_colour(engine.window.color.as_deref());
-            self.window
-                .extend(list, engine.reveal(), engine.text_alpha());
-            self.labels.draw(&engine.labels(), list, renderer)
+            scene::text::place(
+                list,
+                &engine.marks,
+                (&self.window, engine.reveal(), engine.text_alpha()),
+                &mut self.labels,
+                renderer,
+            )
+            .map(drop)
         }
     }
 

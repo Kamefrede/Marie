@@ -884,13 +884,10 @@ impl Window {
     }
 
     /// Adds the shown page's quads, as far as `reveal` shows them, then the speaker's name, each at the window's text
-    /// alpha `window_alpha`, to the frame's display pass (choice-4 run 1 frames 1572 and 3958: the PC draws the name's
+    /// alpha `window_alpha`, to `out` (choice-4 run 1 frames 1572 and 3958: the PC draws the name's
     /// glyphs left to right after the page's), each glyph [`edged`] in [`colours`] of [`Window::colour`]
     /// (recorder-wine-15: the PC draws both with a white fill and a black edge, mode 0).
-    pub fn extend(&self, list: &mut gfx::DrawList, reveal: Reveal, window_alpha: f32) {
-        let Some(display) = display(list) else {
-            return;
-        };
+    pub fn extend(&self, display: &mut Vec<Quad>, reveal: Reveal, window_alpha: f32) {
         display.reserve((self.name_quads.len() + self.quads.len()) * (EDGE.len() + 1));
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
             if let Some((fill, edge)) = colours(self.colour, reveal.alpha(record) * window_alpha) {
@@ -942,11 +939,66 @@ const fn to_f64_count(value: usize) -> f64 {
     value as f64
 }
 
-fn display(list: &mut gfx::DrawList) -> Option<&mut Vec<Quad>> {
-    list.passes
-        .iter_mut()
-        .rfind(|pass| pass.target == gfx::Target::Display)
-        .map(|pass| &mut pass.quads)
+/// Draws the frame's text at its `marks` in `list`.
+///
+/// The page and name come from `window`, as far as `reveal` shows them at the window's text alpha `window_alpha`, then
+/// each screen's labels. Returns each [`crate::Text::Labels`] mark's quads, in the marks' order.
+///
+/// # Errors
+/// When the labels fail to typeset or their atlas fails to update.
+pub fn place<R: gfx::Renderer>(
+    list: &mut gfx::DrawList,
+    marks: &[crate::Mark],
+    page: (&Window, Reveal, f32),
+    labels: &mut Labels,
+    renderer: &mut R,
+) -> Result<Vec<Vec<Quad>>, String>
+where
+    R::Error: core::fmt::Debug,
+{
+    let (window, reveal, window_alpha) = page;
+    let groups: Vec<&[Label]> = marks
+        .iter()
+        .filter_map(|mark| match &mark.text {
+            crate::Text::Labels(group) => Some(group.as_slice()),
+            crate::Text::Page => None,
+        })
+        .collect();
+    let drawn = labels.draw(&groups, renderer)?;
+    splice(
+        list,
+        marks,
+        || {
+            let mut quads = Vec::new();
+            window.extend(&mut quads, reveal, window_alpha);
+            quads
+        },
+        &drawn,
+    );
+    Ok(drawn)
+}
+
+/// Puts the page's quads, from `page`, and each [`crate::Text::Labels`] mark's quads of `labels`, in order, into `list` at
+/// their `marks`.
+pub fn splice(
+    list: &mut gfx::DrawList,
+    marks: &[crate::Mark],
+    page: impl Fn() -> Vec<Quad>,
+    labels: &[Vec<Quad>],
+) {
+    let mut drawn = labels.iter();
+    // Back to front, so each insert leaves the places before it where they were.
+    for mark in marks.iter().rev() {
+        let Some(pass) = list.passes.get_mut(mark.pass) else {
+            continue;
+        };
+        let quads = match mark.text {
+            crate::Text::Page => page(),
+            crate::Text::Labels(_) => drawn.next_back().cloned().unwrap_or_default(),
+        };
+        let index = mark.index.min(pass.quads.len());
+        pass.quads.splice(index..index, quads);
+    }
 }
 
 /// A choice option's font size in PC widget units: `select.svg`'s richtext `fontsize` 24 in its `scale(0.8)` art on
@@ -1051,20 +1103,20 @@ impl Labels {
         (self.texture, &self.typesetter.atlas)
     }
 
-    /// Adds `labels` to the frame's display pass, typesetting them when their texts or boxes changed. The atlas
-    /// changes once per choice, so its one texture is updated in place.
+    /// The quads of each group of `groups`, typesetting them when their texts or boxes changed. The atlas changes once
+    /// per screen, so its one texture is updated in place.
     ///
     /// # Errors
     /// When a glyph fails to rasterise, the labels overflow the atlas, or `renderer` fails to update it.
     pub fn draw<R: gfx::Renderer>(
         &mut self,
-        labels: &[Label],
-        list: &mut gfx::DrawList,
+        groups: &[&[Label]],
         renderer: &mut R,
-    ) -> Result<(), String>
+    ) -> Result<Vec<Vec<Quad>>, String>
     where
         R::Error: core::fmt::Debug,
     {
+        let labels: Vec<&Label> = groups.iter().flat_map(|group| group.iter()).collect();
         let placed: Vec<(String, u32, [f32; 4])> = labels
             .iter()
             .map(|label| (label.text.clone(), label.size, label.rect))
@@ -1073,32 +1125,35 @@ impl Labels {
             self.typeset(&placed)?;
             self.placed = placed;
         }
-        let Some(display) = display(list) else {
-            return Ok(());
-        };
-        for (label, glyphs) in labels.iter().zip(&self.glyphs) {
-            let [red, green, blue, alpha] = label.colour;
-            let Some((mut fill, edge)) = colours([red, green, blue], label.opacity) else {
-                continue;
-            };
-            fill[3] *= alpha;
-            let moved: Vec<Quad> = glyphs
-                .iter()
-                .map(|glyph| Quad {
-                    corners: glyph
-                        .corners
-                        .map(|[x, y]| [x + label.shift[0], y + label.shift[1]]),
-                    ..*glyph
-                })
-                .collect();
-            display.extend(edged(&moved, fill, edge, DISPLAY_SCALE));
+        let mut glyph_runs = self.glyphs.iter();
+        let mut drawn = Vec::with_capacity(groups.len());
+        for group in groups {
+            let mut display = Vec::new();
+            for (label, glyphs) in group.iter().zip(glyph_runs.by_ref()) {
+                let [red, green, blue, alpha] = label.colour;
+                let Some((mut fill, edge)) = colours([red, green, blue], label.opacity) else {
+                    continue;
+                };
+                fill[3] *= alpha;
+                let moved: Vec<Quad> = glyphs
+                    .iter()
+                    .map(|glyph| Quad {
+                        corners: glyph
+                            .corners
+                            .map(|[x, y]| [x + label.shift[0], y + label.shift[1]]),
+                        ..*glyph
+                    })
+                    .collect();
+                display.extend(edged(&moved, fill, edge, DISPLAY_SCALE));
+            }
+            drawn.push(display);
         }
         if self.typesetter.atlas.take_dirty() {
             renderer
                 .update(self.texture, self.typesetter.atlas.rgba())
                 .map_err(|error| format!("label atlas: {error:?}"))?;
         }
-        Ok(())
+        Ok(drawn)
     }
 
     /// Lays each label out on one line, its pen boxes where [`label_pen`] puts them in its box.

@@ -148,7 +148,12 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     // opacity 0 on its first frame: page x 600 is 1.2 * (600 - 400) display pixels right of its picture's own place.
     assert_eq!(first.passes.len(), 1, "an entrance needs no crossfade");
     assert_eq!(textures(&first), []);
-    assert_eq!(engine.scene.layers.len(), 2);
+    assert_eq!(
+        engine.scene.layers.len(),
+        3,
+        "the story's two, then the window's place"
+    );
+    assert_eq!(engine.scene.layers[2].content, Content::Window);
     let character = &engine.scene.layers[1];
     assert!((character.offset[0] - (10.0 + 240.0)).abs() < 1e-3);
 
