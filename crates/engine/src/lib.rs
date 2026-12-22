@@ -854,6 +854,9 @@ pub struct Engine<'a> {
     pub yes_no: Option<YesNo>,
     /// The Save and Load screen, and the page it waits for [`Engine::file_io`] to read.
     pub file: Option<(FileScreen, Option<u32>)>,
+    /// The page the Save and Load screen last showed: it opens there again, as the PC's does (files-18 run 4, 74249
+    /// ms). It lives with the run, not in a save: the first open of a process shows page 1.
+    file_page: u32,
     /// The Config screen, over the story.
     pub config: Option<config_screen::ConfigScreen>,
     /// What the open yes/no box asks.
@@ -1363,6 +1366,7 @@ impl<'a> Engine<'a> {
             title: None,
             yes_no: None,
             file: None,
+            file_page: 0,
             config: None,
             asking: Ask::Quit,
             quick: None,
@@ -2363,8 +2367,14 @@ impl<'a> Engine<'a> {
 
     /// Opens the Save and Load screen in `mode` whole under one mask sweep from the screen the last frame showed, as
     /// the PC's mask effect brings in the whole screen at once (research/screens.md, "The Save screen, drawn").
+    /// It opens on the page it last showed, or on page 1 from a page the mode lacks, as its tabs turn.
     fn open_file(&mut self, mode: file_screen::Mode, time: Micros) {
-        self.file = Some((FileScreen::new(mode, time), Some(0)));
+        let page = if self.file_page < FileScreen::pages(mode) {
+            self.file_page
+        } else {
+            0
+        };
+        self.file = Some((FileScreen::new(mode, time), Some(page)));
         self.dialog_sweep = Some(Sweep::Due {
             mask: file_screen::OPEN_MASK,
             ms: file_screen::MASK_MS,
@@ -2457,6 +2467,7 @@ impl<'a> Engine<'a> {
         }
         let picked = file.picked.map(|(command, _)| command);
         file.free(pictures);
+        self.file_page = file.page;
         self.file = None;
         if picked == Some(file_screen::Command::Back) {
             self.dialog_sweep = Some(Sweep::Due {

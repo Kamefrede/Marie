@@ -767,6 +767,17 @@ fn load_turns_to_the_quick_page_and_loads_the_quick_save() {
     step(&mut engine, &mut store, &mut pictures, 40);
     assert!(engine.file.is_none(), "the pick closes the screen");
     assert_eq!(engine.page, [7], "the quick slot's page");
+
+    input(&mut engine, Input::Menu);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Tap { x: 222.0, y: 30.0 });
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES) + 1,
+    );
+    assert_eq!(page(&engine), Some(8), "a load keeps the page Load showed");
 }
 
 /// Load's Save tab, clicked on the quick page, turns the screen to Save's page 1 with no sound and no mask, and the
@@ -806,6 +817,73 @@ fn the_save_and_load_tabs_switch_the_screen_on_its_page_or_page_1() {
         shown(&engine),
         Some((FileMode::Save, 1)),
         "the page shown, as files-15 run 1"
+    );
+}
+
+/// Load closed on page 2 opens again on page 2 at once, with no slide; the Save screen shares the page, and from Load's
+/// auto page, which Save lacks, Save opens on page 1 (files-18 run 4, 74249 ms: the PC reopens on its last page; the
+/// first open of a process shows page 1).
+#[test]
+fn the_file_screen_opens_again_on_the_page_it_last_showed() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory::default();
+    let shown = |engine: &Engine<'_>| engine.file.as_ref().map(|(file, _)| (file.mode, file.page));
+    let open = |engine: &mut Engine<'_>,
+                store: &mut saves::slot::Memory,
+                pictures: &mut WithFile,
+                x: f32| {
+        input(engine, Input::Menu);
+        step(engine, store, pictures, 1);
+        input(engine, Input::Tap { x, y: 30.0 });
+        step(engine, store, pictures, u64::from(CLOSE_FRAMES) + 1);
+    };
+    let close =
+        |engine: &mut Engine<'_>, store: &mut saves::slot::Memory, pictures: &mut WithFile| {
+            step(engine, store, pictures, MASK_FRAMES);
+            input(engine, Input::Cancel);
+            step(engine, store, pictures, 2 * MASK_FRAMES);
+            assert!(engine.file.is_none(), "back closes the screen");
+        };
+
+    open(&mut engine, &mut store, &mut pictures, 222.0);
+    assert_eq!(
+        shown(&engine),
+        Some((FileMode::Load, 0)),
+        "the first open shows page 1"
+    );
+    step(&mut engine, &mut store, &mut pictures, MASK_FRAMES);
+    input(&mut engine, Input::PageNext);
+    step(&mut engine, &mut store, &mut pictures, 1);
+    close(&mut engine, &mut store, &mut pictures);
+
+    open(&mut engine, &mut store, &mut pictures, 222.0);
+    let (file, _) = engine.file.as_ref().expect("Load opens");
+    assert_eq!((file.mode, file.page), (FileMode::Load, 1), "page 2 again");
+    assert_eq!(
+        file.slide(engine::frame_time(engine.frame)),
+        0.0,
+        "no slide"
+    );
+    step(&mut engine, &mut store, &mut pictures, MASK_FRAMES);
+    input(&mut engine, at(331.0, 696.0));
+    step(&mut engine, &mut store, &mut pictures, 1);
+    assert_eq!(shown(&engine), Some((FileMode::Load, 9)), "the auto page");
+    close(&mut engine, &mut store, &mut pictures);
+
+    open(&mut engine, &mut store, &mut pictures, 222.0);
+    assert_eq!(
+        shown(&engine),
+        Some((FileMode::Load, 9)),
+        "Load keeps its auto page"
+    );
+    close(&mut engine, &mut store, &mut pictures);
+    open(&mut engine, &mut store, &mut pictures, 164.0);
+    assert_eq!(
+        shown(&engine),
+        Some((FileMode::Save, 0)),
+        "Save lacks it: page 1"
     );
 }
 

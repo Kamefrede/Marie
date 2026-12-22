@@ -380,6 +380,7 @@ impl Engine<'_> {
         fresh.run = std::mem::take(&mut self.run);
         fresh.run_changes = fresh.run.changes.len();
         fresh.natives = self.natives.fresh();
+        fresh.file_page = self.file_page;
         *self = fresh;
         self.natives.restore(save.natives);
         let at_choice = self.choice().is_some();
