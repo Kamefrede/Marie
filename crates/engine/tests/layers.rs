@@ -256,3 +256,64 @@ fn a_tall_characters_crossfade_stays_within_the_picture_area() {
     assert_eq!([over.corners[0][1], over.corners[3][1]], [2.0, 542.0]);
     assert_eq!([over.uv[1], over.uv[3]], [2.0 / 544.0, 542.0 / 544.0]);
 }
+
+/// `<charclear>` fades every character out over 0.5 s through its own slot, as the PC's `OL3D` leave does: the old
+/// picture at 255 less p's byte. `<layerwait>` holds the script until it ends, and then nothing is drawn.
+#[test]
+fn charclear_fades_the_characters_out_over_half_a_second() {
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='c' tm='0'>",
+        "<charclear>",
+        "<layerwait>",
+        "<char na='a' dr='d' ex='frown' pl='' tm='0'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let first = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0, ["char", "charclear", "layerwait"]);
+    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
+    assert_eq!(textures(&first), []);
+
+    // Frame 3 is 100 ms in: p's byte is 51, so the old shows at 204.
+    for _ in 1..3 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+    }
+    let fifth = engine.step(&mut tags, &mut Fixed).unwrap();
+    let [(texture, _, alpha)] = pass_textures(&fifth.passes[0])[..] else {
+        panic!("one picture in the slot");
+    };
+    assert_eq!((texture, (alpha * 255.0).round()), (SMILE, 204.0));
+
+    // 500 ms is frame 15: the script waits until then, and the character is gone.
+    for frame in 4..15 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+        assert_eq!(tags.0.len(), 3, "frame {frame}");
+    }
+    let after = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 4);
+    // The next `<char>` enters afresh: no old picture, so no slot.
+    assert_eq!(after.passes.len(), 1);
+    assert_eq!(textures(&after), [(FROWN, 10.0, 1.0)]);
+}
+
+/// `<charclear na>` takes only that character off: another name leaves character a standing, undimmed.
+#[test]
+fn a_named_charclear_leaves_the_other_characters() {
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='c' tm='0'>",
+        "<charclear na='z' tm='100'>",
+        "<charclear na='a' tm='100'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let first = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    // Both clears run on frame 0; a's leave fills slot 2, and only one slot pass runs.
+    assert_eq!(first.passes.len(), 2);
+    assert_eq!(pass_textures(&first.passes[0]), [(SMILE, 10.0, 1.0)]);
+    for _ in 1..4 {
+        engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    }
+    let gone = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(gone.passes.len(), 1);
+    assert_eq!(textures(&gone), []);
+}

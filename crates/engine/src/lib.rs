@@ -387,6 +387,19 @@ impl Chara {
     }
 }
 
+/// A character's picture leaving the screen: an `OL3D` change with no new picture, so the screen shows the old at
+/// 1 - p, p running 0 to 1 by `progress`.
+struct Exit {
+    old: Layer,
+    progress: Tween,
+}
+
+impl Exit {
+    const fn end(&self) -> Micros {
+        self.progress.start + self.progress.duration
+    }
+}
+
 /// A tween from the value `from` holds at `time` to `to` over `ms`.
 fn retarget(from: &Tween, to: f32, time: Micros, ms: u32, ease: Ease) -> Tween {
     Tween {
@@ -525,6 +538,8 @@ pub struct Engine<'a> {
     stories: BTreeMap<String, Story>,
     /// Drawn in arrival order.
     charas: Vec<Chara>,
+    /// Characters a `<charclear>` took off, fading out over the characters.
+    exits: Vec<Exit>,
     /// Picture changes the platform could not supply, with the reason.
     pub missing: Vec<(u64, String)>,
     /// Masks the platform could not supply; the change fades evenly instead, as the PC carries on without them.
@@ -885,6 +900,7 @@ impl<'a> Engine<'a> {
             back: None,
             stories: BTreeMap::new(),
             charas: Vec::new(),
+            exits: Vec::new(),
             missing: Vec::new(),
             missing_masks: Vec::new(),
             absent_masks: Vec::new(),
@@ -1644,7 +1660,7 @@ impl<'a> Engine<'a> {
                 Command::Effect { .. }
                 | Command::Layer { src: None, .. }
                 | Command::LayerClear
-                | Command::CharClear
+                | Command::CharClear { .. }
                 | Command::Message(_)
                 | Command::MessageClear
                 | Command::MessageOut
@@ -1683,7 +1699,8 @@ impl<'a> Engine<'a> {
         let charas = self
             .charas
             .iter()
-            .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]));
+            .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]))
+            .chain(self.exits.iter().map(|exit| &exit.old));
         let old = self.scene.overlap.iter().flat_map(|overlap| &overlap.old);
         let title = self.title.iter().flat_map(|title| &title.layers);
         let logo = self.logo.iter().flat_map(|logo| &logo.layers);
@@ -1742,7 +1759,8 @@ impl<'a> Engine<'a> {
             .charas
             .iter()
             .map(|chara| chara.shown.opacity.start + chara.shown.opacity.duration);
-        stories.chain(charas).max().unwrap_or(0)
+        let exits = self.exits.iter().map(Exit::end);
+        stories.chain(charas).chain(exits).max().unwrap_or(0)
     }
 
     /// Drops the characters' leaving pictures and the `<shake>` whose time ended by `time`, and the `<ef>` whose tail
@@ -1753,6 +1771,7 @@ impl<'a> Engine<'a> {
                 chara.leaving = None;
             }
         }
+        self.exits.retain(|exit| time < exit.end());
         self.shake
             .take_if(|shake| time.saturating_sub(shake.start) >= shake.duration);
         let tail_start = frame_time(self.frame.saturating_sub(EFFECT_TAIL));
@@ -1765,27 +1784,37 @@ impl<'a> Engine<'a> {
     fn stage_layers(&self, time: Micros) -> Vec<Layer> {
         let stories = self.stories.values().flat_map(|story| story.layers(time));
         let mut slots = CROSSFADE_SLOTS..;
-        let charas = self.charas.iter().map(|chara| {
+        let crossfade = |slot: u8, progress: Tween, old: &Layer, new: Vec<Layer>| Layer {
+            content: Content::Crossfade(Crossfade {
+                slot: CaptureSlot(slot),
+                progress,
+                old: vec![old.clone()],
+                new,
+            }),
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Over,
+        };
+        let mut charas = Vec::new();
+        for chara in &self.charas {
             let leaving = chara.leaving.as_ref().filter(|_| !chara.faded(time));
             let (Some(old), Some(slot)) = (leaving, leaving.and_then(|_| slots.next())) else {
-                return chara.shown.clone();
+                charas.push(chara.shown.clone());
+                continue;
             };
-            Layer {
-                content: Content::Crossfade(Crossfade {
-                    slot: CaptureSlot(slot),
-                    progress: chara.shown.opacity,
-                    old: vec![old.clone()],
-                    new: vec![Layer {
-                        opacity: Tween::constant(1.0),
-                        ..chara.shown.clone()
-                    }],
-                }),
-                scale: [1.0; 2],
-                offset: [0.0; 2],
+            let new = Layer {
                 opacity: Tween::constant(1.0),
-                blend: gfx::Blend::Over,
+                ..chara.shown.clone()
+            };
+            charas.push(crossfade(slot, chara.shown.opacity, old, vec![new]));
+        }
+        // A leave draws through a slot as a change does: the old at 255 less p's byte, as the PC's slot quad leaves it.
+        for exit in &self.exits {
+            if let Some(slot) = slots.next() {
+                charas.push(crossfade(slot, exit.progress, &exit.old, Vec::new()));
             }
-        });
+        }
         let mut layers: Vec<Layer> = self
             .back
             .iter()
@@ -1956,6 +1985,33 @@ impl<'a> Engine<'a> {
         true
     }
 
+    /// Takes character `name` (none: every character) off the screen, fading it out over `ms` from `time`.
+    fn clear_charas(&mut self, name: Option<&str>, ms: u32, time: Micros) {
+        let (cleared, kept) = std::mem::take(&mut self.charas)
+            .into_iter()
+            .partition(|chara| name.is_none_or(|name| name == chara.name));
+        self.charas = kept;
+        if ms == 0 {
+            return;
+        }
+        let progress = Tween {
+            start: time,
+            duration: Micros::from(ms) * 1000,
+            from: 0.0,
+            to: 1.0,
+            ease: Ease::Linear,
+        };
+        // A leave ends a running change first, as every `OL3D` start does (`0x51ef80`): the new picture, at full alpha.
+        self.exits
+            .extend(cleared.into_iter().map(|chara: Chara| Exit {
+                old: Layer {
+                    opacity: Tween::constant(1.0),
+                    ..chara.shown
+                },
+                progress,
+            }));
+    }
+
     /// Starts a `<cg>` change; false while its picture or mask is not resident, so the old screen stays live and
     /// the transition starts once both are (architecture §3.4). With `hide`, the window hides first and the transition
     /// starts when its fade ends: `0x64c390` calls `0x661df0(0)`, which blocks until then, before the transition
@@ -2019,6 +2075,7 @@ impl<'a> Engine<'a> {
         layer.start_movie(time);
         self.back = Some(layer);
         self.charas.clear();
+        self.exits.clear();
         if self.restoring > 0 {
             return true;
         }
@@ -2234,10 +2291,11 @@ impl<'a> Engine<'a> {
             Command::LayerClear => {
                 self.stories.clear();
                 self.charas.clear();
+                self.exits.clear();
                 true
             }
-            Command::CharClear => {
-                self.charas.clear();
+            Command::CharClear { name, ms } => {
+                self.clear_charas(name.as_deref(), *ms, time);
                 true
             }
             Command::Message(index) => {
@@ -2366,7 +2424,7 @@ impl<'a> Engine<'a> {
                     .push((self.frame, format!("character {name}"), frames));
             }
             Command::LayerClear
-            | Command::CharClear
+            | Command::CharClear { .. }
             | Command::Message(_)
             | Command::MessageClear
             | Command::MessageOut

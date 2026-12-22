@@ -31,6 +31,8 @@ const MESSAGE_MUSIC_STOP: u32 = 141;
 /// A `<cg>`'s transition time without a `time`: the PC's `<cg>` handler (`0x64c390`) and the overlap's init (`0x5469d0`)
 /// read `time` through `0x64e610` with 1.0 s as its default.
 const CG_DEFAULT_MS: u32 = 1000;
+/// A `<charclear>`'s fade without `tm` or `time`: 0.5 s (`0x65ee0e`), as choice-4's one `<charclear>` faded.
+const CHARCLEAR_DEFAULT_MS: u32 = 500;
 /// The text block's position in the window, a numpad-style argument the PC maps to a flags byte through the table at
 /// `0x65ffa0` (message-text-9).
 const MESSAGE_ALIGN: u32 = 173;
@@ -118,8 +120,10 @@ pub enum Command {
         place: Option<f32>,
         ms: u32,
     },
-    /// `<charclear>`: every character goes.
-    CharClear,
+    /// `<charclear>`: character `name` (none: every character) fades out over `ms`. The PC's handler (`0x65ed50`)
+    /// reads `tm` in ms, else `time` in seconds, 0.5 s by default, and expands into one `<layerclear parent='chara'>`
+    /// per character (`0x65e100`, `0x65d670`), which `OL3D` fades as a change with no new picture.
+    CharClear { name: Option<String>, ms: u32 },
     /// `_ms_message`: message `index` joins the page.
     Message(u32),
     /// `_ms_clear`: the page empties.
@@ -348,13 +352,24 @@ impl<'a> Natives<'a> {
                 return Some(Wait::Transition);
             }
             "layerclear" if attr("parent") == Some("chara") => {
-                self.commands.push(Command::CharClear);
+                self.commands.push(Command::CharClear {
+                    name: attr("id").map(str::to_owned),
+                    ms: attr("time").map_or(0, tag::seconds),
+                });
             }
             "layerclear" => self.commands.push(Command::LayerClear),
             "layerwait" if attr("type") == Some("movie") => return Some(Wait::Movie),
             "layerwait" => return Some(Wait::Layers),
             "movie" => return self.movie(attr("src").unwrap_or_default(), sink),
-            "charclear" => self.commands.push(Command::CharClear),
+            "charclear" => self.commands.push(Command::CharClear {
+                name: attr("na")
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+                ms: attr("tm").map_or_else(
+                    || attr("time").map_or(CHARCLEAR_DEFAULT_MS, tag::seconds),
+                    tag::millis,
+                ),
+            }),
             "char" => self.char(&attrs, sink),
             "layer" => self.layer(&attrs, sink),
             // The PC's handler (`0x64cfe0`) stops every playing effect at once before it reads the tag, then plays

@@ -32,8 +32,13 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             standing.retain(|kept| !matches!(kept, Command::Layer { .. } | Command::Char { .. }));
             return;
         }
-        Command::CharClear => {
-            standing.retain(|kept| !matches!(kept, Command::Char { .. }));
+        Command::CharClear { name: cleared, .. } => {
+            standing.retain(|kept| {
+                let Command::Char { name, .. } = kept else {
+                    return true;
+                };
+                cleared.as_ref().is_some_and(|cleared| cleared != name)
+            });
             return;
         }
         Command::Char {
@@ -251,5 +256,55 @@ impl Engine<'_> {
         }
         self.ahead = self.look_ahead(pictures);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use natives::Command;
+
+    use super::stand;
+
+    fn chara(name: &str) -> Command {
+        Command::Char {
+            name: name.to_owned(),
+            dress: Some("d".to_owned()),
+            expression: "e".to_owned(),
+            place: Some(400.0),
+            ms: 350,
+        }
+    }
+
+    fn names(standing: &[Command]) -> Vec<&str> {
+        standing
+            .iter()
+            .filter_map(|command| match command {
+                Command::Char { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `<charclear na='a'>` takes character a off and keeps the others for a load; a bare `<charclear>` takes all.
+    #[test]
+    fn a_named_charclear_drops_only_that_characters_char() {
+        let mut standing = Vec::new();
+        for command in [chara("a"), chara("b")] {
+            stand(&mut standing, &command);
+        }
+        let named = Command::CharClear {
+            name: Some("a".to_owned()),
+            ms: 500,
+        };
+        stand(&mut standing, &named);
+        assert_eq!(names(&standing), ["b"]);
+        stand(
+            &mut standing,
+            &Command::CharClear {
+                name: None,
+                ms: 500,
+            },
+        );
+        assert_eq!(names(&standing), Vec::<&str>::new());
     }
 }
