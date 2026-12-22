@@ -981,16 +981,7 @@ fn run(
             }
             break "unanswered choice".to_owned();
         }
-        if std::mem::take(&mut engine.wants_thumbnail) {
-            let [width, height] = loader.renderer.grid().size();
-            let rgba = loader.renderer.read_frame()?;
-            store.frame = Some(saves::slot::Thumbnail::scaled(
-                width as usize,
-                height as usize,
-                &rgba,
-            ));
-        }
-        engine.file_io(&mut store, &mut loader)?;
+        capture_and_file_io(&mut engine, &mut store, &mut loader)?;
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
         engine.file_io(&mut store, &mut loader)?;
@@ -1049,6 +1040,25 @@ fn run(
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
+}
+
+/// Scales the display's frame into `store` as a save's thumbnail when the engine asks for it, then reads what the Save
+/// and Load screen waits for.
+fn capture_and_file_io(
+    engine: &mut Engine,
+    store: &mut saves::dir::Dir,
+    loader: &mut Loader,
+) -> Result<(), String> {
+    if std::mem::take(&mut engine.wants_thumbnail) {
+        let [width, height] = loader.renderer.grid().size();
+        let rgba = loader.renderer.read_frame()?;
+        store.frame = Some(saves::slot::Thumbnail::scaled(
+            width as usize,
+            height as usize,
+            &rgba,
+        ));
+    }
+    engine.file_io(store, loader)
 }
 
 /// Writes frame `frame` as `shot-<frame>.ppm` when `--shots` names it, then, with `--at-shots`, draws each `--at-ms`

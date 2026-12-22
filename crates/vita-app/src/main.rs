@@ -1677,6 +1677,24 @@ mod vita {
         Ok(underruns)
     }
 
+    /// Scales the display's frame into `store` as a save's thumbnail when the engine asks for it, then reads what the
+    /// Save and Load screen waits for. Not yet measured: the whole read back and the scale run on the frame the menu
+    /// opens.
+    fn capture_and_file_io(
+        engine: &mut Engine,
+        store: &mut saves::dir::Dir,
+        loader: &mut Loader,
+    ) -> Result<(), String> {
+        if std::mem::take(&mut engine.wants_thumbnail) {
+            let rgba = loader
+                .renderer
+                .read_frame()
+                .map_err(|error| error.to_string())?;
+            store.frame = Some(saves::slot::Thumbnail::scaled(960, 544, &rgba));
+        }
+        engine.file_io(store, loader)
+    }
+
     fn write_shot(loader: &mut Loader, name: &str) -> Result<(), String> {
         let rgba = loader
             .renderer
@@ -1877,15 +1895,7 @@ mod vita {
             for input in player.inputs(frame) {
                 engine.input(input, &mut writer)?;
             }
-            if std::mem::take(&mut engine.wants_thumbnail) {
-                // Not yet measured on the Vita: a whole read back and the scale, on the frame the menu opens.
-                let rgba = loader
-                    .renderer
-                    .read_frame()
-                    .map_err(|error| error.to_string())?;
-                store.frame = Some(saves::slot::Thumbnail::scaled(960, 544, &rgba));
-            }
-            engine.file_io(&mut store, &mut loader)?;
+            capture_and_file_io(&mut engine, &mut store, &mut loader)?;
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
