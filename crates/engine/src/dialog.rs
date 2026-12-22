@@ -140,6 +140,59 @@ impl Dialog {
         Some(steps.mul_add(page, min).clamp(min, max))
     }
 
+    /// Slider `id`'s value at display x `x` in a drag that pressed at `from_x` with the value `from_value`: the press's
+    /// offset from the knob kept, the value moved by the share of the travel (width less knob) the pointer moved, as
+    /// the PC's `ScrollBar3D` (`0x66aa8b`-`0x66ac3d`); whole, held in its range. Rounding: **assumed** to the nearest.
+    #[must_use]
+    pub fn slider_drag(&self, id: &str, x: f32, from_x: f32, from_value: f32) -> Option<f32> {
+        let (min, max, start, end) = self.slider_travel(id)?;
+        let moved = (x - from_x) / (end - start) * (max - min);
+        Some((from_value + moved).round().clamp(min, max))
+    }
+
+    /// Where display x `x` falls against slider `id`'s knob at `value`: `None` on the knob, else whether it is past it.
+    #[must_use]
+    pub fn slider_side(&self, id: &str, x: f32, value: f32) -> Option<Option<bool>> {
+        let (min, max, start, end) = self.slider_travel(id)?;
+        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| each == id)?;
+        let screen::Kind::Scrollbar {
+            rect: [_, _, width, _],
+            bar,
+            ..
+        } = screen::find(&self.screen.nodes, id)?.kind
+        else {
+            return None;
+        };
+        let [half, _] = to_display([bar * (right - left) / width / 2.0, 0.0]);
+        let [zero, _] = to_display([0.0, 0.0]);
+        let half = half - zero;
+        let centre = ((value - min) / (max - min)).mul_add(end - start, start);
+        if (x - centre).abs() < half {
+            return Some(None);
+        }
+        Some(Some(x > centre))
+    }
+
+    /// Slider `id`'s range and its knob centre's travel in display x, the dialog placed at page point 0, 0.
+    fn slider_travel(&self, id: &str) -> Option<(f32, f32, f32, f32)> {
+        let node = screen::find(&self.screen.nodes, id)?;
+        let screen::Kind::Scrollbar {
+            rect: [_, _, width, _],
+            min,
+            max,
+            bar,
+            ..
+        } = node.kind
+        else {
+            return None;
+        };
+        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| each == id)?;
+        let knob = bar * (right - left) / width;
+        let [start, _] = to_display([left + knob / 2.0, 0.0]);
+        let [end, _] = to_display([right - knob / 2.0, 0.0]);
+        Some((min, max, start, end))
+    }
+
     /// The ids of the buttons holding display point `x`, `y`, the dialog placed at page point `origin`, in document
     /// order.
     pub fn hits(&self, origin: [f32; 2], x: f32, y: f32) -> impl Iterator<Item = &str> {

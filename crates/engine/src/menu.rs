@@ -158,7 +158,12 @@ impl Menu {
                 }
             }
             Input::Confirm => self.buttons.focus(),
-            Input::Skip | Input::Cancel | Input::Menu | Input::PagePrev | Input::PageNext => {
+            Input::Skip
+            | Input::Press { .. }
+            | Input::Cancel
+            | Input::Menu
+            | Input::PagePrev
+            | Input::PageNext => {
                 return None;
             }
         };

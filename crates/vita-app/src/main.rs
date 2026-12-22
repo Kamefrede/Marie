@@ -1610,6 +1610,10 @@ mod vita {
                 inputs.push(Input::PagePrev);
             }
             match (self.last.touch, now.touch) {
+                (None, Some([x, y])) => {
+                    inputs.push(Input::Hover { x, y });
+                    inputs.push(Input::Press { x, y });
+                }
                 (_, Some([x, y])) if self.last.touch != now.touch => {
                     inputs.push(Input::Hover { x, y });
                 }

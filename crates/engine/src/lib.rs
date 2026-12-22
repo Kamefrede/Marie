@@ -682,8 +682,11 @@ pub struct LateStart {
 pub enum Input {
     /// The pointer moves over the display.
     Hover { x: f32, y: f32 },
-    /// A touch or a left click.
+    /// A touch or a left click, on its lift.
     Tap { x: f32, y: f32 },
+    /// A touch's or a left button's down, before its [`Input::Tap`]; the pointer's [`Input::Hover`]s between are its
+    /// drag. Only Config's sliders take it.
+    Press { x: f32, y: f32 },
     /// Up: focus back.
     Back,
     /// Down, Tab: focus forward.
@@ -709,7 +712,7 @@ pub enum Input {
 
 impl Input {
     /// A scripted input line, `<frame> <input>`: `confirm`, `cancel`, `back`, `forward`, `left`, `right`, `skip`, `menu`,
-    /// `pageprev`, `pagenext`, `hover <x> <y>` or `tap <x> <y>` in display pixels.
+    /// `pageprev`, `pagenext`, `hover <x> <y>`, `press <x> <y>` or `tap <x> <y>` in display pixels.
     #[must_use]
     pub fn parse_line(line: &str) -> Option<(u64, Self)> {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -732,6 +735,10 @@ impl Input {
             ["tap", x, y] => {
                 let (x, y) = point(x, y)?;
                 Self::Tap { x, y }
+            }
+            ["press", x, y] => {
+                let (x, y) = point(x, y)?;
+                Self::Press { x, y }
             }
             _ => return None,
         };
@@ -1678,7 +1685,12 @@ impl<'a> Engine<'a> {
                 None
             }
             Input::Confirm => Some(title.focus()),
-            Input::Skip | Input::Cancel | Input::Menu | Input::PagePrev | Input::PageNext => None,
+            Input::Skip
+            | Input::Press { .. }
+            | Input::Cancel
+            | Input::Menu
+            | Input::PagePrev
+            | Input::PageNext => None,
         };
         if let Some(sound) = sound {
             self.play(Audio::System(sound), sink);
@@ -1773,7 +1785,12 @@ impl<'a> Engine<'a> {
                     self.answer(picked, sink)?;
                 }
             }
-            Input::Skip | Input::Cancel | Input::Menu | Input::PagePrev | Input::PageNext => {}
+            Input::Skip
+            | Input::Press { .. }
+            | Input::Cancel
+            | Input::Menu
+            | Input::PagePrev
+            | Input::PageNext => {}
         }
         Ok(())
     }

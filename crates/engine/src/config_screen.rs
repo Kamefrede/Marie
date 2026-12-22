@@ -183,6 +183,10 @@ pub struct ConfigScreen {
     drawn: Vec<Layer>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
+    /// The pointer is down: its lift ends what the press began rather than pressing again.
+    held: bool,
+    /// A drag of a slider's knob: its id, the press's display x and the value then.
+    drag: Option<(String, f32, f32)>,
 }
 
 impl ConfigScreen {
@@ -198,6 +202,8 @@ impl ConfigScreen {
             buttons: Buttons::new([], None, 0),
             drawn: Vec::new(),
             reported: Vec::new(),
+            held: false,
+            drag: None,
         }
     }
 
@@ -327,6 +333,16 @@ impl ConfigScreen {
         system: &System,
     ) -> (Option<SystemSe>, Option<Command>) {
         let id = match input {
+            Input::Hover { x, .. } if self.drag.is_some() => {
+                return (None, self.drag_to(system, x));
+            }
+            Input::Press { x, y } => {
+                self.held = true;
+                let Some(id) = self.hit(x, y) else {
+                    return (None, None);
+                };
+                return (None, self.press_slider(time, system, &id, x));
+            }
             Input::Hover { x, y } => {
                 let over = self.hit(x, y).and_then(|id| self.key(&id));
                 // Assumed silent, as the menu and the Save screen are: Config's mouseover sound is unread.
@@ -349,14 +365,23 @@ impl ConfigScreen {
                 return pressed;
             }
             Input::Tap { x, y } => {
+                self.drag = None;
+                let held = std::mem::take(&mut self.held);
                 let id = self.hit(x, y);
                 // The PC moves the focus to the button clicked: dialog-19 frames 4392, 5647, 9879 draw the clicked
                 // tab's `_o`.
                 if let Some(key) = id.as_deref().and_then(|id| self.key(id)) {
                     self.buttons.set(time, Some(key), self.buttons.over());
                 }
-                if let Some(set) = id.as_deref().and_then(|id| self.slide(id, x)) {
-                    return (None, Some(set));
+                if let Some(slider) = id.as_deref().filter(|id| slider(id).is_some()) {
+                    // The press did the slider's work; a lift with no press before is a press and its lift.
+                    let set = if held {
+                        None
+                    } else {
+                        self.press_slider(time, system, slider, x)
+                    };
+                    self.drag = None;
+                    return (None, set);
                 }
                 id
             }
@@ -528,11 +553,45 @@ impl ConfigScreen {
         (name, seconds)
     }
 
-    /// A touch at display x `x` on slider `id`: the item it sets and the value under the touch.
-    fn slide(&self, id: &str, x: f32) -> Option<Command> {
+    /// A press at display x `x` on slider `id`, as the PC's `ScrollBar3D` takes a down (`0x66a940`): on the knob it
+    /// starts a drag; on the track it steps the value one `page` toward the pointer (Win32's page codes 4 and 5 by
+    /// `0x66a490`; **assumed** `page`, as the notify's handler is unread). Not built: the PC's step again every 500 ms
+    /// while held.
+    fn press_slider(&mut self, time: Micros, system: &System, id: &str, x: f32) -> Option<Command> {
         let key = slider(id)?;
-        let value = self.dialog(self.page)?.slider_value(ORIGIN, id, x)?;
+        if let Some(focus) = self.key(id) {
+            self.buttons.set(time, Some(focus), self.buttons.over());
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a slider's value is at most 100"
+        )]
+        let value = config::int(system, key) as f32;
+        let page = self.dialog(self.page)?;
+        let Some(up) = page.slider_side(id, x, value)? else {
+            self.drag = Some((id.to_owned(), x, value));
+            return None;
+        };
+        let stepped = page.slider_step(id, value, up)?;
         Some(Command::Slide {
+            key,
+            value: stepped.to_string(),
+        })
+    }
+
+    /// The drag's slider at display x `x`: its item set as it moves, nothing while the value stands.
+    fn drag_to(&self, system: &System, x: f32) -> Option<Command> {
+        let (id, from_x, from_value) = self.drag.as_ref()?;
+        let key = slider(id)?;
+        let value = self
+            .dialog(self.page)?
+            .slider_drag(id, x, *from_x, *from_value)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a slider's value is at most 100"
+        )]
+        let now = config::int(system, key) as f32;
+        (value.to_bits() != now.to_bits()).then(|| Command::Slide {
             key,
             value: value.to_string(),
         })
@@ -739,13 +798,16 @@ mod tests {
         assert_eq!(escape, (Some(SystemSe::Cancel), Some(Command::Close)));
     }
 
-    /// A touch on a slider sets its item to the step under the touch, the knob's centre taken as the value's place.
+    /// A slider takes a touch as the PC's takes the mouse: a press on the track steps a page toward it, a press on the
+    /// knob drags it with the press's offset kept and its item set as it moves, and the lift does no more.
     #[test]
-    fn a_touch_on_a_slider_sets_the_step_under_it() {
+    fn a_slider_steps_on_its_track_and_its_knob_follows_a_drag() {
         let mut screen = ConfigScreen::new(Page::Text);
         assert!(screen.load(&mut Svg(false)).unwrap());
-        let at = |x: f32| {
-            let [x, y] = crate::dialog::to_display([x * 0.8, 367.0 * 0.8]);
+        let mut system = System::default();
+        let point = |x: f32| crate::dialog::to_display([x * 0.8, 367.0 * 0.8]);
+        let tap = |x: f32| {
+            let [x, y] = point(x);
             Input::Tap { x, y }
         };
         let slide = |value: &str| {
@@ -754,14 +816,46 @@ mod tests {
                 value: value.to_owned(),
             })
         };
-        assert_eq!(screen.input(1, at(101.0), &System::default()).1, slide("0"));
         assert_eq!(
-            screen.input(2, at(402.18), &System::default()).1,
+            screen.input(1, tap(101.0), &system).1,
+            slide("40"),
+            "a page down, not a jump to 0"
+        );
+        assert_eq!(screen.input(2, tap(592.0), &system).1, slide("60"));
+
+        // The knob at 50 is centred at 346.5 (dialog-19 `config-knobs.txt`); its travel is 493 less 29.
+        let [x, y] = point(340.0);
+        assert_eq!(
+            screen.input(3, Input::Press { x, y }, &system).1,
+            None,
+            "on the knob"
+        );
+        let tenth = point(340.0 + 46.4)[0];
+        assert_eq!(
+            screen.input(4, Input::Hover { x: tenth, y }, &system).1,
             slide("60")
         );
+        config::set(&mut system, "AutoSpeed", "60".to_owned());
         assert_eq!(
-            screen.input(3, at(592.0), &System::default()).1,
-            slide("100")
+            screen.input(5, Input::Hover { x: tenth, y }, &system).1,
+            None,
+            "the value stands"
+        );
+        let below = point(0.0)[0];
+        assert_eq!(
+            screen.input(6, Input::Hover { x: below, y }, &system).1,
+            slide("0"),
+            "held in its range"
+        );
+        assert_eq!(
+            screen.input(7, Input::Tap { x: below, y }, &system).1,
+            None,
+            "the lift"
+        );
+        assert_eq!(
+            screen.input(8, Input::Hover { x: tenth, y }, &system).1,
+            None,
+            "the drag ended"
         );
     }
 
