@@ -76,6 +76,9 @@ struct Files {
 /// Decoder output frames, each a phycont block mapped for GPU reads.
 struct Frames {
     blocks: Mutex<Vec<GpuBlock>>,
+    /// Blocks the player freed. A movie layer may still show the last frame after the player ends or stops, and a
+    /// submitted draw list may sample it, so a freed block lives until the `Movie` drops.
+    retired: Mutex<Vec<GpuBlock>>,
     alloc_failures: AtomicU32,
 }
 
@@ -144,6 +147,8 @@ struct AudioFeed {
 }
 
 /// One playing movie. Only one may exist at a time: `SceAvPlayer` keeps its state in module globals.
+///
+/// Its frames' memory lives until it drops, so drop it only once the GPU finished every frame that sampled one.
 pub struct Movie {
     handle: SceAvPlayerHandle,
     audio: AudioFeed,
@@ -194,6 +199,7 @@ impl Movie {
         });
         let frames = Box::new(Frames {
             blocks: Mutex::new(Vec::new()),
+            retired: Mutex::new(Vec::new()),
             alloc_failures: AtomicU32::new(0),
         });
         let mut init = InitData {
@@ -479,11 +485,21 @@ unsafe extern "C" fn frame_alloc(object: *mut c_void, alignment: u32, size: u32)
 unsafe extern "C" fn frame_free(object: *mut c_void, pointer: *mut c_void) {
     // SAFETY: as in `frame_alloc`.
     let frames = unsafe { &*object.cast::<Frames>() };
+    let freed = {
+        let mut blocks = frames.blocks.lock().unwrap_or_else(PoisonError::into_inner);
+        blocks
+            .iter()
+            .position(|block| block.base() == pointer)
+            .map(|index| blocks.swap_remove(index))
+    };
+    let Some(block) = freed else {
+        return;
+    };
     frames
-        .blocks
+        .retired
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .retain(|block| block.base() != pointer);
+        .push(block);
 }
 
 const unsafe extern "C" fn file_open(_object: *mut c_void, _name: *const c_char) -> c_int {
