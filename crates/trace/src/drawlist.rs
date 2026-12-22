@@ -13,8 +13,9 @@ const PC_SCALE: f32 = 4.0 / 3.0;
 const AREA_TOP: f32 = 2.0;
 const AREA_HEIGHT: f32 = 540.0;
 
-/// Where a picture tile sits in its picture: the texels it shows, left, top, right, bottom, and the picture's width and
-/// height. The PC draws a picture as one quad, so the diff joins the tiles into the whole picture's quad, including the
+/// Where a picture tile sits in its picture.
+///
+/// The texels it shows, left, top, right, bottom, and the picture's width and height. The PC draws a picture as one quad, so the diff joins the tiles into the whole picture's quad, including the
 /// fully transparent cells marie draws no tile for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {

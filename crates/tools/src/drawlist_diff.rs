@@ -1530,7 +1530,11 @@ fn seamless(quads: &[Quad]) -> Option<[f64; 4]> {
 /// the same row, or whole tile heights below it. One file's pictures drawn back to back split where this fails.
 fn continues(previous: &Quad, next: &Quad) -> bool {
     if let (Some((previous, _)), Some((next, _))) = (previous.cell, next.cell) {
-        return next[1] > previous[1] || (next[1] == previous[1] && next[0] >= previous[2]);
+        return match next[1].total_cmp(&previous[1]) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Equal => next[0] >= previous[2],
+            std::cmp::Ordering::Less => false,
+        };
     }
     let (Some(previous), Some(next)) = (previous.dest.map(ordered), next.dest.map(ordered)) else {
         return true;
@@ -3577,8 +3581,8 @@ mod tests {
         let (sin, cos) = 30f64.to_radians().sin_cos();
         let at = |x: f64, y: f64| {
             [
-                0.8 * x.mul_add(cos, -(y * sin)) + 300.0,
-                0.8 * x.mul_add(sin, y * cos) + 100.0,
+                0.8f64.mul_add(x.mul_add(cos, -(y * sin)), 300.0),
+                0.8f64.mul_add(x.mul_add(sin, y * cos), 100.0),
             ]
         };
         let tile = |[left, top, right, bottom]: [f64; 4], shift: f64| {
