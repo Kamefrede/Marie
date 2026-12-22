@@ -70,6 +70,23 @@ running one first: both start functions (`0x51f2c0`, `0x51f440`) call the finish
 list, frees the captures and rule picture, and swaps the new list into the old one. So the second change fades from
 the first change's new pictures at full alpha, even when the first was an entrance still at p 0 (chara-fade-2).
 
+### The change through a rule picture (`mask-src`), static read only (script-fixes-29)
+
+Not yet seen on a PC run. With a rule picture, the change's draw (`0x51ed5a`) calls `0x521a20(rule, slot 0, R,
+p, 0)`, which calls slot 0 of the rule's vtable (`0x71f384`): `0x5208c0`. With its last argument 0 that calls
+`0x512720(slot 0, rule picture, R, p)`; with 1 it would call `0x512ec0`, the scene change's `EFFECT_overlap` draw.
+`0x512720` is `0x512ec0`'s sibling (`diff-512720-512ec0.txt` in script-fixes-29's evidence):
+
+- The same TFACTOR byte s: `trunc(|2p - 1| x 255)` of `2p - 1` in single precision, in every colour channel.
+- One texture stage where `0x512ec0` has two: the rule's texel m, minus s while `2p - 1 < 0` (`D3DTOP_SUBTRACT`),
+  plus s after (`D3DTOP_ADD`). `0x512ec0` takes `255 - m` first and adds s while `2p - 1 < 0`. So the weight is
+  w' = `clamp(m - sweep)`, with `sweep` the overlap's signed byte (`scene::sweep`): `255 - w` of the overlap at the
+  same p. It is 0 at the start and 1 at the end, and uncovers high rule values first.
+- Two draws, as the overlap's: `ZERO`, `INVSRCCOLOR` (the screen times 1 - w'), then `ONE`, `ONE` with stage 1
+  `MODULATE` of slot 0 (under plus the new pictures) by w'.
+
+So the screen shows (1 - w') x (under + old) + w' x (under + new) per pixel over R.
+
 In choice-4's trace, 33 changes follow a char layer with time 0.35 s (one, a `<layerclear>`, 0.5 s). The two
 changes without a load stall are linear in the frame's `clock` over the tag's time. Stalled frames do not follow
 `clock` yet (chara-fade's fit-all.txt).
