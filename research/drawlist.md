@@ -294,6 +294,11 @@ ticks of r_6_6_i's 14 timed sweeps (layer-camera-14, `mask-clock.py`). The clock
 6252: 16 ms before it), so the diff compares a frame's transition quads with marie's record at that clock's time, and
 `--times` names it. At the fixpoint marie's unmasked fade matches in 119 of 119 frames, once it truncates its alpha to
 the PC's byte as crossfades do (`effect-alpha.py`).
+A masked change's two `EFFECT_overlap` draws take `1 - mask` in texture stage 0 and add (`ADD`) or subtract (`SUBTRACT`)
+`TFACTOR` in stage 1: the diff reads that signed byte and the stage 0 texture's mask file, and marie's sweep from its
+`mask_weight` and `mask` programs and the mask its capture pass last drew; both compare (layer-camera-16, r_6_6_i at
+102,200 ms, mask4: 146 of 146 ticked frames equal). The PC can draw a change for frames before its first `mask_tick`, at
+sweep 255; marie starts the sweep at the `<cg>`, so those frames differ (2 there; cause open).
 Then two lists, each line `marie ms first..last xN: [label] finding`:
 
 - "difference spans": ordinary differences. `only in marie` or `only on the PC` is a quad on one side; `fill A vs PC B:

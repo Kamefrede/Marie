@@ -114,6 +114,17 @@ struct Quad {
     corners: Option<[[f64; 2]; 4]>,
     /// A marie picture tile's place in its picture.
     cell: Option<Cell>,
+    /// A masked scene change's draw: its mask and sweep.
+    mask: Option<MaskSweep>,
+}
+
+/// A masked scene change's draw ([`gfx::Program::MaskWeight`]): the mask's file, `data/...`, where known, and the
+/// signed sweep byte. The PC's is its `TFACTOR` byte, added to `1 - mask` in texture stage 1 (`ADD`) while the change
+/// is under half way and subtracted (`SUBTRACT`) after; marie's is its program's parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MaskSweep {
+    file: Option<String>,
+    sweep: i16,
 }
 
 /// marie's `dl_quad.picture`: a tile's shown texels in its picture, left, top, right, bottom, the picture's width and
@@ -463,6 +474,8 @@ fn stage0_factor(draw: &Value, diffuse: Option<u32>) -> Option<u32> {
 const D3DTOP_SELECTARG1: i64 = 2;
 const D3DTOP_SELECTARG2: i64 = 3;
 const D3DTOP_MODULATE: i64 = 4;
+const D3DTOP_ADD: i64 = 7;
+const D3DTOP_SUBTRACT: i64 = 10;
 const D3DTA_DIFFUSE: i64 = 0;
 const D3DTA_CURRENT: i64 = 1;
 const D3DTA_TEXTURE: i64 = 2;
@@ -910,7 +923,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                     || movie_names.next(),
                     |order| glyph_quads.get(&(frame, order)),
                 )?;
-                Some((draw, pc_filtered(quad, draw, &pictures)))
+                Some((draw, pc_named(quad, draw, &pictures)))
             });
             Frame {
                 reveal_us,
@@ -939,8 +952,10 @@ fn time_layer_tweens(calls: &mut [PcCall], clocks: &[Option<(i64, i64)>], pass_l
     }
 }
 
-/// `quad` with its filter, when it draws a picture whose name carries one after its `@`.
-fn pc_filtered(mut quad: Quad, draw: &Value, pictures: &BTreeMap<String, String>) -> Quad {
+/// `quad` with what its pictures' names give it: its filter, when it draws a picture whose name carries one after its
+/// `@`, and its mask, when it draws a masked change.
+fn pc_named(mut quad: Quad, draw: &Value, pictures: &BTreeMap<String, String>) -> Quad {
+    quad.mask = pc_mask(draw, pictures);
     if quad.kind == Kind::Picture {
         let name = draw["tex"].as_str().and_then(|tex| pictures.get(tex));
         quad.filter = name
@@ -948,6 +963,33 @@ fn pc_filtered(mut quad: Quad, draw: &Value, pictures: &BTreeMap<String, String>
             .map(|(_, filter)| filter.to_owned());
     }
     quad
+}
+
+/// A masked `EFFECT_overlap` draw's mask and sweep ([`MaskSweep`]): texture stage 0 takes `1 - mask` from the mask,
+/// stage 1 adds or subtracts `TFACTOR`.
+fn pc_mask(draw: &Value, pictures: &BTreeMap<String, String>) -> Option<MaskSweep> {
+    if draw["class"] != "EFFECT_overlap" {
+        return None;
+    }
+    let stages = draw["stages"].as_array()?;
+    let ops = |stage: usize| -> Option<[i64; 3]> {
+        let ops = &stages.get(stage)?["ops"];
+        Some(std::array::from_fn(|at| ops[at].as_i64().unwrap_or(-1)))
+    };
+    let sign = match ops(1)? {
+        [D3DTOP_ADD, D3DTA_CURRENT, D3DTA_TFACTOR] => 1,
+        [D3DTOP_SUBTRACT, D3DTA_CURRENT, D3DTA_TFACTOR] => -1,
+        _ => return None,
+    };
+    let byte = i16::try_from(hex(&draw["tfactor"])? & 0xff).ok()?;
+    let file = stages[0]["tex"]
+        .as_str()
+        .and_then(|tex| pictures.get(tex))
+        .map(|name| name.replace('\\', "/"));
+    Some(MaskSweep {
+        file,
+        sweep: sign * byte,
+    })
 }
 
 /// Marie's filter as the PC names it, from a quad's `program`: `["filtered", "inv", weight, premultiply]` or
@@ -1260,6 +1302,7 @@ fn pc_quad<'a>(
             filter: None,
             corners: None,
             cell: None,
+            mask: None,
         });
     }
     let texture = if kind == Kind::Movie {
@@ -1280,6 +1323,7 @@ fn pc_quad<'a>(
             filter: None,
             corners: None,
             cell: None,
+            mask: None,
         });
     }
     let vertices = vertices(draw, transform);
@@ -1294,6 +1338,7 @@ fn pc_quad<'a>(
         filter: None,
         corners: vertices.and_then(|vertices| vertices.corners),
         cell: None,
+        mask: None,
     })
 }
 
@@ -1332,6 +1377,7 @@ fn crossfade(
                 filter: None,
                 corners: None,
                 cell: None,
+                mask: None,
             })
         }
         (Some(side), None) | (None, Some(side)) => Some(at_weight(side)),
@@ -1363,6 +1409,8 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
     let mut frames = Vec::new();
     let mut quads: Vec<Value> = Vec::new();
     let mut clears: Vec<Quad> = Vec::new();
+    // A capture keeps the mask its pass drew, while marie records only some frames: each slot's last pass names it.
+    let mut capture_masks: BTreeMap<String, Option<String>> = BTreeMap::new();
     for event in read_lines(path)? {
         match event["ev"].as_str() {
             Some("dl_quad") => quads.push(event),
@@ -1376,6 +1424,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                 filter: None,
                 corners: None,
                 cell: None,
+                mask: None,
             }),
             Some("dl_frame") => {
                 let mut frame = Frame {
@@ -1388,6 +1437,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                 let mut drawn: Vec<Value> = std::mem::take(&mut quads);
                 drawn.sort_by_key(|quad| quad["order"].as_i64());
                 let mut slots: BTreeMap<String, Vec<Quad>> = BTreeMap::new();
+                note_capture_masks(&drawn, &mut capture_masks);
                 for (index, quad) in drawn.iter().enumerate() {
                     let target = quad["target"].as_str().unwrap_or("");
                     if crossfade_slot(target) {
@@ -1428,6 +1478,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                         dest = dest.map(|rect| rect.map(|edge| edge - GLYPH_FILL_SHIFT));
                     }
                     let corners = marie_corners(quad).filter(|_| kind != Kind::Glyph);
+                    let mask = marie_mask(quad, &capture_masks);
                     if let Some(turned) = corners.filter(turned) {
                         dest = Some(bounds(turned));
                     }
@@ -1445,6 +1496,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
                         filter: marie_filter(&quad["program"]),
                         corners,
                         cell: marie_cell(quad),
+                        mask,
                     });
                 }
                 merge_tiles(&mut frame);
@@ -1454,6 +1506,23 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
         }
     }
     Ok(frames)
+}
+
+/// Records, for each capture slot a frame paints, the mask its pass draws there, or none.
+fn note_capture_masks(drawn: &[Value], capture_masks: &mut BTreeMap<String, Option<String>>) {
+    let painted: BTreeSet<&str> = drawn
+        .iter()
+        .filter_map(|quad| quad["target"].as_str())
+        .filter(|target| target.starts_with("capture:"))
+        .collect();
+    for target in painted {
+        let mask = drawn.iter().find_map(|quad| {
+            (quad["target"].as_str() == Some(target))
+                .then(|| quad["texture"].as_str()?.strip_prefix("mask:"))
+                .flatten()
+        });
+        capture_masks.insert(target.to_owned(), mask.map(str::to_owned));
+    }
 }
 
 /// Marie's crossfades fill capture slots 2 and up; 0 and 1 hold the screen captures of transitions and effects.
@@ -1479,7 +1548,22 @@ fn marie_quad(quad: &Value) -> Quad {
         filter: marie_filter(&quad["program"]),
         corners,
         cell: marie_cell(quad),
+        mask: None,
     }
+}
+
+/// A marie masked change draw's sweep, from its program `["mask_weight", sweep]` or `["mask", sweep]`, and the mask
+/// its capture slot's last pass drew.
+fn marie_mask(quad: &Value, capture_masks: &BTreeMap<String, Option<String>>) -> Option<MaskSweep> {
+    let program = &quad["program"];
+    if !matches!(program[0].as_str(), Some("mask_weight" | "mask")) {
+        return None;
+    }
+    let sweep = i16::try_from(program[1].as_i64()?).ok()?;
+    let file = quad["texture"]
+        .as_str()
+        .and_then(|slot| capture_masks.get(slot).cloned().flatten());
+    Some(MaskSweep { file, sweep })
 }
 
 /// Marie's `dl_quad.corners`, in [`Quad::corners`]'s order.
@@ -1766,6 +1850,7 @@ fn merge_tiles(frame: &mut Frame) {
                 texture: Some(file),
                 corners: Some(corners),
                 cell: None,
+                mask: None,
                 ..run.swap_remove(0)
             });
             continue;
@@ -2187,6 +2272,8 @@ enum Field {
     Dest,
     Fill,
     Edge,
+    /// A masked change's sweep byte ([`MaskSweep`]).
+    Sweep,
     Other,
 }
 
@@ -2268,6 +2355,7 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
             format!("edge {b:#010x} vs PC {a:#010x}: {}", channels(a, b)),
         ));
     }
+    out.extend(compare_masks(pc.mask.as_ref(), marie.mask.as_ref()));
     if let (Some(a), Some(b)) = (pc.blend, marie.blend)
         && canonical_blend(a) != canonical_blend(b)
     {
@@ -2291,6 +2379,40 @@ fn compare(pc: &Quad, marie: &Quad) -> Vec<(Field, String)> {
                 ));
             }
             _ => out.push((Field::Other, format!("texture {b} vs PC {a}"))),
+        }
+    }
+    out
+}
+
+/// A masked change's sweep and mask file, marie's against the PC's.
+fn compare_masks(pc: Option<&MaskSweep>, marie: Option<&MaskSweep>) -> Vec<(Field, String)> {
+    let mut out = Vec::new();
+    match (pc, marie) {
+        (Some(a), Some(b)) => {
+            if a.sweep != b.sweep {
+                out.push((
+                    Field::Sweep,
+                    format!(
+                        "mask sweep {} vs PC {}: {:+}",
+                        b.sweep,
+                        a.sweep,
+                        b.sweep - a.sweep
+                    ),
+                ));
+            }
+            if a.file != b.file {
+                let name = |file: &Option<String>| file.clone().unwrap_or_else(|| "?".to_owned());
+                out.push((
+                    Field::Other,
+                    format!("mask {} vs PC {}", name(&b.file), name(&a.file)),
+                ));
+            }
+        }
+        (None, None) => {}
+        (a, b) => {
+            let side =
+                |mask: Option<&MaskSweep>| if mask.is_some() { "masked" } else { "unmasked" };
+            out.push((Field::Other, format!("{} vs PC {}", side(b), side(a))));
         }
     }
     out
@@ -2499,6 +2621,7 @@ fn values(field: Field, quad: &Quad) -> Option<Vec<f64>> {
             .or_else(|| quad.dest.map(|dest| dest.to_vec())),
         Field::Fill => quad.fill.map(channels),
         Field::Edge => quad.edge.map(channels),
+        Field::Sweep => quad.mask.as_ref().map(|mask| vec![f64::from(mask.sweep)]),
         Field::Other => None,
     }
 }
@@ -2712,7 +2835,7 @@ fn findings(
                     });
                 }
             }
-            for field in [Field::Dest, Field::Fill, Field::Edge] {
+            for field in [Field::Dest, Field::Fill, Field::Edge, Field::Sweep] {
                 let finding = differences.iter().find(|(found, _)| *found == field);
                 let step = match finding {
                     None => Step::Same,
@@ -3402,6 +3525,53 @@ mod tests {
         assert_eq!(
             diff_frame(&pc_frames[0], &marie_frames[0]),
             Vec::<String>::new()
+        );
+    }
+
+    /// A masked change (`r_6_6_i` at 102,200 ms, PC frame 5673): the PC's two `EFFECT_overlap` draws add their
+    /// `TFACTOR` byte in texture stage 1 over the mask in stage 0; marie's draws name the sweep in their program, and the
+    /// mask its capture pass drew on an earlier frame. Both compare: sweep and mask file.
+    #[test]
+    fn a_masked_change_compares_its_sweep_and_mask() {
+        let pc = write(
+            "pc-masked.jsonl",
+            &[
+                r#"{"ev":"dl_picture","frame":0,"name":"data\\picture\\mask\\mask4.png","tex":"0x7"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":1,"call":"clear","ret":"0x517106","stack":["0x62bb4d"],"rect":null,"color":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":2,"call":"dpup","ret":"0x513315","class":"EFFECT_overlap","fvf":"0x142","blend":[1,1,4,1],"stages":[{"ops":[10,0,2,4,2,3],"tex":"0x7"},{"ops":[7,1,3,1,2,1],"tex":"0x0"}],"tfactor":"0xfff7f7f7","v":[[0,0,0,"0xffffffff",0,0],[1280,720,0,"0xffffffff",1,1]]}"#,
+                r#"{"ev":"dl_draw","frame":0,"order":3,"call":"dpup","ret":"0x513622","class":"EFFECT_overlap","fvf":"0x242","blend":[1,2,2,1],"stages":[{"ops":[10,0,2,4,2,3],"tex":"0x7"},{"ops":[7,1,3,1,2,1],"tex":"0x0"}],"tfactor":"0xfff7f7f7","v":[[0,0,0,"0xffffffff",0,0],[1280,720,0,"0xffffffff",1,1]]}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":1000}"#,
+            ],
+        );
+        let marie = write(
+            "marie-masked.jsonl",
+            &[
+                r#"{"ev":"dl_quad","frame":0,"order":0,"target":"capture:0","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"mask:data/picture/mask/mask4.png","fill":"0xffffffff","blend":[1,1,2,1],"program":"red_as_alpha"}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":1}"#,
+                r#"{"ev":"dl_clear","frame":1,"target":"display","color":"0xff000000","rect":null}"#,
+                r#"{"ev":"dl_quad","frame":1,"order":0,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"capture:0","fill":"0xffffffff","blend":[1,1,4,1],"program":["mask_weight",247]}"#,
+                r#"{"ev":"dl_quad","frame":1,"order":1,"target":"display","dest":[0,0,1280,720],"src":[0,0,1,1],"texture":"capture:0","fill":"0xffffffff","blend":[1,2,2,1],"program":["mask",240]}"#,
+                r#"{"ev":"dl_frame","frame":1,"ms":16,"quads":2}"#,
+            ],
+        );
+        let PcRun {
+            frames: pc_frames, ..
+        } = read_pc(&pc).unwrap_or_default();
+        let marie_frames = read_marie(&marie).unwrap_or_default();
+        let sweeps = |frame: &Frame| -> Vec<Option<MaskSweep>> {
+            frame.quads.iter().map(|quad| quad.mask.clone()).collect()
+        };
+        let mask4 = |sweep| {
+            Some(MaskSweep {
+                file: Some("data/picture/mask/mask4.png".to_owned()),
+                sweep,
+            })
+        };
+        assert_eq!(sweeps(&pc_frames[0]), [None, mask4(247), mask4(247)]);
+        assert_eq!(sweeps(&marie_frames[1]), [None, mask4(247), mask4(240)]);
+        assert_eq!(
+            diff_frame(&pc_frames[0], &marie_frames[1]),
+            ["transition 1: mask sweep 240 vs PC 247: -7"]
         );
     }
 
@@ -4938,6 +5108,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            mask: None,
         };
         assert_eq!(
             compare(&quad(-0.0), &quad(0.0)),
@@ -4960,6 +5131,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            mask: None,
         };
         let pc = quad(-8.906_25);
         assert_eq!(
@@ -4986,6 +5158,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            mask: None,
         };
         let pc = quad([0.0, -120.0, 1280.0, 840.0]);
         assert_eq!(
@@ -5282,6 +5455,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            mask: None,
         }
     }
 
@@ -5460,6 +5634,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            mask: None,
         }
     }
 
