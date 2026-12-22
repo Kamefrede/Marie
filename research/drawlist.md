@@ -304,7 +304,9 @@ sweep 255: those frames load the new picture, and the diff never pairs them (lay
 A `<cg>` that hides the window starts its change 305 to 318 ms after the hide's base on the PC (7 changes of r_6_6_i and
 re_9_9_f, mean 311.4): 5 to 18 ms after the 300 ms hide ends. Marie starts it one 30 fps frame after the end, 333.3 ms in
 all 7: mean error +21.9 ms (+15.3 to +28.3). Starting at the end itself was -11.4 (-18 to -5), so the frame-after rule
-doubles the error at 30 fps (layer-camera-18, `hide-start.py`).
+doubled the error at 30 fps (layer-camera-18, `hide-start.py`). Marie now starts it one PC step, 16.7 ms, after the
+hide's end, off its own frame grid: the sweep reads its own clock, so marie's first frame after it shows what the PC's
+would. Error over the 7: mean +5.2 ms, mean |error| 6.0, -1.3 to +11.7 (layer-camera-20, `hide-start-4.txt`).
 A `<cg>` hides the window when its `msg-hide` is `true` (any case) or absent and the window is shown or showing. Its
 reader `0x64e5d0` takes any other value as false, and `0x661df0` returns at once when `[0x8912fc]` already holds the state
 asked for, which a hide stores as it starts. 34 of 34 `<cg>`s over the 4 PC traces hide exactly by this rule

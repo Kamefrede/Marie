@@ -2448,7 +2448,12 @@ impl<'a> Engine<'a> {
     /// the transition starts once both are (architecture §3.4). With `hide`, the window hides first: `0x64c390` calls
     /// `0x661df0(0)`, which blocks until the frame whose tween pass reaches the fade's end, and the transition's first
     /// tick, so its start, is the next frame (layer-camera-17: 9 of 9 hides over 4 traces; recorder-wine-11 to 16: 36
-    /// hides, `cg_apply` exits 8-80 ms after the hide's return plus the cg's `time`). The
+    /// hides, `cg_apply` exits 8-80 ms after the hide's return plus the cg's `time`). That is a PC step after the
+    /// fade's end, off marie's frame grid: the sweep reads its own clock, so marie's first frame after it shows what the
+    /// PC's would (layer-camera-18: the PC starts 5 to 18 ms after the end over 7 changes; a start on marie's next
+    /// frame erred +21.9 ms on average). A window already hidden or hiding is not hidden again: `0x661df0` returns at
+    /// once when `[0x8912fc]` already holds the state it is asked for, which a hide sets as it starts
+    /// (layer-camera-20: 34 of 34 PC `<cg>`s hide exactly when this rule says). The
     /// old screen and the window are captured at `time`, and the hiding window fades under that capture (mask-fix-13
     /// run 1: capture at frame 659, hide 666-670, sweep from 676). A movie's clock starts at `time`, before the hide:
     /// the PC loads the new layer first and plays it under the old screen's capture (movie-frame-7, `mv_11`). A movie
@@ -2501,8 +2506,7 @@ impl<'a> Engine<'a> {
             time
         };
         let start = if hidden > time {
-            let hidden_frame = frame_at(hidden - 1) + 1;
-            frame_time(hidden_frame + 1)
+            title_screen::pc_step(hidden, 1)
         } else {
             time
         };

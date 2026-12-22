@@ -168,15 +168,15 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
     let mut tags = Tags::default();
     run_to_first(&mut engine, &mut tags);
 
-    // The hide runs from frame 10 (333 ms) to 633 ms, frame 19, and the transition's first tick is the next frame, 20
-    // (layer-camera-17: the PC's first `mask_tick` follows the frame that ends the hide on 9 of 9 hides): the old
-    // screen's capture covers the screen whole until then, and the sweep moves from frame 21.
+    // The hide runs from frame 10 (333 ms) to 633 ms, frame 19, and the transition starts a PC step later, at 650 ms
+    // (layer-camera-18: the PC starts 5 to 18 ms after the hide's end): the old screen's capture covers the screen whole
+    // until then, and frame 20 shows the sweep 16.7 ms in.
     let old_alpha = |list: &gfx::DrawList| {
         let old = list.passes.last().unwrap().quads.last().unwrap();
         assert!(matches!(old.source, Source::Capture(_)));
         old.colour[3]
     };
-    for frame in 11..21 {
+    for frame in 11..20 {
         let list = engine.step(&mut tags, &mut Fixed).unwrap();
         assert_eq!(list.passes.len(), 1, "frame {frame}");
         assert!(
@@ -187,12 +187,12 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
     let moved = engine.step(&mut tags, &mut Fixed).unwrap();
     assert!(
         old_alpha(&moved) < 1.0,
-        "the transition moves from frame 21"
+        "the transition moves from frame 20"
     );
 
-    // The transition ends at 1,667 ms: the script resumes on frame 50.
+    // The transition ends at 1,650 ms: the script resumes on frame 50.
     assert_eq!(frame_of_se(&mut engine, &mut tags), 50);
-    assert_eq!(engine.changes[0].end, 1_666_666);
+    assert_eq!(engine.changes[0].end, 1_649_999);
 }
 
 /// The old screen is captured with the window at the `<cg>`'s apply, and the window then fades out under that capture
@@ -251,7 +251,7 @@ fn a_cg_movie_runs_from_its_tag_while_the_window_hides() {
     let mut tags = Tags::default();
     run_to_first(&mut engine, &mut tags);
 
-    // The tag runs at frame 10 (333 ms); the hide ends at frame 19 (633 ms), the transition starts at frame 20.
+    // The tag runs at frame 10 (333 ms); the hide ends at frame 19 (633 ms), the transition starts at 650 ms.
     for _ in 11..=19 {
         engine.step(&mut tags, &mut Fixed).unwrap();
     }
