@@ -1302,7 +1302,7 @@ mod vita {
         let mut times = spooled(spool, &format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,at_us"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -1443,22 +1443,22 @@ mod vita {
     }
 
     /// Writes `frame`'s `frames.csv` row. `phases` holds the frame thread's step, text, typeset, upload and submit
-    /// microseconds, in column order.
+    /// microseconds, in column order, then the process time the frame started at.
     fn write_times(
         times: &mut Spooled,
         frame: u64,
         loader: &mut Loader,
         engine: &Engine,
         underrun_frames: u64,
-        phases: [u64; 5],
+        phases: [u64; 6],
     ) -> Result<(), String> {
-        let [step_us, text_us, typeset_us, upload_us, submit_us] = phases;
+        let [step_us, text_us, typeset_us, upload_us, submit_us, at_us] = phases;
         let updates = std::mem::take(&mut loader.renderer.updates);
         let submits = loader.renderer.submits;
         writeln!(
             times,
             "{frame},{step_us},{},{text_us},{typeset_us},{upload_us},{},{},{},{submit_us},{},{},{},{},{},\
-             {underrun_frames},{},{},{},{}",
+             {underrun_frames},{},{},{},{},{at_us}",
             loader.load_us,
             updates.waited,
             updates.wait_us,
@@ -1685,6 +1685,7 @@ mod vita {
                 typeset - stepped,
                 texted - typeset,
                 submit_us,
+                started,
             ];
             write_times(
                 &mut times,
