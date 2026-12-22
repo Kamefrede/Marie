@@ -1,11 +1,16 @@
 //! `data/system/translation.csv` (data4): the PC's table of box prompts.
 //!
-//! One `key,English` row per line, the key in Shift-JIS with every CR, LF, tab and space dropped (research/screens.md,
+//! One `key,English` row per line, the key in Shift-JIS; the PC compares keys without their spaces (research/screens.md,
 //! "Where a box's prompt comes from"). marie finds a row by its key's FNV-1a 64, so no game text sits in the code.
 
 pub const PATH: &str = "data/system/translation.csv";
 /// The key of the title's End prompt (row 14).
 pub const END: u64 = 0x2405_66da_0f30_4e86;
+/// The key of the Save screen's overwrite prompt (row 2), which names the slot at [`SLOT_NUMBER`]: the PC looks the
+/// text up, then prints the number into it (`0x4efde5`-`0x4efdfa`).
+pub const OVERWRITE: u64 = 0xa554_7ef2_d4a8_67d1;
+/// The English's own mark: the Japanese key pads the number to three digits, the English does not.
+pub const SLOT_NUMBER: &str = "%d";
 
 /// The English of the row whose key hashes to `key`, if the table has it.
 #[must_use]
@@ -14,8 +19,16 @@ pub fn english(table: &[u8], key: u64) -> Option<&str> {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let comma = line.iter().position(|&byte| byte == b',')?;
         let (row_key, text) = line.split_at(comma);
-        (trace::fnv1a64(row_key) == key).then(|| std::str::from_utf8(&text[1..]).ok())?
+        (trace::fnv1a64(&bare(row_key)) == key).then(|| std::str::from_utf8(&text[1..]).ok())?
     })
+}
+
+/// `key` as the PC compares it (`0x4fe880`): no CR, LF, tab or space. No Shift-JIS trail byte is one of these.
+fn bare(key: &[u8]) -> Vec<u8> {
+    key.iter()
+        .copied()
+        .filter(|byte| !b"\r\n\t ".contains(byte))
+        .collect()
 }
 
 #[cfg(test)]
@@ -31,6 +44,13 @@ mod tests {
             english(TABLE, trace::fnv1a64(b"\x82\xa2\x82\xa4")),
             Some("Second, with a comma")
         );
+    }
+
+    #[test]
+    fn a_keys_spaces_do_not_count() {
+        let table = b"\x82\xa0 \x82\xa2,Spaced\r\n";
+        let key = trace::fnv1a64(b"\x82\xa0\x82\xa2");
+        assert_eq!(english(table, key), Some("Spaced"));
     }
 
     #[test]

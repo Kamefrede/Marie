@@ -440,16 +440,10 @@ resources whose keys are found the same way.
 
 Which site the quick save notice and the menu's buttons reach: **unread**.
 
-**The Save screen's overwrite (files-5).** In the `FILELIST` handler, `0x4efdc2` calls `0x627c30` and skips the box when it
-returns 0; otherwise `0x4efde5` pushes the literal at `0x7191b0` (18 UTF-16 units, one `%03d`, two of them whitespace) through
-`0x4fe840`, `0x6a0bba` formats it (the slot number into `%03d`, assumed from the format), and `0x4efe06`-`0x4efe0c` opens
-`mb_yesno` through `0x53d6d0`. Answer 7 (No) jumps to `0x4efeb0`; otherwise `0x4ef9a0` runs. Evidence:
-`~/.cache/marie/evidence/files-5/overwrite-site.txt` (`objdump -d` of `0x4efd40`-`0x4efe40`). So the box is `mb_yesno` and the
-prompt is that literal's row, looked up before the number goes in. **The table has no row for it:** the literal's key hashes
-to FNV-1a 64 `0xa5547ef2d4a867d1`, and marie runs that asked for it (`ours3.log` on data4 alone, `ours4.log` with `--pc`,
-both saving over slot 1 from the menu) log `no prompt row 0xa5547ef2d4a867d1`. By `0x4fe840`'s fallback the English PC would
-then show the exe's own Japanese literal: **unconfirmed**, no PC run of the overwrite exists. The key `0x627c30` checks
-(that the slot holds a file) is **assumed** from where the branch sits.
+**The Save screen's overwrite.** In the `FILELIST` handler, a pick of a slot with a file (`0x627c30`) looks the literal at `0x7191b0` up in
+translation.csv (`0x4fe840` at `0x4efdea`), prints the slot's number, from 1, into the result (`0x4efdfa`), and asks with `mb_yesno`
+(`0x4efe06`); 7 leaves the slot alone. The row is 2: its key holds spaces, which `0x4fe880` drops on both sides, so its FNV-1a 64 without
+them is `0xa5547ef2d4a867d1`, and its English marks the number `%d`, unpadded. Read statically; not seen on a PC run.
 
 ## The Save screen, drawn (screens-8 run 4's draw list, read in screens-9)
 

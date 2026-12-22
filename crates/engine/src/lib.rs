@@ -1929,8 +1929,10 @@ impl<'a> Engine<'a> {
             }
             Some((file_screen::Command::AskOverwrite(slot), _)) => {
                 file.picked = None;
-                // The PC's overwrite prompt is unread: the box asks with no text.
-                self.yes_no = Some(YesNo::new(String::new()));
+                let prompt = self
+                    .prompt(translation::OVERWRITE)
+                    .replace(translation::SLOT_NUMBER, &slot.number.to_string());
+                self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::Overwrite(slot);
             }
             _ => {}
