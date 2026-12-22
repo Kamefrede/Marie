@@ -634,6 +634,14 @@ impl Renderer {
         Ok((recorded - started, crate::process_time_us() - recorded))
     }
 
+    /// Waits for the GPU to finish what was submitted and returns the microseconds waited.
+    #[must_use]
+    pub fn wait_gpu_us(&self) -> u64 {
+        let started = crate::process_time_us();
+        self.wait_gpu();
+        crate::process_time_us() - started
+    }
+
     /// Waits for the GPU, then frees every texture and quad; their ids become invalid.
     pub fn release(&mut self) {
         self.wait_idle();

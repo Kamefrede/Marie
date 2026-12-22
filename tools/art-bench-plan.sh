@@ -63,6 +63,20 @@ echo "# - three-colour index 3 not black: the transparent texel's alpha is not 0
 echo "#   tiles must avoid that mode (texpresso never writes it for opaque tiles; check it does not)."
 echo "bc1 2"
 
+echo "# Row 17, the character crossfade: a generated full scene, 1 and 3 characters halfway through a crossfade (one capture"
+echo "# pass each) against the same characters still, 120 frames each. Pass: 3 fading gpu_p99_ms within 33.3 ms with the"
+echo "# text page's measured cost added; the fade's cost is fading minus still at the same count."
+for characters in 1 3; do
+	echo "crossfade $characters still 120"
+	echo "crossfade $characters fading 120"
+done
+
+echo "# Row 82, picture filters: the full-screen background plain, through inv and through col, 120 frames each. Pass: each"
+echo "# filter's gpu_p99_ms at most 1 ms over plain's (the filter is a few ALU ops per texel)."
+for variant in plain inv col; do
+	echo "picture $variant 120"
+done
+
 echo "# Movies through SceAvPlayer: with AAC, silent with a silent AAC track, then video only, the likeliest to crash."
 echo "movie movies/title1.mp4 10"
 echo "movie movies/mv_07.silent-aac.mp4 11"

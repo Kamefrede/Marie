@@ -65,6 +65,13 @@
 //!   green level 1). Reports the p50 and p99 of recording a frame and of then waiting for the GPU to finish it, and
 //!   saves the last frame as `frame-STEP.ppm`.
 //!
+//! - `crossfade CHARACTERS fading|still FRAMES`: a generated full scene (`art_bench::fade`), a background and 1 to 3
+//!   characters, each halfway through a picture crossfade (one capture pass per character) or drawn still, submitted
+//!   as a draw list `FRAMES` times from an idle GPU. Reports the p50 of recording the draws and the p50 and p99 of the
+//!   GPU's frame, from the first draw call to the GPU finishing, and saves the last frame as `frame-STEP.ppm`.
+//! - `picture plain|inv|col FRAMES`: the same for the background alone, full screen, drawn plain or through the
+//!   `inv` or `col` picture filter.
+//!
 //! A `FILE` without a device prefix is relative to `ux0:data/marie-bench/`.
 
 #[cfg(target_os = "vita")]
@@ -81,7 +88,7 @@ mod vita {
         Platform, Role, Scene, TILE, TILE_BYTES, Texels, TileStore, archive_set, ms, percentile,
         run as run_scene,
     };
-    use art_bench::{bc1, mips};
+    use art_bench::{bc1, fade, mips};
     use format::libp::Entry;
     use format::pack::BlockFormat;
     use platform_vita::{
@@ -92,6 +99,7 @@ mod vita {
     };
     use res::pack::Plain;
     use res::{DEFAULT_CHUNK, Source, Storage, Vfs};
+    use scene::Content;
 
     const DIR: &str = "ux0:data/marie-bench";
     /// Everything the app writes; `tools/hw-session.sh` archives and pulls only this folder, so inputs stay put.
@@ -146,73 +154,7 @@ mod vita {
                 quote(line)
             ));
             let fields: Vec<&str> = line.split_whitespace().collect();
-            let measured = match fields.as_slice() {
-                ["read", file, chunk, total] => read(file, number(chunk)?, number(total)?),
-                ["draw-probe"] => draw_probe(&mut renderer),
-                ["thread", mask, priority] => Ok(thread(number(mask)?, number(priority)?)),
-                ["draw", file, width, height, frames] => draw(
-                    &mut renderer,
-                    &format!("frame-{index}.ppm"),
-                    file,
-                    number(width)?,
-                    number(height)?,
-                    number(frames)?,
-                ),
-                ["scene", set, picture, level, decoder, bgm @ ..] if bgm.len() <= 1 => scene_step(
-                    &mut renderer,
-                    &mut mounted,
-                    &format!("frame-{index}.ppm"),
-                    set,
-                    picture,
-                    number(level)?,
-                    decoder,
-                    bgm.first().copied(),
-                ),
-                ["pack", set, chunk, bgm, files @ ..] if !files.is_empty() => pack_step(
-                    &mut renderer,
-                    &mut mounted,
-                    &format!("frame-{index}.ppm"),
-                    (set, number(chunk)?, bgm),
-                    Inflate::Tile,
-                    files,
-                ),
-                ["inflate", variant, set, chunk, bgm, files @ ..] if !files.is_empty() => {
-                    pack_step(
-                        &mut renderer,
-                        &mut mounted,
-                        &format!("frame-{index}.ppm"),
-                        (set, number(chunk)?, bgm),
-                        Inflate::parse(variant)?,
-                        files,
-                    )
-                }
-                ["mips", variant, layers, frames] => mips_step(
-                    &mut renderer,
-                    &format!("frame-{index}.ppm"),
-                    mips::Variant::parse(variant)?,
-                    number(layers)?,
-                    number(frames)?,
-                ),
-                ["bc1", frames] => bc1_step(
-                    &mut renderer,
-                    &format!("frame-{index}.ppm"),
-                    number(frames)?,
-                ),
-                ["movie", file, seconds] => movie(&mut renderer, file, number(seconds)?),
-                ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
-                ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
-                ["jpeg-probe", file] => jpeg_probe(file),
-                ["replay", dir, frames @ ..] if !frames.is_empty() => {
-                    replay(&mut renderer, dir, frames)
-                }
-                ["shacccg", module, source, stage, output] => {
-                    shacccg(module, source, stage, output, false)
-                }
-                ["shacccg", module, source, stage, output, "precise"] => {
-                    shacccg(module, source, stage, output, true)
-                }
-                _ => Err("unknown plan line".to_owned()),
-            };
+            let measured = step(&fields, index, &mut renderer, &mut mounted);
             let fields = measured.unwrap_or_else(|error| format!("\"error\":{}", quote(&error)));
             let _ = writeln!(
                 results,
@@ -224,6 +166,89 @@ mod vita {
         // GXM stays initialised until the process exits, so the last frame stays on screen.
         core::mem::forget(renderer);
         Ok(results)
+    }
+
+    /// Runs one plan line's step, split into `fields`; `index` names its frame files.
+    fn step(
+        fields: &[&str],
+        index: usize,
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        mounted: &mut Option<(String, Vfs<Archives>)>,
+    ) -> Result<String, String> {
+        match fields {
+            ["read", file, chunk, total] => read(file, number(chunk)?, number(total)?),
+            ["draw-probe"] => draw_probe(renderer),
+            ["thread", mask, priority] => Ok(thread(number(mask)?, number(priority)?)),
+            ["draw", file, width, height, frames] => draw(
+                renderer,
+                &format!("frame-{index}.ppm"),
+                file,
+                number(width)?,
+                number(height)?,
+                number(frames)?,
+            ),
+            ["scene", set, picture, level, decoder, bgm @ ..] if bgm.len() <= 1 => scene_step(
+                renderer,
+                mounted,
+                &format!("frame-{index}.ppm"),
+                set,
+                picture,
+                number(level)?,
+                decoder,
+                bgm.first().copied(),
+            ),
+            ["pack", set, chunk, bgm, files @ ..] if !files.is_empty() => pack_step(
+                renderer,
+                mounted,
+                &format!("frame-{index}.ppm"),
+                (set, number(chunk)?, bgm),
+                Inflate::Tile,
+                files,
+            ),
+            ["inflate", variant, set, chunk, bgm, files @ ..] if !files.is_empty() => pack_step(
+                renderer,
+                mounted,
+                &format!("frame-{index}.ppm"),
+                (set, number(chunk)?, bgm),
+                Inflate::parse(variant)?,
+                files,
+            ),
+            ["mips", variant, layers, frames] => mips_step(
+                renderer,
+                &format!("frame-{index}.ppm"),
+                mips::Variant::parse(variant)?,
+                number(layers)?,
+                number(frames)?,
+            ),
+            ["crossfade", characters, fading, frames] => match *fading {
+                "fading" | "still" => fade_step(
+                    renderer,
+                    &format!("frame-{index}.ppm"),
+                    |renderer| fade::characters(renderer, number(characters)?, *fading == "fading"),
+                    number(frames)?,
+                ),
+                _ => Err("crossfade's third field is fading or still".to_owned()),
+            },
+            ["picture", variant, frames] => fade_step(
+                renderer,
+                &format!("frame-{index}.ppm"),
+                |renderer| fade::background(renderer, fade::Variant::parse(variant)?),
+                number(frames)?,
+            ),
+            ["bc1", frames] => bc1_step(renderer, &format!("frame-{index}.ppm"), number(frames)?),
+            ["movie", file, seconds] => movie(renderer, file, number(seconds)?),
+            ["audio", file, decoder] => audio(mounted.as_ref(), file, decoder),
+            ["glyphs", font, trace, dir] => glyphs(font, trace, dir),
+            ["jpeg-probe", file] => jpeg_probe(file),
+            ["replay", dir, frames @ ..] if !frames.is_empty() => replay(renderer, dir, frames),
+            ["shacccg", module, source, stage, output] => {
+                shacccg(module, source, stage, output, false)
+            }
+            ["shacccg", module, source, stage, output, "precise"] => {
+                shacccg(module, source, stage, output, true)
+            }
+            _ => Err("unknown plan line".to_owned()),
+        }
     }
 
     /// Writes the results so far, so the steps before a crash survive it.
@@ -350,6 +375,59 @@ mod vita {
         Ok(format!(
             "\"kind\":\"mips\",\"layers\":{layers},\"quads\":{},\"frames\":{frames},\"record_p50_ms\":{},\"gpu_p50_ms\":{},\"gpu_p99_ms\":{},\"frame\":\"{frame_ppm}\"",
             draws.len(),
+            ms(percentile(&record_us, 50)),
+            ms(percentile(&gpu_us, 50)),
+            ms(percentile(&gpu_us, 99)),
+        ))
+    }
+
+    /// Builds a [`fade`] scene and submits its frame `frames` times from an idle GPU, then frees its textures. Reports
+    /// the p50 and p99 of the submit's draw recording and of the GPU's whole frame: from the first draw call to the
+    /// GPU finishing, as `mips` times it.
+    fn fade_step(
+        renderer: &mut Option<(Renderer, ProgramsId)>,
+        frame_ppm: &str,
+        build: impl FnOnce(&mut Renderer) -> Result<scene::Scene, String>,
+        frames: u32,
+    ) -> Result<String, String> {
+        let gxm = |error: platform_vita::Error| error.to_string();
+        let (renderer, _) = gpu(renderer).map_err(gxm)?;
+        let scene = build(renderer)?;
+        let list = scene.frame(0);
+        let mut record_us = Vec::new();
+        let mut gpu_us = Vec::new();
+        for _ in 0..frames {
+            gfx::Renderer::submit(renderer, &list).map_err(gxm)?;
+            let after = renderer.wait_gpu_us();
+            record_us.push(renderer.submits.draw);
+            gpu_us.push(renderer.submits.draw + after);
+        }
+        let frame = gfx::Renderer::read_frame(renderer).map_err(gxm)?;
+        let mut textures = vec![scene.white];
+        for layer in &scene.layers {
+            let pictures = match &layer.content {
+                Content::Crossfade(crossfade) => [&crossfade.old[..], &crossfade.new[..]].concat(),
+                _ => vec![layer.clone()],
+            };
+            for picture in &pictures {
+                if let Content::Picture(tiles) = &picture.content {
+                    textures.extend(tiles.iter().map(|tile| tile.texture));
+                }
+            }
+        }
+        for texture in textures {
+            renderer.free(texture).map_err(gxm)?;
+        }
+        write_ppm(frame_ppm, &frame)?;
+        record_us.sort_unstable();
+        gpu_us.sort_unstable();
+        Ok(format!(
+            "\"kind\":\"fade\",\"passes\":{},\"quads\":{},\"frames\":{frames},\"record_p50_ms\":{},\"gpu_p50_ms\":{},\"gpu_p99_ms\":{},\"frame\":\"{frame_ppm}\"",
+            list.passes.len(),
+            list.passes
+                .iter()
+                .map(|pass| pass.quads.len())
+                .sum::<usize>(),
             ms(percentile(&record_us, 50)),
             ms(percentile(&gpu_us, 50)),
             ms(percentile(&gpu_us, 99)),
