@@ -1,14 +1,15 @@
 //! The Vita picture pack: one DZI picture level in one file.
 //!
-//! Its tiles are `codec::tiles`' bordered tiles, each two levels of swizzled BC1/BC3 blocks, level 1 right after level
+//! Its tiles are `codec::tiles`' bordered tiles, each two levels of swizzled BC1/BC3 blocks or RGBA8 texels, level 1 right after level
 //! 0, the pair LZ4-compressed as one block, which the engine reads in one pass. Little-endian
 //! throughout; the layout is in `research/picture-pack.md`.
 
 use std::fmt;
 
 pub const MAGIC: [u8; 4] = *b"MPAK";
-/// Version 2 holds bordered tiles with a box level (row 74); version 1 held the DZI's own tiles.
-pub const VERSION: u16 = 2;
+/// Version 3 adds RGBA8 tiles for the screens' pictures; version 2 held bordered tiles with a box level (row 74),
+/// version 1 the DZI's own tiles.
+pub const VERSION: u16 = 3;
 /// A grid slot whose DZI cell names no file: a fully transparent tile.
 pub const EMPTY: u16 = u16::MAX;
 const HEADER_LEN: usize = 12;
@@ -20,6 +21,9 @@ pub enum BlockFormat {
     Bc1,
     /// Tiles with any translucent texel: 16 bytes per 4x4 block.
     Bc3,
+    /// The source's own texels, 4 bytes each: every picture under `data/screen/`, whose translucent UI art BC3
+    /// visibly damages (`research/screens.md`).
+    Rgba8,
 }
 
 impl BlockFormat {
@@ -28,6 +32,16 @@ impl BlockFormat {
         match self {
             Self::Bc1 => 8,
             Self::Bc3 => 16,
+            Self::Rgba8 => 4,
+        }
+    }
+
+    /// Texels per block side: GXM swizzles BC formats by 4x4 block and RGBA8 by texel.
+    #[must_use]
+    pub const fn block_side(self) -> usize {
+        match self {
+            Self::Bc1 | Self::Bc3 => 4,
+            Self::Rgba8 => 1,
         }
     }
 
@@ -35,6 +49,7 @@ impl BlockFormat {
         match self {
             Self::Bc1 => 1,
             Self::Bc3 => 3,
+            Self::Rgba8 => 4,
         }
     }
 }
@@ -57,12 +72,13 @@ impl Tile {
     /// The swizzled `level`'s size in blocks: its block grid rounded up to powers of two, as GXM samples it.
     #[must_use]
     pub const fn stored_blocks(&self, level: usize) -> (usize, usize) {
+        let side = self.format.block_side();
         (
             ((self.width as usize) >> level)
-                .div_ceil(4)
+                .div_ceil(side)
                 .next_power_of_two(),
             ((self.height as usize) >> level)
-                .div_ceil(4)
+                .div_ceil(side)
                 .next_power_of_two(),
         )
     }
@@ -177,6 +193,7 @@ impl Pack {
             let format = match record[4] {
                 1 => BlockFormat::Bc1,
                 3 => BlockFormat::Bc3,
+                4 => BlockFormat::Rgba8,
                 code => return Err(Error::BadFormat(code)),
             };
             let tile = Tile {
@@ -267,6 +284,12 @@ mod tests {
         assert_eq!(tile.stored_blocks(0), (64, 64));
         assert_eq!(tile.stored_blocks(1), (32, 32));
         assert_eq!(tile.texture_len(), (64 * 64 + 32 * 32) * 16);
+        let exact = Tile {
+            format: BlockFormat::Rgba8,
+            ..tile
+        };
+        assert_eq!(exact.stored_blocks(0), (256, 256));
+        assert_eq!(exact.texture_len(), (256 * 256 + 128 * 128) * 4);
     }
 
     #[test]
@@ -277,8 +300,8 @@ mod tests {
             Err(Error::BadRange(1))
         );
         let mut old = header;
-        old[4] = 1;
-        assert_eq!(Pack::parse(&old, usize::MAX), Err(Error::Version(1)));
-        assert!(Error::Version(1).to_string().contains("vita-install"));
+        old[4] = 2;
+        assert_eq!(Pack::parse(&old, usize::MAX), Err(Error::Version(2)));
+        assert!(Error::Version(2).to_string().contains("vita-install"));
     }
 }

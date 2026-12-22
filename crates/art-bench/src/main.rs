@@ -840,6 +840,7 @@ mod vita {
                 let format = match placed.tile.format {
                     BlockFormat::Bc1 => TexelFormat::Bc1,
                     BlockFormat::Bc3 => TexelFormat::Bc3,
+                    BlockFormat::Rgba8 => TexelFormat::A8B8G8R8Swizzled,
                 };
                 let tile = placed.tile;
                 (

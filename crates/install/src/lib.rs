@@ -51,6 +51,10 @@ pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage>, String
     )
 }
 
+/// The archive folder whose pictures pack exact: the screens' translucent UI art, which BC3 visibly damages
+/// (`research/screens.md`).
+const EXACT: &str = "data/screen/";
+
 /// One pack to write: a DZI level.
 pub struct Job {
     pub dzi: String,
@@ -58,6 +62,14 @@ pub struct Job {
 }
 
 impl Job {
+    /// Whether the job's pictures pack as RGBA8: every picture under `data/screen/`.
+    #[must_use]
+    pub fn is_exact(&self) -> bool {
+        self.dzi
+            .get(..EXACT.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(EXACT))
+    }
+
     /// `<dzi path without .dzi>/<level>.mpk` under the install folder.
     #[must_use]
     pub fn pack_path(&self, out: &Path) -> PathBuf {
@@ -134,7 +146,7 @@ pub fn convert(
         if path.is_file() {
             return Ok(None);
         }
-        let (pack, stored) = level::encode(&source_picture(vfs, job)?)?;
+        let (pack, stored) = level::encode(&source_picture(vfs, job)?, job.is_exact())?;
         let dir = path.parent().ok_or("pack path has no parent")?;
         fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let partial = path.with_extension("mpk.partial");
@@ -164,7 +176,7 @@ pub fn check(vfs: &Vfs<impl Storage>, jobs: &[Job], out: &Path, threads: usize) 
         }
         for (n, (slot, tile)) in slots.iter().zip(&cut).enumerate() {
             let expected =
-                (!level::is_empty(&tile.levels[0])).then(|| level::reference(&tile.levels));
+                (!level::is_empty(&tile.levels[0])).then(|| level::reference(&tile.levels, job.is_exact()));
             if *slot != expected {
                 return Err(format!("slot {n} differs from the reference decode"));
             }
