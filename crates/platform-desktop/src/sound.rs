@@ -96,6 +96,10 @@ impl Sound {
     /// for the next step: the mixer runs one frame per engine frame, so the answer is the same on every run.
     pub fn frame(&mut self, frame: u64, commands: Vec<Audio>) -> Result<bool, String> {
         for command in commands {
+            if let Audio::Volumes(volumes) = command {
+                self.feeder.set_volumes(volumes);
+                continue;
+            }
             self.apply(frame, command)?;
         }
         feed_music(&self.vfs, &mut self.feeder, &mut self.bgm, Channel::Bgm)?;
@@ -133,10 +137,7 @@ impl Sound {
             self.make_way_for_effect(cut_ms);
         }
         let (channel, path, volume, fade) = match command {
-            Audio::Volumes(volumes) => {
-                self.feeder.set_volumes(volumes);
-                return Ok(());
-            }
+            Audio::Volumes(_) => return Ok(()),
             Audio::System(sound) => {
                 self.feeder
                     .one_shot(sound as usize)

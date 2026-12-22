@@ -207,6 +207,10 @@ fn open_title(vm: &mut Vm<'_>, exec: &Exec) -> Result<Option<String>, String> {
         title::Action::Load => Ok(Some(
             "title button load opens the Load screen, which a VM run has no store for".to_owned(),
         )),
+        title::Action::Config => Ok(Some(
+            "title button config opens the Config screen, which a VM run has no screen for"
+                .to_owned(),
+        )),
         title::Action::NotYet(button) => Ok(Some(format!(
             "title button {} is not yet ported",
             button.id()

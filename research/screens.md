@@ -790,7 +790,7 @@ Evidence: `~/.cache/marie/evidence/screens-14/` (`bind.dis`, `bind2.dis` = `0x57
 | Tabs | `tab#tab_game_opt` 0x32, `tab_text_opt` 0x33, `tab_sound_opt` 0x34, `tab_voice_opt` 0x35 (also bound: save 0x36, load 0x37, shortcut 0x38, backlog 0x39, key 0x3a, absent from data4's `config.svg`) | `0x57fd55`-`0x57fdf2` |
 | A tab click | on the page already shown (`0x84a240` = page index): nothing; else `0x5828a0(page)` switches; on failure sound 5; on success `0x57d2d0`: an `<effect class='overlap' time='0.3'>` (a 300 ms crossfade) between the pages | `0x57f34b`-`0x57f3a4`, `0x57d2df` |
 | `close_btn` | command `0x13af` (shared with `tab#exit_btn`), as is `0x13b7`: plays system sound 1, `0x57fbb0`, then `0x53def0(1)` (the close, most likely: **unread**) | `0x57fe17`, `0x57f7b5`-`0x57f7d3` |
-| Voice page | the per-character state is a script global `g_cv%02d` (`0x723514`), read at `0x580421`-`0x580440` with values 1 and 2 tested (`0x58044d`, `0x580452`); what 1 and 2 mean, and the five boxes without a character: **unread** | `gcv.dis` |
+| Voice page | (dialog-21: wrong, see "A voice's character"; `g_cv` gates how a box draws) the per-character state is a script global `g_cv%02d` (`0x723514`), read at `0x580421`-`0x580440` with values 1 and 2 tested (`0x58044d`, `0x580452`); what 1 and 2 mean, and the five boxes without a character: **unread** | `gcv.dis` |
 | Saver | `i saveConfig` (`0x766928`) is referenced only at `0x62b1d4`: **unread** | `callers.py 766928` |
 
 Not read in this slice: the Sound key's `True` flag; which of the slider commands apply at once.
@@ -826,6 +826,23 @@ is at `[window+0x1c]`: value `+0x8`, part under the pointer `+0x1c` (-1 none), f
 | Down on the track or an arrow (parts 2-5) | a step, not a jump: notifies 0-3 (`0x66a490`; by Win32's scroll codes, 2/3 a line, 4/5 a page), then repeats it every 500 ms while held, captured (`0x66a520`) | `0x66a986`, `0x66a490`, `0x66a520` |
 | Wheel | a line step: up part 2 or 3, down 3 or 2, by the bar's flag 4 | `0x66acc0` |
 | Why dialog-19's drag moved nothing | **open**. Not a missing hover: the recorder's `drag` posts a move at the press point just before the down, then a move per step (`recorder/proxy/src/input.rs` `drag`). Untested: whether the engine's dispatcher sees posted moves before the down, and whether the capture (`0x621ab0`) routes the posted moves back to the bar. A player's real drag is the standard path; no PC run was made | dialog-19 `scripts/plan.txt` line 12 |
+
+## A voice's character, and its box on the voice page (dialog-21, static read of `malie_fabula.exe`)
+
+Evidence: `~/.cache/marie/evidence/files-8/exe.dis` (the whole exe's disassembly). The character comes from the **voice file's name**,
+not from a script global.
+
+| Fact | Value | Source |
+|---|---|---|
+| The voice's play | `0x626e80(name, volume)`: `0x627170` takes the character code from the name, `0x629350` turns it into a sound key, and `0x6277d0` plays the file under that key | `0x626ead`-`0x626ef4` |
+| The code | `0x627170`: when the name starts `v_`, the letters after it up to the first non-letter (`_isctype` 0x103) | `0x62717f`-`0x6271d8` |
+| The character | `0x629280` searches a table of 36-byte characters (`0x88bf68`-`0x88bf6c`), each a list of 24-byte names, for the code by `0x6a0a4c` (a wide string compare); a code found nowhere takes the entry named `others` (`0x76683c`), which is `malie.ini [CONFIG]`'s last `CHARA` value. The key is `index << 16 | 9` | `0x629350`-`0x62937a` |
+| The character's state | `0x6293e0(index)` reads the store at `0x88bf60` under that key (`0x676e20`): the `Sound` section's `<volume>,<flag>` flag, by its use on the voice page (`0x58045e`-`0x5804ef`) | `0x6293e0` |
+| `g_cv<nn>` | read only by the voice page (`0x580421`), values 1 and 2 branch to two ways of drawing box `nn`: it gates how the box shows, not whether the voice sounds | `0x58044d`-`0x58046e` |
+| `malie.ini [CONFIG] CHARA<nn>` | one value each, a two-letter code, the last `others` (shapes only; values not copied) | a Wine run's `malie.ini` (27 entries in that copy; data4's is said to name 22, unchecked here) |
+
+Not read: whether a box turned off mutes the voice at play (`0x6277d0` with the key), or sets the character's volume to 0;
+`0x629380` counts the characters. Built: no; marie reads no `malie.ini` today, so the codes have no path into the engine.
 
 ## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
 

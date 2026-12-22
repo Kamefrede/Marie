@@ -65,8 +65,9 @@ pub const CHARAS: [&str; 22] = [
     "Voice/CHARA22",
 ];
 
-/// The mixer's kind volumes from the sound page: each lane's slider times the master's, the PC's
-/// `v = play volume * kind volume / 100` (`0x64a7d0`). The voice also takes a character's 80, the measured fresh-install
+/// The mixer's kind volumes from the sound page: each lane's slider times the master's.
+///
+/// The PC's `v = play volume * kind volume / 100` (`0x64a7d0`). The voice also takes a character's 80, the measured fresh-install
 /// voice of 72 (row 47); the system voice takes the voice's. **Assumed**: the master scales each lane linearly.
 #[must_use]
 pub fn volumes(system: &System) -> audio::Volumes {
