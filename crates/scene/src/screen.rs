@@ -64,7 +64,7 @@ pub fn resolve(screen: &Screen, state: impl Fn(&str) -> (&'static str, f32)) -> 
     walk.placed
 }
 
-/// Each `ui:button` of `screen` drawn in place, in document order: its id, its hit box (left, top, right, bottom in the
+/// Each `ui:button` and `ui:scrollbar` of `screen` drawn in place, in document order: its id, its hit box (left, top, right, bottom in the
 /// root's units, through its groups' own transforms) and whether it is a tab stop.
 #[must_use]
 pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
@@ -77,6 +77,11 @@ pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
                     ..
                 } => walk(children, then(at, *transform), found),
                 Kind::Button {
+                    rect: [x, y, width, height],
+                    tabstop,
+                    ..
+                }
+                | Kind::Scrollbar {
                     rect: [x, y, width, height],
                     tabstop,
                     ..
@@ -256,7 +261,8 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             | Kind::Opacity(_)
             | Kind::Translate { .. }
             | Kind::Audio(_)
-            | Kind::Custom { .. } => {}
+            | Kind::Custom { .. }
+            | Kind::Scrollbar { .. } => {}
             Kind::Button { states, .. } => {
                 let (wanted, since) = (self.state)(node.id.as_deref().unwrap_or_default());
                 let shown = states

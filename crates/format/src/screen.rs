@@ -86,6 +86,17 @@ pub enum Kind {
         /// `fontsize`, in the file's own units.
         size: u32,
     },
+    /// `ui:scrollbar`: a slider's track, its range and step, and its knob `bar` units wide, with the knob's state
+    /// attributes (`slider-normal`, `slider-focus`, `slider-over`) and the `#id` each shows.
+    Scrollbar {
+        rect: [f32; 4],
+        min: f32,
+        max: f32,
+        page: f32,
+        bar: f32,
+        knobs: Vec<(&'static str, String)>,
+        tabstop: bool,
+    },
     /// `ui:custom`: a box the engine fills, such as a message frame's `message` and `name` text boxes.
     Custom { rect: [f32; 4] },
 }
@@ -241,6 +252,7 @@ pub fn parse(text: &str) -> Result<Screen, String> {
             }
             "image" | "rect" | "ui:button" => push(&mut open, leaf(name, body)?),
             "ui:custom" => push(&mut open, Kind::Custom { rect: rect(body)? }),
+            "ui:scrollbar" => push(&mut open, scrollbar(body)?),
             "ui:richtext" => {
                 push(&mut open, rich_text(body)?);
                 skipping = (!empty).then_some((name, 1));
@@ -578,6 +590,21 @@ fn length(body: &str, name: &str) -> Result<f32, String> {
         .trim_end_matches("px")
         .parse()
         .map_err(|_| format!("{name} {value:?} is not a length"))
+}
+
+fn scrollbar(body: &str) -> Result<Kind, String> {
+    Ok(Kind::Scrollbar {
+        rect: rect(body)?,
+        min: number_or(body, "min", 0.0)?,
+        max: number_or(body, "max", 0.0)?,
+        page: number_or(body, "page", 1.0)?,
+        bar: number_or(body, "bar", 0.0)?,
+        knobs: ["slider-normal", "slider-focus", "slider-over"]
+            .into_iter()
+            .filter_map(|state| Some((state, attribute(body, state)?.to_owned())))
+            .collect(),
+        tabstop: attribute(body, "tabstop") == Some("true"),
+    })
 }
 
 fn rect(body: &str) -> Result<[f32; 4], String> {

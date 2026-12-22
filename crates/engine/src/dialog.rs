@@ -88,6 +88,32 @@ impl Dialog {
         Some([left, top, right, bottom])
     }
 
+    /// The value slider `id` takes for a touch at display x `x`, the dialog placed at page point `origin`: the knob's
+    /// centre under the touch, snapped to the slider's `page` step and held in its range. `None` when `id` is no slider.
+    #[must_use]
+    pub fn slider_value(&self, [origin_x, _]: [f32; 2], id: &str, x: f32) -> Option<f32> {
+        let node = screen::find(&self.screen.nodes, id)?;
+        let screen::Kind::Scrollbar {
+            rect: [_, _, width, _],
+            min,
+            max,
+            page,
+            bar,
+            ..
+        } = node.kind
+        else {
+            return None;
+        };
+        let (_, [left, _, right, _], _) = self.buttons.iter().find(|(each, _, _)| each == id)?;
+        let scale = (right - left) / width;
+        let knob = bar * scale;
+        let [start, _] = to_display([origin_x + left + knob / 2.0, 0.0]);
+        let [end, _] = to_display([origin_x + right - knob / 2.0, 0.0]);
+        let along = ((x - start) / (end - start)).clamp(0.0, 1.0);
+        let steps = ((max - min) * along / page).round();
+        Some(steps.mul_add(page, min).clamp(min, max))
+    }
+
     /// The ids of the buttons holding display point `x`, `y`, the dialog placed at page point `origin`, in document
     /// order.
     pub fn hits(&self, origin: [f32; 2], x: f32, y: f32) -> impl Iterator<Item = &str> {

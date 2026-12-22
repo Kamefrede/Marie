@@ -2,7 +2,7 @@
 //! "Config's items, keys and defaults" and "Config's handler").
 //!
 //! An option applies on its click and lands in the system file by the PC's key name. A tab click on another page
-//! crossfades the two over 300 ms. Sliders (`ui:scrollbar`) are not read yet.
+//! crossfades the two over 300 ms. A touch on a slider (`ui:scrollbar`) sets the step under it.
 
 use saves::system::System;
 use scene::Micros;
@@ -77,6 +77,23 @@ fn option(id: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The Config item slider `id` (`<item>_vol`) sets.
+fn slider(id: &str) -> Option<&'static str> {
+    Some(match id.strip_suffix("_vol")? {
+        "textspeed" => "MessageSpeed",
+        "autospeed" => "AutoSpeed",
+        "window" => "MessageOpacity",
+        "master" => "Sound/Master",
+        "bgm" => "Sound/BGM",
+        "voice" => "Sound/Voice",
+        "env" => "Sound/Env",
+        "se" => "Sound/SE",
+        "systemse" => "Sound/SystemSE",
+        "movie" => "Sound/Movie",
+        _ => return None,
+    })
+}
+
 /// What an input asks of the screen's caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -84,6 +101,11 @@ pub enum Command {
     Set {
         key: &'static str,
         value: &'static str,
+    },
+    /// A slider's item takes `value` now.
+    Slide {
+        key: &'static str,
+        value: String,
     },
     Close,
 }
@@ -181,7 +203,13 @@ impl ConfigScreen {
     /// Takes one input at `time`: the sound it plays and what it asks of the caller.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         let id = match input {
-            Input::Tap { x, y } => self.hit(x, y),
+            Input::Tap { x, y } => {
+                let id = self.hit(x, y);
+                if let Some(set) = id.as_deref().and_then(|id| self.slide(id, x)) {
+                    return (None, Some(set));
+                }
+                id
+            }
             Input::Confirm => self.buttons.focus().map(str::to_owned),
             Input::Cancel => return (Some(SystemSe::Cancel), Some(Command::Close)),
             _ => None,
@@ -190,6 +218,16 @@ impl ConfigScreen {
             return (None, None);
         };
         self.press(time, &id)
+    }
+
+    /// A touch at display x `x` on slider `id`: the item it sets and the value under the touch.
+    fn slide(&self, id: &str, x: f32) -> Option<Command> {
+        let key = slider(id)?;
+        let value = self.dialog(self.page)?.slider_value(ORIGIN, id, x)?;
+        Some(Command::Slide {
+            key,
+            value: value.to_string(),
+        })
     }
 
     fn press(&mut self, time: Micros, id: &str) -> (Option<SystemSe>, Option<Command>) {
@@ -238,7 +276,8 @@ mod tests {
                 }
                 "screen/config/text.svg" | "screen/config/game.svg" => {
                     "<ui:button id='skspeed_normal_opt' tabstop='true' x='696' y='461' width='238' height='55' off='#a'/>
-                    <ui:button id='skspeed_high_opt' tabstop='true' x='947' y='461' width='238' height='55' off='#a'/>"
+                    <ui:button id='skspeed_high_opt' tabstop='true' x='947' y='461' width='238' height='55' off='#a'/>
+                    <ui:scrollbar id='autospeed_vol' tabstop='true' x='100' y='349' width='493' height='36' min='0' max='100' page='10' bar='29'/>"
                 }
                 _ => return Err(format!("no screen {path}")),
             };
@@ -275,6 +314,29 @@ mod tests {
         assert_eq!(close, (Some(SystemSe::Ok), Some(Command::Close)));
         let escape = screen.input(3, Input::Cancel);
         assert_eq!(escape, (Some(SystemSe::Cancel), Some(Command::Close)));
+    }
+
+    /// A touch on a slider sets its item to the step under the touch, the knob's centre taken as the value's place.
+    #[test]
+    fn a_touch_on_a_slider_sets_the_step_under_it() {
+        let mut screen = ConfigScreen::new(Page::Text);
+        assert!(screen.load(&mut Svg).unwrap());
+        let at = |x: f32| {
+            let [x, y] = crate::dialog::to_display([x * 0.8, 367.0 * 0.8]);
+            Input::Tap { x, y }
+        };
+        let slide = |value: &str| {
+            Some(Command::Slide {
+                key: "AutoSpeed",
+                value: value.to_owned(),
+            })
+        };
+        assert_eq!(screen.input(1, at(101.0)).1, slide("0"));
+        assert_eq!(
+            screen.input(2, at(100.0 + 14.5 + 464.0 * 0.62)).1,
+            slide("60")
+        );
+        assert_eq!(screen.input(3, at(592.0)).1, slide("100"));
     }
 
     /// A tab on another page switches to it and the two pages crossfade linearly over 300 ms; the tab on show does
