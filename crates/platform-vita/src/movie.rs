@@ -5,7 +5,7 @@
 //! (`research/vita-port-lessons.md` "Movies").
 
 use core::ffi::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -83,6 +83,10 @@ struct Frames {
 #[derive(Default)]
 struct AudioStats {
     frames: AtomicU32,
+    /// The timestamp of the audio frame last handed to the port, in the player's ms.
+    position_ms: AtomicU64,
+    /// Sample frames handed to the port.
+    samples: AtomicU64,
     first: Mutex<Option<AudioFormat>>,
     error: Mutex<Option<String>>,
 }
@@ -100,6 +104,10 @@ pub struct AudioFormat {
 #[derive(Clone, Debug)]
 pub struct AudioReport {
     pub frames: u32,
+    /// The timestamp of the audio frame last handed to the port, in the player's ms. A port holds at most one frame
+    /// besides the one it plays, so the sound heard is at most two frames (2,048 samples) behind this.
+    pub position_ms: u64,
+    pub samples: u64,
     pub first: Option<AudioFormat>,
     pub error: Option<String>,
 }
@@ -307,6 +315,8 @@ impl Movie {
         let stats = &self.audio.stats;
         AudioReport {
             frames: stats.frames.load(Ordering::Relaxed),
+            position_ms: stats.position_ms.load(Ordering::Relaxed),
+            samples: stats.samples.load(Ordering::Relaxed),
             first: *stats.first.lock().unwrap_or_else(PoisonError::into_inner),
             error: stats
                 .error
@@ -423,7 +433,12 @@ fn feed_audio(handle: SceAvPlayerHandle, gain: f32, stop: &AtomicBool, stats: &A
         let output = unsafe { sceAudioOutOutput(port, info.pData.cast_const().cast()) };
         if let Err(error) = check("sceAudioOutOutput", output) {
             fail(error.to_string());
+            continue;
         }
+        stats.position_ms.store(info.timeStamp, Ordering::Relaxed);
+        stats
+            .samples
+            .fetch_add(AUDIO_GRAIN.unsigned_abs().into(), Ordering::Relaxed);
     }
     if let Some(port) = port {
         // SAFETY: the port was opened above and is released once.

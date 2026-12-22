@@ -10,7 +10,8 @@
 //! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
 //! it when both are there; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
-//! frame and channel that starved. `grains.txt`, when present, has the mixer write every grain it outputs, with the
+//! frame and channel that starved; `movies.csv` gives, per frame and playing movie, the packet count its clock asks for,
+//! the frames taken, the taken frame's timestamp and the timestamp of the sound last handed to its port. `grains.txt`, when present, has the mixer write every grain it outputs, with the
 //! engine frame it was mixed in, to `out/grains.bin` (`sound`), to compare with the desktop's `audio.wav`.
 //! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
 //! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
@@ -364,9 +365,16 @@ mod vita {
         /// times): the next decoded frame is taken while the shown count is behind, at most one a frame, as the decoder
         /// hands a frame back on each take while the GPU may still read the one before. A movie loops unless it plays
         /// once, set as its clock starts: the engine marks a full-screen movie after the loader opened it.
-        fn play_movies(&mut self, clocks: Vec<(TextureId, u64, bool)>) -> Result<(), String> {
+        /// Plays each movie layer to its clock and logs, per frame and movie, the frame taken against the player's sound
+        /// in `movies`.
+        fn play_movies(
+            &mut self,
+            scene: &scene::Scene,
+            frame: u64,
+            movies: &mut Spooled,
+        ) -> Result<(), String> {
             self.open_movies();
-            for (texture, clock, once) in clocks {
+            for (texture, clock, once) in scene.movie_clocks(engine::frame_time(frame)) {
                 let Some(playing) = self.movies.get_mut(&texture) else {
                     continue;
                 };
@@ -381,16 +389,29 @@ mod vita {
                     playing.started = true;
                 }
                 let count = scene::movie_packet(&playing.packets, playing.length, clock, once);
-                if count <= playing.shown {
-                    continue;
-                }
-                let Some(frame) = playing.movie.take_video() else {
-                    continue;
+                let taken = if count > playing.shown {
+                    playing.movie.take_video()
+                } else {
+                    None
                 };
-                playing.shown += 1;
-                self.renderer
-                    .point_movie(Some(texture), &frame)
-                    .map_err(|error| error.to_string())?;
+                let video_ms = taken.as_ref().map(|video| video.timestamp_ms);
+                if let Some(video) = taken {
+                    playing.shown += 1;
+                    self.renderer
+                        .point_movie(Some(texture), &video)
+                        .map_err(|error| error.to_string())?;
+                }
+                let audio = playing.movie.audio();
+                writeln!(
+                    movies,
+                    "{frame},{},{clock},{count},{},{},{},{}",
+                    process_time_us(),
+                    playing.shown,
+                    video_ms.map_or(String::new(), |ms| ms.to_string()),
+                    audio.position_ms,
+                    audio.samples
+                )
+                .map_err(|error| error.to_string())?;
             }
             Ok(())
         }
@@ -1480,6 +1501,16 @@ mod vita {
         .map_err(|error| error.to_string())
     }
 
+    fn movies_csv(spool: &mut Spool) -> Result<Spooled, String> {
+        let mut movies = spooled(spool, &format!("{OUT}/movies.csv"))?;
+        writeln!(
+            movies,
+            "frame,at_us,clock_us,count,shown,video_ms,audio_ms,audio_samples"
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(movies)
+    }
+
     fn underruns_csv(spool: &mut Spool) -> Result<Spooled, String> {
         let mut underruns = spooled(spool, &format!("{OUT}/underruns.csv"))?;
         writeln!(
@@ -1659,7 +1690,7 @@ mod vita {
         let mut times = frames_csv(spool)?;
         let mut text = Text::new(&vfs, &mut loader.renderer)?;
         let mut changes = spooled(spool, &format!("{OUT}/changes.txt"))?;
-        let mut underruns = underruns_csv(spool)?;
+        let (mut underruns, mut movies) = (underruns_csv(spool)?, movies_csv(spool)?);
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, &mut loader)?;
@@ -1692,7 +1723,7 @@ mod vita {
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
             loader.end_frame(frame, engine.textures());
-            loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
+            loader.play_movies(&engine.scene, frame, &mut movies)?;
             let stepped = process_time_us();
             worked = stepped - started;
             let audio = std::mem::take(&mut engine.audio);
