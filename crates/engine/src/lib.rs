@@ -6,6 +6,7 @@
 mod camera;
 pub mod choice_screen;
 pub mod dialog;
+pub mod file_screen;
 pub mod message_window;
 pub mod residency;
 mod save;
