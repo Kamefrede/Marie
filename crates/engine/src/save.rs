@@ -3,7 +3,7 @@
 use natives::{Command, Wait};
 use saves::Save;
 
-use crate::{Engine, Mode, Pictures, ReaderWait, frame_time};
+use crate::{Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps its last `<sound>`
@@ -170,11 +170,26 @@ impl Engine<'_> {
     /// screen and music rebuilt by name over the next steps without trace events or lateness, the page's segment whole
     /// (as after a click at its start) with its records and click pauses counted again, and the lookahead run again
     /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
-    /// does a frame after the segment shows whole.
+    /// does a frame after the segment shows whole. Global (class 3) variables keep their current values, as the PC's
+    /// slot load skips them (`malie_fabula.exe` `0x638610` -> `0x6278b0` -> `0x681910` -> `0x6829b0` with 0).
     ///
     /// # Errors
     /// When the save was made with another script.
-    pub fn load(&mut self, save: Save, pictures: &mut impl Pictures) -> Result<(), String> {
+    pub fn load(&mut self, mut save: Save, pictures: &mut impl Pictures) -> Result<(), String> {
+        let memory = self.vm.state().memory;
+        let globals = self
+            .exec
+            .variables
+            .iter()
+            .filter(|variable| variable.class == GLOBAL);
+        for global in globals {
+            let at = global.address as usize..(global.address + global.size) as usize;
+            let kept = memory.get(at.clone());
+            let saved = save.vm.memory.get_mut(at);
+            if let (Some(kept), Some(saved)) = (kept, saved) {
+                saved.copy_from_slice(kept);
+            }
+        }
         self.vm
             .restore(&save.vm)
             .map_err(|error| error.to_string())?;

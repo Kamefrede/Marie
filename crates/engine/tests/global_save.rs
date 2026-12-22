@@ -12,6 +12,7 @@ const GET_RESULT: u8 = 2;
 const OPTION_ENABLED: u32 = 0x1_0000;
 const G_EX: u32 = 0;
 const S_SCENE: u32 = 4;
+const COUNT: u32 = 8;
 
 struct None_;
 
@@ -180,4 +181,46 @@ fn a_global_save_cut_short_is_an_error() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let bytes = save(&[("g_ex", &1u32.to_le_bytes())]);
     assert!(engine.load_global(&bytes[..bytes.len() - 1]).is_err());
+}
+
+#[test]
+fn a_slot_load_keeps_the_globals_and_rolls_back_the_rest() {
+    let mut exec = exec();
+    exec.variables.push(Variable {
+        name: "count".into(),
+        class: 0,
+        address: COUNT,
+        size: 4,
+        convention: 0,
+    });
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine
+        .load_global(&save(&[("g_ex", &1u32.to_le_bytes())]))
+        .unwrap();
+    run(&mut engine);
+    // An older save: made before g_ex was set, with count at 7.
+    let mut older = engine.save().unwrap();
+    older.vm.memory[G_EX as usize..][..4].copy_from_slice(&0u32.to_le_bytes());
+    older.vm.memory[COUNT as usize..][..4].copy_from_slice(&7u32.to_le_bytes());
+
+    engine.load(older, &mut None_).unwrap();
+
+    let saved = loop {
+        if let Ok(saved) = engine.save() {
+            break saved;
+        }
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+        assert!(engine.frame < 100, "the loaded page settles");
+    };
+    let memory = saved.vm.memory;
+    assert_eq!(
+        memory[G_EX as usize..][..4],
+        1u32.to_le_bytes(),
+        "g_ex stays"
+    );
+    assert_eq!(
+        memory[COUNT as usize..][..4],
+        7u32.to_le_bytes(),
+        "count goes back"
+    );
 }
