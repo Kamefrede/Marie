@@ -50,6 +50,11 @@ The screen shows (1-p) x (under + old) + p x (under + new): a crossfade of the w
 drawn below full alpha. Where old and new both cover a pixel, the background never shows. Outside a change, the
 window draws one side at full alpha.
 
+p is (now - start) / duration in ms, clamped at the end (`0x51eeb0`). A change that starts while one runs ends the
+running one first: both start functions (`0x51f2c0`, `0x51f440`) call the finish (`0x51ef80`), which drops the old
+list, frees the captures and rule picture, and swaps the new list into the old one. So the second change fades from
+the first change's new pictures at full alpha, even when the first was an entrance still at p 0 (chara-fade-2).
+
 In choice-4's trace, 33 changes follow a char layer with time 0.35 s (one, a `<layerclear>`, 0.5 s). The two
 changes without a load stall are linear in the frame's `clock` over the tag's time. Stalled frames do not follow
 `clock` yet (chara-fade's fit-all.txt).
