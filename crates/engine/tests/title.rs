@@ -6,9 +6,10 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::title_screen::{Sweep, TitleScreen};
-use engine::{Audio, Engine, Input, MaskError, Pictures, SystemSe};
+use engine::{Audio, Camera, Engine, Input, MaskError, Pictures, SystemSe};
 use format::exec::{Exec, Function, Label, Variable};
 use gfx::{Blend, TextureId};
+use natives::Curve;
 use scene::{Content, Layer, Tile, Tween};
 use trace::{Event, Sink};
 
@@ -1690,6 +1691,33 @@ fn a_scenario_end_wipes_to_black_hides_the_window_and_holds_before_the_title() {
         sweep(&engine).map(|sweep| (sweep.0, sweep.2)),
         Some((CENTER1, 1_000_000))
     );
+}
+
+/// The PC's label start runs the game reset (`0x61ea00`), which rebuilds the camera list (`0x6574a0`): New Game after a
+/// scenario's end starts under the default camera, not the one the ended scenario left.
+#[test]
+fn new_game_after_a_scenarios_end_starts_under_the_default_camera() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    while engine.frame < SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    let time = engine::frame_time(engine.frame);
+    engine
+        .camera
+        .set(Some([100.0, 50.0]), Some(2.0), None, 0, Curve::Linear, time);
+    let moved = engine.camera.clone();
+    assert_ne!(moved, Camera::default());
+    while engine.title.is_none() && engine.frame < SCENARIO_FRAME + 600 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert_eq!(engine.camera, moved, "the end itself keeps the camera");
+    while engine.title.is_some() && engine.frame < SCENARIO_FRAME + 1200 {
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(engine.title.is_none(), "New Game closed the title");
+    assert_eq!(engine.camera, Camera::default());
 }
 
 /// Auto turns the prologue's page, and the scenario's end that follows returns to the title with auto off.

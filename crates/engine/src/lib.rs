@@ -2701,6 +2701,15 @@ impl<'a> Engine<'a> {
 
     /// Plays `label` as the title's `playLabel` does, or [`Engine::jump`] in place of the story's first start.
     fn play_label(&mut self, label: &str, f: u32) -> Result<(), String> {
+        // The PC's label start (`0x64ae50`, called at `0x64b596`) first runs the game reset (`0x61ea00`): both
+        // picture filters back to none (messages 190 and 191's setters `0x61fd10`, `0x61fdd0` with the empty string
+        // `0x71a570`), message 104's speed override off (`0x65fd80` zeroes `0x89129c` and `0x8912a0`, which `0x660090`
+        // sets) and the camera list rebuilt with one default camera (`0x6574a0`). New Game after an end or the menu's
+        // Title so starts with none of them.
+        self.cg_filter = None;
+        self.chara_filter = None;
+        self.text_speed = None;
+        self.camera = Camera::default();
         let jump = if label == title::SCENARIO {
             self.run.jump.take()
         } else {
