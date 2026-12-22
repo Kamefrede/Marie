@@ -32,6 +32,7 @@ fn labels(count: usize) -> Layer {
         shift: [0.0; 2],
         colour: [1.0; 4],
         opacity: 1.0,
+        centred: true,
     };
     layer(Content::Labels(vec![label; count]))
 }

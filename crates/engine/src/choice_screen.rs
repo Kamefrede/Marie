@@ -144,6 +144,7 @@ impl ChoiceScreen {
                     shift: [0.0; 2],
                     colour,
                     opacity,
+                    centred: true,
                 });
             }
         }

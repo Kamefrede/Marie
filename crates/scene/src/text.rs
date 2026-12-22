@@ -1065,14 +1065,17 @@ pub struct Label {
     /// The fill colour, each channel 0 to 1.
     pub colour: [f32; 4],
     pub opacity: f32,
+    /// Whether the line is centred in its box, as a richtext's is; otherwise its pen stands at the box's top-left, as
+    /// the file screen's slot texts do (files-9: the PC's glyph boxes 0 px from ours both ways).
+    pub centred: bool,
 }
 
 /// The open screen's richtexts, typeset at their sizes into their own atlas.
 pub struct Labels {
     typesetter: Typesetter,
     texture: TextureId,
-    /// The labels the glyphs were placed for: their text, size and box.
-    placed: Vec<(String, u32, [f32; 4])>,
+    /// The labels the glyphs were placed for: their text, size, box and centring.
+    placed: Vec<(String, u32, [f32; 4], bool)>,
     /// Each placed label's glyph quads, before colour and edge.
     glyphs: Vec<Vec<Quad>>,
 }
@@ -1117,9 +1120,9 @@ impl Labels {
         R::Error: core::fmt::Debug,
     {
         let labels: Vec<&Label> = groups.iter().flat_map(|group| group.iter()).collect();
-        let placed: Vec<(String, u32, [f32; 4])> = labels
+        let placed: Vec<(String, u32, [f32; 4], bool)> = labels
             .iter()
-            .map(|label| (label.text.clone(), label.size, label.rect))
+            .map(|label| (label.text.clone(), label.size, label.rect, label.centred))
             .collect();
         if placed != self.placed {
             self.typeset(&placed)?;
@@ -1156,12 +1159,12 @@ impl Labels {
         Ok(drawn)
     }
 
-    /// Lays each label out on one line, its pen boxes where [`label_pen`] puts them in its box.
-    fn typeset(&mut self, placed: &[(String, u32, [f32; 4])]) -> Result<(), String> {
+    /// Lays each label out on one line, its pen boxes where [`label_pen`] puts them in its box when centred.
+    fn typeset(&mut self, placed: &[(String, u32, [f32; 4], bool)]) -> Result<(), String> {
         // A screen's labels share the atlas, so a later label must not evict an earlier one's glyphs.
         self.typesetter.atlas.clear();
         self.glyphs.clear();
-        for (text, size, [left, top, right, bottom]) in placed {
+        for (text, size, [left, top, right, bottom], centred) in placed {
             let frame = Frame {
                 left: 0,
                 top: 0,
@@ -1176,7 +1179,11 @@ impl Labels {
                 .map_err(|error| format!("label {text:?}: {error:?}"))?;
             let width = records.iter().map(|record| record.pen[2]).max();
             let widget = [right - left, bottom - top].map(|side| side / DISPLAY_SCALE);
-            let [x, y] = label_pen(widget, to_f32_signed(width.unwrap_or(0)), to_f32(*size));
+            let [x, y] = if *centred {
+                label_pen(widget, to_f32_signed(width.unwrap_or(0)), to_f32(*size))
+            } else {
+                [0.0, 0.0]
+            };
             let offset = [
                 x.mul_add(DISPLAY_SCALE, *left),
                 y.mul_add(DISPLAY_SCALE, *top),

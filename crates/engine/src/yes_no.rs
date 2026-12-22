@@ -293,6 +293,7 @@ impl YesNo {
                     shift: [0.0, slide * SCALE],
                     colour,
                     opacity: placed.opacity * alpha,
+                    centred: true,
                 })
             })
             .collect();
@@ -437,6 +438,7 @@ mod tests {
                 shift: [0.0, 10.0 * (1.0 - yes_no.alpha(time)) * SCALE],
                 colour: [1.0; 4],
                 opacity: yes_no.alpha(time),
+                centred: true,
             }]
         );
     }

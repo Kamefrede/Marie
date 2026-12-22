@@ -35,10 +35,10 @@ const SLOT_STEP: [f32; 2] = [522.0 * 0.8, 164.0 * 0.8];
 const HIT: &str = "hit";
 const CURSOR: &str = "./cursor.png";
 const FRAME: &str = "./frame.png";
-/// What a slot's texts say on the PC is unread (screens-9 counts 4 glyphs on an empty slot and 20 on a filled one):
-/// the number and the date are **assumed**, at one size a label, as the boxes' heights allow.
-const NUM_SIZE: u32 = 20;
-const DATE_SIZE: u32 = 16;
+/// A slot's number and date sizes, the PC's glyph sizes in our label units: at them every inked glyph box lands 0 px
+/// from the PC's (files-7 run 1's `slot-glyphs.txt`; files-9).
+const NUM_SIZE: u32 = 27;
+const DATE_SIZE: u32 = 18;
 /// The text a slot this build cannot load shows in its comment box: ours, the PC has no such state.
 const UNREADABLE: &str = "Unreadable";
 
@@ -565,6 +565,7 @@ impl FileScreen {
                 shift: [0.0, 0.0],
                 colour: [1.0; 4],
                 opacity: 1.0,
+                centred: false,
             })
         };
         (0..PER_PAGE)
@@ -951,6 +952,106 @@ mod tests {
         assert!(
             (file.pulse(700_000) - before).abs() < 1e-6,
             "the pointer leaving or entering the focused slot keeps its pulse"
+        );
+    }
+}
+#[cfg(test)]
+mod glyph_boxes {
+    use super::*;
+
+    /// Holds nothing: the labels' layout never draws.
+    struct NoRenderer;
+
+    impl gfx::Renderer for NoRenderer {
+        type Error = ();
+
+        fn upload(&mut self, _: u32, _: u32, _: &[u8]) -> Result<TextureId, ()> {
+            Ok(TextureId(0))
+        }
+
+        fn update(&mut self, _: TextureId, _: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn submit(&mut self, _: &gfx::DrawList) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn read_frame(&mut self) -> Result<Vec<u8>, ()> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A slot's inked glyph boxes against the PC's (files-7 run 1, frame 3076, the saved page's last slot), in its px
+    /// from the slot's origin at 1280x720. Needs the game's font, game data kept out of git: `MARIE_GLYPH_FONT` names
+    /// its `.otf`; skips when unset.
+    #[test]
+    fn the_slot_texts_stand_on_the_pcs_glyph_boxes() {
+        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
+            eprintln!(
+                "skipped: set MARIE_GLYPH_FONT to compare the slot texts with the PC's glyph boxes"
+            );
+            return;
+        };
+        let font: std::sync::Arc<[u8]> = std::fs::read(font).expect("the font reads").into();
+        let mut labels = scene::text::Labels::new(font, &mut NoRenderer).expect("the font opens");
+        let slot = |left: f32, top: f32, width: f32, height: f32| {
+            [left, top, left + width, top + height].map(|side| side * scene::text::DISPLAY_SCALE)
+        };
+        let label = |text: &str, size: u32, rect: [f32; 4]| Label {
+            text: text.to_owned(),
+            size,
+            rect,
+            shift: [0.0; 2],
+            colour: [1.0; 4],
+            opacity: 1.0,
+            centred: false,
+        };
+        let texts = [
+            label("No.1", NUM_SIZE, slot(231.0, 15.0, 264.0, 27.0)),
+            label(
+                "12/22/2026 15:02",
+                DATE_SIZE,
+                slot(231.0, 46.0, 264.0, 18.0),
+            ),
+        ];
+        let quads = labels
+            .draw(&[&texts], &mut NoRenderer)
+            .expect("the labels lay out");
+        // Each glyph's first edge copy sits 1 unit below the glyph's own box.
+        let boxes: Vec<[i32; 4]> = quads[0]
+            .chunks(9)
+            .map(|copies| {
+                let [top_left, _, _, bottom_right] = copies[0].corners;
+                [top_left[0], top_left[1], bottom_right[0], bottom_right[1]]
+                    .map(|side| side / scene::text::DISPLAY_SCALE)
+                    .map(|side| side.round() as i32)
+            })
+            .map(|[left, top, right, bottom]| [left, top - 1, right, bottom - 1])
+            .collect();
+        assert_eq!(
+            boxes,
+            [
+                [232, 30, 247, 51],
+                [250, 36, 265, 52],
+                [267, 46, 271, 51],
+                [277, 30, 284, 51],
+                [233, 56, 238, 70],
+                [244, 55, 254, 70],
+                [254, 54, 262, 72],
+                [263, 55, 273, 70],
+                [275, 55, 285, 70],
+                [285, 54, 293, 72],
+                [294, 55, 304, 70],
+                [305, 55, 316, 71],
+                [318, 55, 328, 70],
+                [329, 55, 340, 71],
+                [349, 56, 354, 70],
+                [360, 56, 370, 71],
+                [372, 60, 376, 70],
+                [378, 55, 389, 71],
+                [391, 55, 401, 70],
+            ]
         );
     }
 }
