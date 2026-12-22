@@ -781,7 +781,11 @@ fn reveal_clock(events: &[Value]) -> (i64, Vec<Option<i64>>) {
                 if let Some(start) =
                     start.filter(|&start| segment.is_none_or(|(known, _)| known != start))
                 {
-                    segment = Some((start, segment_start(&passes, start, fade_end)));
+                    let found = segment_start(&passes, start, fade_end);
+                    if let Some((latched, start_at)) = found {
+                        segments[latched..].fill(Some((start, start_at)));
+                    }
+                    segment = Some((start, found.map(|(_, start_at)| start_at)));
                 }
             }
             Some("dl_frame") => {
@@ -823,8 +827,14 @@ enum SegmentStart {
 }
 
 /// Where the segment the PC started at `now` = `start` starts in marie: the frame that latched `start`, the last one,
-/// and the window show fade's `end` if that frame's tween pass is the first to reach it.
-fn segment_start(passes: &[Pass], start: i64, fade_end: Option<i64>) -> Option<SegmentStart> {
+/// and the window show fade's `end` if that frame's tween pass is the first to reach it. Also that frame's index: it
+/// draws the segment at `now - start` = 0 though its `text_speed` comes a frame later (window-fade-18: frames 1241,
+/// 1576 and 2058 of window-fade-11 run 1 draw none of the segment's glyphs).
+fn segment_start(
+    passes: &[Pass],
+    start: i64,
+    fade_end: Option<i64>,
+) -> Option<(usize, SegmentStart)> {
     let index = passes.iter().rposition(|pass| pass.now == Some(start))?;
     let reached = |end| passes[index].update.is_some_and(|update| update >= end);
     let before = |end| {
@@ -833,13 +843,14 @@ fn segment_start(passes: &[Pass], start: i64, fade_end: Option<i64>) -> Option<S
             .and_then(|previous| passes[previous].update)
             .is_none_or(|update| update < end)
     };
-    match fade_end {
+    let start_at = match fade_end {
         Some(end) if reached(end) && before(end) => Some(SegmentStart::FadeEnd(end)),
         _ => passes[index].clock.map(|clock| SegmentStart::Call {
             pass: passes[index].update,
             clock,
         }),
-    }
+    };
+    start_at.map(|start_at| (index, start_at))
 }
 
 /// Each PC frame's reveal time in engine us. The PC's glyph alphas follow `now - start`, `now` being the reveal clock
@@ -2861,7 +2872,8 @@ mod tests {
     /// The page at 47.32 s (window-fade-11 run 1, frames 1541-1577): the window's show fade ends at 127289484 + 301,
     /// frame 1576's pass is the first past it, and the segment starts at that frame's `now`, 66697, 7 ms after the fade
     /// ends. Frame 1577's reveal is 11 ms after the fade's end, where marie starts the segment, not 11 ms after the
-    /// frame's clock; frame 1576, before the segment, keeps the clock's reveal time.
+    /// frame's clock. Frame 1576 latched the segment's start and draws none of its glyphs: its reveal is the fade's end,
+    /// not its clock's 47,310 where marie is 10 ms into the segment (window-fade-17 run d: glyph 34 at a 0x32).
     #[test]
     fn a_segment_after_a_window_show_reveals_from_the_fades_end() {
         let pc = write(
@@ -2881,7 +2893,7 @@ mod tests {
         );
         let PcRun { frames, .. } = read_pc(&pc).unwrap_or_default();
         let reveals: Vec<Option<i64>> = frames.iter().map(|frame| frame.reveal_us).collect();
-        assert_eq!(reveals[2..], [Some(127_289_795_000), Some(127_289_796_000)]);
+        assert_eq!(reveals[2..], [Some(127_289_785_000), Some(127_289_796_000)]);
     }
 
     /// The page at 52.4 s (window-fade-11 run 1, frames 1796-1798): frame 1797 stalls on the page's glyph uploads and
@@ -2902,6 +2914,11 @@ mod tests {
         );
         let PcRun { frames, calls, .. } = read_pc(&pc).unwrap_or_default();
         assert_eq!(calls[0].us, 127_296_531_000);
+        assert_eq!(
+            frames[1].reveal_us,
+            Some(127_296_531_000),
+            "the frame that latched the start is at the segment's start"
+        );
         assert_eq!(frames[2].reveal_us, Some(127_296_605_000));
     }
 
