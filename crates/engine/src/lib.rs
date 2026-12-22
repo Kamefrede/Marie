@@ -19,7 +19,7 @@ use format::exec::Exec;
 use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
 use message_window::MessageWindow;
-use natives::{Command, Natives, Wait};
+use natives::{Command, LayerSource, Natives, Wait};
 use scene::{AREA_HEIGHT, AREA_TOP, Content, Crossfade, Ease, Layer, Mask, Micros, Scene, Tween};
 use title_screen::{Logo, Sweep, TitleScreen};
 use trace::{Event, Sink};
@@ -1874,7 +1874,7 @@ impl<'a> Engine<'a> {
                 }
                 Command::Movie { src } => pictures.picture(src),
                 Command::Layer { src: Some(src), .. } => {
-                    story_source(src, 0, pictures).map(|_| None)
+                    layer_source(src, None, 0, pictures).map(|_| None)
                 }
                 Command::Char {
                     name,
@@ -2179,7 +2179,10 @@ impl<'a> Engine<'a> {
             self.slide_chara(at, position.map(|[x, _]| x), *ms, ease, time);
             return true;
         }
-        let shown = match src.as_deref().map(|src| story_source(src, time, pictures)) {
+        let source = src
+            .as_ref()
+            .map(|src| layer_source(src, self.chara_filter, time, pictures));
+        let shown = match source {
             Some(Ok(Some(shown))) => Some(shown),
             Some(Ok(None)) => return false,
             Some(Err(error)) => {
@@ -2946,6 +2949,29 @@ enum Shown {
     Flat(Layer),
     /// The SVG and the archive paths of the sounds it plays when it shows.
     Svg(StorySvg, Vec<String>),
+}
+
+/// What a `<layer>`'s source shows: a story picture, or a character's picture in the characters' `filter`, which the
+/// PC hands the layer with it (`0x6596a1`-`0x65978e`).
+fn layer_source(
+    src: &LayerSource,
+    filter: Option<gfx::Filter>,
+    time: Micros,
+    pictures: &mut impl Pictures,
+) -> Result<Option<Shown>, String> {
+    match src {
+        LayerSource::Picture(src) => story_source(src, time, pictures),
+        LayerSource::Chara {
+            name, dress: None, ..
+        } => Err(format!("character {name}: no dress yet")),
+        LayerSource::Chara {
+            name,
+            expression,
+            dress: Some(dress),
+        } => Ok(pictures
+            .chara(name, dress, expression)?
+            .map(|layer| Shown::Flat(Layer { filter, ..layer }))),
+    }
 }
 
 /// Story picture `src` once it and every picture it names are resident; an SVG one starts its clock at `time`.

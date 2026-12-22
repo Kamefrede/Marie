@@ -5,10 +5,10 @@
 //! Strings and lists carry a `u32` length, options a `0`/`1` byte. The screen is kept as the scene commands that build
 //! it, so a load asks the platform for its pictures by name like the script does.
 
-use natives::{ChoiceOption, Command, Curve, Record};
+use natives::{ChoiceOption, Command, Curve, LayerSource, Record};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
@@ -173,6 +173,25 @@ impl Writer {
         }
     }
 
+    fn layer_source(&mut self, src: &LayerSource) {
+        match src {
+            LayerSource::Picture(src) => {
+                self.0.push(0);
+                self.str(src);
+            }
+            LayerSource::Chara {
+                name,
+                expression,
+                dress,
+            } => {
+                self.0.push(1);
+                self.str(name);
+                self.str(expression);
+                self.option(dress.as_deref(), Self::str);
+            }
+        }
+    }
+
     fn option<T: ?Sized>(&mut self, value: Option<&T>, write: impl FnOnce(&mut Self, &T)) {
         self.0.push(u8::from(value.is_some()));
         if let Some(value) = value {
@@ -209,7 +228,7 @@ impl Writer {
                 self.0.push(1);
                 self.option(parent.as_deref(), Self::str);
                 self.str(id);
-                self.option(src.as_deref(), Self::str);
+                self.option(src.as_ref(), Self::layer_source);
                 for point in [position, center] {
                     self.option(point.as_ref(), |out, [x, y]| {
                         out.f32(*x);
@@ -398,6 +417,19 @@ impl<'a> Reader<'a> {
             .collect()
     }
 
+    fn layer_source(&mut self) -> Result<LayerSource, String> {
+        let tag = self.take(1)?[0];
+        Ok(match tag {
+            0 => LayerSource::Picture(self.str()?),
+            1 => LayerSource::Chara {
+                name: self.str()?,
+                expression: self.str()?,
+                dress: self.option(Self::str)?,
+            },
+            other => return Err(format!("layer source tag {other}")),
+        })
+    }
+
     fn option<T>(
         &mut self,
         read: impl FnOnce(&mut Self) -> Result<T, String>,
@@ -421,7 +453,7 @@ impl<'a> Reader<'a> {
             1 => Command::Layer {
                 parent: self.option(Self::str)?,
                 id: self.str()?,
-                src: self.option(Self::str)?,
+                src: self.option(Self::layer_source)?,
                 position: self.option(Self::point)?,
                 center: self.option(Self::point)?,
                 scale: self.option(Self::f32)?,

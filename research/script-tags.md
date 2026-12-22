@@ -17,7 +17,7 @@ not what the value does, unless the column says so.
 | 3 | `layercamera` off centre (zoom, position, rotate, opacity, accel, src) | 101 | dispatch `0x6591f3`; `zoom` `0x6578aa` | drawn: zoom, position (layer-camera-2), rotate (layer-camera-4, counter-clockwise by degrees); `opacity`, `src` dropped as the PC drops them | curve of accel 1, 2 unfitted | 12 |
 | 4 | `sound fade-time` with an `s` suffix (`1s`, `2s`, `3s`) | 8 of 27 | `0x626503` through `0x655dd0`, the seconds reader `<wait>` uses | fixed (script-fixes): read through the same seconds reader | none now | 84 |
 | 5 | `cg wipe` (`circle1`, `circle2`, `shade`) | 3 | `0x64e66a`, inside the `<cg>` time reader `0x64e610` | silently ignored | an even fade where the PC wipes | 85 |
-| 6 | `layer char-src` | 10 | `0x659dd5`, `0x659f14` (layer handler) | counted, layer drawn without it | a character drawn as a story layer is missing | 86 |
+| 6 | `layer char-src` | 10 | `0x659dd5`, `0x659f14` (layer handler), `0x6594f0` | fixed (script-fixes-21): the character's picture, as `<char>` shows it, on the story layer; the dress kept as the record's | none now | 86 |
 | 7 | `layer mask-src` | 3 | `0x659519`, `0x659827`, `0x659b23` | counted, the layer fades evenly | an even fade where the PC masks | 86 |
 | 8 | `layer accel=1` | 48 of 221 `accel` (173 are `-1`) | `0x6577b9`, `0x65d9ca` | fixed (script-fixes-2): easeInSine, the transition the accel reader `0x6577b0` maps 1 to (id 0x1f in the name table `0x51cbf0`) | none now | 87 |
 | 9 | `se loop=true` | 1 | `0x6264e5` in the play call `0x6264c0` the `<se>` handler uses | silently ignored | an effect plays once where the PC loops it | 88 |
@@ -95,7 +95,7 @@ switch read (`0x64af30`) unless marked.
 | `<layer rotate>` | 54 | 30 | 30 | - | taken since layer-camera-4 | 13 |
 | message 190 (blur only) | 29 | 13 | 12 | filter `blur…` | a picture drawn sharp where the PC blurs it | 82 |
 | `<scene>` | 13 | 13 | 9 | - | unknown (row 90) | 90 |
-| `<layer char-src>` | 10 | 4 | 3 | - | a character drawn as a story layer is missing | 86 |
+| `<layer char-src>` | 10 | 4 | 3 | - | taken since script-fixes-21 | 86 |
 | messages 158-162 | 6 each | 4 | 4 | 158 a two-letter character id, 159 and 160 1-3, 161 500-2000 (ms), 162 none | unknown, sent as a set of five | 94 |
 | messages 104, 105 | 4, 2 | 2, 1 | 2, 1 | 104 `a3` 0/1, 105 `a3` 0/15 | unknown | 95 |
 | `<sound loop>` | 4 | 4 | 4 | - | none: marie loops every track as the PC (row 44) | - |

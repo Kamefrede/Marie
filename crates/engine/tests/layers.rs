@@ -393,3 +393,19 @@ fn a_layerclear_with_a_time_fades_the_layer_out_as_a_charclear_does() {
     assert_eq!(after.passes.len(), 1);
     assert_eq!(textures(&after), [(FROWN, 10.0, 1.0)]);
 }
+
+/// `<layer char-src>` draws the picture a `<char>` shows for the character, expression and dress it names, placed as
+/// a story layer, and keeps the dress as the character's: a later `<char>` without `dr` wears it (`0x6594f0`,
+/// `0x659630`).
+#[test]
+fn a_layer_char_src_draws_the_character_and_keeps_its_dress() {
+    let exec = exec(&[
+        "<layer id='a' char-src='a smile d' position='50,0'>",
+        "<char na='a' ex='frown' pl='c' tm='0'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    let after = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(engine.missing, []);
+    assert_eq!(textures(&after), [(SMILE, 70.0, 1.0), (FROWN, 10.0, 1.0)]);
+}

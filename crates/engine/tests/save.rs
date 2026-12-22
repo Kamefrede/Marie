@@ -634,3 +634,46 @@ fn a_layerclear_by_id_takes_off_that_layer_alone_and_a_load_keeps_it_off() {
     }
     assert_eq!(pictures(&loaded), kept);
 }
+
+/// A story layer showing a character through `<layer char-src>` comes back after a load, in the dress it named.
+#[test]
+fn a_load_keeps_a_layer_char_src() {
+    let exec = script(&[
+        "<msgframe src='novel'>",
+        "<layer id='a' char-src='a smile d' position='50,0'>",
+        "<wait time='1'>",
+    ]);
+    let pictures = |engine: &Engine<'_>| -> Vec<(TextureId, f32)> {
+        engine
+            .scene
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.content {
+                Content::Picture(tiles) => Some((tiles[0].texture, layer.offset[0].round())),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if !pictures(&engine).is_empty()
+            && let Ok(save) = engine.save()
+        {
+            break save;
+        }
+        assert!(engine.frame < 30, "no save with the layer shown");
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    let kept = [(TextureId(2), 10.0 + 60.0)];
+    assert_eq!(pictures(&engine), kept);
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let bytes = save.to_bytes().unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Fixed)
+        .unwrap();
+    for _ in 0..LOAD_FADE_FRAMES {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_eq!(pictures(&loaded), kept);
+}

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use format::svg::{self, Picture};
 use format::tf::Transform;
-use natives::Command;
+use natives::{Command, LayerSource};
 use res::picture::{self, Kind};
 
 /// What a command asks for: `(kind, name)`. Characters are `name/dress/expression`.
@@ -22,15 +22,33 @@ pub fn requests(command: &Command) -> Vec<(&'static str, String)> {
             asked
         }
         Command::Movie { src } => vec![("movie", src.clone())],
-        Command::Layer { src: Some(src), .. } => vec![("layer", src.clone())],
+        Command::Layer {
+            src: Some(LayerSource::Picture(src)),
+            ..
+        } => vec![("layer", src.clone())],
         Command::Char {
             name,
             dress: Some(dress),
             expression,
             ..
+        }
+        | Command::Layer {
+            src:
+                Some(LayerSource::Chara {
+                    name,
+                    expression,
+                    dress: Some(dress),
+                }),
+            ..
         } => vec![("char", format!("{name}/{dress}/{expression}"))],
         Command::Char {
             name, dress: None, ..
+        }
+        | Command::Layer {
+            src: Some(LayerSource::Chara {
+                name, dress: None, ..
+            }),
+            ..
         } => vec![("char without a dress", name.clone())],
         Command::Voice { name } => vec![("voice", name.clone())],
         Command::Se { src, .. } => vec![("se", src.clone())],

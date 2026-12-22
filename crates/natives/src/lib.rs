@@ -162,7 +162,7 @@ pub enum Command {
     Layer {
         parent: Option<String>,
         id: String,
-        src: Option<String>,
+        src: Option<LayerSource>,
         position: Option<[f32; 2]>,
         center: Option<[f32; 2]>,
         scale: Option<f32>,
@@ -263,6 +263,19 @@ pub enum Command {
     Effect { src: String },
 }
 
+/// The picture a `<layer>` takes. The PC's handler (`0x659db0`) reads `src` first and `char-src` only without one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayerSource {
+    Picture(String),
+    /// `char-src`: the picture a `<char>` shows for character `name` in `expression` and `dress` (none: no dress yet),
+    /// in the characters' filter (`0x6594f0`).
+    Chara {
+        name: String,
+        expression: String,
+        dress: Option<String>,
+    },
+}
+
 /// A camera tween's curve by its `accel` (`0x6577b0`).
 ///
 /// -1 is the PC's curve 0x20, the `<layer>` pan measured as easeOutSine; 1 (0x1f) and 2 (0x21) are **assumed**
@@ -310,8 +323,8 @@ pub struct Record {
     /// The character's own slot, by page x: the last a `<char pl>` or message 162 put it in (`0x65c9a0` sets the
     /// record's `+0x14`). A `<char>` without `pl` goes back to it (`0x65c6c0`); none: the record's centre (-1).
     pub slot: Option<i16>,
-    /// The last dress a `<char dr>` named (`0x65c880` sets `+0xc` only from a dress that is not empty). A `<char>`
-    /// without `dr` wears it (`0x6517cc`, `0x6596de`).
+    /// The last dress a `<char dr>` or `<layer char-src>` named (`0x65c880` sets `+0xc` only from a dress that is not
+    /// empty). A `<char>` without `dr` wears it (`0x6517cc`, `0x6596de`).
     pub dress: Option<String>,
 }
 
@@ -887,9 +900,9 @@ impl<'a> Natives<'a> {
     }
 
     fn layer(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
-        const TAKEN: [&str; 10] = [
-            "parent", "id", "src", "position", "center", "scale", "rotate", "opacity", "time",
-            "accel",
+        const TAKEN: [&str; 11] = [
+            "parent", "id", "src", "char-src", "position", "center", "scale", "rotate", "opacity",
+            "time", "accel",
         ];
         if tag::attr(attrs, "parent") == Some("back") {
             self.movie_layer(attrs, sink);
@@ -905,6 +918,7 @@ impl<'a> Natives<'a> {
             }
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
+        let src = self.layer_source(attrs, sink);
         let accel = match tag::attr(attrs, "accel").map(str::trim) {
             None => 0,
             Some("-1") => -1,
@@ -917,9 +931,7 @@ impl<'a> Natives<'a> {
         self.commands.push(Command::Layer {
             parent: tag::attr(attrs, "parent").map(str::to_owned),
             id: id.to_owned(),
-            src: tag::attr(attrs, "src")
-                .filter(|src| !src.is_empty())
-                .map(str::to_owned),
+            src,
             position: tag::attr(attrs, "position").and_then(tag::point),
             center: tag::attr(attrs, "center").and_then(tag::point),
             scale: number("scale"),
@@ -930,6 +942,35 @@ impl<'a> Natives<'a> {
             ms: tag::attr(attrs, "time").map_or(0, tag::seconds),
             accel,
         });
+    }
+
+    /// A `<layer>`'s `src`, else its `char-src`: up to three words, name, expression and dress (`0x649660`), the
+    /// dress kept as the character's record's when not empty (`0x65c880`) and the record's taken without one
+    /// (`0x65c7e0`). The PC takes the record's expression without one too (`0x65c800`); marie keeps none, and every
+    /// script string names one.
+    fn layer_source(
+        &mut self,
+        attrs: &[(&str, &str)],
+        sink: &mut impl Sink,
+    ) -> Option<LayerSource> {
+        let attr = |key| tag::attr(attrs, key).filter(|value| !value.is_empty());
+        if let Some(src) = attr("src") {
+            return Some(LayerSource::Picture(src.to_owned()));
+        }
+        let mut words = attr("char-src")?.split_whitespace();
+        let (Some(name), Some(expression)) = (words.next(), words.next()) else {
+            self.count(
+                Unknown::Tag("layer char-src without an expression".to_owned()),
+                sink,
+            );
+            return None;
+        };
+        let dress = self.dress(name, words.next());
+        Some(LayerSource::Chara {
+            name: name.to_owned(),
+            expression: expression.to_owned(),
+            dress,
+        })
     }
 
     /// Messages 230, 231 and 232: a tag named, given an attribute, and run.
