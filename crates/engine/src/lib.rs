@@ -910,6 +910,10 @@ pub struct Engine<'a> {
     returned: bool,
     /// A return to the title whose wipe to black is running: its end hides the window and holds the black.
     returning: bool,
+    /// Auto mode, from the menu's Auto: each page wait turns by itself (research/screens.md, "Auto's wait").
+    pub auto: bool,
+    /// When play mode's last page wait started: auto's clock.
+    page_wait_at: Micros,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
 }
@@ -1280,6 +1284,8 @@ impl<'a> Engine<'a> {
             menu_layers: (0, 0),
             returned: false,
             returning: false,
+            auto: false,
+            page_wait_at: 0,
             times: StepTimes::default(),
         })
     }
@@ -1372,6 +1378,11 @@ impl<'a> Engine<'a> {
             if let Some(sound) = menu.input(frame_time(self.frame), input) {
                 self.play(Audio::System(sound), sink);
             }
+            return Ok(());
+        }
+        if input == Input::Cancel && self.auto {
+            self.auto = false;
+            self.play(Audio::System(SystemSe::Cancel), sink);
             return Ok(());
         }
         if matches!(input, Input::Menu | Input::Cancel) {
@@ -1534,6 +1545,7 @@ impl<'a> Engine<'a> {
                 self.resume_at = Some(first_frame_at(end + RETURN_HOLD));
             }
         }
+        self.turn_auto(time);
         let due = self.resume_at.is_none_or(|at| self.frame >= at);
         let waiting = self.choice().is_some()
             || self.choice_screen.closing(self.frame).is_some()
@@ -1705,6 +1717,19 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// Turns the page as a click does once auto's wait from the page wait has run: `15 ms` a letter of the segment
+    /// plus `10 * (3 * (100 - speed) + 100)` ms (screens-12). The voice's end is not yet waited for.
+    fn turn_auto(&mut self, time: Micros) {
+        if !self.auto || !self.at_page_wait() || self.menu.is_some() || self.yes_no.is_some() {
+            return;
+        }
+        let letters = Micros::try_from(self.reveal_to - self.reveal_from).unwrap_or(Micros::MAX);
+        let wait_ms = (15 * letters).saturating_add(10 * (3 * (100 - AUTO_SPEED) + 100));
+        if time >= self.page_wait_at.saturating_add(wait_ms * 1000) {
+            self.advance();
+        }
+    }
+
     /// Whether the menu may open: at a page wait whose segment shows whole, with no screen over it and the script's
     /// menu lock off (research/screens.md, "What moves under the menu"). A timed wait, a typing page, a movie and a
     /// choice refuse it.
@@ -1727,6 +1752,12 @@ impl<'a> Engine<'a> {
             return;
         };
         self.menu = None;
+        if matches!(
+            command,
+            Some(menu::Command::Save | menu::Command::Load | menu::Command::Config)
+        ) {
+            self.auto = false;
+        }
         match command {
             None => {}
             Some(menu::Command::Title) => {
@@ -1739,6 +1770,12 @@ impl<'a> Engine<'a> {
             }
             Some(menu::Command::Load) => {
                 self.file = Some((FileScreen::new(file_screen::Mode::Load, time), Some(0)));
+            }
+            // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
+            // is assumed, as `0x662600` is unread.
+            Some(menu::Command::Auto) => {
+                self.auto = true;
+                self.advance();
             }
             Some(command) => self
                 .missing
@@ -1942,6 +1979,7 @@ impl<'a> Engine<'a> {
             // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
             Stop::Wait(Wait::Key) if self.mode == Mode::Play => {
                 self.reader_wait = ReaderWait::Advance;
+                self.page_wait_at = frame_time(self.frame);
             }
             Stop::Wait(Wait::Key) => {
                 self.reader_wait = ReaderWait::Reveal;
@@ -1973,6 +2011,8 @@ impl<'a> Engine<'a> {
     /// before the title.
     fn end_scenario(&mut self) -> Result<(), String> {
         self.returned = true;
+        // Assumed: the title's reset leaves auto off.
+        self.auto = false;
         self.natives.result = return_to_title(&mut self.vm, self.exec)?;
         self.natives.restore(natives::State {
             track: 0,
@@ -3564,6 +3604,9 @@ fn clear_frame() -> Command {
 /// From a return's wipe end to the title's open: the window's 300 ms hide, the 0.5 s effect over it and 1 s of black
 /// (screens-15: 32464 to 34339 ms under Wine, 1875 ms).
 const RETURN_HOLD: Micros = 1_800_000;
+
+/// Auto's speed, Config's `AutoSpeed` default (screens-12), until Config is built.
+const AUTO_SPEED: Micros = 50;
 
 /// The PC's whole `clear` (`0x64e250`) but its `<msgframe>`, which the return runs once its wipe ends, as the return to the title runs it, but for its `<soundstop>`: message
 /// 1000's music fade has already handed the channel's handle to the player and zeroed it (`0x627850`), so that

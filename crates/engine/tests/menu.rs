@@ -11,7 +11,7 @@ const SEND_MESSAGE: u8 = 0;
 const FRAME_TEXTURE: u32 = 50;
 const SAVE_FOCUS_TEXTURE: u32 = 51;
 
-/// A made-up bar of two buttons with the PC's shape: a focused button draws its `_o` picture, which pulses.
+/// A made-up bar of two focusable buttons and Auto with the PC's shape: a focused button draws its `_o` picture, which pulses.
 const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <image id='frame' x='0' y='0' width='1282' height='79' xlink:href='./frame.png' opacity='1'/>
     <defs>
@@ -25,6 +25,7 @@ const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <ui:button tabstop='true' id='save_btn' x='171' y='0' width='65' height='77' off='#save_normal' off_focus='#save_focus'/></g>
     <g id='title'><g id='title_normal'/><g id='title_focus'><use xlink:href='#title_o'/></g>
     <ui:button tabstop='true' id='title_btn' x='1031' y='0' width='76' height='77' off='#title_normal' off_focus='#title_focus'/></g>
+    <ui:button tabstop='' id='auto_btn' x='458' y='0' width='65' height='77'/>
     <ui:button tabstop='' id='close_btn' x='0' y='77' width='1280' height='643'/>
     </g></svg>";
 
@@ -434,4 +435,66 @@ fn a_box_still_asks_after_a_load() {
     let save = engine.save().unwrap();
     engine.load(save, &mut Menu).unwrap();
     assert_eq!(engine.translation, b"key,text");
+}
+
+/// Auto's wait for a segment of no letters at speed 50: `10 * (3 * 50 + 100)` ms, in 30 fps frames.
+const AUTO_FRAMES: u32 = 75;
+
+fn auto_on(exec: &Exec) -> Engine<'_> {
+    let mut engine = at_page_wait(exec);
+    input(&mut engine, Input::Menu);
+    steps(&mut engine, 1);
+    assert_eq!(
+        input(&mut engine, Input::Tap { x: 390.0, y: 30.0 }),
+        NONE,
+        "Auto closes the menu silently"
+    );
+    steps(&mut engine, CLOSE_FRAMES);
+    assert!(engine.menu.is_none() && engine.auto);
+    engine
+}
+
+#[test]
+fn auto_turns_the_page_once_its_wait_from_the_page_wait_has_run() {
+    let exec = exec();
+    let mut engine = auto_on(&exec);
+    steps(&mut engine, 3);
+    assert_eq!(
+        engine.page,
+        [7, 8],
+        "turning auto on at a page wait turns it at once"
+    );
+    steps(&mut engine, AUTO_FRAMES - 6);
+    assert!(
+        engine.end.is_none(),
+        "the second page waits out auto's wait"
+    );
+    steps(&mut engine, 8);
+    assert!(
+        engine.end.is_some(),
+        "auto turns the second page: the script ends"
+    );
+    assert!(engine.auto, "auto stays on to the script's end");
+}
+
+#[test]
+fn escape_turns_auto_off_with_cancel_and_opens_no_menu() {
+    let exec = exec();
+    let mut engine = auto_on(&exec);
+    steps(&mut engine, 3);
+    assert_eq!(input(&mut engine, Input::Cancel), system(SystemSe::Cancel));
+    assert!(!engine.auto && engine.menu.is_none());
+    steps(&mut engine, 3 * AUTO_FRAMES);
+    assert!(engine.end.is_none(), "the second page waits for a click");
+}
+
+#[test]
+fn a_click_under_auto_turns_the_page_and_leaves_auto_on() {
+    let exec = exec();
+    let mut engine = auto_on(&exec);
+    steps(&mut engine, 3);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 3);
+    assert!(engine.end.is_some(), "the click turned the second page");
+    assert!(engine.auto);
 }
