@@ -1192,6 +1192,24 @@ mod tests {
         assert!(file.slide(1_300_000).abs() < f32::EPSILON);
     }
 
+    /// A click inside a slide is taken: the next page shows and its slide starts again from a whole width
+    /// (files-17 run 1: next at 46540 ms, next again at 46695, page 3's files read and a new pair of tweens).
+    #[test]
+    fn a_click_inside_a_slide_turns_again_from_a_whole_width() {
+        let mut file = screen(Mode::Load);
+        let mut pictures = Svg::default();
+        let (_, page) = file.input(0, Input::PageNext);
+        file.show(0, page.unwrap(), Vec::new(), &mut pictures);
+        assert!(file.slide(155_000) > 0.0, "the first slide still runs");
+        let (_, page) = file.input(155_000, Input::PageNext);
+        assert_eq!(page, Some(2), "taken");
+        file.show(155_000, 2, Vec::new(), &mut pictures);
+        assert!(
+            (file.slide(155_000) - SLIDE_FROM).abs() < 1e-3,
+            "from a whole width"
+        );
+    }
+
     /// Slot numbers on every slot, a date on the filled one, a mark on the unreadable one.
     #[test]
     fn the_slots_say_their_number_and_date() {
