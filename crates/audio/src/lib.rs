@@ -53,9 +53,7 @@ pub fn millis_frames(ms: u32, rate: u32) -> u32 {
 
 /// Converts a script `fade-time` to output frames.
 ///
-/// **Assumption**: the unit is seconds and the ramp is linear in gain. Neither is read from the PC engine yet: the
-/// UTF-16 `fade-time` string at file offset 0x365280 in `malie_fabula.exe` has not been followed to its use. Seconds
-/// fits the one call seen in the PC boot trace (`volume=0.3 fade-time=5`).
+/// **Assumption**: the unit is seconds. The PC's `volume=0.3 fade-time=5` ran 5,000 engine ms (sound-volume run 1).
 #[must_use]
 pub fn fade_frames(fade_time: f32, rate: u32) -> u32 {
     let frames = (f64::from(fade_time.max(0.0)) * f64::from(rate)).round();
@@ -69,23 +67,53 @@ pub fn fade_frames(fade_time: f32, rate: u32) -> u32 {
     frames
 }
 
-/// The gain of the PC's sound volume `volume` (0-100): `malie_fabula.exe` `0x535a40` and `0x696c50` hand `DirectSound`
-/// `-0.4 * (100 - volume)^2` hundredths of a dB, and silence at 0.
+/// The gain of the PC's sound volume `volume` (0-100).
+///
+/// `malie_fabula.exe` `0x535a40` and `0x696c50` hand `DirectSound` `-0.4 * (100 - volume)^2` hundredths of a dB, and
+/// silence at 0. The PC's volume is an integer; a fade here passes the fractions between.
 #[must_use]
-pub fn pc_gain(volume: u32) -> f32 {
-    let volume = volume.min(100);
-    if volume == 0 {
+pub fn pc_gain(volume: f32) -> f32 {
+    let volume = volume.clamp(0.0, 100.0);
+    if volume == 0.0 {
         return 0.0;
     }
-    let attenuation = f64::from(100 - volume).powi(2);
-    // The cast loses nothing a 16-bit sample can hear.
-    #[expect(clippy::cast_possible_truncation, reason = "a gain in 0..=1")]
-    let gain = 10_f64.powf(-attenuation * 0.4 / 2000.0) as f32;
-    gain
+    let attenuation = (100.0 - volume).powi(2);
+    10_f32.powf(-attenuation * 0.4 / 2000.0)
 }
 
-/// The PC's `SystemSE` volume, `malie.ini` `[SOUNDDEFAULTVOLUME]`'s default for the system sounds' kind 3.
-pub const SYSTEM_SE_VOLUME: u32 = 40;
+/// The kind volumes (0-100) a channel's play volume is scaled by before [`pc_gain`]: the PC's
+/// `v = play volume * kind volume / 100` (`0x64a7d0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Volumes {
+    pub bgm: f32,
+    pub se: f32,
+    pub voice: f32,
+    pub system_voice: f32,
+    /// The one-shots'.
+    pub system_se: f32,
+}
+
+impl Volumes {
+    /// The PC's on a fresh install, measured on the running PC (sound-volume run 1): BGM 45, SE 70, voice 72 (voice 90
+    /// times a character's 80). System SE 40 is read from the exe only. The system voice's is not measured: it takes
+    /// the voice's.
+    pub const PC: Self = Self {
+        bgm: 45.0,
+        se: 70.0,
+        voice: 72.0,
+        system_voice: 72.0,
+        system_se: 40.0,
+    };
+
+    /// Every kind at 100: a channel at play volume 1 passes its samples through.
+    pub const FULL: Self = Self {
+        bgm: 100.0,
+        se: 100.0,
+        voice: 100.0,
+        system_voice: 100.0,
+        system_se: 100.0,
+    };
+}
 
 /// A short sound decoded whole, for the one-shot pool.
 #[derive(Debug)]
@@ -205,6 +233,7 @@ struct Shared {
     /// Per channel: output frames where it was open and empty.
     starved: [AtomicU64; 4],
     clips: Box<[Clip]>,
+    /// The one-shots' gain: system SE at play volume 100.
     clip_gain: f32,
     /// Clip indices to start, single-producer, single-consumer like a lane's ring.
     shots: [AtomicUsize; SHOT_QUEUE],
@@ -212,24 +241,29 @@ struct Shared {
     shot_tail: AtomicUsize,
 }
 
-/// Makes a mixer and the feeder that fills it, with `clips` for [`Feeder::one_shot`] played at `clip_gain`. Each may
+/// Makes a mixer and the feeder that fills it, with `clips` for [`Feeder::one_shot`] and the kind `volumes`. Each may
 /// live on its own thread: they share no lock, and neither allocates after this call.
 #[must_use]
-pub fn mixer(rate: u32, clips: Vec<Clip>, clip_gain: f32) -> (Feeder, Mixer) {
+pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
     let shared = Arc::new(Shared {
         rate,
         lanes: [Lane::new(), Lane::new(), Lane::new(), Lane::new()],
         underruns: AtomicU64::new(0),
         starved: [const { AtomicU64::new(0) }; 4],
         clips: clips.into_boxed_slice(),
-        clip_gain,
+        clip_gain: pc_gain(volumes.system_se),
         shots: [const { AtomicUsize::new(0) }; SHOT_QUEUE],
         shot_head: AtomicUsize::new(0),
         shot_tail: AtomicUsize::new(0),
     });
     let mixer = Mixer {
         shared: Arc::clone(&shared),
-        tracks: [Track::new(), Track::new(), Track::new(), Track::new()],
+        tracks: [
+            Track::new(volumes.bgm),
+            Track::new(volumes.se),
+            Track::new(volumes.voice),
+            Track::new(volumes.system_voice),
+        ],
         voices: [None; ONE_SHOT_LANES],
         shots_started: 0,
     };
@@ -350,7 +384,8 @@ impl Feeder {
         !self.lane(channel).open.load(Ordering::Relaxed)
     }
 
-    /// Moves `channel`'s volume to `volume` (linear, 1 = full) over `frames` output frames, in a straight line.
+    /// Moves `channel`'s play volume to `volume` (1 = the PC's 100) over `frames` output frames, in a straight line.
+    /// The gain follows [`pc_gain`] of play volume times the channel's kind volume.
     pub fn fade(&mut self, channel: Channel, volume: f32, frames: u32) {
         let lane = self.lane(channel);
         lane.fade_sequence.fetch_add(1, Ordering::Relaxed);
@@ -445,23 +480,30 @@ struct Track {
     fade_sequence: u32,
     /// Frames mixed since the track started.
     position: u64,
-    gain: f32,
+    /// The kind volume, 0-100.
+    kind: f32,
+    /// The play volume, 1 = the PC's 100.
+    play: f32,
     target: f32,
-    /// Gain added per frame while `fade_left` frames of a fade remain.
+    /// Play volume added per frame while `fade_left` frames of a fade remain.
     step: f32,
     fade_left: u32,
+    /// The gain of `play` on the PC's curve.
+    gain: f32,
 }
 
 impl Track {
-    const fn new() -> Self {
+    fn new(kind: f32) -> Self {
         Self {
             generation: 0,
             fade_sequence: 0,
             position: 0,
-            gain: 1.0,
+            kind,
+            play: 1.0,
             target: 1.0,
             step: 0.0,
             fade_left: 0,
+            gain: pc_gain(kind),
         }
     }
 
@@ -481,25 +523,45 @@ impl Track {
         self.target = target;
         self.fade_left = frames;
         if frames == 0 {
-            self.gain = target;
+            self.play = target;
+            self.gain = pc_gain(self.play * self.kind);
             return;
         }
         // Lossy only past 2^24 frames (six minutes), where a step's rounding is inaudible.
         #[expect(clippy::cast_precision_loss, reason = "see above")]
         let frames = frames as f32;
-        self.step = (target - self.gain) / frames;
+        self.step = (target - self.play) / frames;
     }
 
-    fn step_gain(&mut self) {
+    /// The frames up to the gain's next corner, at most `frames`: the curve is computed at a grain's end and at a
+    /// fade's end, and the gain moves in a straight line between.
+    fn segment(&self, frames: usize) -> usize {
         if self.fade_left == 0 {
-            return;
+            return frames;
         }
-        self.fade_left -= 1;
-        self.gain = if self.fade_left == 0 {
+        frames.min(usize::try_from(self.fade_left).unwrap_or(usize::MAX))
+    }
+
+    /// Moves play volume `frames` along the fade, at most [`Self::segment`]'s, and returns the gain added per frame
+    /// to reach the curve at the end.
+    fn advance(&mut self, frames: usize) -> f32 {
+        if self.fade_left == 0 || frames == 0 {
+            return 0.0;
+        }
+        self.fade_left = self
+            .fade_left
+            .saturating_sub(u32::try_from(frames).unwrap_or(u32::MAX));
+        // Lossy only past 2^24 frames, see `sync_fade`.
+        #[expect(clippy::cast_precision_loss, reason = "see above")]
+        let length = frames as f32;
+        self.play = if self.fade_left == 0 {
             self.target
         } else {
-            self.gain + self.step
+            self.step.mul_add(length, self.play)
         };
+        let from = self.gain;
+        self.gain = pc_gain(self.play * self.kind);
+        (self.gain - from) / length
     }
 }
 
@@ -631,8 +693,11 @@ fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mu
     };
     track.sync_fade(lane);
     if lane.held.load(Ordering::Acquire) {
-        for _ in 0..sums.len() {
-            track.step_gain();
+        let mut done = 0;
+        while done < sums.len() {
+            let length = track.segment(sums.len() - done);
+            track.advance(length);
+            done += length;
         }
         lane.head.store(head, Ordering::Release);
         return 0;
@@ -640,21 +705,35 @@ fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mu
     let open = lane.open.load(Ordering::Acquire);
     let tail = lane.tail.load(Ordering::Acquire);
     let mut dry = 0;
-    for (sum, starved) in sums.iter_mut().zip(starved) {
-        track.step_gain();
-        if head == tail {
-            *starved |= open;
-            dry += usize::from(open);
-            continue;
+    let mut done = 0;
+    while done < sums.len() {
+        let length = track.segment(sums.len() - done);
+        let mut gain = track.gain;
+        let step = track.advance(length);
+        let frames = sums[done..done + length]
+            .iter_mut()
+            .zip(&mut starved[done..done + length]);
+        for (index, (sum, starved)) in frames.enumerate() {
+            gain = if index + 1 == length {
+                track.gain
+            } else {
+                gain + step
+            };
+            if head == tail {
+                *starved |= open;
+                dry += usize::from(open);
+                continue;
+            }
+            let packed = lane.slots[head & (RING_FRAMES - 1)].load(Ordering::Relaxed);
+            head = head.wrapping_add(1);
+            #[expect(clippy::cast_possible_truncation, reason = "unpacks two 16-bit halves")]
+            let sides = [packed as u16, (packed >> 16) as u16];
+            for (side, sample) in sum.iter_mut().zip(sides) {
+                *side += scale(sample.cast_signed(), gain);
+            }
+            track.position += 1;
         }
-        let packed = lane.slots[head & (RING_FRAMES - 1)].load(Ordering::Relaxed);
-        head = head.wrapping_add(1);
-        #[expect(clippy::cast_possible_truncation, reason = "unpacks two 16-bit halves")]
-        let sides = [packed as u16, (packed >> 16) as u16];
-        for (side, sample) in sum.iter_mut().zip(sides) {
-            *side += scale(sample.cast_signed(), track.gain);
-        }
-        track.position += 1;
+        done += length;
     }
     lane.head.store(head, Ordering::Release);
     dry
@@ -699,7 +778,7 @@ mod tests {
 
     #[test]
     fn one_channel_at_full_volume_passes_through_exactly() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Voice);
         feeder
             .push(Channel::Voice, STEREO, &[1, -1, 32_767, -32_768, 7, 9])
@@ -712,7 +791,7 @@ mod tests {
 
     #[test]
     fn mono_spreads_to_both_sides() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Se);
         feeder.push(Channel::Se, MONO, &[5, -6]).unwrap();
         feeder.play(Channel::Se);
@@ -721,7 +800,7 @@ mod tests {
 
     #[test]
     fn channels_sum_and_clamp() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         for channel in CHANNELS {
             feeder.start(channel);
         }
@@ -740,19 +819,20 @@ mod tests {
 
     #[test]
     fn volume_scales_and_rounds() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Bgm);
         feeder.fade(Channel::Bgm, 0.5, 0);
         feeder
             .push(Channel::Bgm, STEREO, &[1_000, -1_000, 3, -3])
             .unwrap();
         feeder.play(Channel::Bgm);
-        assert_eq!(mix(&mut mixer, 2), [500, -500, 2, -2]);
+        // Play volume 50 at kind 100: -10 dB.
+        assert_eq!(mix(&mut mixer, 2), [316, -316, 1, -1]);
     }
 
     #[test]
     fn a_fade_out_takes_only_the_frames_it_needs_then_ends_the_channel() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1000; 2]).unwrap();
         feeder.fade_out(Channel::Bgm, 4);
@@ -771,7 +851,7 @@ mod tests {
 
     #[test]
     fn a_fade_out_shorter_than_the_queue_ends_the_channel_at_once() {
-        let (mut feeder, _mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, _mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1000; 8]).unwrap();
         feeder.fade_out(Channel::Bgm, 4);
@@ -782,7 +862,7 @@ mod tests {
 
     #[test]
     fn a_fade_ramps_linearly_and_lands_on_its_target() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[10_000; 6]).unwrap();
         feeder.play(Channel::Bgm);
@@ -798,7 +878,7 @@ mod tests {
 
     #[test]
     fn an_open_channel_that_runs_dry_counts_underruns() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1]).unwrap();
         feeder.play(Channel::Bgm);
@@ -813,7 +893,7 @@ mod tests {
 
     #[test]
     fn start_restarts_and_stop_silences() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Voice);
         feeder.push(Channel::Voice, MONO, &[4, 4, 4]).unwrap();
         feeder.play(Channel::Voice);
@@ -832,7 +912,7 @@ mod tests {
 
     #[test]
     fn a_grain_between_start_and_the_first_push_plays_and_counts_nothing() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Voice);
         assert_eq!(mix(&mut mixer, 512), vec![0; 1024]);
         assert_eq!(mixer.position(Channel::Voice), 0);
@@ -846,7 +926,7 @@ mod tests {
 
     #[test]
     fn a_short_first_packet_waits_for_the_fill_pass_and_counts_nothing() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1; 128]).unwrap();
         assert_eq!(mix(&mut mixer, 512), vec![0; 1024]);
@@ -861,7 +941,7 @@ mod tests {
 
     #[test]
     fn a_file_that_ends_in_its_first_fill_pass_plays() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Se);
         feeder.push(Channel::Se, MONO, &[3]).unwrap();
         feeder.end(Channel::Se);
@@ -871,7 +951,7 @@ mod tests {
 
     #[test]
     fn pcm_at_another_rate_or_layout_is_refused() {
-        let (mut feeder, _mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, _mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         let other = codec::Pcm {
             rate: 48_000,
             channels: 2,
@@ -895,7 +975,7 @@ mod tests {
 
     #[test]
     fn a_restart_counts_only_the_new_file_as_queued() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Voice);
         feeder.push(Channel::Voice, MONO, &[1; 10]).unwrap();
         feeder.stop(Channel::Voice);
@@ -911,7 +991,7 @@ mod tests {
 
     #[test]
     fn the_ring_refuses_what_does_not_fit_and_wraps_around() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         feeder.start(Channel::Bgm);
         let full = vec![1; RING_FRAMES * 2];
         feeder.push(Channel::Bgm, STEREO, &full).unwrap();
@@ -926,7 +1006,7 @@ mod tests {
 
     #[test]
     fn a_feeder_thread_and_a_mixer_thread_pass_every_sample_in_order() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
         let total: i16 = 30_000;
         feeder.start(Channel::Bgm);
         let producer = std::thread::spawn(move || {
@@ -970,7 +1050,7 @@ mod tests {
 
     #[test]
     fn one_shots_overlap_and_cut_no_channel() {
-        let (mut feeder, mut mixer) = mixer(RATE, clips(&[3, 2]), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, clips(&[3, 2]), Volumes::FULL);
         feeder.start(Channel::Se);
         feeder.push(Channel::Se, MONO, &[100; 4]).unwrap();
         feeder.end(Channel::Se);
@@ -986,7 +1066,7 @@ mod tests {
 
     #[test]
     fn a_play_with_every_lane_busy_takes_the_oldest_lane() {
-        let (mut feeder, mut mixer) = mixer(RATE, clips(&[10, 10]), 1.0);
+        let (mut feeder, mut mixer) = mixer(RATE, clips(&[10, 10]), Volumes::FULL);
         feeder.one_shot(1).unwrap();
         mix(&mut mixer, 1);
         for _ in 1..ONE_SHOT_LANES {
@@ -1003,7 +1083,7 @@ mod tests {
     #[test]
     fn one_shots_play_at_the_pool_gain_and_refuse_an_unknown_clip() {
         let loud = Clip::new(MONO, vec![10_000; 2], RATE).unwrap();
-        let (mut feeder, mut mixer) = mixer(RATE, vec![loud], pc_gain(40));
+        let (mut feeder, mut mixer) = mixer(RATE, vec![loud], Volumes::PC);
         assert_eq!(feeder.one_shot(1), Err(Error::Clip(1)));
         feeder.one_shot(0).unwrap();
         assert_eq!(mix(&mut mixer, 1), [1_905, 1_905]);
@@ -1011,10 +1091,40 @@ mod tests {
 
     #[test]
     fn the_pc_volume_curve_is_quadratic_in_decibels() {
-        assert!((pc_gain(40) - 0.190_546).abs() < 1e-6);
-        assert!((pc_gain(70) - 0.660_693).abs() < 1e-6);
-        assert!((pc_gain(100) - 1.0).abs() < f32::EPSILON);
-        assert!(pc_gain(0).abs() < f32::EPSILON);
+        assert!((pc_gain(40.0) - 0.190_546).abs() < 1e-6);
+        assert!((pc_gain(70.0) - 0.660_693).abs() < 1e-6);
+        assert!((pc_gain(100.0) - 1.0).abs() < f32::EPSILON);
+        assert!(pc_gain(0.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn each_kind_plays_at_the_pcs_default_volume() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::PC);
+        let mut heard = Vec::new();
+        for channel in [Channel::Bgm, Channel::Se, Channel::Voice] {
+            feeder.start(channel);
+            feeder.push(channel, MONO, &[10_000]).unwrap();
+            feeder.end(channel);
+            heard.push(mix(&mut mixer, 1)[0]);
+        }
+        // -12.1 dB, -3.6 dB, -3.136 dB: the PC's SetVolume -1210, -360, -313.
+        assert_eq!(heard, [2_483, 6_607, 6_969]);
+    }
+
+    #[test]
+    fn a_fade_moves_play_volume_linearly_and_the_gain_on_the_pcs_curve() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::PC);
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[10_000; 1_000]).unwrap();
+        feeder.play(Channel::Bgm);
+        // `<sound volume='0.3' fade-time=..>`: play volume 100 -> 30.
+        feeder.fade(Channel::Bgm, 0.3, 1_000);
+        let left: Vec<i16> = mix(&mut mixer, 500).into_iter().step_by(2).collect();
+        // Halfway, play volume 65: v = 65 x 45 / 100 = 29.25, -20.02 dB.
+        assert_eq!(left[499], 997);
+        let right: Vec<i16> = mix(&mut mixer, 500).into_iter().step_by(2).collect();
+        // At the end, v = 13.5: -29.92 dB.
+        assert_eq!(right[499], 319);
     }
 
     #[test]

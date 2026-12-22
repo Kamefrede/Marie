@@ -6,8 +6,8 @@ use saves::Save;
 use crate::{Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
-/// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps its last `<sound>`
-/// and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
+/// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
+/// its last file and its play volume where the last fade ends, and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
 /// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
 /// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. A `<shake>`
 /// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
@@ -50,11 +50,25 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             }
             snapped
         }
-        Command::Sound { src: Some(_), .. } => {
-            standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
-            command.clone()
+        Command::Sound { src, volume, .. } => {
+            let mut folded = (src.clone(), *volume);
+            standing.retain(|kept| {
+                let Command::Sound { src, volume, .. } = kept else {
+                    return true;
+                };
+                folded = (
+                    folded.0.take().or_else(|| src.clone()),
+                    folded.1.or(*volume),
+                );
+                false
+            });
+            let (src, volume) = folded;
+            Command::Sound {
+                src,
+                volume,
+                fade: 0.0,
+            }
         }
-        Command::Sound { src: None, .. } => command.clone(),
         Command::MusicStop { .. } => {
             standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
             return;

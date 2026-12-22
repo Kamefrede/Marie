@@ -40,8 +40,7 @@ impl Sound {
             std::fs::metadata(&path).map_err(|error| format!("{path}: {error}"))?;
         }
 
-        let (feeder, mut mixer) =
-            audio::mixer(RATE, Vec::new(), audio::pc_gain(audio::SYSTEM_SE_VOLUME));
+        let (feeder, mut mixer) = audio::mixer(RATE, Vec::new(), audio::Volumes::PC);
         let meter = feeder.meter();
         let (commands, received) = mpsc::channel();
         let mut decoder = Decoder {

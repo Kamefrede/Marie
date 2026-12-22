@@ -792,8 +792,8 @@ impl Shake {
 pub enum Audio {
     /// Sound effect `src` (`se/`) plays once.
     Se { src: String },
-    /// The music track starts `src` (`bgm/`) if given, and its volume moves to `volume` over `fade` (unit not
-    /// settled, see [`Command::Sound`]).
+    /// The music track starts `src` (`bgm/`) if given, and its play volume moves to `volume` over `fade` seconds
+    /// (see [`Command::Sound`]).
     Music {
         src: Option<String>,
         volume: Option<f32>,

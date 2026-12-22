@@ -65,8 +65,7 @@ impl Sound {
             "frame,wav_frame,channel,path,volume,fade_frames,decoded_frames"
         )
         .map_err(|error| error.to_string())?;
-        let (feeder, mixer) =
-            audio::mixer(RATE, Vec::new(), audio::pc_gain(audio::SYSTEM_SE_VOLUME));
+        let (feeder, mixer) = audio::mixer(RATE, Vec::new(), audio::Volumes::PC);
         Ok(Self {
             vfs,
             feeder,

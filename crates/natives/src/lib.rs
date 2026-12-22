@@ -135,10 +135,10 @@ pub enum Command {
     Voice { name: String },
     /// `<se>`: sound effect `src` (`se/<src>.ogg`) plays once.
     Se { src: String },
-    /// `<sound>`: the music track starts playing `src` (`bgm/<src>.ogg`) if given, and its volume moves to `volume`
-    /// (linear, 1 is full) over `fade`. The unit of `fade` (`fade-time`) is not settled: the reference's tag parser has
-    /// not been read, so the script's number is carried as written. Message 140 comes as `<sound>` with its
-    /// ms in seconds.
+    /// `<sound>`: the music track starts playing `src` (`bgm/<src>.ogg`) if given, and its play volume moves to
+    /// `volume` (1 is the PC's 100) over `fade`, in a straight line. `fade` (`fade-time`) is in seconds: the PC's
+    /// `volume=0.3 fade-time=5` ran 5,000 ms (sound-volume run 1). Message 140 comes as `<sound>` with its ms in
+    /// seconds.
     Sound {
         src: Option<String>,
         volume: Option<f32>,

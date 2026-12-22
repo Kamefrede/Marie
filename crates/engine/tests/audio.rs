@@ -41,14 +41,22 @@ impl Sink for Sounds {
 /// `main`: `<se src='s1'>`, `<sound src='b1' volume='0.5' fade-time='2'>`, message 142 with voice `v1`, message 0
 /// (which names voice `v1` in its text) joins the page, a key wait, then the end.
 fn exec() -> Exec {
+    exec_with(
+        "<se src='s1'>",
+        "<sound src='b1' volume='0.5' fade-time='2'>",
+    )
+}
+
+/// [`exec`] with `first` and `second` in place of its `<se>` and `<sound>`.
+fn exec_with(first: &str, second: &str) -> Exec {
     let mut data = Vec::new();
     let mut string = |text: &str| {
         let offset = u8::try_from(data.len()).unwrap();
         data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
         offset
     };
-    let se = string("<se src='s1'>");
-    let sound = string("<sound src='b1' volume='0.5' fade-time='2'>");
+    let se = string(first);
+    let sound = string(second);
     let voice = string("v1");
     let message: Vec<u8> = [0x07, 0x08]
         .into_iter()
@@ -179,4 +187,36 @@ fn messages_140_and_141_start_and_fade_out_music_tracks() {
         ]
     );
     assert!(engine.natives.unknown.is_empty());
+}
+
+/// A save keeps the music's play volume where its fade ends, and a load sets it at once.
+#[test]
+fn a_load_restores_the_musics_play_volume_without_a_fade() {
+    let exec = exec_with("<sound src='b1'>", "<sound volume='0.3' fade-time='5'>");
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        engine
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        assert!(engine.frame < 60, "no key wait reached");
+    };
+
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded.load(save, &mut NoPictures).unwrap();
+    loaded
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+
+    assert!(
+        loaded.audio.contains(&Audio::Music {
+            src: Some("b1".into()),
+            volume: Some(0.3),
+            fade: 0.0,
+        }),
+        "{:?}",
+        loaded.audio
+    );
 }
