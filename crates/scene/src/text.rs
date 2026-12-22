@@ -893,14 +893,11 @@ impl Window {
         };
         display.reserve((self.name_quads.len() + self.quads.len()) * (EDGE.len() + 1));
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
-            let alpha = reveal.alpha(record) * window_alpha;
-            if alpha > 0.0 {
-                let (fill, edge) = colours(self.colour, alpha);
+            if let Some((fill, edge)) = colours(self.colour, reveal.alpha(record) * window_alpha) {
                 push_edged(display, quad, fill, edge, DISPLAY_SCALE);
             }
         }
-        if window_alpha > 0.0 {
-            let (fill, edge) = colours(self.colour, window_alpha);
+        if let Some((fill, edge)) = colours(self.colour, window_alpha) {
             for quad in &self.name_quads {
                 push_edged(display, quad, fill, edge, DISPLAY_SCALE);
             }
@@ -914,15 +911,19 @@ const EDGE_COLOUR: [f32; 3] = [0.0, 0.0, 0.0];
 
 /// The fill and edge colours of text filled in `fill` at `alpha`: the PC's vertex colour carries one alpha for both
 /// (recorder-wine-15: the fill and edge alpha move together), as the byte truncated from it (window-fade-12: a reveal
-/// 19 ms into a 50 ms glyph fade draws 0x60, 96.9 truncated).
-fn colours(fill: [f32; 3], alpha: f32) -> ([f32; 4], [f32; 4]) {
+/// 19 ms into a 50 ms glyph fade draws 0x60, 96.9 truncated). None when that byte is 0: the PC draws no such glyph
+/// (layer-camera-15: no quad at byte 0 in `r_6_6_i`'s or `re_9_9_f`'s trace, where the plate fades in from 0).
+fn colours(fill: [f32; 3], alpha: f32) -> Option<([f32; 4], [f32; 4])> {
     let alpha = crate::pc_alpha(alpha);
+    if alpha == 0.0 {
+        return None;
+    }
     let [red, green, blue] = fill;
     let [edge_red, edge_green, edge_blue] = EDGE_COLOUR;
-    (
+    Some((
         [red, green, blue, alpha],
         [edge_red, edge_green, edge_blue, alpha],
-    )
+    ))
 }
 
 #[allow(
@@ -1073,7 +1074,9 @@ impl Labels {
         };
         for (label, glyphs) in labels.iter().zip(&self.glyphs) {
             let [red, green, blue, alpha] = label.colour;
-            let (mut fill, edge) = colours([red, green, blue], label.opacity);
+            let Some((mut fill, edge)) = colours([red, green, blue], label.opacity) else {
+                continue;
+            };
             fill[3] *= alpha;
             display.extend(edged(glyphs, fill, edge, DISPLAY_SCALE));
         }
@@ -1284,6 +1287,16 @@ mod tests {
     }
 
     #[test]
+    fn text_under_one_alpha_byte_is_not_drawn() {
+        let white = [1.0; 3];
+        assert_eq!(colours(white, 0.0039), None);
+        assert_eq!(
+            colours(white, 1.0 / 255.0).map(|(fill, edge)| (fill[3], edge[3])),
+            Some((1.0 / 255.0, 1.0 / 255.0))
+        );
+    }
+
+    #[test]
     fn edge_copies_land_where_the_fused_offset_put_them() {
         let corners = (0..20_000u16).map(|step| {
             let x = f32::from(step) / 21.0;
@@ -1352,7 +1365,7 @@ mod tests {
         let red = [1.0, 0.0, 0.0];
         assert_eq!(
             colours(red, 0.4),
-            ([1.0, 0.0, 0.0, 0.4], [0.0, 0.0, 0.0, 0.4])
+            Some(([1.0, 0.0, 0.0, 0.4], [0.0, 0.0, 0.0, 0.4]))
         );
     }
 
@@ -1361,8 +1374,11 @@ mod tests {
     #[test]
     fn message_text_alpha_is_the_byte_the_pc_truncates() {
         let progress = 19.0 / 300.0;
-        let (fill, edge) = colours([1.0; 3], reveal_alpha(0, 11, progress));
-        assert_eq!((fill[3], edge[3]), (96.0 / 255.0, 96.0 / 255.0));
+        let colours = colours([1.0; 3], reveal_alpha(0, 11, progress));
+        assert_eq!(
+            colours.map(|(fill, edge)| (fill[3], edge[3])),
+            Some((96.0 / 255.0, 96.0 / 255.0))
+        );
     }
 
     #[test]
