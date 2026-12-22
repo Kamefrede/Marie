@@ -201,8 +201,14 @@ impl Sound {
                 }
                 // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
                 Decoded::Ended => {
-                    bgm.read = 0;
-                    bgm.stream.restart();
+                    if bgm.stream.rewind() {
+                        bgm.read = 0;
+                        continue;
+                    }
+                    println!("BGM at {} holds no samples, ending it", bgm.entry.offset);
+                    self.feeder.end(Channel::Bgm);
+                    self.bgm = None;
+                    return Ok(());
                 }
                 Decoded::Starved if bgm.read < size => {
                     let len = BGM_CHUNK.min(bgm.entry.read_len() - bgm.read);

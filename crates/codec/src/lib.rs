@@ -315,6 +315,8 @@ pub struct VorbisStream {
     source: Option<Pcm>,
     /// The resampler's last frames have been handed out.
     flushed: bool,
+    /// A packet since the last restart held frames.
+    yielded: bool,
 }
 
 struct Spare {
@@ -407,6 +409,7 @@ impl VorbisStream {
             converter: Converter::new(output),
             source: None,
             flushed: false,
+            yielded: false,
         }
     }
 
@@ -415,6 +418,7 @@ impl VorbisStream {
         *self.lock() = Feed::default();
         self.source = None;
         self.flushed = false;
+        self.yielded = false;
         self.converter.resampler.reset();
         if let Some(decoder) = self.decoder.take() {
             self.spare = Some(Spare {
@@ -422,6 +426,17 @@ impl VorbisStream {
                 vorbis: decoder.vorbis,
             });
         }
+    }
+
+    /// Readies the stream to play its file again from the first sample, as a looping track does at its end. False,
+    /// and nothing changed, when the file's last pass yielded no frames: another pass would yield none either.
+    #[must_use]
+    pub fn rewind(&mut self) -> bool {
+        if !self.yielded {
+            return false;
+        }
+        self.restart();
+        true
     }
 
     /// Hands the stream the next chunk of the file.
@@ -505,10 +520,9 @@ impl VorbisStream {
             None => *self.source.insert(source_format(&frames)?),
         };
         let format = from.at(self.converter.output);
-        Ok(Decoded::Packet(
-            format,
-            self.converter.convert(&frames, from),
-        ))
+        let samples = self.converter.convert(&frames, from);
+        self.yielded |= !samples.is_empty();
+        Ok(Decoded::Packet(format, samples))
     }
 
     /// At the end of the file, first the resampler's last frames, then [`Decoded::Ended`].
@@ -524,6 +538,7 @@ impl VorbisStream {
         if tail.is_empty() {
             return Decoded::Ended;
         }
+        self.yielded = true;
         Decoded::Packet(format, tail)
     }
 

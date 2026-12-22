@@ -267,12 +267,17 @@ fn feed(vfs: &Vfs<Archives>, feeder: &mut Feeder, stream: &mut Stream) -> Result
         {
             Decoded::Packet(format, samples) => (format, samples),
             // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
-            Decoded::Ended if stream.channel == Channel::Bgm => {
-                stream.read = 0;
-                stream.vorbis.restart();
-                continue;
-            }
             Decoded::Ended => {
+                if stream.channel == Channel::Bgm {
+                    if stream.vorbis.rewind() {
+                        stream.read = 0;
+                        continue;
+                    }
+                    log(&format!(
+                        "marie: BGM at {} holds no samples, ending it",
+                        stream.entry.offset
+                    ));
+                }
                 feeder.end(stream.channel);
                 return Ok(false);
             }
