@@ -468,11 +468,16 @@ impl<'a> Natives<'a> {
             }
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
+        let src = tag::attr(attrs, "src")
+            .filter(|src| !src.is_empty())
+            .map(str::to_owned);
+        // A new track starts at play volume 100 unless the tag gives one, so a fade-out's 0 does not carry over. The
+        // PC's play call (`0x64a970`) got 100 on all 49 starts of sound-volume run 1, the 9 `<se>` without a volume
+        // among them; a bare `<sound src>` there is assumed alike (one site in exec.dat, sound-volume-3).
+        let default = src.as_ref().map(|_| 1.0);
         self.commands.push(Command::Sound {
-            src: tag::attr(attrs, "src")
-                .filter(|src| !src.is_empty())
-                .map(str::to_owned),
-            volume: number("volume"),
+            src,
+            volume: number("volume").or(default),
             fade: number("fade-time").unwrap_or(0.0),
         });
     }

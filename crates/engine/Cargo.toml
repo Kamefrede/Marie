@@ -14,5 +14,9 @@ scene = { path = "../scene" }
 trace = { path = "../trace" }
 vm = { path = "../vm" }
 
+[dev-dependencies]
+audio = { path = "../audio" }
+codec = { path = "../codec" }
+
 [lints]
 workspace = true

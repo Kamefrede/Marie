@@ -220,3 +220,54 @@ fn a_load_restores_the_musics_play_volume_without_a_fade() {
         loaded.audio
     );
 }
+
+/// `main`: message 140 starts track 7, message 141 fades it out over 3,000 ms, then `<sound src='b1'>` with no
+/// volume. Played through the mixer as the platforms do, the new track is heard at the music's default level, not at
+/// the 0 the fade-out left.
+#[test]
+fn a_track_after_a_fade_out_plays_at_full_play_volume() {
+    let exec = exec_with("<sound src='b1'>", "");
+    let mut code = Vec::new();
+    for (message, first, second) in [(140_u8, 7_u8, 0_u32), (141, 0, 3_000)] {
+        code.push(0x0D);
+        code.extend(second.to_le_bytes());
+        code.extend([0x11, first, 0x11, message, 0x0F, 0x04, 1, 4, 0x0E]);
+    }
+    code.extend([0x09, 0, 0x04, 0, 1, 0x0E, 0x05]);
+    let exec = Exec { code, ..exec };
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+
+    let rate = 44_100;
+    let mono = codec::Pcm { rate, channels: 1 };
+    let (mut feeder, mut mixer) = audio::mixer(rate, Vec::new(), audio::Volumes::PC);
+    let mut out = vec![0_i16; 2];
+    for command in &engine.audio {
+        let music = audio::Channel::Bgm;
+        match command {
+            Audio::Music { src, volume, fade } => {
+                if let Some(volume) = volume {
+                    feeder.fade(music, *volume, audio::fade_frames(*fade, rate));
+                }
+                if src.is_some() {
+                    feeder.start(music);
+                    feeder.push(music, mono, &[10_000]).unwrap();
+                    feeder.play(music);
+                }
+            }
+            Audio::MusicStop { fade } => {
+                feeder.fade_out(music, audio::fade_frames(*fade, rate));
+                // Past the fade: the track has ended and its play volume reached 0.
+                let frames = usize::try_from(audio::fade_frames(*fade, rate)).unwrap();
+                mixer.mix(&mut vec![0; frames * 2]);
+            }
+            other => panic!("not music: {other:?}"),
+        }
+    }
+    mixer.mix(&mut out);
+
+    // -12.1 dB: the PC's BGM SetVolume -1210 at play volume 100.
+    assert_eq!(out[0], 2_483, "{:?}", engine.audio);
+}
