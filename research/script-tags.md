@@ -12,7 +12,7 @@ not what the value does, unless the column says so.
 
 | # | Tag attribute | Strings | PC | Marie | Player sees or hears | Row |
 |---|---|---|---|---|---|---|
-| 1 | `layerclear time` (0.5, 300ms, 500ms) | 3 | `0x65bac0`, leave through `0x658900` | dropped: the layer goes at once | a cut where the PC fades a layer out | 83 |
+| 1 | `layerclear time` (0.5, 300ms, 500ms) | 3 | `0x65bac0`, leave through `0x658900` | fixed (script-fixes-2): the layer leaves through a slot over `time`, as a `<charclear>` character does | none now | 83 |
 | 2 | `layer rotate` (180, 540, ...) | 34 | `0x658168`, `0x658343`, `0x65ac35` | counted, not drawn | a picture that should spin or stand rotated | 13 |
 | 3 | `layercamera` off centre (zoom, position, rotate, opacity, accel, src) | 101 | dispatch `0x6591f3`; `zoom` `0x6578aa` | counted, not drawn | camera zooms and pans missing | 12 |
 | 4 | `sound fade-time` with an `s` suffix (`1s`, `2s`, `3s`) | 8 of 27 | `0x626503` through `0x655dd0`, the seconds reader `<wait>` uses | fixed (script-fixes): read through the same seconds reader | none now | 84 |

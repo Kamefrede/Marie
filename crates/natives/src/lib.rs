@@ -101,9 +101,11 @@ pub enum Command {
     /// `<layerclear>`: the story layer `id` under `parent` goes, or without an `id` every story layer under `parent`.
     /// The PC's handler (`0x6586e0`) works in the container `parent` names (`0x51a750`: `back`, `chara`, `cutin`,
     /// `front`, any other the story layers') and finds `id` there by name (`0x658a30`); characters are `chara`'s.
+    /// Above 0, `ms` fades each layer out as a `<charclear>` fades a character: the same leave (`0x658900`).
     LayerClear {
         parent: Option<String>,
         id: Option<String>,
+        ms: u32,
     },
     /// `<layer parent='back'>` with a movie source: movie `src` becomes the background and plays once.
     Movie { src: String },
@@ -375,6 +377,8 @@ impl<'a> Natives<'a> {
             "layerclear" => self.commands.push(Command::LayerClear {
                 parent: attr("parent").map(str::to_owned),
                 id: attr("id").map(str::to_owned),
+                // The clear handler reads `time` through `0x65bac0`, the seconds reader `0x655dd0`.
+                ms: attr("time").map_or(0, tag::seconds),
             }),
             "layerwait" if attr("type") == Some("movie") => return Some(Wait::Movie),
             "layerwait" => return Some(Wait::Layers),

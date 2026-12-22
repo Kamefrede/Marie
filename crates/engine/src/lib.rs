@@ -269,10 +269,13 @@ struct Story {
     position: [Tween; 2],
     scale: Tween,
     opacity: Tween,
+    /// A `<layerclear>` with a time: the layer leaves as a character does, through a slot, p running 0 to 1.
+    leave: Option<Tween>,
 }
 
 impl Story {
     fn end(&self) -> Micros {
+        let leave = self.leave.map(|leave| leave.start + leave.duration);
         [
             &self.center[0],
             &self.center[1],
@@ -283,6 +286,7 @@ impl Story {
         ]
         .iter()
         .map(|tween| tween.start + tween.duration)
+        .chain(leave)
         .max()
         .unwrap_or(0)
     }
@@ -1780,6 +1784,11 @@ impl<'a> Engine<'a> {
             }
         }
         self.exits.retain(|exit| time < exit.end());
+        self.stories.retain(|_, story| {
+            story
+                .leave
+                .is_none_or(|leave| time < leave.start + leave.duration)
+        });
         self.shake
             .take_if(|shake| time.saturating_sub(shake.start) >= shake.duration);
         let tail_start = frame_time(self.frame.saturating_sub(EFFECT_TAIL));
@@ -1790,13 +1799,12 @@ impl<'a> Engine<'a> {
     /// The stage's layers at `time`, bottom first: the `<cg>` picture, story layers by id, then characters, moved by
     /// the running `<shake>`.
     fn stage_layers(&self, time: Micros) -> Vec<Layer> {
-        let stories = self.stories.values().flat_map(|story| story.layers(time));
         let mut slots = CROSSFADE_SLOTS..;
-        let crossfade = |slot: u8, progress: Tween, old: &Layer, new: Vec<Layer>| Layer {
+        let crossfade = |slot: u8, progress: Tween, old: Vec<Layer>, new: Vec<Layer>| Layer {
             content: Content::Crossfade(Crossfade {
                 slot: CaptureSlot(slot),
                 progress,
-                old: vec![old.clone()],
+                old,
                 new,
             }),
             scale: [1.0; 2],
@@ -1805,6 +1813,17 @@ impl<'a> Engine<'a> {
             blend: gfx::Blend::Over,
             filter: None,
         };
+        let mut stories = Vec::new();
+        for story in self.stories.values() {
+            let shown = story.layers(time);
+            let (Some(progress), Some(slot)) =
+                (story.leave, story.leave.and_then(|_| slots.next()))
+            else {
+                stories.extend(shown);
+                continue;
+            };
+            stories.push(crossfade(slot, progress, shown, Vec::new()));
+        }
         let mut charas = Vec::new();
         for chara in &self.charas {
             let leaving = chara.leaving.as_ref().filter(|_| !chara.faded(time));
@@ -1816,12 +1835,22 @@ impl<'a> Engine<'a> {
                 opacity: Tween::constant(1.0),
                 ..chara.shown.clone()
             };
-            charas.push(crossfade(slot, chara.shown.opacity, old, vec![new]));
+            charas.push(crossfade(
+                slot,
+                chara.shown.opacity,
+                vec![old.clone()],
+                vec![new],
+            ));
         }
         // A leave draws through a slot as a change does: the old at 255 less p's byte, as the PC's slot quad leaves it.
         for exit in &self.exits {
             if let Some(slot) = slots.next() {
-                charas.push(crossfade(slot, exit.progress, &exit.old, Vec::new()));
+                charas.push(crossfade(
+                    slot,
+                    exit.progress,
+                    vec![exit.old.clone()],
+                    Vec::new(),
+                ));
             }
         }
         let mut layers: Vec<Layer> = self
@@ -1907,6 +1936,7 @@ impl<'a> Engine<'a> {
                 position: centre.map(Tween::constant),
                 scale: Tween::constant(1.0),
                 opacity: Tween::constant(1.0),
+                leave: None,
             }
         });
         match shown {
@@ -2027,21 +2057,38 @@ impl<'a> Engine<'a> {
     /// Takes character `name` (none: every character) off the screen, fading it out over `ms` from `time`.
     /// Applies a `<layerclear>`: the story layer of `parent` and `id` goes, or every story layer under `parent` without
     /// an `id`. A layer that is not shown leaves the screen as it is, counted as an unknown tag.
-    fn clear_layers(&mut self, parent: Option<&str>, id: Option<&str>, sink: &mut impl Sink) {
-        let Some(id) = id else {
-            self.stories
-                .retain(|(_, kept), _| kept.as_deref() != parent);
-            return;
+    /// Above 0, `ms` makes each layer leave from `time` as a character does (`0x658800` -> `0x658900`).
+    fn clear_layers(
+        &mut self,
+        parent: Option<&str>,
+        id: Option<&str>,
+        ms: u32,
+        time: Micros,
+        sink: &mut impl Sink,
+    ) {
+        let parent = parent.map(str::to_owned);
+        let cleared = |(kept_id, kept_parent): &(String, Option<String>)| {
+            *kept_parent == parent && id.is_none_or(|id| id == kept_id)
         };
-        if self
-            .stories
-            .remove(&(id.to_owned(), parent.map(str::to_owned)))
-            .is_none()
-        {
+        if id.is_some() && !self.stories.keys().any(cleared) {
             sink.event(&Event::Unknown {
                 kind: "tag",
                 name: "layerclear of a layer not shown",
             });
+        }
+        if ms == 0 {
+            self.stories.retain(|key, _| !cleared(key));
+            return;
+        }
+        let leave = Tween {
+            start: time,
+            duration: Micros::from(ms) * 1000,
+            from: 0.0,
+            to: 1.0,
+            ease: Ease::Linear,
+        };
+        for (_, story) in self.stories.iter_mut().filter(|(key, _)| cleared(key)) {
+            story.leave.get_or_insert(leave);
         }
     }
 
@@ -2368,8 +2415,8 @@ impl<'a> Engine<'a> {
             self.absent_masks.len(),
         );
         let applied = match &command {
-            Command::LayerClear { parent, id } => {
-                self.clear_layers(parent.as_deref(), id.as_deref(), sink);
+            Command::LayerClear { parent, id, ms } => {
+                self.clear_layers(parent.as_deref(), id.as_deref(), *ms, time, sink);
                 true
             }
             Command::CharClear { name, ms } => {
@@ -2640,6 +2687,7 @@ fn clear() -> [Command; 5] {
     let layers = |parent: Option<&str>| Command::LayerClear {
         parent: parent.map(str::to_owned),
         id: None,
+        ms: 0,
     };
     [
         Command::MusicStop { fade: 0.0 },

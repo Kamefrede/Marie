@@ -31,6 +31,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         Command::LayerClear {
             parent: cleared_parent,
             id: cleared,
+            ..
         } => {
             standing.retain(|kept| {
                 !matches!(kept, Command::Layer { parent, id, .. }

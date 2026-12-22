@@ -353,3 +353,42 @@ fn a_bare_layerclear_leaves_the_characters_and_the_cutin_layers() {
     let after = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
     assert_eq!(textures(&after), [(STORY, 130.0, 1.0), (SMILE, 10.0, 1.0)]);
 }
+
+/// `<layerclear id time>` takes the layer off as `<charclear>` takes a character off: the clear handler sends both
+/// through the same leave (`0x658800` -> `0x658900`), here 0.5 s, bare seconds as the script writes it.
+#[test]
+fn a_layerclear_with_a_time_fades_the_layer_out_as_a_charclear_does() {
+    let exec = exec(&[
+        "<layer id='1' src='p' position='50,0'>",
+        "<layerclear id='1' time='0.5'>",
+        "<layerwait>",
+        "<char na='a' dr='d' ex='frown' pl='c' tm='0'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let first = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0, ["layer", "layerclear", "layerwait"]);
+    assert_eq!(first.passes[0].target, Target::Capture(CaptureSlot(2)));
+    assert_eq!(pass_textures(&first.passes[0]), [(STORY, 70.0, 1.0)]);
+    assert_eq!(textures(&first), []);
+
+    // Frame 3 is 100 ms in: p's byte is 51, so the old shows at 204.
+    for _ in 1..3 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+    }
+    let third = engine.step(&mut tags, &mut Fixed).unwrap();
+    let [(texture, _, alpha)] = pass_textures(&third.passes[0])[..] else {
+        panic!("one picture in the slot");
+    };
+    assert_eq!((texture, (alpha * 255.0).round()), (STORY, 204.0));
+
+    // 500 ms is frame 15: the script waits until then, and the layer is gone.
+    for frame in 4..15 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+        assert_eq!(tags.0.len(), 3, "frame {frame}");
+    }
+    let after = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 4);
+    assert_eq!(after.passes.len(), 1);
+    assert_eq!(textures(&after), [(FROWN, 10.0, 1.0)]);
+}
