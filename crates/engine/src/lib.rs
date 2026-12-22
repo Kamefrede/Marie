@@ -794,8 +794,8 @@ impl Shake {
 /// What the platform's mixer is asked to do. File names are the script's, without directory or extension.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Audio {
-    /// Sound effect `src` (`se/`) plays once.
-    Se { src: String },
+    /// Sound effect `src` (`se/`) plays once at play volume `volume` (1 is the PC's 100).
+    Se { src: String, volume: f32 },
     /// The music track starts `src` (`bgm/`) if given, and its play volume moves to `volume` over `fade` seconds
     /// (see [`Command::Sound`]).
     Music {
@@ -1980,7 +1980,7 @@ impl<'a> Engine<'a> {
     /// Hands a sound command to the mixer. Always applied: sound waits for no picture.
     fn sound(&mut self, command: &Command, sink: &mut impl Sink) -> bool {
         let audio = match command.clone() {
-            Command::Se { src } => Audio::Se { src },
+            Command::Se { src, volume } => Audio::Se { src, volume },
             Command::SeStop { ms } => Audio::SeStop { ms },
             Command::Sound { src, volume, fade } => Audio::Music { src, volume, fade },
             Command::MusicStop { fade } => Audio::MusicStop { fade },
@@ -2050,7 +2050,7 @@ impl<'a> Engine<'a> {
 
     fn play(&mut self, audio: Audio, sink: &mut impl Sink) {
         let (channel, src, volume, fade) = match &audio {
-            Audio::Se { src } => ("se", Some(src.as_str()), None, None),
+            Audio::Se { src, volume } => ("se", Some(src.as_str()), Some(*volume), None),
             Audio::Music { src, volume, fade } => ("music", src.as_deref(), *volume, Some(*fade)),
             Audio::MusicStop { fade } => ("music", None, Some(0.0), Some(*fade)),
             #[expect(

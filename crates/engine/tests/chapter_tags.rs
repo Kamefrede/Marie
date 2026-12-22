@@ -120,7 +120,10 @@ fn sestop_fades_the_sound_effect_out_over_its_time() {
     assert_eq!(
         engine.audio,
         [
-            Audio::Se { src: "s1".into() },
+            Audio::Se {
+                src: "s1".into(),
+                volume: 1.0
+            },
             Audio::SeStop { ms: 250 },
             Audio::SeStop { ms: 500 },
         ]

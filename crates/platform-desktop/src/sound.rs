@@ -106,10 +106,10 @@ impl Sound {
             Audio::SeStop { ms } => (Channel::Se, None, Some(0.0), audio::millis_frames(ms, RATE)),
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
-            Audio::Se { src } => (
+            Audio::Se { src, volume } => (
                 Channel::Se,
                 Some(format!("data/se/{src}.ogg")),
-                Some(1.0),
+                Some(volume),
                 0,
             ),
             Audio::Voice { name } => (Channel::Voice, voice_path(&name), None, 0),

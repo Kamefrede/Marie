@@ -133,8 +133,8 @@ pub enum Command {
     Speaker { name: String },
     /// Voice line `name` (`voice/`) plays now.
     Voice { name: String },
-    /// `<se>`: sound effect `src` (`se/<src>.ogg`) plays once.
-    Se { src: String },
+    /// `<se>`: sound effect `src` (`se/<src>.ogg`) plays once at play volume `volume` (1 is the PC's 100).
+    Se { src: String, volume: f32 },
     /// `<sound>`: the music track starts playing `src` (`bgm/<src>.ogg`) if given, and its play volume moves to
     /// `volume` (1 is the PC's 100) over `fade`, in a straight line. `fade` (`fade-time`) is in seconds: the PC's
     /// `volume=0.3 fade-time=5` ran 5,000 ms (sound-volume run 1). Message 140 comes as `<sound>` with its ms in
@@ -357,11 +357,16 @@ impl<'a> Natives<'a> {
             "charclear" => self.commands.push(Command::CharClear),
             "char" => self.char(&attrs, sink),
             "layer" => self.layer(&attrs, sink),
-            "se" => match attr("src") {
+            // The PC's handler (`0x64cfe0`) stops every playing effect at once before it reads the tag, then plays
+            // `src` at `volume` × 100 (`0x6264c0`, default 1). Without a src it only fades a channel it just stopped.
+            "se" => match attr("src").filter(|src| !src.is_empty()) {
                 Some(src) => self.commands.push(Command::Se {
                     src: src.to_owned(),
+                    volume: attr("volume")
+                        .and_then(|value| value.trim().parse().ok())
+                        .unwrap_or(1.0),
                 }),
-                None => self.count(Unknown::Tag("se without src".to_owned()), sink),
+                None => self.commands.push(Command::SeStop { ms: 0 }),
             },
             "sound" => self.sound(&attrs, sink),
             "wait" => return Some(Wait::Time(attr("time").map_or(0, tag::seconds))),

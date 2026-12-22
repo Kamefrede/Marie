@@ -111,7 +111,10 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
     assert_eq!(
         engine.audio,
         [
-            Audio::Se { src: "s1".into() },
+            Audio::Se {
+                src: "s1".into(),
+                volume: 1.0
+            },
             Audio::Music {
                 src: Some("b1".into()),
                 volume: Some(0.5),
@@ -123,7 +126,7 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
     assert_eq!(
         sounds.0,
         [
-            "se Some(\"s1\") None None",
+            "se Some(\"s1\") Some(1.0) None",
             "music Some(\"b1\") Some(0.5) Some(2.0)",
             "voice Some(\"v1\") None None",
         ]
@@ -270,4 +273,52 @@ fn a_track_after_a_fade_out_plays_at_full_play_volume() {
 
     // -12.1 dB: the PC's BGM SetVolume -1210 at play volume 100.
     assert_eq!(out[0], 2_483, "{:?}", engine.audio);
+}
+
+/// The PC plays `<se src volume>` at that play volume (`0x6264c0` -> `0x6277d0`, volume x 100), and its `<se>` handler
+/// (`0x64cfe0`) stops every effect at once before it reads the tag, so `<se volume>` without a src only stops.
+#[test]
+fn an_effects_volume_is_its_play_volume_and_a_bare_se_volume_stops_it() {
+    let exec = exec_with("<se src='s1' volume='0.5'>", "<se volume='0.3'>");
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+    assert_eq!(
+        engine.audio[..2],
+        [
+            Audio::Se {
+                src: "s1".into(),
+                volume: 0.5
+            },
+            Audio::SeStop { ms: 0 },
+        ]
+    );
+
+    let rate = 44_100;
+    let mono = codec::Pcm { rate, channels: 1 };
+    let (mut feeder, mut mixer) = audio::mixer(rate, Vec::new(), audio::Volumes::PC);
+    let effect = audio::Channel::Se;
+    let mut played = vec![0_i16; 2];
+    let mut stopped = vec![0_i16; 2];
+    for command in &engine.audio[..2] {
+        match command {
+            Audio::Se { volume, .. } => {
+                feeder.fade(effect, *volume, 0);
+                feeder.start(effect);
+                feeder.push(effect, mono, &[10_000, 10_000]).unwrap();
+                feeder.play(effect);
+                mixer.mix(&mut played);
+            }
+            Audio::SeStop { ms } => {
+                feeder.fade_out(effect, audio::millis_frames(*ms, rate));
+                mixer.mix(&mut stopped);
+            }
+            other => panic!("not an effect: {other:?}"),
+        }
+    }
+
+    // v = 50 x SE 70 / 100 = 35: -0.004 x 65^2 = -16.9 dB, as the PC's SetVolume -1690.
+    assert_eq!(played[0], 1_429, "{:?}", engine.audio);
+    assert_eq!(stopped, [0, 0]);
 }
