@@ -247,6 +247,10 @@ impl Lane {
         self.used().min(since_begin)
     }
 
+    fn sounds(&self) -> bool {
+        self.open.load(Ordering::Relaxed) || self.queued() > 0
+    }
+
     /// Moves the mixer to the current tail: `open` true starts the channel held, false stops it.
     fn restart(&self, open: bool) {
         self.begin
@@ -508,6 +512,12 @@ impl Feeder {
         lane.fade_sequence.fetch_add(1, Ordering::Release);
     }
 
+    /// Whether `channel` sounds: started and not yet ended, or with frames still to mix.
+    #[must_use]
+    pub fn sounds(&self, channel: Channel) -> bool {
+        self.lane(channel).sounds()
+    }
+
     /// Frames of `channel` pushed and not yet mixed, so a feeder can keep a channel ahead.
     #[must_use]
     pub fn queued(&self, channel: Channel) -> usize {
@@ -592,6 +602,12 @@ impl Meter {
     #[must_use]
     pub fn queued(&self, channel: Channel) -> usize {
         self.shared.lanes[self.shared.index(channel)].queued()
+    }
+
+    /// Whether `channel` sounds: started and not yet ended, or with frames still to mix.
+    #[must_use]
+    pub fn sounds(&self, channel: Channel) -> bool {
+        self.shared.lanes[self.shared.index(channel)].sounds()
     }
 }
 

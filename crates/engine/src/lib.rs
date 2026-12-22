@@ -914,6 +914,11 @@ pub struct Engine<'a> {
     pub auto: bool,
     /// When play mode's last page wait started: auto's clock.
     page_wait_at: Micros,
+    /// Whether the voice channel sounds, set by the platform before each [`Engine::step`], as the PC asks its slot 9
+    /// (`0x626bb0`). A voice sent and not yet open counts as sounding.
+    pub voice: bool,
+    /// Whether the voice sounded at the first step of the last page wait; `None` until that step.
+    page_wait_voice: Option<bool>,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
 }
@@ -1286,6 +1291,8 @@ impl<'a> Engine<'a> {
             returning: false,
             auto: false,
             page_wait_at: 0,
+            voice: false,
+            page_wait_voice: None,
             times: StepTimes::default(),
         })
     }
@@ -1717,10 +1724,21 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// Turns the page as a click does once auto's wait from the page wait has run: `15 ms` a letter of the segment
-    /// plus `10 * (3 * (100 - speed) + 100)` ms (screens-12). The voice's end is not yet waited for.
+    /// Turns the page as a click does once auto's wait from the page wait has run (screens-12): with a voice sounding
+    /// as the wait starts, until it is silent; with none, `15 ms` a letter of the segment plus
+    /// `10 * (3 * (100 - speed) + 100)` ms.
     fn turn_auto(&mut self, time: Micros) {
-        if !self.auto || !self.at_page_wait() || self.menu.is_some() || self.yes_no.is_some() {
+        if !self.at_page_wait() {
+            return;
+        }
+        let voiced = *self.page_wait_voice.get_or_insert(self.voice);
+        if !self.auto || self.menu.is_some() || self.yes_no.is_some() {
+            return;
+        }
+        if voiced {
+            if !self.voice {
+                self.advance();
+            }
             return;
         }
         let letters = Micros::try_from(self.reveal_to - self.reveal_from).unwrap_or(Micros::MAX);
@@ -1980,6 +1998,7 @@ impl<'a> Engine<'a> {
             Stop::Wait(Wait::Key) if self.mode == Mode::Play => {
                 self.reader_wait = ReaderWait::Advance;
                 self.page_wait_at = frame_time(self.frame);
+                self.page_wait_voice = None;
             }
             Stop::Wait(Wait::Key) => {
                 self.reader_wait = ReaderWait::Reveal;

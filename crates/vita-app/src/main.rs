@@ -1897,6 +1897,7 @@ mod vita {
             }
             capture_and_file_io(&mut engine, &mut store, &mut loader)?;
             loader.load_us = 0;
+            engine.voice = sound.as_ref().is_some_and(crate::sound::Sound::voice);
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
             engine.file_io(&mut store, &mut loader)?;

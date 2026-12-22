@@ -39,6 +39,8 @@ pub struct Sound {
     /// The engine frame whose commands were sent last, for the grain log.
     frame: Arc<AtomicU32>,
     meter: Meter,
+    /// Voices sent to the decoder and not yet started on their channel.
+    voices_to_open: Arc<AtomicU32>,
     /// Per mixer lane, the starved frames already written to the underrun log.
     logged: [u64; audio::CHANNELS.len()],
 }
@@ -73,11 +75,13 @@ impl Sound {
         let meter = feeder.meter();
         let (commands, received) = mpsc::channel();
         let grains_out = Arc::new(AtomicU32::new(0));
+        let voices_to_open = Arc::new(AtomicU32::new(0));
         let mut decoder = Decoder {
             vfs,
             feeder,
             streams: Vec::new(),
             grains_out: Arc::clone(&grains_out),
+            voices_to_open: Arc::clone(&voices_to_open),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
@@ -115,6 +119,7 @@ impl Sound {
             commands,
             frame,
             meter,
+            voices_to_open,
             logged: [0; audio::CHANNELS.len()],
         })
     }
@@ -122,8 +127,16 @@ impl Sound {
     pub fn play(&self, frame: u32, commands: Vec<Audio>) {
         self.frame.store(frame, Ordering::Relaxed);
         for command in commands {
+            if matches!(command, Audio::Voice { .. }) {
+                self.voices_to_open.fetch_add(1, Ordering::Relaxed);
+            }
             drop(self.commands.send(command));
         }
+    }
+
+    /// Whether the voice channel sounds, a voice still to open counted as sounding.
+    pub fn voice(&self) -> bool {
+        self.voices_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Voice)
     }
 
     /// Output frames where an open channel had no samples ready.
@@ -201,13 +214,17 @@ struct Decoder {
     streams: Vec<Stream>,
     /// Grains the mixer has output, so the log can say which grain a file opened at.
     grains_out: Arc<AtomicU32>,
+    /// Voices received and not yet started, shared with [`Sound::voice`].
+    voices_to_open: Arc<AtomicU32>,
 }
 
 impl Decoder {
     fn run(&mut self, commands: &mpsc::Receiver<Audio>) {
         loop {
+            let mut voice = false;
             match commands.recv_timeout(Duration::from_millis(10)) {
                 Ok(command) => {
+                    voice = matches!(command, Audio::Voice { .. });
                     if let Err(error) = self.apply(command) {
                         log(&format!("marie: sound: {error}"));
                     }
@@ -234,6 +251,9 @@ impl Decoder {
                         ));
                     }
                 }
+            }
+            if voice {
+                self.voices_to_open.fetch_sub(1, Ordering::Release);
             }
         }
     }

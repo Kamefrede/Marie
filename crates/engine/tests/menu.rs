@@ -97,8 +97,13 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
 
 /// `main` appends message 7 and waits for a key, then message 8 and waits again.
 fn exec() -> Exec {
+    exec_of(&[7, 8])
+}
+
+/// `main` appends each of `messages` in turn and waits for a key after each.
+fn exec_of(messages: &[u32]) -> Exec {
     let mut code = Vec::new();
-    for message in [7, 8] {
+    for &message in messages {
         call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
         call(&mut code, SEND_MESSAGE, &[0, 221]);
     }
@@ -497,4 +502,38 @@ fn a_click_under_auto_turns_the_page_and_leaves_auto_on() {
     steps(&mut engine, 3);
     assert!(engine.end.is_some(), "the click turned the second page");
     assert!(engine.auto);
+}
+
+#[test]
+fn auto_waits_for_a_voice_sounding_as_the_page_wait_starts_until_it_is_silent() {
+    let exec = exec();
+    let mut engine = auto_on(&exec);
+    engine.voice = true;
+    steps(&mut engine, 3 * AUTO_FRAMES);
+    assert!(engine.end.is_none(), "the voice outlasts the letters' time");
+    engine.voice = false;
+    steps(&mut engine, 1);
+    assert!(
+        engine.end.is_some(),
+        "the page turns on the voice's end, with no letters' time after"
+    );
+}
+
+#[test]
+fn a_page_after_a_voice_cut_by_a_click_waits_the_letters_time() {
+    let exec = exec_of(&[7, 8, 9]);
+    let mut engine = auto_on(&exec);
+    engine.voice = true;
+    steps(&mut engine, 3);
+    assert_eq!(engine.page, [7, 8]);
+    input(&mut engine, Input::Confirm);
+    engine.voice = false;
+    steps(&mut engine, AUTO_FRAMES - 6);
+    assert_eq!(engine.page, [7, 8, 9], "the click turned the voiced page");
+    assert!(
+        engine.end.is_none(),
+        "the silent page waits out the letters' time"
+    );
+    steps(&mut engine, 8);
+    assert!(engine.end.is_some());
 }

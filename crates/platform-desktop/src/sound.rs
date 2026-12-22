@@ -269,6 +269,11 @@ impl Sound {
         }
     }
 
+    /// Whether the voice channel sounds. The mixer runs one frame per engine frame, so the answer is the same on every run.
+    pub fn voice(&self) -> bool {
+        self.feeder.sounds(Channel::Voice)
+    }
+
     /// Finishes the WAV header and prints the run's sound summary.
     pub fn finish(mut self) -> Result<(), String> {
         let data_bytes = u32::try_from(self.frames * 4).map_err(|error| error.to_string())?;

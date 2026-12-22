@@ -982,6 +982,7 @@ fn run(
             break "unanswered choice".to_owned();
         }
         capture_and_file_io(&mut engine, &mut store, &mut loader)?;
+        engine.voice = sound.voice();
         let started = Instant::now();
         let mut list = engine.step(&mut writer, &mut loader)?;
         engine.file_io(&mut store, &mut loader)?;
