@@ -71,13 +71,14 @@ pub const CHARAS: [&str; 22] = [
 /// measured fresh-install voice of 72 (row 47).
 pub const CHARACTER_VOLUME: f32 = 80.0;
 
-/// The mixer's kind volumes from the sound page, for a voice of `character` (an index into [`characters`]).
+/// The mixer's kind volumes from the sound page, for a voice of `character` (an index into [`characters`]) under
+/// which a voice of `fading` fades out.
 ///
 /// The PC's kind volume (`0x626ac0`, the mixer's callback each tick, `0x64a7d0`) is the lane's slider times the
 /// master's over 100, linear; a voice's lane is its character's volume times the voice slider's over 100, and 0 while
 /// the character's box is off: the voice still plays, silent. The system voice takes the voice's, its character unread.
 #[must_use]
-pub fn volumes(system: &System, character: Option<usize>) -> audio::Volumes {
+pub fn volumes(system: &System, character: Option<usize>, fading: Option<usize>) -> audio::Volumes {
     #[expect(
         clippy::cast_precision_loss,
         reason = "a slider's value is at most 100"
@@ -86,13 +87,17 @@ pub fn volumes(system: &System, character: Option<usize>) -> audio::Volumes {
         int(system, key).min(100) as f32 * int(system, "Sound/Master").min(100) as f32 / 100.0
     };
     let voice = lane("Sound/Voice") * CHARACTER_VOLUME / 100.0;
-    let muted = character
-        .and_then(|index| CHARAS.get(index))
-        .is_some_and(|key| !flag(system, key));
+    let character_voice = |character: Option<usize>| {
+        let muted = character
+            .and_then(|index| CHARAS.get(index))
+            .is_some_and(|key| !flag(system, key));
+        if muted { 0.0 } else { voice }
+    };
     audio::Volumes {
         bgm: lane("Sound/BGM"),
         se: lane("Sound/SE"),
-        voice: if muted { 0.0 } else { voice },
+        voice: character_voice(character),
+        fading_voice: character_voice(fading),
         system_voice: voice,
         system_se: lane("Sound/SystemSE"),
     }

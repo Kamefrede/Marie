@@ -122,7 +122,11 @@ pub const PC_MOVIE_GAIN: f32 = 0.8;
 pub struct Volumes {
     pub bgm: f32,
     pub se: f32,
+    /// The voice playing now: its character's.
     pub voice: f32,
+    /// The voice a cut fades out under it ([`Channel::FadingVoice`]): its own character's, as the PC's callback
+    /// (`0x626ac0`) asks each buffer's own key.
+    pub fading_voice: f32,
     pub system_voice: f32,
     /// The one-shots'.
     pub system_se: f32,
@@ -136,6 +140,7 @@ impl Volumes {
         bgm: 45.0,
         se: 70.0,
         voice: 72.0,
+        fading_voice: 72.0,
         system_voice: 72.0,
         system_se: 40.0,
     };
@@ -145,6 +150,7 @@ impl Volumes {
         bgm: 100.0,
         se: 100.0,
         voice: 100.0,
+        fading_voice: 100.0,
         system_voice: 100.0,
         system_se: 100.0,
     };
@@ -322,7 +328,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Lane::new(volumes.system_voice),
             Lane::new(volumes.bgm),
             Lane::new(volumes.se),
-            Lane::new(volumes.voice),
+            Lane::new(volumes.fading_voice),
         ],
         music: AtomicUsize::new(MUSIC_LANES[0]),
         effects: AtomicUsize::new(EFFECT_LANES[0]),
@@ -344,7 +350,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Track::new(volumes.system_voice),
             Track::new(volumes.bgm),
             Track::new(volumes.se),
-            Track::new(volumes.voice),
+            Track::new(volumes.fading_voice),
         ],
         voices: [None; ONE_SHOT_LANES],
         shots_started: 0,
@@ -353,6 +359,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
         Feeder {
             shared,
             fading_out: [None; LANES],
+            volumes,
         },
         mixer,
     )
@@ -364,6 +371,9 @@ pub struct Feeder {
     shared: Arc<Shared>,
     /// Per lane during a fade-out: the frames the lane still takes before it ends.
     fading_out: [Option<usize>; LANES],
+    /// The kind volumes last set: a voice set aside takes [`Volumes::fading_voice`], the voice after it
+    /// [`Volumes::voice`].
+    volumes: Volumes,
 }
 
 impl Feeder {
@@ -494,6 +504,9 @@ impl Feeder {
             &self.shared.voices
         };
         select.store(other, Ordering::Relaxed);
+        if current == Channel::Voice {
+            self.set_volumes(self.volumes);
+        }
         true
     }
 
@@ -524,19 +537,24 @@ impl Feeder {
     }
 
     /// Sets the kind volumes as Config's sliders move them: what plays takes them at the mixer's next grain, and what
-    /// starts later plays at them.
+    /// starts later plays at them. Set before a new voice, they reach it once [`Self::set_voice_aside`] moved the
+    /// voice before it to [`Channel::FadingVoice`].
     pub fn set_volumes(&mut self, volumes: Volumes) {
+        self.volumes = volumes;
+        let shared = &self.shared;
         let kinds = [
-            volumes.bgm,
-            volumes.se,
-            volumes.voice,
-            volumes.system_voice,
-            volumes.bgm,
-            volumes.se,
-            volumes.voice,
+            (shared.index(Channel::Bgm), volumes.bgm),
+            (shared.index(Channel::FadingBgm), volumes.bgm),
+            (shared.index(Channel::Se), volumes.se),
+            (shared.index(Channel::FadingSe), volumes.se),
+            (shared.index(Channel::Voice), volumes.voice),
+            (shared.index(Channel::FadingVoice), volumes.fading_voice),
+            (shared.index(Channel::SystemVoice), volumes.system_voice),
         ];
-        for (lane, kind) in self.shared.lanes.iter().zip(kinds) {
-            lane.kind.store(kind.to_bits(), Ordering::Relaxed);
+        for (lane, kind) in kinds {
+            shared.lanes[lane]
+                .kind
+                .store(kind.to_bits(), Ordering::Relaxed);
         }
         self.shared
             .clip_gain

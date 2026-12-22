@@ -996,6 +996,8 @@ pub struct Run {
     pub characters: Vec<String>,
     /// The character of the voice last started, whose box sets the voice lane's volume.
     pub(crate) voice_character: Option<usize>,
+    /// The character of the voice before it, which may still fade out under it: its own box sets its volume.
+    pub(crate) fading_voice_character: Option<usize>,
     /// The system file as last read or written, its sections this build does not know kept.
     pub(crate) system: saves::system::System,
     /// A save, a scenario's end or the title's opening asks the next [`Engine::file_io`] to write the system file.
@@ -1478,6 +1480,7 @@ impl<'a> Engine<'a> {
         self.audio.push(Audio::Volumes(config::volumes(
             &self.run.system,
             self.run.voice_character,
+            self.run.fading_voice_character,
         )));
         Ok(false)
     }
@@ -1497,6 +1500,7 @@ impl<'a> Engine<'a> {
             self.audio.push(Audio::Volumes(config::volumes(
                 &self.run.system,
                 self.run.voice_character,
+                self.run.fading_voice_character,
             )));
         }
     }
@@ -3822,10 +3826,17 @@ impl<'a> Engine<'a> {
         if let Audio::Voice { name } = &audio {
             self.voice_uncut = true;
             let character = config::character(&self.run.characters, name);
-            let volumes = config::volumes(&self.run.system, character);
-            if volumes != config::volumes(&self.run.system, self.run.voice_character) {
+            let fading = self.run.voice_character;
+            let volumes = config::volumes(&self.run.system, character, fading);
+            let before = config::volumes(
+                &self.run.system,
+                self.run.voice_character,
+                self.run.fading_voice_character,
+            );
+            if volumes != before {
                 self.audio.push(Audio::Volumes(volumes));
             }
+            self.run.fading_voice_character = fading;
             self.run.voice_character = character;
         }
         self.audio.push(audio);

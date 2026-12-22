@@ -768,7 +768,7 @@ fn a_volume_slider_changes_what_plays_now_and_stands_after_a_restart() {
         "no system file: the mixer's own fresh-install volumes stand"
     );
     assert_eq!(
-        engine::config::volumes(&saves::system::System::default(), None),
+        engine::config::volumes(&saves::system::System::default(), None, None),
         audio::Volumes::PC,
         "the sliders' defaults are the mixer's fresh-install volumes"
     );
@@ -829,4 +829,69 @@ fn a_volume_slider_changes_what_plays_now_and_stands_after_a_restart() {
         "the boot hands the mixer the stored volumes"
     );
     assert_eq!(volumes.bgm, 90.0);
+}
+
+/// A voice cut by the next fades out at its own character's volume, as the PC's mixer asks each buffer's own key
+/// (`0x626ac0`): a character whose box is off stays silent under the next voice, one whose box is on is heard fading
+/// under a silenced one, and a box clicked during the fade reaches the fading voice too. The platforms apply the new
+/// voice's volumes, then the voice.
+#[test]
+fn a_fading_voice_keeps_its_own_characters_box() {
+    let level = |sample: f32| (sample * audio::pc_gain(72.0)).round();
+    let (off, on) = (Some(0), Some(1));
+    for (old, new) in [(off, on), (on, off)] {
+        let mut system = saves::system::System::default();
+        engine::config::set(&mut system, "Voice/CHARA01", "FALSE".to_owned());
+        let rate = 1_000;
+        let mono = codec::Pcm { rate, channels: 1 };
+        let start = engine::config::volumes(&system, old, None);
+        let (mut feeder, mut mixer) = audio::mixer(rate, Vec::new(), start);
+        let voice = audio::Channel::Voice;
+        feeder.start(voice);
+        feeder.push(voice, mono, &[10_000; 64]).unwrap();
+        feeder.play(voice);
+        feeder.fade_out(voice, audio::millis_frames(300, rate));
+
+        feeder.set_volumes(engine::config::volumes(&system, new, old));
+        assert!(
+            feeder.set_voice_aside(),
+            "the cut voice fades under the next"
+        );
+        feeder.start(voice);
+        feeder.push(voice, mono, &[2_000; 64]).unwrap();
+        feeder.play(voice);
+        let mut out = vec![0_i16; 2];
+        mixer.mix(&mut out);
+        let fading = f32::from(out[0]);
+        if old == off {
+            assert_eq!(fading, level(2_000.0), "only the new voice is heard");
+        } else {
+            assert!(
+                fading > 0.0,
+                "the fading voice is heard under the silenced one"
+            );
+            assert!(fading <= level(10_000.0));
+        }
+
+        let flipped = if old == off { "TRUE" } else { "FALSE" };
+        let box_key = if old == off {
+            "Voice/CHARA01"
+        } else {
+            "Voice/CHARA02"
+        };
+        engine::config::set(&mut system, box_key, flipped.to_owned());
+        feeder.set_volumes(engine::config::volumes(&system, new, old));
+        mixer.mix(&mut out);
+        if old == off {
+            assert!(
+                f32::from(out[0]) > level(2_000.0),
+                "the box clicked on: the fading voice is heard"
+            );
+        } else {
+            assert_eq!(
+                out[0], 0,
+                "the box clicked off: the fading voice goes quiet"
+            );
+        }
+    }
 }
