@@ -144,7 +144,7 @@ fn frames(tags: &[&str], to: u64) -> Vec<(Shown, Shown)> {
     let mut shown = Vec::new();
     while engine.frame < to {
         let list = engine.step(&mut Quiet, &mut pictures).unwrap();
-        assert_eq!(engine.missing, []);
+        assert_eq!(engine.run.missing, []);
         let slot = list
             .passes
             .iter()

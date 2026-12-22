@@ -273,8 +273,15 @@ fn round_trip(nth: usize, at_choice: bool) {
         shown(unbroken.reveal()),
         "later segments reveal as unbroken"
     );
-    assert_eq!(loaded.changes.len(), 0, "restored pictures are not changes");
-    assert_eq!(loaded.late_starts.len() + loaded.late_layers.len(), 0);
+    assert_eq!(
+        loaded.run.changes.len(),
+        0,
+        "restored pictures are not changes"
+    );
+    assert_eq!(
+        loaded.run.late_starts.len() + loaded.run.late_layers.len(),
+        0
+    );
     assert_eq!(loaded.scene.layers.len(), unbroken.scene.layers.len());
     for (left, right) in loaded.scene.layers.iter().zip(&unbroken.scene.layers) {
         assert_eq!(left.offset, right.offset);
@@ -431,7 +438,7 @@ fn load_first_save(exec: &Exec, mode: engine::Mode) -> Engine<'_> {
         engine.step(&mut Log::default(), &mut Fixed).unwrap();
     };
     let mut loaded = Engine::new(exec, Vec::new(), WHITE).unwrap();
-    loaded.mode = mode;
+    loaded.run.mode = mode;
     loaded
         .load(
             saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),

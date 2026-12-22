@@ -1387,19 +1387,19 @@ mod vita {
 
     /// Lists the run's missing pictures, late starts and late layers after its changes.
     fn write_defects(out: &mut impl std::io::Write, engine: &Engine<'_>) -> Result<(), String> {
-        for (frame, error) in &engine.missing {
+        for (frame, error) in &engine.run.missing {
             writeln!(out, "missing at frame {frame}: {error}")
                 .map_err(|error| error.to_string())?;
         }
-        for late in &engine.late_starts {
+        for late in &engine.run.late_starts {
             writeln!(
                 out,
                 "late start: change {} at frame {}, {} frames late",
-                late.change, engine.changes[late.change].frame, late.frames
+                late.change, engine.run.changes[late.change].frame, late.frames
             )
             .map_err(|error| error.to_string())?;
         }
-        for (frame, what, frames) in &engine.late_layers {
+        for (frame, what, frames) in &engine.run.late_layers {
             writeln!(
                 out,
                 "late layer at frame {frame}: {what}, {frames} frames late"
@@ -1499,7 +1499,7 @@ mod vita {
             return Ok(());
         };
         let time = engine::frame_time(frame);
-        let ended = engine.changes[*written..]
+        let ended = engine.run.changes[*written..]
             .iter()
             .take_while(|change| change.end <= time && change.frame < frame)
             .count();
@@ -1517,7 +1517,7 @@ mod vita {
             .map(|pass| pass.quads.len())
             .sum();
         let layers = engine.scene.layers.len() + engine.scene.window.len();
-        for change in &engine.changes[*written..*written + ended] {
+        for change in &engine.run.changes[*written..*written + ended] {
             write_change(changes, *written, change.frame, frame, layers, quads, &rgba)?;
             *written += 1;
         }
@@ -1801,14 +1801,14 @@ mod vita {
     ) -> Result<Engine<'a>, String> {
         let mut engine = Engine::new(exec, Vec::new(), white)?;
         match read(&loader.vfs, engine::translation::PATH) {
-            Ok(table) => engine.translation = table,
-            Err(error) => engine.missing.push((0, error)),
+            Ok(table) => engine.run.translation = table,
+            Err(error) => engine.run.missing.push((0, error)),
         }
         if engine.load_system(&mut saves::dir::Dir::new(SAVES))? {
             load_global(&mut engine)?;
         }
         if plays(player)? {
-            engine.mode = engine::Mode::Play;
+            engine.run.mode = engine::Mode::Play;
         }
         let path = format!("{DIR}/load.dat");
         match fs::read(&path) {
@@ -1991,10 +1991,10 @@ mod vita {
         format!(
             "stopped at frame {}: {end}; {} picture changes, {} missing, {} late starts, {} late layers",
             engine.frame,
-            engine.changes.len(),
-            engine.missing.len(),
-            engine.late_starts.len(),
-            engine.late_layers.len()
+            engine.run.changes.len(),
+            engine.run.missing.len(),
+            engine.run.late_starts.len(),
+            engine.run.late_layers.len()
         )
     }
 }

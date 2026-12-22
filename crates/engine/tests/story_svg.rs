@@ -154,7 +154,7 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_restarts_on_a_load() {
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut log = Log::default();
     let first = engine.step(&mut log, &mut Fixed).unwrap();
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert_eq!(story_opacity(&first), 0.0);
     assert_eq!(
         std::mem::take(&mut engine.audio),
@@ -194,7 +194,7 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_restarts_on_a_load() {
         )
         .unwrap();
     let restored = loaded.step(&mut Log::default(), &mut Fixed).unwrap();
-    assert_eq!(loaded.missing, []);
+    assert_eq!(loaded.run.missing, []);
     assert_eq!(
         story_opacity(&restored),
         0.0,

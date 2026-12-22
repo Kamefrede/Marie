@@ -1134,7 +1134,7 @@ fn write_changes(
 ) -> Result<(), String> {
     let frame = engine.frame - 1;
     let time = engine::frame_time(frame);
-    let ended = engine.changes[*written..]
+    let ended = engine.run.changes[*written..]
         .iter()
         .take_while(|change| change.end <= time && change.frame < frame)
         .count();
@@ -1142,7 +1142,7 @@ fn write_changes(
         return Ok(());
     }
     let rgba = renderer.read_frame()?;
-    for change in &engine.changes[*written..*written + ended] {
+    for change in &engine.run.changes[*written..*written + ended] {
         let display = list
             .passes
             .iter()
@@ -1179,11 +1179,11 @@ fn start<'a>(
 ) -> Result<Engine<'a>, String> {
     let mut engine = Engine::new(exec, Vec::new(), white)?;
     match read(&loader.vfs, engine::translation::PATH) {
-        Ok(table) => engine.translation = table,
-        Err(error) => engine.missing.push((0, error)),
+        Ok(table) => engine.run.translation = table,
+        Err(error) => engine.run.missing.push((0, error)),
     }
     if options.play {
-        engine.mode = engine::Mode::Play;
+        engine.run.mode = engine::Mode::Play;
     }
     if let Some(save) = &options.global {
         let bytes = fs::read(save).map_err(|error| format!("{}: {error}", save.display()))?;
@@ -1195,7 +1195,7 @@ fn start<'a>(
         if !exec.labels.iter().any(|known| known.name == *label) {
             return Err(format!("exec.dat has no label {label}"));
         }
-        engine.jump = Some(label.clone());
+        engine.run.jump = Some(label.clone());
     }
     if let Some(path) = &options.load {
         let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1463,32 +1463,32 @@ fn summarise(engine: &Engine<'_>, end: &str) {
     println!(
         "stopped at frame {}: {end}; {} picture changes, {} missing",
         engine.frame,
-        engine.changes.len(),
-        engine.missing.len()
+        engine.run.changes.len(),
+        engine.run.missing.len()
     );
-    for (frame, error) in &engine.missing {
+    for (frame, error) in &engine.run.missing {
         println!("missing at frame {frame}: {error}");
     }
-    for late in &engine.late_starts {
-        let change = &engine.changes[late.change];
+    for late in &engine.run.late_starts {
+        let change = &engine.run.changes[late.change];
         println!(
             "late start: change {} at frame {}, {} frames late",
             late.change, change.frame, late.frames
         );
     }
-    for (frame, what, frames) in &engine.late_layers {
+    for (frame, what, frames) in &engine.run.late_layers {
         println!("late layer at frame {frame}: {what}, {frames} frames late");
     }
     println!(
         "late starts: {} of {} changes, {} late layers",
-        engine.late_starts.len(),
-        engine.changes.len(),
-        engine.late_layers.len()
+        engine.run.late_starts.len(),
+        engine.run.changes.len(),
+        engine.run.late_layers.len()
     );
-    for (frame, error) in &engine.missing_masks {
+    for (frame, error) in &engine.run.missing_masks {
         println!("mask missing at frame {frame}, fading evenly: {error}");
     }
-    for (frame, name) in &engine.absent_masks {
+    for (frame, name) in &engine.run.absent_masks {
         println!("mask {name} at frame {frame} is in no archive, fading evenly as the PC");
     }
     for (unknown, count) in &engine.natives.unknown {

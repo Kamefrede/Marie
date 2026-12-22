@@ -192,7 +192,7 @@ fn a_cg_that_hides_the_window_starts_its_transition_when_the_hide_ends() {
 
     // The transition ends at 1,650 ms: the script resumes on frame 50.
     assert_eq!(frame_of_se(&mut engine, &mut tags), 50);
-    assert_eq!(engine.changes[0].end, 1_649_999);
+    assert_eq!(engine.run.changes[0].end, 1_649_999);
 }
 
 /// The old screen is captured with the window at the `<cg>`'s apply, and the window then fades out under that capture
@@ -271,7 +271,7 @@ fn a_cg_with_msg_hide_false_keeps_the_window_and_starts_at_once() {
         run_to_first(&mut engine, &mut tags);
 
         assert_eq!(frame_of_se(&mut engine, &mut tags), 40, "msg-hide={hide}");
-        assert_eq!(engine.changes[0].end, 1_333_333, "msg-hide={hide}");
+        assert_eq!(engine.run.changes[0].end, 1_333_333, "msg-hide={hide}");
     }
 }
 

@@ -474,7 +474,7 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
 
     assert!(engine.title.is_some());
     assert_eq!(engine.page, [], "the scenario has not started");
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert_eq!(engine.scene.layers.len(), 4);
     let frame = &engine.scene.layers[0];
     assert_eq!(frame.offset, [0.0, 2.0]);
@@ -645,6 +645,7 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
         .unwrap();
     assert!(
         engine
+            .run
             .missing
             .iter()
             .any(|(_, line)| line.contains("locked"))
@@ -846,7 +847,7 @@ fn extra_takes_a_tap_only_once_the_global_save_has_g_ex() {
         engine.input(tap, &mut Ignore).unwrap();
         engine.step(&mut Ignore, &mut Title).unwrap();
         assert!(engine.title.is_some());
-        assert_eq!(engine.missing, missing);
+        assert_eq!(engine.run.missing, missing);
     }
 }
 
@@ -950,7 +951,7 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
     engine.step(&mut Ignore, &mut Title).unwrap();
 
     assert_eq!(engine.page, [7], "f stays 0, so r_0 runs the prologue");
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert_eq!(
         engine.audio,
         [],
@@ -995,7 +996,7 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
 fn a_label_jump_enters_its_label_where_the_first_boot_starts_the_scenario() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.jump = Some(LATER.to_owned());
+    engine.run.jump = Some(LATER.to_owned());
 
     while engine.frame < SCENARIO_FRAME {
         engine.step(&mut Ignore, &mut Title).unwrap();
@@ -1009,8 +1010,8 @@ fn a_label_jump_enters_its_label_where_the_first_boot_starts_the_scenario() {
     engine.step(&mut Ignore, &mut Title).unwrap();
 
     assert_eq!(engine.page, [9], "the jump plays its label instead of r_0");
-    assert_eq!(engine.jump, None, "only the first start jumps");
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.jump, None, "only the first start jumps");
+    assert_eq!(engine.run.missing, []);
 }
 
 /// The sweep the last step drew: its mask texture, progress start and duration, and how many layers it covers.
@@ -1055,7 +1056,7 @@ fn the_dialog_opens_and_closes_through_its_mask_sweeps_and_the_close_holds_input
     }
     engine.step(&mut Ignore, &mut Title).unwrap();
     assert_eq!(engine.page, [7], "the prologue starts on the close's end");
-    assert_eq!(engine.missing_masks, []);
+    assert_eq!(engine.run.missing_masks, []);
 }
 
 #[test]
@@ -1147,7 +1148,7 @@ fn the_scenario_after_the_close_starts_on_the_pc_step() {
 
     // The PC runs the scenario on its 7,550 ms step, 16.7 ms before frame 227's own time; pc_step truncates it.
     let step = 7_549_999;
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert!(!engine.message_window.shown());
     let starts: Vec<u64> = engine
         .scene
@@ -1281,7 +1282,7 @@ fn masks_that_load_slowly_are_resident_before_their_sweeps() {
     let count = |texture| swept.iter().filter(|(_, mask)| *mask == texture).count();
     // Each 1 s opening, each close and the return's wipe: their sweep frames and the step after.
     assert_eq!((count(CENTER1), count(CENTER2)), (2 * 31, 3 * CLOSE_FRAMES));
-    assert_eq!(engine.missing_masks, []);
+    assert_eq!(engine.run.missing_masks, []);
 }
 
 /// Pictures whose textures a budget eviction replaced since: each load of the current generation has its own texture.

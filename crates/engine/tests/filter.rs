@@ -204,7 +204,7 @@ fn filters_set_change_clear_and_cross_a_character_change() {
         let list = engine.step(&mut Quiet, &mut Fixed).unwrap();
         frames.push(drawn(&list));
     }
-    assert!(engine.missing.is_empty(), "{:?}", engine.missing);
+    assert!(engine.run.missing.is_empty(), "{:?}", engine.run.missing);
     let seen = |want: &[(TextureId, Program)]| frames.iter().position(|frame| frame == want);
     let plain = seen(&[(BACK, Program::Texture), (SMILE, Program::Texture)]);
     let set = seen(&[

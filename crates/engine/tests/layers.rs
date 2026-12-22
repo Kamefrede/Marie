@@ -143,7 +143,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
 
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["char", "layer", "layer", "layerwait"]);
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     // The story layer is drawn under the character and starts transparent, so only the character shows, at
     // opacity 0 on its first frame: page x 600 is 1.2 * (600 - 400) display pixels right of its picture's own place.
     assert_eq!(first.passes.len(), 1, "an entrance needs no crossfade");
@@ -406,7 +406,7 @@ fn a_layer_char_src_draws_the_character_and_keeps_its_dress() {
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     engine.step(&mut Tags::default(), &mut Fixed).unwrap();
     let after = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert_eq!(textures(&after), [(SMILE, 70.0, 1.0), (FROWN, 10.0, 1.0)]);
 }
 
@@ -461,7 +461,7 @@ fn a_char_src_stands_the_character_at_its_position() {
     let mut tags = Tags::default();
     let mut shown = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["char", "wait"], "no slot cleared, no wait");
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert!(
         engine.natives.unknown.is_empty(),
         "{:?}",

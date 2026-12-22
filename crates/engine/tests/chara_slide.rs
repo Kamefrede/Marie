@@ -192,7 +192,7 @@ fn message_162_slides_the_character_to_its_slot_and_moves_the_one_there_out() {
         "{:?}",
         engine.natives.unknown
     );
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     // Frame 0: a still at 200; b at 400, leaving through its slot.
     assert_eq!(drawn(&first), [(B, edge(400.0)), (A, edge(200.0))]);
 

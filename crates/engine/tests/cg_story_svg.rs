@@ -190,7 +190,7 @@ fn a_story_svg_cg_draws_each_frame_through_changes_the_filter_the_camera_and_a_l
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut pictures = Fixed::default();
     engine.step(&mut Quiet, &mut pictures).unwrap();
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert_eq!(
         std::mem::take(&mut engine.audio),
         [Audio::Picture {
@@ -232,7 +232,7 @@ fn a_story_svg_cg_draws_each_frame_through_changes_the_filter_the_camera_and_a_l
             break;
         }
     }
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     let plain = plain.expect("the plain change draws the picture");
     assert_eq!(
         zoomed,
@@ -252,7 +252,7 @@ fn a_story_svg_cg_draws_each_frame_through_changes_the_filter_the_camera_and_a_l
         let list = loaded.step(&mut Quiet, &mut Fixed::default()).unwrap();
         restored.push(story(&list).map(|quad| quad.colour[3]));
     }
-    assert_eq!(loaded.missing, []);
+    assert_eq!(loaded.run.missing, []);
     assert!(
         restored
             .iter()

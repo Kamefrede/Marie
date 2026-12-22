@@ -140,7 +140,7 @@ fn a_page_reveals_up_to_each_click_pause_and_a_click_completes_the_segment() {
 fn in_play_mode_a_click_during_a_reveal_completes_it_and_the_next_one_advances() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.mode = Mode::Play;
+    engine.run.mode = Mode::Play;
 
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
@@ -195,7 +195,7 @@ fn in_play_mode_a_click_during_a_reveal_completes_it_and_the_next_one_advances()
 fn a_click_during_the_window_show_fade_shows_the_segment_whole_when_the_fade_ends() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.mode = Mode::Play;
+    engine.run.mode = Mode::Play;
 
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     engine.step(&mut Ignore, &mut NoPictures).unwrap();

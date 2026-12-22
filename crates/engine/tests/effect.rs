@@ -131,7 +131,7 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
             resumed.get_or_insert(frame);
         }
     }
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert_eq!(
         resumed,
         Some(32),

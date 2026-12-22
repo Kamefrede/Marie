@@ -746,9 +746,10 @@ impl Input {
 }
 
 /// How key waits resume.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     /// On the next frame, so headless traces stay comparable.
+    #[default]
     Compare,
     /// When the reader advances ([`Input::Confirm`] or [`Input::Tap`]).
     Play,
@@ -790,10 +791,6 @@ const TITLE_PROMPT: u64 = 0x6ae4_28f9_9475_eedc;
 /// box's 500 ms close and a frame, then `App_EndModal 0` 495 ms on).
 const QUIT_FADE: Micros = 500_000;
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the engine's flags stand apart: a thumbnail's request, a return's two stages, auto, the voice and the system file's write"
-)]
 pub struct Engine<'a> {
     exec: &'a Exec,
     vm: Vm<'a>,
@@ -818,23 +815,14 @@ pub struct Engine<'a> {
     pub wants_thumbnail: bool,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
-    /// [`translation::PATH`]'s bytes, the boxes' prompts: set by the platform before the first step.
-    pub translation: Vec<u8>,
     /// When the screen's fade to black after End's yes started.
     quitting: Option<Micros>,
-    /// Chosen by the platform before the first step.
-    pub mode: Mode,
-    /// The label the story's first start plays instead of `maliescenario`, as the PC recorder's
-    /// `MARIE_RECORDER_LABEL` swaps `playLabel`'s name, so both sides enter a label with the same fresh state. Set
-    /// before the first step.
-    pub jump: Option<String>,
     /// What the key wait the script holds at waits for.
     reader_wait: ReaderWait,
     /// The focused option of the open choice, an index into [`Engine::choice`]: none until the first cursor press.
     pub choice_focus: Option<usize>,
     /// The open choice as drawn, with the option under the pointer.
     pub choice_screen: ChoiceScreen,
-    pub changes: Vec<Change>,
     back: Option<Back>,
     /// The filters `MALIE_CGFILTER` and `MALIE_CHARFILTER` last set: on the `<cg>` picture and on each character.
     cg_filter: Option<gfx::Filter>,
@@ -845,12 +833,6 @@ pub struct Engine<'a> {
     charas: Vec<Chara>,
     /// Characters a `<charclear>` took off, fading out over the characters.
     exits: Vec<Exit>,
-    /// Picture changes the platform could not supply, with the reason.
-    pub missing: Vec<(u64, String)>,
-    /// Masks the platform could not supply; the change fades evenly instead, as the PC carries on without them.
-    pub missing_masks: Vec<(u64, String)>,
-    /// Masks no archive holds, by name; the change fades evenly, as the PC does.
-    pub absent_masks: Vec<(u64, String)>,
     /// Set when the script stops; later frames draw the scene as it was left.
     pub end: Option<End>,
     /// The scene commands not applied yet: the first waits for its pictures, and the rest wait behind it in order.
@@ -873,10 +855,6 @@ pub struct Engine<'a> {
     rest: Option<Wait>,
     /// [`Engine::changes`]' length when the VM last ran.
     run_changes: usize,
-    /// Changes whose transition started late, each a defect (architecture §3.4, target zero).
-    pub late_starts: Vec<LateStart>,
-    /// Layer and character commands applied late: frame applied, what, frames late.
-    pub late_layers: Vec<(u64, String, u64)>,
     /// The message indices on the window's page, in arrival order.
     pub page: Vec<u32>,
     /// How the window places the page's text block: the last message 173's, kept across pages as the PC keeps it
@@ -925,25 +903,66 @@ pub struct Engine<'a> {
     titled: usize,
     /// Where the menu's layers start in the scene's layers, and how many the last step drew.
     menu_layers: (usize, usize),
-    /// Whether the title dialog opens on a return from a scenario, which skips `showLogo`.
-    returned: bool,
-    /// A return to the title whose wipe to black is running: its end hides the window and holds the black.
-    returning: bool,
-    /// Auto mode, from the menu's Auto: each page wait turns by itself (research/screens.md, "Auto's wait").
-    pub auto: bool,
-    /// When play mode's last page wait started: auto's clock.
-    page_wait_at: Micros,
+    /// The title's open after a scenario's end: the wipe to black, then the title without `showLogo`.
+    back_to_title: Option<BackToTitle>,
+    /// Auto mode, from the menu's Auto, and the page wait it times.
+    pub auto: Auto,
     /// Whether the voice channel sounds, set by the platform before each [`Engine::step`], as the PC asks its slot 9
     /// (`0x626bb0`). A voice sent and not yet open counts as sounding.
     pub voice: bool,
-    /// Whether the voice sounded at the first step of the last page wait; `None` until that step.
-    page_wait_voice: Option<bool>,
-    /// The system file as last read or written, its sections this build does not know kept.
-    system: saves::system::System,
-    /// A save, a scenario's end or the title's opening asks the next [`Engine::file_io`] to write the system file.
-    system_due: bool,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
+    /// All that outlives a load: [`Engine::load`] moves it whole.
+    pub run: Run,
+}
+
+/// The engine's state that outlives a load: the run's settings, its system file and its logs.
+#[derive(Default)]
+pub struct Run {
+    /// [`translation::PATH`]'s bytes, the boxes' prompts: set by the platform before the first step.
+    pub translation: Vec<u8>,
+    /// Chosen by the platform before the first step.
+    pub mode: Mode,
+    /// The label the story's first start plays instead of `maliescenario`, as the PC recorder's
+    /// `MARIE_RECORDER_LABEL` swaps `playLabel`'s name, so both sides enter a label with the same fresh state. Set
+    /// before the first step.
+    pub jump: Option<String>,
+    /// The scene's picture changes, for the trace.
+    pub changes: Vec<Change>,
+    /// Picture changes the platform could not supply, with the reason.
+    pub missing: Vec<(u64, String)>,
+    /// Masks the platform could not supply; the change fades evenly instead, as the PC carries on without them.
+    pub missing_masks: Vec<(u64, String)>,
+    /// Masks no archive holds, by name; the change fades evenly, as the PC does.
+    pub absent_masks: Vec<(u64, String)>,
+    /// Changes whose transition started late, each a defect (architecture §3.4, target zero).
+    pub late_starts: Vec<LateStart>,
+    /// Layer and character commands applied late: frame applied, what, frames late.
+    pub late_layers: Vec<(u64, String, u64)>,
+    /// The system file as last read or written, its sections this build does not know kept.
+    pub(crate) system: saves::system::System,
+    /// A save, a scenario's end or the title's opening asks the next [`Engine::file_io`] to write the system file.
+    pub(crate) system_due: bool,
+}
+
+/// The two stages of the title's open after a scenario's end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackToTitle {
+    /// The wipe to black runs: its end hides the window and holds the black.
+    Wiping,
+    /// The title dialog opens next, skipping `showLogo`.
+    Opening,
+}
+
+/// Auto mode and the clock of the page wait it turns.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Auto {
+    /// Each page wait turns by itself (research/screens.md, "Auto's wait").
+    pub on: bool,
+    /// When play mode's last page wait started.
+    page_wait_at: Micros,
+    /// Whether the voice sounded at the first step of the last page wait; `None` until that step.
+    page_wait_voice: Option<bool>,
 }
 
 /// The phases of one [`Engine::step`], in microseconds of wall time.
@@ -1259,23 +1278,16 @@ impl<'a> Engine<'a> {
             asking: Ask::Quit,
             wants_thumbnail: false,
             menu: None,
-            translation: Vec::new(),
             quitting: None,
-            mode: Mode::Compare,
-            jump: None,
             reader_wait: ReaderWait::None,
             choice_focus: None,
             choice_screen: ChoiceScreen::default(),
-            changes: Vec::new(),
             back: None,
             cg_filter: None,
             chara_filter: None,
             stories: BTreeMap::new(),
             charas: Vec::new(),
             exits: Vec::new(),
-            missing: Vec::new(),
-            missing_masks: Vec::new(),
-            absent_masks: Vec::new(),
             end: None,
             // The frame's SVG is read before the first page, so a page never lays out in a box it has not read.
             held: VecDeque::from([clear_frame()]),
@@ -1287,8 +1299,6 @@ impl<'a> Engine<'a> {
             stopped: None,
             rest: None,
             run_changes: 0,
-            late_starts: Vec::new(),
-            late_layers: Vec::new(),
             page: Vec::new(),
             align: scene::text::Align::Top,
             page_records: 0,
@@ -1313,15 +1323,11 @@ impl<'a> Engine<'a> {
             staged: 0,
             titled: 0,
             menu_layers: (0, 0),
-            returned: false,
-            returning: false,
-            auto: false,
-            page_wait_at: 0,
+            back_to_title: None,
+            auto: Auto::default(),
             voice: false,
-            page_wait_voice: None,
-            system: saves::system::System::default(),
-            system_due: false,
             times: StepTimes::default(),
+            run: Run::default(),
         })
     }
 
@@ -1358,7 +1364,7 @@ impl<'a> Engine<'a> {
         let system = match saves::system::load(store)? {
             saves::system::Found::Missing => return Ok(true),
             saves::system::Found::Damaged { error, set_aside } => {
-                self.missing.push((
+                self.run.missing.push((
                     self.frame,
                     format!("system file: {error}, set aside as {set_aside}"),
                 ));
@@ -1375,7 +1381,7 @@ impl<'a> Engine<'a> {
                 .set_memory(variable.address, &bytes[..len])
                 .map_err(|error| format!("system file global {name}: {error}"))?;
         }
-        self.system = system;
+        self.run.system = system;
         Ok(false)
     }
 
@@ -1385,7 +1391,7 @@ impl<'a> Engine<'a> {
     /// # Errors
     /// When the store cannot write it; the old file then stands.
     pub fn store_system(&mut self, store: &mut impl saves::slot::Store) -> Result<(), String> {
-        self.system.globals = self
+        self.run.system.globals = self
             .exec
             .variables
             .iter()
@@ -1395,7 +1401,7 @@ impl<'a> Engine<'a> {
                 Some((variable.name.clone(), bytes.to_vec()))
             })
             .collect();
-        saves::system::store(store, &self.system)
+        saves::system::store(store, &self.run.system)
     }
 
     /// The script's global `name`, as `global.dat` and the system file carry them: class 3 but `s_scene`.
@@ -1472,8 +1478,8 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
-        if input == Input::Cancel && self.auto {
-            self.auto = false;
+        if input == Input::Cancel && self.auto.on {
+            self.auto.on = false;
             self.play(Audio::System(SystemSe::Cancel), sink);
             return Ok(());
         }
@@ -1556,6 +1562,7 @@ impl<'a> Engine<'a> {
                 self.open_file(file_screen::Mode::Load, time);
             }
             title::Action::NotYet(button) => self
+                .run
                 .missing
                 .push((self.frame, format!("title: {} not yet", button.id()))),
         }
@@ -1666,7 +1673,7 @@ impl<'a> Engine<'a> {
             self.held.extend(std::mem::take(&mut self.natives.commands));
             self.stopped = Some(stop);
             self.rest = None;
-            self.run_changes = self.changes.len();
+            self.run_changes = self.run.changes.len();
         }
         let ran = Instant::now();
         self.times.vm_us = micros(ran - started);
@@ -1717,7 +1724,7 @@ impl<'a> Engine<'a> {
                 && self.file.is_none()
                 && self.dialog_sweep.is_none(),
             pictures,
-            &mut self.missing,
+            &mut self.run.missing,
         );
         self.scene.window = framed.to_vec();
         self.draw_dialogs(time, sink, pictures);
@@ -1738,7 +1745,8 @@ impl<'a> Engine<'a> {
             return None;
         }
         self.dialog_sweep = None;
-        if std::mem::take(&mut self.returning) {
+        if self.back_to_title == Some(BackToTitle::Wiping) {
+            self.back_to_title = Some(BackToTitle::Opening);
             self.held.push_back(clear_frame());
             self.resume_at = Some(first_frame_at(end + RETURN_HOLD));
         }
@@ -1773,11 +1781,11 @@ impl<'a> Engine<'a> {
             Ok(None) => return,
             Ok(Some(mask)) => Some(mask),
             Err(MaskError::Absent) => {
-                self.absent_masks.push((self.frame, name.to_owned()));
+                self.run.absent_masks.push((self.frame, name.to_owned()));
                 None
             }
             Err(MaskError::Failed(error)) => {
-                self.missing_masks.push((self.frame, error));
+                self.run.missing_masks.push((self.frame, error));
                 None
             }
         };
@@ -1840,8 +1848,8 @@ impl<'a> Engine<'a> {
         if !self.at_page_wait() {
             return;
         }
-        let voiced = *self.page_wait_voice.get_or_insert(self.voice);
-        if !self.auto || self.menu.is_some() || self.yes_no.is_some() {
+        let voiced = *self.auto.page_wait_voice.get_or_insert(self.voice);
+        if !self.auto.on || self.menu.is_some() || self.yes_no.is_some() {
             return;
         }
         if voiced {
@@ -1852,7 +1860,7 @@ impl<'a> Engine<'a> {
         }
         let letters = Micros::try_from(self.reveal_to - self.reveal_from).unwrap_or(Micros::MAX);
         let wait_ms = (15 * letters).saturating_add(10 * (3 * (100 - AUTO_SPEED) + 100));
-        if time >= self.page_wait_at.saturating_add(wait_ms * 1000) {
+        if time >= self.auto.page_wait_at.saturating_add(wait_ms * 1000) {
             self.advance();
         }
     }
@@ -1883,7 +1891,7 @@ impl<'a> Engine<'a> {
             command,
             Some(menu::Command::Save | menu::Command::Load | menu::Command::Config)
         ) {
-            self.auto = false;
+            self.auto.on = false;
         }
         match command {
             None => {}
@@ -1897,10 +1905,11 @@ impl<'a> Engine<'a> {
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
             // is assumed, as `0x662600` is unread.
             Some(menu::Command::Auto) => {
-                self.auto = true;
+                self.auto.on = true;
                 self.advance();
             }
             Some(command) => self
+                .run
                 .missing
                 .push((self.frame, format!("menu: {} not yet", command.id()))),
         }
@@ -1930,10 +1939,11 @@ impl<'a> Engine<'a> {
         store: &mut impl saves::slot::Store,
         pictures: &mut impl Pictures,
     ) -> Result<(), String> {
-        if std::mem::take(&mut self.system_due)
+        if std::mem::take(&mut self.run.system_due)
             && let Err(error) = self.store_system(store)
         {
-            self.missing
+            self.run
+                .missing
                 .push((self.frame, format!("system file: {error}")));
         }
         let time = frame_time(self.frame);
@@ -1944,11 +1954,13 @@ impl<'a> Engine<'a> {
             Some((file_screen::Command::Save(slot), _)) => {
                 file.picked = None;
                 if let Err(error) = self.save_slot(store, slot) {
-                    self.missing
+                    self.run
+                        .missing
                         .push((self.frame, format!("save store: {error}")));
                 }
                 if let Err(error) = self.store_system(store) {
-                    self.missing
+                    self.run
+                        .missing
                         .push((self.frame, format!("system file: {error}")));
                 }
                 if let Some((file, page)) = &mut self.file {
@@ -1974,7 +1986,8 @@ impl<'a> Engine<'a> {
                 |states| Ok((states, saves::slot::newest(store, saves::slot::Kind::Save)?)),
             );
             let (states, newest) = read.unwrap_or_else(|error| {
-                self.missing
+                self.run
+                    .missing
                     .push((self.frame, format!("save store: {error}")));
                 (slots.map(|_| saves::slot::State::Empty).collect(), None)
             });
@@ -1998,6 +2011,7 @@ impl<'a> Engine<'a> {
             match saves::slot::load(store, slot) {
                 Ok((_, save)) => return self.load(save, pictures),
                 Err(error) => self
+                    .run
                     .missing
                     .push((self.frame, format!("save store: {error}"))),
             }
@@ -2023,16 +2037,16 @@ impl<'a> Engine<'a> {
                     start: Some(start),
                 });
             }
-            let shown = logo.draw(self.frame, time, pictures, &mut self.missing);
+            let shown = logo.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend_from_slice(shown);
         }
         self.titled = self.scene.layers.len() - self.staged;
         if let Some(title) = &mut self.title {
-            let shown = title.draw(self.frame, time, pictures, &mut self.missing);
+            let shown = title.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend_from_slice(shown);
         }
         if let Some(menu) = &mut self.menu {
-            let (shown, opens) = menu.draw(self.frame, time, pictures, &mut self.missing);
+            let (shown, opens) = menu.draw(self.frame, time, pictures, &mut self.run.missing);
             self.menu_layers = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
             if opens {
@@ -2040,11 +2054,11 @@ impl<'a> Engine<'a> {
             }
         }
         if let Some((file, _)) = &mut self.file {
-            let shown = file.draw(self.frame, time, pictures, &mut self.missing);
+            let shown = file.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend(shown);
         }
         if let Some(yes_no) = &mut self.yes_no {
-            let shown = yes_no.draw(self.frame, time, pictures, &mut self.missing);
+            let shown = yes_no.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend(shown);
         }
         if let Some(start) = self.quitting {
@@ -2071,7 +2085,7 @@ impl<'a> Engine<'a> {
                 &texts,
                 self.choice_focus,
                 pictures,
-                &mut self.missing,
+                &mut self.run.missing,
             );
             self.scene.layers.extend_from_slice(shown);
         } else if let Some((texts, picked)) = self.choice_screen.closing(self.frame) {
@@ -2081,7 +2095,7 @@ impl<'a> Engine<'a> {
                 &texts,
                 Some(picked),
                 pictures,
-                &mut self.missing,
+                &mut self.run.missing,
             );
             self.scene.layers.extend_from_slice(shown);
         } else {
@@ -2102,7 +2116,7 @@ impl<'a> Engine<'a> {
                 }));
             }
             Stop::Wait(Wait::Transition) => {
-                let end = self.changes[self.run_changes..]
+                let end = self.run.changes[self.run_changes..]
                     .last()
                     .map(|change| change.end);
                 self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
@@ -2130,10 +2144,10 @@ impl<'a> Engine<'a> {
                 self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
             }
             // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
-            Stop::Wait(Wait::Key) if self.mode == Mode::Play => {
+            Stop::Wait(Wait::Key) if self.run.mode == Mode::Play => {
                 self.reader_wait = ReaderWait::Advance;
-                self.page_wait_at = frame_time(self.frame);
-                self.page_wait_voice = None;
+                self.auto.page_wait_at = frame_time(self.frame);
+                self.auto.page_wait_voice = None;
             }
             Stop::Wait(Wait::Key) => {
                 self.reader_wait = ReaderWait::Reveal;
@@ -2150,7 +2164,7 @@ impl<'a> Engine<'a> {
                     Some(title::Action::End | title::Action::Load | title::Action::NotYet(_))
                     | None => false,
                 };
-                let logo = !std::mem::take(&mut self.returned);
+                let logo = self.back_to_title.take().is_none();
                 self.logo = Some(Logo::new(frame_time(self.frame), scenario, logo));
                 self.dialog_sweep = Some(Sweep::OPEN);
             }
@@ -2164,10 +2178,9 @@ impl<'a> Engine<'a> {
     /// Takes a scenario's end: the script goes back to `main@title`, and the music and the `<se>` channel fade out
     /// before the title.
     fn end_scenario(&mut self) -> Result<(), String> {
-        self.returned = true;
-        self.system_due = true;
+        self.run.system_due = true;
         // Assumed: the title's reset leaves auto off.
-        self.auto = false;
+        self.auto.on = false;
         self.natives.result = return_to_title(&mut self.vm, self.exec)?;
         self.natives.restore(natives::State {
             track: 0,
@@ -2191,14 +2204,14 @@ impl<'a> Engine<'a> {
             ms: title::CLOSE_MS,
             at: Some(frame_time(self.frame + 1)),
         });
-        self.returning = true;
+        self.back_to_title = Some(BackToTitle::Wiping);
         Ok(())
     }
 
     /// Plays `label` as the title's `playLabel` does, or [`Engine::jump`] in place of the story's first start.
     fn play_label(&mut self, label: &str, f: u32) -> Result<(), String> {
         let jump = if label == title::SCENARIO {
-            self.jump.take()
+            self.run.jump.take()
         } else {
             None
         };
@@ -2359,7 +2372,7 @@ impl<'a> Engine<'a> {
         self.traced_fade = (self.message_window.fade_start(), true);
         self.reveal_start = shown;
         self.reveal_cut = Some(shown);
-        if self.mode == Mode::Compare && self.rest == Some(Wait::Key) {
+        if self.run.mode == Mode::Compare && self.rest == Some(Wait::Key) {
             self.reader_wait = ReaderWait::Reveal;
             self.resume_at = Some(first_frame_at(shown) + 1);
         }
@@ -2387,10 +2400,10 @@ impl<'a> Engine<'a> {
 
     /// The prompt [`translation`] holds under `key`; a missing row is reported and the box asks nothing.
     fn prompt(&mut self, key: u64) -> String {
-        if let Some(english) = translation::english(&self.translation, key) {
+        if let Some(english) = translation::english(&self.run.translation, key) {
             return english.to_owned();
         }
-        self.missing.push((
+        self.run.missing.push((
             self.frame,
             format!("{}: no prompt row {key:#018x}", translation::PATH),
         ));
@@ -2818,11 +2831,11 @@ impl<'a> Engine<'a> {
             Ok(None) => Poll::Pending,
             Ok(Some(mask)) => Poll::Ready(Some(mask)),
             Err(MaskError::Absent) => {
-                self.absent_masks.push((self.frame, name.to_owned()));
+                self.run.absent_masks.push((self.frame, name.to_owned()));
                 Poll::Ready(None)
             }
             Err(MaskError::Failed(error)) => {
-                self.missing_masks.push((self.frame, error));
+                self.run.missing_masks.push((self.frame, error));
                 Poll::Ready(None)
             }
         }
@@ -2877,7 +2890,8 @@ impl<'a> Engine<'a> {
             Some(Ok(Some(shown))) => Some(shown),
             Some(Ok(None)) => return false,
             Some(Err(error)) => {
-                self.missing
+                self.run
+                    .missing
                     .push((self.frame, format!("layer {id}: {error}")));
                 return true;
             }
@@ -2991,7 +3005,9 @@ impl<'a> Engine<'a> {
             scene::filter::Setting::Clear => None,
             scene::filter::Setting::Set(filter) => Some(filter),
             scene::filter::Setting::Unknown => {
-                self.missing.push((self.frame, format!("filter '{text}'")));
+                self.run
+                    .missing
+                    .push((self.frame, format!("filter '{text}'")));
                 return;
             }
         };
@@ -3019,7 +3035,8 @@ impl<'a> Engine<'a> {
         };
         let at = self.charas.iter().position(|chara| chara.name == *name);
         let Some(dress) = dress.clone() else {
-            self.missing
+            self.run
+                .missing
                 .push((self.frame, format!("character {name}: no dress yet")));
             return true;
         };
@@ -3027,7 +3044,7 @@ impl<'a> Engine<'a> {
             Ok(Some(layer)) => layer,
             Ok(None) => return false,
             Err(error) => {
-                self.missing.push((self.frame, error));
+                self.run.missing.push((self.frame, error));
                 // The PC's lookup (`0x65ce40`) finds no file, so the character's layer gets no picture: it vanishes
                 // at once and keeps its place until its next `<char>` (script-fixes-18, PC run of `ma_8_8_d`).
                 if let Some(at) = at {
@@ -3187,7 +3204,7 @@ impl<'a> Engine<'a> {
             Ok(Some(found)) => found,
             Ok(None) => return false,
             Err(error) => {
-                self.missing.push((self.frame, error));
+                self.run.missing.push((self.frame, error));
                 if hide {
                     self.message_window.show(false, time);
                 }
@@ -3222,7 +3239,7 @@ impl<'a> Engine<'a> {
         if self.restoring > 0 {
             return true;
         }
-        self.changes.push(Change {
+        self.run.changes.push(Change {
             frame: self.frame,
             end: start + duration,
             src: src.to_owned(),
@@ -3294,7 +3311,8 @@ impl<'a> Engine<'a> {
     fn effect(&mut self, src: &str, time: Micros) -> bool {
         self.effect = Effect::build(src, time);
         if self.effect.is_none() {
-            self.missing
+            self.run
+                .missing
                 .push((self.frame, format!("effect {src}: no builder")));
         }
         true
@@ -3382,7 +3400,7 @@ impl<'a> Engine<'a> {
             if logo.scenario {
                 self.dialog_sweep = Some(Sweep::close_at(logo.close()));
             } else {
-                self.system_due = true;
+                self.run.system_due = true;
                 self.title = Some(TitleScreen::new(
                     logo.end,
                     self.flag("g_ex"),
@@ -3417,19 +3435,19 @@ impl<'a> Engine<'a> {
     /// Applies held commands in order until one waits for its pictures, counting each late one.
     /// Traces the pictures and masks found missing since the counts `missing` and `masks`.
     fn trace_missing(&self, (missing, masks, absent): (usize, usize, usize), sink: &mut impl Sink) {
-        for (_, error) in &self.missing[missing..] {
+        for (_, error) in &self.run.missing[missing..] {
             sink.event(&Event::Missing {
                 kind: "picture",
                 error,
             });
         }
-        for (_, error) in &self.missing_masks[masks..] {
+        for (_, error) in &self.run.missing_masks[masks..] {
             sink.event(&Event::Missing {
                 kind: "mask",
                 error,
             });
         }
-        for (_, name) in &self.absent_masks[absent..] {
+        for (_, name) in &self.run.absent_masks[absent..] {
             sink.event(&Event::Fallback { kind: "mask", name });
         }
     }
@@ -3455,10 +3473,10 @@ impl<'a> Engine<'a> {
         sink: &mut impl Sink,
         pictures: &mut impl Pictures,
     ) -> bool {
-        let missing = self.missing.len();
+        let missing = self.run.missing.len();
         let applied = self.cg(command, time, sink, pictures);
         if applied
-            && self.missing.len() == missing
+            && self.run.missing.len() == missing
             && let Some(back) = self.back.as_mut().and_then(Back::flat_mut)
         {
             back.play_once();
@@ -3493,9 +3511,9 @@ impl<'a> Engine<'a> {
         };
         let command = command.clone();
         let counts = (
-            self.missing.len(),
-            self.missing_masks.len(),
-            self.absent_masks.len(),
+            self.run.missing.len(),
+            self.run.missing_masks.len(),
+            self.run.absent_masks.len(),
         );
         let applied = match &command {
             Command::LayerClear { parent, id, ms } => {
@@ -3532,7 +3550,7 @@ impl<'a> Engine<'a> {
             Command::Effect { src } => self.effect(src, frame_time(self.frame)),
             Command::Char { .. } => self.chara(&command, time, pictures),
             Command::Cg { .. } => {
-                let changes = self.changes.len();
+                let changes = self.run.changes.len();
                 let applied = self.cg(&command, time, sink, pictures);
                 if applied {
                     self.camera = Camera::default();
@@ -3550,7 +3568,7 @@ impl<'a> Engine<'a> {
             Command::MessageFrame { src: Some(src), .. }
                 if !self
                     .message_window
-                    .load(src, self.frame, pictures, &mut self.missing) =>
+                    .load(src, self.frame, pictures, &mut self.run.missing) =>
             {
                 false
             }
@@ -3570,7 +3588,7 @@ impl<'a> Engine<'a> {
         let Some(since) = self.held_since.take() else {
             return true;
         };
-        if self.restoring > 0 || self.missing.len() > counts.0 {
+        if self.restoring > 0 || self.run.missing.len() > counts.0 {
             return true;
         }
         self.record_late(&command, self.frame - since, sink);
@@ -3594,7 +3612,7 @@ impl<'a> Engine<'a> {
     /// Traces the sweep start of a change recorded since the count `changes`, masked or not: the PC's `EFFECT_overlap`
     /// logs a `mask_tick` for both (layer-camera-13: `r_6_6_i`'s 1 s `<cg>` with `mask=''`).
     fn trace_sweep(&self, changes: usize, sink: &mut impl Sink) {
-        if self.changes.len() > changes
+        if self.run.changes.len() > changes
             && let Some(overlap) = &self.scene.overlap
         {
             sink.event(&Event::Sweep {
@@ -3607,19 +3625,21 @@ impl<'a> Engine<'a> {
     fn record_late(&mut self, command: &Command, frames: u64, sink: &mut impl Sink) {
         match command {
             Command::Cg { .. } | Command::Movie { .. } => {
-                let change = self.changes.len() - 1;
+                let change = self.run.changes.len() - 1;
                 sink.event(&Event::LateStart {
                     change: u32::try_from(change).unwrap_or(u32::MAX),
                     frames: u32::try_from(frames).unwrap_or(u32::MAX),
                 });
-                self.late_starts.push(LateStart { change, frames });
+                self.run.late_starts.push(LateStart { change, frames });
             }
             Command::Layer { id, .. } => {
-                self.late_layers
+                self.run
+                    .late_layers
                     .push((self.frame, format!("layer {id}"), frames));
             }
             Command::Char { name, .. } => {
-                self.late_layers
+                self.run
+                    .late_layers
                     .push((self.frame, format!("character {name}"), frames));
             }
             Command::LayerClear { .. }

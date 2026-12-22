@@ -126,7 +126,7 @@ fn run(input: Option<(u64, Input)>, tags: &mut Tags) -> (u64, Vec<(TextureId, u6
             })
             .collect();
     }
-    assert_eq!(engine.missing, []);
+    assert_eq!(engine.run.missing, []);
     assert!(engine.natives.unknown.is_empty());
     (engine.frame - 1, shown)
 }

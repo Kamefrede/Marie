@@ -114,7 +114,7 @@ fn a_cg_tag_draws_its_transition_then_the_picture() {
 
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["cg"], "the script blocks inside <cg>");
-    assert_eq!(engine.changes.len(), 1);
+    assert_eq!(engine.run.changes.len(), 1);
     assert_eq!(engine.end, None);
     assert_eq!(
         first.passes.len(),
@@ -160,7 +160,7 @@ fn a_cg_without_a_time_lasts_one_second_as_on_the_pc() {
         engine.step(&mut tags, &mut Fixed).unwrap();
         assert_eq!(tags.0.len() == 2, frame == 30, "frame {frame}");
     }
-    assert_eq!(engine.changes[0].end, 1_000_000);
+    assert_eq!(engine.run.changes[0].end, 1_000_000);
 }
 
 /// A bare `<cg time>` is in seconds, as `<wait time>`: `0.5` lasts as long as `500ms` (3 of the script's 1,799 `time`
@@ -171,7 +171,7 @@ fn a_cg_time_without_a_unit_is_in_seconds() {
         let exec = exec_with(&format!("<cg src='pic' mask='m' time='{time}'>"));
         let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
         engine.step(&mut Tags::default(), &mut NoMasks).unwrap();
-        assert_eq!(engine.changes[0].end, 500_000, "time='{time}'");
+        assert_eq!(engine.run.changes[0].end, 500_000, "time='{time}'");
     }
 }
 
@@ -199,9 +199,12 @@ fn a_missing_mask_fades_evenly_and_is_counted() {
     let mut tags = Tags::default();
 
     let first = engine.step(&mut tags, &mut NoMasks).unwrap();
-    assert_eq!(engine.changes.len(), 1, "the change still happens");
-    assert_eq!(engine.missing, []);
-    assert_eq!(engine.missing_masks, [(0, "mask m not found".to_owned())]);
+    assert_eq!(engine.run.changes.len(), 1, "the change still happens");
+    assert_eq!(engine.run.missing, []);
+    assert_eq!(
+        engine.run.missing_masks,
+        [(0, "mask m not found".to_owned())]
+    );
     assert_eq!(first.passes[0].quads.len(), 0, "no mask in the capture");
     let fade = first.passes[1].quads.last().unwrap();
     assert_eq!(fade.program, Program::Texture);
@@ -232,9 +235,9 @@ fn a_mask_in_no_archive_fades_evenly_and_is_traced_as_a_fallback() {
     let mut tags = Tags::default();
 
     let first = engine.step(&mut tags, &mut AbsentMasks).unwrap();
-    assert_eq!(engine.changes.len(), 1, "the change still happens");
-    assert_eq!(engine.missing_masks, []);
-    assert_eq!(engine.absent_masks, [(0, "m".to_owned())]);
+    assert_eq!(engine.run.changes.len(), 1, "the change still happens");
+    assert_eq!(engine.run.missing_masks, []);
+    assert_eq!(engine.run.absent_masks, [(0, "m".to_owned())]);
     assert!(tags.0.contains(&"fallback mask m".to_owned()));
     assert!(!tags.0.iter().any(|event| event.starts_with("missing")));
     assert_eq!(first.passes[0].quads.len(), 0, "no mask in the capture");
@@ -274,7 +277,7 @@ fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late()
     // Frames 0 and 1: the picture is loading, so no change has started and the empty old screen stays live.
     for frame in 0..2 {
         let list = engine.step(&mut tags, &mut slow).unwrap();
-        assert_eq!(engine.changes, [], "frame {frame}");
+        assert_eq!(engine.run.changes, [], "frame {frame}");
         assert_eq!(list.passes.len(), 1, "frame {frame}: no capture yet");
     }
     assert_eq!(tags.0, ["cg"], "the script stays inside <cg>");
@@ -286,10 +289,10 @@ fn a_change_whose_picture_is_not_resident_keeps_the_old_screen_and_starts_late()
         2,
         "the old screen is captured on the start frame"
     );
-    assert_eq!(engine.changes[0].frame, 2);
+    assert_eq!(engine.run.changes[0].frame, 2);
     assert_eq!(tags.0, ["cg", "late_start 0 2"]);
     assert_eq!(
-        engine.late_starts,
+        engine.run.late_starts,
         [engine::LateStart {
             change: 0,
             frames: 2
@@ -310,8 +313,8 @@ fn a_resident_picture_starts_on_time() {
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
     engine.step(&mut tags, &mut Fixed).unwrap();
-    assert_eq!(engine.changes[0].frame, 0);
-    assert_eq!(engine.late_starts, []);
+    assert_eq!(engine.run.changes[0].frame, 0);
+    assert_eq!(engine.run.late_starts, []);
 }
 
 /// A picture that loads for a frame and then fails, as a name with no file does once the lookup runs.
@@ -346,9 +349,12 @@ fn a_change_that_fails_after_loading_is_missing_not_late() {
     for _ in 0..3 {
         engine.step(&mut tags, &mut pictures).unwrap();
     }
-    assert_eq!(engine.changes, []);
-    assert_eq!(engine.missing, [(1, "picture pic not found".to_owned())]);
-    assert_eq!(engine.late_starts, []);
+    assert_eq!(engine.run.changes, []);
+    assert_eq!(
+        engine.run.missing,
+        [(1, "picture pic not found".to_owned())]
+    );
+    assert_eq!(engine.run.late_starts, []);
     assert_eq!(
         tags.0,
         ["cg", "missing picture picture pic not found", "msgframe"],
@@ -435,6 +441,6 @@ fn a_message_wait_requests_the_next_messages_pictures_so_the_change_starts_on_ti
         ["cg"],
         "the change starts on the frame the script reaches it"
     );
-    assert_eq!(engine.changes.len(), 1);
-    assert_eq!(engine.late_starts.len(), 0);
+    assert_eq!(engine.run.changes.len(), 1);
+    assert_eq!(engine.run.late_starts.len(), 0);
 }

@@ -352,8 +352,7 @@ impl Engine<'_> {
     /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
     /// does a frame after the segment shows whole. Global (class 3) variables keep their current values, as the PC's
     /// slot load skips them (`malie_fabula.exe` `0x638610` -> `0x6278b0` -> `0x681910` -> `0x6829b0` with 0).
-    /// Nothing else outlives the game left: only the run's mode, jump, prompts, system file, unused picks and logs carry
-    /// over.
+    /// Nothing else outlives the game left: only [`Engine::run`] and the natives' unused picks carry over.
     ///
     /// # Errors
     /// When the save was made with another script; the engine then runs on as before the load.
@@ -377,24 +376,14 @@ impl Engine<'_> {
             .vm
             .restore(&save.vm)
             .map_err(|error| error.to_string())?;
-        fresh.mode = self.mode;
-        fresh.jump = self.jump.take();
-        fresh.translation = std::mem::take(&mut self.translation);
-        fresh.system = std::mem::take(&mut self.system);
-        fresh.system_due = self.system_due;
+        fresh.run = std::mem::take(&mut self.run);
+        fresh.run_changes = fresh.run.changes.len();
         fresh.natives = self.natives.fresh();
-        fresh.changes = std::mem::take(&mut self.changes);
-        fresh.run_changes = fresh.changes.len();
-        fresh.missing = std::mem::take(&mut self.missing);
-        fresh.missing_masks = std::mem::take(&mut self.missing_masks);
-        fresh.absent_masks = std::mem::take(&mut self.absent_masks);
-        fresh.late_starts = std::mem::take(&mut self.late_starts);
-        fresh.late_layers = std::mem::take(&mut self.late_layers);
         *self = fresh;
         self.natives.restore(save.natives);
         let at_choice = self.choice().is_some();
         self.frame = save.frame;
-        self.reader_wait = if self.mode == Mode::Play && !at_choice {
+        self.reader_wait = if self.run.mode == Mode::Play && !at_choice {
             ReaderWait::Advance
         } else {
             ReaderWait::None

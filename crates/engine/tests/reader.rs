@@ -91,7 +91,7 @@ fn steps(engine: &mut Engine<'_>, picks: &mut Picks, frames: u32) {
 fn play_mode_holds_a_key_wait_until_the_reader_advances_and_the_cursor_picks() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.mode = Mode::Play;
+    engine.run.mode = Mode::Play;
     let mut picks = Picks::default();
 
     steps(&mut engine, &mut picks, 10);

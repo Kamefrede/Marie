@@ -166,7 +166,7 @@ const CLOSE_FRAMES: u32 = 10;
 
 fn at_page_wait(exec: &Exec) -> Engine<'_> {
     let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
-    engine.mode = Mode::Play;
+    engine.run.mode = Mode::Play;
     steps(&mut engine, 10);
     assert_eq!(engine.page, [7]);
     engine
@@ -196,7 +196,7 @@ fn the_menu_opens_at_a_page_wait_on_the_menu_button_and_on_escape() {
 fn the_menu_refuses_before_the_page_wait_and_while_the_script_disables_it() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.mode = Mode::Play;
+    engine.run.mode = Mode::Play;
     assert_eq!(input(&mut engine, Input::Menu), NONE);
     assert!(engine.menu.is_none(), "no page wait yet");
     steps(&mut engine, 10);
@@ -467,10 +467,10 @@ fn a_save_under_the_menu_loads_as_the_page_without_it() {
 fn a_box_still_asks_after_a_load() {
     let exec = exec();
     let mut engine = at_page_wait(&exec);
-    engine.translation = b"key,text".to_vec();
+    engine.run.translation = b"key,text".to_vec();
     let save = engine.save().unwrap();
     engine.load(save, &mut Menu).unwrap();
-    assert_eq!(engine.translation, b"key,text");
+    assert_eq!(engine.run.translation, b"key,text");
 }
 
 /// Auto's wait for a segment of no letters at speed 50: `10 * (3 * 50 + 100)` ms, in 30 fps frames.
@@ -486,7 +486,7 @@ fn auto_on(exec: &Exec) -> Engine<'_> {
         "Auto closes the menu silently"
     );
     steps(&mut engine, CLOSE_FRAMES);
-    assert!(engine.menu.is_none() && engine.auto);
+    assert!(engine.menu.is_none() && engine.auto.on);
     engine
 }
 
@@ -510,7 +510,7 @@ fn auto_turns_the_page_once_its_wait_from_the_page_wait_has_run() {
         engine.end.is_some(),
         "auto turns the second page: the script ends"
     );
-    assert!(engine.auto, "auto stays on to the script's end");
+    assert!(engine.auto.on, "auto stays on to the script's end");
 }
 
 #[test]
@@ -519,7 +519,7 @@ fn escape_turns_auto_off_with_cancel_and_opens_no_menu() {
     let mut engine = auto_on(&exec);
     steps(&mut engine, 3);
     assert_eq!(input(&mut engine, Input::Cancel), system(SystemSe::Cancel));
-    assert!(!engine.auto && engine.menu.is_none());
+    assert!(!engine.auto.on && engine.menu.is_none());
     steps(&mut engine, 3 * AUTO_FRAMES);
     assert!(engine.end.is_none(), "the second page waits for a click");
 }
@@ -532,7 +532,7 @@ fn a_click_under_auto_turns_the_page_and_leaves_auto_on() {
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
     assert!(engine.end.is_some(), "the click turned the second page");
-    assert!(engine.auto);
+    assert!(engine.auto.on);
 }
 
 #[test]
