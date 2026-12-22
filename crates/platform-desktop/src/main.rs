@@ -1052,7 +1052,8 @@ fn run(
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
         loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
-        engine.voice = sound.frame(frame, std::mem::take(&mut engine.audio))?;
+        engine.sounding.voice = sound.frame(frame, std::mem::take(&mut engine.audio))?;
+        engine.sounding.music = sound.music();
         text.pages(&exec, &mut engine.pages)?;
         let texts = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         let at_lists = if let Some(recorder) = &mut recorder {
@@ -1291,6 +1292,12 @@ fn start<'a>(
         Ok(music) => {
             engine.run.gallery.music =
                 engine::extra_music::tracks(&String::from_utf8_lossy(&music));
+        }
+        Err(error) => engine.run.missing.push((0, error)),
+    }
+    match read(&loader.vfs, engine::extra::SCENE_LIST) {
+        Ok(scenes) => {
+            engine.run.gallery.scenes = engine::extra::scenes(&String::from_utf8_lossy(&scenes));
         }
         Err(error) => engine.run.missing.push((0, error)),
     }

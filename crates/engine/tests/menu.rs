@@ -571,10 +571,10 @@ fn a_click_under_auto_turns_the_page_and_leaves_auto_on() {
 fn auto_waits_for_a_voice_sounding_as_the_page_wait_starts_until_it_is_silent() {
     let exec = exec();
     let mut engine = auto_on(&exec);
-    engine.voice = true;
+    engine.sounding.voice = true;
     steps(&mut engine, 3 * AUTO_FRAMES);
     assert!(engine.end.is_none(), "the voice outlasts the letters' time");
-    engine.voice = false;
+    engine.sounding.voice = false;
     steps(&mut engine, 1);
     assert!(
         engine.end.is_some(),
@@ -586,11 +586,11 @@ fn auto_waits_for_a_voice_sounding_as_the_page_wait_starts_until_it_is_silent() 
 fn a_page_after_a_voice_cut_by_a_click_waits_the_letters_time() {
     let exec = exec_of(&[7, 8, 9]);
     let mut engine = auto_on(&exec);
-    engine.voice = true;
+    engine.sounding.voice = true;
     steps(&mut engine, 3);
     assert_eq!(engine.page, [7, 8]);
     input(&mut engine, Input::Confirm);
-    engine.voice = false;
+    engine.sounding.voice = false;
     steps(&mut engine, AUTO_FRAMES - 6);
     assert_eq!(engine.page, [7, 8, 9], "the click turned the voiced page");
     assert!(
@@ -1007,7 +1007,7 @@ fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
         "no click sound; the test is no character's, so the box off leaves its volume alone"
     );
     assert!(on(&engine));
-    engine.voice = true;
+    engine.sounding.voice = true;
     steps(&mut engine, 3);
     assert!(on(&engine), "on while it plays");
 
@@ -1027,7 +1027,7 @@ fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
 
     input(&mut engine, voice);
     assert!(on(&engine));
-    engine.voice = false;
+    engine.sounding.voice = false;
     steps(&mut engine, 1);
     assert!(!on(&engine), "off once the test ended");
 
@@ -1036,7 +1036,7 @@ fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
     assert!(!screen.checked(&saves::system::System::default(), "playsystemse_chk"));
 
     input(&mut engine, voice);
-    engine.voice = true;
+    engine.sounding.voice = true;
     steps(&mut engine, 1);
     assert_eq!(
         input(&mut engine, at(1000.0, 690.0)),

@@ -1716,7 +1716,8 @@ mod vita {
         };
         let frame = u32::try_from(frame).map_err(|error| error.to_string())?;
         sound.play(frame, audio);
-        engine.voice = sound.voice();
+        engine.sounding.voice = sound.voice();
+        engine.sounding.music = sound.music();
         Ok(())
     }
 

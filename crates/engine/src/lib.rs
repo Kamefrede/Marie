@@ -858,6 +858,12 @@ enum Quick {
 /// `expo` fade in stands at 0.997 there.
 const AUTO_SAVE_DELAY: Micros = 418_000;
 
+/// The script variable a replay sets to 1 while it plays (`0x6486c0`).
+const SCENE_FLAG: &str = "s_scene";
+/// A replay's way back to Extra: `<effect class='overlap' mask='center1' time='1.0'>` (`0x571f91`).
+const RESTORE_MASK: &str = "center1";
+const RESTORE_MS: u32 = 1_000;
+
 /// The menu's Title prompt: `translation.csv` row 12 (screens-11, matched by length).
 const TITLE_PROMPT: u64 = 0x6ae4_28f9_9475_eedc;
 
@@ -889,6 +895,8 @@ pub struct Engine<'a> {
     pub config: Option<config_screen::ConfigScreen>,
     /// The Extra screen, over the title.
     pub extra: Option<extra_screen::ExtraScreen>,
+    /// The scene tab's row a replay plays, while it plays: the PC's flag `0x88f3f4`, read by `0x6486f0`.
+    pub replaying: Option<usize>,
     /// What the open yes/no box asks.
     asking: Ask,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
@@ -1007,9 +1015,8 @@ pub struct Engine<'a> {
     pub auto: Auto,
     /// Skip over read text, from the menu's Skip or the skip button held.
     pub skip: Skip,
-    /// Whether the voice channel sounds, set by the platform before each [`Engine::step`], as the PC asks its slot 9
-    /// (`0x626bb0`). A voice sent and not yet open counts as sounding.
-    pub voice: bool,
+    /// What the mixer reports, set by the platform before each [`Engine::step`].
+    pub sounding: Sounding,
     /// Where the last [`Engine::step`] spent its time.
     pub times: StepTimes,
     /// Where the last stepped frame's text goes in its draw list.
@@ -1065,6 +1072,16 @@ pub struct Run {
     /// The segments read, for the backlog. A load gives back the save's log, as the PC's save holds its entries
     /// (backlog-11: the voice names of all the log's entries in backlog-9's quick save).
     pub backlog: backlog::Backlog,
+}
+
+/// What the mixer reports of its channels, for the next step.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sounding {
+    /// Whether the voice channel sounds, as the PC asks its slot 9 (`0x626bb0`). A voice sent and not yet open counts
+    /// as sounding.
+    pub voice: bool,
+    /// Whether the music channel sounds. A track sent and not yet open counts as sounding.
+    pub music: bool,
 }
 
 /// The two stages of the title's open after a scenario's end.
@@ -1326,6 +1343,8 @@ pub enum Audio {
         volume: Option<f32>,
         fade: f32,
         rise_ms: u32,
+        /// Whether a new track starts over at its end; one that does not ends its channel there.
+        looping: bool,
     },
     /// The music track fades to silence over `fade` seconds, then stops.
     MusicStop { fade: f32 },
@@ -1348,6 +1367,26 @@ pub enum Audio {
     System(SystemSe),
     /// The kind volumes Config's sound sliders set: what plays takes them at once, what starts later too.
     Volumes(audio::Volumes),
+}
+
+impl Audio {
+    /// Whether it starts a sound that starts over at its end.
+    #[must_use]
+    pub const fn loops(&self) -> bool {
+        matches!(
+            self,
+            Self::Se { looping: true, .. } | Self::Music { looping: true, .. }
+        )
+    }
+
+    /// Whether it rises from silence rather than fading from where its channel stands.
+    #[must_use]
+    pub const fn rises(&self) -> bool {
+        matches!(
+            self,
+            Self::Se { rise_ms: 1.., .. } | Self::Music { rise_ms: 1.., .. }
+        )
+    }
 }
 
 /// The screen sounds marie's screens play, in clip order: `malie.ini`'s `[SYSTEMSE]` key names each one's file.
@@ -1428,6 +1467,7 @@ impl<'a> Engine<'a> {
             file_page: 0,
             config: None,
             extra: None,
+            replaying: None,
             asking: Ask::Quit,
             quick: None,
             wants_thumbnail: false,
@@ -1487,7 +1527,7 @@ impl<'a> Engine<'a> {
             back_to_title: None,
             auto: Auto::default(),
             skip: Skip::default(),
-            voice: false,
+            sounding: Sounding::default(),
             times: StepTimes::default(),
             run: Run::default(),
             marks: Vec::new(),
@@ -1631,12 +1671,15 @@ impl<'a> Engine<'a> {
             .filter(|variable| variable.class == GLOBAL && variable.name != "s_scene")
     }
 
+    /// The script variable `name`'s value.
+    #[must_use]
+    pub fn script_variable(&self, name: &str) -> Option<u32> {
+        self.vm.variable(self.exec.variable(name)?.address)
+    }
+
     /// Whether the script's global flag `name` is set.
     fn flag(&self, name: &str) -> bool {
-        self.exec
-            .variable(name)
-            .and_then(|variable| self.vm.variable(variable.address))
-            .is_some_and(|value| value != 0)
+        self.script_variable(name).is_some_and(|value| value != 0)
     }
 
     /// The enabled options of the choice the script waits on, until [`Engine::answer`] picks one.
@@ -1711,7 +1754,7 @@ impl<'a> Engine<'a> {
         let Some(screen) = &mut self.config else {
             return;
         };
-        if screen.testing == Some(config_screen::Speaker::Voice) && sent && !self.voice {
+        if screen.testing == Some(config_screen::Speaker::Voice) && sent && !self.sounding.voice {
             screen.testing = None;
         }
     }
@@ -1794,7 +1837,7 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         if self.extra.is_some() {
-            self.extra_input(input, sink);
+            self.extra_input(input, sink)?;
             return Ok(());
         }
         if self.backlog_screen.is_some() {
@@ -1858,9 +1901,9 @@ impl<'a> Engine<'a> {
 
     /// Extra's input: a tab's change fades the new page in, and its close sweeps back to the title, Extra focused,
     /// with the title's track again.
-    fn extra_input(&mut self, input: Input, sink: &mut impl Sink) {
+    fn extra_input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
         let Some(screen) = &mut self.extra else {
-            return;
+            return Ok(());
         };
         let time = frame_time(self.frame);
         let (sound, command) = screen.input(time, input);
@@ -1913,16 +1956,97 @@ impl<'a> Engine<'a> {
                 }
                 self.play_title_music(sink);
             }
+            Some(extra_screen::Command::Replay(row)) => self.replay(row, sink)?,
             None => {}
         }
+        Ok(())
     }
 
-    /// What Extra's music tab asks of the mixer by `time`, a fade's end among it.
+    /// Replays the scene tab's row `row` as the PC's pick does (`0x4f62b0` -> `0x648610`): Extra and the title close,
+    /// `s_scene` is set to 1 and the row's label starts as New Game starts its own. A label the script lacks plays
+    /// `error` and leaves Extra open (the PC's `mb_yes` box is not built).
+    fn replay(&mut self, row: usize, sink: &mut impl Sink) -> Result<(), String> {
+        let label = self
+            .run
+            .gallery
+            .scenes
+            .get(row)
+            .map(|scene| scene.label.clone());
+        let Some(label) =
+            label.filter(|label| self.exec.labels.iter().any(|each| each.name == *label))
+        else {
+            self.play(Audio::System(SystemSe::Error), sink);
+            return Ok(());
+        };
+        self.play(Audio::System(SystemSe::Ok), sink);
+        self.play(
+            Audio::MusicStop {
+                fade: title::MUSIC_OUT_S,
+            },
+            sink,
+        );
+        self.extra = None;
+        self.title = None;
+        self.dialog_sweep = Some(Sweep::CLOSE);
+        self.replaying = Some(row);
+        self.set_variable(SCENE_FLAG, 1)?;
+        self.reset_game();
+        self.vm
+            .start_label(&label)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Sets the script's variable `name` to `value`.
+    fn set_variable(&mut self, name: &str, value: u32) -> Result<(), String> {
+        let address = self
+            .exec
+            .variable(name)
+            .ok_or_else(|| format!("exec.dat has no variable {name}"))?
+            .address;
+        self.vm
+            .set_variable(address, value)
+            .map_err(|error| error.to_string())
+    }
+
+    /// A replay's end as the title dialog opens (`0x571f91`): the flag and `s_scene` end, and title.nut's
+    /// `restoreScene` stands the title at once with no logo and opens Extra on the scene tab, the picked tile focused,
+    /// under `center1` over 1.0 s.
+    fn restore_scene(&mut self) -> Result<(), String> {
+        let row = self.replaying.take().unwrap_or(0);
+        self.set_variable(SCENE_FLAG, 0)?;
+        self.back_to_title = None;
+        let time = frame_time(self.frame);
+        let settled = time.saturating_sub(Micros::from(title::COMPLETE_MS) * 1_000);
+        self.title = Some(TitleScreen::new(settled, self.flag("g_ex"), false));
+        if let Some(title) = &mut self.title {
+            title.take_first_focus(time);
+            title.focus_on(time, title::Button::Extra);
+        }
+        self.extra = Some(extra_screen::ExtraScreen::restore(
+            time,
+            &self.run.gallery,
+            &self.run.system,
+            row,
+        ));
+        self.dialog_sweep = Some(Sweep::Due {
+            mask: Some(RESTORE_MASK),
+            ms: RESTORE_MS,
+            at: None,
+        });
+        Ok(())
+    }
+
+    /// What Extra's music tab asks of the mixer by `time`, a fade's end and a track's end among it.
     fn play_extra_music(&mut self, time: Micros, sink: &mut impl Sink) {
         let Some(screen) = &mut self.extra else {
             return;
         };
-        for audio in screen.audio(time) {
+        let ended = screen.tick_music(self.sounding.music);
+        let music = screen.audio(time);
+        if let Some(sound) = ended {
+            self.play(Audio::System(sound), sink);
+        }
+        for audio in music {
             self.play(audio, sink);
         }
     }
@@ -2470,7 +2594,7 @@ impl<'a> Engine<'a> {
         if !self.at_page_wait() {
             return;
         }
-        let voiced = *self.auto.page_wait_voice.get_or_insert(self.voice);
+        let voiced = *self.auto.page_wait_voice.get_or_insert(self.sounding.voice);
         if !self.auto.on
             || self.menu.is_some()
             || self.yes_no.is_some()
@@ -2480,7 +2604,7 @@ impl<'a> Engine<'a> {
             return;
         }
         if voiced {
-            if !self.voice {
+            if !self.sounding.voice {
                 self.advance();
             }
             return;
@@ -3087,6 +3211,9 @@ impl<'a> Engine<'a> {
             }
             Stop::Wait(Wait::Time(ms)) => self.resume_at = Some(timed_wait_end(self.frame, ms)),
             // The label starts now and waits out the logo, so the lookahead can run the scenario ahead during it.
+            Stop::Wait(Wait::Dialog(TITLE_DIALOG)) if self.replaying.is_some() => {
+                self.restore_scene()?;
+            }
             Stop::Wait(Wait::Dialog(TITLE_DIALOG)) => {
                 let scenario = match title::open(self.flag("g_pro")) {
                     Some(title::Action::PlayLabel { label, f }) => {
@@ -3106,13 +3233,17 @@ impl<'a> Engine<'a> {
                 self.dialog_sweep = Some(Sweep::OPEN);
             }
             Stop::Wait(Wait::ScenarioEnd) => self.end_scenario()?,
+            // A replayed label returns to nothing: its end goes back to the title as a scenario's does.
+            Stop::End if self.replaying.is_some() => self.end_scenario()?,
             Stop::End => self.end = Some(End::Script),
             // The PC's message 117, which shows a choice, asks for an auto save (`0x64b569` -> `0x651f20(0)` ->
             // `0x652250`), taken on a later frame step once the `AutoSave` item is on (`0x61e170`; files-9, files-13),
             // its thumbnail the choice with its options drawn. A load restores a choice with no stop here, so it takes
             // no second auto save, as the PC's (files-18 run 4, 89805 ms).
             Stop::Wait(Wait::Unanswered)
-                if self.run.mode == Mode::Play && self.config("AutoSave") == "TRUE" =>
+                if self.run.mode == Mode::Play
+                    && self.config("AutoSave") == "TRUE"
+                    && self.replaying.is_none() =>
             {
                 self.quick = Some(Quick::Auto {
                     due: frame_time(self.frame) + AUTO_SAVE_DELAY,
@@ -3159,6 +3290,17 @@ impl<'a> Engine<'a> {
 
     /// Plays `label` as the title's `playLabel` does, or [`Engine::jump`] in place of the story's first start.
     fn play_label(&mut self, label: &str, f: u32) -> Result<(), String> {
+        self.reset_game();
+        let jump = if label == title::SCENARIO {
+            self.run.jump.take()
+        } else {
+            None
+        };
+        play(&mut self.vm, self.exec, jump.as_deref().unwrap_or(label), f)
+    }
+
+    /// The reset every label start from the title runs.
+    fn reset_game(&mut self) {
         self.run.backlog.clear();
         // The PC's label start (`0x64ae50`, called at `0x64b596`) first runs the game reset (`0x61ea00`): both
         // picture filters back to none (messages 190 and 191's setters `0x61fd10`, `0x61fdd0` with the empty string
@@ -3170,12 +3312,6 @@ impl<'a> Engine<'a> {
         self.chara_filter = None;
         self.text_speed = None;
         self.camera = Camera::default();
-        let jump = if label == title::SCENARIO {
-            self.run.jump.take()
-        } else {
-            None
-        };
-        play(&mut self.vm, self.exec, jump.as_deref().unwrap_or(label), f)
     }
 
     /// [`Input::Skip`] during a [`Wait::Movie`]: the movie stops on the frame it shows and the script resumes this
@@ -4464,6 +4600,7 @@ impl<'a> Engine<'a> {
                 volume,
                 fade,
                 rise_ms: 0,
+                looping: true,
             },
             Command::MusicStop { fade } => Audio::MusicStop { fade },
             Command::Voice { name } => Audio::Voice {
@@ -4618,6 +4755,7 @@ impl<'a> Engine<'a> {
                 volume: Some(1.0),
                 fade: 0.0,
                 rise_ms: 0,
+                looping: true,
             },
             sink,
         );
@@ -4842,7 +4980,9 @@ impl<'a> Engine<'a> {
             | Command::Layer {
                 src: Some(natives::LayerSource::Picture(src)),
                 ..
-            } => extra::mark(&mut self.run.system, &self.run.gallery, src),
+            } if self.replaying.is_none() => {
+                extra::mark(&mut self.run.system, &self.run.gallery, src)
+            }
             Command::Scene { caption } => extra::mark_scene(&mut self.run.system, caption),
             _ => false,
         };

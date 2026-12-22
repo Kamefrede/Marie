@@ -24,6 +24,7 @@ const BGM_CHUNK: u64 = 64 * 1024;
 struct Bgm {
     entry: Entry,
     read: u64,
+    looping: bool,
     stream: codec::VorbisStream,
 }
 
@@ -127,6 +128,12 @@ impl Sound {
         Ok(self.feeder.sounds(Channel::Voice))
     }
 
+    /// Whether the music channel sounds: the mixer runs one frame per engine frame, so a started track is open by the
+    /// next step.
+    pub fn music(&self) -> bool {
+        self.feeder.sounds(Channel::Bgm)
+    }
+
     /// Hands the mixer a new voice's `volumes`, setting the cut voice aside first when a file `starts`.
     fn make_way_for_voice(&mut self, starts: bool, volumes: Option<audio::Volumes>) {
         if !starts {
@@ -145,11 +152,7 @@ impl Sound {
             command,
             Audio::MusicStop { .. } | Audio::SeStop { .. } | Audio::VoiceStop { .. }
         );
-        let looping = matches!(command, Audio::Se { looping: true, .. });
-        let rises = matches!(
-            command,
-            Audio::Se { rise_ms: 1.., .. } | Audio::Music { rise_ms: 1.., .. }
-        );
+        let (looping, rises) = (command.loops(), command.rises());
         if let Audio::Se { cut_ms, .. } = command {
             self.make_way_for_effect(cut_ms);
         }
@@ -198,6 +201,7 @@ impl Sound {
                 volume,
                 fade,
                 rise_ms,
+                ..
             } => (
                 Channel::Bgm,
                 src.map(|src| format!("data/bgm/{src}.ogg")),
@@ -267,6 +271,7 @@ impl Sound {
             self.bgm = Some(Bgm {
                 entry,
                 read: 0,
+                looping,
                 stream: codec::VorbisStream::new(RATE),
             });
             return Ok(0);
@@ -392,6 +397,11 @@ fn feed_music(
             }
             // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
             Decoded::Ended => {
+                if !bgm.looping {
+                    feeder.end(channel);
+                    *slot = None;
+                    return Ok(());
+                }
                 if bgm.stream.rewind() {
                     bgm.read = 0;
                     continue;

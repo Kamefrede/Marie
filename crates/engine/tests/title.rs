@@ -29,6 +29,7 @@ const CHARA_TEXTURE: u32 = 51;
 const F: u32 = 0;
 const G_PRO: u32 = 4;
 const G_EX: u32 = 8;
+const S_SCENE: u32 = 12;
 /// A global save of one record, `g_pro` = 1.
 const PROLOGUE_SEEN: [u8; 28] = [
     1, 0, 0, 0, // one record
@@ -435,6 +436,7 @@ fn scenario(movie: bool, overrides: bool) -> Exec {
             variable("f", 0, F),
             variable("g_pro", 3, G_PRO),
             variable("g_ex", 3, G_EX),
+            variable("s_scene", 3, S_SCENE),
         ],
         memory_size: 16,
         functions: vec![
@@ -526,6 +528,7 @@ fn title_music() -> Audio {
         volume: Some(1.0),
         fade: 0.0,
         rise_ms: 0,
+        looping: true,
     }
 }
 
@@ -965,6 +968,7 @@ fn an_unlocked_cg_tile_opens_the_viewer_and_escape_closes_it() {
         cgs: vec![vec!["c0_a".to_owned(), "c0_b".to_owned()]],
         movies: Vec::new(),
         music: Vec::new(),
+        scenes: Vec::new(),
     };
     assert!(engine.mark_gallery_seen("c0_a"));
     until_ready(&mut engine, &mut Title);
@@ -1006,6 +1010,7 @@ fn a_seen_movie_tile_plays_it_and_its_end_returns_to_the_grid() {
         cgs: Vec::new(),
         movies: vec![MOVIE.to_owned()],
         music: Vec::new(),
+        scenes: Vec::new(),
     };
     assert!(engine.mark_gallery_seen(MOVIE));
     until_ready(&mut engine, &mut Title);
@@ -1051,6 +1056,123 @@ fn a_seen_movie_tile_plays_it_and_its_end_returns_to_the_grid() {
         Some(&Audio::System(SystemSe::Cancel)),
         "Extra closes"
     );
+}
+
+/// The scene tab: a locked tile plays `error`; an open one plays `ok`, closes Extra and the title, sets `s_scene` and
+/// replays its label (here the prologue, `f` 0). At the label's end the title stands at once with no logo, Extra open
+/// on the scene tab with the picked tile focused; `s_scene` is 0 again and no gallery name was marked.
+#[test]
+fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&ROUTE_CLEARED).unwrap();
+    engine.run.gallery.scenes = ["s0", "maliescenario"]
+        .map(|label| engine::extra::Scene {
+            label: label.to_owned(),
+            picture: "p_a".to_owned(),
+        })
+        .to_vec();
+    let mut store = saves::slot::Memory::default();
+    let system = saves::system::System {
+        read: vec![("maliescenario".to_owned(), 0)],
+        ..saves::system::System::default()
+    };
+    saves::system::store(&mut store, &system).unwrap();
+    engine.load_system(&mut store).unwrap();
+    until_ready(&mut engine, &mut Title);
+    let extra = Input::Tap {
+        x: 640.0 * 0.75,
+        y: 580.5f32.mul_add(0.75, 2.0),
+    };
+    engine.input(extra, &mut Ignore).unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.extra.as_mut().unwrap().tab = engine::extra_screen::Tab::Scene;
+    engine.audio.clear();
+    // Tiles 0 and 1's middles (223.5 and 432.5, 226.5 of 1280x720) on the display.
+    let tile = |x: f32| Input::Tap {
+        x: x * 0.75,
+        y: 226.5f32.mul_add(0.75, 2.0),
+    };
+    engine.input(tile(223.5), &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Error)], "locked");
+    assert!(engine.extra.is_some());
+    engine.audio.clear();
+    engine.input(tile(432.5), &mut Ignore).unwrap();
+    assert_eq!(engine.audio.first(), Some(&Audio::System(SystemSe::Ok)));
+    assert!(engine.extra.is_none() && engine.title.is_none());
+    assert_eq!(engine.replaying, Some(1));
+    assert_eq!(engine.script_variable("s_scene"), Some(1));
+    let seen = stored_seen(&mut engine);
+
+    let mut pages = Vec::new();
+    while engine.extra.is_none() {
+        assert!(engine.frame < 6 * SCENARIO_FRAME, "the replay never ends");
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        pages.push(engine.page.clone());
+    }
+    assert!(pages.contains(&vec![7]), "the label's message");
+    assert_eq!(engine.replaying, None);
+    assert_eq!(engine.script_variable("s_scene"), Some(0));
+    assert!(engine.logo.is_none(), "restoreScene shows no logo");
+    let now = engine::frame_time(engine.frame);
+    assert!(
+        engine.title.as_ref().is_some_and(|title| title.ready(now)),
+        "the title stands at once"
+    );
+    assert_eq!(
+        engine.extra.as_ref().map(|extra| extra.tab),
+        Some(engine::extra_screen::Tab::Scene)
+    );
+    assert_eq!(stored_seen(&mut engine), seen, "no gallery mark");
+
+    // Back on the title, New Game starts the story with `s_scene` still 0.
+    for _ in 0..40 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(engine.extra.is_none(), "Circle closes Extra");
+    for _ in 0..6 {
+        if engine.title.as_ref().map(TitleScreen::focus) == Some(title::Button::NewGame) {
+            break;
+        }
+        engine.input(Input::Back, &mut Ignore).unwrap();
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert_eq!(
+        engine.title.as_ref().map(TitleScreen::focus),
+        Some(title::Button::NewGame)
+    );
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    for _ in 0..=CLOSE_FRAMES {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(engine.page.contains(&8), "New Game runs the story");
+    assert_eq!(engine.replaying, None);
+    assert_eq!(engine.script_variable("s_scene"), Some(0));
+    // [`Title`] serves no story picture: the open tile's thumbnail is all that is missing.
+    assert!(
+        engine
+            .run
+            .missing
+            .iter()
+            .all(|(_, error)| error.contains("thumbnl/p_a")),
+        "{:?}",
+        engine.run.missing
+    );
+}
+
+fn stored_seen(engine: &mut Engine<'_>) -> Vec<String> {
+    let mut store = saves::slot::Memory::default();
+    engine.store_system(&mut store).unwrap();
+    match saves::system::load(&mut store).unwrap() {
+        saves::system::Found::Read(system) => system.seen,
+        other => panic!("no system file: {other:?}"),
+    }
 }
 
 #[test]

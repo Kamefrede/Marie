@@ -20,6 +20,38 @@ pub struct Gallery {
     pub movies: Vec<String>,
     /// The music tab's `bgm/` tracks, `music.csv`'s fields in order.
     pub music: Vec<String>,
+    /// The scene tab's rows, `scene.csv`'s in order.
+    pub scenes: Vec<Scene>,
+}
+
+/// A `scene.csv` row: the label a pick replays and the tile's picture, `event/<id>_a`, by its thumbnail's name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scene {
+    pub label: String,
+    pub picture: String,
+}
+
+/// The scene tab's rows from the text of `scene.csv`: a first field the same in every row, the label, an id, the
+/// picture, the caption (research/screens.md, "The scene tab and its replay").
+#[must_use]
+pub fn scenes(csv: &str) -> Vec<Scene> {
+    rows(csv)
+        .filter_map(|row| {
+            let label = row.get(1)?.clone();
+            let picture = row.get(3)?;
+            let picture = picture.rsplit('/').next().unwrap_or(picture).to_owned();
+            Some(Scene { label, picture })
+        })
+        .collect()
+}
+
+/// Whether the scene of `label` shows on the scene tab.
+///
+/// The PC's `0x6485c0` asks `0x681270` for the label's read count, `> 0`. Ours keeps a label's mark from its first message passed, so any mark of the label is that count's
+/// first step.
+#[must_use]
+pub fn scene_open(system: &System, label: &str) -> bool {
+    system.read.iter().any(|(name, _)| name == label)
 }
 
 impl Gallery {
@@ -37,6 +69,7 @@ impl Gallery {
             cgs,
             movies,
             music: Vec::new(),
+            scenes: Vec::new(),
         }
     }
 

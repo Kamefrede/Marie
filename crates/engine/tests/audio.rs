@@ -124,6 +124,7 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
                 volume: Some(0.5),
                 fade: 2.0,
                 rise_ms: 0,
+                looping: true,
             },
             Audio::Voice {
                 name: "v1".into(),
@@ -189,6 +190,7 @@ fn messages_140_and_141_start_and_fade_out_music_tracks() {
         volume: Some(volume),
         fade,
         rise_ms: 0,
+        looping: true,
     };
     assert_eq!(
         engine.audio,
@@ -224,6 +226,7 @@ fn a_sound_fade_time_with_a_unit_suffix_fades_as_long_as_a_bare_one() {
                 volume: Some(0.3),
                 fade: 2.0,
                 rise_ms: 0,
+                looping: true,
             },
             "fade-time='{fade}'"
         );
@@ -264,6 +267,7 @@ fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
             volume: Some(1.0),
             fade: 0.0,
             rise_ms: 1000,
+            looping: true,
         }]
     );
 
@@ -401,6 +405,7 @@ fn play_music(feeder: &mut audio::Feeder, commands: &[Audio], frames: usize) {
                 volume,
                 fade,
                 rise_ms,
+                looping: true,
             } => {
                 feeder.set_music_aside();
                 match volume {
@@ -492,6 +497,7 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
             volume: Some(1.0),
             fade: 0.0,
             rise_ms: 1_000,
+            looping: true,
         }]
     );
     let (mut feeder, mut mixer) = audio::mixer(1_000, Vec::new(), audio::Volumes::PC);

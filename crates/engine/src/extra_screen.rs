@@ -91,7 +91,8 @@ impl Tab {
         match self {
             Self::Cg => Some((0, "cg_text01", "cg_text02")),
             Self::Movie => Some((1, "movie_text01", "movie_text02")),
-            Self::Scene | Self::Music => None,
+            Self::Scene => Some((2, "scene_text01", "scene_text02")),
+            Self::Music => None,
         }
     }
 }
@@ -112,6 +113,8 @@ pub enum Command {
     Play,
     /// The movie ends back to the grid through [`MOVIE_OUT_MASK`] over [`MASK_MS`].
     Unplay,
+    /// The scene tab's row replays: the caller closes Extra and the title and starts the row's label.
+    Replay(usize),
 }
 
 /// A movie's open and close masks (extra-3 unlocked-2: `center1` in, `center2` out, 0.5 s each).
@@ -166,9 +169,9 @@ pub struct ExtraScreen {
     ids: Vec<String>,
     /// The focus and the pointer, by place in `ids`; no focus while the grid's cursor holds it.
     buttons: Buttons<usize>,
-    /// The CG tab's grid, then the movie tab's: each keeps its own page.
-    grids: [Grid; 2],
-    percents: [u32; 2],
+    /// The CG tab's grid, the movie tab's, then the scene tab's: each keeps its own page.
+    grids: [Grid; 3],
+    percents: [u32; 3],
     /// When the cursor's pulse starts, `None` while a button holds the focus.
     cursor: Option<Micros>,
     /// A click's rise of the focus's cursor: when it began and the alpha it began from.
@@ -215,6 +218,16 @@ impl ExtraScreen {
             })
             .collect();
         let movies_seen = movies.iter().filter(|entry| entry.seen).count();
+        let scenes: Vec<Entry> = gallery
+            .scenes
+            .iter()
+            .map(|scene| Entry {
+                thumbnail: scene.picture.clone(),
+                variants: 0,
+                seen: extra::scene_open(system, &scene.label),
+            })
+            .collect();
+        let scenes_seen = scenes.iter().filter(|entry| entry.seen).count();
         let seen_variants = gallery
             .cgs
             .iter()
@@ -229,8 +242,9 @@ impl ExtraScreen {
             percents: [
                 extra::percent(system, gallery),
                 percent(movies_seen, movies.len()),
+                percent(scenes_seen, scenes.len()),
             ],
-            grids: [Grid::new(cgs), Grid::new(movies)],
+            grids: [Grid::new(cgs), Grid::new(movies), Grid::new(scenes)],
             // The PC's pulse at the grid's focus is at its peak, falling: its trough comes 0.8 to 1.0 s after
             // `setFocus 0 CGLIST` (extra-2 and extra-3 locked; evidence/extra-10/report.md).
             cursor: Some(time.saturating_sub(PULSE_HALF)),
@@ -246,6 +260,16 @@ impl ExtraScreen {
             playing: None,
             music: Music::new(gallery.music.clone()),
         }
+    }
+
+    /// Extra as a replay's end opens it (title.nut's `restoreScene`): the scene tab, the focus on tile `row`.
+    #[must_use]
+    pub fn restore(time: Micros, gallery: &Gallery, system: &System, row: usize) -> Self {
+        let mut screen = Self::new(time, gallery, system);
+        screen.tab = Tab::Scene;
+        screen.grids[2].page = row / extra_grid::PER_PAGE;
+        screen.grids[2].cursor = row % extra_grid::PER_PAGE;
+        screen
     }
 
     fn load(&mut self, pictures: &mut impl Pictures) -> Result<bool, String> {
@@ -284,6 +308,7 @@ impl ExtraScreen {
     fn hit(&self, x: f32, y: f32) -> Option<String> {
         let arrows = self
             .grid()
+            .filter(|grid| grid.pages() > 1)
             .and(self.arrows.as_ref())
             .and_then(|arrows| arrows.hits(ORIGIN, x, y).next());
         arrows
@@ -442,6 +467,9 @@ impl ExtraScreen {
                 end: None,
             });
             return (Some(SystemSe::Ok), Some(Command::Play));
+        }
+        if let (Tab::Scene, Some(Pick::Unlocked(row))) = (self.tab, self.grid().map(Grid::pick)) {
+            return (None, Some(Command::Replay(row)));
         }
         let (Tab::Cg, Some(Pick::Unlocked(row))) = (self.tab, self.grid().map(Grid::pick)) else {
             return (Some(sound), None);
@@ -663,6 +691,11 @@ impl ExtraScreen {
         (name, seconds)
     }
 
+    /// Takes the mixer's report that the music channel `sounds`: a music tab track's end, see [`Music::tick`].
+    pub fn tick_music(&mut self, sounds: bool) -> Option<SystemSe> {
+        self.music.tick(sounds)
+    }
+
     /// What the music tab asks of the mixer by `time`.
     pub fn audio(&mut self, time: Micros) -> Vec<Audio> {
         self.music.audio(time)
@@ -785,7 +818,8 @@ impl ExtraScreen {
                     layers.push(quad_layer(&quad, picture));
                 }
             }
-            if let Some(dialog) = &self.arrows {
+            let paged = self.grid().is_some_and(|grid| grid.pages() > 1);
+            if let Some(dialog) = self.arrows.as_ref().filter(|_| paged) {
                 for placed in dialog.resolve(|id| self.state(id, time)) {
                     // Only the arrows: the file's other pictures are the exe's templates, placed by its builders.
                     let (Paint::Picture(href), Some(_)) = (placed.paint, placed.button) else {
@@ -1099,8 +1133,15 @@ mod tests {
                 .collect(),
             movies: vec!["m1".to_owned(), "m2".to_owned(), "m3".to_owned()],
             music: Vec::new(),
+            scenes: (0..14)
+                .map(|row| extra::Scene {
+                    label: format!("s{row}"),
+                    picture: format!("p{row}_a"),
+                })
+                .collect(),
         };
         let mut system = System::default();
+        system.read.push(("s2".to_owned(), 0));
         system.seen.push("c0_b".to_owned());
         system.seen.push("m2".to_owned());
         ExtraScreen::new(PULSE_HALF, &gallery, &system)
@@ -1144,6 +1185,36 @@ mod tests {
         assert_eq!(
             screen.input(600_000, Input::Cancel),
             (Some(SystemSe::Cancel), Some(Command::Close))
+        );
+    }
+
+    /// The scene tab: `scene.csv`'s 14 rows on one page with no page dots and no arrows, a tile open when its label
+    /// has a read mark showing its picture, the percent `7` (1 of 14); a locked pick plays `error`, an open one replays.
+    #[test]
+    fn the_scene_tab_opens_a_tile_by_its_labels_read_mark() {
+        let mut screen = screen();
+        screen.tab = Tab::Scene;
+        let mut missing = Vec::new();
+        let layers = screen.draw(0, 0, &mut Svg, &mut missing);
+        assert!(missing.is_empty(), "{missing:?}");
+        let shown = shades(&layers);
+        // black, frame, header, footer, 14 frames, one picture, the cursor, the percent, then close and the tabs.
+        assert_eq!(shown.len(), 2 + 2 + 14 + 1 + 1 + 1 + 3);
+        assert!(!shown.contains(&4), "no arrows: {shown:?}");
+        assert_eq!(
+            shown.iter().position(|&shade| shade == 6),
+            shown.iter().rposition(|&shade| shade == 6)
+        );
+        assert!(shown.contains(&6));
+        assert_eq!(screen.percents[2], 7);
+
+        assert_eq!(screen.input(0, tile(0)), (Some(SystemSe::Error), None));
+        assert_eq!(screen.input(0, Input::PageNext), (None, None));
+        assert_eq!(screen.grids[2].page, 0);
+        assert_eq!(
+            screen.input(0, tile(2)),
+            (None, Some(Command::Replay(2))),
+            "the caller plays `ok` once the label is found"
         );
     }
 
@@ -1322,6 +1393,7 @@ mod tests {
             cgs: vec![vec!["c0_a".to_owned()]],
             movies: Vec::new(),
             music: Vec::new(),
+            scenes: Vec::new(),
         };
         let screen = ExtraScreen::new(18_700_000, &gallery, &System::default());
         let cursor = screen
@@ -1344,6 +1416,7 @@ mod tests {
             ]],
             movies: Vec::new(),
             music: Vec::new(),
+            scenes: Vec::new(),
         };
         let mut system = System::default();
         system.seen.extend(["c0_a".to_owned(), "c0_c".to_owned()]);
@@ -1459,6 +1532,7 @@ mod tests {
             cgs: vec![vec!["c0_a".to_owned(), "c0_b".to_owned()]],
             movies: Vec::new(),
             music: Vec::new(),
+            scenes: Vec::new(),
         };
         let mut system = System::default();
         system.seen.extend(["c0_a".to_owned(), "c0_b".to_owned()]);

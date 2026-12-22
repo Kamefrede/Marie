@@ -41,6 +41,8 @@ pub struct Sound {
     meter: Meter,
     /// Voices sent to the decoder and not yet started on their channel.
     voices_to_open: Arc<AtomicU32>,
+    /// Tracks sent to the decoder and not yet started on the music channel.
+    tracks_to_open: Arc<AtomicU32>,
     /// Per mixer lane, the starved frames already written to the underrun log.
     logged: [u64; audio::CHANNELS.len()],
 }
@@ -76,12 +78,14 @@ impl Sound {
         let (commands, received) = mpsc::channel();
         let grains_out = Arc::new(AtomicU32::new(0));
         let voices_to_open = Arc::new(AtomicU32::new(0));
+        let tracks_to_open = Arc::new(AtomicU32::new(0));
         let mut decoder = Decoder {
             vfs,
             feeder,
             streams: Vec::new(),
             grains_out: Arc::clone(&grains_out),
             voices_to_open: Arc::clone(&voices_to_open),
+            tracks_to_open: Arc::clone(&tracks_to_open),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
@@ -120,6 +124,7 @@ impl Sound {
             frame,
             meter,
             voices_to_open,
+            tracks_to_open,
             logged: [0; audio::CHANNELS.len()],
         })
     }
@@ -130,6 +135,9 @@ impl Sound {
             if matches!(command, Audio::Voice { .. }) {
                 self.voices_to_open.fetch_add(1, Ordering::Relaxed);
             }
+            if is_track(&command) {
+                self.tracks_to_open.fetch_add(1, Ordering::Relaxed);
+            }
             drop(self.commands.send(command));
         }
     }
@@ -137,6 +145,11 @@ impl Sound {
     /// Whether the voice channel sounds, a voice still to open counted as sounding.
     pub fn voice(&self) -> bool {
         self.voices_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Voice)
+    }
+
+    /// Whether the music channel sounds, a track still to open counted as sounding.
+    pub fn music(&self) -> bool {
+        self.tracks_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Bgm)
     }
 
     /// Output frames where an open channel had no samples ready.
@@ -216,15 +229,24 @@ struct Decoder {
     grains_out: Arc<AtomicU32>,
     /// Voices received and not yet started, shared with [`Sound::voice`].
     voices_to_open: Arc<AtomicU32>,
+    /// Tracks received and not yet started, shared with [`Sound::music`].
+    tracks_to_open: Arc<AtomicU32>,
+}
+
+/// Whether `command` starts a music file.
+const fn is_track(command: &Audio) -> bool {
+    matches!(command, Audio::Music { src: Some(_), .. })
 }
 
 impl Decoder {
     fn run(&mut self, commands: &mpsc::Receiver<Audio>) {
         loop {
             let mut voice = false;
+            let mut track = false;
             match commands.recv_timeout(Duration::from_millis(10)) {
                 Ok(command) => {
                     voice = matches!(command, Audio::Voice { .. });
+                    track = is_track(&command);
                     if let Err(error) = self.apply(command) {
                         log(&format!("marie: sound: {error}"));
                     }
@@ -255,18 +277,14 @@ impl Decoder {
             if voice {
                 self.voices_to_open.fetch_sub(1, Ordering::Release);
             }
+            if track {
+                self.tracks_to_open.fetch_sub(1, Ordering::Release);
+            }
         }
     }
 
     fn apply(&mut self, command: Audio) -> Result<(), String> {
-        let looping = matches!(
-            command,
-            Audio::Music { .. } | Audio::Se { looping: true, .. }
-        );
-        let rises = matches!(
-            command,
-            Audio::Se { rise_ms: 1.., .. } | Audio::Music { rise_ms: 1.., .. }
-        );
+        let (looping, rises) = (command.loops(), command.rises());
         if let Audio::Se { cut_ms, .. } = command {
             self.make_way_for_effect(cut_ms);
         }
@@ -315,6 +333,7 @@ impl Decoder {
                 volume,
                 fade,
                 rise_ms,
+                ..
             } => (
                 Channel::Bgm,
                 src.map(|src| format!("data/bgm/{src}.ogg")),

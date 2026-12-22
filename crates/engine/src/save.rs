@@ -440,6 +440,7 @@ impl Engine<'_> {
                     volume: Some(1.0),
                     fade: 0.0,
                     rise_ms: LOAD_RISE_MS,
+                    looping: true,
                 });
             }
             false

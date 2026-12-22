@@ -206,6 +206,17 @@ impl Grid {
                 alpha,
             });
         }
+        quads.extend(self.page_dots(slide));
+        quads.extend(digits(percent));
+        quads
+    }
+
+    /// One page dot a page, none on a grid of one page (the scene tab, extra-2: no dots, no arrows).
+    fn page_dots(&self, slide: Option<Slide>) -> Vec<Quad> {
+        let mut quads = Vec::new();
+        if self.pages() == 1 {
+            return quads;
+        }
         let (from, progress) = slide.map_or((self.page, 1.0), |slide| (slide.from, slide.progress));
         let count = |pages: usize| f32::from(u16::try_from(pages).unwrap_or(0));
         let first = (count(self.pages()) - 1.0).mul_add(-PAGE_DOT_PITCH / 2.0, PAGE_DOTS_CENTRE)
@@ -240,7 +251,6 @@ impl Grid {
                 });
             }
         }
-        quads.extend(digits(percent));
         quads
     }
 

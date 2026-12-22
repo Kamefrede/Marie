@@ -48,6 +48,8 @@ pub enum Focus {
 struct Playing {
     row: usize,
     paused: bool,
+    /// Whether the mixer has reported the track sounding: its end is the report going silent after.
+    sounded: bool,
 }
 
 pub struct Music {
@@ -269,7 +271,28 @@ impl Music {
         self.page = row / PAGE;
         self.due = None;
         self.audio.push(start(track));
-        self.playing = Some(Playing { row, paused: false });
+        self.playing = Some(Playing {
+            row,
+            paused: false,
+            sounded: false,
+        });
+    }
+
+    /// Takes the mixer's report that the music channel `sounds`: a playing track that sounded and fell silent has
+    /// ended, so the focus moves to the next row, wrapping, with `focus`, and its track starts at once (extra-13,
+    /// row 21 from 72.93 s). A pause or a fade under way is no end.
+    pub fn tick(&mut self, sounds: bool) -> Option<SystemSe> {
+        let playing = self.playing.as_mut().filter(|playing| !playing.paused)?;
+        if sounds {
+            playing.sounded = true;
+            return None;
+        }
+        if !playing.sounded || self.due.is_some() {
+            return None;
+        }
+        let next = (playing.row + 1) % self.tracks.len().max(1);
+        self.play(next);
+        Some(SystemSe::Focus)
     }
 
     fn press(&mut self, time: Micros, id: &str) -> Option<SystemSe> {
@@ -297,6 +320,8 @@ impl Music {
         };
         if playing.paused {
             playing.paused = false;
+            // The held channel's silence is no end: the end waits for the track to sound again.
+            playing.sounded = false;
             self.due = None;
             self.audio.push(Audio::MusicHold { held: false });
             self.audio.push(Audio::Music {
@@ -304,6 +329,7 @@ impl Music {
                 volume: Some(1.0),
                 fade: RESUME_S,
                 rise_ms: 0,
+                looping: true,
             });
         } else {
             playing.paused = true;
@@ -337,7 +363,11 @@ impl Music {
         }
         self.row = row;
         self.page = row / PAGE;
-        self.playing = Some(Playing { row, paused: false });
+        self.playing = Some(Playing {
+            row,
+            paused: false,
+            sounded: false,
+        });
         self.audio.push(fade_out());
         self.due = Some((time + OUT, start(&self.tracks[row])));
         None
@@ -457,6 +487,8 @@ fn start(track: &str) -> Audio {
         volume: Some(1.0),
         fade: 0.0,
         rise_ms: 0,
+        // The PC's sound call's last argument, 0 for a track and 1 for the title's (extra-13, 72.93 s and 191.86 s).
+        looping: false,
     }
 }
 
@@ -468,6 +500,7 @@ fn fade_out() -> Audio {
         volume: Some(0.0),
         fade,
         rise_ms: 0,
+        looping: true,
     }
 }
 
@@ -651,11 +684,33 @@ mod tests {
                     src: None,
                     volume: Some(1.0),
                     fade: 0.25,
-                    rise_ms: 0
+                    rise_ms: 0,
+                    looping: true,
                 }
             ]
         );
         assert!(music.sounds());
+    }
+
+    /// A track does not loop: once the mixer has reported it sounding and then silent, the focus moves to the next row
+    /// with `focus` and its track starts, wrapping; a paused track's silence and a fade under way are no end.
+    #[test]
+    fn a_tracks_end_starts_the_next_row() {
+        let mut music = music();
+        music.input(0, tap(&music, "item03"));
+        assert_eq!(music.audio(0), [started("03")]);
+        assert_eq!(music.tick(false), None, "not open yet");
+        assert_eq!(music.tick(true), None);
+        assert_eq!(music.tick(false), Some(SystemSe::Focus));
+        assert_eq!(music.audio(0), [started("01")]);
+        assert_eq!((music.row, music.playing()), (0, Some(0)));
+        assert_eq!(music.tick(true), None);
+        music.input(1_000_000, button(2));
+        assert_eq!(music.tick(false), None, "paused");
+        music.input(2_000_000, button(2));
+        assert_eq!(music.tick(false), None, "resumed, not sounding yet");
+        assert_eq!(music.tick(true), None);
+        assert_eq!(music.tick(false), Some(SystemSe::Focus));
     }
 
     /// `next` fades the track out over 0.29 s, then starts the next row's; `prev` wraps; `stop` fades out over 0.3 s.
