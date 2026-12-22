@@ -659,18 +659,18 @@ impl FileScreen {
         let Some(dialog) = &self.dialog else {
             return Vec::new();
         };
+        // A shift, not another box: the glyphs are laid out once a page, not once a frame of its slide.
         let slide = self.slide(time);
         let label = |id: &str, index: u32, text: String, size: u32| {
             let [left, top, right, bottom] = dialog.rect(id)?;
             let [dx, dy] = Self::slot_offset(index);
-            let dx = dx + slide;
             let [left, top] = to_display([left + dx, top + dy]);
             let [right, bottom] = to_display([right + dx, bottom + dy]);
             Some(Label {
                 text,
                 size,
                 rect: [left, top, right, bottom],
-                shift: [0.0, 0.0],
+                shift: [slide * SCALE, 0.0],
                 colour: [1.0; 4],
                 opacity: 1.0,
                 centred: false,
@@ -1162,8 +1162,13 @@ mod tests {
         assert!((pc_px(216_000) - 64.0).abs() < 1.0, "{}", pc_px(216_000));
         assert!((pc_px(377_000) - 6.0).abs() < 1.0, "{}", pc_px(377_000));
         assert!(file.slide(501_000).abs() < f32::EPSILON);
-        let number = |file: &FileScreen, time| file.texts(time)[0].rect[0];
-        let shift = number(&file, 216_000) - number(&file, 501_000);
+        let number = |file: &FileScreen, time| file.texts(time)[0].clone();
+        let (sliding, still) = (number(&file, 216_000), number(&file, 501_000));
+        assert_eq!(
+            sliding.rect, still.rect,
+            "laid out once for the whole slide"
+        );
+        let shift = sliding.shift[0] - still.shift[0];
         assert!(file.slide(216_000).mul_add(-SCALE, shift).abs() < 1e-3);
         let (_, page) = file.input(600_000, Input::PagePrev);
         file.show(600_000, page.unwrap(), Vec::new(), &mut pictures);
