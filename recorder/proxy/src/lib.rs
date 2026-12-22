@@ -30,6 +30,7 @@ mod startup;
 mod text;
 mod trace;
 mod tween;
+mod volume;
 mod wait;
 mod watch;
 

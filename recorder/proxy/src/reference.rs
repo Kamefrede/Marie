@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCritical
 
 use crate::{
     drawlist, engine_log, glyph, iat, input, label, mask, message_color, msgframe, place, reveal,
-    sestop, shake, speed, startup, text, trace, tween, wait,
+    sestop, shake, speed, startup, text, trace, tween, volume, wait,
 };
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
@@ -304,6 +304,8 @@ pub fn install() -> Result<(), detour::Error> {
     unsafe { msgframe::enable(at, &mut transaction) }?;
     // SAFETY: as above.
     unsafe { tween::enable(at, &mut transaction) }?;
+    // SAFETY: as above.
+    unsafe { volume::enable(at, &mut transaction) }?;
     if drawlist::enabled() {
         // SAFETY: as above.
         unsafe { drawlist::enable_texture_names(at, &mut transaction) }?;
