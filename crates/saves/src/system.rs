@@ -1,4 +1,5 @@
-//! The file the game remembers itself by across boots, beside the slots: the script's globals by name.
+//! The file the game remembers itself by across boots, beside the slots: the script's globals by name, and the read
+//! marks by label name.
 //!
 //! The format is ours, little-endian: `MSYS`, a `u32` version, then named sections, each a `u16`-length name and a
 //! `u32`-length body. It is versioned apart from [`crate::VERSION`], so a new slot format keeps it. A reader keeps the
@@ -11,6 +12,8 @@ const MAGIC: &[u8; 4] = b"MSYS";
 pub const VERSION: u32 = 1;
 /// The section of the script's class-3 globals: a `u32` count, then each name and its bytes.
 const GLOBALS: &str = "globals";
+/// The section of the read marks: a `u32` count, then each label's name and its mark.
+const READ: &str = "read";
 /// The most a system file may hold: far past what a script's globals take.
 const MAX_LEN: usize = 16 << 20;
 
@@ -18,6 +21,8 @@ const MAX_LEN: usize = 16 << 20;
 pub struct System {
     /// Each script global by name with its bytes.
     pub globals: Vec<(String, Vec<u8>)>,
+    /// Per label name, the highest message index the reader passed shown whole: the label's text up to it is read.
+    pub read: Vec<(String, u32)>,
     /// Sections this build does not know, in their order, written back as read.
     pub unknown: Vec<(String, Vec<u8>)>,
 }
@@ -44,9 +49,16 @@ impl System {
             put_len(&mut globals, bytes.len());
             globals.extend_from_slice(bytes);
         }
+        let mut read = Vec::new();
+        put_len(&mut read, self.read.len());
+        for (name, mark) in &self.read {
+            put_name(&mut read, name);
+            read.extend(mark.to_le_bytes());
+        }
         let mut out = MAGIC.to_vec();
         out.extend(VERSION.to_le_bytes());
-        let sections = std::iter::once((GLOBALS, globals.as_slice())).chain(
+        let known = [(GLOBALS, globals.as_slice()), (READ, read.as_slice())];
+        let sections = known.into_iter().chain(
             self.unknown
                 .iter()
                 .map(|(name, body)| (name.as_str(), body.as_slice())),
@@ -77,6 +89,14 @@ impl System {
             let name = read.name()?;
             let len = read.len()?;
             let body = read.take(len)?;
+            if name == READ {
+                let mut marks = Reader(body);
+                for _ in 0..marks.len()? {
+                    let label = marks.name()?;
+                    system.read.push((label, marks.u32()?));
+                }
+                continue;
+            }
             if name != GLOBALS {
                 system.unknown.push((name, body.to_vec()));
                 continue;
@@ -172,6 +192,7 @@ mod tests {
                 ("g_pro".into(), vec![1, 0, 0, 0]),
                 ("g_cv01".into(), vec![0; 8]),
             ],
+            read: vec![("start".into(), 12)],
             unknown: vec![("later".into(), vec![9, 9])],
         }
     }

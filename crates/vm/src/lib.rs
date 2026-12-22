@@ -178,6 +178,12 @@ impl<'a> Vm<'a> {
         }
     }
 
+    /// Where the script runs.
+    #[must_use]
+    pub fn ip(&self) -> u32 {
+        self.ip
+    }
+
     #[must_use]
     pub fn state(&self) -> State {
         State {

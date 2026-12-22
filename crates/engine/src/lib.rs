@@ -862,6 +862,8 @@ pub struct Engine<'a> {
     pub align: scene::text::Align,
     /// The page's record count and the record index of each of its click pauses (`07 06`).
     page_records: usize,
+    /// The record count at the end of each of the page's messages, in [`Engine::page`]'s order.
+    page_ends: Vec<usize>,
     page_pauses: Vec<usize>,
     /// The page's records before the segment being revealed, its end, and the engine time its reveal started. Each
     /// `_ms_out` reveals from the last segment's end up to the next click pause, as the PC's `0x522884` does.
@@ -1304,6 +1306,7 @@ impl<'a> Engine<'a> {
             page: Vec::new(),
             align: scene::text::Align::Top,
             page_records: 0,
+            page_ends: Vec::new(),
             page_pauses: Vec::new(),
             reveal_from: 0,
             reveal_to: 0,
@@ -2279,7 +2282,56 @@ impl<'a> Engine<'a> {
         }
         if self.reader_wait == ReaderWait::Advance {
             self.reader_wait = ReaderWait::None;
+            self.mark_read();
         }
+    }
+
+    /// The label the script runs in, as a slot's head names it.
+    fn label(&self) -> Option<&format::exec::Label> {
+        let ip = self.vm.ip();
+        self.exec
+            .labels
+            .iter()
+            .filter(|label| label.offset <= ip)
+            .max_by_key(|label| label.offset)
+    }
+
+    /// The last message the shown segment holds whole.
+    fn last_whole_message(&self) -> Option<u32> {
+        let whole = self
+            .page_ends
+            .iter()
+            .rposition(|&end| end <= self.reveal_to)?;
+        self.page.get(whole).copied()
+    }
+
+    /// Raises the label's read mark to the shown segment's last whole message, as the reader passes it: the PC's
+    /// `MalieSystem_IncReadPage` raises a per-label high-water mark as the reader passes its furthest page
+    /// (research/feature-gaps.md, "Read marks").
+    fn mark_read(&mut self) {
+        let Some(message) = self.last_whole_message() else {
+            return;
+        };
+        let Some(label) = self.label().map(|label| label.name.clone()) else {
+            return;
+        };
+        let marks = &mut self.run.system.read;
+        match marks.iter_mut().find(|(name, _)| *name == label) {
+            Some((_, mark)) => *mark = (*mark).max(message),
+            None => marks.push((label, message)),
+        }
+    }
+
+    /// The read mark of the label the script runs in, by [`saves::system::System::read`].
+    #[must_use]
+    pub fn read_mark(&self) -> Option<u32> {
+        let label = self.label()?;
+        self.run
+            .system
+            .read
+            .iter()
+            .find(|(name, _)| *name == label.name)
+            .map(|&(_, mark)| mark)
     }
 
     /// How far the window's page shows on the frame [`Engine::step`] last drew.
@@ -2327,9 +2379,7 @@ impl<'a> Engine<'a> {
 
     /// Counts the records and click pauses message `index` adds to the page.
     fn add_records(&mut self, index: u32) {
-        let Some(units) = self.exec.message_utf16(index) else {
-            return;
-        };
+        let units = self.exec.message_utf16(index).unwrap_or_default();
         for item in scene::text::items(&units).0 {
             match item {
                 scene::text::Item::Char(_) => self.page_records += 1,
@@ -2337,6 +2387,7 @@ impl<'a> Engine<'a> {
                 scene::text::Item::Newline => {}
             }
         }
+        self.page_ends.push(self.page_records);
     }
 
     /// `_ms_clear`: the page, its speaker and its reveal empty, and the platform gets the page.
@@ -2344,6 +2395,7 @@ impl<'a> Engine<'a> {
         self.speaker = None;
         self.page_records = 0;
         self.page_pauses.clear();
+        self.page_ends.clear();
         self.reveal_from = 0;
         self.reveal_to = 0;
         self.reveal_cut = None;
