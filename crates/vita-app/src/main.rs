@@ -16,7 +16,8 @@
 //! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
 //! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
 //! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended. `shots.txt`,
-//! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does. `skips.txt`, when present, holds N:
+//! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does, or holds `waits`: each key wait's
+//! or choice's first frame, the Nth as `wait-<N>.ppm`. `skips.txt`, when present, holds N:
 //! every Nth frame goes undrawn, as when the clock has passed it, unless a capture, a shot or `compare.txt` needs it.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
 //! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
@@ -1155,10 +1156,13 @@ mod vita {
         ppm.flush().map_err(fail)
     }
 
-    /// The frames `shots.txt` lists (one comma-separated line, as `marie --shots`), written as `shot-<frame>.ppm`.
-    fn shots() -> Result<Vec<u64>, String> {
+    /// The frames `shots.txt` lists (one comma-separated line, as `marie --shots`), written as `shot-<frame>.ppm`. The
+    /// line `waits` instead writes the first frame of each key wait or choice, the Nth as `wait-<N>.ppm`: runs are not
+    /// frame-deterministic, so only a script event places a shot at the same moment in two runs.
+    fn shots() -> Result<Shots, String> {
         let path = format!("{DIR}/shots.txt");
         match fs::read_to_string(&path) {
+            Ok(text) if text.trim() == "waits" => Ok(Shots::Waits(0)),
             Ok(text) => text
                 .trim()
                 .split(',')
@@ -1168,9 +1172,37 @@ mod vita {
                         .parse()
                         .map_err(|_| format!("{path}: not a frame: {frame}"))
                 })
-                .collect(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+                .collect::<Result<_, _>>()
+                .map(Shots::Frames),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Shots::Frames(Vec::new()))
+            }
             Err(error) => Err(format!("{path}: {error}")),
+        }
+    }
+
+    enum Shots {
+        Frames(Vec<u64>),
+        /// The key waits and choices shot so far.
+        Waits(u32),
+    }
+
+    impl Shots {
+        /// Whether the engine rests at a key wait or a choice, when waits are shot.
+        fn resting(&self, engine: &Engine<'_>) -> bool {
+            matches!(self, Self::Waits(_)) && engine.save().is_ok()
+        }
+
+        /// The shot's name when the frame just stepped is shot: a listed frame, or the first frame of a rest
+        /// (`resting`: whether the engine rested before the step).
+        fn take(&mut self, frame: u64, resting: bool, engine: &Engine<'_>) -> Option<String> {
+            match self {
+                Self::Frames(frames) => frames.contains(&frame).then(|| format!("shot-{frame}")),
+                Self::Waits(waits) => (!resting && engine.save().is_ok()).then(|| {
+                    *waits += 1;
+                    format!("wait-{waits}")
+                }),
+            }
         }
     }
 
@@ -1574,12 +1606,12 @@ mod vita {
         Ok(underruns)
     }
 
-    fn write_shot(loader: &mut Loader, frame: u64) -> Result<(), String> {
+    fn write_shot(loader: &mut Loader, name: &str) -> Result<(), String> {
         let rgba = loader
             .renderer
             .read_frame()
             .map_err(|error| error.to_string())?;
-        write_ppm(&format!("{OUT}/shot-{frame}.ppm"), &rgba)
+        write_ppm(&format!("{OUT}/{name}.ppm"), &rgba)
     }
 
     /// The reader drives the run unless `inputs.txt` scripts it; `play.txt` keeps the reader on beside a script.
@@ -1748,7 +1780,7 @@ mod vita {
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, &mut loader)?;
-        let (mut save_at, shots, skips) = (save_at()?, shots()?, skips()?);
+        let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
         site(c"sound");
         let mut sound = start_sound(&vfs, spool)?;
         let max_frames = max_frames();
@@ -1766,7 +1798,8 @@ mod vita {
                 break format!("{end:?}");
             }
             // A change frame or a shot is benchmark output, so it is drawn even when the clock has passed it.
-            let draw = draws(&mut clock, frame, worked) || ppms.is_some() || shots.contains(&frame);
+            let draw = draws(&mut clock, frame, worked) || ppms.is_some();
+            let resting = shots.resting(&engine);
             sample_memory(&mut memory, frame, &loader)?;
             try_save(&engine, &mut save_at)?;
             for input in player.inputs(frame) {
@@ -1775,7 +1808,8 @@ mod vita {
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, &mut loader)?;
-            let draw = draw || engine.scene.captures(engine::frame_time(frame));
+            let shot = shots.take(frame, resting, &engine);
+            let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
             loader.end_frame(frame, engine.textures())?;
             loader.play_movies(&engine.scene, frame, &mut movies)?;
             let stepped = process_time_us();
@@ -1814,8 +1848,8 @@ mod vita {
                 underrun_frames,
                 phases,
             )?;
-            if shots.contains(&frame) {
-                write_shot(&mut loader, frame)?;
+            if let Some(name) = &shot {
+                write_shot(&mut loader, name)?;
             }
             if let Some(sound) = &mut sound {
                 sound
