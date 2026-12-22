@@ -624,9 +624,16 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         played,
         [
             Audio::MusicStop { fade: 0.0 },
-            Audio::System(SystemSe::Focus)
+            Audio::Music {
+                src: Some("14".into()),
+                volume: Some(1.0),
+                fade: 0.0
+            },
+            Audio::System(SystemSe::Focus),
+            Audio::MusicStop { fade: 0.3 },
         ],
-        "the clear's <soundstop> stops the music at once; the title's first focus plays focus, Return nothing"
+        "the clear's <soundstop> stops the music at once; showTitle starts the title's music; the title's first \
+         focus plays focus, Return nothing; New Game fades the music out over 300 ms"
     );
     assert_eq!(
         engine.window.frame.as_deref(),
@@ -658,6 +665,11 @@ fn a_first_boot_shows_the_logo_then_starts_the_scenario_after_the_close() {
 
     assert_eq!(engine.page, [7], "f stays 0, so r_0 runs the prologue");
     assert_eq!(engine.missing, []);
+    assert_eq!(
+        engine.audio,
+        [],
+        "showTitle never runs on a first boot, so the logo and the close are silent"
+    );
     assert_eq!(
         dialog_calls,
         [(0, "setFocus".to_owned()), (31, "showLogo".to_owned())],
@@ -1037,9 +1049,10 @@ fn the_title_draws_the_textures_its_pictures_have_now() {
     }
 }
 
-/// The title's screen sounds as on the PC (logo-fix-24 run 1, choice-4 run 1): focus as the title takes input and on
-/// each arrow, mouseover when the pointer enters a button, ok on a click that starts the game, nothing on Return,
-/// on a move within a button or off them, or on input before `onComplete`. Each sound comes on its input's frame.
+/// The title's sounds as on the PC (logo-fix-24 run 1, choice-4 run 1, sound-volume-4 runs 1-2): the music from
+/// `showTitle`'s frame, focus as the title takes input and on each arrow, mouseover when the pointer enters a button,
+/// ok on a click that starts the game, nothing on Return, on a move within a button or off them, or on input before
+/// `onComplete`. Each sound comes on its input's frame, and a start fades the music out over 300 ms.
 #[test]
 fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
     let exec = exec();
@@ -1055,7 +1068,10 @@ fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
             engine.step(&mut Ignore, &mut Title).unwrap();
             played.extend(engine.audio.drain(..).map(|audio| (frame, audio)));
         };
-        while played.is_empty() {
+        while !played
+            .iter()
+            .any(|(_, audio)| matches!(audio, Audio::System(_)))
+        {
             engine.input(Input::Forward, &mut Ignore).unwrap();
             step(&mut engine, &mut played);
         }
@@ -1108,7 +1124,17 @@ fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
         "the first focus at onComplete's frame, {ready}"
     );
     let after = |offset: u64| ready + 1 + offset;
+    let show_title = (0..)
+        .find(|&frame| engine::frame_time(frame) >= SHOW_TITLE)
+        .unwrap();
+    let music = Audio::Music {
+        src: Some("14".into()),
+        volume: Some(1.0),
+        fade: 0.0,
+    };
+    let fade_out = Audio::MusicStop { fade: 0.3 };
     let mut expected = vec![
+        (show_title, music),
         (ready, Audio::System(SystemSe::Focus)),
         (ready, Audio::System(SystemSe::Focus)),
         (after(0), Audio::System(SystemSe::Focus)),
@@ -1118,6 +1144,7 @@ fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
         (after(6), Audio::System(SystemSe::Mouseover)),
         (after(7), Audio::System(SystemSe::Mouseover)),
         (press, Audio::System(SystemSe::Ok)),
+        (press, fade_out.clone()),
     ];
     assert_eq!(played, expected, "a click on New Game");
     assert_eq!(
@@ -1125,6 +1152,11 @@ fn the_title_plays_its_screen_sounds_on_the_frames_of_their_inputs() {
         played,
         "the same inputs give the same sounds on the same frames"
     );
-    expected.pop();
-    assert_eq!(run(true).2, expected, "Return on New Game plays nothing");
+    expected.truncate(expected.len() - 2);
+    expected.push((press, fade_out));
+    assert_eq!(
+        run(true).2,
+        expected,
+        "Return on New Game plays no ok, and fades the music as a click does"
+    );
 }

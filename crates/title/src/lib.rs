@@ -185,6 +185,16 @@ pub const BUTTON_STAGGER_MS: u32 = 100;
 pub const BUTTON_FADE_MS: u32 = 500;
 pub const DISABLED: f32 = 0.5;
 
+/// The title's music, a `bgm/` track.
+///
+/// `showTitle` tags `<sound type='system' src='title'>`, and `malie.ini`'s `[SYSTEMBGM]` names `TITLE=14`. The PC starts it at `showTitle`'s call at play volume 100 with no fade-in, looping
+/// (sound-volume-4 run 1, logo-fix-24 run 1). A first boot never runs `showTitle`, so the prologue opens without it.
+pub const MUSIC: &str = "14";
+/// A start button's `playLabel` fades the music out over this many seconds, then stops it.
+///
+/// Measured in sound-volume-4 run 2. Load, Config and Extra only open their dialogs: the music plays on (logo-fix-24 run 1, Load open 79 s).
+pub const MUSIC_OUT_S: f32 = 0.3;
+
 /// The button `onComplete` focuses, which Return presses.
 pub const FOCUSED: Button = Button::NewGame;
 

@@ -1047,6 +1047,12 @@ impl<'a> Engine<'a> {
                 if matches!(input, Input::Tap { .. }) {
                     self.play(Audio::System(SystemSe::Ok), sink);
                 }
+                self.play(
+                    Audio::MusicStop {
+                        fade: title::MUSIC_OUT_S,
+                    },
+                    sink,
+                );
                 self.title = None;
                 self.dialog_sweep = Some(Sweep::CLOSE);
                 self.play_label(label, f)?;
@@ -2146,6 +2152,14 @@ impl<'a> Engine<'a> {
                     self.flag("g_ex"),
                     logo.shows_logo(),
                 ));
+                self.play(
+                    Audio::Music {
+                        src: Some(title::MUSIC.to_owned()),
+                        volume: Some(1.0),
+                        fade: 0.0,
+                    },
+                    sink,
+                );
             }
         }
         self.first_focus(time, sink);
