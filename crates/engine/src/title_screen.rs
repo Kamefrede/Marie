@@ -1,18 +1,17 @@
 //! The title dialog drawn from `data4`'s `screen/title/title.svg`: its pictures with each button in its state, placed
 //! in the display by architecture §2.5's logical space.
 
-use format::screen;
 use gfx::Blend;
+use scene::screen::{Paint, Placed};
 use scene::{Ease, Layer, Micros, Tween};
 use title::{BUTTONS, Button};
 
 use crate::Pictures;
-use crate::dialog::{SCALE, TOP};
+use crate::dialog::{Dialog, SCALE, TOP};
 
 const SVG: &str = "screen/title/title.svg";
-const DIR: &str = "screen/title";
-/// The root group's `scale(0.8)` over the 1280x720 art.
-const ART_SCALE: f32 = 0.8;
+/// The page point the title dialog sits at.
+const ORIGIN: [f32; 2] = [0.0, 0.0];
 
 /// The PC's steps per second on a 60 Hz display: `malie_fabula.exe` presents with interval one (`0x517160`), so each
 /// step's `Present` waits for a vblank, and the next step's clock is the time after it (`0x517be0`). Nothing else
@@ -48,6 +47,8 @@ pub struct Logo {
     called: bool,
     /// Whether the scenario follows (`g_pro` clear) rather than the title.
     pub scenario: bool,
+    /// `title.svg`, once loaded.
+    dialog: Option<Dialog>,
     /// What failed to load, reported once each.
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
@@ -71,6 +72,7 @@ impl Logo {
             scenario,
             opened: false,
             called: false,
+            dialog: None,
             reported: Vec::new(),
             layers: Vec::new(),
         }
@@ -102,8 +104,8 @@ impl Logo {
         if starts { Some(step) } else { None }
     }
 
-    /// [`title::LOGO_PHASE`]'s pictures at `time`, bottom first, each once resident. A failed load joins `missing`
-    /// once.
+    /// `title.svg` with every button off at `time`, bottom first, each picture once resident: `brand_logo` in its
+    /// fade, everything else at [`title::HIDDEN`]. A failed load joins `missing` once.
     pub fn draw(
         &mut self,
         frame: u64,
@@ -113,36 +115,72 @@ impl Logo {
     ) -> &[Layer] {
         let logo = logo_tween(pc_step(self.start, self.show_step), time);
         self.layers.clear();
-        for (name, rect) in title::LOGO_PHASE {
-            let opacity = if name == title::LOGO && self.shows_logo() {
+        let mut report = |reported: &mut Vec<String>, error: String| {
+            if !reported.contains(&error) {
+                missing.push((frame, format!("title logo: {error}")));
+                reported.push(error);
+            }
+        };
+        load(&mut self.dialog, pictures, |error| {
+            report(&mut self.reported, error);
+        });
+        let Some(dialog) = &self.dialog else {
+            return &self.layers;
+        };
+        for placed in dialog.resolve(|_| ("off", 0.0)) {
+            let Paint::Picture(href) = placed.paint else {
+                continue;
+            };
+            let opacity = if href == title::LOGO && self.shows_logo() {
                 logo
             } else {
                 Tween::constant(title::HIDDEN)
             };
-            let path = format!("{DIR}/{name}.dzi");
-            let picture = match pictures.screen_picture(&path) {
+            let picture = match pictures.screen_picture(&dialog.picture(href)) {
                 Ok(Some(picture)) => picture,
                 Ok(None) => continue,
                 Err(error) => {
-                    if !self.reported.contains(&error) {
-                        missing.push((frame, format!("title logo: {error}")));
-                        self.reported.push(error);
-                    }
+                    report(&mut self.reported, error);
                     continue;
                 }
             };
-            let to_display = ART_SCALE * SCALE;
-            self.layers.push(Layer {
-                scale: picture.scale.map(|scale| rect.width * to_display * scale),
-                turn: 0.0,
-                offset: [rect.x * to_display, rect.y.mul_add(to_display, TOP)],
-                opacity,
-                blend: Blend::Alpha,
-                content: picture.content,
-                filter: None,
-            });
+            self.layers
+                .push(layer(&placed, placed.rect, opacity, picture));
         }
         &self.layers
+    }
+}
+
+/// Loads `title.svg` into `dialog` once; a failure goes to `report`.
+fn load(dialog: &mut Option<Dialog>, pictures: &mut impl Pictures, report: impl FnOnce(String)) {
+    if dialog.is_some() {
+        return;
+    }
+    match Dialog::load(pictures, SVG) {
+        Ok(loaded) => *dialog = loaded,
+        Err(error) => report(error),
+    }
+}
+
+/// Placed picture `placed` drawn at page rect `rect` with `opacity`.
+fn layer(
+    placed: &Placed<'_>,
+    [left, top, right, _]: [f32; 4],
+    opacity: Tween,
+    picture: Layer,
+) -> Layer {
+    Layer {
+        scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
+        turn: 0.0,
+        offset: [left * SCALE, top.mul_add(SCALE, TOP)],
+        opacity,
+        blend: if placed.add {
+            Blend::Screen
+        } else {
+            Blend::Alpha
+        },
+        content: picture.content,
+        filter: None,
     }
 }
 
@@ -209,7 +247,7 @@ impl Sweep {
 
 pub struct TitleScreen {
     /// `title.svg`, parsed once: in `Vita3K` a parse took 544 us against 89 us for a frame's resolve.
-    screen: Option<screen::Screen>,
+    dialog: Option<Dialog>,
     /// When `showTitle` ran: the entrance's times count from this PC step.
     start: Micros,
     /// The button the pad and Return act on, from `onComplete`.
@@ -240,7 +278,7 @@ impl TitleScreen {
         Self {
             g_ex,
             brand_logo: if logo { 0.0 } else { title::HIDDEN },
-            screen: None,
+            dialog: None,
             start,
             focus: title::FOCUSED,
             over: None,
@@ -280,23 +318,19 @@ impl TitleScreen {
                 reported.push(error);
             }
         };
-        if self.screen.is_none() {
-            match pictures.screen(SVG) {
-                Ok(Some(text)) => match screen::parse(&text) {
-                    Ok(parsed) => self.screen = Some(parsed),
-                    Err(error) => report(&mut self.reported, format!("{SVG}: {error}")),
-                },
-                Ok(None) => {}
-                Err(error) => report(&mut self.reported, error),
-            }
-        }
-        let paths: Vec<String> = self
-            .screen
-            .iter()
-            .flat_map(|parsed| scene::screen::resolve(parsed, |id| (self.state(id, time).0, 0.0)))
+        load(&mut self.dialog, pictures, |error| {
+            report(&mut self.reported, error);
+        });
+        let Some(dialog) = &self.dialog else {
+            self.layers.clear();
+            return &self.layers;
+        };
+        let paths: Vec<String> = dialog
+            .resolve(|id| (self.state(id, time).0, 0.0))
+            .into_iter()
             .filter_map(|placed| match placed.paint {
-                scene::screen::Paint::Picture(href) => Some(path(href)),
-                scene::screen::Paint::Fill(_) | scene::screen::Paint::Text(_) => None,
+                Paint::Picture(href) => Some(dialog.picture(href)),
+                Paint::Fill(_) | Paint::Text(_) => None,
             })
             .collect();
         // Asked for every frame: an unasked picture may be freed, so no layer outlives the frame that asked for it.
@@ -319,7 +353,7 @@ impl TitleScreen {
     /// buttons' fade-ins and each button state's animates, all at `time` itself.
     #[must_use]
     pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
-        let Some(parsed) = &self.screen else {
+        let Some(dialog) = &self.dialog else {
             return Vec::new();
         };
         let tween = |from_ms: u32, length_ms: u32, from: f32, to: f32, ease: Ease| {
@@ -346,12 +380,21 @@ impl TitleScreen {
             1.0,
             Ease::OutExpo,
         );
+        let placed = dialog.resolve(|id| self.state(id, time));
+        let Some([left, top, right, bottom]) = placed
+            .iter()
+            .find(|placed| placed.paint == Paint::Picture("./title.png"))
+            .map(|placed| placed.rect)
+        else {
+            return Vec::new();
+        };
+        let title_centre = [f32::midpoint(left, right), f32::midpoint(top, bottom)];
         let centre = [0, 1].map(|axis| {
             tween(
                 title::SLIDE_MS,
                 title::SLIDE_LENGTH_MS,
                 title::TITLE_START_CENTRE[axis],
-                title::TITLE_CENTRE[axis],
+                title_centre[axis],
                 Ease::Linear,
             )
         });
@@ -363,23 +406,23 @@ impl TitleScreen {
             Ease::Linear,
         );
         let mut layers = Vec::new();
-        for placed in scene::screen::resolve(parsed, |id| self.state(id, time)) {
-            let scene::screen::Paint::Picture(href) = placed.paint else {
+        for placed in placed {
+            let Paint::Picture(href) = placed.paint else {
                 continue;
             };
-            let path = path(href);
+            let path = dialog.picture(href);
             let Some((_, picture)) = self.resident.iter().find(|(loaded, _)| *loaded == path)
             else {
                 continue;
             };
             let mut rect = placed.rect;
-            let element = match placed.button.and_then(button_of) {
-                Some(index) => self.button_alpha(index, time),
+            let element = match placed.button.and_then(Button::from_id) {
+                Some(button) => self.button_alpha(button, time),
                 None => match href {
                     "./title.png" => {
                         let [width, height] =
                             [rect[2] - rect[0], rect[3] - rect[1]].map(|side| side * title_scale);
-                        let [x, y] = centre.map(|value| value * ART_SCALE);
+                        let [x, y] = centre;
                         rect = [
                             x - width / 2.0,
                             y - height / 2.0,
@@ -395,27 +438,20 @@ impl TitleScreen {
                     _ => 1.0,
                 },
             };
-            let [left, top, right, _] = rect;
-            layers.push(Layer {
-                scale: picture.scale.map(|scale| (right - left) * SCALE * scale),
-                turn: 0.0,
-                offset: [left * SCALE, top.mul_add(SCALE, TOP)],
-                opacity: Tween::constant(placed.opacity * element),
-                blend: if placed.add {
-                    Blend::Screen
-                } else {
-                    Blend::Alpha
-                },
-                content: picture.content.clone(),
-                filter: None,
-            });
+            layers.push(layer(
+                &placed,
+                rect,
+                Tween::constant(placed.opacity * element),
+                picture.clone(),
+            ));
         }
         layers
     }
 
     /// Button `index`'s alpha at `time`: `initButtonEx`'s [`title::HIDDEN`] until `showButtons` fades it in.
-    fn button_alpha(&self, index: usize, time: Micros) -> f32 {
-        let to = if BUTTONS[index].enabled(self.g_ex) {
+    fn button_alpha(&self, button: Button, time: Micros) -> f32 {
+        let index = index_of(button);
+        let to = if button.enabled(self.g_ex) {
             1.0
         } else {
             title::DISABLED
@@ -434,10 +470,10 @@ impl TitleScreen {
     /// Button `id`'s state at `time`, with the seconds since it entered it. Before `onComplete` no button has the
     /// focus.
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
-        let Some(index) = button_of(id) else {
+        let Some(button) = Button::from_id(id) else {
             return ("off", 0.0);
         };
-        let button = BUTTONS[index];
+        let index = index_of(button);
         let ready = self.ready(time);
         let name = match (
             ready && self.focus == button,
@@ -452,21 +488,30 @@ impl TitleScreen {
         (name, to_f32(since) / 1_000_000.0)
     }
 
-    /// The enabled button at display point `x`, `y`, mapped back to the 1280x720 space `title.nut` lays out in.
+    /// The enabled button at display point `x`, `y`; none before `title.svg` has loaded.
     #[must_use]
     pub fn at(&self, x: f32, y: f32) -> Option<Button> {
-        let to_title = |value: f32| value / SCALE / ART_SCALE;
-        title::hit(to_title(x), to_title(y - TOP), self.g_ex)
+        self.dialog
+            .as_ref()?
+            .hits(ORIGIN, x, y)
+            .filter_map(Button::from_id)
+            .find(|button| button.enabled(self.g_ex))
     }
 
-    /// The enabled button one place from the focus in `title.nut`'s order, wrapping at both ends as the PC's
+    /// The enabled tab stop one place from the focus in `title.svg`'s order, wrapping at both ends as the PC's
     /// arrows do (logo-fix-24 run 1: Up from Prologue focuses End, Down from End focuses Prologue).
     #[must_use]
     pub fn step_focus(&self, forward: bool) -> Button {
-        let enabled: Vec<Button> = BUTTONS
-            .into_iter()
+        let enabled: Vec<Button> = self
+            .dialog
+            .iter()
+            .flat_map(Dialog::tab_stops)
+            .filter_map(Button::from_id)
             .filter(|button| button.enabled(self.g_ex))
             .collect();
+        if enabled.is_empty() {
+            return self.focus;
+        }
         let at = enabled
             .iter()
             .position(|button| *button == self.focus)
@@ -489,16 +534,9 @@ impl TitleScreen {
     }
 }
 
-/// The index in [`BUTTONS`] of `<ui:button>` id `id` (`<stem>_btn`).
-fn button_of(id: &str) -> Option<usize> {
-    let stem = id.strip_suffix("_btn")?;
-    BUTTONS.iter().position(|button| button.id() == stem)
-}
-
-/// A `title.svg` href's DZI path.
-fn path(href: &str) -> String {
-    let name = href.trim_start_matches("./").trim_end_matches(".png");
-    format!("{DIR}/{name}.dzi")
+/// `button`'s place in [`BUTTONS`], whose order `showButtons` staggers by.
+fn index_of(button: Button) -> usize {
+    BUTTONS.iter().position(|each| *each == button).unwrap_or(0)
 }
 
 #[allow(clippy::cast_precision_loss, reason = "values stay below 2^24")]
@@ -509,6 +547,65 @@ const fn to_f32(value: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `title.svg`'s New Game and Extra hit boxes under its root scale.
+    const BUTTONS_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+        <ui:button tabstop='true' id='newgame_btn' x='527' y='410' width='226' height='41' off='#n'/>
+        <ui:button tabstop='true' id='extra_btn' x='527' y='560' width='226' height='41' off='#e'/>
+        </g></svg>";
+
+    struct Svg;
+
+    impl Pictures for Svg {
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            Err(format!("no picture {name}"))
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
+            Err(crate::MaskError::Failed(format!("no mask {name}")))
+        }
+
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            assert_eq!(path, SVG);
+            Ok(Some(BUTTONS_SVG.to_owned()))
+        }
+    }
+
+    fn title(g_ex: bool) -> TitleScreen {
+        let mut title = TitleScreen::new(0, g_ex, true);
+        title.draw(0, 0, &mut Svg, &mut Vec::new());
+        title
+    }
+
+    /// A point in the 1280x720 space `title.nut` lays out in, on the display.
+    fn display(x: f32, y: f32) -> [f32; 2] {
+        crate::dialog::to_display([x * 0.8, y * 0.8])
+    }
+
+    #[test]
+    fn new_game_at_its_logged_centre_starts_the_story() {
+        // The reference logs each button's centre from `showButtons`: New Game at 640, 430.5.
+        let [x, y] = display(640.0, 430.5);
+        assert_eq!(title(false).at(x, y), Some(Button::NewGame));
+        assert_eq!(
+            title::press(title::FOCUSED),
+            title::Action::PlayLabel {
+                label: title::SCENARIO,
+                f: 1
+            }
+        );
+    }
+
+    #[test]
+    fn extra_needs_a_cleared_route() {
+        let [x, y] = display(527.0 + 113.0, 560.0 + 20.5);
+        assert_eq!(title(false).at(x, y), None);
+        assert_eq!(title(true).at(x, y), Some(Button::Extra));
+        assert_eq!(
+            title::press(Button::Extra),
+            title::Action::NotYet(Button::Extra)
+        );
+    }
 
     #[test]
     fn the_logo_follows_the_pcs_logged_alphas_between_whole_ms() {

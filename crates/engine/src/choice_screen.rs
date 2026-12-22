@@ -133,7 +133,7 @@ impl ChoiceScreen {
                 });
             }
             self.shown.get_or_insert(frame);
-            if let (Some(colour), Some(rect)) = (colour, dialog.button_box([x, y])) {
+            if let (Some(colour), Some(rect)) = (colour, dialog.button_box([x, y], 0)) {
                 self.labels.push(Label {
                     text: text.to_owned(),
                     rect,
@@ -177,7 +177,12 @@ impl ChoiceScreen {
     #[must_use]
     pub fn at(&self, x: f32, y: f32, count: usize) -> Option<usize> {
         let dialog = self.dialog.as_ref()?;
-        (0..count).find(|&index| dialog.hits(place(dialog.size(), index, count), x, y))
+        (0..count).find(|&index| {
+            dialog
+                .hits(place(dialog.size(), index, count), x, y)
+                .next()
+                .is_some()
+        })
     }
 }
 

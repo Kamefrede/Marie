@@ -18,22 +18,6 @@ pub enum Button {
     End,
 }
 
-/// A button's hit box: `title.svg`'s `<id>_btn` rectangle, in the 1280x720 space `title.nut` lays out in.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl Rect {
-    #[must_use]
-    pub fn contains(self, x: f32, y: f32) -> bool {
-        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
-    }
-}
-
 /// `title.nut`'s `buttons` list, in its order.
 pub const BUTTONS: [Button; 6] = [
     Button::Prologue,
@@ -58,22 +42,11 @@ impl Button {
         }
     }
 
+    /// The button whose `<ui:button>` id `id` is: `<stem>_btn`.
     #[must_use]
-    pub const fn rect(self) -> Rect {
-        let y = match self {
-            Self::Prologue => 360.0,
-            Self::NewGame => 410.0,
-            Self::Load => 460.0,
-            Self::Config => 510.0,
-            Self::Extra => 560.0,
-            Self::End => 610.0,
-        };
-        Rect {
-            x: 527.0,
-            y,
-            width: 226.0,
-            height: 41.0,
-        }
+    pub fn from_id(id: &str) -> Option<Self> {
+        let stem = id.strip_suffix("_btn")?;
+        BUTTONS.into_iter().find(|button| button.id() == stem)
     }
 
     /// `showButtons`: Extra stays disabled until a route is cleared (`g_ex`).
@@ -105,33 +78,9 @@ pub const fn open(g_pro: bool) -> Option<Action> {
     }
 }
 
-/// What the dialog draws while the logo shows, bottom first in the PC's draw order (drawlist-3 run 2 `dl_window`).
-///
-/// Each `title.svg` picture is a DZI name in `screen/title` with its place in the 1280x720 art. [`LOGO`] is
-/// `brand_logo`, `title.svg`'s `light` image; `initItem` and `initButton` hold every other picture at [`HIDDEN`].
-pub const LOGO_PHASE: [(&str, Rect); 9] = [
-    ("frame", rect(0.0, 0.0, 1280.0, 720.0)),
-    (LOGO, rect(564.0, 328.0, 152.0, 64.0)),
-    ("title", rect(264.0, 12.0, 756.0, 340.0)),
-    ("prologue_n", rect(524.0, 360.0, 232.0, 44.0)),
-    ("newgame_n", rect(524.0, 408.0, 232.0, 44.0)),
-    ("load_n", rect(524.0, 460.0, 232.0, 44.0)),
-    ("config_n", rect(524.0, 508.0, 232.0, 44.0)),
-    ("extra_n", rect(524.0, 560.0, 232.0, 44.0)),
-    ("end_n", rect(524.0, 608.0, 232.0, 44.0)),
-];
-
-/// `brand_logo`'s picture in [`LOGO_PHASE`].
-pub const LOGO: &str = "light";
-
-const fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
-    Rect {
-        x,
-        y,
-        width,
-        height,
-    }
-}
+/// `brand_logo`'s picture in `title.svg`, which `showLogo` fades; `initItem` and `initButton` hold every other picture
+/// at [`HIDDEN`] while the logo shows (drawlist-3 run 2 `dl_window`).
+pub const LOGO: &str = "./light.png";
 
 /// The dialog's opening: a mask sweep through `mask\center1.png`, over this many ms.
 ///
@@ -173,10 +122,8 @@ pub const TITLE_START_SCALE: f32 = 1.1;
 pub const SLIDE_MS: u32 = 2000;
 pub const SLIDE_LENGTH_MS: u32 = 5000;
 pub const COMPLETE_MS: u32 = 8200;
-/// The screen's centre, where the title starts, and the title's own centre in `title.svg`, where it ends, in the
-/// 1280x720 space.
-pub const TITLE_START_CENTRE: [f32; 2] = [640.0, 360.0];
-pub const TITLE_CENTRE: [f32; 2] = [642.0, 182.0];
+/// The screen's centre, where the title starts, in the page's 1024x576 units. It ends at its own centre in `title.svg`.
+pub const TITLE_START_CENTRE: [f32; 2] = [512.0, 288.0];
 
 /// `showButtons(0)`: button `i` of [`BUTTONS`] fades in from `onComplete` + [`BUTTONS_IN_MS`] + `i` x
 /// [`BUTTON_STAGGER_MS`] over [`BUTTON_FADE_MS`] (easeOutSine), to 1, or to [`DISABLED`] while disabled.
@@ -214,14 +161,6 @@ pub const fn press(button: Button) -> Action {
     }
 }
 
-/// The enabled button under a point in the 1280x720 title space, if any.
-#[must_use]
-pub fn hit(x: f32, y: f32, g_ex: bool) -> Option<Button> {
-    BUTTONS
-        .into_iter()
-        .find(|button| button.enabled(g_ex) && button.rect().contains(x, y))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,28 +175,5 @@ mod tests {
             })
         );
         assert_eq!(open(true), None);
-    }
-
-    #[test]
-    fn new_game_at_its_logged_centre_starts_the_story() {
-        // The reference logs each button's centre from `showButtons`: New Game at 640, 430.5.
-        let button = hit(640.0, 430.5, false);
-        assert_eq!(button, Some(Button::NewGame));
-        assert_eq!(
-            press(FOCUSED),
-            Action::PlayLabel {
-                label: SCENARIO,
-                f: 1
-            }
-        );
-    }
-
-    #[test]
-    fn extra_needs_a_cleared_route() {
-        let centre = Button::Extra.rect();
-        let (x, y) = (centre.x + 113.0, centre.y + 20.5);
-        assert_eq!(hit(x, y, false), None);
-        assert_eq!(hit(x, y, true), Some(Button::Extra));
-        assert_eq!(press(Button::Extra), Action::NotYet(Button::Extra));
     }
 }

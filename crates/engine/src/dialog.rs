@@ -19,6 +19,8 @@ pub fn to_display([x, y]: [f32; 2]) -> [f32; 2] {
 
 pub struct Dialog {
     screen: Screen,
+    /// Each `ui:button` in document order: its id, its hit box in the root's units and whether it is a tab stop.
+    buttons: Vec<(String, [f32; 4], bool)>,
     /// The SVG's directory, where its `./name.png` pictures sit as `name.dzi`.
     dir: String,
 }
@@ -34,7 +36,15 @@ impl Dialog {
         };
         let screen = screen::parse(&text).map_err(|error| format!("{path}: {error}"))?;
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        Ok(Some(Self { screen, dir }))
+        let buttons = scene::screen::buttons(&screen)
+            .into_iter()
+            .map(|(id, rect, tabstop)| (id.to_owned(), rect, tabstop))
+            .collect();
+        Ok(Some(Self {
+            screen,
+            buttons,
+            dir,
+        }))
     }
 
     /// The root's `width` and `height`: a template's place and step on the page.
@@ -55,22 +65,35 @@ impl Dialog {
         format!("{}/{name}.dzi", self.dir)
     }
 
-    /// The first button's hit box, the dialog placed at page point `origin`, in display pixels.
+    /// The tab stops' button ids in document order: the pad's focus order, the first focused at open.
+    pub fn tab_stops(&self) -> impl Iterator<Item = &str> {
+        self.buttons
+            .iter()
+            .filter(|(_, _, tabstop)| *tabstop)
+            .map(|(id, _, _)| id.as_str())
+    }
+
+    /// Button `index`'s hit box in document order, the dialog placed at page point `origin`, in display pixels.
     #[must_use]
-    pub fn button_box(&self, [x, y]: [f32; 2]) -> Option<[f32; 4]> {
-        let (_, [left, top, right, bottom], _) =
-            scene::screen::buttons(&self.screen).into_iter().next()?;
+    pub fn button_box(&self, [x, y]: [f32; 2], index: usize) -> Option<[f32; 4]> {
+        let (_, [left, top, right, bottom], _) = self.buttons.get(index)?;
         let [left, top] = to_display([x + left, y + top]);
         let [right, bottom] = to_display([x + right, y + bottom]);
         Some([left, top, right, bottom])
     }
 
-    /// Whether display point `x`, `y` is on the first button, the dialog placed at page point `origin`.
-    #[must_use]
-    pub fn hits(&self, origin: [f32; 2], x: f32, y: f32) -> bool {
-        self.button_box(origin)
-            .is_some_and(|[left, top, right, bottom]| {
-                (left..right).contains(&x) && (top..bottom).contains(&y)
+    /// The ids of the buttons holding display point `x`, `y`, the dialog placed at page point `origin`, in document
+    /// order.
+    pub fn hits(&self, origin: [f32; 2], x: f32, y: f32) -> impl Iterator<Item = &str> {
+        self.buttons
+            .iter()
+            .enumerate()
+            .filter(move |&(index, _)| {
+                self.button_box(origin, index)
+                    .is_some_and(|[left, top, right, bottom]| {
+                        (left..right).contains(&x) && (top..bottom).contains(&y)
+                    })
             })
+            .map(|(_, (id, _, _))| id.as_str())
     }
 }

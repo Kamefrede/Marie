@@ -37,22 +37,76 @@ const ROUTE_CLEARED: [u8; 50] = [
     4, 0, 0, 0, 1, 0, 0, 0, // g_ex = 1
 ];
 
-/// A frame, the title, then New Game's button: its focus shows the normal art and a blinking glow.
+/// `title.svg`'s layout: the frame, the brand logo, the title, then six buttons, each focus showing its normal art and a
+/// blinking glow.
 const SVG: &str = "<svg width='640px' height='360px'>
+    <defs><image id='light' x='564' y='328' width='152' height='64' xlink:href='./light.png'/></defs>
     <g transform='scale(0.8)'>
     <image id='frame' x='0' y='0' width='1280' height='720' xlink:href='./frame.png'/>
+    <use id='brand_logo' xlink:href='#light'/>
     <image id='title' x='264' y='12' width='756' height='340' xlink:href='./title.png'/>
     <defs>
+      <image id='prologue_n' x='524' y='360' width='232' height='44' xlink:href='./prologue_n.png'/>
+      <image id='prologue_o' x='524' y='360' width='232' height='44' xlink:href='./end_o.png' filter='url(#Add)'/>
       <image id='newgame_n' x='524' y='408' width='232' height='44' xlink:href='./newgame_n.png'/>
       <image id='newgame_o' x='524' y='408' width='232' height='44' xlink:href='./end_o.png' filter='url(#Add)'/>
+      <image id='load_n' x='524' y='460' width='232' height='44' xlink:href='./load_n.png'/>
+      <image id='load_o' x='524' y='460' width='232' height='44' xlink:href='./end_o.png' filter='url(#Add)'/>
+      <image id='config_n' x='524' y='508' width='232' height='44' xlink:href='./config_n.png'/>
+      <image id='config_o' x='524' y='508' width='232' height='44' xlink:href='./end_o.png' filter='url(#Add)'/>
+      <image id='extra_n' x='524' y='560' width='232' height='44' xlink:href='./extra_n.png'/>
+      <image id='extra_o' x='524' y='560' width='232' height='44' xlink:href='./end_o.png' filter='url(#Add)'/>
+      <image id='end_n' x='524' y='608' width='232' height='44' xlink:href='./end_n.png'/>
+      <image id='end_o' x='524' y='608' width='232' height='44' xlink:href='./end_o.png' filter='url(#Add)'/>
     </defs>
+    <g id='prologue'>
+      <defs><g id='prologue_f'><use xlink:href='#prologue_o'>
+        <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;0.5;1' values='1;0;1' repeatDur='indefinite'/>
+      </use></g></defs>
+      <g id='prologue_normal'><use xlink:href='#prologue_n'/></g>
+      <g id='prologue_focus'><use xlink:href='#prologue_n'/><use xlink:href='#prologue_f'/></g>
+      <ui:button tabstop='true' id='prologue_btn' x='527' y='360' width='226' height='41' off='#prologue_normal' off_focus='#prologue_focus'/>
+    </g>
     <g id='newgame'>
       <defs><g id='newgame_f'><use xlink:href='#newgame_o'>
         <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;0.5;1' values='1;0;1' repeatDur='indefinite'/>
       </use></g></defs>
       <g id='newgame_normal'><use xlink:href='#newgame_n'/></g>
       <g id='newgame_focus'><use xlink:href='#newgame_n'/><use xlink:href='#newgame_f'/></g>
-      <ui:button id='newgame_btn' x='527' y='410' width='226' height='41' off='#newgame_normal' off_focus='#newgame_focus'/>
+      <ui:button tabstop='true' id='newgame_btn' x='527' y='410' width='226' height='41' off='#newgame_normal' off_focus='#newgame_focus'/>
+    </g>
+    <g id='load'>
+      <defs><g id='load_f'><use xlink:href='#load_o'>
+        <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;0.5;1' values='1;0;1' repeatDur='indefinite'/>
+      </use></g></defs>
+      <g id='load_normal'><use xlink:href='#load_n'/></g>
+      <g id='load_focus'><use xlink:href='#load_n'/><use xlink:href='#load_f'/></g>
+      <ui:button tabstop='true' id='load_btn' x='527' y='460' width='226' height='41' off='#load_normal' off_focus='#load_focus'/>
+    </g>
+    <g id='config'>
+      <defs><g id='config_f'><use xlink:href='#config_o'>
+        <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;0.5;1' values='1;0;1' repeatDur='indefinite'/>
+      </use></g></defs>
+      <g id='config_normal'><use xlink:href='#config_n'/></g>
+      <g id='config_focus'><use xlink:href='#config_n'/><use xlink:href='#config_f'/></g>
+      <ui:button tabstop='true' id='config_btn' x='527' y='510' width='226' height='41' off='#config_normal' off_focus='#config_focus'/>
+    </g>
+    <g id='extra'>
+      <defs><g id='extra_f'><use xlink:href='#extra_o'>
+        <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;0.5;1' values='1;0;1' repeatDur='indefinite'/>
+      </use></g></defs>
+      <g id='extra_normal'><use xlink:href='#extra_n'/></g>
+      <g id='extra_focus'><use xlink:href='#extra_n'/><use xlink:href='#extra_f'/></g>
+      <ui:button tabstop='true' id='extra_btn' x='527' y='560' width='226' height='41' off='#extra_normal' off_focus='#extra_focus'/>
+    </g>
+    <g id='end'>
+      <defs><g id='end_f'><use xlink:href='#end_o'>
+        <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;0.5;1' values='1;0;1' repeatDur='indefinite'/>
+      </use></g></defs>
+      <g id='end_normal'><use xlink:href='#end_n'/></g>
+      <g id='end_focus'><use xlink:href='#end_n'/><use xlink:href='#end_f'/></g>
+      <ui:button tabstop='true' id='end_btn' x='527' y='610' width='226' height='41' off='#end_normal' off_focus='#end_focus'/>
+    </g>
     </g>";
 
 struct Title;
@@ -72,6 +126,33 @@ const MOVIE: &str = "m";
 const MOVIE_TEXTURE: u32 = 30;
 /// From a start button's press to the scenario's first frame: the 500 ms close's 30 PC steps and one more, 516.7 ms.
 const CLOSE_FRAMES: usize = 16;
+
+/// [`Title`]'s pictures with every button but New Game still loading, so New Game's layers follow the title's.
+struct NewGameOnly;
+
+impl Pictures for NewGameOnly {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Title.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Title.mask(name)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Title.screen(path)
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        let other_button = ["prologue", "load", "config", "extra", "end"]
+            .iter()
+            .any(|stem| path == format!("screen/title/{stem}_n.dzi"));
+        if other_button {
+            return Ok(None);
+        }
+        Title.screen_picture(path)
+    }
+}
 
 impl Pictures for Title {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
@@ -356,14 +437,14 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     engine.load_global(&PROLOGUE_SEEN).unwrap();
     // New Game is in 1.6 s after `onComplete`.
     while engine::frame_time(engine.frame) < COMPLETE + 1_600_000 {
-        engine.step(&mut Ignore, &mut Title).unwrap();
+        engine.step(&mut Ignore, &mut NewGameOnly).unwrap();
     }
 
     // The 1 s blink runs from `onComplete`, when New Game took the focus: out at half a second.
     let mut glows = Vec::new();
     for _ in 0..=30 {
         let time = engine::frame_time(engine.frame);
-        engine.step(&mut Ignore, &mut Title).unwrap();
+        engine.step(&mut Ignore, &mut NewGameOnly).unwrap();
         let glow = engine
             .scene
             .layers
@@ -414,7 +495,7 @@ fn the_title_enters_on_show_titles_times_at_each_records_own_time() {
     let mut at = |ms: u64| {
         let time = SHOW_TITLE + ms * 1000;
         while engine::frame_time(engine.frame) <= time {
-            engine.step(&mut Ignore, &mut Title).unwrap();
+            engine.step(&mut Ignore, &mut NewGameOnly).unwrap();
         }
         let scene = engine.scene_at(time, time, time);
         let shown = engine.title.as_ref().map_or(0, |title| title.layers.len());
