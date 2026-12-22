@@ -2,7 +2,8 @@
 //!
 //! It answers yes or no, and what an answer does is the caller's (research/screens.md, "The yes/no box from the
 //! title's End"). Its one-button kin, `mb_yes.svg`, is a notice: any click, Return or Escape closes it (research/screens.md,
-//! "The menu, drawn": the quick save's). Escape is assumed.
+//! "The menu, drawn": the quick save's). Escape is assumed. The quick save's notice also closes itself, as the PC's
+//! `0x53d7c0` box does: its timer handler `0x53dc20` answers 6 once 2500 ms have run from the box's build.
 
 use scene::screen::Paint;
 use scene::text::Label;
@@ -21,6 +22,8 @@ const FADE: Micros = 500_000;
 const SLIDE: f32 = 10.0;
 /// The box sits at the page's origin, as the title does.
 const ORIGIN: [f32; 2] = [0.0, 0.0];
+/// How long a timed notice stands before it closes itself: `0x53dc20`'s `cmp $0x9c4` (files-8).
+const TIMEOUT: Micros = 2_500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -43,6 +46,8 @@ impl Answer {
 pub struct YesNo {
     /// `mb_yes.svg`, one button, rather than `mb_yesno.svg`.
     notice: bool,
+    /// Whether the notice answers itself [`TIMEOUT`] after it opened.
+    timed: bool,
     /// The caller's question, drawn in the file's `message` richtext.
     prompt: String,
     dialog: Option<Dialog>,
@@ -71,9 +76,19 @@ impl YesNo {
         Self::of(prompt, true)
     }
 
+    /// A notice that also closes itself, silently, [`TIMEOUT`] after it opened.
+    #[must_use]
+    pub fn timed_notice(prompt: String) -> Self {
+        Self {
+            timed: true,
+            ..Self::of(prompt, true)
+        }
+    }
+
     fn of(prompt: String, notice: bool) -> Self {
         Self {
             notice,
+            timed: false,
             prompt,
             labels: Vec::new(),
             dialog: None,
@@ -94,6 +109,16 @@ impl YesNo {
     /// The pictures the box holds resident.
     pub fn layers(&self) -> impl Iterator<Item = &Layer> {
         self.resident.iter().map(|(_, layer)| layer)
+    }
+
+    /// Answers a timed notice once its time has run; the PC's timer close plays no sound.
+    pub fn tick(&mut self, time: Micros) {
+        let Some(opened) = self.opened.filter(|_| self.timed) else {
+            return;
+        };
+        if self.answer.is_none() && time >= opened + TIMEOUT {
+            self.answer = Some((Answer::Yes, time));
+        }
     }
 
     /// Whether the close fade has ended by `time`.
@@ -362,6 +387,22 @@ mod tests {
                     .to_owned(),
             ))
         }
+    }
+
+    /// The quick save's notice answers itself 2500 ms after it opened, silently; a plain notice waits for a press.
+    #[test]
+    fn a_timed_notice_closes_itself_after_2500_ms() {
+        let mut timed = YesNo::timed_notice("prompt".to_owned());
+        let mut plain = YesNo::notice("prompt".to_owned());
+        for notice in [&mut timed, &mut plain] {
+            notice.draw(0, 0, &mut NoticeSvg, &mut Vec::new());
+            notice.tick(TIMEOUT - 1);
+            assert_eq!(notice.answer(), None);
+            notice.tick(TIMEOUT);
+        }
+        assert_eq!(timed.answer(), Some(Answer::Yes));
+        assert!(timed.closed(TIMEOUT + FADE));
+        assert_eq!(plain.answer(), None);
     }
 
     /// The quick save's notice closes on a click anywhere, on Return and on Escape, each with `ok.ogg`.

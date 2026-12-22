@@ -587,8 +587,10 @@ fn a_page_after_a_voice_cut_by_a_click_waits_the_letters_time() {
     assert!(engine.end.is_some());
 }
 
-/// Quick load with no quick slot does nothing; quick save writes `Quick Save 1` and shows a notice a click closes;
-/// quick load then asks, No keeps the page, and Yes gives the page back as it stood at the save.
+/// Quick load with no quick slot does nothing; quick save writes `Quick Save 1` and shows a notice a click closes, or
+/// that closes itself 2.5 s after it opened;
+/// quick load then asks, No keeps the page, and Yes fades to black over 500 ms and gives the page back as it stood at
+/// the save.
 #[test]
 fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads_it() {
     let exec = exec();
@@ -644,6 +646,19 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     steps(&mut engine, 16);
     assert!(engine.yes_no.is_none());
 
+    quick(&mut engine, &mut store, &mut pictures, qsave);
+    let early = steps(&mut engine, 74);
+    assert!(
+        engine
+            .yes_no
+            .as_ref()
+            .is_some_and(|notice| notice.answer().is_none()),
+        "the notice stands 2.5 s untouched"
+    );
+    let late = steps(&mut engine, 2 + 16);
+    assert!(engine.yes_no.is_none(), "then closes itself");
+    assert_eq!((early, late), (NONE, NONE), "silently");
+
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
     assert_eq!(engine.page, [7, 8]);
@@ -660,6 +675,20 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     steps(&mut engine, 16);
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 16);
+    engine.file_io(&mut store, &mut pictures).unwrap();
+    assert!(engine.yes_no.is_none(), "the box has closed");
+    steps(&mut engine, 8);
+    engine.file_io(&mut store, &mut pictures).unwrap();
+    assert_eq!(engine.page, [7, 8], "the 500 ms black runs first");
+    let time = engine::frame_time(engine.frame);
+    assert!(
+        engine.scene.layers.iter().any(|black| {
+            black.content == Content::fill([0, 0, 0, 255])
+                && (0.2..0.8).contains(&black.opacity.at(time))
+        }),
+        "a black part way in"
+    );
+    steps(&mut engine, 8);
     engine.file_io(&mut store, &mut pictures).unwrap();
     steps(&mut engine, 15);
     assert_eq!(engine.page, [7], "Yes loads the quick slot's page");

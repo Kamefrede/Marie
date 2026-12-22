@@ -799,8 +799,9 @@ enum Quick {
     Save,
     /// The menu's button: ask before loading.
     Ask,
-    /// The question's Yes.
-    Load(saves::slot::Slot),
+    /// The question's Yes, and when its black started: the slot loads once the black is whole, as the Load screen's
+    /// pick does (files-8: `begin fade out 500` on the frame after the box's close, linear, then `loadgame`).
+    Load(saves::slot::Slot, Micros),
 }
 
 /// The menu's Title prompt: `translation.csv` row 12 (screens-11, matched by length).
@@ -1544,7 +1545,8 @@ impl<'a> Engine<'a> {
     /// # Errors
     /// When a pressed button's label does not exist.
     pub fn input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
-        if self.dialog_sweep.is_some() || self.quitting.is_some() {
+        let loading = matches!(self.quick, Some(Quick::Load(..)));
+        if self.dialog_sweep.is_some() || self.quitting.is_some() || loading {
             return Ok(());
         }
         if let Some(yes_no) = &mut self.yes_no {
@@ -1933,6 +1935,9 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        if let Some(yes_no) = &mut self.yes_no {
+            yes_no.tick(time);
+        }
         let Some(yes_no) = self.yes_no.as_ref().filter(|yes_no| yes_no.closed(time)) else {
             return Ok(());
         };
@@ -1962,7 +1967,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Ask::Notice => {}
-            Ask::QuickLoad(slot) => self.quick = Some(Quick::Load(slot)),
+            Ask::QuickLoad(slot) => self.quick = Some(Quick::Load(slot, time)),
         }
         Ok(())
     }
@@ -2121,7 +2126,7 @@ impl<'a> Engine<'a> {
                 .push((self.frame, format!("system file: {error}")));
         }
         let prompt = self.prompt(translation::QUICK_SAVED);
-        self.yes_no = Some(YesNo::notice(prompt));
+        self.yes_no = Some(YesNo::timed_notice(prompt));
         self.asking = Ask::Notice;
     }
 
@@ -2209,7 +2214,12 @@ impl<'a> Engine<'a> {
         match self.quick.take() {
             Some(Quick::Save) => self.quick_save(store),
             Some(Quick::Ask) => self.ask_quick_load(store),
-            Some(Quick::Load(slot)) => return self.quick_load(store, slot, pictures),
+            Some(Quick::Load(slot, at))
+                if frame_time(self.frame) >= at + file_screen::LOAD_BLACK =>
+            {
+                return self.quick_load(store, slot, pictures);
+            }
+            black @ Some(Quick::Load(..)) => self.quick = black,
             None => {}
         }
         let time = frame_time(self.frame);
@@ -2339,7 +2349,12 @@ impl<'a> Engine<'a> {
             let prompt = Content::Labels(yes_no.labels.clone());
             self.scene.layers.push(text_layer(prompt));
         }
-        if let Some(start) = self.quitting {
+        let black = match (self.quitting, self.quick) {
+            (Some(start), _) => Some((start, QUIT_FADE)),
+            (None, Some(Quick::Load(_, start))) => Some((start, file_screen::LOAD_BLACK)),
+            _ => None,
+        };
+        if let Some((start, duration)) = black {
             self.scene.layers.push(Layer {
                 content: Content::fill([0, 0, 0, 255]),
                 scale: [1.0; 2],
@@ -2347,7 +2362,7 @@ impl<'a> Engine<'a> {
                 offset: [0.0, 0.0],
                 opacity: Tween {
                     start,
-                    duration: QUIT_FADE,
+                    duration,
                     from: 0.0,
                     to: 1.0,
                     ease: Ease::Linear,
