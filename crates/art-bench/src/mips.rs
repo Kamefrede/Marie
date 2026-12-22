@@ -224,7 +224,7 @@ fn rgba8(colour: u16) -> [u8; 4] {
 }
 
 /// Where block (`x`, `y`) sits in a square power-of-two swizzled grid: Morton order, y in the lowest bit, as
-/// `install::level::swizzle_blocks` lays out pack tiles.
+/// `codec::tiles::swizzle_blocks` lays out pack tiles.
 pub(crate) fn morton(x: usize, y: usize) -> usize {
     (0..16).fold(0, |index, bit| {
         index | ((y >> bit) & 1) << (2 * bit) | ((x >> bit) & 1) << (2 * bit + 1)

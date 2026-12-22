@@ -9,6 +9,7 @@ gfx = { path = "../gfx" }
 wgpu = { version = "31", default-features = false, features = ["vulkan", "gles", "wgsl", "std"] }
 
 [dev-dependencies]
+codec = { path = "../codec" }
 scene = { path = "../scene" }
 
 [[test]]
@@ -44,4 +45,7 @@ name = "backlog_crossfade"
 harness = false
 [[test]]
 name = "sweep_window"
+harness = false
+[[test]]
+name = "thumbnail"
 harness = false

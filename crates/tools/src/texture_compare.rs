@@ -322,7 +322,8 @@ fn bc(level: &Level, format: Format, linear: &[u8]) -> (Vec<u8>, Level) {
     let (w, h) = (level.width as usize, level.height as usize);
     let mut decoded = blank(level);
     format.decompress(linear, w, h, &mut decoded.rgba);
-    let swizzled = level::swizzle_blocks(linear, format.block_size(), w.div_ceil(4), h.div_ceil(4));
+    let swizzled =
+        codec::tiles::swizzle_blocks(linear, format.block_size(), w.div_ceil(4), h.div_ceil(4));
     (swizzled, decoded)
 }
 
@@ -465,7 +466,7 @@ fn ycocg_bc3(level: &Level) -> (Vec<u8>, Level) {
         let rgb = from_ycocg(from[3], from[0], from[1]);
         to.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
     }
-    let swizzled = level::swizzle_blocks(&linear, 16, w.div_ceil(4), h.div_ceil(4));
+    let swizzled = codec::tiles::swizzle_blocks(&linear, 16, w.div_ceil(4), h.div_ceil(4));
     (swizzled, decoded)
 }
 
@@ -514,7 +515,7 @@ fn ycocg_split(level: &Level, chroma: Format, alpha: bool) -> (Vec<u8>, Level) {
     let bytes = textures
         .iter()
         .flat_map(|(linear, format)| {
-            level::swizzle_blocks(linear, format.block_size(), w.div_ceil(4), h.div_ceil(4))
+            codec::tiles::swizzle_blocks(linear, format.block_size(), w.div_ceil(4), h.div_ceil(4))
         })
         .collect();
     (bytes, decoded)

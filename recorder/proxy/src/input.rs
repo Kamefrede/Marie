@@ -10,6 +10,7 @@
 //! <scaled ms> move <window class> <x> <y>    the pointer moves there, no button
 //! <scaled ms> drag <window class> <x0> <y0> <x1> <y1>   the left button pressed at the first point, released at the second
 //! <scaled ms> key <window class> <key>[+<key>...] [hold real ms]
+//! <scaled ms> chars <window class> <text>
 //! <scaled ms> command <window class> <menu command id>
 //! every <period scaled ms> <first scaled ms> <last scaled ms> <click or key line without its time>
 //! on-log "<engine log line>" [options] <click or key line without its time>
@@ -108,8 +109,8 @@ use windows_sys::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetClientRect, GetParent, GetWindowThreadProcessId, PostMessageW,
-    WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WM_RBUTTONUP,
+    WM_CHAR, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 use crate::{iat, reveal, trace};
@@ -175,6 +176,8 @@ enum Action {
         hold: Duration,
     },
     Command(u16),
+    /// `WM_CHAR` for each character, as `TranslateMessage` makes them from typed letters.
+    Chars(String),
 }
 
 struct Input {
@@ -258,6 +261,7 @@ fn parse_line(line: &str) -> Result<Input, String> {
                 },
             )
         }
+        [time, "chars", window, text] => (time, window, Action::Chars((*text).to_owned())),
         [time, "command", window, id] => (
             time,
             window,
@@ -265,7 +269,7 @@ fn parse_line(line: &str) -> Result<Input, String> {
         ),
         _ => {
             return Err(
-                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> drag <class> <x0> <y0> <x1> <y1>`, `<ms> key <class> <key>[+<key>...] [hold ms]` or `<ms> command <class> <id>`"
+                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> drag <class> <x0> <y0> <x1> <y1>`, `<ms> key <class> <key>[+<key>...] [hold ms]`, `<ms> chars <class> <text>` or `<ms> command <class> <id>`"
                     .to_owned(),
             );
         }
@@ -1104,6 +1108,15 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
             let ok = send(window, WM_COMMAND, usize::from(*id), 0);
             trace::event(&format!(
                 "{head},\"action\":\"command\",\"id\":{id},\"ok\":{ok}"
+            ));
+        }
+        Action::Chars(text) => {
+            let ok = text
+                .encode_utf16()
+                .all(|unit| send(window, WM_CHAR, usize::from(unit), 1));
+            trace::event(&format!(
+                "{head},\"action\":\"chars\",\"count\":{},\"ok\":{ok}",
+                text.chars().count()
             ));
         }
     }

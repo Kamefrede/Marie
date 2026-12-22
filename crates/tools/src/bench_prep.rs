@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use install::level::swizzle_blocks;
+use codec::tiles::swizzle_blocks;
 use serde_json::json;
 
 /// libjpeg qualities, encoded by `ImageMagick`: ffmpeg's MJPEG encoder writes the MPEG-1 intra matrix times a scale,

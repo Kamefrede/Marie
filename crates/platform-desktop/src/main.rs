@@ -939,7 +939,11 @@ impl Pictures for Loader {
     }
 
     fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
-        self.renderer.upload(width, height, rgba)
+        let [level, boxed] = codec::tiles::whole(width, height, rgba)?;
+        self.renderer.upload_levels(&[
+            (level.width, level.height, &level.rgba),
+            (boxed.width, boxed.height, &boxed.rgba),
+        ])
     }
 
     fn free(&mut self, texture: TextureId) {

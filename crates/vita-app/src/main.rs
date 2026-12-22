@@ -796,9 +796,37 @@ mod vita {
         }
 
         fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<TextureId, String> {
+            let levels = codec::tiles::whole(width, height, rgba)?;
+            let mut memory = TextureMemory::new(levels.iter().map(|level| level.rgba.len()).sum())
+                .map_err(|error| error.to_string())?;
+            let mut at = 0;
+            for level in &levels {
+                let swizzled = codec::tiles::swizzle_blocks(
+                    &level.rgba,
+                    4,
+                    level.width as usize,
+                    level.height as usize,
+                );
+                let end = at + swizzled.len();
+                memory
+                    .bytes()
+                    .get_mut(at..end)
+                    .ok_or("a thumbnail overran its texture memory")?
+                    .copy_from_slice(&swizzled);
+                at = end;
+            }
+            // Level 1 follows level 0 in the memory, as a pack tile's does.
+            let [level, _] = &levels;
+            let layout = (0, level.width, level.height, TexelFormat::A8B8G8R8Swizzled);
+            let texture = self
+                .renderer
+                .upload_in(memory, &[layout])
+                .map_err(|error| error.to_string())?[0];
+            let count = u32::try_from(levels.len()).map_err(|error| error.to_string())?;
             self.renderer
-                .upload(width, height, rgba)
-                .map_err(|error| error.to_string())
+                .sample_levels(texture, count)
+                .map_err(|error| error.to_string())?;
+            Ok(texture)
         }
 
         fn free(&mut self, texture: TextureId) {

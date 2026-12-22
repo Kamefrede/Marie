@@ -363,7 +363,9 @@ pub trait Pictures {
     }
 
     /// Uploads a `width` x `height` RGBA picture the caller owns, such as a save slot's thumbnail, until it
-    /// [`Pictures::free`]s it.
+    /// [`Pictures::free`]s it. The texture is the PC's for a picture it uploads whole (`codec::tiles::whole`): sides
+    /// the next powers of two, the texels past the picture repeating its edge, and a second level, the 2x2 box,
+    /// sampled trilinearly.
     ///
     /// # Errors
     /// When the platform cannot hold it, or does not draw screens yet (the default).
@@ -2690,7 +2692,9 @@ impl<'a> Engine<'a> {
     fn skip_passes_wait(&mut self, page: u32, time: Micros) -> bool {
         let passable = matches!(
             self.rest,
-            Some(Wait::Time(_) | Wait::Layers | Wait::Layer { .. } | Wait::Effect)
+            Some(
+                Wait::Time(_) | Wait::Layers | Wait::Layer { .. } | Wait::Effect | Wait::Transition
+            )
         );
         if !self.skip.on || page >= SKIP_HIGH_PAGES || !passable {
             return false;

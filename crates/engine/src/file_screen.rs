@@ -835,15 +835,15 @@ const fn fill(rect: [f32; 4], colour: [u8; 4], alpha: f32) -> Layer {
 
 /// A slot's thumbnail over page rect `rect`.
 fn thumbnail(texture: TextureId, [left, top, right, bottom]: [f32; 4]) -> Layer {
-    let size = [u32::from(THUMB_WIDTH), u32::from(THUMB_HEIGHT)];
+    let shown = [u32::from(THUMB_WIDTH), u32::from(THUMB_HEIGHT)];
     Layer {
         content: Content::Picture(vec![Tile {
             texture,
             x: 0,
             y: 0,
-            width: size[0],
-            height: size[1],
-            shown: size,
+            width: shown[0].next_power_of_two(),
+            height: shown[1].next_power_of_two(),
+            shown,
             border: 0,
         }]),
         scale: [

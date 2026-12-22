@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::Path;
 
+use codec::tiles::unswizzle_blocks;
 use format::dzi::Dzi;
-use install::level::unswizzle_blocks;
 
 use crate::bench_prep::{SWS_FLAGS, ffmpeg};
 

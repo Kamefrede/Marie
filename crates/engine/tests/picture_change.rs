@@ -171,6 +171,37 @@ fn skip_runs_a_cg_at_once_and_the_next_frame_shows_the_picture_alone() {
     assert_eq!(sources, [Source::Texture(TILE)]);
 }
 
+/// A plain `<cg>` under skip runs on in the frame it starts; one still loading holds the script until it shows.
+#[test]
+fn skip_passes_a_plain_cg_within_its_frame_once_its_picture_loads() {
+    let exec = exec_with("<cg src='pic' time='1000ms'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.skip.held = true;
+    engine.skip.on = true;
+    let mut tags = Tags::default();
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(
+        tags.0,
+        ["cg", "msgframe"],
+        "the wait passed in the cg's frame"
+    );
+
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.skip.held = true;
+    engine.skip.on = true;
+    let mut tags = Tags::default();
+    let mut slow = Slow { polls: 0, ready: 2 };
+    engine.step(&mut tags, &mut slow).unwrap();
+    assert_eq!(tags.0, ["cg"], "the script waits for the picture");
+    assert_eq!(engine.run.changes, []);
+    engine.step(&mut tags, &mut slow).unwrap();
+    assert_eq!(
+        tags.0,
+        ["cg", "late_start 0 1", "msgframe"],
+        "it shows a frame late and its wait passes in that frame"
+    );
+}
+
 #[test]
 fn a_cg_without_a_time_lasts_one_second_as_on_the_pc() {
     let exec = exec_with("<cg src='pic' mask='m'>");
