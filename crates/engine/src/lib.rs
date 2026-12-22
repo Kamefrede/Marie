@@ -1463,9 +1463,9 @@ impl<'a> Engine<'a> {
                     effect_loop: false,
                     ..self.natives.state()
                 });
-                // **Assumed**: the PC's `clear` (`0x64e250`) leaves the `<se>` channel alone; what stops a looping
-                // effect on the way to the title is not read, so marie stops it here.
-                self.held.push_back(Command::SeStop { ms: 0 });
+                // The PC's message 1000 (`0x61e3c0`) fades the `<se>` channel out over 500 ms (`0x626d80(0x1f4)`),
+                // a looping effect with it, before the title.
+                self.held.push_back(Command::SeStop { ms: 500 });
                 self.held.extend(clear());
             }
             Stop::End => self.end = Some(End::Script),
