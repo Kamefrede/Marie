@@ -1235,6 +1235,13 @@ fn load_system(
     for (key, value) in &options.config {
         engine.set_config(key, value.clone());
     }
+    if let Some(every) = options.seen_every {
+        let gallery = engine.run.gallery.clone();
+        let names = gallery.cgs.iter().flatten().chain(&gallery.movies);
+        for name in names.step_by(every) {
+            engine.mark_gallery_seen(name);
+        }
+    }
     Ok(())
 }
 
@@ -1717,7 +1724,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1737,6 +1744,9 @@ struct Options {
     skip_from: Option<u64>,
     /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
+    /// `--seen-every <n>`: every nth name the Extra gallery lists marked seen over the system file's, so a desktop run
+    /// shows Extra's unlocked tiles; 1 marks them all.
+    seen_every: Option<usize>,
 }
 
 impl Options {
@@ -1748,6 +1758,21 @@ impl Options {
             render_wgpu::Grid::Display
         }
     }
+}
+
+fn parse_frames(list: &str) -> Result<Vec<u64>, String> {
+    list.split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|_| "--shots takes frame numbers separated by commas".to_owned())
+}
+
+fn parse_count(value: &str, flag: &str) -> Result<usize, String> {
+    value
+        .parse()
+        .ok()
+        .filter(|&count| count > 0)
+        .ok_or_else(|| format!("{flag} takes a count above 0"))
 }
 
 fn parse_inputs(path: &str) -> Result<Vec<(u64, Input)>, String> {
@@ -1836,16 +1861,16 @@ fn cli(mut args: &[String]) -> Result<(), String> {
                 );
                 args = rest;
             }
+            [flag, every, rest @ ..] if flag == "--seen-every" => {
+                options.seen_every = Some(parse_count(every, "--seen-every")?);
+                args = rest;
+            }
             [flag, rest @ ..] if flag == "--play" => {
                 options.play = true;
                 args = rest;
             }
             [flag, list, rest @ ..] if flag == "--shots" => {
-                options.shots = list
-                    .split(',')
-                    .map(str::parse)
-                    .collect::<Result<_, _>>()
-                    .map_err(|_| "--shots takes frame numbers separated by commas")?;
+                options.shots = parse_frames(list)?;
                 args = rest;
             }
             _ => break,

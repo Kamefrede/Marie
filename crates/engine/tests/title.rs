@@ -259,7 +259,7 @@ impl Pictures for Title {
         if path == engine::menu::SVG {
             return Ok(Some(MENU_SVG.to_owned()));
         }
-        if path == engine::extra_screen::SVG {
+        if path == engine::extra_screen::SVG || path == engine::extra_screen::GRID_SVG {
             return Ok(Some("<svg width='640px' height='360px'></svg>".to_owned()));
         }
         assert_eq!(path, "screen/title/title.svg");
@@ -281,6 +281,7 @@ impl Pictures for Title {
             "screen/messagebox/frame.dzi" => BOX_FRAME_TEXTURE,
             "screen/messagebox/yes_n.dzi" => 41,
             "screen/messagebox/no_n.dzi" => 42,
+            _ if path.starts_with("screen/extra/") => 1,
             _ => return Err(format!("no screen picture {path}")),
         };
         Ok(Some(Layer {

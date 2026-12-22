@@ -11,6 +11,7 @@ pub mod config;
 pub mod config_screen;
 pub mod dialog;
 pub mod extra;
+pub mod extra_grid;
 pub mod extra_screen;
 pub mod file_screen;
 pub mod menu;
@@ -1352,15 +1353,17 @@ pub enum SystemSe {
     Focus,
     Mouseover,
     Check,
+    Error,
 }
 
 impl SystemSe {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Ok,
         Self::Cancel,
         Self::Focus,
         Self::Mouseover,
         Self::Check,
+        Self::Error,
     ];
 
     /// The `[SYSTEMSE]` key, upper case as in the ini.
@@ -1372,6 +1375,7 @@ impl SystemSe {
             Self::Focus => "FOCUS",
             Self::Mouseover => "MOUSEOVER",
             Self::Check => "CHECK",
+            Self::Error => "ERROR",
         }
     }
 
@@ -1384,6 +1388,7 @@ impl SystemSe {
             Self::Focus => "focus",
             Self::Mouseover => "mouseover",
             Self::Check => "check",
+            Self::Error => "error",
         }
     }
 }
@@ -1504,6 +1509,11 @@ impl<'a> Engine<'a> {
                 .map_err(|error| format!("global {}: {error}", record.name))?;
         }
         Ok(())
+    }
+
+    /// Marks gallery name `name` seen, as drawing it would; whether it was new.
+    pub fn mark_gallery_seen(&mut self, name: &str) -> bool {
+        extra::mark(&mut self.run.system, &self.run.gallery, name)
     }
 
     /// Reads the system file from `store` and fills the script's globals from it by name, so a changed script keeps the
@@ -1931,7 +1941,10 @@ impl<'a> Engine<'a> {
                     },
                     sink,
                 );
-                self.extra = Some(extra_screen::ExtraScreen::new());
+                self.extra = Some(extra_screen::ExtraScreen::new(
+                    &self.run.gallery,
+                    &self.run.system,
+                ));
                 self.dialog_sweep = Some(Sweep::Due {
                     mask: Some(file_screen::OPEN_MASK),
                     ms: extra_screen::MASK_MS,

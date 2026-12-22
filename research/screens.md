@@ -192,6 +192,16 @@ sound stopped, a 0.5 s mask fade back to the movie tab, focus `MOVIELIST`); a po
 open whether the movie ran out or the move ended it. **A right click on the movie tab closes Extra** (`cancel.ogg`,
 `App_EndModal 2`) and the title's track starts again (kind 0).
 
+**The grid, read in `exe.dis` (extra-7).** One tile builder serves both tabs: `0x56b930` names a tile `t%02d`, takes its
+name from `0x56c4e0`, which returns the movie id (`0x66eff0`) while `0x7b045c` is set and else `0x647f70(row, 0)`, the row's
+**first** variant: a row whose only seen variant is a later one still shows the `_a` thumbnail. A row unlocks when any of its
+variants is seen: `0x647f10(row)` is `0x648010(row) > 0`, the count of the row's seen variants (`0x647ed0` each). A tile's
+place is `0x56c550(i)`: x 125 + 209·(i mod 5) + 1280·(i div 20), y 171 + 123·((i mod 20) div 5), 197×111, so the pages sit
+side by side 1280 apart. The page dots: 12 for 213 CG rows (11 pages of 20) and 4 for 58 movies (3 pages), one more than
+the pages in both; the builder's cause (`page_base`, `p%d_off`, `p%d_on` around `0x569250`) is **unread**, as is which
+tile owns the `diff_1` dots (`diff_%02d`, `diff2_%02d_*` in `0x5684f0`; `0x569180` picks a variant by `idiv` over the
+row's count). Helper: `extra-7/scripts/str.py` prints the exe's string at a VA.
+
 **Locked looks** (run `locked`, a fresh save tree `saves-e3l` on the same Wine tree: only what the exe marks itself,
 `settled-locked.txt`). CG tab: the 20 tile frames with **no picture in them** (no `cg_none` is drawn), 12 page dots, the
 percent `0`, 54 draws. A click on a locked tile plays `se/error.ogg` and opens nothing. Movie tab: 20 empty frames, 4 dots,
