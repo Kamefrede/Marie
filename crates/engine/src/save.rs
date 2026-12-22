@@ -156,7 +156,6 @@ impl Engine<'_> {
         }
         Ok(Save {
             frame: self.frame,
-            choice_focus: u32::try_from(self.choice_focus).unwrap_or(0),
             vm: self.vm.state(),
             natives: self.natives.state(),
             page: self.page.clone(),
@@ -192,7 +191,6 @@ impl Engine<'_> {
         } else {
             Wait::Key
         });
-        self.choice_focus = save.choice_focus as usize;
         for &index in &save.page {
             self.add_records(index);
         }

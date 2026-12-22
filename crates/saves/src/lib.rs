@@ -8,12 +8,11 @@
 use natives::{ChoiceOption, Command};
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
     pub frame: u64,
-    pub choice_focus: u32,
     pub vm: vm::State,
     pub natives: natives::State,
     /// The message indices on the window's page.
@@ -33,7 +32,6 @@ impl Save {
         let mut out = Writer(MAGIC.to_vec());
         out.u32(VERSION);
         out.u64(self.frame);
-        out.u32(self.choice_focus);
         out.bytes(&self.vm.memory);
         out.u32s(&self.vm.stack);
         out.u32(self.vm.ip);
@@ -68,7 +66,6 @@ impl Save {
             ));
         }
         let frame = input.u64()?;
-        let choice_focus = input.u32()?;
         let vm = vm::State {
             memory: input.bytes()?,
             stack: input.u32s()?,
@@ -97,7 +94,6 @@ impl Save {
         }
         Ok(Self {
             frame,
-            choice_focus,
             vm,
             natives,
             page,

@@ -502,8 +502,8 @@ pub struct Engine<'a> {
     pub jump: Option<String>,
     /// What the key wait the script holds at waits for.
     reader_wait: ReaderWait,
-    /// The focused option of the open choice, an index into [`Engine::choice`].
-    pub choice_focus: usize,
+    /// The focused option of the open choice, an index into [`Engine::choice`]: none until the first cursor press.
+    pub choice_focus: Option<usize>,
     /// The open choice as drawn, with the option under the pointer.
     pub choice_screen: ChoiceScreen,
     pub changes: Vec<Change>,
@@ -828,7 +828,7 @@ impl<'a> Engine<'a> {
             mode: Mode::Compare,
             jump: None,
             reader_wait: ReaderWait::None,
-            choice_focus: 0,
+            choice_focus: None,
             choice_screen: ChoiceScreen::default(),
             changes: Vec::new(),
             back: None,
@@ -883,7 +883,7 @@ impl<'a> Engine<'a> {
     /// When no choice is open or `picked` is not one of its enabled options.
     pub fn answer(&mut self, picked: u32, sink: &mut impl Sink) -> Result<(), String> {
         let value = self.natives.answer(picked, sink)?;
-        self.choice_focus = 0;
+        self.choice_focus = None;
         self.choice_screen.over = None;
         self.vm.set_result(value).map_err(|error| error.to_string())
     }
@@ -941,30 +941,34 @@ impl<'a> Engine<'a> {
     }
 
     /// A choice takes Back and Forward as its cursor over the enabled options, wrapping, and Confirm as the pick of
-    /// the focused one. Hidden options are not in the cursor's path, as the PC does not show them
-    /// (research/playthrough.md). The pointer over an option focuses it, and a tap on one picks it.
+    /// the focused one. As on the PC (`0x652090`), no option is focused until the first cursor press: Forward then
+    /// focuses the first option and Back the last. Hidden options are not in the cursor's path, as the PC does not show them (research/playthrough.md).
+    /// The pointer over an option shows it over, as the PC's mouse hover does, without moving the focus, and a tap
+    /// on one picks it.
     fn choose(&mut self, input: Input, count: usize, sink: &mut impl Sink) -> Result<(), String> {
         if count == 0 {
             return Ok(());
         }
         match input {
-            Input::Back => self.choice_focus = (self.choice_focus + count - 1) % count,
-            Input::Forward => self.choice_focus = (self.choice_focus + 1) % count,
+            Input::Back => {
+                self.choice_focus = Some(
+                    self.choice_focus
+                        .map_or(count - 1, |focus| (focus + count - 1) % count),
+                );
+            }
+            Input::Forward => {
+                self.choice_focus = Some(self.choice_focus.map_or(0, |focus| (focus + 1) % count));
+            }
             Input::Confirm => {
-                let picked = self
-                    .choice()
-                    .and_then(|enabled| enabled.get(self.choice_focus).copied());
+                let picked = self.choice_focus.and_then(|focus| {
+                    self.choice()
+                        .and_then(|enabled| enabled.get(focus).copied())
+                });
                 if let Some(picked) = picked {
                     self.answer(picked, sink)?;
                 }
             }
-            Input::Hover { x, y } => {
-                let over = ChoiceScreen::at(x, y, count);
-                if let Some(index) = over {
-                    self.choice_focus = index;
-                }
-                self.choice_screen.over = over;
-            }
+            Input::Hover { x, y } => self.choice_screen.over = ChoiceScreen::at(x, y, count),
             Input::Tap { x, y } => {
                 let picked = ChoiceScreen::at(x, y, count).and_then(|index| {
                     self.choice()

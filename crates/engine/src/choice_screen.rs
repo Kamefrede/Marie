@@ -55,13 +55,13 @@ pub struct ChoiceScreen {
 }
 
 impl ChoiceScreen {
-    /// The layers frame `frame` shows for a choice of `texts` with option `focus` focused, top last. Pictures still
+    /// The layers frame `frame` shows for a choice of `texts` with option `focus` focused, if any, top last. Pictures still
     /// loading are left out; failures join `missing` once.
     pub fn draw(
         &mut self,
         frame: u64,
         texts: &[&str],
-        focus: usize,
+        focus: Option<usize>,
         pictures: &mut impl Pictures,
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
@@ -69,7 +69,7 @@ impl ChoiceScreen {
         self.labels.clear();
         self.entered.resize(texts.len(), ((false, false), frame));
         for (index, entered) in self.entered.iter_mut().enumerate() {
-            let now = (index == focus, self.over == Some(index));
+            let now = (focus == Some(index), self.over == Some(index));
             if entered.0 != now {
                 *entered = (now, frame);
             }
@@ -105,7 +105,10 @@ impl ChoiceScreen {
                 (false, true) => "off_over",
                 (true, true) => "off_focusover",
             };
-            let seconds = to_f32(frame.saturating_sub(since)) / FPS;
+            // As the show fade, a state's animates run from the tween pass before the frame it entered on: the PC's
+            // hover fade drew alpha 0x3d, 0x88, 0xc5, 0xff at 120, 268, 388 and 508 ms past that pass (choice-opacity
+            // run 2), `button_over`'s linear 0.5 s.
+            let seconds = to_f32(frame + 1 - since) / FPS;
             for placed in scene::screen::resolve(parsed, |_| (state, seconds)) {
                 let scene::screen::Paint::Picture(href) = placed.paint else {
                     continue;

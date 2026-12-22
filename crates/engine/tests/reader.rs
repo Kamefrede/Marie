@@ -115,9 +115,28 @@ fn play_mode_holds_a_key_wait_until_the_reader_advances_and_the_cursor_picks() {
         "the hidden option is not offered"
     );
 
+    assert_eq!(engine.choice_focus, None, "no option is focused at show");
+    engine.input(Input::Confirm, &mut picks).unwrap();
+    assert!(
+        picks.0.is_empty(),
+        "Confirm with nothing focused picks nothing"
+    );
     engine.input(Input::Back, &mut picks).unwrap();
     assert_eq!(
-        engine.choice_focus, 1,
+        engine.choice_focus,
+        Some(1),
+        "the first Back focuses the last option"
+    );
+    engine.input(Input::Forward, &mut picks).unwrap();
+    assert_eq!(
+        engine.choice_focus,
+        Some(0),
+        "the cursor wraps past the last option"
+    );
+    engine.input(Input::Back, &mut picks).unwrap();
+    assert_eq!(
+        engine.choice_focus,
+        Some(1),
         "the cursor wraps past the first option"
     );
     engine.input(Input::Confirm, &mut picks).unwrap();
