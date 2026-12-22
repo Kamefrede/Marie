@@ -357,7 +357,54 @@ mod tests {
             page: vec![8],
             reveal: [0, 1],
             speaker: None,
+            log: Vec::new(),
             scene: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_log_with_an_odd_entry_is_an_error() {
+        let entry = crate::LogEntry {
+            messages: vec![3],
+            records: (0, 2),
+            speaker: Some("A".into()),
+        };
+        let mut whole = save(1);
+        whole.log = vec![entry.clone(); crate::LOG_CAP];
+        let bytes = whole.to_bytes().unwrap();
+        assert_eq!(Save::from_bytes(&bytes), Ok(whole.clone()));
+        for cut in 1..bytes.len() {
+            assert!(Save::from_bytes(&bytes[..cut]).is_err(), "cut at {cut}");
+        }
+
+        let long = Save {
+            log: vec![entry.clone(); crate::LOG_CAP + 1],
+            ..whole.clone()
+        };
+        let empty = crate::LogEntry {
+            records: (2, 2),
+            ..entry.clone()
+        };
+        let no_message = crate::LogEntry {
+            messages: Vec::new(),
+            ..entry
+        };
+        for odd in [
+            long,
+            Save {
+                log: vec![empty],
+                ..whole.clone()
+            },
+            Save {
+                log: vec![no_message],
+                ..whole
+            },
+        ] {
+            assert!(
+                Save::from_bytes(&odd.to_bytes().unwrap()).is_err(),
+                "{:?}",
+                odd.log.len()
+            );
         }
     }
 

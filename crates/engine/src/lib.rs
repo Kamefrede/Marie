@@ -1055,8 +1055,8 @@ pub struct Run {
     /// The Extra gallery's lists, `cg.csv` and `movie.csv`: set by the platform before the first step. Empty: nothing
     /// is marked seen.
     pub gallery: extra::Gallery,
-    /// The segments read, for the backlog. A load keeps it, as the PC's load never clears its ring and no save holds it
-    /// (static read: nothing `0x638610` calls reaches `0x652850`).
+    /// The segments read, for the backlog. A load gives back the save's log, as the PC's save holds its entries
+    /// (backlog-11: the voice names of all the log's entries in backlog-9's quick save).
     pub backlog: backlog::Backlog,
 }
 

@@ -3,19 +3,7 @@
 
 use std::collections::VecDeque;
 
-/// The PC's log is a ring of 32 entries: the 33rd drops the oldest (`0x653040`, `cmp $0x20`).
-pub const CAP: usize = 32;
-
-/// One segment as the reader saw it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Entry {
-    /// The page's message indices up to this segment's end, in arrival order: the text lays out as the page did.
-    pub messages: Vec<u32>,
-    /// The segment's records on its page, the first and one past the last.
-    pub records: (usize, usize),
-    /// Who spoke, message 172's name.
-    pub speaker: Option<String>,
-}
+pub use saves::{LOG_CAP as CAP, LogEntry as Entry};
 
 #[derive(Debug, Default)]
 pub struct Backlog {
@@ -47,6 +35,11 @@ impl Backlog {
             records,
             speaker: speaker.map(str::to_owned),
         });
+    }
+
+    /// Gives back the log a save held.
+    pub(crate) fn restore(&mut self, entries: Vec<Entry>) {
+        self.entries = entries.into();
     }
 
     /// A label's start empties the log, as the PC's reset does (`0x61ea00` calls `0x652850`, which clears the ring).

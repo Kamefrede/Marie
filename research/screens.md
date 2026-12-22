@@ -211,7 +211,7 @@ volume is **not seen**. On a locked scene tab a click on a frame plays `error.og
 | Fact | Value | Source |
 |---|---|---|
 | Elements | `bl_close_btn` 916,40 225×45; `ui:custom` `log` 1026×573, `name` 118,98 157×573, `message` 275,98 869×573; `slider_sb` 1159,98 14×573 (0-100, page 10, not a tabstop) | `inv-data4.txt` |
-| Entries | one a segment, ring of 32; a load keeps them, a label's start empties them | "The backlog's record" |
+| Entries | one a segment, ring of 32; a save holds them and a load gives them back, a label's start empties them | "The backlog's record" |
 | Voice replay per entry, read colour | **unread** |  |
 
 ## Dialogs (`messagebox/`)
@@ -1184,3 +1184,9 @@ What the draws say:
   size, fill and edge equal (0 differ). The three waits' entries are gone and the restored segment is there once: the load
   gives the log back as it was at the save. This overturns "The backlog's record"'s "kept across a load" (that read followed
   direct calls only).
+- **Stored, not rebuilt** (backlog-11): backlog-9's `Quick Save 1.DFXSave` (125,868 bytes) holds the UTF-16 voice names of
+  all seven voiced entries in the log, in log order, at offsets 13,358 to 20,002 (two each), and the save point's segment
+  at 21,074; the three waits' voices after it are absent. So the PC's slot carries its log's entries, and a load from the
+  title after a restart gets them back too. The `>>>> voice` and `insertLog` lines at the load are the restored entries
+  formatted for the screen, as at each opening. Ours: the slot holds up to 32 entries (`saves::VERSION` 19); a full log of
+  one-message entries adds 704 bytes (22 an entry; `crates/engine/tests/backlog.rs` `a_full_log_adds_its_entries_to_a_slot`).

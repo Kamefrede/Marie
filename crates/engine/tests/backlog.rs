@@ -5,6 +5,7 @@ use engine::backlog::{CAP, Entry};
 use engine::{Engine, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
+use saves::slot::{Kind, Memory, Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
 use scene::Layer;
 use trace::{Event, Sink};
 
@@ -223,26 +224,123 @@ fn the_log_keeps_the_last_32_segments() {
     assert_eq!(log.last().map(|entry| entry.records), Some((1, 2)));
 }
 
-#[test]
-fn a_load_keeps_the_log_read_before_it() {
-    let exec = exec(2);
-    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    let save = loop {
+/// Steps to the next point a save can be taken at: a key wait with its segment whole.
+fn to_save_point(engine: &mut Engine<'_>) {
+    for _ in 0..200 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
-        if let Ok(save) = engine.save() {
-            break save;
+        if engine.save().is_ok() {
+            return;
         }
-    };
+    }
+    panic!("no save point");
+}
 
-    read_to_end(&mut engine);
-    let read = entries(&engine);
-    assert_eq!(read.len(), 4);
-    engine.load(save, &mut NoPictures).unwrap();
+/// Past `waits` key waits to the save point after them.
+fn past_waits(engine: &mut Engine<'_>, waits: usize) {
+    for _ in 0..waits {
+        engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
+        to_save_point(engine);
+    }
+}
+
+fn store() -> Memory {
+    Memory {
+        frame: Some(Thumbnail(vec![
+            0;
+            usize::from(THUMB_WIDTH)
+                * usize::from(THUMB_HEIGHT)
+                * 4
+        ])),
+        ..Memory::default()
+    }
+}
+
+/// backlog-10: the PC's reopen after a quick load (f4232) draws the open's 633 quads (f3112): the three waits' entries
+/// gone, the restored segment once. Its quick save holds the log's entries (backlog-11).
+#[test]
+fn a_quick_load_gives_back_the_log_as_at_the_quick_save() {
+    let exec = exec(4);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    to_save_point(&mut engine);
+    past_waits(&mut engine, 2);
+    let saved = entries(&engine);
+    assert_eq!(saved.len(), 3);
+    let mut store = store();
+    let quick = Slot {
+        kind: Kind::Quick,
+        number: 1,
+    };
+    engine.save_slot(&mut store, quick).unwrap();
+
+    past_waits(&mut engine, 3);
+    assert_eq!(entries(&engine).len(), 6);
+    engine.load_slot(&store, quick, &mut NoPictures).unwrap();
+    assert_eq!(entries(&engine), saved);
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
     assert_eq!(
         entries(&engine),
-        read,
-        "the PC's load neither clears nor restores its ring"
+        saved,
+        "the restored segment is filed once"
     );
+
+    past_waits(&mut engine, 1);
+    assert_eq!(entries(&engine).len(), 4, "the next segment files after it");
+}
+
+/// The PC's log comes back from its save after a restart too, so every slot holds it: the auto save and the ten
+/// save slots alike.
+#[test]
+fn a_load_in_a_fresh_engine_shows_the_saved_log_from_every_slot_kind() {
+    let exec = exec(3);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    to_save_point(&mut engine);
+    past_waits(&mut engine, 2);
+    let saved = entries(&engine);
+    let slots = [Kind::Auto, Kind::Quick]
+        .map(|kind| Slot { kind, number: 1 })
+        .into_iter()
+        .chain((1..=10).map(Slot::save));
+    let mut store = store();
+    for slot in slots.clone() {
+        engine.save_slot(&mut store, slot).unwrap();
+    }
+    for slot in slots {
+        let mut fresh = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        assert_eq!(entries(&fresh), []);
+        fresh.load_slot(&store, slot, &mut NoPictures).unwrap();
+        assert_eq!(entries(&fresh), saved, "{slot:?}");
+    }
+}
+
+#[test]
+fn a_full_log_adds_its_entries_to_a_slot() {
+    let exec = exec(20);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    to_save_point(&mut engine);
+    past_waits(&mut engine, 39);
+    let full = engine.save().unwrap();
+    assert_eq!(full.log.len(), CAP);
+    let mut bare = full.clone();
+    bare.log.clear();
+    let added = full.to_bytes().unwrap().len() - bare.to_bytes().unwrap().len();
+    println!("a full log of {CAP} one-message entries adds {added} bytes");
+    assert_eq!(added, CAP * (4 + 4 + 4 + 4 + 1 + 4 + 1));
+}
+
+#[test]
+fn a_save_whose_log_names_a_message_outside_the_script_does_not_load() {
+    let exec = exec(2);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    to_save_point(&mut engine);
+    let mut save = engine.save().unwrap();
+    save.log[0].messages = vec![9];
+    let error = engine.load(save, &mut NoPictures).unwrap_err();
+    assert!(error.contains("message 9"), "{error}");
 }
 
 /// What a platform's frame does before the step while the backlog stands open without heights: each entry's text

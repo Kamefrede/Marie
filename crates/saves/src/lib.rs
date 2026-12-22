@@ -12,12 +12,26 @@ pub mod slot;
 pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 
 /// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
 #[must_use]
 pub fn loads(prefix: &[u8]) -> bool {
     prefix.len() >= 8 && prefix[..4] == *MAGIC && prefix[4..8] == VERSION.to_le_bytes()
+}
+
+/// The PC's log is a ring of 32 entries: the 33rd drops the oldest (`0x653040`, `cmp $0x20`).
+pub const LOG_CAP: usize = 32;
+
+/// One backlog entry: a segment as the reader saw it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogEntry {
+    /// The page's message indices up to this segment's end, in arrival order: the text lays out as the page did.
+    pub messages: Vec<u32>,
+    /// The segment's records on its page, the first and one past the last.
+    pub records: (usize, usize),
+    /// Who spoke, message 172's name.
+    pub speaker: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +44,8 @@ pub struct Save {
     /// The page's records before the shown segment and at its end: the segment shows whole.
     pub reveal: [u32; 2],
     pub speaker: Option<String>,
+    /// The backlog's entries, oldest first: the PC's save holds its log and a load gives it back (backlog-11).
+    pub log: Vec<LogEntry>,
     /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, messages 104, 105 and 173, `<msgframe>` and `<message color>` commands that rebuild the
     /// screen, the music, the text block's place and the window's look, in order, with their durations at 0.
     pub scene: Vec<Command>,
@@ -64,6 +80,13 @@ impl Save {
         out.u32s(&self.page);
         out.u32s(&self.reveal);
         out.option(self.speaker.as_ref(), |out, name| out.str(name));
+        out.len(self.log.len());
+        for entry in &self.log {
+            out.u32s(&entry.messages);
+            out.len(entry.records.0);
+            out.len(entry.records.1);
+            out.option(entry.speaker.as_deref(), Writer::str);
+        }
         out.len(self.scene.len());
         for command in &self.scene {
             out.command(command)?;
@@ -121,6 +144,7 @@ impl Save {
             .try_into()
             .map_err(|_| "the reveal is not two record counts".to_string())?;
         let speaker = input.option(Reader::str)?;
+        let log = input.log()?;
         let count = input.u32()?;
         let scene = (0..count)
             .map(|_| input.command())
@@ -135,6 +159,7 @@ impl Save {
             page,
             reveal,
             speaker,
+            log,
             scene,
         })
     }
@@ -414,6 +439,27 @@ impl<'a> Reader<'a> {
             return Err("the save ends early".into());
         }
         (0..len).map(|_| self.u32()).collect()
+    }
+
+    /// At most [`LOG_CAP`] entries, each with a message and a segment of at least one record, as the log files them.
+    fn log(&mut self) -> Result<Vec<LogEntry>, String> {
+        let count = self.u32()? as usize;
+        if count > LOG_CAP {
+            return Err(format!("{count} log entries, the log holds {LOG_CAP}"));
+        }
+        (0..count)
+            .map(|at| {
+                let entry = LogEntry {
+                    messages: self.u32s()?,
+                    records: (self.u32()? as usize, self.u32()? as usize),
+                    speaker: self.option(Self::str)?,
+                };
+                if entry.messages.is_empty() || entry.records.0 >= entry.records.1 {
+                    return Err(format!("log entry {at} has no text"));
+                }
+                Ok(entry)
+            })
+            .collect()
     }
 
     fn choice_options(&mut self) -> Result<Vec<ChoiceOption>, String> {

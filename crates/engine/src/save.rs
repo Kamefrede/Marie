@@ -344,6 +344,7 @@ impl Engine<'_> {
             reveal: [self.reveal_from, self.reveal_to]
                 .map(|records| u32::try_from(records).unwrap_or(u32::MAX)),
             speaker: self.speaker.clone(),
+            log: self.run.backlog.entries().cloned().collect(),
             scene: self.standing.clone(),
         })
     }
@@ -354,11 +355,21 @@ impl Engine<'_> {
     /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
     /// does a frame after the segment shows whole. Global (class 3) variables keep their current values, as the PC's
     /// slot load skips them (`malie_fabula.exe` `0x638610` -> `0x6278b0` -> `0x681910` -> `0x6829b0` with 0).
-    /// Nothing else outlives the game left: only [`Engine::run`] and the natives' unused picks carry over.
+    /// Nothing else outlives the game left: only [`Engine::run`] and the natives' unused picks carry over, and the
+    /// backlog takes the save's log, as the PC's save holds its log (backlog-11).
     ///
     /// # Errors
     /// When the save was made with another script; the engine then runs on as before the load.
     pub fn load(&mut self, mut save: Save, pictures: &mut impl Pictures) -> Result<(), String> {
+        let logged = save.log.iter().flat_map(|entry| &entry.messages);
+        if let Some(index) = logged
+            .copied()
+            .find(|&index| self.exec.message_utf16(index).is_none())
+        {
+            return Err(format!(
+                "the save's log holds message {index}, not in the script"
+            ));
+        }
         let memory = self.vm.state().memory;
         let globals = self
             .exec
@@ -379,6 +390,7 @@ impl Engine<'_> {
             .restore(&save.vm)
             .map_err(|error| error.to_string())?;
         fresh.run = std::mem::take(&mut self.run);
+        fresh.run.backlog.restore(save.log);
         fresh.run_changes = fresh.run.changes.len();
         fresh.natives = self.natives.fresh();
         fresh.file_page = self.file_page;
