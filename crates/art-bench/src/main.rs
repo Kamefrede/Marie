@@ -58,12 +58,15 @@
 //! - `inflate VARIANT SET CHUNK_BYTES BGM FILE...`: the `pack` step with the tiles inflated as `VARIANT` says
 //!   (`art_bench::pack::Inflate`): `tile` (as `pack`), `direct` (in place, the old product path), `staged`, `cached`, `direct-N` or `staged-N` (N workers).
 //!
-//! - `mips VARIANT LAYERS FRAMES`: the PC's picture softening at minification under each design (row 74): a
+//! - `mips VARIANT LAYERS FRAMES [FORMAT]`: the PC's picture softening at minification under each design (row 74): a
 //!   generated 1600x1200 picture in 256-texel BC1 tiles (`art_bench::mips`) drawn `LAYERS` deep, alpha-blended, at
 //!   960/1600 for `FRAMES` frames from an idle GPU each. `VARIANT` is `bilinear` (today), `trilinear` (design B,
 //!   the stored box level), `taps` (design C, five taps in the shader) or `levels` (B over a red level 0 and a
-//!   green level 1). Reports the p50 and p99 of recording a frame and of then waiting for the GPU to finish it, and
-//!   saves the last frame as `frame-STEP.ppm`.
+//!   green level 1). `FORMAT` is the tiles' texels, `bc1` (when absent), `bc3` or `rgba8` (swizzled; row 100's exact
+//!   texels): the colours are the same in each, so the frames must be too. Reports the p50 and p99 of recording a
+//!   frame and of then waiting for the GPU to finish it, and saves the last frame as `frame-STEP.ppm`.
+//! - `frame FILE VARIANT FORMAT FRAMES`: the same tiles drawn as a real frame's picture quads, taken in turn, from
+//!   `FILE` (`art_bench::mips::parse_quads`: a frame of marie's draw list, its draw count, coverage and scales).
 //!
 //! - `crossfade CHARACTERS fading|still FRAMES`: a generated full scene (`art_bench::fade`), a background and 1 to 3
 //!   characters, each halfway through a picture crossfade (one capture pass per character) or drawn still, submitted
@@ -213,11 +216,25 @@ mod vita {
                 Inflate::parse(variant)?,
                 files,
             ),
-            ["mips", variant, layers, frames] => mips_step(
+            ["mips", variant, layers, frames, format @ ..] if format.len() <= 1 => mips_step(
                 renderer,
                 &format!("frame-{index}.ppm"),
                 mips::Variant::parse(variant)?,
-                number(layers)?,
+                format
+                    .first()
+                    .map_or(Ok(mips::Format::Bc1), |name| mips::Format::parse(name))?,
+                Draws::Layers(number(layers)?),
+                number(frames)?,
+            ),
+            ["frame", file, variant, format, frames] => mips_step(
+                renderer,
+                &format!("frame-{index}.ppm"),
+                mips::Variant::parse(variant)?,
+                mips::Format::parse(format)?,
+                Draws::Quads(mips::parse_quads(
+                    &std::fs::read_to_string(path(file))
+                        .map_err(|error| format!("{file}: {error}"))?,
+                )?),
                 number(frames)?,
             ),
             ["crossfade", characters, fading, frames] => match *fading {
@@ -337,11 +354,20 @@ mod vita {
         ))
     }
 
+    /// What `mips_step` draws with its tiles.
+    enum Draws {
+        /// The whole picture this many times, one layer over another.
+        Layers(usize),
+        /// A real frame's picture quads, the tiles taken in turn.
+        Quads(Vec<[[f32; 4]; 4]>),
+    }
+
     fn mips_step(
         renderer: &mut Option<(Renderer, ProgramsId)>,
         frame_ppm: &str,
         variant: mips::Variant,
-        layers: usize,
+        format: mips::Format,
+        draws: Draws,
         frames: u32,
     ) -> Result<String, String> {
         let gxm = |error: platform_vita::Error| error.to_string();
@@ -352,21 +378,39 @@ mod vita {
             MIPS_GXP
         };
         let programs = renderer.programs(MIPS_VERTEX_GXP, fragment).map_err(gxm)?;
-        let mut memory = TextureMemory::new(mips::TILES * mips::TILE_BYTES).map_err(gxm)?;
-        let tiles = mips::build(variant, memory.bytes())?;
+        let mut memory = TextureMemory::new(mips::TILES * format.tile_bytes()).map_err(gxm)?;
+        let tiles = mips::build(variant, format, memory.bytes())?;
+        let texels = match format {
+            mips::Format::Bc1 => TexelFormat::Bc1,
+            mips::Format::Bc3 => TexelFormat::Bc3,
+            mips::Format::Rgba8 => TexelFormat::A8B8G8R8Swizzled,
+        };
         let layouts: Vec<(usize, u32, u32, TexelFormat)> = tiles
             .iter()
-            .map(|tile| (tile.offset, mips::TILE, mips::TILE, TexelFormat::Bc1))
+            .map(|tile| (tile.offset, mips::TILE, mips::TILE, texels))
             .collect();
         let textures = renderer.textures_in(memory, &layouts).map_err(gxm)?;
-        let mut layer = Vec::with_capacity(tiles.len());
-        for (tile, &texture) in tiles.iter().zip(&textures) {
+        for &texture in &textures {
             renderer
                 .sample(texture, Filter::Linear, variant.levels())
                 .map_err(gxm)?;
-            layer.push((renderer.quad(&tile.vertices).map_err(gxm)?, texture));
         }
-        let draws = layer.repeat(layers);
+        let (layers, draws) = match draws {
+            Draws::Layers(layers) => {
+                let mut layer = Vec::with_capacity(tiles.len());
+                for (tile, &texture) in tiles.iter().zip(&textures) {
+                    layer.push((renderer.quad(&tile.vertices).map_err(gxm)?, texture));
+                }
+                (layers, layer.repeat(layers))
+            }
+            Draws::Quads(quads) => {
+                let mut draws = Vec::with_capacity(quads.len());
+                for (quad, &texture) in quads.iter().zip(textures.iter().cycle()) {
+                    draws.push((renderer.quad(quad).map_err(gxm)?, texture));
+                }
+                (0, draws)
+            }
+        };
         let mut record_us = Vec::new();
         let mut gpu_us = Vec::new();
         for _ in 0..frames {
@@ -380,7 +424,7 @@ mod vita {
         record_us.sort_unstable();
         gpu_us.sort_unstable();
         Ok(format!(
-            "\"kind\":\"mips\",\"layers\":{layers},\"quads\":{},\"frames\":{frames},\"record_p50_ms\":{},\"gpu_p50_ms\":{},\"gpu_p99_ms\":{},\"frame\":\"{frame_ppm}\"",
+            "\"kind\":\"mips\",\"format\":\"{format:?}\",\"layers\":{layers},\"quads\":{},\"frames\":{frames},\"record_p50_ms\":{},\"gpu_p50_ms\":{},\"gpu_p99_ms\":{},\"frame\":\"{frame_ppm}\"",
             draws.len(),
             ms(percentile(&record_us, 50)),
             ms(percentile(&gpu_us, 50)),

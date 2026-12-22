@@ -83,33 +83,37 @@ struct DisplayData {
     base: *mut c_void,
 }
 
-/// How a texture's texels are stored: four bytes a texel, or 4x4 blocks of BC1 (8 bytes) or BC3 (16 bytes).
+/// How a texture's texels are stored: four bytes a texel in rows or swizzled, or swizzled 4x4 blocks of BC1 (8 bytes)
+/// or BC3 (16 bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TexelFormat {
     A8B8G8R8,
+    A8B8G8R8Swizzled,
     Bc1,
     Bc3,
 }
 
 impl TexelFormat {
-    /// Whether texels come in 4x4 blocks. Real GXM refuses block-compressed formats in a linear layout
-    /// (`sceGxmTextureInitLinear` returns `SCE_GXM_ERROR_UNSUPPORTED`, 0x805B0009); the emulator accepts them.
+    /// Whether texels are stored in GXM's swizzled order rather than in rows. Real GXM refuses block-compressed
+    /// formats in a linear layout (`sceGxmTextureInitLinear` returns `SCE_GXM_ERROR_UNSUPPORTED`, 0x805B0009); the
+    /// emulator accepts them.
     #[must_use]
-    pub const fn is_block_compressed(self) -> bool {
-        matches!(self, Self::Bc1 | Self::Bc3)
+    pub const fn is_swizzled(self) -> bool {
+        !matches!(self, Self::A8B8G8R8)
     }
 
-    /// The size of the texture holding a `width` x `height` image. Block-compressed images are swizzled, which
-    /// needs power-of-two sides, so their block counts round up to one; other images keep their size.
+    /// The size of the texture holding a `width` x `height` image. Swizzled images need power-of-two sides, so
+    /// their sides (block counts for block-compressed ones) round up to one; other images keep their size.
     #[must_use]
     pub const fn stored_size(self, width: u32, height: u32) -> (u32, u32) {
-        if !self.is_block_compressed() {
-            return (width, height);
+        match self {
+            Self::A8B8G8R8 => (width, height),
+            Self::A8B8G8R8Swizzled => (width.next_power_of_two(), height.next_power_of_two()),
+            Self::Bc1 | Self::Bc3 => (
+                width.div_ceil(4).next_power_of_two() * 4,
+                height.div_ceil(4).next_power_of_two() * 4,
+            ),
         }
-        (
-            width.div_ceil(4).next_power_of_two() * 4,
-            height.div_ceil(4).next_power_of_two() * 4,
-        )
     }
 
     /// The bytes a `width` x `height` texture of this format takes, rows packed.
@@ -118,7 +122,7 @@ impl TexelFormat {
         let (width, height) = (width as usize, height as usize);
         let blocks = width.div_ceil(4) * height.div_ceil(4);
         match self {
-            Self::A8B8G8R8 => width * height * 4,
+            Self::A8B8G8R8 | Self::A8B8G8R8Swizzled => width * height * 4,
             Self::Bc1 => blocks * 8,
             Self::Bc3 => blocks * 16,
         }
@@ -126,7 +130,7 @@ impl TexelFormat {
 
     const fn gxm(self) -> vitasdk_sys::SceGxmTextureFormat {
         match self {
-            Self::A8B8G8R8 => SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
+            Self::A8B8G8R8 | Self::A8B8G8R8Swizzled => SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
             Self::Bc1 => SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR,
             Self::Bc3 => SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
         }
@@ -567,7 +571,7 @@ impl Renderer {
             if offset.checked_add(bytes).is_none_or(|end| end > size) {
                 return Err(Error::Invalid("texture overruns its memory"));
             }
-            let swizzled = format.is_block_compressed();
+            let swizzled = format.is_swizzled();
             if !offset.is_multiple_of(16) || (!swizzled && !width.is_multiple_of(8)) {
                 return Err(Error::Invalid("texture misaligned"));
             }
@@ -921,9 +925,9 @@ fn linear_texture(
     width: u32,
     height: u32,
 ) -> Result<SceGxmTexture, Error> {
-    if format.is_block_compressed() {
+    if format.is_swizzled() {
         return Err(Error::Invalid(
-            "block-compressed textures need a swizzled layout on hardware",
+            "block-compressed and swizzled formats need a swizzled texture",
         ));
     }
     // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.

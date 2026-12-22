@@ -17,6 +17,17 @@ echo "# Steps in the order that settles most if the session is cut short (docs/h
 echo "# first, hw1's repeats after, the likeliest to crash last."
 echo "# GXM draw state first: each variant's sceGxmDraw outcome, in seconds, before any step that needs drawing."
 echo "draw-probe"
+echo "# Row 102, the PC's exact texels: the same tiles in BC1 (today's opaque), BC3 (today's translucent) and swizzled RGBA8,"
+echo "# design B's trilinear 1, 2 and 4 layers deep at 960/1600, 120 frames each; then the frame that holds the most picture"
+echo "# memory in chapter 1 (frame 20,214, one of the two at 24.4 MiB in picture-softness-6's run: frame-20214.txt, its picture tile quads from marie's"
+echo "# draw list) in each format. Pass: rgba8's frame gpu_p99_ms within 33.3 ms with the text page's measured cost added."
+echo "# frame-STEP.ppm equal in all three formats (the colours are exact in each), so the RGBA8 swizzle is right."
+for format in bc1 bc3 rgba8; do
+	for layers in 1 2 4; do
+		echo "mips trilinear $layers 120 $format"
+	done
+	echo "frame frame-20214.txt trilinear $format 120"
+done
 echo "# Row 17, the character crossfade: a generated full scene, 1 and 3 characters halfway through a crossfade (one capture"
 echo "# pass each) against the same characters still, 120 frames each. Pass: 3 fading gpu_p99_ms within 33.3 ms with the"
 echo "# text page's measured cost added; the fade's cost is fading minus still at the same count."

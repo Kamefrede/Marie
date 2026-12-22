@@ -609,7 +609,7 @@ impl Renderer {
         let mut textures = Vec::with_capacity(layouts.len());
         for &(offset, width, height, format) in layouts {
             let (width, height) = format.stored_size(width, height);
-            let swizzled = format.is_block_compressed();
+            let swizzled = format.is_swizzled();
             let rows = if swizzled {
                 width
             } else {
