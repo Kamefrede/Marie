@@ -698,7 +698,10 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
     steps(&mut engine, 3);
     assert_eq!(engine.page, [7], "the page waits under Config");
 
-    assert_eq!(input(&mut engine, at(1000.0, 690.0)), system(SystemSe::Ok));
+    assert_eq!(
+        input(&mut engine, at(1000.0, 690.0)),
+        system(SystemSe::Cancel)
+    );
     assert!(engine.config.is_none());
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);

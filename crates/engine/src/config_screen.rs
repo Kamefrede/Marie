@@ -291,8 +291,7 @@ impl ConfigScreen {
             .collect();
         // The PC's order (dialog-17's look on the real game): the frame's opaque background, the page over it, then
         // the tabs and close.
-        let groups = [(frame_dialog, background, 1.0)]
-            .into_iter()
+        let groups = std::iter::once((frame_dialog, background, 1.0))
             .chain(
                 pages
                     .iter()
