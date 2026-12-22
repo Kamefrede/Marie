@@ -1006,7 +1006,8 @@ mod vita {
             .filter(|packets| !packets.is_empty())
             .ok_or_else(|| format!("{mp4}: no video sample times"))?;
         let storage = Archives::open(&[mp4]).map_err(|error| error.to_string())?;
-        let movie = Movie::open(storage, 0, 0, len).map_err(|error| error.to_string())?;
+        let movie = Movie::open(storage, 0, 0, len, audio::PC_MOVIE_GAIN)
+            .map_err(|error| error.to_string())?;
         Ok(Decoded::Movie(movie, size, length, packets))
     }
 

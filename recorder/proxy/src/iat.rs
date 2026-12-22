@@ -56,6 +56,13 @@ pub fn patch_address(dll: &CStr, function: &CStr, replacement: usize) -> Option<
     unsafe { patch_import(host_module(), dll, function, replacement) }
 }
 
+/// Points the host's import slot at `rva` (an ordinal-only import has no name to look up) at `replacement` and
+/// returns the slot's old address.
+pub fn patch_slot(rva: usize, replacement: usize) -> Option<usize> {
+    // SAFETY: the caller names a slot of the host's import address table, mapped with the image.
+    unsafe { swap_slot(host_module().add(rva).cast_mut(), replacement) }
+}
+
 /// # Safety
 /// `module` must be the base of a loaded 32-bit PE image. No other thread may call through the slot while it is
 /// swapped (a 4-byte aligned store is atomic on x86).

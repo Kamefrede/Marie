@@ -11,12 +11,13 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use vitasdk_sys::{
-    SCE_AUDIO_OUT_MODE_STEREO, SCE_AUDIO_OUT_PORT_TYPE_BGM, SCE_SYSMODULE_AVPLAYER,
+    SCE_AUDIO_OUT_MODE_STEREO, SCE_AUDIO_OUT_PORT_TYPE_BGM, SCE_AUDIO_VOLUME_0DB,
+    SCE_AUDIO_VOLUME_FLAG_L_CH, SCE_AUDIO_VOLUME_FLAG_R_CH, SCE_SYSMODULE_AVPLAYER,
     SceAvPlayerEventReplacement, SceAvPlayerFileReplacement, SceAvPlayerFrameInfo,
     SceAvPlayerHandle, SceAvPlayerMemReplacement, sceAudioOutOpenPort, sceAudioOutOutput,
-    sceAudioOutReleasePort, sceAvPlayerAddSource, sceAvPlayerClose, sceAvPlayerGetAudioData,
-    sceAvPlayerGetVideoData, sceAvPlayerIsActive, sceAvPlayerPause, sceAvPlayerResume,
-    sceAvPlayerStop, sceSysmoduleLoadModule,
+    sceAudioOutReleasePort, sceAudioOutSetVolume, sceAvPlayerAddSource, sceAvPlayerClose,
+    sceAvPlayerGetAudioData, sceAvPlayerGetVideoData, sceAvPlayerIsActive, sceAvPlayerPause,
+    sceAvPlayerResume, sceAvPlayerStop, sceSysmoduleLoadModule,
 };
 
 use crate::memory::{GpuBlock, Kind, Mapping, free, memalign};
@@ -144,7 +145,7 @@ pub struct Movie {
 }
 
 impl Movie {
-    /// Starts playing `len` bytes from `offset` of `archive` in `storage`, an H.264 MP4.
+    /// Starts playing `len` bytes from `offset` of `archive` in `storage`, an H.264 MP4, its sound at linear `gain`.
     ///
     /// # Errors
     /// Another movie still open, loading the `SceAvPlayer` module, `sceAvPlayerInit` or `sceAvPlayerAddSource`
@@ -154,11 +155,12 @@ impl Movie {
         archive: u8,
         offset: u64,
         len: u64,
+        gain: f32,
     ) -> Result<Self, Error> {
         if OPEN.swap(true, Ordering::AcqRel) {
             return Err(Error::Invalid("another movie is open"));
         }
-        Self::start(storage, archive, offset, len)
+        Self::start(storage, archive, offset, len, gain)
             .inspect_err(|_| OPEN.store(false, Ordering::Release))
     }
 
@@ -167,6 +169,7 @@ impl Movie {
         archive: u8,
         offset: u64,
         len: u64,
+        gain: f32,
     ) -> Result<Self, Error> {
         // SceAvPlayer is an optional system module: until it is loaded its imports stay unresolved, and
         // sceAvPlayerInit jumps to address 0 on hardware. Vita3K resolves them regardless.
@@ -235,7 +238,7 @@ impl Movie {
         })?;
         let stop = Arc::clone(&movie.audio.stop);
         movie.audio.thread = Some(std::thread::spawn(move || {
-            feed_audio(handle, &stop, &stats);
+            feed_audio(handle, gain, &stop, &stats);
         }));
         Ok(movie)
     }
@@ -342,7 +345,28 @@ impl Drop for Movie {
     }
 }
 
-fn feed_audio(handle: SceAvPlayerHandle, stop: &AtomicBool, stats: &AudioStats) {
+/// A port's volume is linear, `SCE_AUDIO_VOLUME_0DB` at gain 1.
+fn set_volume(port: c_int, gain: f32) -> Result<(), Error> {
+    // In range: the gain is clamped to 0-1, so the volume to 0-32768.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "0-32768, exact in f32"
+    )]
+    let volume = (gain.clamp(0.0, 1.0) * SCE_AUDIO_VOLUME_0DB as f32).round() as c_int;
+    let mut volumes = [volume; 2];
+    // SAFETY: an open port; the call reads one volume per flagged channel.
+    check("sceAudioOutSetVolume", unsafe {
+        sceAudioOutSetVolume(
+            port,
+            SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH,
+            volumes.as_mut_ptr(),
+        )
+    })
+    .map(drop)
+}
+
+fn feed_audio(handle: SceAvPlayerHandle, gain: f32, stop: &AtomicBool, stats: &AudioStats) {
     let mut port = None;
     let fail = |error: String| {
         stats
@@ -388,6 +412,9 @@ fn feed_audio(handle: SceAvPlayerHandle, stop: &AtomicBool, stats: &AudioStats) 
                 )
             });
             port = opened.map_err(|error| fail(error.to_string())).ok();
+            if let Some(port) = port {
+                set_volume(port, gain).unwrap_or_else(|error| fail(error.to_string()));
+            }
         }
         let Some(port) = port else {
             continue;

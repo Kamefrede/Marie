@@ -5,6 +5,7 @@ mod clock;
 mod direct3d;
 mod display;
 mod drawlist;
+mod dsound;
 mod engine_log;
 mod exports;
 mod fault;
@@ -137,6 +138,7 @@ fn attach() {
         lookups::attach();
         display::attach();
         direct3d::attach();
+        dsound::attach(&exe);
         input::attach(&exe, clock_start, scale);
         saves::attach();
         glyph::attach(&exe);

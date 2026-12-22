@@ -775,7 +775,7 @@ mod vita {
         let programs = *programs;
         let t0 = process_time_us();
         let storage = Archives::open(&[full]).map_err(gxm)?;
-        let mut movie = Movie::open(storage, 0, 0, bytes).map_err(gxm)?;
+        let mut movie = Movie::open(storage, 0, 0, bytes, 1.0).map_err(gxm)?;
         let opened = process_time_us();
         let end = opened + seconds * 1_000_000;
         let mut playback = Playback::default();

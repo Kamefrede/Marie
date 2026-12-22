@@ -83,6 +83,12 @@ pub fn pc_gain(volume: f32) -> f32 {
     10_f32.powf(-attenuation * 0.4 / 2000.0)
 }
 
+/// A movie's gain on the PC: its `movie` volume 80 (a fresh install) as linear gain `v / 100`.
+///
+/// The movie player sets its buffer to `2000 * log10(v / 100)` hundredths of a dB, not the [`pc_gain`] curve, and writes the file's samples
+/// unscaled (sound-volume-6: `SetVolume` -193 on `mv_01e`'s buffer; the buffer's samples are the file's own).
+pub const PC_MOVIE_GAIN: f32 = 0.8;
+
 /// The kind volumes (0-100) a channel's play volume is scaled by before [`pc_gain`]: the PC's
 /// `v = play volume * kind volume / 100` (`0x64a7d0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1100,6 +1106,17 @@ mod tests {
         assert!((pc_gain(70.0) - 0.660_693).abs() < 1e-6);
         assert!((pc_gain(100.0) - 1.0).abs() < f32::EPSILON);
         assert!(pc_gain(0.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_movie_plays_at_the_pcs_movie_buffer_volume() {
+        // The PC's SetVolume on `mv_01e`'s buffer, in hundredths of a dB, truncated as dsound's integer takes it.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the PC truncates to an integer"
+        )]
+        let hundredths = (2_000.0 * PC_MOVIE_GAIN.log10()) as i32;
+        assert_eq!(hundredths, -193);
     }
 
     #[test]
