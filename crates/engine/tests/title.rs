@@ -63,12 +63,36 @@ const SCENARIO_FRAME: u64 = 227;
 /// The dialog's sweep masks.
 const CENTER1: u32 = 20;
 const CENTER2: u32 = 21;
+/// The movie a scenario that opens with message 240 plays.
+const MOVIE: &str = "m";
+const MOVIE_TEXTURE: u32 = 30;
 /// From a start button's press to the scenario's first frame: the 500 ms close's 30 PC steps and one more, 516.7 ms.
 const CLOSE_FRAMES: usize = 16;
 
 impl Pictures for Title {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
-        Err(format!("no picture {name}"))
+        if name != MOVIE {
+            return Err(format!("no picture {name}"));
+        }
+        Ok(Some(Layer {
+            content: Content::Movie {
+                tile: Tile {
+                    texture: TextureId(MOVIE_TEXTURE),
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 600,
+                    shown: [800, 600],
+                },
+                start: 0,
+                length: 1_000_000,
+                once: false,
+            },
+            scale: [1.0; 2],
+            offset: [0.0; 2],
+            opacity: Tween::constant(1.0),
+            blend: Blend::Alpha,
+        }))
     }
 
     fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
@@ -157,9 +181,14 @@ fn jump_if_set(code: &mut Vec<u8>, target: u32) {
 /// A story label past `r_0`: message 9.
 const LATER: &str = "re_later";
 
-/// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. `maliescenario`'s `r_0`
-/// tests `f`: 0 runs the prologue (message 7, `g_pro` set, `MALIE_END`), else the story (message 8).
 fn exec() -> Exec {
+    scenario(false)
+}
+
+/// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. `maliescenario`'s `r_0`
+/// tests `f`: 0 runs the prologue (message 7, `g_pro` set, `MALIE_END`), else the story (message 8). With `movie`,
+/// `maliescenario` first plays a message 240 movie.
+fn scenario(movie: bool) -> Exec {
     let mut code = Vec::new();
     call(&mut code, SEND_MESSAGE, &[0, 157, 0, 0]);
     code.extend([0x04, GET_RESULT, 0]);
@@ -167,6 +196,15 @@ fn exec() -> Exec {
     call(&mut code, OPEN_DIALOG, &[441]);
     code.push(0x05);
     let scenario = u32::try_from(code.len()).unwrap();
+    if movie {
+        // The movie's name is the data's first string, pushed as the last argument.
+        code.extend([0x0A, 0, 0]);
+        for arg in [0_u32, 240, 0] {
+            code.push(0x0D);
+            code.extend(arg.to_le_bytes());
+        }
+        code.extend([0x04, SEND_MESSAGE, 4, 0x0E]);
+    }
     code.push(0x0D);
     code.extend(F.to_le_bytes());
     code.push(0x06);
@@ -226,7 +264,11 @@ fn exec() -> Exec {
                 offset: later,
             },
         ],
-        data: Vec::new(),
+        data: MOVIE
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect(),
         code,
         message_index: Vec::new(),
         messages: Vec::new(),
@@ -607,4 +649,28 @@ fn a_load_with_the_logo_or_the_title_open_starts_as_in_a_fresh_engine() {
     shows(&mut title, |engine| engine.title.is_some());
     assert!(title.title.is_some());
     common::a_load_starts_clean(&exec, title, &save, 40, &mut Title);
+}
+
+#[test]
+fn the_scenario_after_the_close_starts_on_the_pc_step() {
+    let exec = scenario(true);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    while engine.frame <= SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+
+    // The PC runs the scenario on its 7,550 ms step, 16.7 ms before frame 227's own time; pc_step truncates it.
+    let step = 7_549_999;
+    assert_eq!(engine.missing, []);
+    assert!(!engine.message_window.shown());
+    let starts: Vec<u64> = engine
+        .scene
+        .layers
+        .iter()
+        .filter_map(|layer| match layer.content {
+            Content::Movie { start, .. } => Some(start),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [step], "the movie's clock starts on the PC step");
 }

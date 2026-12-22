@@ -1091,7 +1091,8 @@ impl<'a> Engine<'a> {
         }
         let ran = Instant::now();
         self.times.vm_us = micros(ran - started);
-        self.apply(time, sink, pictures);
+        // The run a title sweep's end resumes applies its commands on the PC step it ran on, not on this frame.
+        self.apply(resumed.unwrap_or(time), sink, pictures);
         self.trace_window(sink);
         let applied = Instant::now();
         self.times.apply_us = micros(applied - ran);
@@ -1887,7 +1888,7 @@ impl<'a> Engine<'a> {
         };
         let duration = Micros::from(ms) * 1000;
         self.scene
-            .begin_overlap(time, start, duration, OVERLAP_SLOT, mask);
+            .begin_overlap(frame_time(self.frame), start, duration, OVERLAP_SLOT, mask);
         layer.start_movie(time);
         self.back = Some(layer);
         self.charas.clear();
@@ -2032,6 +2033,7 @@ impl<'a> Engine<'a> {
             sink.event(&Event::Fallback { kind: "mask", name });
         }
     }
+    /// Applies the held commands, starting what they start at `time`; captures still happen on this frame.
     fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         while self.restoring > 0 {
             if !self.apply_one(time, &mut Silent, pictures) {
@@ -2096,7 +2098,7 @@ impl<'a> Engine<'a> {
                 true
             }
             Command::Layer { .. } => self.layer(&command, time, pictures, sink),
-            Command::Effect { src } => self.effect(src, time),
+            Command::Effect { src } => self.effect(src, frame_time(self.frame)),
             Command::Char { .. } => self.chara(&command, time, pictures),
             Command::Cg {
                 src,
