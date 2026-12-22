@@ -175,7 +175,36 @@ page). A bar `cursor` 368×20 at 84,184 under the first row. Buttons 188×56 at 
 636; page arrows as on CG. No track plays on open. 65 draws.
 
 Not seen in this run: an unlocked scene tile, a CG opened, a movie played, a track played, the volume, the locked CG and movie
-looks.
+looks. Three more runs (extra-3, `unlocked-2`, `music`, `locked`) saw all but the unlocked scene tile and the volume:
+
+**A CG opened** (run `unlocked-2`, `unlocked-2-logs.txt`, `settled-unlocked-2.txt`). A click on an unlocked tile plays
+`se/ok.ogg` (kind 3), logs no `openDialog`, and shows the row's first variant (`picture/event/<id>_a`, its `.svg` wrapping a
+`.dzi` and a `.tf` with `translate(0 54)`) through a 0.5 s mask fade. Extra is not drawn while it shows: the title's draws, a
+full-screen quad 1024×600, then the picture (1600×1200 local). A click steps to the next variant (`_b`), again `ok.ogg` and a
+0.5 s mask fade. A click inside the open fade is dropped (run `unlocked-1`: a second click 0.6 s after the first did
+nothing). A right click closes it: `se/cancel.ogg`, `App_EndModal 2`, a 0.5 s mask fade, then the focus is back on
+`CGLIST` and the CG tab is drawn as before (147 draws). Stepping past the last variant is **not seen**.
+
+**A movie played.** A click on an unlocked movie tile plays `ok.ogg`, focuses `pltMoviePlayer`, opens
+`picture/event/mv_<id>.webm` (`player.svg` is looked for and not found), starts its sound and fades in over 0.5 s; while it
+plays the frame is the title's draws and one `MOVIE3D` draw. It ended 5.75 s after its `beginTime` (`App_EndModal 1`, its
+sound stopped, a 0.5 s mask fade back to the movie tab, focus `MOVIELIST`); a pointer move 0.54 s before that end leaves
+open whether the movie ran out or the move ended it. **A right click on the movie tab closes Extra** (`cancel.ogg`,
+`App_EndModal 2`) and the title's track starts again (kind 0).
+
+**Locked looks** (run `locked`, a fresh save tree `saves-e3l` on the same Wine tree: only what the exe marks itself,
+`settled-locked.txt`). CG tab: the 20 tile frames with **no picture in them** (no `cg_none` is drawn), 12 page dots, the
+percent `0`, 54 draws. A click on a locked tile plays `se/error.ogg` and opens nothing. Movie tab: 20 empty frames, 4 dots,
+the percent `1` (one movie of 58 seen, the title's own), 46 draws; a locked movie tile also plays `error.ogg`.
+
+**A track played** (run `music`, `music-logs.txt`, `settled-music.txt`). A click on a row focuses `MUSICLIST` and plays
+its track at once (`bgm/<nn>.ogg`, kind 0, volume 45, no fade-in, `playtime = 2000` logged); no click sound. While it plays
+the `play` button draws `play_c`. A click on `play` while playing pauses (`se/check.ogg`, `pasue_time` logged): the volume
+ramps 45 to 0 in 0.29 s, a step a frame, then the sound stops. `play` again resumes from that point (`check.ogg`, the
+logged `playtime` the pause time plus 2000) ramping 8 to 45 in 0.25 s. `next` fades the track out the same 0.29 s, then
+starts the next row's track at once. `stop` fades out in 0.3 s and stops. No volume slider is drawn on this page; the
+volume is **not seen**. On a locked scene tab a click on a frame plays `error.ogg`. `close` plays `cancel.ogg`,
+`App_EndModal 2`, and the title's track starts again.
 
 ## Backlog (`config/backlog.svg`)
 
