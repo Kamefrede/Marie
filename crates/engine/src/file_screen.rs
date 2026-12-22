@@ -689,8 +689,13 @@ impl FileScreen {
         (layers, buttons)
     }
 
-    /// The focus cursor at its pulse and the hover cursor at its ease, screen-blended over the slots.
+    /// The focus cursor at its pulse and the hover cursor at its ease, screen-blended over the slots; none while a
+    /// page turn's slide runs, as the PC draws none from the frame after next's click to the slide's end, its pulse
+    /// going on unseen (files-24 run 2, `cursor-curve.txt`).
     fn cursors(&self, dialog: &Dialog, time: Micros) -> Vec<Layer> {
+        if self.slide.is_some_and(|(start, _)| time < start + SLIDE) {
+            return Vec::new();
+        }
         let over = self.buttons.over();
         [
             (Some(Target::Slot(self.focus())), self.pulse(time)),
@@ -1201,6 +1206,43 @@ mod tests {
         assert_eq!(pictures.uploads, 1, "a thumbnail uploads once a page");
         file.show(time, 1, Vec::new(), &mut pictures);
         assert_eq!(pictures.freed, [TextureId(101)]);
+    }
+
+    /// Next hides the focus cursor through the page's 500 ms slide and shows it at the slide's end with its pulse gone
+    /// on, not restarted (files-24 run 2: none drawn 115 to 686 ms after the click, the 2 s cycle in phase after).
+    #[test]
+    fn the_cursor_hides_through_a_page_slide_and_its_pulse_goes_on() {
+        let mut file = screen(Mode::Load);
+        let mut pictures = Svg::default();
+        let cursors = |file: &mut FileScreen, pictures: &mut Svg, time| -> Vec<f32> {
+            file.draw(0, time, pictures, &mut Vec::new())
+                .iter()
+                .filter(|layer| layer.blend == Blend::Screen)
+                .map(|layer| layer.opacity.at(time))
+                .collect()
+        };
+        assert_eq!(cursors(&mut file, &mut pictures, 300_000).len(), 1);
+        let (_, page) = file.input(400_000, Input::PageNext);
+        file.show(400_000, page.unwrap(), Vec::new(), &mut pictures);
+        assert_eq!(
+            cursors(&mut file, &mut pictures, 400_000),
+            Vec::<f32>::new()
+        );
+        assert_eq!(
+            cursors(&mut file, &mut pictures, 899_000),
+            Vec::<f32>::new()
+        );
+        let back = cursors(&mut file, &mut pictures, 1_000_000);
+        assert_eq!(back.len(), 1);
+        assert!((back[0] - file.pulse(1_000_000)).abs() < 1e-5);
+        assert!(
+            (file.pulse(1_000_000) - file.pulse(3_000_000)).abs() < 1e-5,
+            "one 2 s cycle"
+        );
+        assert!(
+            file.pulse(1_000_000) > 0.99,
+            "in phase from the open: its top"
+        );
     }
 
     /// Load draws its lit quick tab on the quick page (files-11 run 1, frame 2444); Save draws no tab.

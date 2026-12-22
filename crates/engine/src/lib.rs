@@ -104,19 +104,6 @@ const SLOT_LEAVE_MS: u32 = 350;
 /// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
 /// (script-fixes-34 run 1, `voice-1.txt`: 4 fades, each on a click, none without one).
 const VOICE_CUT_MS: u32 = 300;
-/// How long a voice the backlog replayed plays on after its close, at full volume, before it stops: 1,128 ms in
-/// backlog-14's run2. What stops it on the PC (a timer, the story's frame) is unread: ours is that time.
-const BACKLOG_REPLAY_TAIL_MS: u64 = 1128;
-
-/// A voice the backlog replayed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BacklogReplay {
-    None,
-    /// Played while the backlog stands open.
-    Playing,
-    /// The backlog closed: the voice stops at this frame.
-    StopsAt(u64),
-}
 /// A speaker test's stop fades it over this long (`0x581ab0`: `0x64a9f0(handle, 0x12c)`).
 const TEST_FADE_MS: u32 = 300;
 /// The backlog's open and close: a plain crossfade from the screen before, no mask.
@@ -910,8 +897,6 @@ pub struct Engine<'a> {
     pub wants_thumbnail: bool,
     /// The open backlog.
     pub backlog_screen: Option<backlog_screen::Open>,
-    /// The backlog's replay: whether this open played one, then the frame after its close that stops it.
-    backlog_replay: BacklogReplay,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1442,7 +1427,6 @@ impl<'a> Engine<'a> {
             quick: None,
             wants_thumbnail: false,
             backlog_screen: None,
-            backlog_replay: BacklogReplay::None,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -1727,6 +1711,54 @@ impl<'a> Engine<'a> {
     }
 
     /// Stops the speaker test playing with the PC's 300 ms fade, its button off; returns which it was.
+    /// Config's share of an input: its sound, its command, and the knob under the pointer after it.
+    fn config_input(&mut self, input: Input, sink: &mut impl Sink) {
+        let Some(screen) = &mut self.config else {
+            return;
+        };
+        let (sound, command) = screen.input(frame_time(self.frame), input, &self.run.system);
+        if let Some(sound) = sound {
+            self.play(Audio::System(sound), sink);
+        }
+        match command {
+            Some(config_screen::Command::Set { key, value }) => {
+                self.set_config(key, value.to_owned());
+            }
+            Some(config_screen::Command::Toggle { key }) => {
+                let value = if config::flag(&self.run.system, key) {
+                    "FALSE"
+                } else {
+                    "TRUE"
+                };
+                self.set_config(key, value.to_owned());
+            }
+            Some(config_screen::Command::Slide { key, value }) => self.set_config(key, value),
+            Some(config_screen::Command::Test(speaker)) => self.test_speaker(speaker, sink),
+            Some(config_screen::Command::Close) => {
+                self.stop_test(sink);
+                self.config = None;
+                let time = frame_time(self.frame);
+                if let Some(title) = &mut self.title {
+                    title.focus_on(time, title::Button::Config);
+                }
+            }
+            None => {}
+        }
+        self.config_knob(sink);
+    }
+
+    /// Config's knob under the pointer, the input's and the held track's values in: `mouseover` on its arrival.
+    fn config_knob(&mut self, sink: &mut impl Sink) {
+        let time = frame_time(self.frame);
+        let arrived = self
+            .config
+            .as_mut()
+            .and_then(|screen| screen.knob(time, &self.run.system));
+        if let Some(sound) = arrived {
+            self.play(Audio::System(sound), sink);
+        }
+    }
+
     fn stop_test(&mut self, sink: &mut impl Sink) -> Option<config_screen::Speaker> {
         let speaker = self.config.as_mut()?.testing.take()?;
         if speaker == config_screen::Speaker::Voice {
@@ -1751,35 +1783,8 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
-        if let Some(screen) = &mut self.config {
-            let (sound, command) = screen.input(frame_time(self.frame), input, &self.run.system);
-            if let Some(sound) = sound {
-                self.play(Audio::System(sound), sink);
-            }
-            match command {
-                Some(config_screen::Command::Set { key, value }) => {
-                    self.set_config(key, value.to_owned());
-                }
-                Some(config_screen::Command::Toggle { key }) => {
-                    let value = if config::flag(&self.run.system, key) {
-                        "FALSE"
-                    } else {
-                        "TRUE"
-                    };
-                    self.set_config(key, value.to_owned());
-                }
-                Some(config_screen::Command::Slide { key, value }) => self.set_config(key, value),
-                Some(config_screen::Command::Test(speaker)) => self.test_speaker(speaker, sink),
-                Some(config_screen::Command::Close) => {
-                    self.stop_test(sink);
-                    self.config = None;
-                    let time = frame_time(self.frame);
-                    if let Some(title) = &mut self.title {
-                        title.focus_on(time, title::Button::Config);
-                    }
-                }
-                None => {}
-            }
+        if self.config.is_some() {
+            self.config_input(input, sink);
             return Ok(());
         }
         if self.extra.is_some() {
@@ -2057,12 +2062,6 @@ impl<'a> Engine<'a> {
         let started = Instant::now();
         self.times = StepTimes::default();
         let time = frame_time(self.frame);
-        if let BacklogReplay::StopsAt(frame) = self.backlog_replay
-            && self.frame >= frame
-        {
-            self.backlog_replay = BacklogReplay::None;
-            self.play(Audio::VoiceStop { ms: 0 }, sink);
-        }
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
         self.close_menu(time, sink);
@@ -2139,6 +2138,7 @@ impl<'a> Engine<'a> {
             .and_then(|screen| screen.repeat(time, &self.run.system));
         if let Some(config_screen::Command::Slide { key, value }) = held {
             self.set_config(key, value);
+            self.config_knob(sink);
         }
         self.draw_dialogs(time, sink, pictures);
         self.scene.effect = self.effect_at(time, prevprev);
@@ -2243,13 +2243,9 @@ impl<'a> Engine<'a> {
             Some(backlog_screen::Command::Close) => {
                 self.backlog_screen = None;
                 self.dialog_sweep = Some(BACKLOG_SWEEP);
-                if self.backlog_replay == BacklogReplay::Playing {
-                    let frames = BACKLOG_REPLAY_TAIL_MS * 30 / 1000;
-                    self.backlog_replay = BacklogReplay::StopsAt(self.frame + frames);
-                }
             }
             // The story's own path for a voice: its kind, its character's volume, the voice slot's channel; a voice
-            // playing, the same one too, starts over (backlog-14). An entry's first voice: the PC's items are its
+            // playing, the same one too, starts over (backlog-14), and the close leaves it playing (leftovers-2). An entry's first voice: the PC's items are its
             // voice ranges, ours one an entry.
             Some(backlog_screen::Command::Replay(index)) => {
                 let voice = self
@@ -2259,7 +2255,7 @@ impl<'a> Engine<'a> {
                     .nth(index)
                     .and_then(|entry| entry.voices.first().cloned());
                 if let Some(name) = voice {
-                    self.backlog_replay = BacklogReplay::Playing;
+                    self.voice_uncut = true;
                     self.play(
                         Audio::Voice {
                             name,
@@ -4353,7 +4349,6 @@ impl<'a> Engine<'a> {
     /// backlog keeps a passed page's voice.
     fn sound(&mut self, command: &Command, sink: &mut impl Sink) -> bool {
         if let Command::Voice { name } = command {
-            self.backlog_replay = BacklogReplay::None;
             self.run.backlog.voice(name);
             self.voice_slot = Some(name.clone());
         }

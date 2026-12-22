@@ -1255,7 +1255,7 @@ Pointer places are `ImageWnd` points on the 1024x600 screen (window units: x 1.2
 | Click item 8 (run1 50,827; run2 19,391) | `hit = 8`, its voice (`v_ka` id 0118) opens and plays at once; pink moves to item 8 | the voice | ev1, ev2 |
 | Second click while it plays (run2 20,089) | the same voice stops (`ds_stop`) and starts again from its start, same buffer | the voice | ev2 |
 | A click after it ended (22,349) | plays it again, a new buffer | the voice | ev2 |
-| Right click while it plays (22,993) | the backlog closes (`App_EndModal 1`); the replayed voice stops 1,128 ms after the close's sound | kind 3, volume 40 | ev2 |
+| Right click while it plays (22,993) | the backlog closes (`App_EndModal 1`); the replayed voice stops 1,128 ms after the close's sound (not by the close: 1,800 ms after its own start, the recording's stream starved, leftovers-2) | kind 3, volume 40 | ev2 |
 | Reopen without a load (run2 focus 30,531), click 500,516 | the last entry's mark at y 511 and 548; `hit = 11`, its voice (`v_rn` id 2118) plays | the voice | ev2, marks2 |
 | `WM_COMMAND` 74 (0x4a) and 111 (0x6f) to `ImageWnd` (37,536 and 45,535) | nothing: no yes or no box | none | ev2 |
 
@@ -1273,7 +1273,7 @@ What the PC's backlog does with its voices (backlog-14), in short:
   (`0x80ffff00`) behind each of its lines; the selected one a half-alpha pink bar (`0x80ffa5b5`). At the open the last item is
   selected. Both marks show only while the backlog is open; neither sounds.
 - A click selects the item, scrolls it into view and plays its voice at once, at the voice's own kind and volume. A second click
-  restarts it. Closing the backlog stops it after about a second, at full volume to the end.
+  restarts it. Closing the backlog does not stop it (leftovers-2).
 - Up and Down (and here PageUp and PageDown) move the selection between voiced items; Home and End go to the first and last.
   Return sends the replay command 0x64 (exe, `0x6747da`; run1's Return fell on the voiceless item 10). No key sounds.
 - The earlier "no replay by entry" was wrong: its clicks fell outside the items (the 1024x576 against 1024x600 slip above).

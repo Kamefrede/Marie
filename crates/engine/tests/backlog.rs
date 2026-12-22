@@ -731,9 +731,9 @@ fn clicks_beside_an_entrys_text_play_nothing_as_on_the_pc() {
 }
 
 /// backlog-14: Confirm replays the selected entry's voice through the story's path, again from its start on a second
-/// press; an entry without a voice plays nothing; the close lets the voice play on 1,128 ms, then stops it.
+/// press; an entry without a voice plays nothing; the close lets the voice play on.
 #[test]
-fn the_backlog_replays_an_entrys_voice_and_its_close_stops_it_a_second_later() {
+fn the_backlog_replays_an_entrys_voice_and_its_close_lets_it_play_on() {
     let exec = exec(6);
     let (mut engine, mut pictures) = twelve_open(&exec);
     let voices = |audio: Vec<engine::Audio>| -> Vec<String> {
@@ -760,12 +760,6 @@ fn the_backlog_replays_an_entrys_voice_and_its_close_stops_it_a_second_later() {
     );
 
     input(&mut engine, engine::Input::Cancel);
-    step(&mut engine, &mut pictures, 33);
-    assert_eq!(
-        voices(std::mem::take(&mut engine.audio)),
-        [""; 0],
-        "plays on after the close"
-    );
-    step(&mut engine, &mut pictures, 2);
-    assert_eq!(voices(std::mem::take(&mut engine.audio)), ["stop 0"]);
+    step(&mut engine, &mut pictures, 90);
+    assert_eq!(voices(std::mem::take(&mut engine.audio)), [""; 0]);
 }

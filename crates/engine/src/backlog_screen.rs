@@ -8,7 +8,7 @@ use gfx::Blend;
 use scene::screen::Paint;
 use scene::{Content, Layer, Micros, Tween};
 
-use crate::dialog::{Buttons, Dialog, SCALE, TOP};
+use crate::dialog::{Buttons, Dialog, KnobOver, SCALE, TOP};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
@@ -78,7 +78,7 @@ pub struct BacklogScreen {
     /// The bar's value: the entry at the view's top, or at [`Self::last`] the list's end at the view's bottom.
     value: usize,
     /// Since when the pointer stands on the knob: `knob_bl_over`'s second, additive `knob_bl` fades in over 0.2 s.
-    knob_over: Option<Micros>,
+    knob_over: KnobOver<()>,
     /// A knob drag: the press's page y and the value then.
     drag: Option<(f32, usize)>,
 }
@@ -111,7 +111,7 @@ impl BacklogScreen {
             heights,
             lines,
             hover: None,
-            knob_over: None,
+            knob_over: KnobOver::default(),
             value: 0,
             drag: None,
         };
@@ -318,13 +318,8 @@ impl BacklogScreen {
     /// `mouseover` the PC plays there (run4 f3115), a track click that brings the knob under it too.
     fn knob_hover(&mut self, time: Micros, x: f32, y: f32) -> bool {
         let on = (BAR_X[0]..=BAR_X[1]).contains(&x) && (y - self.knob()).abs() <= KNOB_HALF;
-        let arrived = on && self.knob_over.is_none();
-        if arrived {
-            self.knob_over = Some(time);
-        } else if !on && self.drag.is_none() {
-            self.knob_over = None;
-        }
-        arrived
+        self.knob_over
+            .update(time, on.then_some(()), self.drag.is_some())
     }
 
     /// A down on the bar: on the knob a drag starts, on the track the value pages toward the pointer
@@ -451,7 +446,7 @@ impl BacklogScreen {
                         centre[1] + bottom,
                     ];
                     layers.push(layer(&plain(), rect, alpha, picture.clone()));
-                    if let Some(since) = self.knob_over {
+                    if let Some(since) = self.knob_over.since(&()) {
                         let glow = Tween {
                             start: since,
                             duration: KNOB_GLOW,
@@ -754,20 +749,20 @@ mod tests {
         let knob = screen.knob();
         let on = (Some(SystemSe::Mouseover), None);
         assert_eq!(hover(&mut screen, 5, [932.8, knob]), on);
-        assert_eq!(screen.knob_over, Some(5));
+        assert_eq!(screen.knob_over.since(&()), Some(5));
         assert_eq!(
             hover(&mut screen, 6, [932.8, knob + 1.0]),
             (None, None),
             "once"
         );
         hover(&mut screen, 7, [600.0, knob]);
-        assert_eq!(screen.knob_over, None);
+        assert_eq!(screen.knob_over.since(&()), None);
 
         hover(&mut screen, 8, [932.8, 90.0]);
         screen.input(8, press([932.8, 90.0]));
         assert_eq!(screen.knob(), KNOB[0]);
         assert_eq!(
-            screen.knob_over,
+            screen.knob_over.since(&()),
             Some(8),
             "the knob paged under the pointer"
         );

@@ -10,7 +10,7 @@ use saves::system::System;
 use scene::screen::Paint;
 use scene::{Content, Layer, Micros, Tween};
 
-use crate::dialog::{Buttons, Dialog};
+use crate::dialog::{Buttons, Dialog, KnobOver};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe, config};
 
@@ -222,6 +222,10 @@ pub struct ConfigScreen {
     held_step: Option<(String, f32, bool, Micros)>,
     /// The speaker whose test plays: its button shows on until the test ends or another press stops it.
     pub testing: Option<Speaker>,
+    /// The pointer's last display point.
+    pointer: Option<[f32; 2]>,
+    /// The slider whose knob the pointer stands on.
+    knob_over: KnobOver<String>,
 }
 
 /// A held track steps again this long after the press (`ScrollBar3D`'s timer, `0x66a52a`)...
@@ -246,6 +250,8 @@ impl ConfigScreen {
             drag: None,
             held_step: None,
             testing: None,
+            pointer: None,
+            knob_over: KnobOver::default(),
         }
     }
 
@@ -377,6 +383,9 @@ impl ConfigScreen {
         input: Input,
         system: &System,
     ) -> (Option<SystemSe>, Option<Command>) {
+        if let Input::Hover { x, y } | Input::Press { x, y } | Input::Tap { x, y } = input {
+            self.pointer = Some([x, y]);
+        }
         let id = match input {
             Input::Hover { x, .. } if self.drag.is_some() => {
                 return (None, self.drag_to(system, x));
@@ -448,6 +457,31 @@ impl ConfigScreen {
             return (None, None);
         };
         self.press(time, &id)
+    }
+
+    /// Whether the pointer now stands on a slider's knob at its value in `system`, the input and the held track's
+    /// steps applied: `mouseover` when it just arrived, by the pointer, a track click or a drag.
+    pub fn knob(&mut self, time: Micros, system: &System) -> Option<SystemSe> {
+        let [x, y] = self.pointer?;
+        let on = self.hit(x, y).filter(|id| self.on_knob(system, id, x));
+        self.knob_over
+            .update(time, on, self.drag.is_some())
+            .then_some(SystemSe::Mouseover)
+    }
+
+    /// Whether display x `x` falls on slider `id`'s knob at its value in `system`.
+    fn on_knob(&self, system: &System, id: &str, x: f32) -> bool {
+        let Some(key) = slider(id) else {
+            return false;
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a slider's value is at most 100"
+        )]
+        let value = config::int(system, key) as f32;
+        self.dialog(self.page)
+            .and_then(|page| page.slider_side(id, x, value))
+            == Some(None)
     }
 
     /// Moves the focus one stop; the focus sound when it moved.
@@ -585,6 +619,21 @@ impl ConfigScreen {
     /// Button `id`'s state name at `time`, `on` when it is checked, its focus and the pointer added as the SVG names
     /// them, with the seconds since it entered that state: its animates run from there.
     fn state(&self, system: &System, id: &str, time: Micros) -> (&'static str, f32) {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "an animate's seconds, far below 2^24 us"
+        )]
+        let seconds = |since: Micros| since as f32 / 1_000_000.0;
+        if slider(id).is_some() {
+            if let Some(since) = self.knob_over.since(&id.to_owned()) {
+                return ("slider-over", seconds(time.saturating_sub(since)));
+            }
+            let focused = self.key(id).map(|key| self.buttons.state(key, time, true));
+            return match focused {
+                Some((name, since)) if name.contains("focus") => ("slider-focus", seconds(since)),
+                _ => ("slider-normal", 0.0),
+            };
+        }
         let checked = self.checked(system, id);
         let Some(key) = self.key(id) else {
             return (if checked { "on" } else { "off" }, 0.0);
@@ -597,12 +646,7 @@ impl ConfigScreen {
             (true, "off_focusover") => "on_focusover",
             (true, _) => "on",
         };
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "an animate's seconds, far below 2^24 us"
-        )]
-        let seconds = since as f32 / 1_000_000.0;
-        (name, seconds)
+        (name, seconds(since))
     }
 
     /// A press at display x `x` on slider `id`, as the PC's `ScrollBar3D` takes a down (`0x66a940`): on the knob it
@@ -990,6 +1034,50 @@ mod tests {
             None,
             "the drag ended"
         );
+    }
+
+    /// A slider's knob takes `slider-over` with `mouseover` when the pointer arrives on it or a track click brings it
+    /// under the pointer, not on the track around it; a focused slider's knob shows `slider-focus` (`sound.svg`,
+    /// `text.svg`).
+    #[test]
+    fn a_knob_shows_its_over_state_under_the_pointer_and_its_focus_state_focused() {
+        let mut screen = ConfigScreen::new(Page::Text);
+        assert!(screen.load(&mut Svg(false)).unwrap());
+        let mut system = System::default();
+        config::set(&mut system, "AutoSpeed", "50".to_owned());
+        let point = |x: f32| crate::dialog::to_display([x * 0.8, 367.0 * 0.8]);
+        let hover = |screen: &mut ConfigScreen, system: &System, time, x: f32| {
+            let [x, y] = point(x);
+            screen.input(time, Input::Hover { x, y }, system);
+            screen.knob(time, system)
+        };
+        let knob = |screen: &ConfigScreen, system: &System, time| {
+            screen.state(system, "autospeed_vol", time)
+        };
+        assert_eq!(hover(&mut screen, &system, 1, 300.0), None, "the track");
+        assert_eq!(knob(&screen, &system, 1).0, "slider-normal");
+        // The knob at 50 is centred at 346.5, 29 wide.
+        assert_eq!(
+            hover(&mut screen, &system, 10, 346.5),
+            Some(SystemSe::Mouseover)
+        );
+        assert_eq!(hover(&mut screen, &system, 20, 350.0), None, "once");
+        assert_eq!(knob(&screen, &system, 100_010), ("slider-over", 0.1));
+        assert_eq!(hover(&mut screen, &system, 30, 300.0), None);
+        assert_eq!(knob(&screen, &system, 30).0, "slider-normal", "left");
+
+        // At 60 the knob is centred at 392.5: a click at 390 pages it under the pointer.
+        let [x, y] = point(390.0);
+        screen.input(40, Input::Press { x, y }, &system);
+        assert_eq!(screen.knob(40, &system), None, "not yet applied");
+        config::set(&mut system, "AutoSpeed", "60".to_owned());
+        assert_eq!(screen.knob(41, &system), Some(SystemSe::Mouseover));
+        screen.input(42, Input::Tap { x, y }, &system);
+
+        hover(&mut screen, &system, 50, 0.0);
+        let key = screen.key("autospeed_vol").unwrap();
+        screen.buttons.set(60, Some(key), None);
+        assert_eq!(knob(&screen, &system, 500_050), ("slider-focus", 0.5));
     }
 
     /// The pad steps the focus over the tabs, the page's stops and close in file order; Left and Right move a focused

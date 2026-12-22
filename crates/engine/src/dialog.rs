@@ -5,6 +5,7 @@ use format::screen::{self, Screen};
 use scene::screen::Placed;
 
 use crate::Pictures;
+use scene::Micros;
 
 /// The page's 1024x576 units drawn at 960x540 below a 2 px bar, for every screen (architecture §2.5, an assumption
 /// until the reference's title frame is captured).
@@ -206,6 +207,39 @@ impl Dialog {
                     })
             })
             .map(|(_, (id, _, _))| id.as_str())
+    }
+}
+
+/// The slider knob under the pointer and since when.
+///
+/// A `slider-over` state (an additive copy of the knob faded in over 0.2 s) runs from its arrival, which plays
+/// `mouseover` (backlog-9 run4 f3115; data4's `sound.svg` and `text.svg`). A track click or a drag that brings the knob
+/// under the pointer is an arrival too; a drag keeps the knob over.
+#[derive(Default)]
+pub struct KnobOver<K>(Option<(K, Micros)>);
+
+impl<K: PartialEq> KnobOver<K> {
+    /// The pointer on knob `on` at `time`, `held` while a drag holds a knob: whether the pointer just arrived.
+    pub fn update(&mut self, time: Micros, on: Option<K>, held: bool) -> bool {
+        match on {
+            Some(knob) if self.0.as_ref().is_none_or(|(over, _)| *over != knob) => {
+                self.0 = Some((knob, time));
+                true
+            }
+            None if !held => {
+                self.0 = None;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Since when the pointer stands on knob `knob`.
+    pub fn since(&self, knob: &K) -> Option<Micros> {
+        self.0
+            .as_ref()
+            .filter(|(over, _)| over == knob)
+            .map(|&(_, since)| since)
     }
 }
 

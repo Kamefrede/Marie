@@ -57,8 +57,11 @@ pub fn resolve(screen: &Screen, state: impl Fn(&str) -> (&'static str, f32)) -> 
     resolve_sliders(screen, state, |_| None)
 }
 
-/// What `screen` shows as [`resolve`] does, each `ui:scrollbar` with its `slider-normal` knob centred at the place of
-/// `value(slider id)`, held in the slider's range. A slider with no value draws no knob.
+/// What `screen` shows as [`resolve`] does, each `ui:scrollbar` with a knob at its value.
+///
+/// The knob is the one `state(slider id)` names (`slider-normal`, `slider-focus` or `slider-over`; another name draws
+/// `slider-normal`), centred at the place of `value(slider id)`, held in the slider's range. A slider with no value
+/// draws no knob.
 #[must_use]
 pub fn resolve_sliders(
     screen: &Screen,
@@ -209,7 +212,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         });
     }
 
-    /// Slider `node`'s `slider-normal` knob, centred on 0,0 in the file, centred on its value's place under `at`.
+    /// Slider `node`'s knob in its state, centred on 0,0 in the file, centred on its value's place under `at`.
     fn knob(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
         let Kind::Scrollbar {
             rect: [x, y, width, height],
@@ -225,9 +228,14 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
         let Some(value) = node.id.as_deref().and_then(self.value) else {
             return;
         };
+        let (state, seconds) = node
+            .id
+            .as_deref()
+            .map_or(("slider-normal", clock), |id| (self.state)(id));
         let Some(used) = knobs
             .iter()
-            .find(|(name, _)| *name == "slider-normal")
+            .find(|(name, _)| *name == state)
+            .or_else(|| knobs.iter().find(|(name, _)| *name == "slider-normal"))
             .and_then(|(_, href)| find(self.all, href.trim_start_matches('#')))
         else {
             return;
@@ -244,7 +252,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             offset: [x + bar / 2.0 + travel, y + height / 2.0],
         };
         let first = self.placed.len();
-        self.node(used, then(at, centre), opacity, clock);
+        self.node(used, then(at, centre), opacity, seconds);
         for placed in &mut self.placed[first..] {
             placed.button = node.id.as_deref();
         }
