@@ -876,6 +876,8 @@ pub struct Engine<'a> {
     staged: usize,
     /// How many layers after the staged ones the title's start: the logo's come first.
     titled: usize,
+    /// Where the menu's layers start in the scene's layers, and how many the last step drew.
+    menu_layers: (usize, usize),
     /// Whether the title dialog opens on a return from a scenario, which skips `showLogo`.
     returned: bool,
     /// Where the last [`Engine::step`] spent its time.
@@ -1243,6 +1245,7 @@ impl<'a> Engine<'a> {
             effect: None,
             staged: 0,
             titled: 0,
+            menu_layers: (0, 0),
             returned: false,
             times: StepTimes::default(),
         })
@@ -1705,6 +1708,7 @@ impl<'a> Engine<'a> {
         }
         if let Some(menu) = &mut self.menu {
             let (shown, opens) = menu.draw(self.frame, time, pictures, &mut self.missing);
+            self.menu_layers = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
             if opens {
                 self.play(Audio::System(SystemSe::Focus), sink);
@@ -2404,6 +2408,10 @@ impl<'a> Engine<'a> {
             scene
                 .layers
                 .splice(from..from + title.layers.len(), title.layers_at(time));
+        }
+        if let Some(menu) = &self.menu {
+            let (from, count) = self.menu_layers;
+            scene.layers.splice(from..from + count, menu.layers_at(time));
         }
         scene.layers.splice(..self.staged, self.stage_layers(time));
         scene.effect = self.effect_at(time, prevprev);

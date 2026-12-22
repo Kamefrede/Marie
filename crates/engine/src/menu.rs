@@ -171,7 +171,10 @@ impl Menu {
         let Some(command) = Command::of(id) else {
             return ("off", 0.0);
         };
+        // The focus pulse runs from the SVG's build, not from the first drawn frame, which shows it whole (screens-8:
+        // frames 2168-2180 fit a phase 305 ms before frame 2167, which draws 1).
         let (name, since) = self.buttons.state(command, time, true);
+        let since = if self.opened == Some(time) { 0 } else { since };
         #[expect(
             clippy::cast_precision_loss,
             reason = "an animate's seconds, far below 2^24 us"
@@ -232,18 +235,21 @@ impl Menu {
         }
         let opens = !waiting && self.opened.is_none();
         if opens {
-            // The focus starts on the first tab stop, Save, and its pulse from this frame (screens-8, frame 2167).
-            let stops: Vec<Command> = dialog.tab_stops().filter_map(Command::of).collect();
-            self.buttons = Buttons::new(stops.iter().copied(), self.buttons.focus(), time);
             self.opened = Some(time);
         }
         self.resident = resident;
-        if self.opened.is_none() {
-            return (Vec::new(), false);
-        }
+        (self.layers_at(time), opens)
+    }
+
+    /// The menu's layers as they show at `time`, a time the last [`Menu::draw`]'s frame shows.
+    #[must_use]
+    pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
+        let (Some(dialog), Some(_)) = (&self.dialog, self.opened) else {
+            return Vec::new();
+        };
         let placed = dialog.resolve(|id| self.state(id, time));
         let alpha = self.alpha(time);
-        let layers = placed
+        placed
             .iter()
             .filter_map(|placed| {
                 let Paint::Picture(href) = placed.paint else {
@@ -258,7 +264,6 @@ impl Menu {
                     picture.clone(),
                 ))
             })
-            .collect();
-        (layers, opens)
+            .collect()
     }
 }
