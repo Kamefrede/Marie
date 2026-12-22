@@ -2325,10 +2325,9 @@ impl<'a> Engine<'a> {
             return Ok(());
         };
         if let Some(page) = page.take() {
-            let slots = FileScreen::page_slots(page);
-            let read = saves::slot::page(store, saves::slot::Kind::Save, slots.clone()).and_then(
-                |states| Ok((states, saves::slot::newest(store, saves::slot::Kind::Save)?)),
-            );
+            let (kind, slots) = FileScreen::page_slots(page);
+            let read = saves::slot::page(store, kind, slots.clone())
+                .and_then(|states| Ok((states, saves::slot::newest(store, kind)?)));
             let (states, newest) = read.unwrap_or_else(|error| {
                 self.run
                     .missing

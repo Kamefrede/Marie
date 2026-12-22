@@ -15,7 +15,13 @@ use crate::{Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/file/file.svg";
 pub const PER_PAGE: u32 = 6;
+/// The Save screen's pages: the story slots only.
 pub const PAGES: u32 = SLOTS / PER_PAGE;
+/// The Load screen's pages: the story slots, then the quick and the auto slots, a page each, as the PC's list of 60
+/// (files-8: `itemMax: 60`, quick base 48, auto base 54).
+pub const LOAD_PAGES: u32 = PAGES + 2;
+pub const QUICK_PAGE: u32 = PAGES;
+pub const AUTO_PAGE: u32 = PAGES + 1;
 /// The screen's open and close: one mask effect over the whole screen, 0.5 s, linear in time (screens-9, frames
 /// 3025-3033), through the title's masks, `center1` in and `center2` out.
 pub const MASK_MS: u32 = 500;
@@ -69,6 +75,8 @@ pub enum Target {
     Slot(u32),
     Prev,
     Next,
+    /// A page's button: its dot, or the quick or the auto page's tab.
+    Page(u32),
     Back,
 }
 
@@ -120,6 +128,7 @@ impl FileScreen {
         (0..PER_PAGE)
             .map(Target::Slot)
             .chain([Target::Prev, Target::Next, Target::Back])
+            .chain((0..LOAD_PAGES).map(Target::Page))
     }
 
     /// Reads [`SVG`]; true once it is read, false while it is still loading.
@@ -149,11 +158,33 @@ impl FileScreen {
         }
     }
 
-    /// The slot numbers of page `page`, from 1.
+    /// The pages `mode` turns through.
     #[must_use]
-    pub const fn page_slots(page: u32) -> std::ops::Range<u32> {
-        let page = page % PAGES;
-        page * PER_PAGE + 1..(page + 1) * PER_PAGE + 1
+    pub const fn pages(mode: Mode) -> u32 {
+        match mode {
+            Mode::Save => PAGES,
+            Mode::Load => LOAD_PAGES,
+        }
+    }
+
+    /// The kind and the slot numbers of page `page`, numbers from 1 within the kind.
+    #[must_use]
+    pub const fn page_slots(page: u32) -> (Kind, std::ops::Range<u32>) {
+        match page {
+            QUICK_PAGE => (Kind::Quick, 1..PER_PAGE + 1),
+            AUTO_PAGE => (Kind::Auto, 1..PER_PAGE + 1),
+            _ => (Kind::Save, page * PER_PAGE + 1..(page + 1) * PER_PAGE + 1),
+        }
+    }
+
+    /// Slot `index` of the page on show.
+    #[must_use]
+    pub const fn slot(&self, index: u32) -> Slot {
+        let (kind, numbers) = Self::page_slots(self.page);
+        Slot {
+            kind,
+            number: numbers.start + index,
+        }
     }
 
     /// Slot `index`'s offset from the template's place, in the page's units.
@@ -185,6 +216,7 @@ impl FileScreen {
         if let Some(index) = slot {
             return Some(Target::Slot(index));
         }
+        let pages = Self::pages(self.mode);
         self.dialog
             .as_ref()?
             .hits([0.0, 0.0], x, y)
@@ -192,7 +224,7 @@ impl FileScreen {
                 "pageprev_btn" => Some(Target::Prev),
                 "pagenext_btn" => Some(Target::Next),
                 "back_btn" => Some(Target::Back),
-                _ => None,
+                _ => page_of(id).filter(|page| *page < pages).map(Target::Page),
             })
     }
 
@@ -206,7 +238,7 @@ impl FileScreen {
         pictures: &mut impl Pictures,
     ) {
         self.free(pictures);
-        self.page = page % PAGES;
+        self.page = page % Self::pages(self.mode);
         self.slots = slots;
         self.buttons
             .set(time, Some(Target::Slot(0)), self.buttons.over());
@@ -250,15 +282,14 @@ impl FileScreen {
                 None => return (None, None),
             },
         };
+        let pages = Self::pages(self.mode);
         let command = match picked {
-            Target::Prev => return (None, Some((self.page + PAGES - 1) % PAGES)),
-            Target::Next => return (None, Some((self.page + 1) % PAGES)),
+            Target::Prev => return (None, Some((self.page + pages - 1) % pages)),
+            Target::Next => return (None, Some((self.page + 1) % pages)),
+            Target::Page(page) => return (None, Some(page)),
             Target::Back => Command::Back,
             Target::Slot(index) => {
-                let slot = Slot {
-                    kind: Kind::Save,
-                    number: self.page * PER_PAGE + index + 1,
-                };
+                let slot = self.slot(index);
                 let state = self.slots.get(index as usize).unwrap_or(&State::Empty);
                 match (self.mode, state) {
                     (Mode::Save, State::Empty) => Command::Save(slot),
@@ -342,8 +373,7 @@ impl FileScreen {
             Mode::Save => "save_chk",
             Mode::Load => "load_chk",
         };
-        let page = format!("page_{:02}_opt", self.page + 1);
-        if id == tab || id == page {
+        if id == tab || page_of(id) == Some(self.page) {
             return ("on", 0.0);
         }
         let target = match id {
@@ -498,8 +528,7 @@ impl FileScreen {
                 let [left, top, right, bottom] = place(template("item_thumbnl"), offset);
                 layers.push(thumbnail(*texture, [left, top, right, bottom]));
             }
-            let number = self.page * PER_PAGE + index + 1;
-            let newest = self.newest == Some(Slot::save(number));
+            let newest = self.newest == Some(self.slot(index));
             if filled
                 && newest
                 && let Some(found) = picture("./new.png")
@@ -570,7 +599,7 @@ impl FileScreen {
         };
         (0..PER_PAGE)
             .flat_map(|index| {
-                let number = self.page * PER_PAGE + index + 1;
+                let number = self.slot(index).number;
                 let second = match self.slots.get(index as usize) {
                     Some(State::Filled { time, .. }) => {
                         label("item_date", index, date(*time), DATE_SIZE)
@@ -587,6 +616,20 @@ impl FileScreen {
             })
             .flatten()
             .collect()
+    }
+}
+
+/// The page a page button `id` turns to: `page_01_opt` to `page_08_opt`, then `page_quick_opt` and `page_auto_opt`.
+fn page_of(id: &str) -> Option<u32> {
+    let name = id.strip_prefix("page_")?.strip_suffix("_opt")?;
+    match name {
+        "quick" => Some(QUICK_PAGE),
+        "auto" => Some(AUTO_PAGE),
+        _ => name
+            .parse::<u32>()
+            .ok()
+            .filter(|page| (1..=PAGES).contains(page))
+            .map(|page| page - 1),
     }
 }
 
@@ -712,6 +755,8 @@ mod tests {
         <ui:button tabstop='' id='pagenext_btn' x='1214' y='380' width='42' height='62' off='#n'/>
         <ui:button tabstop='' id='pageprev_btn' x='25' y='380' width='42' height='62' off='#p'/>
         <ui:button tabstop='' id='back_btn' x='944' y='673' width='284' height='47' off='#b'/>
+        <ui:button id='page_quick_opt' tabstop='' x='4' y='673' width='214' height='47' on='#q'/>
+        <ui:button id='page_auto_opt' tabstop='' x='224' y='673' width='214' height='47' on='#a'/>
         </g></svg>";
 
     /// The file and a one-tile picture for every href; uploads count up and frees are kept.
@@ -849,7 +894,67 @@ mod tests {
         file.input(1, Input::Tap { x, y });
         assert_eq!(file.picked, Some((Command::Back, 1)));
         file.show(2, 7, Vec::new(), &mut Svg::default());
-        assert_eq!(FileScreen::page_slots(file.page), 43..49);
+        assert_eq!(FileScreen::page_slots(file.page), (Kind::Save, 43..49));
+    }
+
+    /// Load turns through ten pages, the quick and the auto slots last (files-8: 60 slots, quick 48-53, auto 54-59);
+    /// Save through eight. The quick and auto tabs take a tap in Load only.
+    #[test]
+    fn load_has_the_quick_and_auto_pages_and_save_has_not() {
+        let quick = px_centre(4.0, 673.0, 214.0, 47.0);
+        let auto = px_centre(224.0, 673.0, 214.0, 47.0);
+        let mut save = screen(Mode::Save);
+        assert_eq!(save.input(1, Input::PagePrev).1, Some(PAGES - 1));
+        assert_eq!(
+            save.input(
+                1,
+                Input::Tap {
+                    x: quick.0,
+                    y: quick.1
+                }
+            )
+            .1,
+            None
+        );
+        let mut load = screen(Mode::Load);
+        assert_eq!(load.input(1, Input::PagePrev).1, Some(AUTO_PAGE));
+        assert_eq!(
+            load.input(
+                1,
+                Input::Tap {
+                    x: quick.0,
+                    y: quick.1
+                }
+            )
+            .1,
+            Some(QUICK_PAGE)
+        );
+        assert_eq!(
+            load.input(
+                1,
+                Input::Tap {
+                    x: auto.0,
+                    y: auto.1
+                }
+            )
+            .1,
+            Some(AUTO_PAGE)
+        );
+        load.show(
+            2,
+            AUTO_PAGE,
+            vec![State::Empty, filled()],
+            &mut Svg::default(),
+        );
+        assert_eq!(load.input(3, Input::PageNext).1, Some(0));
+        load.input(3, Input::Forward);
+        load.input(4, Input::Confirm);
+        let auto_2 = Slot {
+            kind: Kind::Auto,
+            number: 2,
+        };
+        assert_eq!(load.picked, Some((Command::Load(auto_2), 4)));
+        assert_eq!(FileScreen::page_slots(QUICK_PAGE), (Kind::Quick, 1..7));
     }
 
     /// The PC's cursor alphas at 172 and 439 ms into the pulse (screens-9, frames 2133 and 2140).
