@@ -21,7 +21,7 @@ not what the value does, unless the column says so.
 | 7 | `layer mask-src` | 3 | `0x659519`, `0x659827`, `0x659b23` | counted, the layer fades evenly | an even fade where the PC masks | 86 |
 | 8 | `layer accel=1` | 48 of 221 `accel` (173 are `-1`) | `0x6577b9`, `0x65d9ca` | fixed (script-fixes-2): easeInSine, the transition the accel reader `0x6577b0` maps 1 to (id 0x1f in the name table `0x51cbf0`) | none now | 87 |
 | 9 | `se loop=true` | 1 | `0x6264e5` in the play call `0x6264c0` the `<se>` handler uses | silently ignored | an effect plays once where the PC loops it | 88 |
-| 10 | `layerwait id` / `parent` | 6 / 1 | `0x65a115`, `0x65a18e` (dispatch `0x6591a5`) | ignored: waits for every running tween | the script resumes later than the PC | 89 |
+| 10 | `layerwait id` / `parent` | 6 / 1 | `0x65a160` (dispatch `0x6591a5`): finds `id` in `parent`'s container (`0x658a30`), none: no wait; else sleeps to that layer's last tween end (`0x65b920`) | fixed (script-fixes-22): waits for that story layer alone, not at all when none has the id | none now | 89 |
 | 11 | `scene caption` | 13 | `0x64cef4`, then `0x648730`, which opens `scene.dat` (`0x76891c`) | whole tag counted, not taken | unknown: `scene.dat` suggests the Extra scene list | 90 |
 | 12 | tag `imgblk` | 1 | dispatch `0x64bdfb` | counted, not taken | unknown | 13 |
 | 13 | `char src`, `char position` | 1 | `0x65e55b`, `0x65e16c` | the tag is counted ("char without na or ex") | one character not shown | 91 |
@@ -107,5 +107,4 @@ switch read (`0x64af30`) unless marked.
 | `out_debug` | 998 | 503 | 478 | - | none (debug output) | - |
 | system screens: messages 102, 103, 108, 109, 210, 500, 32768-32772; natives `System_TakeScreen` 10, `System_ChangeScreen` 5, `System_Await` 3, `FrameLayer_GetItem` 3, `FrameLayer_SetVisible` 3, `toaddr` 2 | 1-11 each | 1-5 | 0 | 500 sent with `a3` 0-5 from `main`; 32768+ with a screen handle | title, save/load and Extra screens; none in a story label | 14, 97 |
 
-Not counted by the natives, so not in the sweep: attributes marie reads past without counting (`cg wipe`, `se loop`,
-`layerwait id`); the static table above has them.
+Not counted by the natives, so not in the sweep: attributes marie reads past without counting (`cg wipe`, `se loop`); the static table above has them.

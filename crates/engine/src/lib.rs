@@ -1419,8 +1419,8 @@ impl<'a> Engine<'a> {
             && let Some(stop) = self.stopped.take()
         {
             self.settle(&stop)?;
-            if let Stop::Wait(wait) = stop {
-                self.rest = Some(wait);
+            if let Stop::Wait(wait) = &stop {
+                self.rest = Some(wait.clone());
             }
             // The title dialog restarts the script at the scenario, whose first page no message wait precedes. The
             // lookahead runs as the logo starts, so the scenario's first pictures load during it.
@@ -1555,6 +1555,15 @@ impl<'a> Engine<'a> {
     /// Sets when the script resumes after `stop`, once every command it issued is applied.
     fn settle(&mut self, stop: &Stop<Wait>) -> Result<(), String> {
         match *stop {
+            Stop::Wait(Wait::Layer { ref parent, ref id }) => {
+                let end = self
+                    .stories
+                    .get(&(id.clone(), parent.clone()))
+                    .map(Story::end);
+                self.resume_at = Some(end.map_or(self.frame + 1, |end| {
+                    first_frame_at(end).max(self.frame + 1)
+                }));
+            }
             Stop::Wait(Wait::Transition) => {
                 let end = self.changes[self.run_changes..]
                     .last()
@@ -1982,7 +1991,12 @@ impl<'a> Engine<'a> {
             commands.append(&mut natives.commands);
             match stop {
                 Stop::Wait(
-                    Wait::Transition | Wait::Layers | Wait::Movie | Wait::Effect | Wait::Time(_),
+                    Wait::Transition
+                    | Wait::Layers
+                    | Wait::Layer { .. }
+                    | Wait::Movie
+                    | Wait::Effect
+                    | Wait::Time(_),
                 ) => {}
                 Stop::Wait(Wait::Key) if messages + 1 < LOOKAHEAD_MESSAGES => messages += 1,
                 Stop::Wait(Wait::Unanswered) => {

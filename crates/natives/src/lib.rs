@@ -99,13 +99,24 @@ fn text_style(code: u32, rest: &[u32]) -> Command {
     }
 }
 
+/// `<layerwait>`: with an `id`, for that layer alone (`0x65a160`).
+fn layer_wait(attrs: &[(&str, &str)]) -> Wait {
+    let Some(id) = tag::attr(attrs, "id").filter(|id| !id.is_empty()) else {
+        return Wait::Layers;
+    };
+    Wait::Layer {
+        parent: tag::attr(attrs, "parent").map(str::to_owned),
+        id: id.to_owned(),
+    }
+}
+
 fn align_flags(position: u32) -> Option<u8> {
     const FLAGS: [u8; 10] = [0x00, 0x10, 0x20, 0x01, 0x11, 0x21, 0x02, 0x12, 0x00, 0x22];
     FLAGS.get(usize::try_from(position).ok()?).copied()
 }
 
 /// What the VM waits for when a native yields.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wait {
     /// The reader's advance.
     Key,
@@ -121,6 +132,10 @@ pub enum Wait {
     Transition,
     /// `<layerwait>`: until every running layer and character tween ends.
     Layers,
+    /// `<layerwait id>`: until story layer `id` under `parent` ends its tweens; at once when no such layer stands. The PC
+    /// (`0x65a160`) finds the layer by name in `parent`'s container (`0x658a30`) and sleeps to its last tween's end
+    /// (`0x65b920`), none of the others'.
+    Layer { parent: Option<String>, id: String },
     /// `main@title`'s message 157, just before the `System_GetResult` a scenario's end resumes at.
     TitlePoint,
     /// `MALIE_END`'s message 1000: the scenario is over and the script continues at the title point.
@@ -595,7 +610,7 @@ impl<'a> Natives<'a> {
                 ms: attr("time").map_or(0, tag::seconds),
             }),
             "layerwait" if attr("type") == Some("movie") => return Some(Wait::Movie),
-            "layerwait" => return Some(Wait::Layers),
+            "layerwait" => return Some(layer_wait(&attrs)),
             "movie" => return self.movie(attr("src").unwrap_or_default(), sink),
             "charclear" => self.commands.push(Command::CharClear {
                 name: attr("na")

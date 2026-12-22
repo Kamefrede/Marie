@@ -409,3 +409,40 @@ fn a_layer_char_src_draws_the_character_and_keeps_its_dress() {
     assert_eq!(engine.missing, []);
     assert_eq!(textures(&after), [(SMILE, 70.0, 1.0), (FROWN, 10.0, 1.0)]);
 }
+
+/// `<layerwait id>` holds the script only until that layer's tweens end (`0x65a160`: the PC sleeps to the named layer's
+/// last tween, `0x65b920`), and not at all when no layer has that id; a bare `<layerwait>` still waits for every layer.
+#[test]
+fn a_layerwait_id_waits_for_that_layer_alone() {
+    let resume = |wait: &str| {
+        let exec = exec(&[
+            "<layer id='1' src='p' opacity='0'>",
+            "<layer id='1' opacity='1' time='300ms'>",
+            "<layer id='2' src='p' opacity='0'>",
+            "<layer id='2' opacity='1' time='1'>",
+            wait,
+            TAGS[4],
+        ]);
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        let mut tags = Tags::default();
+        while tags.0.len() < 6 {
+            engine.step(&mut tags, &mut Fixed).unwrap();
+            assert!(engine.frame < 100, "{wait} never resumed");
+        }
+        engine.frame
+    };
+    let all = resume("<layerwait>");
+    assert_eq!(resume("<layerwait id='2'>"), all);
+    assert_eq!(
+        resume("<layerwait id='1'>"),
+        all - 21,
+        "300 ms is 21 frames before 1 s"
+    );
+    let none = resume("<wait time='0'>");
+    assert_eq!(resume("<layerwait id='3'>"), none, "no layer 3: no wait");
+    assert_eq!(
+        resume("<layerwait parent='cutin' id='1'>"),
+        none,
+        "layer 1 is not cutin's"
+    );
+}

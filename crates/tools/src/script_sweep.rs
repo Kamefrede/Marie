@@ -55,8 +55,8 @@ struct EffectClock {
 }
 
 impl EffectClock {
-    fn wait(&mut self, wait: Wait) {
-        match wait {
+    fn wait(&mut self, wait: &Wait) {
+        match *wait {
             Wait::Time(ms) => {
                 self.loose += u64::from(ms);
                 self.strict += u64::from(ms);
@@ -213,7 +213,7 @@ fn step(
         }
     }
     if let Ok(Stop::Wait(wait)) = &stop {
-        clock.wait(*wait);
+        clock.wait(wait);
     }
     match stop {
         Ok(
@@ -223,6 +223,7 @@ fn step(
                 | Wait::Time(_)
                 | Wait::Transition
                 | Wait::Layers
+                | Wait::Layer { .. }
                 | Wait::TitlePoint
                 | Wait::Effect,
             ),
@@ -552,8 +553,8 @@ mod tests {
         let mut clock = EffectClock::default();
         assert_eq!(clock.take(&effect(300)), None, "nothing sounds yet");
         assert_eq!(clock.take(&effect(300)), Some([BREAK_MS; 2]));
-        clock.wait(Wait::Time(100));
-        clock.wait(Wait::Transition);
+        clock.wait(&Wait::Time(100));
+        clock.wait(&Wait::Transition);
         assert_eq!(clock.take(&effect(300)), Some([100, 100 + BREAK_MS]));
         assert_eq!(clock.take(&effect(0)), None, "<se> sets nothing aside");
         assert_eq!(clock.take(&Command::SeStop { ms: 0 }), None);
