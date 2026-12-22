@@ -158,6 +158,8 @@ pub enum Command {
         ms: u32,
         /// `msg-hide` (default true): the message window hides before the transition, which waits for the hide's fade.
         hide: bool,
+        /// `wipe='shade'`: the old screen blurs as it fades (`0x64e650`); `mask` is then unused.
+        shade: bool,
     },
     /// `<layerclear>`: the story layer `id` under `parent` goes, or without an `id` every story layer under `parent`.
     /// The PC's handler (`0x6586e0`) works in the container `parent` names (`0x51a750`: `back`, `chara`, `cutin`,
@@ -600,6 +602,7 @@ impl<'a> Natives<'a> {
                     hide: attr("msg-hide").is_none_or(|hide| {
                         hide.trim().is_empty() || hide.eq_ignore_ascii_case("true")
                     }),
+                    shade: attr("wipe") == Some("shade"),
                 });
                 return Some(Wait::Transition);
             }

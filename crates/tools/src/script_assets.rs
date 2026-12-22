@@ -316,6 +316,7 @@ mod tests {
             mask: Some("none".to_owned()),
             ms: 0,
             hide: false,
+            shade: false,
         };
         assert_eq!(resolve(&files, &cg("sky")), [Ok(()), Err(Gap::NoFile)]);
         assert_eq!(

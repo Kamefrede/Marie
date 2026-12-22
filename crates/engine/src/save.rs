@@ -33,6 +33,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
                 mask: None,
                 ms: 0,
                 hide: false,
+                shade: false,
             }
         }
         Command::LayerClear {

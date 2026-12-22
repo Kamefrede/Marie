@@ -52,9 +52,11 @@ const GLOBAL: u32 = 3;
 const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
 /// Its own slot, as an `<ef>` can still run when a `<cg>` captures the old picture.
 const EFFECT_SLOT: CaptureSlot = CaptureSlot(1);
+/// A `shade`'s second slot: its blur steps ping-pong between the overlap's slot and this one.
+const SHADE_SLOT: CaptureSlot = CaptureSlot(2);
 /// The first of the characters' crossfade slots, one per character changing at once.
-const CROSSFADE_SLOTS: u8 = 2;
-/// The capture slots a platform makes at start: the overlap's, the effect's and one masked change's two.
+const CROSSFADE_SLOTS: u8 = 3;
+/// The capture slots a platform makes at start: the overlap's, the effect's, the shade's and one masked change's two.
 ///
 /// Chapter 1's first 15,146 frames hold no crossfade slot (script-fixes-33); a frame needing more makes it on use.
 pub const CAPTURE_SLOTS: u8 = CROSSFADE_SLOTS + 2;
@@ -3592,14 +3594,15 @@ impl<'a> Engine<'a> {
         sink: &mut impl Sink,
         pictures: &mut impl Pictures,
     ) -> bool {
-        let (src, mask, ms, hide) = match command {
+        let (src, mask, ms, hide, shade) = match command {
             Command::Cg {
                 src,
                 mask,
                 ms,
                 hide,
-            } => (src, mask.as_deref(), *ms, *hide),
-            Command::Movie { src } => (src, None, 0, false),
+                shade,
+            } => (src, mask.as_deref().filter(|_| !shade), *ms, *hide, *shade),
+            Command::Movie { src } => (src, None, 0, false, false),
             _ => return true,
         };
         let hide = hide && self.restoring == 0;
@@ -3628,8 +3631,14 @@ impl<'a> Engine<'a> {
             time
         };
         let duration = Micros::from(ms) * 1000;
-        self.scene
-            .begin_overlap(frame_time(self.frame), start, duration, OVERLAP_SLOT, mask);
+        let captured = frame_time(self.frame);
+        if shade {
+            self.scene
+                .begin_shade(captured, start, duration, OVERLAP_SLOT, SHADE_SLOT);
+        } else {
+            self.scene
+                .begin_overlap(captured, start, duration, OVERLAP_SLOT, mask);
+        }
         if let Some(layer) = back.flat_mut() {
             layer.start_movie(time);
         }

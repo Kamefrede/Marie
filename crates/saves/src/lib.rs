@@ -216,6 +216,8 @@ impl Writer {
                 mask,
                 ms,
                 hide,
+                // A standing `<cg>` holds no transition (`engine::save::stand`), so a save never holds a shade.
+                shade: _,
             } => {
                 self.0.push(0);
                 self.str(src);
@@ -461,6 +463,7 @@ impl<'a> Reader<'a> {
                 mask: self.option(Self::str)?,
                 ms: self.u32()?,
                 hide: self.flag()?,
+                shade: false,
             },
             1 => Command::Layer {
                 parent: self.option(Self::str)?,

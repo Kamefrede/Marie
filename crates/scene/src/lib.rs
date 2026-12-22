@@ -409,6 +409,9 @@ pub struct Overlap {
     pub mask: Option<Mask>,
     pub progress: Tween,
     pub old: Vec<Layer>,
+    /// `shade`: the capture blurs once each 60 Hz step from `captured`, ping-ponging between `slot` and this slot, and
+    /// shows evenly faded, unmasked (research/scoreboard row 85).
+    pub blur: Option<CaptureSlot>,
 }
 
 /// An `<ef>` effect: the display, captured into `slot` on the frame at `start`, drawn by `layers` over everything else.
@@ -455,7 +458,23 @@ impl Scene {
                 ease: Ease::Linear,
             },
             old: core::mem::take(&mut self.layers),
+            blur: None,
         });
+    }
+
+    /// Schedules a `shade`: an even overlap whose capture blurs each 60 Hz step, between `slot` and `blur`.
+    pub fn begin_shade(
+        &mut self,
+        captured: Micros,
+        start: Micros,
+        duration: Micros,
+        slot: CaptureSlot,
+        blur: CaptureSlot,
+    ) {
+        self.begin_overlap(captured, start, duration, slot, None);
+        if let Some(overlap) = &mut self.overlap {
+            overlap.blur = Some(blur);
+        }
     }
 
     /// Each drawn movie's texture with its clock at `time`, the time since its start, and whether it plays once. A
@@ -493,13 +512,15 @@ impl Scene {
     /// without drawing it, but not this one. A crossfade's slot is filled again on every frame, so it does not count.
     #[must_use]
     pub fn captures(&self, time: Micros) -> bool {
-        self.overlap
+        self.overlap.as_ref().is_some_and(|overlap| {
+            overlap.captured == time
+                || (overlap.blur.is_some()
+                    && time > overlap.captured
+                    && time < overlap.progress.start + overlap.progress.duration)
+        }) || self
+            .effect
             .as_ref()
-            .is_some_and(|overlap| overlap.captured == time)
-            || self
-                .effect
-                .as_ref()
-                .is_some_and(|effect| effect.start == time)
+            .is_some_and(|effect| effect.start == time)
     }
 
     /// The draw list for frame time `time`.
@@ -638,15 +659,15 @@ impl Scene {
             passes.len(),
             &mut marks,
         );
+        let mut shown_slot = overlap.slot;
+        if let Some(blur) = overlap.blur {
+            let (blurs, last) = shade_passes(overlap.captured, time, [overlap.slot, blur]);
+            passes.extend(blurs);
+            shown_slot = last;
+        }
         let progress = overlap.progress.at(time);
         let old = |program, blend, alpha| {
-            picture_area(
-                Source::Capture(overlap.slot),
-                AREA_UV,
-                program,
-                blend,
-                alpha,
-            )
+            picture_area(Source::Capture(shown_slot), AREA_UV, program, blend, alpha)
         };
         match overlap.mask {
             Some(_) => {
@@ -674,6 +695,58 @@ impl Scene {
         passes.push(display);
         (DrawList { passes }, marks)
     }
+}
+
+/// A shade's blur step period: the PC steps once a frame, and at 60 Hz that is this.
+const SHADE_STEP: Micros = 1_000_000 / 60;
+/// Half the distance between a blur step's two taps on a diagonal, in PC pixels along each axis.
+const SHADE_TAP: f32 = 0.75;
+
+/// The blur steps a shade takes since `captured` by `time`, rounded to whole steps.
+const fn shade_steps(captured: Micros, time: Micros) -> u64 {
+    (time.saturating_sub(captured) + SHADE_STEP / 2) / SHADE_STEP
+}
+
+/// The passes that take a shade's capture from its steps one frame before `time` to its steps at `time`, and the slot
+/// holding the last. Step `n` reads `slots[(n - 1) % 2]` and writes the other. The PC's step (`0x545ed0`) draws the
+/// source through two taps on one diagonal at half each, then the other diagonal's two over it at 0x40 of 255; that
+/// sum is `3/8` of each first tap and `1/8` of each second, one quad a tap summed into black.
+fn shade_passes(
+    captured: Micros,
+    time: Micros,
+    slots: [CaptureSlot; 2],
+) -> (Vec<Pass>, CaptureSlot) {
+    let frame = 1_000_000 / 30;
+    let done = shade_steps(captured, time.saturating_sub(frame).max(captured));
+    let due = shade_steps(captured, time);
+    let slot = |step: u64| slots[usize::from(step % 2 == 1)];
+    let along = SHADE_TAP * to_f32(WIDTH as u64) / PC_SIZE[0];
+    let [du, dv] = [along / to_f32(WIDTH as u64), along / to_f32(HEIGHT as u64)];
+    let taps = [
+        ([du, dv], 0.375),
+        ([-du, -dv], 0.375),
+        ([du, -dv], 0.125),
+        ([-du, dv], 0.125),
+    ];
+    let passes = (done + 1..=due)
+        .map(|step| Pass {
+            target: Target::Capture(slot(step)),
+            clear: [0, 0, 0, 255],
+            quads: taps
+                .iter()
+                .map(|&([u, v], weight)| Quad {
+                    source: Source::Capture(slot(step - 1)),
+                    uv: [u, v, 1.0 + u, 1.0 + v],
+                    corners: rect(0.0, 0.0, to_f32(WIDTH as u64), to_f32(HEIGHT as u64)),
+                    colour: [weight, weight, weight, 1.0],
+                    program: Program::Texture,
+                    blend: Blend::Sum,
+                    pc_texels: None,
+                })
+                .collect(),
+        })
+        .collect();
+    (passes, slot(due))
 }
 
 /// A quad over the picture area, sampling `uv` of `source`.
