@@ -360,7 +360,8 @@ impl<'a> Natives<'a> {
                     mask: attr("mask")
                         .filter(|mask| !mask.is_empty())
                         .map(str::to_owned),
-                    ms: attr("time").map_or(CG_DEFAULT_MS, tag::millis),
+                    // The `<cg>` time reader (`0x64e610`) goes through the seconds reader `<wait>` uses (`0x655dd0`).
+                    ms: attr("time").map_or(CG_DEFAULT_MS, tag::seconds),
                     hide: attr("msg-hide").is_none_or(|hide| hide.trim() != "0"),
                 });
                 return Some(Wait::Transition);
@@ -612,7 +613,8 @@ impl<'a> Natives<'a> {
             center: tag::attr(attrs, "center").and_then(tag::point),
             scale: number("scale"),
             opacity: number("opacity"),
-            ms: tag::attr(attrs, "time").map_or(0, tag::millis),
+            // The layer handler reads `time` through the seconds reader `<wait>` uses (`0x655dd0` at `0x659a43`).
+            ms: tag::attr(attrs, "time").map_or(0, tag::seconds),
             ease_out,
         });
     }

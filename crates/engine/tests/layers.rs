@@ -188,6 +188,25 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     );
 }
 
+/// A bare `<layer time>` is in seconds, as `<wait time>`: `<layerwait>` holds the script as long after `0.3` as after
+/// `300ms` (160 of the script's 1,386 layer `time` strings carry no unit).
+#[test]
+fn a_layer_time_without_a_unit_is_in_seconds() {
+    let resumes = ["300ms", "0.3", "1"].map(|time| {
+        let fade = format!("<layer id='1' opacity='1' time='{time}'>");
+        let exec = exec(&[TAGS[1], &fade, TAGS[3], TAGS[4]]);
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        let mut tags = Tags::default();
+        while tags.0.len() < 4 {
+            engine.step(&mut tags, &mut Fixed).unwrap();
+            assert!(engine.frame < 100, "time='{time}' never resumed");
+        }
+        engine.frame
+    });
+    assert_eq!(resumes[0], resumes[1]);
+    assert_eq!(resumes[2], resumes[0] + 21, "1 s is 21 frames after 300 ms");
+}
+
 /// A change during a running one ends the running one first: its new picture is the old one at full alpha, even an
 /// entrance that has not started showing (`OL3D`'s start calls its finish, `0x51ef80`).
 #[test]

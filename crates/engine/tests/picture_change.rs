@@ -161,6 +161,18 @@ fn a_cg_without_a_time_lasts_one_second_as_on_the_pc() {
     assert_eq!(engine.changes[0].end, 1_000_000);
 }
 
+/// A bare `<cg time>` is in seconds, as `<wait time>`: `0.5` lasts as long as `500ms` (3 of the script's 1,799 `time`
+/// strings: 0.2, 0.3, 0.5).
+#[test]
+fn a_cg_time_without_a_unit_is_in_seconds() {
+    for time in ["0.5", "500ms"] {
+        let exec = exec_with(&format!("<cg src='pic' mask='m' time='{time}'>"));
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        engine.step(&mut Tags::default(), &mut NoMasks).unwrap();
+        assert_eq!(engine.changes[0].end, 500_000, "time='{time}'");
+    }
+}
+
 /// Pictures whose masks fail to read.
 struct NoMasks;
 

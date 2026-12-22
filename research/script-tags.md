@@ -25,7 +25,8 @@ not what the value does, unless the column says so.
 | 11 | `scene caption` | 13 | `0x64cef4`, then `0x648730`, which opens `scene.dat` (`0x76891c`) | whole tag counted, not taken | unknown: `scene.dat` suggests the Extra scene list | 90 |
 | 12 | tag `imgblk` | 1 | dispatch `0x64bdfb` | counted, not taken | unknown | 13 |
 | 13 | `char src`, `char position` | 1 | `0x65e55b`, `0x65e16c` | the tag is counted ("char without na or ex") | one character not shown | 91 |
-| 14 | `sound loop=true` | 3 | `0x6264e5` | counted | none: marie loops every track as the PC (row 44) | - |
+| 14 | `cg time`, `layer time` without a unit (`0.5`, `1`, `100`) | 3, 160 | `0x64e63e`, `0x659a43`: the seconds reader `0x655dd0` | fixed (script-fixes): read as seconds; was ms, so `0.5` read as 0 | none now | 84 |
+| 15 | `sound loop=true` | 3 | `0x6264e5` | counted | none: marie loops every track as the PC (row 44) | - |
 
 Same on both sides: `layer` misspellings `acel` 2, `canter` 1, `oapcity` 1, `opacoty` 1, `opacty` 1, `scle` 1, and `sound
 fadetime` 1 are absent from the exe, so the PC ignores them; marie counts them and ignores them too.
