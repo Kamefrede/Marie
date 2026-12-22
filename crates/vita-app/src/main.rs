@@ -9,8 +9,8 @@
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
 //! it when both are there; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
 //! frame and channel that starved.
-//! `global.dat`, when present, is a PC global save (`tools global-save --g-pro`): with `g_pro` set the title waits for
-//! a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
+//! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
+//! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
 //! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended. `shots.txt`,
 //! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
@@ -1434,17 +1434,17 @@ mod vita {
         }
     }
 
-    /// Whether `global.dat` (a PC global save, `tools global-save --g-pro`) has the prologue seen.
-    fn g_pro() -> Result<bool, String> {
+    /// Loads `global.dat` (a PC global save) into the script's globals; a first boot has none.
+    fn load_global(engine: &mut Engine) -> Result<(), String> {
         let path = format!("{DIR}/global.dat");
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(format!("{path}: {error}")),
         };
-        let value =
-            format::global::value(&bytes, "g_pro").map_err(|error| format!("{path}: {error}"))?;
-        Ok(value.is_some_and(|value| value != 0))
+        engine
+            .load_global(&bytes)
+            .map_err(|error| format!("{path}: {error}"))
     }
 
     /// Writes `frame`'s `frames.csv` row. `phases` holds the frame thread's step, text, typeset, upload and submit
@@ -1562,7 +1562,7 @@ mod vita {
         loader: &mut Loader,
     ) -> Result<Engine<'a>, String> {
         let mut engine = Engine::new(exec, Vec::new(), white)?;
-        engine.g_pro = g_pro()?;
+        load_global(&mut engine)?;
         if plays(player)? {
             engine.mode = engine::Mode::Play;
         }

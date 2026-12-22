@@ -16,8 +16,6 @@ const SCALE: f32 = 960.0 / 1024.0;
 const TOP: f32 = 2.0;
 /// The root group's `scale(0.8)` over the 1280x720 art.
 const ART_SCALE: f32 = 0.8;
-/// Extra opens once a route is cleared; Marie reads no route-clear flag yet, so it stays disabled.
-const G_EX: bool = false;
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
 
@@ -167,13 +165,16 @@ pub struct TitleScreen {
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
+    /// The script's `g_ex` as the title opened: Extra is enabled once a route is cleared.
+    g_ex: bool,
 }
 
 impl TitleScreen {
     /// The title as `onComplete` leaves it: New Game focused.
     #[must_use]
-    pub const fn new(frame: u64) -> Self {
+    pub const fn new(frame: u64, g_ex: bool) -> Self {
         Self {
+            g_ex,
             screen: None,
             focus: title::FOCUSED,
             over: None,
@@ -259,9 +260,9 @@ impl TitleScreen {
 
     /// The enabled button at display point `x`, `y`, mapped back to the 1280x720 space `title.nut` lays out in.
     #[must_use]
-    pub fn at(x: f32, y: f32) -> Option<Button> {
+    pub fn at(&self, x: f32, y: f32) -> Option<Button> {
         let to_title = |value: f32| value / SCALE / ART_SCALE;
-        title::hit(to_title(x), to_title(y - TOP), G_EX)
+        title::hit(to_title(x), to_title(y - TOP), self.g_ex)
     }
 
     /// The enabled button one place from the focus in `title.nut`'s order, held at either end (**assumed**:
@@ -270,7 +271,7 @@ impl TitleScreen {
     pub fn step_focus(&self, forward: bool) -> Button {
         let enabled: Vec<Button> = BUTTONS
             .into_iter()
-            .filter(|button| button.enabled(G_EX))
+            .filter(|button| button.enabled(self.g_ex))
             .collect();
         let at = enabled
             .iter()

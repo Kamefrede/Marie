@@ -237,6 +237,23 @@ impl<'a> Vm<'a> {
         self.store(address, value)
     }
 
+    /// Writes `bytes` into variable memory from `address`, as the global save's load does.
+    ///
+    /// # Errors
+    /// When the bytes run past variable memory.
+    pub fn set_memory(&mut self, address: u32, bytes: &[u8]) -> Result<(), Error> {
+        let at = address as usize;
+        let target = self
+            .memory
+            .get_mut(at..at + bytes.len())
+            .ok_or(Error::Memory {
+                ip: self.ip,
+                address,
+            })?;
+        target.copy_from_slice(bytes);
+        Ok(())
+    }
+
     /// Runs until a native waits, the run ends, or `budget` instructions have run.
     ///
     /// # Errors

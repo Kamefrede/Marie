@@ -10,8 +10,8 @@
 //! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
 //! takes the first enabled option, a picks file its option indices in order. With `--choices`, a title waiting for a
 //! press gets the player's confirm on New Game, so a sweep from first boot runs on past the prologue's title return.
-//! `--global <save>` reads a PC global save (`tools global-save`); with `g_pro` set the title waits for a press instead
-//! of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
+//! `--global <save>` loads a PC global save (`tools global-save`, or the PC's own) into the script's global variables;
+//! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
 //! `hover <x> <y>` or `tap <x> <y>` in display pixels. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
@@ -1052,7 +1052,10 @@ fn start<'a>(
         engine.mode = engine::Mode::Play;
     }
     if let Some(save) = &options.global {
-        engine.g_pro = g_pro(save)?;
+        let bytes = fs::read(save).map_err(|error| format!("{}: {error}", save.display()))?;
+        engine
+            .load_global(&bytes)
+            .map_err(|error| format!("{}: {error}", save.display()))?;
     }
     if let Some(label) = &options.label {
         if !exec.labels.iter().any(|known| known.name == *label) {
@@ -1478,13 +1481,6 @@ impl Options {
             render_wgpu::Grid::Display
         }
     }
-}
-
-fn g_pro(save: &Path) -> Result<bool, String> {
-    let bytes = fs::read(save).map_err(|error| format!("{}: {error}", save.display()))?;
-    let value = format::global::value(&bytes, "g_pro")
-        .map_err(|error| format!("{}: {error}", save.display()))?;
-    Ok(value.is_some_and(|value| value != 0))
 }
 
 fn parse_inputs(path: &str) -> Result<Vec<(u64, Input)>, String> {

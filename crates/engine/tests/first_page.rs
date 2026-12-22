@@ -62,6 +62,7 @@ fn exec() -> Exec {
             name: "f".into(),
             class: 0,
             address: 0,
+            size: 4,
             convention: 0,
         }],
         memory_size: 16,

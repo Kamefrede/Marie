@@ -16,6 +16,21 @@ const GET_RESULT: u8 = 2;
 /// The script variables `title.nut` and the prologue set.
 const F: u32 = 0;
 const G_PRO: u32 = 4;
+const G_EX: u32 = 8;
+/// A global save of one record, `g_pro` = 1.
+const PROLOGUE_SEEN: [u8; 28] = [
+    1, 0, 0, 0, // one record
+    12, 0, 0, 0x80, b'g', 0, b'_', 0, b'p', 0, b'r', 0, b'o', 0, 0, 0, // "g_pro\0" in UTF-16
+    4, 0, 0, 0, 1, 0, 0, 0, // g_pro = 1
+];
+/// A global save with `g_pro` = 1, then `g_ex` = 1.
+const ROUTE_CLEARED: [u8; 50] = [
+    2, 0, 0, 0, // two records
+    12, 0, 0, 0x80, b'g', 0, b'_', 0, b'p', 0, b'r', 0, b'o', 0, 0, 0, // "g_pro\0"
+    4, 0, 0, 0, 1, 0, 0, 0, // g_pro = 1
+    10, 0, 0, 0x80, b'g', 0, b'_', 0, b'e', 0, b'x', 0, 0, 0, // "g_ex\0"
+    4, 0, 0, 0, 1, 0, 0, 0, // g_ex = 1
+];
 
 /// A frame, then New Game's button: its focus shows the normal art and a blinking glow.
 const SVG: &str = "<svg width='640px' height='360px'>
@@ -169,10 +184,11 @@ fn exec() -> Exec {
     call(&mut code, SEND_MESSAGE, &[0, 224, 0, 9]);
     call(&mut code, SEND_MESSAGE, &[0, 221]);
     code.push(0x05);
-    let variable = |name: &str, address: u32| Variable {
+    let variable = |name: &str, class: u32, address: u32| Variable {
         name: name.into(),
-        class: 0,
+        class,
         address,
+        size: 4,
         convention: 0,
     };
     let function = |name: &str, id: u8| Function {
@@ -181,7 +197,11 @@ fn exec() -> Exec {
         offset: 0,
     };
     Exec {
-        variables: vec![variable("f", F), variable("g_pro", G_PRO)],
+        variables: vec![
+            variable("f", 0, F),
+            variable("g_pro", 3, G_PRO),
+            variable("g_ex", 3, G_EX),
+        ],
         memory_size: 16,
         functions: vec![
             function("MalieSystem_OpenDialog", OPEN_DIALOG),
@@ -235,7 +255,7 @@ fn past_logo(engine: &mut Engine<'_>) {
 fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.g_pro = true;
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
     past_logo(&mut engine);
 
     // Frame 15 is half the 1 s blink: the glow is out.
@@ -271,7 +291,7 @@ fn a_seen_prologue_draws_the_title_and_blinks_the_focused_glow() {
 fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.g_pro = true;
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
     past_logo(&mut engine);
     engine.step(&mut Ignore, &mut Title).unwrap();
 
@@ -308,6 +328,32 @@ fn a_tap_on_load_is_not_yet_and_confirm_starts_new_game() {
         [8],
         "New Game sets f to 1, so r_0 runs the story"
     );
+}
+
+#[test]
+fn extra_takes_a_tap_only_once_the_global_save_has_g_ex() {
+    let exec = exec();
+    // Extra's hit box centre (640, 580.5 of 1280x720) on the display.
+    let tap = Input::Tap {
+        x: 640.0 * 0.75,
+        y: 580.5f32.mul_add(0.75, 2.0),
+    };
+    for (save, missing) in [
+        (&PROLOGUE_SEEN[..], Vec::new()),
+        (
+            &ROUTE_CLEARED[..],
+            vec![(LOGO_END_FRAME + 1, "title: extra not yet".to_owned())],
+        ),
+    ] {
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.load_global(save).unwrap();
+        past_logo(&mut engine);
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        engine.input(tap, &mut Ignore).unwrap();
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        assert!(engine.title.is_some());
+        assert_eq!(engine.missing, missing);
+    }
 }
 
 #[test]
@@ -494,7 +540,7 @@ fn the_dialog_opens_and_closes_through_its_mask_sweeps_and_the_close_holds_input
 fn new_game_closes_the_dialog_through_center2_before_the_story() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.g_pro = true;
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
     past_logo(&mut engine);
     engine.step(&mut Ignore, &mut Title).unwrap();
 

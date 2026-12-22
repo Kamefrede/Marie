@@ -1,0 +1,183 @@
+//! The PC global save fills the script's global variables before `main` runs, so a choice gated on a finished game
+//! (`g_ex`) opens only when the save says the game was finished. A first boot without a save runs as before.
+
+use engine::{Engine, MaskError, Pictures};
+use format::exec::{Exec, Function, Label, Variable};
+use gfx::TextureId;
+use scene::Layer;
+use trace::{Event, Sink};
+
+const SEND_MESSAGE: u8 = 1;
+const GET_RESULT: u8 = 2;
+const OPTION_ENABLED: u32 = 0x1_0000;
+const G_EX: u32 = 0;
+const S_SCENE: u32 = 4;
+
+struct None_;
+
+impl Pictures for None_ {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no picture {name}"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn chara(&mut self, name: &str, _: &str, _: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no character {name}"))
+    }
+}
+
+#[derive(Default)]
+struct Log(Vec<String>);
+
+impl Sink for Log {
+    fn event(&mut self, event: &Event<'_>) {
+        if let Event::Tag { name, .. } = event {
+            self.0.push(format!("tag {name}"));
+        }
+    }
+}
+
+/// `FrameLayer_SendMessage(0, code, word)`: arguments are pushed last first.
+fn send(code: &mut Vec<u8>, message: u8, word: u32) {
+    code.push(0x0D);
+    code.extend(word.to_le_bytes());
+    code.extend([0x11, message, 0x0F, 0x04, SEND_MESSAGE, 3, 0x0E]);
+}
+
+/// `FrameLayer_SendMessage(0, 116, word, text)`: an option with its text as a data string.
+fn option(code: &mut Vec<u8>, data: &mut Vec<u8>, word: u32, text: &str) {
+    let offset = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
+    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    code.push(0x0D);
+    code.extend(offset.to_le_bytes());
+    code.push(0x0D);
+    code.extend(word.to_le_bytes());
+    code.extend([0x11, 116, 0x0F, 0x04, SEND_MESSAGE, 4, 0x0E]);
+}
+
+fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
+    let offset = u16::try_from(data.len()).unwrap();
+    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    code.push(0x0A);
+    code.extend(offset.to_le_bytes());
+    code.extend([0x04, 0, 1, 0x0E]);
+}
+
+/// `main`: with `g_ex` set a two-option choice, then `<after>` either way.
+fn exec() -> Exec {
+    let mut code = Vec::new();
+    let mut data = Vec::new();
+    code.push(0x0D);
+    code.extend(G_EX.to_le_bytes());
+    code.extend([0x06, 0x02]);
+    let skip = code.len();
+    code.extend([0; 4]);
+    send(&mut code, 115, 0);
+    option(&mut code, &mut data, OPTION_ENABLED, "a");
+    option(&mut code, &mut data, OPTION_ENABLED | 1, "b");
+    send(&mut code, 117, 0);
+    code.extend([0x04, GET_RESULT, 0, 0x0E]);
+    let after = u32::try_from(code.len()).unwrap();
+    code[skip..skip + 4].copy_from_slice(&after.to_le_bytes());
+    tag(&mut code, &mut data, "<after>");
+    code.push(0x05);
+    let global = |name: &str, address| Variable {
+        name: name.into(),
+        class: 3,
+        address,
+        size: 4,
+        convention: 0,
+    };
+    let function = |name: &str, id| Function {
+        name: name.into(),
+        id,
+        offset: 0,
+    };
+    Exec {
+        variables: vec![global("g_ex", G_EX), global("s_scene", S_SCENE)],
+        memory_size: 16,
+        functions: vec![
+            function("tag", 0),
+            function("FrameLayer_SendMessage", SEND_MESSAGE.into()),
+            function("System_GetResult", GET_RESULT.into()),
+        ],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data,
+        code,
+        message_index: Vec::new(),
+        messages: Vec::new(),
+    }
+}
+
+/// A global save as the PC writes it: UTF-16 names, each value with its size.
+fn save(records: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut bytes = u32::try_from(records.len()).unwrap().to_le_bytes().to_vec();
+    for (name, value) in records {
+        let name: Vec<u8> = name
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        bytes.extend((u32::try_from(name.len()).unwrap() | 0x8000_0000).to_le_bytes());
+        bytes.extend(name);
+        bytes.extend(u32::try_from(value.len()).unwrap().to_le_bytes());
+        bytes.extend(*value);
+    }
+    bytes
+}
+
+/// Steps until a choice opens or the script ends; the tags logged on the way.
+fn run(engine: &mut Engine<'_>) -> Vec<String> {
+    let mut log = Log::default();
+    while engine.choice().is_none() && engine.end.is_none() {
+        engine.step(&mut log, &mut None_).unwrap();
+        assert!(engine.frame < 10, "the script stops");
+    }
+    log.0
+}
+
+#[test]
+fn a_global_save_with_g_ex_opens_the_choice_a_first_boot_skips() {
+    let exec = exec();
+
+    let mut first_boot = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    assert_eq!(run(&mut first_boot), ["tag after"]);
+    assert_eq!(first_boot.choice(), None);
+
+    let mut unfinished = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    unfinished
+        .load_global(&save(&[("g_ex", &0u32.to_le_bytes())]))
+        .unwrap();
+    assert_eq!(run(&mut unfinished), ["tag after"]);
+
+    let mut finished = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let records: [(&str, &[u8]); 3] = [
+        ("g_unknown", &[9; 4]),
+        ("s_scene", &7u32.to_le_bytes()),
+        // A record longer than its variable fills only the variable.
+        ("g_ex", &[1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]),
+    ];
+    finished.load_global(&save(&records)).unwrap();
+    assert_eq!(run(&mut finished), Vec::<String>::new());
+    assert_eq!(finished.choice(), Some(&[0, 1][..]));
+    let memory = finished.save().unwrap().vm.memory;
+    assert_eq!(
+        memory[..8],
+        [1, 0, 0, 0, 0, 0, 0, 0],
+        "s_scene is not loaded, and g_ex's extra bytes stay out"
+    );
+}
+
+#[test]
+fn a_global_save_cut_short_is_an_error() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let bytes = save(&[("g_ex", &1u32.to_le_bytes())]);
+    assert!(engine.load_global(&bytes[..bytes.len() - 1]).is_err());
+}

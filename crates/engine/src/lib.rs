@@ -34,6 +34,8 @@ const LOOKAHEAD_PICTURES: usize = 16;
 /// The dialog `main` opens for the title screen. The reference's title starts the game by running label
 /// `maliescenario` afresh (step 4's report: its trace shows none of `main@adv`'s natives after the dialog).
 const TITLE_DIALOG: u32 = 441;
+/// The variable-table class of a global flag, the variables `global.dat` carries.
+const GLOBAL: u32 = 3;
 const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
 /// Its own slot, as an `<ef>` can still run when a `<cg>` captures the old picture.
 const EFFECT_SLOT: CaptureSlot = CaptureSlot(1);
@@ -487,9 +489,6 @@ pub struct Engine<'a> {
     pub scene: Scene,
     pub frame: u64,
     resume_at: Option<u64>,
-    /// The global save's `g_pro` (the prologue seen): the title waits for a press instead of playing the prologue.
-    /// Read before the first step.
-    pub g_pro: bool,
     /// The title dialog's `showLogo` while it runs.
     pub logo: Option<Logo>,
     /// The title dialog's opening or closing sweep: the script and input wait for it.
@@ -824,7 +823,6 @@ impl<'a> Engine<'a> {
             },
             frame: 0,
             resume_at: None,
-            g_pro: false,
             logo: None,
             dialog_sweep: None,
             title: None,
@@ -874,6 +872,37 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// Loads a PC global save (`global.dat`) into the script's global variables, as the PC does once at startup, after
+    /// the scenario loads and before `main` runs (`malie_fabula.exe` `0x63b0e1` -> `0x627fd0` -> `0x6829b0` with 1).
+    /// Each record that names a global (class 3) variable fills it with at most the variable's size; other records and
+    /// `s_scene` are skipped, as the PC skips them.
+    ///
+    /// # Errors
+    /// When the save ends inside a record.
+    pub fn load_global(&mut self, save: &[u8]) -> Result<(), String> {
+        for record in format::global::records(save)? {
+            let Some(variable) = self.exec.variable(&record.name) else {
+                continue;
+            };
+            if variable.class != GLOBAL || record.name == "s_scene" {
+                continue;
+            }
+            let len = record.value.len().min(variable.size as usize);
+            self.vm
+                .set_memory(variable.address, &record.value[..len])
+                .map_err(|error| format!("global {}: {error}", record.name))?;
+        }
+        Ok(())
+    }
+
+    /// Whether the script's global flag `name` is set.
+    fn flag(&self, name: &str) -> bool {
+        self.exec
+            .variable(name)
+            .and_then(|variable| self.vm.variable(variable.address))
+            .is_some_and(|value| value != 0)
+    }
+
     /// The enabled options of the choice the script waits on, until [`Engine::answer`] picks one.
     #[must_use]
     pub fn choice(&self) -> Option<&[u32]> {
@@ -918,10 +947,11 @@ impl<'a> Engine<'a> {
         let pressed = match input {
             Input::Hover { x, y } => {
                 let focus = title.focus;
-                title.set(self.frame, focus, TitleScreen::at(x, y));
+                let over = title.at(x, y);
+                title.set(self.frame, focus, over);
                 None
             }
-            Input::Tap { x, y } => TitleScreen::at(x, y),
+            Input::Tap { x, y } => title.at(x, y),
             Input::Back | Input::Forward => {
                 let focus = title.step_focus(input == Input::Forward);
                 let over = title.over;
@@ -1007,7 +1037,7 @@ impl<'a> Engine<'a> {
             if logo.scenario {
                 self.dialog_sweep = Some(Sweep::CLOSE);
             } else {
-                self.title = Some(TitleScreen::new(self.frame));
+                self.title = Some(TitleScreen::new(self.frame, self.flag("g_ex")));
             }
         }
         self.dialog_sweep
@@ -1180,7 +1210,7 @@ impl<'a> Engine<'a> {
             Stop::Wait(Wait::Time(ms)) => self.resume_at = Some(timed_wait_end(self.frame, ms)),
             // The label starts now and waits out the logo, so the lookahead can run the scenario ahead during it.
             Stop::Wait(Wait::Dialog(TITLE_DIALOG)) => {
-                let scenario = match title::open(self.prologue_seen()) {
+                let scenario = match title::open(self.flag("g_pro")) {
                     Some(title::Action::PlayLabel { label, f }) => {
                         self.play_label(label, f)?;
                         true
@@ -1212,15 +1242,6 @@ impl<'a> Engine<'a> {
             None
         };
         play(&mut self.vm, self.exec, jump.as_deref().unwrap_or(label), f)
-    }
-
-    /// The global save's `g_pro`, or the script's own once the prologue set it this session.
-    fn prologue_seen(&self) -> bool {
-        let script = self
-            .exec
-            .variable("g_pro")
-            .and_then(|variable| self.vm.variable(variable.address));
-        self.g_pro || script.is_some_and(|value| value != 0)
     }
 
     /// [`Input::Skip`] during a [`Wait::Movie`]: the movie stops on the frame it shows and the script resumes this

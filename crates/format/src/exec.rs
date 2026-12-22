@@ -7,6 +7,9 @@
 use std::fmt;
 use std::ops::Range;
 
+/// A type-chain kind whose value is an array count (`path` is 128 of a 4-byte element).
+const ARRAY: u32 = 18;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The file ends inside the named section.
@@ -33,6 +36,8 @@ pub struct Variable {
     pub name: String,
     pub class: u32,
     pub address: u32,
+    /// Bytes of variable memory from `address`: the type chain's element size times its array counts.
+    pub size: u32,
     /// 1 marks a function whose callers put an argument byte count after the `0x2D` call, read back on return.
     pub convention: u32,
 }
@@ -83,9 +88,21 @@ impl Exec {
         let mut variables = Vec::new();
         for _ in 0..count {
             let name = reader.name("variable table")?;
-            while reader.u32("variable table")? != 0 {
-                reader.u32("variable table")?;
+            let mut size = 1u32;
+            let mut element = 0;
+            loop {
+                let kind = reader.u32("variable table")?;
+                if kind == 0 {
+                    break;
+                }
+                let value = reader.u32("variable table")?;
+                if kind == ARRAY {
+                    size = size.saturating_mul(value);
+                } else {
+                    element = value;
+                }
             }
+            let size = size.saturating_mul(element);
             let class = reader.u32("variable table")?;
             reader.u32("variable table")?;
             let address = reader.u32("variable table")?;
@@ -94,6 +111,7 @@ impl Exec {
                 name,
                 class,
                 address,
+                size,
                 convention,
             });
         }
@@ -246,7 +264,7 @@ mod tests {
     fn parses_every_section_in_order() {
         let mut file = words(&[1]);
         file.extend(name("malie"));
-        file.extend(words(&[7, 9, 0, 0, 0, 0x10, 1, 0x20]));
+        file.extend(words(&[18, 128, 6, 4, 0, 0, 0, 0x10, 1, 0x20]));
         file.extend(words(&[1]));
         file.extend(name("tag"));
         file.extend(words(&[35, 0, 0, 1]));
@@ -265,6 +283,7 @@ mod tests {
                 name: "malie".into(),
                 class: 0,
                 address: 0x10,
+                size: 512,
                 convention: 1,
             }]
         );
