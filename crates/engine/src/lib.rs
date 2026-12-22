@@ -2409,6 +2409,13 @@ impl<'a> Engine<'a> {
             let shown = file.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend(shown);
         }
+        let held = self
+            .config
+            .as_mut()
+            .and_then(|screen| screen.repeat(time, &self.run.system));
+        if let Some(config_screen::Command::Slide { key, value }) = held {
+            self.set_config(key, value);
+        }
         if let Some(screen) = &mut self.config {
             let shown = screen.draw(
                 self.frame,

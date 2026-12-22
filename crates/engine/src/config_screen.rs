@@ -187,7 +187,14 @@ pub struct ConfigScreen {
     held: bool,
     /// A drag of a slider's knob: its id, the press's display x and the value then.
     drag: Option<(String, f32, f32)>,
+    /// A press held on a slider's track: its id, the pointer's display x, the side it steps toward, and when it steps next.
+    held_step: Option<(String, f32, bool, Micros)>,
 }
+
+/// A held track steps again this long after the press (`ScrollBar3D`'s timer, `0x66a52a`)...
+const REPEAT_FIRST: Micros = 500_000;
+/// ...then this often while held (`0x66ad77`).
+const REPEAT_NEXT: Micros = 100_000;
 
 impl ConfigScreen {
     #[must_use]
@@ -204,6 +211,7 @@ impl ConfigScreen {
             reported: Vec::new(),
             held: false,
             drag: None,
+            held_step: None,
         }
     }
 
@@ -336,6 +344,12 @@ impl ConfigScreen {
             Input::Hover { x, .. } if self.drag.is_some() => {
                 return (None, self.drag_to(system, x));
             }
+            Input::Hover { x, .. } if self.held_step.is_some() => {
+                if let Some((_, held_x, ..)) = &mut self.held_step {
+                    *held_x = x;
+                }
+                return (None, None);
+            }
             Input::Press { x, y } => {
                 self.held = true;
                 let Some(id) = self.hit(x, y) else {
@@ -366,6 +380,7 @@ impl ConfigScreen {
             }
             Input::Tap { x, y } => {
                 self.drag = None;
+                self.held_step = None;
                 let held = std::mem::take(&mut self.held);
                 let id = self.hit(x, y);
                 // The PC moves the focus to the button clicked: dialog-19 frames 4392, 5647, 9879 draw the clicked
@@ -556,7 +571,7 @@ impl ConfigScreen {
     /// A press at display x `x` on slider `id`, as the PC's `ScrollBar3D` takes a down (`0x66a940`): on the knob it
     /// starts a drag; on the track it steps the value one `page` toward the pointer (track parts 4 and 5 notify codes 3
     /// and 2, which `SVGScrollBar`'s handler `0x679b10` turns into the value less or plus `page`; an arrow part's codes 1
-    /// and 0 move it by 1, and this Config draws no arrows). Not built: the PC's step again every 500 ms while held.
+    /// and 0 move it by 1, and this Config draws no arrows). A held track steps again by [`ConfigScreen::repeat`].
     fn press_slider(&mut self, time: Micros, system: &System, id: &str, x: f32) -> Option<Command> {
         let key = slider(id)?;
         if let Some(focus) = self.key(id) {
@@ -573,7 +588,38 @@ impl ConfigScreen {
             return None;
         };
         let stepped = page.slider_step(id, value, up)?;
+        if self.held {
+            self.held_step = Some((id.to_owned(), x, up, time + REPEAT_FIRST));
+        }
         Some(Command::Slide {
+            key,
+            value: stepped.to_string(),
+        })
+    }
+
+    /// The held track's next step at `time`, as the PC's timer (`0x66ad10`) steps again while the pointer is still on
+    /// the side of the knob it went down on; none once the knob has reached the pointer.
+    pub fn repeat(&mut self, time: Micros, system: &System) -> Option<Command> {
+        let (id, x, up, next) = self.held_step.as_ref()?;
+        if time < *next {
+            return None;
+        }
+        let key = slider(id)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a slider's value is at most 100"
+        )]
+        let value = config::int(system, key) as f32;
+        let page = self.dialog(self.page)?;
+        let side = page.slider_side(id, *x, value)?;
+        let stepped = (side == Some(*up))
+            .then(|| page.slider_step(id, value, *up))
+            .flatten()
+            .filter(|stepped| stepped.to_bits() != value.to_bits());
+        if let Some((.., next)) = &mut self.held_step {
+            *next = time + REPEAT_NEXT;
+        }
+        stepped.map(|stepped| Command::Slide {
             key,
             value: stepped.to_string(),
         })
@@ -796,6 +842,53 @@ mod tests {
         assert_eq!(close, (Some(SystemSe::Cancel), Some(Command::Close)));
         let escape = screen.input(3, Input::Cancel, &System::default());
         assert_eq!(escape, (Some(SystemSe::Cancel), Some(Command::Close)));
+    }
+
+    /// A press held on a slider's track steps again 500 ms after it, then every 100 ms, as the PC's timer does, until the
+    /// knob reaches the pointer; the lift stops it.
+    #[test]
+    fn a_held_track_steps_again_after_500_ms_then_every_100_ms() {
+        let mut screen = ConfigScreen::new(Page::Text);
+        assert!(screen.load(&mut Svg(false)).unwrap());
+        let mut system = System::default();
+        let [x, y] = crate::dialog::to_display([592.0 * 0.8, 367.0 * 0.8]);
+        let mut slid =
+            |screen: &mut ConfigScreen, system: &mut System, command: Option<Command>| {
+                let Some(Command::Slide { key, value }) = command else {
+                    return None;
+                };
+                config::set(system, key, value.clone());
+                Some(value)
+            };
+        let press = screen.input(0, Input::Press { x, y }, &system).1;
+        assert_eq!(slid(&mut system, press).as_deref(), Some("60"));
+        let mut steps = Vec::new();
+        for time in (0..=1_000_000).step_by(1_000) {
+            let held = screen.repeat(time, &system);
+            if let Some(value) = slid(&mut system, held) {
+                steps.push((time, value));
+            }
+        }
+        assert_eq!(
+            steps,
+            [
+                (500_000, "70".to_owned()),
+                (600_000, "80".to_owned()),
+                (700_000, "90".to_owned()),
+                (800_000, "100".to_owned())
+            ],
+            "the knob at 100 sits under the pointer: no step past it"
+        );
+        config::set(&mut system, "AutoSpeed", "50".to_owned());
+        assert_eq!(
+            screen.input(1_000_001, Input::Tap { x, y }, &system).1,
+            None
+        );
+        assert_eq!(
+            screen.repeat(2_000_000, &system),
+            None,
+            "the lift ended the hold"
+        );
     }
 
     /// A slider takes a touch as the PC's takes the mouse: a press on the track steps a page toward it, a press on the
