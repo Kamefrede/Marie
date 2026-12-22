@@ -1,6 +1,6 @@
 //! The bordered tiles sample exactly as the whole picture does, trilinear, at every scale (row 74, design B).
 
-use codec::tiles::{self, BORDER, Level};
+use codec::tiles::{self, BORDER, CONTENT, Level};
 
 fn picture(width: u32, height: u32) -> Level {
     let rgba = (0..width * height)
@@ -63,6 +63,7 @@ fn tiles_sample_as_the_whole_picture_at_every_scale() {
         let whole = picture(width, height);
         let level1 = tiles::box_level(&whole);
         let cut = tiles::cut(&whole);
+        let columns_of_tiles = width.div_ceil(CONTENT) as usize;
         for texels_per_pixel in [1.0, 1.25, 1.6667, 2.0, 0.75, 1.1] {
             let lod = f64::log2(texels_per_pixel).clamp(0.0, 1.0);
             let pixels = [width, height].map(|side| (f64::from(side) / texels_per_pixel).ceil());
@@ -76,13 +77,16 @@ fn tiles_sample_as_the_whole_picture_at_every_scale() {
                 for column in 0..columns {
                     let u = (f64::from(column) + 0.5) * texels_per_pixel;
                     let v = (f64::from(row) + 0.5) * texels_per_pixel;
-                    let tile = cut.iter().find(|tile| {
-                        let inside = |at: f64, start: u32, shown: u32| {
-                            at >= f64::from(start) && at < f64::from(start + shown)
-                        };
-                        inside(u, tile.x, tile.shown[0]) && inside(v, tile.y, tile.shown[1])
-                    });
-                    let Some(tile) = tile else { continue };
+                    if u >= f64::from(width) || v >= f64::from(height) {
+                        continue;
+                    }
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a texel coordinate inside a small picture"
+                    )]
+                    let slot = [u, v].map(|at| at as usize / CONTENT as usize);
+                    let tile = &cut[slot[1] * columns_of_tiles + slot[0]];
                     let shift = |start: u32| f64::from(BORDER) - f64::from(start);
                     let got = trilinear(
                         [&tile.levels[0], &tile.levels[1]],

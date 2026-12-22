@@ -26,6 +26,11 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
+# codec's sampling loops run about 18x slower unoptimised: its seam test took 32.6 s at opt-level 0, 2.7 s at 2. Overflow checks
+# and debug assertions stay on.
+[profile.dev.package.codec]
+opt-level = 2
+
 [profile.release]
 panic = "abort"
 
