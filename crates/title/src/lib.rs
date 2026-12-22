@@ -66,8 +66,8 @@ pub enum Action {
     Load,
     /// Config's `openDialog("config")`: the Config screen over the title.
     Config,
-    /// A button whose dialog Marie lacks so far: Extra opens its own dialog.
-    NotYet(Button),
+    /// Extra's `openDialog("extra")`: the gallery over the title.
+    Extra,
 }
 
 /// `showLogo`'s end (`showLogo_onComplete`): the prologue plays when `g_pro` is clear; otherwise the title waits for a
@@ -166,7 +166,7 @@ pub const fn press(button: Button) -> Action {
         Button::End => Action::End,
         Button::Load => Action::Load,
         Button::Config => Action::Config,
-        Button::Extra => Action::NotYet(button),
+        Button::Extra => Action::Extra,
     }
 }
 

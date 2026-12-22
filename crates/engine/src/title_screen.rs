@@ -589,10 +589,7 @@ mod tests {
         let [x, y] = display(527.0 + 113.0, 560.0 + 20.5);
         assert_eq!(title(false).at(x, y), None);
         assert_eq!(title(true).at(x, y), Some(Button::Extra));
-        assert_eq!(
-            title::press(Button::Extra),
-            title::Action::NotYet(Button::Extra)
-        );
+        assert_eq!(title::press(Button::Extra), title::Action::Extra);
     }
 
     #[test]

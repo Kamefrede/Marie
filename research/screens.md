@@ -149,11 +149,11 @@ each loaded a new set of 20 thumbnails (`per-input.txt`).
 
 | Fact | Value | Source |
 |---|---|---|
-| Open | the Return on `extra` logs `openDialog: extra`; the title's track stops (`sound stop`, `ds_stop` 0.3 s after) and **no track starts** in Extra; a mask fade of 0.5 s (`mask_tick time 0.5`); the CG tab shows first | `per-input.txt`; `mask_tick` at 26.03 s |
+| Open | the Return on `extra` logs `openDialog: extra`; the title's track stops (`sound stop`, `ds_stop` 0.3 s after) and **no track starts** in Extra; a mask fade of 0.5 s through `center1` (`mask_tick time 0.5`), no sound on the press; the CG tab shows first | `per-input.txt`; `mask_tick` at 26.03 s |
 | Under it | the title's 8 draws stay, then a full-screen dark quad (0,-96 1024×768 before its window's scale), then `extra/frame` 1280×720 | `settled-cg-p1.txt` 2-11 |
 | Tabs | `tab_cg` 48,0 292×72; `tab_movie` 348,0 286×69 (`_c` 348,-4 288×76); `tab_scene` 644,0 288×72; `tab_music` 940,0 292×72. `_c` current, `_n` the rest, `_o` hover drawn over at alpha 0xa6 | `settled-all.txt` |
-| Tab change | a mask fade of 0.3 s; the new page loads inside it (its pictures open in the same frames); no sound on the click, only `mouseover.ogg` (kind 3) on the hover | `mask_tick time 0.3` at 41.6, 48.5, 56.0, 62.4 s |
-| Close | `close_n` 940,672 292×48; the click plays a kind-3 sound, a 0.5 s mask fade, then the title's track again (kind 0) | 69.24-69.77 s |
+| Tab change | a plain crossfade of 0.3 s, no mask: `<effect class='overlap' time='0.3'>` (`0x722f58`), and no mask file opens; the new page loads inside it (its pictures open in the same frames); no sound on the click, only `mouseover.ogg` (kind 3) on the hover | `mask_tick time 0.3` at 41.6, 48.5, 56.0, 62.4 s |
+| Close | `close_n` 940,672 292×48; the click plays `cancel.ogg`, a 0.5 s mask fade through `center2`, then the title's track again (kind 0) | 69.24-69.77 s |
 | Focus | `cursor` 200×116 over the first tile (124,168) with its alpha moving (0xa0, 0xf8, 0xfb seen): a pulse | `settled-all.txt` |
 
 **CG tab.** Header `cg_text01` 0,96 1228×48, footer `cg_text02` 0,656 324×52. 20 tiles a page, 5 columns × 4 rows, tile

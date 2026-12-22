@@ -11,6 +11,7 @@ pub mod config;
 pub mod config_screen;
 pub mod dialog;
 pub mod extra;
+pub mod extra_screen;
 pub mod file_screen;
 pub mod menu;
 pub mod message_window;
@@ -884,6 +885,8 @@ pub struct Engine<'a> {
     file_page: u32,
     /// The Config screen, over the story.
     pub config: Option<config_screen::ConfigScreen>,
+    /// The Extra screen, over the title.
+    pub extra: Option<extra_screen::ExtraScreen>,
     /// What the open yes/no box asks.
     asking: Ask,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
@@ -1414,6 +1417,7 @@ impl<'a> Engine<'a> {
             file: None,
             file_page: 0,
             config: None,
+            extra: None,
             asking: Ask::Quit,
             quick: None,
             wants_thumbnail: false,
@@ -1752,6 +1756,10 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        if self.extra.is_some() {
+            self.extra_input(input, sink);
+            return Ok(());
+        }
         if self.backlog_screen.is_some() {
             self.backlog_input(input, sink);
             return Ok(());
@@ -1809,6 +1817,41 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         self.title_input(input, sink)
+    }
+
+    /// Extra's input: a tab's change fades the new page in, and its close sweeps back to the title, Extra focused,
+    /// with the title's track again.
+    fn extra_input(&mut self, input: Input, sink: &mut impl Sink) {
+        let Some(screen) = &mut self.extra else {
+            return;
+        };
+        let time = frame_time(self.frame);
+        let (sound, command) = screen.input(time, input);
+        if let Some(sound) = sound {
+            self.play(Audio::System(sound), sink);
+        }
+        match command {
+            Some(extra_screen::Command::Switched) => {
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: None,
+                    ms: extra_screen::TAB_FADE_MS,
+                    at: None,
+                });
+            }
+            Some(extra_screen::Command::Close) => {
+                self.extra = None;
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: Some(file_screen::CLOSE_MASK),
+                    ms: extra_screen::MASK_MS,
+                    at: None,
+                });
+                if let Some(title) = &mut self.title {
+                    title.focus_on(time, title::Button::Extra);
+                }
+                self.play_title_music(sink);
+            }
+            None => {}
+        }
     }
 
     /// The title screen's own input, once it is ready: hover, taps, the focus's moves and its buttons.
@@ -1880,10 +1923,21 @@ impl<'a> Engine<'a> {
                 self.play(Audio::System(SystemSe::Ok), sink);
                 self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Game));
             }
-            title::Action::NotYet(button) => self
-                .run
-                .missing
-                .push((self.frame, format!("title: {} not yet", button.id()))),
+            title::Action::Extra => {
+                // Silent, unlike Load and Config: extra-3's three runs play nothing at the press.
+                self.play(
+                    Audio::MusicStop {
+                        fade: extra_screen::MUSIC_OUT_S,
+                    },
+                    sink,
+                );
+                self.extra = Some(extra_screen::ExtraScreen::new());
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: Some(file_screen::OPEN_MASK),
+                    ms: extra_screen::MASK_MS,
+                    at: None,
+                });
+            }
         }
         Ok(())
     }
@@ -2712,6 +2766,18 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// The title and Extra over it: the PC keeps the title's draws under Extra (extra-3, draws 2-9).
+    fn draw_title(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        if let Some(title) = &mut self.title {
+            let shown = title.draw(self.frame, time, pictures, &mut self.run.missing);
+            self.scene.layers.extend_from_slice(shown);
+        }
+        if let Some(screen) = &mut self.extra {
+            let shown = screen.draw(self.frame, time, pictures, &mut self.run.missing);
+            self.scene.layers.extend(shown);
+        }
+    }
+
     /// Lays the logo, title and choice dialogs over the scene's layers.
     fn draw_dialogs(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         if let Some(logo) = &mut self.logo {
@@ -2731,10 +2797,7 @@ impl<'a> Engine<'a> {
             self.scene.layers.extend_from_slice(shown);
         }
         self.titled = self.scene.layers.len() - self.staged;
-        if let Some(title) = &mut self.title {
-            let shown = title.draw(self.frame, time, pictures, &mut self.run.missing);
-            self.scene.layers.extend_from_slice(shown);
-        }
+        self.draw_title(time, pictures);
         if let Some(menu) = &mut self.menu {
             let (shown, opens) = menu.draw(self.frame, time, pictures, &mut self.run.missing);
             self.menu_layers = (self.scene.layers.len(), shown.len());
@@ -2878,7 +2941,7 @@ impl<'a> Engine<'a> {
                         title::Action::End
                         | title::Action::Load
                         | title::Action::Config
-                        | title::Action::NotYet(_),
+                        | title::Action::Extra,
                     )
                     | None => false,
                 };
@@ -3432,6 +3495,7 @@ impl<'a> Engine<'a> {
                     .iter()
                     .flat_map(config_screen::ConfigScreen::drawn),
             )
+            .chain(self.extra.iter().flat_map(extra_screen::ExtraScreen::drawn))
             .chain(self.backlog_screen.iter().flat_map(|open| match open {
                 backlog_screen::Open::Shown(screen) => screen.drawn(),
                 backlog_screen::Open::Wanted => &[],
@@ -4373,18 +4437,22 @@ impl<'a> Engine<'a> {
                     self.flag("g_ex"),
                     logo.shows_logo(),
                 ));
-                self.play(
-                    Audio::Music {
-                        src: Some(title::MUSIC.to_owned()),
-                        volume: Some(1.0),
-                        fade: 0.0,
-                        rise_ms: 0,
-                    },
-                    sink,
-                );
+                self.play_title_music(sink);
             }
         }
         self.first_focus(time, sink);
+    }
+
+    fn play_title_music(&mut self, sink: &mut impl Sink) {
+        self.play(
+            Audio::Music {
+                src: Some(title::MUSIC.to_owned()),
+                volume: Some(1.0),
+                fade: 0.0,
+                rise_ms: 0,
+            },
+            sink,
+        );
     }
 
     /// Plays focus as the title takes input, `onComplete`'s `newgame_btn.focus()` (logo-fix-24 run 1: 46 ms after it),

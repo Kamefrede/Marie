@@ -259,6 +259,9 @@ impl Pictures for Title {
         if path == engine::menu::SVG {
             return Ok(Some(MENU_SVG.to_owned()));
         }
+        if path == engine::extra_screen::SVG {
+            return Ok(Some("<svg width='640px' height='360px'></svg>".to_owned()));
+        }
         assert_eq!(path, "screen/title/title.svg");
         Ok(Some(SVG.to_owned()))
     }
@@ -934,19 +937,19 @@ fn extra_takes_a_tap_only_once_the_global_save_has_g_ex() {
         x: 640.0 * 0.75,
         y: 580.5f32.mul_add(0.75, 2.0),
     };
-    for (save, missing) in [
-        (&PROLOGUE_SEEN[..], Vec::new()),
-        (&ROUTE_CLEARED[..], vec!["title: extra not yet".to_owned()]),
-    ] {
+    for (save, opens) in [(&PROLOGUE_SEEN[..], false), (&ROUTE_CLEARED[..], true)] {
         let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
         engine.load_global(save).unwrap();
         until_ready(&mut engine, &mut Title);
-        let tapped = engine.frame;
-        let missing: Vec<(u64, String)> = missing.into_iter().map(|text| (tapped, text)).collect();
         engine.input(tap, &mut Ignore).unwrap();
+        assert!(
+            !engine.audio.contains(&Audio::System(SystemSe::Ok)),
+            "the PC's press on Extra is silent"
+        );
         engine.step(&mut Ignore, &mut Title).unwrap();
         assert!(engine.title.is_some());
-        assert_eq!(engine.run.missing, missing);
+        assert_eq!(engine.extra.is_some(), opens);
+        assert_eq!(engine.run.missing, []);
     }
 }
 
