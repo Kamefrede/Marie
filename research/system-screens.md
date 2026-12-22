@@ -75,6 +75,8 @@ The PC plays its screen sounds through one function, `malie_fabula.exe` `0x6262a
 | Title: the mouse onto a button | mouseover | before the click's log |
 | Title: a click on New Game | ok | 21.5 ms |
 | Title: Return with New Game focused (9.67 s) | none | the game did not start either; the later click started it |
+| Title: Return to `ImageWnd` with New Game focused (system-se-3 boot 1) | ok | 6 ms (key down ~8.588 s, play 8.594 s, frame 963); the music's 300 ms fade and the story's start follow, as on a click. The row above posted its Return to `APP` |
+| Title: Load, Config or End by a click (boot 2), or Load, Config, Extra or End by Return (boots 3-5); a click on Extra not traced | none | mouseover still plays as the pointer enters the button |
 | Choice: Down or Up moves the focus (6 keys) | focus | 35-105 ms after the press |
 | Choice: the mouse onto an option | mouseover | 70.3 ms |
 | Choice: a click on an option | ok | 75.8 ms |

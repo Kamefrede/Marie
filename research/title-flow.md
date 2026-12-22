@@ -75,6 +75,13 @@ as `screenSize`. The reference logs New Game's centre as 640, 430.5, which match
 
 Extra is disabled until `g_ex` is set (`showButtons`).
 
+**The title's music under each button** (system-se-3 PC boots 1-5, `pc-sounds-<n>.txt`; Return to `ImageWnd`, clicks
+at the buttons' centres). New Game by Return or click: ok, then `14.ogg` 100 -> 0 over 300 ms (state 2, stop) on the
+same frame. Extra by Return: no ok; opening Extra fades `14.ogg` 100 -> 0 over 300 ms (state 2) on the frame of
+`openDialog: extra`, and nothing plays in the next 9 s. Load, Config and End by click or Return: no ok, and the music
+plays on (no kind-0 tick to the traces' ends, 8-34 s after the open). A click on Extra was not traced. Escape closed
+Load (`App_EndModal 0`, no sound); in Config two Escapes only moved its focus.
+
 The engine calls `showLogo` on a first boot and `showTitle` on a return from a scenario (trace seq 3254, 70185). The
 second title in run anchors-1 ran `onLoad` and `showTitle`, then `onComplete` focused New Game.
 

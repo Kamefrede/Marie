@@ -1068,10 +1068,7 @@ impl<'a> Engine<'a> {
         };
         match title::press(button) {
             title::Action::PlayLabel { label, f } => {
-                // Return on a focused button plays nothing on the PC; only a click plays ok (system-se-2 report).
-                if matches!(input, Input::Tap { .. }) {
-                    self.play(Audio::System(SystemSe::Ok), sink);
-                }
+                self.play(Audio::System(SystemSe::Ok), sink);
                 self.play(
                     Audio::MusicStop {
                         fade: title::MUSIC_OUT_S,
