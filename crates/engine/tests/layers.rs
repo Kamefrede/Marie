@@ -446,3 +446,32 @@ fn a_layerwait_id_waits_for_that_layer_alone() {
         "layer 1 is not cutin's"
     );
 }
+
+/// `<char src position>` (one script string): `src` names the character, expression and dress as a layer's `char-src`
+/// does (`0x649660`), and `position` the page point it stands at, without a slot (`0x65e150`, `0x65eab7`); the dress
+/// stays the character's for the next `<char>`.
+#[test]
+fn a_char_src_stands_the_character_at_its_position() {
+    let exec = exec(&[
+        "<char src='a smile d' position='413.5 600 0'>",
+        "<wait time='0.1'>",
+        "<char na='a' ex='frown' pl='c' tm='0'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let mut shown = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0, ["char", "wait"], "no slot cleared, no wait");
+    assert_eq!(engine.missing, []);
+    assert!(
+        engine.natives.unknown.is_empty(),
+        "{:?}",
+        engine.natives.unknown
+    );
+    // Page x 413.5 is 1.2 * 13.5 display pixels right of the picture's own place.
+    assert_eq!(textures(&shown), [(SMILE, (10.0f32 + 16.2).round(), 1.0)]);
+    while tags.0.len() < 3 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+    }
+    shown = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(textures(&shown), [(FROWN, 10.0, 1.0)]);
+}

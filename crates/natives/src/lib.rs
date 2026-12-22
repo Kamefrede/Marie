@@ -84,7 +84,7 @@ const SLOT_Z: [i16; 5] = [6, 2, 0, 4, 8];
 const SLOTS: u32 = 15;
 /// Every slot's y: the configured `ScreenHeight` (`0x517320`'s second word, `0x61e950`) plus the table's 0. The PC's
 /// `<char pl='c'>` stands at `400 600 0` (choice-4 run 1, the `<layerclear parent='chara'>` a charclear expands into).
-const SLOT_Y: i32 = 600;
+const SLOT_Y: i16 = 600;
 /// The page x a character stands at without a place.
 const CHARA_CENTRE: f32 = 400.0;
 
@@ -681,6 +681,11 @@ impl<'a> Natives<'a> {
     /// default), so the other fades out as this one fades in, and the script waits T.
     fn char(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) -> Option<Wait> {
         let attr = |key| tag::attr(attrs, key).filter(|value| !value.is_empty());
+        if attr("na").is_none()
+            && let Some(src) = attr("src")
+        {
+            return self.char_src(src, attr("position"), sink);
+        }
         let (Some(name), Some(expression)) = (attr("na"), attr("ex")) else {
             self.count(Unknown::Tag("char without na or ex".to_owned()), sink);
             return None;
@@ -706,6 +711,52 @@ impl<'a> Natives<'a> {
             ms,
         });
         wait
+    }
+
+    /// `<char src position>`: `src` is up to three words, name, expression and dress (`0x65e590` -> `0x649660`), and
+    /// `position` the page point `x y z` the character stands at (`0x65e150`), at once. With a position the PC skips
+    /// the slot (`0x65eab7`): no other character leaves and the script does not wait, and the character's own slot
+    /// stays. marie places it at page x on the slots' line, so a y off that line or a depth off the centre's counts.
+    fn char_src(
+        &mut self,
+        src: &str,
+        position: Option<&str>,
+        sink: &mut impl Sink,
+    ) -> Option<Wait> {
+        let mut words = src.split_whitespace();
+        let (Some(name), Some(expression)) = (words.next(), words.next()) else {
+            self.count(
+                Unknown::Tag("char src without an expression".to_owned()),
+                sink,
+            );
+            return None;
+        };
+        let point: Option<Vec<f32>> = position.map(|position| {
+            position
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter_map(|part| part.parse().ok())
+                .collect()
+        });
+        let place = match point.as_deref() {
+            None => self.slot_of(name),
+            Some(&[x, y, z]) if (y - f32::from(SLOT_Y)).abs() < 0.5 && z.abs() < 0.5 => Some(x),
+            Some(_) => {
+                self.count(
+                    Unknown::Tag("char position off the slots' line".to_owned()),
+                    sink,
+                );
+                return None;
+            }
+        };
+        let dress = self.dress(name, words.next());
+        self.commands.push(Command::Char {
+            name: name.to_owned(),
+            dress,
+            expression: expression.to_owned(),
+            place,
+            ms: 0,
+        });
+        None
     }
 
     /// Character `name`'s record, made when it has none (`0x65c2b0`).
