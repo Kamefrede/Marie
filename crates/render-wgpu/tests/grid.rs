@@ -10,6 +10,7 @@ const fn quad(source: Source, [left, top, right, bottom]: [f32; 4]) -> Quad {
         colour: [1.0; 4],
         program: Program::Texture,
         blend: Blend::Alpha,
+        pc_texels: None,
     }
 }
 

@@ -29,6 +29,14 @@ impl Grid {
         }
     }
 
+    /// How many display units one of this grid's pixels spans.
+    const fn pixel(self) -> f32 {
+        match self {
+            Self::Display => 1.0,
+            Self::Pc => 0.75,
+        }
+    }
+
     /// Display corner `(x, y)` in normalised device coordinates.
     fn position(self, [x, y]: [f32; 2]) -> [f32; 2] {
         let (top, height) = match self {
@@ -563,7 +571,7 @@ fn pipeline(
 
 /// The quad's four vertices as the vertex buffer holds them.
 fn vertex_bytes(grid: Grid, quad: &Quad) -> Vec<u8> {
-    let [left, top, right, bottom] = quad.uv;
+    let [left, top, right, bottom] = quad.sampled_uv(grid.pixel());
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let (colour, parameter) = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => (quad.colour, 0.0),

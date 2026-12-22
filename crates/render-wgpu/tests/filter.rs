@@ -26,6 +26,7 @@ fn draw(renderer: &mut render_wgpu::Renderer, filter: Filter) -> Vec<[u8; 3]> {
             premultiply: false,
         },
         blend: Blend::Alpha,
+        pc_texels: None,
     };
     let list = DrawList {
         passes: vec![Pass {

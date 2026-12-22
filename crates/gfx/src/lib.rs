@@ -130,6 +130,41 @@ pub struct Quad {
     pub colour: [f32; 4],
     pub program: Program,
     pub blend: Blend,
+    /// The texture's width and height in texels when the quad samples where the PC samples a picture
+    /// ([`Quad::sampled_uv`]); `None` samples at the target's pixel centres.
+    pub pc_texels: Option<[u32; 2]>,
+}
+
+impl Quad {
+    /// The uv rectangle a backend draws on a target whose pixel spans `pixel` display units. A picture quad
+    /// ([`Quad::pc_texels`]) samples as the PC's D3D9 does: at the pixel's corner rather than its centre, with the
+    /// picture's coordinates half a texel on. At `s` texels per pixel the PC reads `0.5 - 0.5 s` texels before the
+    /// pixel centre, so the rectangle moves by that along each of the quad's axes, whatever its scale, mirroring or
+    /// rotation (picture-softness report: marie read 0.125 texel off at 1.25 texels per PC pixel).
+    #[must_use]
+    #[allow(clippy::suboptimal_flops, reason = "core has no f32::mul_add")]
+    pub fn sampled_uv(&self, pixel: f32) -> [f32; 4] {
+        let Some([width, height]) = self.pc_texels else {
+            return self.uv;
+        };
+        let [left, top, right, bottom] = self.uv;
+        let [top_left, bottom_left, top_right, _] = self.corners;
+        let across = [top_right[0] - top_left[0], top_right[1] - top_left[1]];
+        let down = [bottom_left[0] - top_left[0], bottom_left[1] - top_left[1]];
+        let determinant = across[0] * down[1] - across[1] * down[0];
+        if determinant == 0.0 {
+            return self.uv;
+        }
+        // The corner's offset from the centre, (-pixel/2, -pixel/2), in units of the quad's two edges.
+        let corner = -0.5 * pixel;
+        let along_across = corner * (down[1] - down[0]) / determinant;
+        let along_down = corner * (across[0] - across[1]) / determinant;
+        #[allow(clippy::cast_precision_loss, reason = "texture sizes stay below 2^24")]
+        let half_texel = [0.5 / width as f32, 0.5 / height as f32];
+        let du = along_across * (right - left) + half_texel[0];
+        let dv = along_down * (bottom - top) + half_texel[1];
+        [left + du, top + dv, right + du, bottom + dv]
+    }
 }
 
 /// Where a pass draws.

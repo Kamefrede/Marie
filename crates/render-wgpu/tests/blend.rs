@@ -15,6 +15,7 @@ fn draw(
         colour: [1.0; 4],
         program: Program::Texture,
         blend,
+        pc_texels: None,
     };
     let list = DrawList {
         passes: vec![Pass {

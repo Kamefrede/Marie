@@ -793,12 +793,13 @@ fn full_screen(colour: gfx::Rgba) -> Quad {
         colour: colour.map(|channel| f32::from(channel) / 255.0),
         program: Program::Texture,
         blend: Blend::Alpha,
+        pc_texels: None,
     }
 }
 
 /// Appends the quad's four vertices as the vertex block holds them.
 fn push_vertex_bytes(out: &mut Vec<u8>, quad: &Quad) {
-    let [left, top, right, bottom] = quad.uv;
+    let [left, top, right, bottom] = quad.sampled_uv(1.0);
     let uvs = [[left, top], [left, bottom], [right, top], [right, bottom]];
     let (colour, parameter) = match quad.program {
         Program::Texture | Program::RedAsAlpha | Program::Premultiplied => (quad.colour, 0.0),

@@ -162,6 +162,7 @@ mod tests {
             colour: [1.0, 0.0, 0.0, 0.5],
             program: Program::Texture,
             blend: Blend::Alpha,
+            pc_texels: None,
         };
         let capture = Quad {
             source: Source::Capture(CaptureSlot(1)),

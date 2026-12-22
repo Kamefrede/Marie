@@ -218,6 +218,7 @@ mod tests {
             colour: [1.0; 4],
             program: gfx::Program::Texture,
             blend: gfx::Blend::Alpha,
+            pc_texels: None,
         };
         let scene = Scene {
             white: TextureId(0),

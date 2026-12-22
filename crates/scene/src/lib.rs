@@ -423,6 +423,7 @@ impl Scene {
             colour: [1.0, 1.0, 1.0, alpha],
             program,
             blend,
+            pc_texels: None,
         };
         let mut passes = crossfade_passes(&self.layers, self.white, time);
         if time == overlap.captured {
@@ -543,6 +544,7 @@ fn layer_quads(
             colour,
             program: plain,
             blend: layer.blend,
+            pc_texels: None,
         };
         let [left, top] = layer.offset;
         let [scale_x, scale_y] = layer.scale;
@@ -596,6 +598,7 @@ fn layer_quads(
                         colour: [1.0; 4],
                         program: Program::Texture,
                         blend: Blend::Over,
+                        pc_texels: None,
                     });
                 }
             }
@@ -605,19 +608,16 @@ fn layer_quads(
                     let [width, height] = tile.shown.map(|value| to_f32(value.into()));
                     let [u, v] = [(width, tile.width), (height, tile.height)]
                         .map(|(shown, size)| shown / to_f32(size.into()));
-                    let mut quad = quad(
+                    let quad = quad(
                         Source::Texture(tile.texture),
                         [0.0, 0.0, u, v],
                         place([x, y, x + width, y + height]),
                         [1.0, 1.0, 1.0, pc_alpha(opacity)],
                     );
-                    if let (Some(filter), Content::Picture(_)) = (layer.filter, &layer.content) {
-                        quad.program = Program::Filtered {
-                            filter,
-                            premultiply,
-                        };
+                    match layer.content {
+                        Content::Picture(_) => picture_quad(quad, tile, layer.filter),
+                        _ => quad,
                     }
-                    quad
                 }));
             }
         }
@@ -635,6 +635,19 @@ fn on_display(quad: &Quad) -> bool {
     let below = |values: [f32; 4], limit: f32| values.iter().all(|&value| value <= limit);
     let above = |values: [f32; 4], limit: f32| values.iter().all(|&value| value >= limit);
     !(below(xs, 0.0) || below(ys, 0.0) || above(xs, width) || above(ys, height))
+}
+
+/// A picture tile's `quad`, sampled where the PC samples pictures and through the layer's `filter`.
+fn picture_quad(quad: Quad, tile: &Tile, filter: Option<Filter>) -> Quad {
+    let program = filter.map_or(quad.program, |filter| Program::Filtered {
+        filter,
+        premultiply: quad.program == Program::Premultiplied,
+    });
+    Quad {
+        program,
+        pc_texels: Some([tile.width, tile.height]),
+        ..quad
+    }
 }
 
 /// The passes that fill the slots of the crossfades among `layers` at `time`, each its old and new pictures summed,

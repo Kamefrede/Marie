@@ -10,6 +10,7 @@ const fn quad(texture: gfx::TextureId, side: f32, program: Program, blend: Blend
         colour: [1.0; 4],
         program,
         blend,
+        pc_texels: None,
     }
 }
 

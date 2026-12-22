@@ -502,6 +502,7 @@ impl Typesetter {
                     colour: [1.0; 4],
                     program: Program::Texture,
                     blend: Blend::Alpha,
+                    pc_texels: None,
                 })
             })
             .collect())
@@ -1123,6 +1124,7 @@ mod tests {
                 colour: [1.0; 4],
                 program: Program::Texture,
                 blend: Blend::Alpha,
+                pc_texels: None,
             };
             let quads = edged(&[glyph], [1.0; 4], [0.0; 4], DISPLAY_SCALE);
             let offsets = EDGE.iter().chain([&FILL]);
@@ -1145,6 +1147,7 @@ mod tests {
             colour: [1.0; 4],
             program: Program::Texture,
             blend: Blend::Alpha,
+            pc_texels: None,
         };
         let red = [1.0, 0.0, 0.0, 0.5];
         let black = [0.0, 0.0, 0.0, 0.5];
