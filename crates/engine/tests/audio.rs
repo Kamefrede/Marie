@@ -585,3 +585,32 @@ fn a_load_with_no_looping_effect_stops_the_effect_channel() {
         .unwrap();
     assert_eq!(loaded.audio.first(), Some(&Audio::SeStop { ms: 0 }));
 }
+
+/// A save with no music leaves the playing track alone on a load: the PC's load reads the music channel back but keeps
+/// its live handle (`0x6271f0` drops the saved one) and restarts nothing when the saved started flag is clear
+/// (`0x627070`), so the old track runs on.
+#[test]
+fn a_load_of_a_save_with_no_music_sends_the_music_nothing() {
+    let exec = exec_with("<se src='s1'>", "");
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = loop {
+        engine
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        assert!(engine.frame < 60, "no key wait reached");
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded.load(save, &mut NoPictures).unwrap();
+    loaded
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+    let music: Vec<_> = loaded
+        .audio
+        .iter()
+        .filter(|command| matches!(command, Audio::Music { .. } | Audio::MusicStop { .. }))
+        .collect();
+    assert!(music.is_empty(), "{music:?}");
+}
