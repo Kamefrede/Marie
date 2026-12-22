@@ -5,9 +5,10 @@
 //! An option applies on its click and lands in the system file by the PC's key name. A tab click on another page
 //! crossfades the two over 300 ms. A touch on a slider (`ui:scrollbar`) sets the step under it.
 
+use gfx::Blend;
 use saves::system::System;
 use scene::screen::Paint;
-use scene::{Layer, Micros, Tween};
+use scene::{Content, Layer, Micros, Tween};
 
 use crate::dialog::{Buttons, Dialog};
 use crate::title_screen::layer;
@@ -95,6 +96,22 @@ fn slider(id: &str) -> Option<&'static str> {
         "movie" => "Sound/Movie",
         _ => return None,
     })
+}
+
+/// Black over the whole display.
+const fn black() -> Layer {
+    Layer {
+        content: Content::Fill {
+            colour: [0, 0, 0, 255],
+            rect: [0.0, 0.0, 960.0, 544.0],
+        },
+        scale: [1.0, 1.0],
+        turn: 0.0,
+        offset: [0.0, 0.0],
+        opacity: Tween::constant(1.0),
+        blend: Blend::Alpha,
+        filter: None,
+    }
 }
 
 /// What an input asks of the screen's caller.
@@ -235,7 +252,8 @@ impl ConfigScreen {
         &self.drawn
     }
 
-    /// Loads what `time` shows and returns the frame's layers over the page's, the page replaced crossfading under it,
+    /// Loads what `time` shows and returns, over a black base, the frame's background, the page (the page replaced
+    /// crossfading under it) and the frame's tabs and close,
     /// each option in the state `system` gives it. Failures join `missing` once.
     pub fn draw(
         &mut self,
@@ -252,15 +270,40 @@ impl ConfigScreen {
             Err(error) => failed.push(error),
         }
         let (alpha, old) = self.crossfade(time);
-        let pages = old
+        let Some(frame_dialog) = self.frame.as_ref() else {
+            return self.drawn.clone();
+        };
+        let frame_placed = frame_dialog.resolve(|id| (self.state(system, id), 0.0));
+        let (buttons, background): (Vec<_>, Vec<_>) = frame_placed
+            .iter()
+            .partition(|placed| placed.button.is_some());
+        let pages: Vec<_> = old
             .into_iter()
             .chain([(self.page, alpha)])
-            .filter_map(|(page, alpha)| Some((self.dialog(page)?, alpha)));
-        let dialogs = pages.chain(self.frame.as_ref().map(|frame| (frame, 1.0)));
-        let mut layers = Vec::new();
-        for (dialog, alpha) in dialogs {
-            let placed = dialog.resolve(|id| (self.state(system, id), 0.0));
-            for placed in &placed {
+            .filter_map(|(page, alpha)| {
+                let dialog = self.dialog(page)?;
+                Some((
+                    dialog,
+                    dialog.resolve(|id| (self.state(system, id), 0.0)),
+                    alpha,
+                ))
+            })
+            .collect();
+        // The PC's order (dialog-17's look on the real game): the frame's opaque background, the page over it, then
+        // the tabs and close.
+        let groups = [(frame_dialog, background, 1.0)]
+            .into_iter()
+            .chain(
+                pages
+                    .iter()
+                    .map(|(dialog, placed, alpha)| (*dialog, placed.iter().collect(), *alpha)),
+            )
+            .chain([(frame_dialog, buttons, 1.0)]);
+        // The screen's black base, as the Save screen has: no story shows at the page's edges.
+        let mut layers = vec![black()];
+        let mut loading = false;
+        for (dialog, placed, alpha) in groups {
+            for placed in placed {
                 let Paint::Picture(href) = placed.paint else {
                     continue;
                 };
@@ -271,7 +314,7 @@ impl ConfigScreen {
                         Tween::constant(placed.opacity * alpha),
                         picture,
                     )),
-                    Ok(None) => {}
+                    Ok(None) => loading = true,
                     Err(error) => failed.push(error),
                 }
             }
@@ -281,6 +324,10 @@ impl ConfigScreen {
                 missing.push((frame, format!("config screen: {error}")));
                 self.reported.push(error);
             }
+        }
+        // A page whose pictures are still loading is never half-shown: the last whole frame stays.
+        if loading && !self.drawn.is_empty() {
+            return self.drawn.clone();
         }
         self.drawn.clone_from(&layers);
         layers
@@ -332,7 +379,7 @@ mod tests {
     use super::*;
 
     /// A frame with its close button and two tabs, and a text page with one option pair, under the root's scale.
-    struct Svg;
+    struct Svg(bool);
 
     impl Pictures for Svg {
         fn picture(&mut self, name: &str) -> Result<Option<scene::Layer>, String> {
@@ -346,21 +393,67 @@ mod tests {
         fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
             let body = match path {
                 SVG => {
-                    "<ui:button id='tab_game_opt' tabstop='true' x='51' y='0' width='286' height='68' off='#a'/>
+                    "<image x='0' y='0' width='1280' height='720' xlink:href='./back.png'/>
+                    <ui:button id='tab_game_opt' tabstop='true' x='51' y='0' width='286' height='68' off='#a'/>
                     <ui:button id='tab_text_opt' tabstop='true' x='348' y='0' width='286' height='68' off='#a'/>
                     <ui:button id='close_btn' x='944' y='673' width='284' height='47' off='#a'/>"
                 }
                 "screen/config/text.svg" | "screen/config/game.svg" => {
-                    "<ui:button id='skspeed_normal_opt' tabstop='true' x='696' y='461' width='238' height='55' off='#a'/>
+                    "<image x='0' y='100' width='1280' height='520' xlink:href='./page.png'/>
+                    <ui:button id='skspeed_normal_opt' tabstop='true' x='696' y='461' width='238' height='55' off='#a'/>
                     <ui:button id='skspeed_high_opt' tabstop='true' x='947' y='461' width='238' height='55' off='#a'/>
                     <ui:scrollbar id='autospeed_vol' tabstop='true' x='100' y='349' width='493' height='36' min='0' max='100' page='10' bar='29'/>"
                 }
                 _ => return Err(format!("no screen {path}")),
             };
             Ok(Some(format!(
-                "<svg width='640px' height='360px'><g transform='scale(0.8)'>{body}</g></svg>"
+                "<svg width='640px' height='360px'><g transform='scale(0.8)'>{body}<g id='a'><image x='0' y='0' width='10' height='10' xlink:href='./tab.png'/></g></g></svg>"
             )))
         }
+
+        fn screen_picture(&mut self, path: &str) -> Result<Option<scene::Layer>, String> {
+            if self.0 && path.ends_with("page.dzi") {
+                return Ok(None);
+            }
+            let shade = match path {
+                "screen/config/back.dzi" => 1,
+                "screen/config/page.dzi" => 2,
+                _ => 3,
+            };
+            let mut layer = black();
+            layer.content = Content::Fill {
+                colour: [shade, 0, 0, 255],
+                rect: [0.0; 4],
+            };
+            Ok(Some(layer))
+        }
+    }
+
+    /// The fill shades a draw shows in order: 0 the base, 1 the frame's background, 2 the page, 3 a button.
+    fn shades(layers: &[Layer]) -> Vec<u8> {
+        layers
+            .iter()
+            .filter_map(|layer| match layer.content {
+                Content::Fill { colour, .. } => Some(colour[0]),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The PC's order: black, the frame's background, the page, then the tabs and close; a page still loading keeps
+    /// the last whole frame.
+    #[test]
+    fn the_page_draws_between_the_frame_and_its_buttons_over_black() {
+        let mut screen = ConfigScreen::new(Page::Text);
+        let system = System::default();
+        let mut missing = Vec::new();
+        let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
+        assert_eq!(shades(&layers), [0, 1, 2, 3, 3, 3, 3, 3]);
+        assert!(missing.is_empty(), "{missing:?}");
+
+        screen.input(1, centre(51.0, 0.0, 286.0, 68.0));
+        let loading = screen.draw(1, CROSSFADE * 2, &system, &mut Svg(true), &mut missing);
+        assert_eq!(shades(&loading), shades(&layers));
     }
 
     /// The display point at the centre of a box at 1280x720 point `x`, `y`, `width` by `height`.
@@ -373,7 +466,7 @@ mod tests {
     #[test]
     fn an_option_applies_on_its_click_and_close_closes() {
         let mut screen = ConfigScreen::new(Page::Text);
-        assert!(screen.load(&mut Svg).unwrap());
+        assert!(screen.load(&mut Svg(false)).unwrap());
         let mut system = System::default();
         assert!(screen.checked(&system, "skspeed_normal_opt"));
 
@@ -396,7 +489,7 @@ mod tests {
     #[test]
     fn a_touch_on_a_slider_sets_the_step_under_it() {
         let mut screen = ConfigScreen::new(Page::Text);
-        assert!(screen.load(&mut Svg).unwrap());
+        assert!(screen.load(&mut Svg(false)).unwrap());
         let at = |x: f32| {
             let [x, y] = crate::dialog::to_display([x * 0.8, 367.0 * 0.8]);
             Input::Tap { x, y }
@@ -417,7 +510,7 @@ mod tests {
     #[test]
     fn a_tab_switches_the_page_with_a_300_ms_crossfade() {
         let mut screen = ConfigScreen::new(Page::Text);
-        assert!(screen.load(&mut Svg).unwrap());
+        assert!(screen.load(&mut Svg(false)).unwrap());
         assert_eq!(
             screen.input(1, centre(348.0, 0.0, 286.0, 68.0)),
             (None, None)
@@ -433,6 +526,6 @@ mod tests {
             (0.5, Some((Page::Text, 0.5)))
         );
         assert_eq!(screen.crossfade(1_000 + CROSSFADE), (1.0, None));
-        assert!(screen.load(&mut Svg).unwrap(), "the new page loads");
+        assert!(screen.load(&mut Svg(false)).unwrap(), "the new page loads");
     }
 }
