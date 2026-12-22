@@ -11,8 +11,9 @@ use gfx::TextureId;
 
 /// The bytes of main memory the Vita gives picture textures. Desktop runs hold the same budget, in Vita bytes.
 pub const PICTURE_BUDGET: usize = 192 << 20;
-/// The bytes a picture is expected to take before its size is known: a 70-tile picture of 256x256 BC3 tiles.
-pub const PICTURE_ESTIMATE: usize = 70 * 256 * 256;
+/// The bytes a picture is expected to take before its size is known: a 70-tile picture of 256x256 BC3 tiles, each
+/// with its 128x128 level 1 (5/4 of level 0).
+pub const PICTURE_ESTIMATE: usize = 70 * 256 * 256 * 5 / 4;
 
 struct Entry {
     key: String,

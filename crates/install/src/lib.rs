@@ -1,5 +1,6 @@
 //! The PC-side install step: reads the player's Dies irae archives and writes the Vita install folder. Today it writes
-//! the picture packs (`format::pack`), one per DZI level, and a manifest of their SHA-256s.
+//! the picture packs (`format::pack`), one per DZI from its level 0 (each tile carries its own second level; no draw
+//! reads the DZI's smaller levels), and a manifest of their SHA-256s.
 //!
 //! It lives in its own crate because it ships to players inside the desktop build, and `tools` must not ship.
 
@@ -66,7 +67,7 @@ impl Job {
     }
 }
 
-/// Every level of every DZI in the archives, or of every `stride`-th DZI when sampling, or of the DZIs at `pictures`
+/// Level 0 of every DZI in the archives, or of every `stride`-th DZI when sampling, or of the DZIs at `pictures`
 /// (archive paths, case-insensitive) when it is not empty.
 ///
 /// # Errors
@@ -95,10 +96,13 @@ pub fn jobs(
     {
         let text = read(vfs, entry)?;
         let dzi = Dzi::parse(&text).map_err(|error| format!("{path}: {error}"))?;
-        jobs.extend((0..dzi.levels.len()).map(|level| Job {
+        if dzi.levels.is_empty() {
+            return Err(format!("{path}: no levels"));
+        }
+        jobs.push(Job {
             dzi: path.to_owned(),
-            level,
-        }));
+            level: 0,
+        });
     }
     Ok(jobs)
 }
@@ -207,7 +211,10 @@ fn for_each_job(
 
 /// The DZI level's tiles joined into one picture. Level `n` is the full size halved `n` times, rounded up; a cell
 /// with no file stays alpha 0.
-fn source_picture(vfs: &Vfs<impl Storage>, job: &Job) -> Result<Level, String> {
+///
+/// # Errors
+/// When the DZI or a tile file cannot be read or decoded.
+pub fn source_picture(vfs: &Vfs<impl Storage>, job: &Job) -> Result<Level, String> {
     let entry = vfs.lookup(&job.dzi).ok_or("DZI vanished from the index")?;
     let text = read(vfs, entry)?;
     let dzi = Dzi::parse(&text).map_err(|error| error.to_string())?;
