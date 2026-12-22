@@ -17,7 +17,9 @@
 //! compared with marie's latest record at or before the aligned time; the gap between the two times is reported,
 //! since a coarse `--at-ms` step leaves tweens apart. `--times` prints those aligned times as an `--at-ms` list, so a
 //! second marie run can write exactly them, each as `ms@prev@prevprev` with the PC's two passes before it (the message
-//! window's elements land two passes late). Times are kept in us: the PC's clock ticks in whole ms, marie's records
+//! window's elements land two passes late). After a resource cache wait the PC's scene pictures run ahead of its page
+//! ([`PcCalls::picture_shift`]): they are compared with marie's record at the frame's time plus that shift, and
+//! `--times` names that time too. Times are kept in us: the PC's clock ticks in whole ms, marie's records
 //! and frames fall between (frame 226 is at 7,533.333 ms), and a marie call's time is its frame's exact time.
 //! A PC frame with a `tween_tick` (the recorder logs the PC's tween pass in draw-list runs) takes that pass's update
 //! time, base + now, instead of its `Present` ms: the PC evaluates every tween of the frame at that time.
@@ -98,6 +100,9 @@ struct Frame {
     /// A PC frame presented while a script call waits for the resource cache ([`RESOURCE_WAIT`]) or a tag decodes its
     /// picture ([`TagLoad`]): load, never paired.
     loading: bool,
+    /// How far the PC's pictures run ahead of the frame's anchored time after a resource cache wait, in us
+    /// ([`PcCalls::picture_shift`]).
+    picture_shift: Option<i64>,
 }
 
 fn hex(value: &Value) -> Option<u32> {
@@ -450,10 +455,20 @@ const WINDOW: &str = "<window>";
 #[derive(Default)]
 struct PcCalls {
     calls: Vec<PcCall>,
-    /// Calls not yet timed, with the index of the frame being built.
-    pending: Vec<(String, usize)>,
-    /// Calls that built tweens, at the build's time, until the next pass shows whether the tweener kept its base.
-    built: Vec<PcCall>,
+    /// Calls not yet timed, with the index of the frame being built and their ordinal.
+    pending: Vec<(String, usize, usize)>,
+    /// Calls that built tweens, at the build's time, with their ordinal, until the next pass shows whether the tweener
+    /// kept its base.
+    built: Vec<(PcCall, usize)>,
+    /// Calls registered so far; a call's ordinal is the count before it.
+    registered: usize,
+    /// Each timed call's time by ordinal.
+    times: BTreeMap<usize, i64>,
+    /// The call a resource cache wait started in, by ordinal.
+    wait_from: Option<usize>,
+    /// Each resource cache wait since the pictures' clock last restarted: the call it started in and the call it held,
+    /// by ordinal ([`PcCalls::picture_shift`]).
+    picture_waits: Vec<(usize, usize)>,
     /// The last pass's base and update time.
     last_pass: Option<(i64, i64)>,
     /// The latest sweep start: every tick of one sweep logs the same start.
@@ -469,14 +484,56 @@ struct PcCalls {
 
 impl PcCalls {
     fn call(&mut self, name: String) {
+        if let (true, Some(from)) = (self.loading, self.wait_from) {
+            self.picture_waits.push((from, self.registered));
+        }
         self.loading = false;
-        self.pending.push((name, self.frames));
+        self.pending.push((name, self.frames, self.registered));
+        self.registered += 1;
     }
 
-    fn timed(&mut self, us: i64) -> impl Iterator<Item = PcCall> + use<> {
-        std::mem::take(&mut self.pending)
+    /// A `ResourceCache_wait` log, in the call registered last.
+    const fn resource_wait(&mut self) {
+        if !self.loading {
+            self.wait_from = self.registered.checked_sub(1);
+        }
+        self.loading = true;
+    }
+
+    /// A tween build, a picture tag or a sweep: the pictures run on the clock from here on.
+    fn restart_pictures(&mut self) {
+        self.picture_waits.clear();
+    }
+
+    /// After resource cache waits, the time from the call each wait started in to the call it held, summed: the PC
+    /// presents frames during a wait, so its pictures' tweens, started before it, run that much ahead of the held call's
+    /// anchor, while its page and window start from the held call (window-fade-16: cut01's fade and slide lead marie by
+    /// `_ms_out` - `_ms_message` = 48 ms). Marie makes its resources at once. `None` once a tween build, a picture tag or
+    /// a sweep restarts the pictures' clock.
+    fn picture_shift(&self) -> Option<i64> {
+        if self.picture_waits.is_empty() {
+            return None;
+        }
+        self.picture_waits
+            .iter()
+            .map(|(from, held)| Some(self.times.get(held)? - self.times.get(from)?))
+            .sum()
+    }
+
+    fn timed(&mut self, us: i64) -> Vec<(PcCall, usize)> {
+        let timed: Vec<(PcCall, usize)> = std::mem::take(&mut self.pending)
             .into_iter()
-            .map(move |(name, frame)| PcCall { name, us, frame })
+            .map(|(name, frame, ordinal)| (PcCall { name, us, frame }, ordinal))
+            .collect();
+        self.times
+            .extend(timed.iter().map(|(call, ordinal)| (*ordinal, call.us)));
+        timed
+    }
+
+    fn keep(&mut self, timed: Vec<(PcCall, usize)>) {
+        self.times
+            .extend(timed.iter().map(|(call, ordinal)| (*ordinal, call.us)));
+        self.calls.extend(timed.into_iter().map(|(call, _)| call));
     }
 
     /// A `tween_build`; one whose target is its window is a window fade ([`WINDOW`]).
@@ -486,6 +543,8 @@ impl PcCalls {
             .is_some_and(|window| event["target"] == window)
         {
             self.call(WINDOW.to_owned());
+        } else {
+            self.restart_pictures();
         }
         let built = self.timed(event["ms"].as_i64().unwrap_or(0) * 1000);
         self.built.extend(built);
@@ -497,13 +556,16 @@ impl PcCalls {
             (Some((last_base, last_update)), Some(base)) if last_base == base => Some(last_update),
             (_, base) => base,
         };
-        let built = std::mem::take(&mut self.built);
-        self.calls.extend(built.into_iter().map(|call| PcCall {
-            us: tweener_us.unwrap_or(call.us),
-            ..call
-        }));
+        let built = std::mem::take(&mut self.built)
+            .into_iter()
+            .map(|(call, ordinal)| {
+                let us = tweener_us.unwrap_or(call.us);
+                (PcCall { us, ..call }, ordinal)
+            })
+            .collect();
+        self.keep(built);
         let timed = self.timed(tweener_us.unwrap_or(us));
-        self.calls.extend(timed);
+        self.keep(timed);
         if let (Some(base), Some(update)) = (base, update) {
             self.last_pass = Some((base, update));
         }
@@ -512,6 +574,7 @@ impl PcCalls {
     /// A `mask_tick` with its sweep's start at `start_us`. The sweep anchors the frame the tick is in, but its start
     /// can precede calls of that frame that were timed before the tick: it goes before them.
     fn mask_tick(&mut self, start_us: i64) {
+        self.restart_pictures();
         if self.last_sweep == Some(start_us) {
             return;
         }
@@ -536,9 +599,10 @@ impl PcCalls {
     /// tween pass between ran on the last frame's clock (window-fade-10: a `_ms_out` after a stalled frame starts its
     /// segment there), timed as that frame's pass.
     fn present(&mut self, us: i64, pass_clock: Option<i64>) {
-        self.calls.append(&mut self.built);
+        let built = std::mem::take(&mut self.built);
+        self.keep(built);
         let timed = self.timed(self.last_pass_clock.unwrap_or(us));
-        self.calls.extend(timed);
+        self.keep(timed);
         self.last_pass_clock = pass_clock;
         self.frames += 1;
     }
@@ -587,11 +651,14 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
         match event["ev"].as_str() {
             Some("script_call") => calls.call(event["name"].as_str().unwrap_or("").to_owned()),
             Some("log") => {
-                calls.loading |= resource_wait(&event);
+                if resource_wait(&event) {
+                    calls.resource_wait();
+                }
                 if let Some(name) = dialog_call(&event) {
                     calls.call(name);
                 }
             }
+            Some("tag") if event["source"] == "native" => calls.restart_pictures(),
             Some("tag") if event["source"] == "log" => {
                 if let Some(name) = ef_tag(&event) {
                     calls.call(name);
@@ -631,7 +698,8 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 let pass_clock = micros(&event["clock"]).map(|clock| clock + pass_lag);
                 calls.present(present, pass_clock);
                 let us = updates.remove(&frame).unwrap_or(present);
-                frames.push((frame, us, calls.loading || tag_load.loading()));
+                let loading = calls.loading || tag_load.loading();
+                frames.push((frame, us, loading, calls.picture_shift()));
             }
             _ => {}
         }
@@ -639,7 +707,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
     let frames = frames
         .into_iter()
         .zip(reveal)
-        .map(|((frame, us, loading), reveal_us)| {
+        .map(|((frame, us, loading, picture_shift), reveal_us)| {
             let mut list = draws.remove(&frame).unwrap_or_default();
             list.sort_by_key(|(draw, _)| draw["order"].as_i64());
             let mut movie_names = movies.remove(&frame).unwrap_or_default().into_iter();
@@ -660,6 +728,7 @@ fn pc_frames(events: Vec<Value>) -> (Vec<Frame>, Vec<PcCall>) {
                 reveal_us,
                 quads,
                 loading,
+                picture_shift,
                 ..Frame::default()
             }
         })
@@ -1542,6 +1611,96 @@ fn diff_frame(pc: &Frame, marie: &Frame) -> Vec<String> {
     out
 }
 
+/// Marie's record shown at `us`.
+fn record_at(marie: &[Frame], us: i64) -> Option<&Frame> {
+    let at = marie.partition_point(|frame| frame.us <= us);
+    at.checked_sub(1).and_then(|at| marie.get(at))
+}
+
+/// A PC frame against marie's record at its aligned time: the gap between the two times, the record's quads and the
+/// differences.
+struct Compared {
+    gap: i64,
+    marie_quads: usize,
+    findings: Vec<String>,
+}
+
+/// The marie time the PC frame at `index`, aligned to `us`, shows its scene pictures at: `us` plus its picture shift
+/// ([`Frame::picture_shift`]), before the next anchor's marie time, as [`aligned`] keeps frames: the next call starts
+/// the scene on the page's clock (window-fade-17: after a `_ms_out` that held a 509 ms wait, frames at 11,038-11,141 ms
+/// took marie's records past the `<cg>` tag at 11,533 ms, its transition over the PC's still scene).
+fn picture_us(pc: &[Frame], anchors: &[Anchor], index: usize, us: i64) -> Option<i64> {
+    let shifted = us + pc[index].picture_shift?;
+    let next = anchors.partition_point(|anchor| anchor.pc_frame <= index);
+    let before_next = anchors
+        .get(next)
+        .filter(|anchor| anchor.marie_us > us)
+        .map_or(shifted, |anchor| shifted.min(anchor.marie_us - 1));
+    Some(before_next)
+}
+
+/// Compares the PC frame `ours`, aligned to `us`, with marie's record at `us`, its scene quads with the record at
+/// `picture_us` ([`picture_us`]).
+fn diff_at(ours: &Frame, marie: &[Frame], us: i64, picture_us: Option<i64>) -> Option<Compared> {
+    let page = record_at(marie, us)?;
+    let pictures = picture_us.and_then(|picture_us| record_at(marie, picture_us));
+    let merged = pictures.map(|pictures| on_picture_clock(page, pictures));
+    let theirs = merged.as_ref().unwrap_or(page);
+    Some(Compared {
+        gap: us - page.us,
+        marie_quads: theirs.quads.len(),
+        findings: diff_frame(ours, theirs),
+    })
+}
+
+/// Whether a quad runs on the scene's picture clock: a picture or movie of the scene's (`data/picture`), or a
+/// transition. The message window's art (`data/screen`) and the glyphs run on the page's.
+fn scene_clocked(quad: &Quad) -> bool {
+    match quad.kind {
+        Kind::Transition => true,
+        Kind::Picture | Kind::Movie => quad
+            .texture
+            .as_deref()
+            .is_some_and(|texture| texture.contains(SCENE_DIR)),
+        _ => false,
+    }
+}
+
+/// The directory of the scene's pictures and movies in marie's texture names.
+const SCENE_DIR: &str = ":data/picture/";
+
+/// `page`, the record at the frame's anchored time, with its scene quads ([`scene_clocked`]) taken from `pictures`,
+/// the record at the PC's picture clock ([`Frame::picture_shift`]), in their places.
+fn on_picture_clock(page: &Frame, pictures: &Frame) -> Frame {
+    let mut scene = pictures.quads.iter().filter(|quad| scene_clocked(quad));
+    let mut quads: Vec<Quad> = page
+        .quads
+        .iter()
+        .filter_map(|quad| {
+            if scene_clocked(quad) {
+                scene.next().cloned()
+            } else {
+                Some(quad.clone())
+            }
+        })
+        .collect();
+    quads.extend(scene.cloned());
+    let mut unmerged = page.unmerged.clone();
+    unmerged.extend(
+        pictures
+            .unmerged
+            .iter()
+            .filter(|file| !page.unmerged.contains(file))
+            .cloned(),
+    );
+    Frame {
+        us: page.us,
+        quads,
+        unmerged,
+        ..Frame::default()
+    }
+}
+
 struct Span {
     first_us: i64,
     last_us: i64,
@@ -1598,15 +1757,18 @@ fn run(
     let mut counts = [0usize; 2];
     for (position, (index, us, label)) in pairs.iter().enumerate() {
         let (index, us) = (*index, *us);
-        let at = marie.partition_point(|frame| frame.us <= us);
-        let Some(theirs) = at.checked_sub(1).and_then(|at| marie.get(at)) else {
+        let ours = &pc[index];
+        let Some(Compared {
+            gap,
+            marie_quads,
+            findings,
+        }) = diff_at(ours, &marie, us, picture_us(&pc, &anchors, index, us))
+        else {
             continue;
         };
-        gaps.push(us - theirs.us);
-        let ours = &pc[index];
+        gaps.push(gap);
         counts[0] += ours.quads.len();
-        counts[1] += theirs.quads.len();
-        let findings = diff_frame(ours, theirs);
+        counts[1] += marie_quads;
         if !findings.is_empty() {
             frames_differing += 1;
         }
@@ -1775,32 +1937,42 @@ fn times(
     partial: bool,
 ) -> Result<(), String> {
     let Loaded { pc, marie, anchors } = load(pc_path, marie_path, trace, partial)?;
-    let list = paired_times(&pc, &aligned(&pc, &marie, &anchors, offset)?);
+    let aligned = aligned(&pc, &marie, &anchors, offset)?;
+    let picture_times: Vec<i64> = aligned
+        .iter()
+        .filter_map(|&(index, us, _)| picture_us(&pc, &anchors, index, us))
+        .collect();
+    let list = paired_times(&pc, &aligned, &picture_times);
     println!("{}", list.join(","));
     Ok(())
 }
 
 /// Each aligned time once, ascending, as `ms@prev@prevprev` with the PC's two frames before it, fewer where the PC
-/// has fewer, then `@reveal`, the frame's reveal clock, when it has both and the trace logs the clock.
-fn paired_times(pc: &[Frame], aligned: &[(usize, i64, String)]) -> Vec<String> {
-    let mut list: Vec<(i64, Vec<i64>)> = aligned
-        .iter()
-        .map(|&(index, us, _)| {
-            let frame = &pc[index];
-            let mut before: Vec<i64> = (1..=2)
-                .filter_map(|back| index.checked_sub(back))
-                .map(|earlier| (us - (frame.us - pc[earlier].us)).max(0))
-                .collect();
-            if let (2, Some(reveal_us)) = (before.len(), frame.reveal_us) {
-                before.push((us - (frame.us - reveal_us)).max(0));
-            }
-            (us, before)
-        })
-        .collect();
+/// has fewer, then `@reveal`, the frame's reveal clock, when it has both and the trace logs the clock. A frame whose
+/// pictures run ahead after a resource cache wait names its picture clock's time ([`picture_us`]) too, in
+/// `picture_times`, alone: only its scene quads are compared, and a frame's own time wins where the two meet.
+fn paired_times(
+    pc: &[Frame],
+    aligned: &[(usize, i64, String)],
+    picture_times: &[i64],
+) -> Vec<String> {
+    let frame_times = aligned.iter().map(|&(index, us, _)| {
+        let frame = &pc[index];
+        let mut before: Vec<i64> = (1..=2)
+            .filter_map(|back| index.checked_sub(back))
+            .map(|earlier| (us - (frame.us - pc[earlier].us)).max(0))
+            .collect();
+        if let (2, Some(reveal_us)) = (before.len(), frame.reveal_us) {
+            before.push((us - (frame.us - reveal_us)).max(0));
+        }
+        (us, false, before)
+    });
+    let picture_times = picture_times.iter().map(|&us| (us, true, Vec::new()));
+    let mut list: Vec<(i64, bool, Vec<i64>)> = frame_times.chain(picture_times).collect();
     list.sort_unstable();
-    list.dedup_by_key(|(us, _)| *us);
+    list.dedup_by_key(|(us, _, _)| *us);
     list.into_iter()
-        .map(|(us, before)| {
+        .map(|(us, _, before)| {
             std::iter::once(us)
                 .chain(before)
                 .map(ms_text)
@@ -2297,6 +2469,106 @@ mod tests {
         );
     }
 
+    /// window-fade-16: `_ms_message` waits 48 ms for its page's text (`ResourceCache_wait`) while the PC presents
+    /// frames and cut01's slide runs on; `_ms_out` then anchors the page. The PC's picture compares with marie's record
+    /// 48 ms on, its glyph with the record at the anchor. Without the logged wait, a picture 48 ms behind is reported;
+    /// with it, a picture 20 ms off the shifted record is reported too.
+    #[test]
+    fn pictures_keep_their_clock_across_a_resource_wait() {
+        let pc_lines = |wait: &'static str| {
+            [
+                r#"{"ev":"script_call","name":"run"}"#,
+                r#"{"ev":"dl_frame","frame":0,"ms":5000}"#,
+                r#"{"ev":"script_call","name":"_ms_message"}"#,
+                wait,
+                r#"{"ev":"dl_frame","frame":1,"ms":5100}"#,
+                r#"{"ev":"dl_frame","frame":2,"ms":5120}"#,
+                r#"{"ev":"script_call","name":"_ms_out"}"#,
+                r#"{"ev":"dl_window","frame":3,"window":"0x9","class":"Sprite3D","alpha":0.01,"color":"0xffffffff"}"#,
+                r#"{"ev":"dl_draw","frame":3,"order":1,"call":"dpup","ret":"0x510352","window":"0x9","fvf":"0x102","blend":[1,5,6,1],"v":[[100,0,0,0,0],[1380,720,0,1,1]]}"#,
+                r#"{"ev":"dl_quad","frame":3,"order":2,"dest":[10,20,28,39],"src":[0,0,18,19],"texture":"0x1","flags":"0x0","fill":"0xffffffff","fill_2":"0xffffffff","edge":"0xff000000"}"#,
+                r#"{"ev":"dl_draw","frame":3,"order":3,"call":"dipup","ret":"0x5172a3","quad":2,"blend":[1,5,6,1]}"#,
+                r#"{"ev":"dl_frame","frame":3,"ms":5148}"#,
+            ]
+        };
+        let record = |ms: &str, picture_x: i64, glyph_y: i64| {
+            [
+                format!(
+                    r#"{{"ev":"dl_quad","frame":0,"order":0,"target":"display","dest":[{picture_x},0,{},720],"src":[0,0,1,1],"texture":"dzi:data/picture/event/c.dzi#0/0","fill":"0x03ffffff","blend":[1,5,6,1]}}"#,
+                    picture_x + 1280
+                ),
+                format!(
+                    r#"{{"ev":"dl_quad","frame":0,"order":1,"target":"display","dest":[11,{glyph_y},29,{}],"src":[0,0,1,1],"texture":"glyph:65","fill":"0xff000000","blend":[1,5,6,1]}}"#,
+                    glyph_y + 19
+                ),
+                format!(
+                    r#"{{"ev":"dl_quad","frame":0,"order":2,"target":"display","dest":[11,{glyph_y},29,{}],"src":[0,0,1,1],"texture":"glyph:65","fill":"0xffffffff","blend":[1,5,6,1]}}"#,
+                    glyph_y + 19
+                ),
+                format!(r#"{{"ev":"dl_frame","frame":0,"ms":{ms},"quads":3}}"#),
+            ]
+        };
+        let trace = write(
+            "trace-picture-clock.jsonl",
+            &[
+                r#"{"v":1,"producer":"marie","start":"label:main"}"#,
+                r#"{"seq":0,"t":0,"f":0,"k":"label","name":"main"}"#,
+                r#"{"seq":1,"t":0,"f":0,"k":"call","name":"run"}"#,
+                r#"{"seq":2,"t":1000,"f":30,"k":"call","name":"_ms_message"}"#,
+                r#"{"seq":3,"t":1000,"f":30,"k":"call","name":"_ms_out"}"#,
+            ],
+        );
+        let findings = |name: &str, wait: &'static str, shifted_picture_x: i64| {
+            let pc = write(&format!("pc-{name}"), &pc_lines(wait));
+            let marie_lines: Vec<String> =
+                std::iter::once(r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":0}"#.to_owned())
+                    .chain(record("1000", 148, 21))
+                    .chain(record("1048", shifted_picture_x, 26))
+                    .chain([r#"{"ev":"dl_frame","frame":0,"ms":2000,"quads":0}"#.to_owned()])
+                    .collect();
+            let marie_lines: Vec<&str> = marie_lines.iter().map(String::as_str).collect();
+            let marie = write(&format!("marie-{name}"), &marie_lines);
+            let Loaded {
+                pc: pc_frames,
+                marie: marie_frames,
+                anchors,
+            } = load(&pc, &marie, Some(&trace), false).unwrap_or_default();
+            let pairs = aligned(&pc_frames, &marie_frames, &anchors, None).unwrap_or_default();
+            let Some((index, us, _)) = pairs.last() else {
+                return vec!["no pair".to_owned()];
+            };
+            assert_eq!(
+                (*index, *us),
+                (3, 1_000_000),
+                "the frame after _ms_out pairs at its anchor"
+            );
+            let picture = picture_us(&pc_frames, &anchors, *index, *us);
+            diff_at(&pc_frames[*index], &marie_frames, *us, picture)
+                .map_or_else(Vec::new, |compared| compared.findings)
+        };
+        let wait = r#"{"ev":"log","text":"ResourceCache_wait 2"}"#;
+        assert_eq!(
+            findings("waited.jsonl", wait, 100),
+            Vec::<String>::new(),
+            "the picture 48 ms on, the glyph at the anchor"
+        );
+        let no_wait = r#"{"ev":"log","text":"processCount = 1 (35)"}"#;
+        assert_eq!(
+            findings("unwaited.jsonl", no_wait, 100),
+            [
+                "picture 0 (dzi:data/picture/event/c.dzi#0): dest [148.0, 0.0, 1428.0, 720.0] vs PC [100.0, 0.0, 1380.0, 720.0]: l+48 t+0 r+48 b+0 px"
+            ],
+            "a picture 48 ms late with no logged wait is reported"
+        );
+        assert_eq!(
+            findings("waited-off.jsonl", wait, 120),
+            [
+                "picture 0 (dzi:data/picture/event/c.dzi#0): dest [120.0, 0.0, 1400.0, 720.0] vs PC [100.0, 0.0, 1380.0, 720.0]: l+20 t+0 r+20 b+0 px"
+            ],
+            "a picture 20 ms off inside a logged wait is reported"
+        );
+    }
+
     #[test]
     fn picture_findings_name_the_texture() {
         let pc = write(
@@ -2460,7 +2732,7 @@ mod tests {
             (2, 35_000, String::new()),
         ];
         assert_eq!(
-            paired_times(&frames, &aligned),
+            paired_times(&frames, &aligned, &[]),
             ["5", "16@5", "35@16@5"],
             "each record names the PC's two passes before it, at the PC's own gaps"
         );
@@ -2554,7 +2826,7 @@ mod tests {
             (2, 125_000, String::new()),
         ];
         assert_eq!(
-            paired_times(&frames, &aligned),
+            paired_times(&frames, &aligned, &[]),
             ["5", "25@3", "125@25@3@123"],
             "a frame with its two passes before names its reveal time, at its gap from the frame"
         );
