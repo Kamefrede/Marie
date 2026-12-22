@@ -2308,6 +2308,19 @@ impl<'a> Engine<'a> {
         while self.apply_one(time, sink, pictures) {}
     }
 
+    /// Shows movie `src` as the background, to play once; false while it loads.
+    fn movie(&mut self, src: &str, time: Micros, pictures: &mut impl Pictures) -> bool {
+        let missing = self.missing.len();
+        let applied = self.cg(src, None, 0, false, time, pictures);
+        if applied
+            && self.missing.len() == missing
+            && let Some(back) = &mut self.back
+        {
+            back.play_once();
+        }
+        applied
+    }
+
     /// Applies the first held command; false while it waits for its pictures or none is held.
     fn apply_one(
         &mut self,
@@ -2373,17 +2386,7 @@ impl<'a> Engine<'a> {
                 self.trace_sweep(changes, sink);
                 applied
             }
-            Command::Movie { src } => {
-                let applied = self.cg(src, None, 0, false, time, pictures);
-                let found = self.missing.len() == counts.0;
-                if applied
-                    && found
-                    && let Some(back) = &mut self.back
-                {
-                    back.play_once();
-                }
-                applied
-            }
+            Command::Movie { src } => self.movie(src, time, pictures),
             Command::Se { .. }
             | Command::SeStop { .. }
             | Command::Sound { .. }

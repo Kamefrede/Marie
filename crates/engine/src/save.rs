@@ -55,25 +55,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             }
             snapped
         }
-        Command::Sound { src, volume, .. } => {
-            let mut folded = (src.clone(), *volume);
-            standing.retain(|kept| {
-                let Command::Sound { src, volume, .. } = kept else {
-                    return true;
-                };
-                folded = (
-                    folded.0.take().or_else(|| src.clone()),
-                    folded.1.or(*volume),
-                );
-                false
-            });
-            let (src, volume) = folded;
-            Command::Sound {
-                src,
-                volume,
-                fade: 0.0,
-            }
-        }
+        Command::Sound { src, volume, .. } => fold_sound(standing, src.as_ref(), *volume),
         Command::MusicStop { .. } => {
             standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
             return;
@@ -116,6 +98,28 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::Effect { .. } => return,
     };
     standing.push(snapped);
+}
+
+/// Drops the standing `<sound>` and returns one with track `src` at play volume `volume`, or, where those are unset,
+/// what the dropped one had.
+fn fold_sound(standing: &mut Vec<Command>, src: Option<&String>, volume: Option<f32>) -> Command {
+    let mut folded = (src.cloned(), volume);
+    standing.retain(|kept| {
+        let Command::Sound { src, volume, .. } = kept else {
+            return true;
+        };
+        folded = (
+            folded.0.take().or_else(|| src.clone()),
+            folded.1.or(*volume),
+        );
+        false
+    });
+    let (src, volume) = folded;
+    Command::Sound {
+        src,
+        volume,
+        fade: 0.0,
+    }
 }
 
 /// Drops character `name`'s standing `<char>` and returns one showing `expression`, wearing `dress` and standing at
