@@ -4,8 +4,11 @@
 #   tools/vita3k-run.sh ROOT VPK TITLE_ID DATA_DIR [TIMEOUT_S]
 #
 # ROOT is created fresh: the firmware (os0, vs0, sa0) comes from the seed, the settings file is written here.
-# DATA_DIR's files are copied into ux0:data/marie-bench/. The run ends when the app writes out/done.txt there or
-# after TIMEOUT_S seconds (default 120); the app's outputs, ux0:data/marie-bench/out/, are then copied to ROOT/out/.
+# DATA_DIR's files are copied into ux0:data/marie-bench/, with the file `bench` that makes vita-app a benchmark run. The run
+# ends when the app writes out/done.txt there or after TIMEOUT_S seconds (default 120); the app's outputs,
+# ux0:data/marie-bench/out/, are then copied to ROOT/out/.
+# MARIE_VITA3K_PLAYER=1: a player's run instead: DATA_DIR's files go into ux0:data/marie/, there is no `bench` file, and the
+# run is meant to last until TIMEOUT_S, which then counts as its end.
 # MARIE_VITA3K_SEED: a folder holding pref/{os0,vs0,sa0} (default ~/.cache/marie/vita3k-seed).
 # VITA3K_APPRUN: the Vita3K binary (default the shared build).
 # MARIE_VITA3K_GALLIUM: Mesa's OpenGL driver, d3d12 (default: the host GPU through D3D12, needs Mesa 26.2.6 or newer) or llvmpipe
@@ -14,7 +17,7 @@
 # MARIE_VITA3K_AUDIO=1: record the emulator's mixed output, at full volume, to ROOT/audio.wav through SDL's disk driver. The
 # driver paces itself by the clock, not by a sound card, so the file is the samples in order, not a wall-clock record.
 set -euo pipefail
-(($# >= 4)) || { sed -n 4,15p "$0" >&2; exit 2; }
+(($# >= 4)) || { sed -n 4,18p "$0" >&2; exit 2; }
 root="$(realpath -m "$1")" vpk="$(realpath "$2")" title_id="$3" data="$(realpath "$4")" timeout_s="${5:-120}"
 seed="${MARIE_VITA3K_SEED:-$HOME/.cache/marie/vita3k-seed}"
 vita3k="${VITA3K_APPRUN:-$HOME/.cache/vita-shared/vita3k/build/bin/Release/Vita3K}"
@@ -35,7 +38,14 @@ bench="$pref/ux0/data/marie-bench"
 mkdir -p "$pref/ux0/app/$title_id" "$bench" "$root/config/Vita3K" "$root/cache/Vita3K" "$root/data"
 cp -a "$seed/pref/os0" "$seed/pref/vs0" "$seed/pref/sa0" "$pref/"
 unzip -q "$vpk" -d "$pref/ux0/app/$title_id"
-cp -a "$data/." "$bench/"
+player="$pref/ux0/data/marie"
+if [[ "${MARIE_VITA3K_PLAYER:-}" == 1 ]]; then
+    mkdir -p "$player"
+    cp -a "$data/." "$player/"
+else
+    cp -a "$data/." "$bench/"
+    touch "$bench/bench"
+fi
 if [[ -n "${MARIE_VITA3K_SAVES:-}" ]]; then
     mkdir -p "$pref/ux0/data/marie/saves"
     cp -a "$MARIE_VITA3K_SAVES/." "$pref/ux0/data/marie/saves/"
@@ -74,6 +84,7 @@ while ((SECONDS < end)); do
     kill -0 "$vita3k_pid" 2>/dev/null || { outcome=vita3k-exited; break; }
     sleep 0.5
 done
+[[ "$outcome" == timeout && "${MARIE_VITA3K_PLAYER:-}" == 1 ]] && outcome=done
 kill -9 "$vita3k_pid" 2>/dev/null || true
 wait "$vita3k_pid" 2>/dev/null || true
 if [[ -d "$bench/out" ]]; then cp -a "$bench/out" "$root/out"; else mkdir -p "$root/out"; fi

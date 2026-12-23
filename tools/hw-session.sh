@@ -4,7 +4,8 @@
 #   tools/hw-session.sh check                  serve up, server status, console snapshot, ux0 free space, existing bench
 #                                              folder and data*.dat files (read-only)
 #   tools/hw-session.sh push DATA_DIR          copies DATA_DIR's files into ux0:data/marie-bench/, skipping files the
-#                                              Vita already holds with the same size and SHA-256 (job)
+#                                              Vita already holds with the same size and SHA-256, and adds the empty
+#                                              file `bench` that makes vita-app a benchmark run (job)
 #   tools/hw-session.sh stage RUN_DIR          moves the previous run's control files (inputs.txt, load.dat, ...) out of
 #                                              ux0:data/marie-bench/ into prev/STAMP/, then pushes RUN_DIR's files (job)
 #   tools/hw-session.sh install VPK            uploads VPK to ux0:data/marie-bench-pkg/ and installs it (job)
@@ -47,7 +48,7 @@ assumed_rate=1500000
 call_limit_s="${MARIE_HW_CALL_LIMIT_S:-250}"
 
 die() { echo "hw-session: $*" >&2; exit 1; }
-usage() { sed -n 4,17p "$0" >&2; exit 2; }
+usage() { sed -n 4,18p "$0" >&2; exit 2; }
 note() { echo "[$(date +%H:%M:%S)] $*"; }
 
 # Runs vita-agent and prints only its final JSON line; fails when that line is missing or its status is not ok.
@@ -233,6 +234,10 @@ job_push() {
         note "$dest differs from $rel; overwriting (the replaced copy stays hidden on ux0 and keeps using space)"
         upload "$src" "$dest" yes
     done
+    if ! vita_exists "$bench/bench"; then
+        : >"$state/bench"
+        upload "$state/bench" "$bench/bench" no
+    fi
     note "push complete: ${#files[@]} files in $bench"
 }
 

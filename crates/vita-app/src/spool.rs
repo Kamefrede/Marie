@@ -59,7 +59,7 @@ impl Spool {
         Spooled {
             id,
             buffer: Vec::new(),
-            sender: self.sender.clone(),
+            sender: Some(self.sender.clone()),
         }
     }
 
@@ -80,11 +80,26 @@ impl Spool {
 pub struct Spooled {
     id: usize,
     buffer: Vec<u8>,
-    sender: Sender<Message>,
+    /// `None` for a log a player's run keeps: its writes go nowhere.
+    sender: Option<Sender<Message>>,
+}
+
+impl Spooled {
+    /// A log that drops every write, for a run with no spool.
+    pub const fn discard() -> Self {
+        Self {
+            id: 0,
+            buffer: Vec::new(),
+            sender: None,
+        }
+    }
 }
 
 impl Write for Spooled {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.sender.is_none() {
+            return Ok(bytes.len());
+        }
         self.buffer.extend_from_slice(bytes);
         if self.buffer.len() >= CHUNK {
             self.flush()?;
@@ -96,8 +111,11 @@ impl Write for Spooled {
         if self.buffer.is_empty() {
             return Ok(());
         }
+        let Some(sender) = &self.sender else {
+            return Ok(());
+        };
         let bytes = mem::take(&mut self.buffer);
-        self.sender
+        sender
             .send(Message::Write(self.id, bytes))
             .map_err(|_| io::Error::other("the spool thread has stopped"))
     }
@@ -143,6 +161,16 @@ mod tests {
             written: Arc::new(Mutex::new(Vec::new())),
             delay,
         }
+    }
+
+    #[test]
+    fn a_discarded_log_takes_every_write_and_keeps_nothing() {
+        let mut log = Spooled::discard();
+        for _ in 0..3 {
+            log.write_all(&[b'x'; CHUNK]).unwrap();
+        }
+        log.flush().unwrap();
+        assert_eq!(log.buffer, Vec::<u8>::new());
     }
 
     #[test]

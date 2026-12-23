@@ -4,7 +4,11 @@
 //! clock, within half a frame ([`engine::pace`]): an early frame waits, and frames the clock has passed are stepped without
 //! drawing. Each flip stays two vblanks, so the 59.94 Hz display sets the pace between those catch-ups.
 //!
-//! It reads `ux0:data/marie-bench/`: `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
+//! A player's run reads `ux0:data/marie/`, runs until the player leaves it, and reads and writes nothing else but saves.
+//! A benchmark run is one whose `ux0:data/marie-bench/` holds a file `bench`: it reads that folder instead, with the
+//! control files below, ends after 3,000 frames unless `frames.txt` says otherwise, and writes its logs to `out/`.
+//!
+//! It reads `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
 //! copy's `data1.dat`-`data3.dat` under it when all three are there), and the picture packs
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
@@ -67,10 +71,15 @@ mod vita {
 
     use crate::spool::{Spool, Spooled};
 
-    const DIR: &str = "ux0:data/marie-bench";
+    /// The player's folder: the archives and `install/`.
+    const PLAYER_DIR: &str = "ux0:data/marie";
+    /// The benchmark's folder, used in place of [`PLAYER_DIR`] when it holds [`BENCH_MARKER`].
+    const BENCH_DIR: &str = "ux0:data/marie-bench";
+    const BENCH_MARKER: &str = "ux0:data/marie-bench/bench";
     const OUT: &str = "ux0:data/marie-bench/out";
     const SAVES: &str = "ux0:data/marie/saves";
     const DEFAULT_FRAMES: u64 = 3000;
+    static BENCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     const LEVEL: usize = 0;
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;
@@ -96,27 +105,52 @@ mod vita {
     /// as `f32` bits. The frame thread writes it, the I/O thread reads it as it opens a movie.
     static MOVIE_GAIN: AtomicU32 = AtomicU32::new(audio::Volumes::PC.movie_gain().to_bits());
 
+    /// Whether this is a benchmark run: [`BENCH_MARKER`] is there. A player's run reads no control file, writes no
+    /// log to `out/` and has no frame limit.
+    fn bench() -> bool {
+        *BENCH.get_or_init(|| fs::exists(BENCH_MARKER).unwrap_or(false))
+    }
+
+    /// The folder holding the archives and `install/`.
+    fn dir() -> &'static str {
+        if bench() { BENCH_DIR } else { PLAYER_DIR }
+    }
+
+    /// The path of the benchmark control file `name`; a player's run has none.
+    fn control(name: &str) -> Option<String> {
+        bench().then(|| format!("{BENCH_DIR}/{name}"))
+    }
+
     pub fn main() {
         std::panic::set_hook(Box::new(|info| {
             let line = format!("marie: panic {info}");
             log(&line);
             drop(fs::write(format!("{OUT}/panic.txt"), line));
         }));
-        let mut spool = Spool::start(|| {
-            if let Err(error) = place_current_thread(CORE_1, SPOOL_PRIORITY) {
-                log(&format!("marie: spool thread placement: {error}"));
-            }
-            site(c"spool");
+        log(&format!(
+            "marie: {} run from {}",
+            if bench() { "benchmark" } else { "player's" },
+            dir()
+        ));
+        let mut spool = bench().then(|| {
+            Spool::start(|| {
+                if let Err(error) = place_current_thread(CORE_1, SPOOL_PRIORITY) {
+                    log(&format!("marie: spool thread placement: {error}"));
+                }
+                site(c"spool");
+            })
         });
         match run(&mut spool) {
             Ok(summary) => log(&format!("marie: end ok, {summary}")),
             Err(error) => log(&format!("marie: end fatal {error}")),
         }
-        if let Err(error) = spool.finish() {
-            log(&format!("marie: output files: {error}"));
-        }
-        if let Err(error) = fs::write(format!("{OUT}/done.txt"), "done\n") {
-            log(&format!("marie: done.txt: {error}"));
+        if let Some(spool) = spool {
+            if let Err(error) = spool.finish() {
+                log(&format!("marie: output files: {error}"));
+            }
+            if let Err(error) = fs::write(format!("{OUT}/done.txt"), "done\n") {
+                log(&format!("marie: done.txt: {error}"));
+            }
         }
         exit_process();
     }
@@ -982,7 +1016,11 @@ mod vita {
                     ))
                 }
                 Job::ScreenMovie(path) => {
-                    let frames = format!("{DIR}/install/{}.frames", path.trim_end_matches(".webm"));
+                    let frames = format!(
+                        "{}/install/{}.frames",
+                        dir(),
+                        path.trim_end_matches(".webm")
+                    );
                     short_movie(&frames)
                 }
                 Job::Story(path) => self.unit(path),
@@ -1167,7 +1205,7 @@ mod vita {
                 return Err(format!("{path} has no level {LEVEL}"));
             }
             let stem = path.trim_end_matches(".dzi");
-            let pack_path = format!("{DIR}/install/{stem}/{pack}.mpk");
+            let pack_path = format!("{}/install/{stem}/{pack}.mpk", dir());
             Ok((self.inflate(&pack_path)?, dzi.width, dzi.height))
         }
 
@@ -1270,11 +1308,15 @@ mod vita {
     /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, playing once. The frame thread waits for its first
     /// frame (`Loader::open_movies`), so this worker never blocks on the decoder.
     fn movie(path: &str) -> Result<Decoded, String> {
-        let frames = format!("{DIR}/install/{}.frames", path.trim_end_matches(".webm"));
+        let frames = format!(
+            "{}/install/{}.frames",
+            dir(),
+            path.trim_end_matches(".webm")
+        );
         if fs::exists(&frames).unwrap_or(false) {
             return short_movie(&frames);
         }
-        let mp4 = format!("{DIR}/install/{}.mp4", path.trim_end_matches(".webm"));
+        let mp4 = format!("{}/install/{}.mp4", dir(), path.trim_end_matches(".webm"));
         let len = fs::metadata(&mp4)
             .map_err(|error| format!("{mp4}: {error}"))?
             .len();
@@ -1376,7 +1418,10 @@ mod vita {
     }
 
     fn max_frames() -> u64 {
-        fs::read_to_string(format!("{DIR}/frames.txt"))
+        let Some(path) = control("frames.txt") else {
+            return u64::MAX;
+        };
+        fs::read_to_string(path)
             .ok()
             .and_then(|text| text.trim().parse().ok())
             .unwrap_or(DEFAULT_FRAMES)
@@ -1389,7 +1434,10 @@ mod vita {
     }
 
     /// A per-frame log, written on the spool's thread.
-    fn spooled(spool: &mut Spool, path: &str) -> Result<Spooled, String> {
+    fn spooled(spool: &mut Option<Spool>, path: &str) -> Result<Spooled, String> {
+        let Some(spool) = spool else {
+            return Ok(Spooled::discard());
+        };
         File::create(path)
             .map(|file| spool.file(file))
             .map_err(|error| format!("{path}: {error}"))
@@ -1474,7 +1522,8 @@ mod vita {
 
     impl CopyDump {
         fn asked() -> Option<Self> {
-            let asked = fs::exists(format!("{DIR}/dump-copies.txt")).unwrap_or(false);
+            let asked =
+                control("dump-copies.txt").is_some_and(|path| fs::exists(path).unwrap_or(false));
             asked.then(Self::default)
         }
 
@@ -1494,7 +1543,9 @@ mod vita {
     /// line `waits` instead writes the first frame of each key wait or choice, the Nth as `wait-<N>.ppm`: runs are not
     /// frame-deterministic, so only a script event places a shot at the same moment in two runs.
     fn shots() -> Result<Shots, String> {
-        let path = format!("{DIR}/shots.txt");
+        let Some(path) = control("shots.txt") else {
+            return Ok(Shots::Frames(Vec::new()));
+        };
         match fs::read_to_string(&path) {
             Ok(text) if text.trim() == "waits" => Ok(Shots::Waits(0)),
             Ok(text) => text
@@ -1543,7 +1594,9 @@ mod vita {
     /// `skips.txt`'s N: every Nth frame is stepped without drawing, as when the clock has passed it, unless it must be
     /// drawn. It proves that an undrawn frame loses nothing.
     fn skips() -> Result<Option<u64>, String> {
-        let path = format!("{DIR}/skips.txt");
+        let Some(path) = control("skips.txt") else {
+            return Ok(None);
+        };
         match fs::read_to_string(&path) {
             Ok(text) => match text.trim().parse() {
                 Ok(every) if every >= 2 => Ok(Some(every)),
@@ -1563,11 +1616,11 @@ mod vita {
     /// sound alone did not fit the 48 MiB heap.
     fn mount_archives() -> Result<Vfs<Archives>, String> {
         let mut paths: Vec<String> = (1..=3)
-            .map(|n| format!("{DIR}/data{n}.dat"))
+            .map(|n| format!("{}/data{n}.dat", dir()))
             .filter(|path| fs::metadata(path).is_ok())
             .collect();
         let mut keys = vec![RotateKey::AMANTES_AMENTES; paths.len()];
-        paths.push(format!("{DIR}/data4.dat"));
+        paths.push(format!("{}/data4.dat", dir()));
         keys.push(RotateKey::ACTA_EST_FABULA);
         log(&format!("marie: mounts {} archives", paths.len()));
         let archives = Archives::open(&paths).map_err(|error| error.to_string())?;
@@ -1625,8 +1678,8 @@ mod vita {
             }
         });
         // A test run's smaller picture budget, to see pictures and their copies evicted.
-        let budget = fs::read_to_string(format!("{DIR}/budget.txt"))
-            .ok()
+        let budget = control("budget.txt")
+            .and_then(|path| fs::read_to_string(path).ok())
             .and_then(|bytes| bytes.trim().parse().ok())
             .unwrap_or(PICTURE_BUDGET);
         let loader = Loader {
@@ -1657,7 +1710,7 @@ mod vita {
             "marie: frame thread at mask {:#x}, priority {}",
             placed.0, placed.1
         ));
-        match fs::create_dir(OUT) {
+        match bench().then(|| fs::create_dir(OUT)).unwrap_or(Ok(())) {
             Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
                 return Err(format!("mkdir {OUT}: {error}"));
             }
@@ -1715,7 +1768,7 @@ mod vita {
     }
 
     /// `memory.csv` with its header and the boot row.
-    fn memory_csv(spool: &mut Spool) -> Result<Spooled, String> {
+    fn memory_csv(spool: &mut Option<Spool>) -> Result<Spooled, String> {
         let mut memory = spooled(spool, &format!("{OUT}/memory.csv"))?;
         writeln!(memory, "{MEMORY_HEADER}").map_err(|error| error.to_string())?;
         write_memory(&mut memory, "boot", None)?;
@@ -1734,7 +1787,7 @@ mod vita {
         memory.flush().map_err(|error| error.to_string())
     }
 
-    fn trace_writer(spool: &mut Spool, exec: &Exec) -> Result<Writer<Spooled>, String> {
+    fn trace_writer(spool: &mut Option<Spool>, exec: &Exec) -> Result<Writer<Spooled>, String> {
         let data_len = exec.data.len().to_string();
         Ok(Writer::new(
             spooled(spool, &format!("{OUT}/trace.jsonl"))?,
@@ -1750,7 +1803,7 @@ mod vita {
         ))
     }
 
-    fn frames_csv(spool: &mut Spool) -> Result<Spooled, String> {
+    fn frames_csv(spool: &mut Option<Spool>) -> Result<Spooled, String> {
         let mut times = spooled(spool, &format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
@@ -1762,7 +1815,9 @@ mod vita {
 
     /// Whether `compare.txt` asks for the change frames: a read-back and a PPM per picture change are benchmark output.
     fn compares() -> Result<bool, String> {
-        let path = format!("{DIR}/compare.txt");
+        let Some(path) = control("compare.txt") else {
+            return Ok(false);
+        };
         fs::exists(&path).map_err(|error| format!("{path}: {error}"))
     }
 
@@ -1868,13 +1923,13 @@ mod vita {
 
     impl Player {
         fn start() -> Result<Self, String> {
-            let path = format!("{DIR}/inputs.txt");
-            let script = match fs::read_to_string(&path) {
-                Ok(text) => {
+            let script = match control("inputs.txt").map(|path| (fs::read_to_string(&path), path)) {
+                None => Vec::new(),
+                Some((Ok(text), path)) => {
                     Input::parse_script(&text).map_err(|error| format!("{path}: {error}"))?
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                Err(error) => return Err(format!("{path}: {error}")),
+                Some((Err(error), _)) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Some((Err(error), path)) => return Err(format!("{path}: {error}")),
             };
             let controls = Controls::start()
                 .inspect_err(|error| log(&format!("marie: no pad or touch: {error}")))
@@ -2032,7 +2087,9 @@ mod vita {
 
     /// Loads `global.dat` (a PC global save) into the script's globals; a first boot has none.
     fn load_global(engine: &mut Engine) -> Result<(), String> {
-        let path = format!("{DIR}/global.dat");
+        let Some(path) = control("global.dat") else {
+            return Ok(());
+        };
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2081,7 +2138,7 @@ mod vita {
         .map_err(|error| error.to_string())
     }
 
-    fn movies_csv(spool: &mut Spool) -> Result<Spooled, String> {
+    fn movies_csv(spool: &mut Option<Spool>) -> Result<Spooled, String> {
         let mut movies = spooled(spool, &format!("{OUT}/movies.csv"))?;
         writeln!(
             movies,
@@ -2091,7 +2148,7 @@ mod vita {
         Ok(movies)
     }
 
-    fn underruns_csv(spool: &mut Spool) -> Result<Spooled, String> {
+    fn underruns_csv(spool: &mut Option<Spool>) -> Result<Spooled, String> {
         let mut underruns = spooled(spool, &format!("{OUT}/underruns.csv"))?;
         writeln!(
             underruns,
@@ -2149,8 +2206,10 @@ mod vita {
 
     /// The reader drives the run unless `inputs.txt` scripts it; `play.txt` keeps the reader on beside a script.
     fn plays(player: &Player) -> Result<bool, String> {
-        let path = format!("{DIR}/play.txt");
-        let play = fs::exists(&path).map_err(|error| format!("{path}: {error}"))?;
+        let play = match control("play.txt") {
+            Some(path) => fs::exists(&path).map_err(|error| format!("{path}: {error}"))?,
+            None => false,
+        };
         Ok(player.script.is_empty() || play)
     }
 
@@ -2252,18 +2311,21 @@ mod vita {
     /// for that log and has no sound ends there: reader-17's two runs came back with an empty log and a silent build.
     fn start_sound(
         vfs: &Arc<Vfs<Archives>>,
-        spool: &mut Spool,
+        spool: &mut Option<Spool>,
     ) -> Result<Option<crate::sound::Sound>, String> {
-        let path = format!("{DIR}/grains.txt");
-        if !fs::exists(&path).map_err(|error| format!("{path}: {error}"))? {
+        let grains = match control("grains.txt") {
+            Some(path) => fs::exists(&path).map_err(|error| format!("{path}: {error}"))?,
+            None => false,
+        };
+        if !grains {
             return Ok(
-                crate::sound::Sound::start(DIR, Arc::clone(vfs), None::<Spooled>)
+                crate::sound::Sound::start(dir(), Arc::clone(vfs), None::<Spooled>)
                     .inspect_err(|error| log(&format!("marie: no sound: {error}")))
                     .ok(),
             );
         }
         let grains = spooled(spool, &format!("{OUT}/grains.bin"))?;
-        crate::sound::Sound::start(DIR, Arc::clone(vfs), Some(grains))
+        crate::sound::Sound::start(dir(), Arc::clone(vfs), Some(grains))
             .map(Some)
             .map_err(|error| {
                 format!("grains.txt asks for the mixer's log, and there is no sound: {error}")
@@ -2315,7 +2377,9 @@ mod vita {
         if plays(player)? {
             engine.run.mode = engine::Mode::Play;
         }
-        let path = format!("{DIR}/load.dat");
+        let Some(path) = control("load.dat") else {
+            return Ok(engine);
+        };
         match fs::read(&path) {
             Ok(bytes) => {
                 let save =
@@ -2330,7 +2394,9 @@ mod vita {
 
     /// The frame `save.txt` holds, from which the run saves at the first key wait or choice.
     fn save_at() -> Result<Option<u64>, String> {
-        let path = format!("{DIR}/save.txt");
+        let Some(path) = control("save.txt") else {
+            return Ok(None);
+        };
         match fs::read_to_string(&path) {
             Ok(text) => text
                 .trim()
@@ -2385,7 +2451,7 @@ mod vita {
         paced && skips.is_none_or(|every| !frame.is_multiple_of(every))
     }
 
-    fn run(spool: &mut Spool) -> Result<String, String> {
+    fn run(spool: &mut Option<Spool>) -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv(spool)?;
         let (mut loader, white, vfs) = new_loader()?;
