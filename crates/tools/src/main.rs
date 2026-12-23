@@ -65,6 +65,9 @@
 //! with marie's, quad by quad, per frame aligned by engine ms; `--times` prints the aligned times for marie's `--at-ms`
 //! (`drawlist_diff` module).
 //!
+//! `tools page-diff <pc.jsonl> <ours.jsonl>` compares settled pages, the recorder's `page` records against ours
+//! (`page_diff` module).
+//!
 //! `tools frame-compare <a.ppm> <b.ppm> [edges.pgm]` compares two frames per channel and fails over 1 outside the
 //! edge band.
 
@@ -79,6 +82,7 @@ mod extra_save;
 mod frame_compare;
 mod global_save;
 mod line_breaks;
+mod page_diff;
 mod presses;
 mod replay;
 mod scene_frame;
@@ -195,7 +199,8 @@ fn main() -> ExitCode {
         }
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl>".to_owned()),
+        Some((command, rest)) if command == "page-diff" => page_diff::main(rest),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
