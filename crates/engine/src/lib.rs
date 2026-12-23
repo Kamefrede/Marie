@@ -884,7 +884,7 @@ enum Prepared {
 }
 
 /// What the menu's quick buttons and a shown choice leave for the next [`Engine::file_io`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Quick {
     Save,
     /// The menu's button: ask before loading.
@@ -897,6 +897,10 @@ enum Quick {
     Auto {
         due: Micros,
         asked: bool,
+        /// The choice still open, as a pick made before the save was written left it: the PC's save holds it so
+        /// (leftovers-7 run g2: Return 264 ms after message 117, the file about 330 ms on, its boot shows the options
+        /// again).
+        picked: Option<Box<saves::Save>>,
     },
 }
 
@@ -1056,10 +1060,6 @@ pub struct Engine<'a> {
     /// The page's voice, the PC's backlog voice slot (`0x890a68`): the last voice started, kept until `_ms_clear`
     /// files the entry. The menu's Voice button replays it.
     voice_slot: Option<String>,
-    /// The open choice as a pick made before its auto save was due left it: the PC's auto save still holds the choice
-    /// open after such a pick (leftovers-7 run g2: Return 264 ms after message 117, the file ~330 ms on, its boot shows
-    /// the options again).
-    auto_held: Option<saves::Save>,
     /// Pages cleared since the platform last took them, each with the alignment and the boxes it showed with.
     pub pages: Vec<(Vec<u32>, scene::text::Align, scene::text::Boxes)>,
     /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
@@ -1698,7 +1698,6 @@ impl<'a> Engine<'a> {
             reveal_speed: scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED],
             speaker: None,
             voice_slot: None,
-            auto_held: None,
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
@@ -1892,7 +1891,17 @@ impl<'a> Engine<'a> {
             .map(str::to_owned)
             .collect();
         if matches!(self.quick, Some(Quick::Auto { .. })) {
-            self.auto_held = self.save().ok();
+            match self.save() {
+                Ok(save) => {
+                    if let Some(Quick::Auto { picked: held, .. }) = &mut self.quick {
+                        *held = Some(Box::new(save));
+                    }
+                }
+                Err(error) => self
+                    .run
+                    .missing
+                    .push((self.frame, format!("auto save: {error}"))),
+            }
         }
         let value = self.natives.answer(picked, sink)?;
         if let Some(index) = index {
@@ -3387,23 +3396,33 @@ impl<'a> Engine<'a> {
     }
 
     /// The choice's auto save from when its thumbnail is due: asks for the frame, waits for the platform to capture
-    /// it, then saves the choice open, even past a pick made before then ([`Engine::answer`] holds it).
-    fn auto_io(&mut self, store: &mut impl saves::slot::Store, due: Micros, asked: bool) {
-        if self.choice().is_none() && self.auto_held.is_none() {
+    /// it, then saves the choice open, even past a pick made before then (`picked`, held by [`Engine::answer`]).
+    fn auto_io(
+        &mut self,
+        store: &mut impl saves::slot::Store,
+        due: Micros,
+        asked: bool,
+        picked: Option<Box<saves::Save>>,
+    ) {
+        if self.choice().is_none() && picked.is_none() {
             return;
         }
         // The display holds the frame the last step drew, one before `self.frame`.
         if !asked {
             let asks = frame_time(self.frame.saturating_sub(1)) >= due;
             self.wants_thumbnail |= asks;
-            self.quick = Some(Quick::Auto { due, asked: asks });
+            self.quick = Some(Quick::Auto {
+                due,
+                asked: asks,
+                picked,
+            });
             return;
         }
         if self.wants_thumbnail || store.thumbnail_due() {
-            self.quick = Some(Quick::Auto { due, asked });
+            self.quick = Some(Quick::Auto { due, asked, picked });
             return;
         }
-        self.auto_save(store);
+        self.auto_save(store, picked.as_deref());
     }
 
     /// Saves the Save screen's pick into `slot` with the comment box's comment, then reads the page again.
@@ -3436,16 +3455,15 @@ impl<'a> Engine<'a> {
 
     /// Saves into the auto slot after the newest one, the six in a ring, as the PC's `0x627bc0` picks it (files-9),
     /// with no notice.
-    fn auto_save(&mut self, store: &mut impl saves::slot::Store) {
-        let held = self.auto_held.take();
+    fn auto_save(&mut self, store: &mut impl saves::slot::Store, picked: Option<&saves::Save>) {
         let saved = saves::slot::newest(store, saves::slot::Kind::Auto).and_then(|newest| {
             let number = newest.map_or(1, |slot| slot.number % file_screen::PER_PAGE + 1);
             let slot = saves::slot::Slot {
                 kind: saves::slot::Kind::Auto,
                 number,
             };
-            match held {
-                Some(save) => self.store_save(store, slot, String::new(), &save)?,
+            match picked {
+                Some(save) => self.store_save(store, slot, String::new(), save)?,
                 None => self.save_slot(store, slot, String::new())?,
             }
             self.store_system(store)
@@ -3609,7 +3627,7 @@ impl<'a> Engine<'a> {
                 return self.quick_load(store, slot, pictures);
             }
             black @ Some(Quick::Load(..)) => self.quick = black,
-            Some(Quick::Auto { due, asked }) => self.auto_io(store, due, asked),
+            Some(Quick::Auto { due, asked, picked }) => self.auto_io(store, due, asked, picked),
             None => {}
         }
         let time = frame_time(self.frame);
@@ -3750,9 +3768,9 @@ impl<'a> Engine<'a> {
             let prompt = Content::Labels(yes_no.labels.clone());
             self.scene.layers.push(text_layer(prompt));
         }
-        let black = match (self.quitting, self.quick) {
+        let black = match (self.quitting, &self.quick) {
             (Some(start), _) => Some((start, QUIT_FADE)),
-            (None, Some(Quick::Load(_, start))) => Some((start, file_screen::LOAD_BLACK)),
+            (None, Some(Quick::Load(_, start))) => Some((*start, file_screen::LOAD_BLACK)),
             _ => None,
         };
         if let Some((start, duration)) = black {
@@ -3894,6 +3912,7 @@ impl<'a> Engine<'a> {
                 self.quick = Some(Quick::Auto {
                     due: frame_time(self.frame) + AUTO_SAVE_DELAY,
                     asked: false,
+                    picked: None,
                 });
             }
             Stop::Wait(Wait::Dialog(_) | Wait::Unanswered | Wait::TitlePoint) | Stop::Budget => {}
