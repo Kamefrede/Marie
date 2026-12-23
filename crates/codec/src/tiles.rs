@@ -209,35 +209,35 @@ struct Cell {
     decoded: bool,
 }
 
-/// A tile left to cut: its picture texel origin and the bytes it goes to.
-type ToCut<'a> = ((u32, u32), &'a mut [u8]);
+/// A tile left to cut: its picture texel origin and its offset in the texture memory.
+type ToCut = ((u32, u32), usize);
 
 /// [`exact_tiles`] of a picture straight from its DZI source cells, cut by as many threads as call [`ExactCut::run`],
 /// without joining the whole picture.
 ///
 /// Each source cell (row-major, `cols` per row, [`SOURCE`] texels apart) is decoded once, when the first tile that
 /// reads it is cut, and dropped once the last one is: about a row of cells and two more per thread are held at once.
-pub struct ExactCut<'a> {
+pub struct ExactCut {
     size: [u32; 2],
     cols: u32,
     cells: Vec<Mutex<Cell>>,
-    left: Mutex<std::vec::IntoIter<ToCut<'a>>>,
+    left: Mutex<std::vec::IntoIter<ToCut>>,
     held: AtomicUsize,
     most_held: AtomicUsize,
 }
 
-impl<'a> ExactCut<'a> {
-    /// The cut of a `width` x `height` picture into `out`. `kept` says for each tile of [`cut`], in order, whether the
+impl ExactCut {
+    /// The cut of a `width` x `height` picture into `bytes` bytes of texture memory. `kept` says for each tile of [`cut`], in order, whether the
     /// picture's BC pack holds it: one with no visible texel has no slot. Returns the cut and each kept tile's offset in
-    /// `out` and level-0 size.
+    /// the memory and level-0 size.
     ///
     /// # Errors
-    /// When `kept` is not one per tile, or the tiles do not fit `out`.
+    /// When `kept` is not one per tile, or the tiles do not fit `bytes`.
     pub fn new(
         [width, height]: [u32; 2],
         cols: u32,
         kept: &[bool],
-        mut out: &'a mut [u8],
+        bytes: usize,
     ) -> Result<(Self, Vec<ExactTile>), String> {
         let origins: Vec<(u32, u32)> = (0..height)
             .step_by(CONTENT as usize)
@@ -254,14 +254,12 @@ impl<'a> ExactCut<'a> {
             }
             let [columns, rows] = level0_size(origin, [width, height]);
             let texels = columns as usize * rows as usize;
-            let bytes = (texels * 4 + texels).next_multiple_of(16);
-            let (tile, rest) = out
-                .split_at_mut_checked(bytes)
-                .ok_or("the exact tiles do not fit their texture memory")?;
-            out = rest;
-            left.push((origin, tile));
+            left.push((origin, at));
             layouts.push((at, columns, rows));
-            at += bytes;
+            at += (texels * 4 + texels).next_multiple_of(16);
+        }
+        if at > bytes {
+            return Err("the exact tiles do not fit their texture memory".to_owned());
         }
         let cells = readers
             .into_iter()
@@ -285,15 +283,17 @@ impl<'a> ExactCut<'a> {
     }
 
     /// Cuts tiles until none is left; any number of threads may run it at once. `cell(n)` decodes source cell `n`;
-    /// `None` is a cell with no file, which is transparent.
+    /// `None` is a cell with no file, which is transparent. `put` takes each tile's offset and its bytes, both levels as
+    /// swizzled A8B8G8R8.
     ///
     /// # Errors
-    /// When a cell fails to decode.
+    /// When a cell fails to decode or `put` fails.
     pub fn run(
         &self,
         mut cell: impl FnMut(usize) -> Result<Option<Level>, String>,
+        mut put: impl FnMut(usize, &[u8]) -> Result<(), String>,
     ) -> Result<(), String> {
-        while let Some((origin, out)) = next(&self.left)? {
+        while let Some((origin, at)) = next(&self.left)? {
             let mut cells = vec![None; self.cells.len()];
             for n in needs(origin, self.size, self.cols) {
                 let mut held = self.cells[n].lock().map_err(|error| error.to_string())?;
@@ -307,8 +307,9 @@ impl<'a> ExactCut<'a> {
                 }
                 cells[n].clone_from(&held.level);
             }
-            cut_exact(&cells, self.cols, self.size, origin, out);
+            let tile = cut_exact(&cells, self.cols, self.size, origin);
             drop(cells);
+            put(at, &tile)?;
             for n in needs(origin, self.size, self.cols) {
                 let mut held = self.cells[n].lock().map_err(|error| error.to_string())?;
                 held.readers -= 1;
@@ -327,7 +328,7 @@ impl<'a> ExactCut<'a> {
     }
 }
 
-fn next<'a>(left: &Mutex<std::vec::IntoIter<ToCut<'a>>>) -> Result<Option<ToCut<'a>>, String> {
+fn next(left: &Mutex<std::vec::IntoIter<ToCut>>) -> Result<Option<ToCut>, String> {
     Ok(left.lock().map_err(|error| error.to_string())?.next())
 }
 
@@ -351,14 +352,13 @@ fn needs(origin: (u32, u32), size: [u32; 2], cols: u32) -> impl Iterator<Item = 
     })
 }
 
-/// Cuts the tile at `origin` from `cells` into `out`: both levels as swizzled A8B8G8R8.
+/// The tile at `origin` cut from `cells`: both levels as swizzled A8B8G8R8.
 fn cut_exact(
     cells: &[Option<Arc<Level>>],
     cols: u32,
     picture: [u32; 2],
     (x, y): (u32, u32),
-    out: &mut [u8],
-) {
+) -> Vec<u8> {
     let texel = |x: i64, y: i64| source_texel(cells, cols, picture, x, y);
     let boxed = picture.map(|side| i64::from((side / 2).max(1)));
     let box_texel = |x: i64, y: i64| -> [u8; 4] {
@@ -382,12 +382,14 @@ fn cut_exact(
     let half = size.map(|side| side / 2);
     let level0 = sampled(size, origin, texel);
     let level1 = sampled(half, origin.map(|at| at / 2), box_texel);
-    let mut at = 0;
-    for (rgba, [columns, rows]) in [(level0, size), (level1, half)] {
-        let swizzled = swizzle_blocks(&rgba, 4, columns as usize, rows as usize);
-        out[at..at + swizzled.len()].copy_from_slice(&swizzled);
-        at += swizzled.len();
-    }
+    let mut tile = swizzle_blocks(&level0, 4, size[0] as usize, size[1] as usize);
+    tile.extend(swizzle_blocks(
+        &level1,
+        4,
+        half[0] as usize,
+        half[1] as usize,
+    ));
+    tile
 }
 
 /// Picture texel (`x`, `y`) from its decoded source `cells`, each coordinate clamped into the `size` picture.
@@ -483,6 +485,7 @@ const fn swizzled_index(x: usize, y: usize, columns: usize, rows: usize) -> usiz
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{
@@ -540,16 +543,20 @@ mod tests {
                 .collect();
             for threads in [1, 3] {
                 decoded.store(0, Ordering::Relaxed);
-                let mut out = vec![0; expected.len()];
+                let out = Mutex::new(vec![0; expected.len()]);
                 let (exact, layouts) =
-                    ExactCut::new([width, height], cols, &kept, &mut out).unwrap();
+                    ExactCut::new([width, height], cols, &kept, expected.len()).unwrap();
+                let put = |at: usize, tile: &[u8]| -> Result<(), String> {
+                    out.lock().unwrap()[at..at + tile.len()].copy_from_slice(tile);
+                    Ok(())
+                };
                 std::thread::scope(|scope| {
                     for _ in 0..threads {
-                        scope.spawn(|| exact.run(cell).unwrap());
+                        scope.spawn(|| exact.run(cell, put).unwrap());
                     }
                 });
+                let out = out.into_inner().unwrap();
                 let most_held = exact.most_held();
-                drop(exact);
                 assert_eq!(layouts, expected_layouts, "{width}x{height}");
                 assert!(out == expected, "{width}x{height}: the texels differ");
                 assert!(

@@ -299,6 +299,91 @@ mod vita {
         kept: Arc<Vec<bool>>,
     }
 
+    /// An exact copy the exact threads cut together, its source cells from `dzi`'s tile files.
+    struct ExactCutting {
+        dzi: String,
+        /// The DZI level's tile names, `None` a cell with no file.
+        names: Vec<Option<String>>,
+        cut: codec::tiles::ExactCut,
+        memory: Mutex<TextureMemory>,
+        heap_peak: AtomicUsize,
+    }
+
+    impl ExactCutting {
+        fn run(&self, vfs: &Vfs<Archives>) -> Result<(), String> {
+            let cell = |n: usize| -> Result<Option<codec::tiles::Level>, String> {
+                let Some(Some(name)) = self.names.get(n) else {
+                    return Ok(None);
+                };
+                let stem = format::dzi::tile_stem(&self.dzi, name);
+                let mut rgba = Vec::new();
+                let [width, height] = decode_tile(vfs, &stem, &mut rgba)?;
+                self.heap_peak.fetch_max(heap_used(), Ordering::Relaxed);
+                Ok(Some(codec::tiles::Level {
+                    width,
+                    height,
+                    rgba,
+                }))
+            };
+            self.cut.run(cell, |at, tile| {
+                self.memory
+                    .lock()
+                    .map_err(|error| error.to_string())?
+                    .bytes()
+                    .get_mut(at..at + tile.len())
+                    .ok_or("the exact tiles do not fit their texture memory")?
+                    .copy_from_slice(tile);
+                Ok(())
+            })
+        }
+    }
+
+    /// The exact worker's helper threads, one per core of [`EXACT_CORES`] after the worker's own. They live as long as
+    /// the worker.
+    struct ExactHelpers {
+        cuttings: Vec<mpsc::Sender<Arc<ExactCutting>>>,
+        done: mpsc::Receiver<Result<(), String>>,
+    }
+
+    impl ExactHelpers {
+        fn start(vfs: &Arc<Vfs<Archives>>) -> Self {
+            let (finished, done) = mpsc::channel();
+            let cuttings = EXACT_CORES[1..]
+                .iter()
+                .map(|&core| {
+                    let (cuttings, receiver) = mpsc::channel::<Arc<ExactCutting>>();
+                    let (vfs, finished) = (Arc::clone(vfs), finished.clone());
+                    std::thread::spawn(move || {
+                        if let Err(error) = place_current_thread(core, EXACT_PRIORITY) {
+                            log(&format!("marie: exact helper placement: {error}"));
+                        }
+                        while let Ok(cutting) = receiver.recv() {
+                            let cut = cutting.run(&vfs);
+                            drop(cutting);
+                            if finished.send(cut).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    cuttings
+                })
+                .collect();
+            Self { cuttings, done }
+        }
+
+        /// Cuts `cutting` on the calling thread and every helper, and returns once all are done with it.
+        fn cut(&self, vfs: &Vfs<Archives>, cutting: &Arc<ExactCutting>) -> Result<(), String> {
+            let stopped = "an exact helper has stopped";
+            for helper in &self.cuttings {
+                helper.send(Arc::clone(cutting)).map_err(|_| stopped)?;
+            }
+            let own = cutting.run(vfs);
+            self.cuttings.iter().try_fold(own, |done, _| {
+                Ok::<_, String>(done.and(self.done.recv().map_err(|_| stopped)?))
+            })?
+        }
+    }
+
     /// Where a BC picture's exact copy comes from, and the BC textures it replaces, slot for slot.
     struct ExactSource {
         dzi: String,
@@ -1733,7 +1818,11 @@ mod vita {
 
     /// The DZI at `dzi`'s full-size tiles from `game.dat`, joined, blurred when `blur` asks, and cut as its BC pack is
     /// cut, into texture memory: slot for slot the texels the installer would write for an exact pack.
-    fn exact_picture(vfs: &Vfs<Archives>, job: &ExactJob) -> Result<Exact, String> {
+    fn exact_picture(
+        vfs: &Vfs<Archives>,
+        helpers: &ExactHelpers,
+        job: &ExactJob,
+    ) -> Result<Exact, String> {
         let dzi = job.dzi.as_str();
         let text = read(vfs, dzi)?;
         let parsed = Dzi::parse(&text).map_err(|error| format!("{dzi}: {error}"))?;
@@ -1773,56 +1862,36 @@ mod vita {
             tiles
         } else {
             let started = process_time_us();
-            let heap_peak = AtomicUsize::new(0);
-            let cell = |n: usize| -> Result<Option<codec::tiles::Level>, String> {
-                let Some(Some(name)) = level.tiles.get(n) else {
-                    return Ok(None);
-                };
-                let stem = format::dzi::tile_stem(dzi, name);
-                let mut rgba = Vec::new();
-                let [width, height] = decode_tile(vfs, &stem, &mut rgba)?;
-                heap_peak.fetch_max(heap_used(), Ordering::Relaxed);
-                Ok(Some(codec::tiles::Level {
-                    width,
-                    height,
-                    rgba,
-                }))
-            };
             let (cut, tiles) = codec::tiles::ExactCut::new(
                 [parsed.width, parsed.height],
                 level.cols,
                 &job.kept,
-                memory.bytes(),
+                job.bytes,
             )?;
-            std::thread::scope(|scope| {
-                let helpers: Vec<_> = EXACT_CORES[1..]
+            let cutting = Arc::new(ExactCutting {
+                dzi: dzi.to_owned(),
+                names: level
+                    .tiles
                     .iter()
-                    .map(|&core| {
-                        let (cut, cell) = (&cut, &cell);
-                        scope.spawn(move || {
-                            if let Err(error) = place_current_thread(core, EXACT_PRIORITY) {
-                                log(&format!("marie: exact helper placement: {error}"));
-                            }
-                            cut.run(cell)
-                        })
-                    })
-                    .collect();
-                let own = cut.run(cell);
-                helpers.into_iter().try_fold(own, |done, helper| {
-                    let helped = helper
-                        .join()
-                        .map_err(|_| format!("{dzi}: an exact helper panicked"))?;
-                    Ok::<_, String>(done.and(helped))
-                })?
-            })?;
+                    .map(|name| name.as_ref().map(ToString::to_string))
+                    .collect(),
+                cut,
+                memory: Mutex::new(memory),
+                heap_peak: AtomicUsize::new(0),
+            });
+            helpers.cut(vfs, &cutting)?;
             log(&format!(
                 "marie: exact {dzi}: {} tiles, {} source tiles held at most, {} us, heap peak {} B",
                 tiles.len(),
-                cut.most_held(),
+                cutting.cut.most_held(),
                 process_time_us() - started,
-                heap_peak.load(Ordering::Relaxed)
+                cutting.heap_peak.load(Ordering::Relaxed)
             ));
-            drop(cut);
+            memory = Arc::into_inner(cutting)
+                .ok_or("an exact helper still holds the copy")?
+                .memory
+                .into_inner()
+                .map_err(|error| error.to_string())?;
             tiles
         };
         let layouts = tiles
@@ -2302,9 +2371,10 @@ mod vita {
                 if let Err(error) = place_current_thread(EXACT_CORES[0], EXACT_PRIORITY) {
                     log(&format!("marie: exact worker placement: {error}"));
                 }
+                let helpers = ExactHelpers::start(&vfs);
                 while let Ok(job) = exact_receiver.recv() {
                     site(c"decode exact picture");
-                    let decoded = exact_picture(&vfs, &job);
+                    let decoded = exact_picture(&vfs, &helpers, &job);
                     if exact_finished.send((job.key, decoded)).is_err() {
                         return;
                     }
