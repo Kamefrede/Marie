@@ -15,7 +15,7 @@
 //! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
 //! `hover <x> <y>` or `tap <x> <y>` in display pixels; `text <words>` answers the comment box's ask for a text as
-//! the Vita's keyboard does, and a bare `text` closes it with none. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` call (with `--at-pages` or `--at-frames`). `--play` runs in play mode: key waits hold until an input
+//! the Vita's keyboard does, and a bare `text` closes it with none. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` or `_ms_pause` call (with `--at-pages` or `--at-frames`). `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
@@ -1940,8 +1940,9 @@ struct Options {
     config: Vec<(String, String)>,
     /// `--skip-from <frame>`: the skip button is held from that frame on.
     skip_from: Option<u64>,
-    /// `--skip-after-page <ms>`: the skip button is held from that long after the first `_ms_page` call on, as the
-    /// PC recordings' plans hold Ctrl (`on-call _ms_page max 1 after 300`). Needs `--at-pages` or `--at-frames`.
+    /// `--skip-after-page <ms>`: the skip button is held from that long after the first `_ms_page` or `_ms_pause` call
+    /// on, as the PC recordings' plans hold Ctrl (`on-call _ms_page max 1 after 300`, the same for `_ms_pause`). Needs
+    /// `--at-pages` or `--at-frames`.
     skip_after_page: Option<u64>,
     /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,

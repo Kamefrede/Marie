@@ -204,9 +204,9 @@ pub struct Pages {
     every_frame: bool,
     /// When the page last called turns: once it is recorded, and no sooner than the PC turned it.
     turn_at: Option<Micros>,
-    /// The frame of the first `_ms_page` call.
+    /// The frame of the first `_ms_page` or `_ms_pause` call.
     first_page: Option<u64>,
-    /// `--skip-after-page`: how long after the first `_ms_page` call the skip button is held.
+    /// `--skip-after-page`: how long after the first page call the skip button is held.
     skip_after_page: Option<u64>,
 }
 
@@ -329,7 +329,7 @@ impl Pages {
             let recorded = engine::frame_time(frame + 2);
             self.turn_at = Some((engine::frame_time(frame) + hold).max(recorded));
         }
-        if self.first_page.is_none() && called.iter().any(|(call, _)| *call == "_ms_page") {
+        if self.first_page.is_none() && !called.is_empty() {
             self.first_page = Some(frame);
         }
         let shown = std::mem::replace(&mut self.shown, called);
@@ -380,7 +380,9 @@ mod tests {
         fn event(&mut self, _: &trace::Event<'_>) {}
     }
 
-    /// The PC recordings' plans hold Ctrl from 300 ms after the first `_ms_page` (main-34): ours' skip starts there too.
+    /// The PC recordings' plans hold Ctrl from 300 ms after the first `_ms_page` or `_ms_pause` (`on-call _ms_page max
+    /// 1 after 300`, `on-call _ms_pause max 1 after 300`): ours' skip starts there too. A label opening on a pause
+    /// (`r_4_4_o`) held ours at it for the whole run while only `_ms_page` counted (main-34, main-35).
     #[test]
     fn skip_after_page_holds_the_skip_from_that_long_after_the_first_page() {
         let path = std::env::temp_dir().join(format!("marie-skip-{}.jsonl", std::process::id()));
@@ -388,7 +390,7 @@ mod tests {
         let mut skip = engine::Skip::default();
         let mut held_at = |pages: &mut Pages, frame: u64, page: bool| {
             if page {
-                pages.calls.push(("_ms_page", Key::default()));
+                pages.calls.push(("_ms_pause", Key::default()));
             }
             pages
                 .frame(frame, &DrawList::default(), true, |_| None)
@@ -397,7 +399,10 @@ mod tests {
             skip.held
         };
         assert!(!held_at(&mut pages, 10, false), "no page yet");
-        assert!(!held_at(&mut pages, 30, true), "the first page");
+        assert!(
+            !held_at(&mut pages, 30, true),
+            "the first page call, a pause"
+        );
         assert!(!held_at(&mut pages, 37, false), "267 ms after it");
         assert!(held_at(&mut pages, 38, false), "300 ms after it");
         drop(pages);
