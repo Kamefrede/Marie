@@ -1960,9 +1960,7 @@ impl<'a> Engine<'a> {
             self.unhide(input, sink);
             return Ok(());
         }
-        if self.close_button(input, sink) {
-            return Ok(());
-        }
+        self.hover_close_button(input, sink);
         let cancel_hides =
             self.pad == Pad::Vita && input == Input::Cancel && !self.skip.on && !self.auto.on;
         // reader-4 `hide4`: a hide during a reveal hides the window as at the page wait, and the reveal runs on.
@@ -2040,6 +2038,9 @@ impl<'a> Engine<'a> {
             self.skip.on = true;
             return Ok(());
         }
+        if self.click_close_button(input) {
+            return Ok(());
+        }
         let advances = matches!(input, Input::Confirm | Input::Tap { .. })
             || (input == Input::Forward && self.pad == Pad::Vita);
         // The PC's click ends a `<wait>` through the gate `0x61ebf0`: where the label's read page record
@@ -2058,9 +2059,8 @@ impl<'a> Engine<'a> {
         self.title_input(input, sink)
     }
 
-    /// The frame's `close_btn` at the reader: a move onto it plays `mouseover`, and a click on it at the page wait turns
-    /// the page with a hide held for the next segment. True when `input` was the button's.
-    fn close_button(&mut self, input: Input, sink: &mut impl Sink) -> bool {
+    /// A move onto the frame's `close_btn` plays `mouseover`.
+    fn hover_close_button(&mut self, input: Input, sink: &mut impl Sink) {
         if let Input::Hover { x, y } = input
             && self.title.is_none()
             && self
@@ -2068,20 +2068,21 @@ impl<'a> Engine<'a> {
                 .hover(&self.window, frame_time(self.frame), x, y)
         {
             self.play(Audio::System(SystemSe::Mouseover), sink);
-            return true;
         }
-        // reader-4 `hide4`: a click on the frame's `close_btn` at the page wait turned the page, and at the next
-        // `_ms_out` the window hid with `check`, as a held hide.
-        if let Input::Tap { x, y } = input
-            && self.title.is_none()
-            && self.at_page_wait()
-            && self.message_window.on_close(&self.window, x, y)
-        {
-            self.advance();
-            self.held_input = Some(Input::Hide);
-            return true;
+    }
+
+    /// A click on the frame's `close_btn` at the page wait turns the page and holds a hide for the next segment: the PC's
+    /// window hid with `check` at the next `_ms_out` (reader-4 `hide4`). True when `input` was that click.
+    fn click_close_button(&mut self, input: Input) -> bool {
+        let Input::Tap { x, y } = input else {
+            return false;
+        };
+        if !self.at_page_wait() || !self.message_window.on_close(&self.window, x, y) {
+            return false;
         }
-        false
+        self.advance();
+        self.held_input = Some(Input::Hide);
+        true
     }
 
     /// Extra's input: a tab's change fades the new page in, and its close sweeps back to the title, Extra focused,
@@ -5161,6 +5162,8 @@ impl<'a> Engine<'a> {
                 self.dialog_sweep = Some(Sweep::close_at(logo.close()));
             } else {
                 self.run.system_due = true;
+                // An input held as the story ended is not New Game's.
+                self.held_input = None;
                 extra::mark(&mut self.run.system, &self.run.gallery, extra::TITLE_MOVIE);
                 self.title = Some(TitleScreen::new(
                     logo.end,

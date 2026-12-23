@@ -2116,17 +2116,17 @@ fn new_game_after_a_scenarios_end_types_at_the_players_speed() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = engine::Mode::Play;
     let mut typing = BTreeMap::<u32, u32>::new();
-    let mut turned = false;
+    let mut titled = false;
     while engine.frame < SCENARIO_FRAME + 1800 && !engine.page.ends_with(&[8]) {
+        titled |= engine.title.is_some();
         if engine.title.is_some() {
             engine.input(Input::Confirm, &mut Ignore).unwrap();
         }
         engine.step(&mut Ignore, &mut Title).unwrap();
         let progress = engine.reveal().progress;
-        // One click: a second before page 8's reveal would be held and show it whole.
-        if engine.page == [7] && progress >= 1.0 && !turned {
+        // The clicks after the page's last wait are held for a next segment: the title drops them.
+        if engine.page == [7] && progress >= 1.0 && !titled {
             engine.input(Input::Confirm, &mut Ignore).unwrap();
-            turned = true;
         }
         if engine.page == [7] && progress > 0.0 && progress < 1.0 {
             *typing.entry(7).or_default() += 1;

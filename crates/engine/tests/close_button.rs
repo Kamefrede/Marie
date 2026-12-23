@@ -196,3 +196,16 @@ fn a_click_on_the_close_button_turns_the_page_and_hides_at_the_next_segment() {
     );
     assert!(!engine.message_window.shown(), "hidden");
 }
+
+/// Any press stops a running skip and does nothing more, the close button's click too.
+#[test]
+fn a_click_on_the_close_button_under_skip_only_stops_the_skip() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    engine.audio.clear();
+    engine.skip.on = true;
+    engine.input(ON_CLOSE, &mut Ignore).unwrap();
+    assert!(!engine.skip.on);
+    steps(&mut engine, 40);
+    assert!(engine.message_window.shown(), "no hide was held");
+}
