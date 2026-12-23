@@ -254,6 +254,30 @@ fn a_line_with_a_reading_is_one_line_with_its_room() {
     assert_eq!(backlog.items()[0][0].lines, [0, 0]);
 }
 
+/// A base that runs onto a second line leaves two lines, each with its own reading's room, though the first line's
+/// reading comes after the second line's letters.
+#[test]
+fn a_base_on_two_lines_marks_two_lines_each_with_its_readings_room() {
+    let mut items = vec![Item::Char(0x3044), Item::Ruby];
+    items.extend([0x3042; 60].map(Item::Char));
+    items.extend([0x3048; 40].map(Item::Reading));
+    let page = BacklogText::of_page(items, &[], &[], None);
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    backlog
+        .lay_out(&[page, text(60, 0, 50)], &mut NoRenderer)
+        .expect("lays out");
+    let [with, plain] = [&backlog.lines()[0], &backlog.lines()[1]];
+    assert!(with.len() >= 2, "{with:?}");
+    let height = plain[0][3] - plain[0][1];
+    for line in with {
+        assert!(line[3] - line[1] > height, "a reading's room: {line:?}");
+        assert!(line[3] - line[1] < 2.0 * height, "one line's: {line:?}");
+    }
+    assert_eq!(backlog.items()[0][0].lines, [0, with.len() - 1]);
+}
+
 /// `count` made-up Latin words, `abc` six times each, with a space after each but the last.
 fn words(count: usize) -> BacklogText {
     let items = (0..count)

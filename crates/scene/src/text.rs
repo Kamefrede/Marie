@@ -412,8 +412,8 @@ pub fn layout(
         // Per line, its base characters' places and, per group on it, the base's left and right.
         let mut line_places: Vec<Vec<Placed>> = Vec::new();
         let mut spans: Vec<Vec<(usize, i32, i32)>> = vec![Vec::new(); readings.len()];
-        // Per group, per line it stands on, the place in that line's glyphs just past its last base character.
-        let mut ends: Vec<Vec<usize>> = vec![Vec::new(); readings.len()];
+        // Per group, the line its base ends on and the place in that line's glyphs just past its last character.
+        let mut ends: Vec<(usize, usize)> = vec![(0, 0); readings.len()];
         for (number, line) in lines.iter().enumerate() {
             let line_tokens = &tokens[line.clone()];
             let trailing_from = line_tokens.len()
@@ -444,15 +444,10 @@ pub fn layout(
                                 if !in_trailing {
                                     span.2 = right;
                                 }
-                                if let Some(end) = ends[group].last_mut() {
-                                    *end = line_glyphs.len();
-                                }
                             }
-                            _ => {
-                                spans[group].push((number, x, right));
-                                ends[group].push(line_glyphs.len());
-                            }
+                            _ => spans[group].push((number, x, right)),
                         }
+                        ends[group] = (number, line_glyphs.len());
                     }
                     x = right;
                 }
@@ -472,32 +467,34 @@ pub fn layout(
     placed
 }
 
-/// Places each ruby reading over its base's `spans` and puts its records just past its base on each line, at the
-/// places `ends`.
+/// Places each ruby reading over its base's `spans` and puts its records just past the base's last character, `ends`:
+/// a base that runs onto a second line has the first line's reading after the second's characters too, as the PC's
+/// records do (leftovers-24 r2, `r_4_4_o` 6961).
 fn place_readings(
     readings: &[Vec<(u32, bool)>],
     spans: &[Vec<(usize, i32, i32)>],
-    ends: &[Vec<usize>],
+    ends: &[(usize, usize)],
     frame: Frame,
     width: impl Fn(u32, bool) -> i32,
     line_places: &mut [Vec<Placed>],
 ) {
-    let mut inserts: Vec<(usize, usize, Vec<Placed>)> = Vec::new();
-    for ((reading, spans), ends) in readings.iter().zip(spans).zip(ends) {
+    let mut inserts: Vec<((usize, usize), Vec<Placed>)> = Vec::new();
+    for ((reading, spans), &end) in readings.iter().zip(spans).zip(ends) {
+        let mut records = Vec::new();
         for (line, mut placed_reading) in place_reading(reading, spans, &width) {
             let line_top = line_places[line][0].pen[1] - frame.line_height / 2;
             for place in &mut placed_reading {
                 place.pen[1] = line_top;
                 place.pen[3] = line_top + frame.line_height / 2;
             }
-            let on_line = spans.iter().position(|span| span.0 == line).unwrap_or(0);
-            inserts.push((line, ends[on_line], placed_reading));
+            records.extend(placed_reading);
         }
+        inserts.push((end, records));
     }
     // From the last place back, so each insert leaves the places before it where they were.
-    inserts.sort_by_key(|&(line, at, _)| core::cmp::Reverse((line, at)));
-    for (line, at, placed_reading) in inserts {
-        line_places[line].splice(at..at, placed_reading);
+    inserts.sort_by_key(|&(end, _)| core::cmp::Reverse(end));
+    for ((line, at), records) in inserts {
+        line_places[line].splice(at..at, records);
     }
 }
 
@@ -1973,15 +1970,17 @@ impl BacklogText {
 
 /// Each range's first and last line, the letters on the lines `line_of`.
 fn backlog_items(line_of: &[usize], ranges: &[BacklogRange]) -> Vec<BacklogItem> {
-    let last_line = line_of.last().copied().unwrap_or(0);
-    let line = |letter: usize| line_of.get(letter).copied().unwrap_or(last_line);
+    let last_line = line_of.iter().copied().max().unwrap_or(0);
+    // A reading may follow letters of the line under its own, so an item's lines are the least and the greatest.
+    let lines = |[from, to]: [usize; 2]| {
+        let on = line_of.get(from..to.max(from + 1)).unwrap_or_default();
+        let least = on.iter().copied().min().unwrap_or(last_line);
+        [least, on.iter().copied().max().unwrap_or(last_line)]
+    };
     ranges
         .iter()
         .map(|range| BacklogItem {
-            lines: [
-                line(range.letters[0]),
-                line(range.letters[1].saturating_sub(1)),
-            ],
+            lines: lines(range.letters),
             voice: range.voice,
         })
         .collect()
@@ -2076,9 +2075,17 @@ impl Backlog {
                         line[0] = line[0].min(record.pen[0]);
                         line[2] = line[2].max(record.pen[2]);
                     }
-                    // A reading, right after its base and above it: the PC's mark is one box, the reading's room
-                    // included (reader-1 a: 431 to 468).
-                    Some(line) if record.pen[3] < line[3] => line[1] = line[1].min(record.pen[1]),
+                    // A reading, after its base: the PC's mark is one box, the reading's room included (reader-1 a:
+                    // 431 to 468). A base on two lines has both readings after it, each over its own line.
+                    Some(line) if record.pen[3] < line[3] => {
+                        let own = lines
+                            .iter()
+                            .position(|line| record.pen[3] < line[3])
+                            .unwrap_or(lines.len() - 1);
+                        lines[own][1] = lines[own][1].min(record.pen[1]);
+                        line_of.push(own);
+                        continue;
+                    }
                     _ => lines.push(record.pen),
                 }
                 line_of.push(lines.len() - 1);
@@ -2530,6 +2537,23 @@ mod tests {
         let placed = layout(&items, frame, Align::TOP, ruby_width);
         // Base "aa" 0..20: a gap of 16, half of it before the reading.
         assert_eq!(readings(&placed), [('r', [8, 0, 12, 10])]);
+    }
+
+    /// A base that runs onto a second line has both its readings' records after its last character, as the PC's hold
+    /// them (leftovers-24 r2, `r_4_4_o` 6961): the click pause counts records in that order.
+    #[test]
+    fn a_base_on_two_lines_has_its_readings_after_its_last_character() {
+        let frame = Frame {
+            wrap: 40,
+            ..RUBY_FRAME
+        };
+        let mut items = ruby("aa bb", "rr ss");
+        items.extend(chars("c"));
+        let order: String = layout(&items, frame, Align::TOP, ruby_width)
+            .iter()
+            .map(|place| char::from_u32(place.code).unwrap_or('?'))
+            .collect();
+        assert_eq!(order, "aa bbrr ssc");
     }
 
     /// A reading is measured and drawn at half the page's text size; the base keeps the page's.
