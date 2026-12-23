@@ -168,6 +168,16 @@ enum ThumbDue {
     },
 }
 
+/// What [`Renderer::copy_texels`] reads: a picture's stored texels and its baked copy's, every level of each.
+pub struct CopyTexels {
+    pub format: TexelFormat,
+    pub levels: u32,
+    pub width: u32,
+    pub height: u32,
+    pub picture: Vec<u8>,
+    pub copy: Vec<u8>,
+}
+
 /// One level of a copy [`Renderer::bake`] makes, drawn in its own scene before the frame's.
 struct BakeLevel {
     /// The picture whose level this is: a picture freed before the draw drops its pending levels.
@@ -606,7 +616,7 @@ impl Renderer {
         &mut self,
         picture: TextureId,
         filter: gfx::Filter,
-    ) -> Result<(TexelFormat, u32, u32, u32, Vec<u8>, Vec<u8>), Error> {
+    ) -> Result<CopyTexels, Error> {
         let state = self.draw_list_state()?;
         let copy = *state
             .baked
@@ -647,13 +657,20 @@ impl Renderer {
                 .sum()
         };
         // SAFETY: each texture's memory holds its levels, summed as `bake` laid them out.
-        let (source_bytes, copy_bytes) = unsafe {
+        let (picture, copy) = unsafe {
             (
                 core::slice::from_raw_parts(source_texels, sum(format)).to_vec(),
                 core::slice::from_raw_parts(copy_texels, sum(TexelFormat::A8B8G8R8)).to_vec(),
             )
         };
-        Ok((format, levels, width, height, source_bytes, copy_bytes))
+        Ok(CopyTexels {
+            format,
+            levels,
+            width,
+            height,
+            picture,
+            copy,
+        })
     }
 
     /// The bytes `picture`'s baked copy takes ([`Renderer::bake`]); None for a picture that cannot be baked.

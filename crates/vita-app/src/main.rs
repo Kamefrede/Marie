@@ -1459,7 +1459,7 @@ mod vita {
         picture: TextureId,
         filter: gfx::Filter,
     ) -> Result<(), String> {
-        let (format, levels, width, height, source, copy) = renderer
+        let texels = renderer
             .copy_texels(picture, filter)
             .map_err(|error| error.to_string())?;
         let filter = match filter {
@@ -1471,10 +1471,40 @@ mod vita {
                 format!("col {weight} {hue} {lightness} {saturation}")
             }
         };
-        let mut bytes = format!("{format:?} {levels} {width} {height} {filter}\n").into_bytes();
-        bytes.extend_from_slice(&source);
-        bytes.extend_from_slice(&copy);
+        let mut bytes = format!(
+            "{:?} {} {} {} {filter}\n",
+            texels.format, texels.levels, texels.width, texels.height
+        )
+        .into_bytes();
+        bytes.extend_from_slice(&texels.picture);
+        bytes.extend_from_slice(&texels.copy);
         fs::write(format!("{OUT}/copy-{}.bin", picture.0), bytes).map_err(|error| error.to_string())
+    }
+
+    /// A test run's record of the baked copies: `dump-copies.txt` asks for the first copy of each filter.
+    #[derive(Default)]
+    struct CopyDump {
+        /// The copies made by the last submit: the next one waited for the GPU, so they are baked.
+        listed: Vec<(TextureId, gfx::Filter)>,
+        dumped: Vec<gfx::Filter>,
+    }
+
+    impl CopyDump {
+        fn asked() -> Option<Self> {
+            let asked = fs::exists(format!("{DIR}/dump-copies.txt")).unwrap_or(false);
+            asked.then(Self::default)
+        }
+
+        fn write_new(&mut self, renderer: &mut platform_vita::Renderer) -> Result<(), String> {
+            for (picture, filter) in std::mem::take(&mut self.listed) {
+                if !self.dumped.contains(&filter) {
+                    dump_copy(renderer, picture, filter)?;
+                    self.dumped.push(filter);
+                }
+            }
+            self.listed = renderer.copies().map_err(|error| error.to_string())?;
+            Ok(())
+        }
     }
 
     /// The frames `shots.txt` lists (one comma-separated line, as `marie --shots`), written as `shot-<frame>.ppm`. The
@@ -2386,8 +2416,7 @@ mod vita {
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, &mut loader)?;
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
-        let dump_copies = fs::exists(format!("{DIR}/dump-copies.txt")).unwrap_or(false);
-        let (mut copies_listed, mut copies_dumped) = (Vec::new(), Vec::<gfx::Filter>::new());
+        let mut copy_dump = CopyDump::asked();
         site(c"sound");
         let mut sound = start_sound(&vfs, spool)?;
         site(c"frame loop");
@@ -2433,36 +2462,7 @@ mod vita {
             }
             let texted = process_time_us();
             if draw {
-                if let Some((texture, filter)) = engine.bake_ahead() {
-                    loader.bake_ahead(texture, filter)?;
-                }
-                loader.submit(frame, &list)?;
-                let unbaked = loader
-                    .renderer
-                    .take_unbaked()
-                    .map_err(|error| error.to_string())?;
-                for (picture, filter, error) in unbaked {
-                    engine.run.missing.push((
-                        frame,
-                        format!(
-                            "texture {} drawn without its {filter:?} copy: {error}",
-                            picture.0
-                        ),
-                    ));
-                }
-            }
-            if dump_copies {
-                // `submit` waits for the GPU before it draws, so a copy listed at the last submit is baked.
-                for (picture, filter) in std::mem::take(&mut copies_listed) {
-                    if !copies_dumped.contains(&filter) {
-                        dump_copy(&mut loader.renderer, picture, filter)?;
-                        copies_dumped.push(filter);
-                    }
-                }
-                copies_listed = loader
-                    .renderer
-                    .copies()
-                    .map_err(|error| error.to_string())?;
+                submit_baking(&mut engine, &mut loader, &mut copy_dump, frame, &list)?;
             }
             let submitted = process_time_us();
             let step_us = stepped - started - loader.load_us;
@@ -2497,14 +2497,47 @@ mod vita {
             }
         };
         engine.close_system(&mut store);
-        writer
-            .finish()
-            .and_then(|mut out| out.flush())
-            .map_err(|error| error.to_string())?;
+        finish_trace(writer)?;
         write_defects(&mut changes, &engine)?;
         close_memory(memory, engine.frame)?;
         flush([&mut times, &mut underruns, &mut movies, &mut changes])?;
         Ok(summary(&engine, &end))
+    }
+
+    /// Bakes the next copy the lookahead asked for, draws `frame`, and lists a picture drawn without its copy as missing.
+    fn submit_baking(
+        engine: &mut Engine<'_>,
+        loader: &mut Loader,
+        copy_dump: &mut Option<CopyDump>,
+        frame: u64,
+        list: &gfx::DrawList,
+    ) -> Result<(), String> {
+        if let Some((texture, filter)) = engine.bake_ahead() {
+            loader.bake_ahead(texture, filter)?;
+        }
+        loader.submit(frame, list)?;
+        let unbaked = loader
+            .renderer
+            .take_unbaked()
+            .map_err(|error| error.to_string())?;
+        engine
+            .run
+            .missing
+            .extend(unbaked.into_iter().map(|(picture, filter, error)| {
+                let picture = picture.0;
+                let gap = format!("texture {picture} drawn without its {filter:?} copy: {error}");
+                (frame, gap)
+            }));
+        copy_dump
+            .as_mut()
+            .map_or(Ok(()), |dump| dump.write_new(&mut loader.renderer))
+    }
+
+    fn finish_trace(writer: Writer<Spooled>) -> Result<(), String> {
+        writer
+            .finish()
+            .and_then(|mut out| out.flush())
+            .map_err(|error| error.to_string())
     }
 
     fn flush<const N: usize>(logs: [&mut Spooled; N]) -> Result<(), String> {
