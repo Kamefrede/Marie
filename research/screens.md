@@ -216,6 +216,20 @@ starts the next row's track at once. `stop` fades out in 0.3 s and stops. No vol
 volume is **not seen**. On a locked scene tab a click on a frame plays `error.ogg`. `close` plays `cancel.ogg`,
 `App_EndModal 2`, and the title's track starts again.
 
+**The pause's place, read in `exe.dis` (vita-checks-8).** The music tab's pause (`0x4f9770`, state 2) stores
+`0x535850(track)` at `0x7c25b4`, logs it as `pasue_time`, then fades the track out over 300 ms (`0x64a9f0(h, 0x12c)`).
+The resume (state 3, `0x4f97cb`) passes that stored value to `0x4f98e0(.., 0x7c25b4, 300)`, which plays the track with it
+as `0x64aab0`'s third argument. `0x64aab0(h, ch, a3, a4)` is `0x64a970(h, ch, a3, 100, 0, a4)`, and `0x64a970` hands `a3`
+to `0x64aad0`, a seek: `a3 / 1000.0 * rate`, then `0x535950` (`0x696a30`). `0x535850` is the matching tell:
+`0x696d70(stream) * 1000.0 / rate` (the double at `0x719e90` is 1000.0; the rate is the stream info's word at +8, read by
+`0x696910`). `playtime` is the same tell (`0x4f99e0`). So the pause value is a time in the tell's unit, and the seek uses
+the same unit: after a resume the tell reads the pause value plus 1999 (extra-3: 12074, then 14073), as a fresh open
+reads 0 plus 2000. The PC therefore plays on from its tell at the pause click, the fade's start, as ours does
+(`Audio::MusicMark`). Not read: what the tell counts (`0x6981d0` -> `0x697eb0`). The 2000 right after an open says it
+runs ahead of what is heard. 12074 after 3.0 s of play is 4.0 times the seconds, 82562 after 22.6 s is 3.65 times:
+a hypothesis, untested, is a tell in bytes of 16-bit stereo divided by the rate, which makes the 2000 a 0.5 s read-ahead.
+Whether the PC's first sample after a resume is the heard place or up to that read-ahead past it needs a capture.
+
 **The CG viewer, read in `exe.dis` (extra-11).** The grid's pick (`0x568d20`): a row with no seen variant plays sound 5
 (`error`); else sound 0 (`ok`), then `0x66fcf0(row, start, parent)`, where `start` is the row's entry of the vector
 `0x849d30`. That entry is the tile's chosen variant: `0x569180` sets each to -1 and then `0x5691d0` moves it to the next
