@@ -395,7 +395,7 @@ pub fn layout(
         let mut run_width = 0;
         for (index, token) in tokens.iter().enumerate() {
             let token_px = token_width(token);
-            if !is_space(token) && index > first && run_width + token_px > frame.wrap {
+            if index > first && run_width + token_px > frame.wrap {
                 let at = break_at(&codes, &tokens, first, index);
                 lines.push(first..at);
                 first = at;
@@ -422,13 +422,26 @@ pub fn layout(
                     .rev()
                     .take_while(|token| is_space(token))
                     .count();
-            let natural: i32 = line_tokens[..trailing_from].iter().map(token_width).sum();
+            // The PC's breaker sets a wrapped line's leading spaces 0 wide (`0x6716a7`-`0x6716f6`): they stay tokens.
+            let leading_to = if number == 0 {
+                0
+            } else {
+                line_tokens
+                    .iter()
+                    .take_while(|token| matches!(codes[token.start], 0x20 | 0x3000))
+                    .count()
+            };
+            let natural: i32 = line_tokens[leading_to.min(trailing_from)..trailing_from]
+                .iter()
+                .map(token_width)
+                .sum();
             let (indent, gap) =
                 align.line_spacing(number == last, frame.wrap - natural, line_tokens.len());
             let mut line_glyphs = Vec::new();
             let mut x = frame.left + indent;
             for (token_number, token) in line_tokens.iter().enumerate() {
                 let in_trailing = token_number >= trailing_from;
+                let token_left = x;
                 for index in token.clone() {
                     let code = codes[index];
                     let right = x + width(code, false);
@@ -450,6 +463,9 @@ pub fn layout(
                         ends[group] = (number, line_glyphs.len());
                     }
                     x = right;
+                }
+                if token_number < leading_to {
+                    x = token_left;
                 }
                 x += gap;
             }
@@ -2674,6 +2690,39 @@ mod tests {
                 [23, 0],
                 [0, 3],
                 [4, 3]
+            ]
+        );
+    }
+
+    /// The PC's breaker lets a space token overflow and sets a wrapped line's leading spaces 0 wide (`0x671660`,
+    /// `0x6716a7`-`0x6716f6`): a two-space token at the wrap starts the next line, and the line's first word sits one
+    /// gap in (main-30: one message of the game, its second line 1 px right of ours).
+    #[test]
+    fn two_spaces_at_the_wrap_start_the_next_line_0_wide() {
+        let frame = Frame {
+            left: 0,
+            top: -1,
+            height: 100,
+            wrap: 30,
+            line_height: 2,
+        };
+        let placed = layout(&chars("aaaaaa  bb c dd"), frame, Align::TOP, |_, _| 4);
+        let lines: Vec<Vec<i32>> = [0, 3, 6]
+            .map(|top| {
+                placed
+                    .iter()
+                    .filter(|p| p.pen[1] == top)
+                    .map(|p| p.pen[0])
+                    .collect()
+            })
+            .into();
+        // Line 2 "  bb c " natural 16 (leading and trailing spaces aside): slack 14 over 4 gaps = 3 each.
+        assert_eq!(
+            lines,
+            [
+                vec![0, 4, 8, 12, 16, 20],
+                vec![0, 4, 3, 7, 14, 21, 28],
+                vec![0, 4]
             ]
         );
     }
