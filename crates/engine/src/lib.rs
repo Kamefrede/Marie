@@ -1264,6 +1264,11 @@ pub struct Skip {
 }
 
 impl Skip {
+    /// Whether the skip runs with its button held down.
+    const fn held_on(&self) -> bool {
+        self.on && self.held
+    }
+
     /// Puts normal skip's next page turn off until `due`: `marie --page-times` holds a page as long as the PC did.
     pub const fn turn_at(&mut self, due: Micros) {
         self.due = due;
@@ -2260,7 +2265,7 @@ impl<'a> Engine<'a> {
 
     /// What a press does while the skip runs: it stops it and does nothing more. True when the press was the skip's.
     fn press_in_skip(&mut self, input: Input, sink: &mut impl Sink) -> bool {
-        if !self.skip.on {
+        if !self.skip.on || self.choice().is_some() {
             return false;
         }
         // No press stops the jump to the next choice: only its own end does (`0x64f820`'s callers; reader-12 `press`: a
@@ -3170,8 +3175,11 @@ impl<'a> Engine<'a> {
         if !self.skip.on || self.in_a_screen() {
             return;
         }
+        // The PC's skip waits at a choice and runs on past its answer (saves-8 run d2: F8 once, the choice's options
+        // fade in, Down and Return answer it, 600 more pages pass to the next choice with nothing pressed). The jump to
+        // the next choice ends there (`0x64f820`).
         if self.choice().is_some() {
-            self.skip.on = false;
+            self.skip.on &= self.skip.reach != Reach::Choice;
             return;
         }
         match self.rest {
@@ -3852,10 +3860,10 @@ impl<'a> Engine<'a> {
         if self.choice().is_some() && self.reader_hidden {
             self.choice_screen.labels.clear();
         } else if self.choice().is_some() {
-            let texts = self.natives.unanswered_texts();
+            self.choice_screen.skip_fade_in(self.skip.held_on());
             let shown = self.choice_screen.draw(
                 self.frame,
-                &texts,
+                &self.natives.unanswered_texts(),
                 self.choice_focus,
                 pictures,
                 &mut self.run.missing,

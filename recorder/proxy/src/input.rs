@@ -209,6 +209,7 @@ fn key(name: &str) -> Option<(u16, u16)> {
         "v" => (0x56, 0x2f),
         "shift" => (0x10, 0x2a),
         "control" => (0x11, 0x1d),
+        "f8" => (0x77, 0x42),
         _ => return None,
     })
 }

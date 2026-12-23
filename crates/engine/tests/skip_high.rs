@@ -332,7 +332,8 @@ fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
     code.extend([0x04, TAG, 1, 0x0E]);
 }
 
-/// A choice (messages 115, 116, 117) stops a high skip's run within the frame, and the skip with it.
+/// A choice (messages 115, 116, 117) stops a high skip's run within the frame; the skip stays on to run past the answer
+/// (saves-8 run d2: a toggled skip ran 600 pages on after the choice's answer, nothing pressed).
 #[test]
 fn a_choice_stops_a_high_skip() {
     let exec = exec_breaking(3, |code, data| {
@@ -346,7 +347,7 @@ fn a_choice_stops_a_high_skip() {
     let mut engine = boot(&exec, "TRUE", "all", None);
     assert_eq!(turns(&mut engine, 3), [2, 0, 0]);
     assert!(engine.choice().is_some());
-    assert!(!engine.skip.on);
+    assert!(engine.skip.on);
 }
 
 /// Pictures that are still loading: `p` never becomes resident.

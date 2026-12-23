@@ -1147,3 +1147,46 @@ fn a_camera_pan_running_at_the_save_runs_on_after_the_load() {
     assert_eq!(view(&loaded), view(&engine));
     assert_ne!(moving.first(), moving.last(), "the pan still runs");
 }
+
+/// A skip held into a choice shows its options whole on their first frame, no fade in, and the choice's auto save
+/// takes that frame (saves-7 run a2, Ctrl held: every option quad at alpha 0xff on the first frame that draws them,
+/// the save's draw right after it). A toggled skip fades them in as at normal pace (saves-8 run d2: 0.199 on the first
+/// frame, the save right after the frame at 1.000). Either way the skip waits at the choice, still on.
+#[test]
+fn a_held_skip_into_a_choice_shows_its_options_whole_at_once() {
+    let exec = exec();
+    for held in [true, false] {
+        let mut store = saves::slot::Memory::default();
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        engine.run.mode = engine::Mode::Play;
+        engine.set_config("SkipMode", "all".to_owned());
+        let mut first = None;
+        let mut asked = None;
+        while asked.is_none() {
+            assert!(engine.frame < 600, "the thumbnail is asked for");
+            if std::mem::take(&mut engine.wants_thumbnail) {
+                asked = Some(engine.frame);
+            }
+            // A toggle is one press, released at once; a hold keeps the button down to the choice.
+            engine.skip.held = held || engine.frame == 2;
+            engine.step(&mut Log::default(), &mut Fixed).unwrap();
+            engine.file_io(&mut store, &mut Fixed).unwrap();
+            if first.is_none() && !engine.choice_screen.labels.is_empty() {
+                first = Some(engine.frame);
+                let opacity = engine.choice_screen.labels[0].opacity;
+                let whole = (opacity - 1.0).abs() < 1e-6;
+                assert_eq!(
+                    whole, held,
+                    "held {held}: first frame's options at {opacity}"
+                );
+            }
+        }
+        assert!(engine.skip.on, "held {held}: the skip waits at the choice");
+        let frames = asked.unwrap() - first.unwrap();
+        assert_eq!(
+            frames,
+            if held { 0 } else { 14 },
+            "held {held}: the auto save's frame"
+        );
+    }
+}

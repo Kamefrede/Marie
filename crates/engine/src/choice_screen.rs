@@ -39,6 +39,8 @@ pub struct ChoiceScreen {
     buttons: Buttons<usize>,
     /// The frame the options were first drawn on; their fade in runs from the frame before.
     shown: Option<u64>,
+    /// A skip ran into the choice, so its options show whole from their first frame.
+    whole: bool,
     /// `select.svg` was still loading at the last draw, so no option showed.
     loading: bool,
     /// The answered choice's option texts, the picked option and the frame of the pick; its fade out runs from there.
@@ -58,6 +60,7 @@ impl Default for ChoiceScreen {
             over: None,
             buttons: Buttons::new([], None, 0),
             shown: None,
+            whole: false,
             loading: false,
             answered: None,
             reported: Vec::new(),
@@ -116,7 +119,12 @@ impl ChoiceScreen {
             return &self.layers;
         };
         let shown = self.shown.unwrap_or(frame);
-        let opacity = fade_in(to_f32(frame + 1 - shown) / FPS) * self.fade_out(frame);
+        let shown_in = if self.whole {
+            1.0
+        } else {
+            fade_in(to_f32(frame + 1 - shown) / FPS)
+        };
+        let opacity = shown_in * self.fade_out(frame);
         for (index, &text) in texts.iter().enumerate() {
             let [x, y] = place(dialog.size(), index, texts.len());
             let (state, since) = self.buttons.state(index, frame, true);
@@ -181,8 +189,18 @@ impl ChoiceScreen {
     /// Whether the options drawn on `frame` stand at the end of their fade in.
     #[must_use]
     pub fn faded_in(&self, frame: u64) -> bool {
-        self.shown
-            .is_some_and(|shown| frame >= shown && fade_in(to_f32(frame + 1 - shown) / FPS) >= 1.0)
+        self.shown.is_some_and(|shown| {
+            frame >= shown && (self.whole || fade_in(to_f32(frame + 1 - shown) / FPS) >= 1.0)
+        })
+    }
+
+    /// Shows the options whole from their first frame, with no fade in, when `skipping` before any has drawn: a skip
+    /// held into the choice (saves-7 run a2, Ctrl held: every option quad at alpha 0xff on the first frame with them).
+    /// A toggled skip fades them in (saves-8 run d2: 0.199 on the first frame).
+    pub const fn skip_fade_in(&mut self, skipping: bool) {
+        if skipping && self.shown.is_none() {
+            self.whole = true;
+        }
     }
 
     /// Whether `select.svg` is still loading, so no option has shown: the PC's choice takes no key or click before
@@ -195,6 +213,7 @@ impl ChoiceScreen {
     /// Forgets the drawn choice, so the next one fades in from its own first frame.
     pub fn close(&mut self) {
         self.shown = None;
+        self.whole = false;
         self.answered = None;
         self.labels.clear();
     }
