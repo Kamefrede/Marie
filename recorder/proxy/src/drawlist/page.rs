@@ -340,7 +340,29 @@ pub fn named(texture: usize, name: &str) {
     if texture == 0 {
         return;
     }
-    with_state(|state| state.names.insert(texture, name_hash(name)));
+    let hash = if keeps_filters() {
+        filtered_name_hash(name)
+    } else {
+        name_hash(name)
+    };
+    with_state(|state| state.names.insert(texture, hash));
+}
+
+/// With `MARIE_RECORDER_PAGE_FILTERS=1` a picture's hash keeps its `@` filter, so a blurred copy hashes apart from its
+/// sharp file. Off by default: our engine's page hashes name the file only.
+fn keeps_filters() -> bool {
+    static KEEPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEEPS.get_or_init(|| {
+        std::env::var("MARIE_RECORDER_PAGE_FILTERS").is_ok_and(|value| value == "1")
+    })
+}
+
+/// [`name_hash`] of the file, then `@` and the filter as the loader spelt it.
+pub fn filtered_name_hash(name: &str) -> u64 {
+    let Some((_, filter)) = name.split_once('@') else {
+        return name_hash(name);
+    };
+    fnv(name_hash(name), format!("@{filter}").as_bytes())
 }
 
 /// A picture quad: `corners` are its untransformed `XYZ` vertices, `colour` its first vertex's ARGB diffuse (white
@@ -517,6 +539,20 @@ mod tests {
         let archive = name_hash("data/picture/a/b_1.dzi");
         assert_eq!(name_hash(".\\data\\picture\\a\\b_1.dzi"), archive);
         assert_eq!(name_hash("data\\picture\\A\\B_1.dzi@inv 100"), archive);
+    }
+
+    #[test]
+    fn a_filtered_name_hashes_apart_from_its_file() {
+        let sharp = filtered_name_hash("data\\picture\\a\\b_1.dzi");
+        assert_eq!(sharp, name_hash("data/picture/a/b_1.dzi"));
+        assert_ne!(
+            filtered_name_hash("data\\picture\\a\\b_1.dzi@blur 8"),
+            sharp
+        );
+        assert_ne!(
+            filtered_name_hash("data\\picture\\a\\b_1.dzi@blur 8"),
+            filtered_name_hash("data\\picture\\a\\b_1.dzi@blur 4")
+        );
     }
 
     #[test]
