@@ -1694,7 +1694,7 @@ mod vita {
     const CHECKING: &str = "Checking the converted files. This runs once after each copy.";
     const CHECKING_AFTER_US: u64 = 1_000_000;
     /// How often the busy message gets a frame. Each submit waits for the display: one every 32 files made a
-    /// 0.26 s check take 3.9 s on Vita3K.
+    /// 0.26 s check take 3.9 s on `Vita3K`.
     const CHECK_FRAME_US: u64 = 100_000;
 
     /// A folder problem: the line for [`ERROR_LOG`] and the message box's text.
