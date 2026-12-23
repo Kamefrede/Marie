@@ -978,6 +978,58 @@ fn show_animation_off_hides_and_shows_the_window_at_once() {
     );
 }
 
+/// Config's `FadeBGM` on, set mid-scene: the next page's voice takes the music to half over 300 ms, it holds while the
+/// voice plays and comes back over 1000 ms (`0x64dbf0`, `0x64d5e0`, `0x64dcc0`). Off, the music stays.
+#[test]
+fn fade_bgm_dips_the_music_under_a_voice() {
+    let exec = exec(4);
+    let full = engine::config::volumes(&saves::system::System::default(), None, None).bgm;
+    let last_bgm = |engine: &mut Engine| {
+        std::mem::take(&mut engine.audio)
+            .iter()
+            .rev()
+            .find_map(|audio| match audio {
+                engine::Audio::Volumes(volumes)
+                | engine::Audio::Voice {
+                    volumes: Some(volumes),
+                    ..
+                } => Some(volumes.bgm),
+                _ => None,
+            })
+    };
+    let run = |fade: &str| {
+        let mut engine = at_second_wait(&exec);
+        engine.set_config("FadeBGM", fade.to_owned());
+        engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
+        engine.sounding.voice = true;
+        for _ in 0..20 {
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+        let held = last_bgm(&mut engine);
+        engine.sounding.voice = false;
+        for _ in 0..15 {
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+        let rising = last_bgm(&mut engine);
+        for _ in 0..30 {
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+        (held, rising, last_bgm(&mut engine))
+    };
+    let (held, rising, back) = run("TRUE");
+    assert_eq!(held, Some(full * 0.5), "held at half under the voice");
+    assert!(
+        rising.unwrap() > full * 0.5 && rising.unwrap() < full,
+        "{rising:?}"
+    );
+    assert_eq!(back, Some(full), "back to full");
+    assert_eq!(
+        run("FALSE"),
+        (Some(full), None, None),
+        "off: only the voice's own volumes"
+    );
+}
+
 /// The Vita's pad at a page wait follows research/controls.md's table: Circle stops auto, else hides the window; Start
 /// turns auto on; Left opens the menu, L the backlog, Right starts skip and Down turns the page. Without the Vita's
 /// map Cancel opens the menu, as Escape does on the PC, and Left does nothing.

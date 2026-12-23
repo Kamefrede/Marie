@@ -1249,6 +1249,8 @@ pub struct Engine<'a> {
     /// The page's voice, the PC's backlog voice slot (`0x890a68`): the last voice started, kept until `_ms_clear`
     /// files the entry. The menu's Voice button replays it.
     voice_slot: Option<String>,
+    /// Config's `FadeBGM` dip under a voice.
+    bgm_duck: BgmDuck,
     /// Pages cleared since the platform last took them, each with the alignment and the boxes it showed with.
     pub pages: Vec<(Vec<u32>, scene::text::Align, scene::text::Boxes)>,
     /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
@@ -1369,6 +1371,69 @@ pub struct Auto {
     page_wait_at: Micros,
     /// Whether the voice sounded at the first step of the last page wait; `None` until that step.
     page_wait_voice: Option<bool>,
+}
+
+/// Config's `FadeBGM`: the music dips to half while a voice plays. Each voice's start (`0x626e80` calls `0x64dbf0`)
+/// takes the dip's level from where it stands down to 0 over 300 ms; it holds while the voice channel plays, then
+/// rises back over 1000 ms (`0x64d5e0`, `0x64dc60`). The mixer's music lane (`0x626ac0`, kind 0) is times
+/// `0.5 (1 + level)` (`0x64dcc0`) with the item on, and untouched with it off.
+#[derive(Clone, Copy, Debug, Default)]
+struct BgmDuck {
+    phase: DuckPhase,
+    start: Micros,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DuckPhase {
+    #[default]
+    Off,
+    Down,
+    Held,
+    Up,
+}
+
+const DUCK_DOWN: Micros = 300_000;
+const DUCK_UP: Micros = 1_000_000;
+
+impl BgmDuck {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the elapsed time is at most a second here"
+    )]
+    fn level(self, time: Micros) -> f32 {
+        let elapsed = time.saturating_sub(self.start);
+        match self.phase {
+            DuckPhase::Off => 1.0,
+            DuckPhase::Down => 1.0 - elapsed.min(DUCK_DOWN) as f32 / DUCK_DOWN as f32,
+            DuckPhase::Held => 0.0,
+            DuckPhase::Up => elapsed.min(DUCK_UP) as f32 / DUCK_UP as f32,
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "the level is within 0 to 1, the dip 300 ms"
+    )]
+    fn voice_started(&mut self, time: Micros) {
+        let dipped = 1.0 - self.level(time);
+        self.start = time.saturating_sub((dipped * DUCK_DOWN as f32) as Micros);
+        self.phase = DuckPhase::Down;
+    }
+
+    const fn tick(&mut self, time: Micros, voice: bool) {
+        let elapsed = time.saturating_sub(self.start);
+        match self.phase {
+            DuckPhase::Down if elapsed >= DUCK_DOWN => self.phase = DuckPhase::Held,
+            DuckPhase::Held if !voice => {
+                self.phase = DuckPhase::Up;
+                self.start = time;
+            }
+            DuckPhase::Up if elapsed >= DUCK_UP => self.phase = DuckPhase::Off,
+            _ => {}
+        }
+    }
 }
 
 /// The reader's pad map.
@@ -1906,6 +1971,7 @@ impl<'a> Engine<'a> {
             reveal_speed: scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED],
             speaker: None,
             voice_slot: None,
+            bgm_duck: BgmDuck::default(),
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
@@ -3436,6 +3502,22 @@ impl<'a> Engine<'a> {
         if time >= self.auto.page_wait_at.saturating_add(wait_ms * 1000) {
             self.advance();
         }
+    }
+
+    /// Steps [`BgmDuck`] and, with `FadeBGM` on and the dip moving, hands the mixer the music's dipped volume.
+    fn duck_bgm(&mut self, time: Micros) {
+        let was = self.bgm_duck.phase;
+        self.bgm_duck.tick(time, self.sounding.voice);
+        if was == DuckPhase::Off || !config::flag(&self.run.system, "FadeBGM") {
+            return;
+        }
+        let mut volumes = config::volumes(
+            &self.run.system,
+            self.run.voice_character,
+            self.run.fading_voice_character,
+        );
+        volumes.bgm *= f32::midpoint(1.0, self.bgm_duck.level(time));
+        self.audio.push(Audio::Volumes(volumes));
     }
 
     /// Switches the skip on, as the menu's button, the PC's skip key and the Vita's R and Right do: the PC's switch
@@ -6134,8 +6216,10 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// Plays a load's rising starts once they are due, then the story SVGs' sounds.
+    /// Steps the music's dip under a voice, then plays a load's rising starts once they are due, then the story SVGs'
+    /// sounds.
     fn play_due_sounds(&mut self, time: Micros, sink: &mut impl Sink) {
+        self.duck_bgm(time);
         if self
             .load_rises
             .as_ref()
@@ -6206,6 +6290,7 @@ impl<'a> Engine<'a> {
         });
         if let Audio::Voice { name, volumes } = &mut audio {
             self.voice_uncut = true;
+            self.bgm_duck.voice_started(frame_time(self.frame));
             let character = config::character(&self.run.characters, name);
             let fading = self.run.voice_character;
             *volumes = Some(config::volumes(&self.run.system, character, fading));
