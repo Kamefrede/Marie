@@ -2069,13 +2069,13 @@ impl Backlog {
             let mut line_of = Vec::with_capacity(message.len());
             for record in &message {
                 match lines.last_mut() {
-                    Some(line) if line[1] == record.pen[1] => {
+                    Some(line) if line[3] == record.pen[3] => {
                         line[0] = line[0].min(record.pen[0]);
                         line[2] = line[2].max(record.pen[2]);
                     }
-                    // A reading, after its line's base and above it: the PC's mark is one box, the reading's room
+                    // A reading, right after its base and above it: the PC's mark is one box, the reading's room
                     // included (reader-1 a: 431 to 468).
-                    Some(line) if record.pen[3] <= line[1] => line[1] = line[1].min(record.pen[1]),
+                    Some(line) if record.pen[3] < line[3] => line[1] = line[1].min(record.pen[1]),
                     _ => lines.push(record.pen),
                 }
                 line_of.push(lines.len() - 1);
