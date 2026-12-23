@@ -1074,20 +1074,16 @@ mod vita {
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
             let (inflated, width, height) = self.dzi_level(&image, pack)?;
-            let ([page_x, page_y], origin) = if unit {
-                ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
+            let placement = if unit {
+                let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
+                (
+                    [unit_x * placement.0, unit_y * placement.0],
+                    [unit_x * placement.1[0], unit_y * placement.1[1]],
+                )
             } else {
-                engine::place_picture(canvas[0])
+                engine::place_svg_image(placement.0, placement.1)
             };
-            let offset = [
-                page_x.mul_add(placement.1[0], origin[0]),
-                page_y.mul_add(placement.1[1], origin[1]),
-            ];
-            Ok(placed(
-                inflated,
-                [width, height],
-                ([page_x * placement.0, page_y * placement.0], offset),
-            ))
+            Ok(placed(inflated, [width, height], placement))
         }
 
         /// A story SVG's image `path` in the unit square: its stem through `.svg`, `.png` then `.dzi`, as the

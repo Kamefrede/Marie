@@ -100,6 +100,20 @@ pub fn place_picture(width: f32) -> ([f32; 2], [f32; 2]) {
     ([960.0 / width; 2], PAGE_OFFSET)
 }
 
+/// Where a picture SVG's image goes on the display, as `(scale, offset)`, from the image's own `scale` and `offset`
+/// in the SVG's user units.
+///
+/// No picture SVG has a `viewBox`, so its root `width` and `height` scale nothing: the PC lays every one out in the
+/// 800x600 page. A `<cg>` whose SVG declares a 400x300 root and draws a 1600x906 image at `scale(0.5)` fills the
+/// page's width (pages-13, PC run of `ma_11_12_m`: 1280 x 724.8 px on its 1280 x 720 screen).
+#[must_use]
+pub fn place_svg_image(scale: f32, offset: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    (
+        [PAGE_SCALE * scale; 2],
+        [0, 1].map(|axis| PAGE_SCALE.mul_add(offset[axis], PAGE_OFFSET[axis])),
+    )
+}
+
 /// Where a movie `width` by `height` goes on the display, as `(scale, offset)`.
 ///
 /// Fit to the display's width and centred in the picture area (movies-gate-2 measured a 1024x600 movie centred).

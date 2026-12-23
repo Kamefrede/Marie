@@ -626,21 +626,22 @@ fn decode_svg_in(
     let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
     let (tiles, vita_bytes, _, _) = decode_dzi_blurred(vfs, packs, dzis, &image, blur, rgba)?;
-    let ([page_x, page_y], origin) = if unit {
-        ([1.0 / canvas[0], 1.0 / canvas[1]], [0.0; 2])
+    let (scale, offset) = if unit {
+        let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
+        (
+            [unit_x * placement.0, unit_y * placement.0],
+            [unit_x * placement.1[0], unit_y * placement.1[1]],
+        )
     } else {
-        engine::place_picture(canvas[0])
+        engine::place_svg_image(placement.0, placement.1)
     };
     Ok(Decoded {
         fill: None,
         movie: None,
         vita_bytes,
         tiles,
-        scale: [page_x * placement.0, page_y * placement.0],
-        offset: [
-            page_x.mul_add(placement.1[0], origin[0]),
-            page_y.mul_add(placement.1[1], origin[1]),
-        ],
+        scale,
+        offset,
     })
 }
 
