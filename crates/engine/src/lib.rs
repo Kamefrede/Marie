@@ -996,6 +996,10 @@ pub struct Engine<'a> {
     reveal_start: Micros,
     /// When a click completed the segment before its reveal ran out, as the PC's click does.
     reveal_cut: Option<Micros>,
+    /// The advance that came between segments, held for the next one: the PC shows that segment whole as its reveal starts
+    /// (reader-4 `hide4`: clicks 50, 150 and 300 ms after a page turn, each next segment's first reveal record its
+    /// last).
+    held_input: Option<Input>,
     /// The PC's `FontSize` the window's text lays out at: the last message 105's, or the configured one.
     pub font_size: u32,
     /// The last message 104's ms per glyph, `None` for the player's speed.
@@ -1569,6 +1573,7 @@ impl<'a> Engine<'a> {
             reveal_to: 0,
             reveal_start: 0,
             reveal_cut: None,
+            held_input: None,
             font_size: scene::text::FONT_SIZE,
             text_speed: None,
             reveal_speed: scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED],
@@ -2024,7 +2029,9 @@ impl<'a> Engine<'a> {
         let advances = matches!(input, Input::Confirm | Input::Tap { .. })
             || (input == Input::Forward && self.pad == Pad::Vita);
         if advances && self.title.is_none() {
-            self.advance();
+            if !self.advance() {
+                self.held_input = Some(input);
+            }
             return Ok(());
         }
         self.title_input(input, sink)
@@ -3608,10 +3615,11 @@ impl<'a> Engine<'a> {
     /// The reader's click or tap. During a reveal it shows the segment whole from this frame, as on the PC, and the
     /// key wait keeps waiting: compare mode resumes a frame after the segment shows whole, as after a reveal that ran
     /// out, and play mode on the next advance. During the window's show fade the segment shows whole when the fade
-    /// ends. Once the segment shows whole, it resumes play mode's key wait.
-    fn advance(&mut self) {
+    /// ends. Once the segment shows whole, it resumes play mode's key wait. Returns whether
+    /// it did either: between segments it does nothing.
+    fn advance(&mut self) -> bool {
         if self.restoring > 0 {
-            return;
+            return true;
         }
         let time = frame_time(self.frame);
         if time < self.reveal_end() {
@@ -3619,12 +3627,14 @@ impl<'a> Engine<'a> {
             if self.reader_wait == ReaderWait::Reveal {
                 self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
             }
-            return;
+            return true;
         }
-        if self.reader_wait == ReaderWait::Advance {
-            self.reader_wait = ReaderWait::None;
-            self.mark_read();
+        if self.reader_wait != ReaderWait::Advance {
+            return false;
         }
+        self.reader_wait = ReaderWait::None;
+        self.mark_read();
+        true
     }
 
     /// The label the script runs in, as a slot's head names it.
@@ -3781,7 +3791,8 @@ impl<'a> Engine<'a> {
         // a page costs one step, as on the PC.
         let skipped = self.skip.on
             && (self.segment_read() || config::get(&self.run.system, "SkipMode") == "all");
-        self.reveal_cut = skipped.then_some(shown);
+        let held = self.held_input.take().is_some();
+        self.reveal_cut = (skipped || held).then_some(shown);
         let configured =
             usize::try_from(config::int(&self.run.system, "MessageSpeed")).unwrap_or(0);
         let configured = scene::text::MESSAGE_SPEEDS[configured.clamp(1, 9)];

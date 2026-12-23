@@ -345,3 +345,64 @@ fn message_105_sets_the_font_size_until_105_0_restores_the_configured_one() {
     }
     assert_eq!(sizes, [15, scene::text::FONT_SIZE]);
 }
+
+/// `main`: message 0's first segment and its key wait, a 200 ms `MALIE_WAIT` (message 106), then its second segment.
+fn waiting_exec() -> Exec {
+    let mut code = Vec::new();
+    send(&mut code, &[0, 224, 0, 0]);
+    send(&mut code, &[0, 223]);
+    send(&mut code, &[0, 221]);
+    send(&mut code, &[0, 106, 200]);
+    send(&mut code, &[0, 223]);
+    send(&mut code, &[0, 221]);
+    send(&mut code, &[0, 222]);
+    code.push(0x05);
+    Exec { code, ..exec() }
+}
+
+/// The second segment's reveal on the frame it starts, after a click at the first segment's key wait and, when
+/// `second` is given, one more of `second` while the script waits between the segments.
+fn second_segment_start(second: Option<Input>) -> Reveal {
+    let exec = waiting_exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(engine.reveal().to, 4, "the first segment waits whole");
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    assert_eq!(
+        engine.reveal().to,
+        4,
+        "the script waits between the segments"
+    );
+    if let Some(input) = second {
+        engine.input(input, &mut Ignore).unwrap();
+    }
+    while engine.reveal().to == 4 {
+        assert!(engine.frame < 60, "the second segment never starts");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    engine.reveal()
+}
+
+/// Measured under Wine (reader-4 `hide4`): a second click 50, 150 or 300 ms after the one that ended a key wait came
+/// before the next segment, and that segment's first reveal record was its last. The click is held, not dropped, by
+/// a click and a tap alike.
+#[test]
+fn a_click_between_segments_shows_the_next_segment_whole_as_it_starts() {
+    assert!(
+        second_segment_start(None).progress < 1.0,
+        "without it the segment types"
+    );
+    for input in [Input::Confirm, Input::Tap { x: 0.0, y: 0.0 }] {
+        let reveal = second_segment_start(Some(input));
+        assert_eq!(
+            (reveal.from, reveal.to, reveal.progress),
+            (4, 10, 1.0),
+            "{input:?}"
+        );
+    }
+}
