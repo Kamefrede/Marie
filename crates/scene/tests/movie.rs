@@ -231,3 +231,38 @@ fn a_short_movies_frame_wraps_to_frame_0_at_the_loops_seam() {
         48
     );
 }
+
+/// `mv_54`'s loop seams as the PC drew them (movies-4, a Wine trace from `ma_13_13_r2`): the drawn packet's time runs
+/// on across loops, `k * 1,666 ms` plus the packet's own time, so a loop is the file's 1,666 ms with no drift over four
+/// loops. Over the second seam it drew 1,567, 1,600, 1,633, then 3,332 (packet 0 of loop 2, 33 ms after the last
+/// packet) and 3,399 (packet 1, 67 ms later); the fourth loop's packet 1 came at 6,731. Each drawn packet is the one
+/// ours shows from the moment the clock reaches the packet before it, the PC's one-early upload.
+#[test]
+fn a_short_movies_seam_follows_the_pcs_drawn_packets() {
+    let mut times = vec![0];
+    times.extend((2..50u64).map(|n| (n * 100_000 / 3 + 500) / 1000 * 1000));
+    let length = 1_666_000;
+    let index_of = |time_ms: u64| {
+        times
+            .iter()
+            .position(|&time| time == time_ms % 1_666 * 1000)
+            .expect("a packet time")
+    };
+    let pc_drawn = [
+        3_233, 3_266, 3_299, 3_332, 3_399, 3_432, 3_465, 4_965, 5_065, 6_731,
+    ];
+    for drawn in pc_drawn {
+        let index = index_of(drawn);
+        let loop_start = drawn / 1_666 * length;
+        let previous = if index == 0 {
+            loop_start - (length - times[times.len() - 1])
+        } else {
+            loop_start + times[index - 1]
+        };
+        assert_eq!(
+            scene::movie_packet_index(&times, length, previous, false),
+            index,
+            "PC drew {drawn} ms"
+        );
+    }
+}
