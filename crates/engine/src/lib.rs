@@ -1227,8 +1227,8 @@ pub struct Engine<'a> {
     /// `_ms_out` reveals from the last segment's end up to the next click pause, as the PC's `0x522884` does.
     reveal_from: usize,
     reveal_to: usize,
-    /// Whether the shown segment was read before it showed: passing its page wait does not recolour it.
-    text_read: bool,
+    /// Whether the shown segment was read when it showed: passing its page wait does not recolour it.
+    shown_as: Segment,
     /// How many of `page_pauses` the page's `_ms_out`s have reached. Two pauses with no glyph between end two segments,
     /// the second empty (pages-12, PC run of `ma_11_11_h` 26143: an `_ms_out` with no `text_range`).
     reveal_pauses: usize,
@@ -1964,7 +1964,7 @@ impl<'a> Engine<'a> {
             page_pauses: Vec::new(),
             reveal_from: 0,
             reveal_to: 0,
-            text_read: false,
+            shown_as: Segment::Unread,
             reveal_pauses: 0,
             reveal_start: 0,
             reveal_cut: None,
@@ -3711,6 +3711,14 @@ impl<'a> Engine<'a> {
             .is_some_and(|(&message, mark)| message <= mark)
     }
 
+    fn segment_state(&self) -> Segment {
+        if self.segment_read() {
+            Segment::Read
+        } else {
+            Segment::Unread
+        }
+    }
+
     /// The PC's gate `0x61ebf0`: whether the reader may pass the shown segment's text unseen, as it is read or Config's
     /// `SkipMode` is `all` (`[0x88bfec]` 1, tested by `0x629720`). The jump to the next choice passes no unread text
     /// either (reader-11 `yes`: on a tree read to page 95 of 167 it ran pages 1 to 95 in 0.7 s and stopped there).
@@ -4761,7 +4769,7 @@ impl<'a> Engine<'a> {
     /// before, under `EnableReadColor` (`0x65fc60`, asked at each `_ms_out` and as Config closes).
     #[must_use]
     pub fn text_colour(&self) -> [f32; 3] {
-        if self.text_read && config::flag(&self.run.system, "EnableReadColor") {
+        if self.shown_as == Segment::Read && config::flag(&self.run.system, "EnableReadColor") {
             config::READ_COLOUR
         } else {
             message_window::text_colour(self.window.color.as_deref())
@@ -4809,12 +4817,8 @@ impl<'a> Engine<'a> {
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;
-        let segment = if self.segment_read() {
-            Segment::Read
-        } else {
-            Segment::Unread
-        };
-        self.text_read = segment == Segment::Read;
+        let segment = self.segment_state();
+        self.shown_as = segment;
         self.auto_gate(segment, sink);
         // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
         // a page costs one step, as on the PC.
