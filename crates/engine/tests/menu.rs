@@ -320,6 +320,8 @@ const FILE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
 struct WithFile {
     uploads: u32,
     freed: u32,
+    /// The file screen's SVG and cursor asked for.
+    asked: u32,
 }
 
 impl Pictures for WithFile {
@@ -333,6 +335,7 @@ impl Pictures for WithFile {
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
         if path == engine::file_screen::SVG {
+            self.asked += 1;
             return Ok(Some(FILE_SVG.to_owned()));
         }
         Menu.screen(path)
@@ -340,6 +343,7 @@ impl Pictures for WithFile {
 
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
         if path == "screen/file/cursor.dzi" {
+            self.asked += 1;
             return Menu.screen_picture("screen/menu/title_o.dzi");
         }
         Menu.screen_picture(path)
@@ -1336,4 +1340,65 @@ fn a_time_inside_a_frame_shows_the_page_slide_at_that_time() {
     // This fixture's page is pictures that do not load: its cursors were all that moved, and they draw nothing
     // through a slide (files-24 run 2).
     assert_eq!(scene.layers, engine.scene.layers);
+}
+
+/// Save is readied over the menu's close fade: the frame it opens on asks for no file or picture of its own. After a
+/// save only the saved slot's thumbnail uploads, and the Load tab shows the thumbnails Save's tab holds.
+#[test]
+fn save_is_readied_before_it_opens_and_uploads_only_a_changed_thumbnail() {
+    use saves::slot::{THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
+
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/menu-readied-{}", std::process::id()));
+    let mut store = saves::dir::Dir::new(path);
+    engine.set_config("InputComment", "FALSE".to_owned());
+    input(&mut engine, Input::Menu);
+    store.frame = Some(Thumbnail(vec![
+        7;
+        usize::from(THUMB_WIDTH)
+            * usize::from(THUMB_HEIGHT)
+            * 4
+    ]));
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Confirm);
+    let mut frames = 0;
+    let mut before = 0;
+    while engine.file.is_none() {
+        before = pictures.asked;
+        step(&mut engine, &mut store, &mut pictures, 1);
+        frames += 1;
+        assert!(frames <= CLOSE_FRAMES, "Save opens after the menu's fade");
+    }
+    assert!(before > 0, "the fade readies the screen");
+    assert_eq!(
+        pictures.asked, before,
+        "the open frame asks for nothing new"
+    );
+    step(&mut engine, &mut store, &mut pictures, MASK_FRAMES);
+
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 2);
+    assert_eq!(pictures.uploads, 1, "slot 1's thumbnail");
+    input(&mut engine, Input::Forward);
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 2);
+    assert_eq!(slots(&store), 2);
+    assert_eq!(pictures.uploads, 2, "slot 2's thumbnail alone");
+    assert_eq!(pictures.freed, 0, "slot 1's stays");
+
+    let load_tab = Input::Tap { x: 630.0, y: 20.0 };
+    input(&mut engine, load_tab);
+    step(&mut engine, &mut store, &mut pictures, 2);
+    assert_eq!(
+        engine.file.as_ref().map(|(file, _)| file.mode),
+        Some(FileMode::Load)
+    );
+    assert_eq!(
+        pictures.uploads, 2,
+        "Load shows the thumbnails Save's tab holds"
+    );
+    std::fs::remove_dir_all(&store.path).unwrap();
 }

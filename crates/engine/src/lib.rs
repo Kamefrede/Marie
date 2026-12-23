@@ -864,6 +864,12 @@ const QUICK_SLOT: saves::slot::Slot = saves::slot::Slot {
     number: 1,
 };
 
+/// A screen readied before it opens.
+enum Prepared {
+    File(FileScreen),
+    Config(config_screen::ConfigScreen),
+}
+
 /// What the menu's quick buttons and a shown choice leave for the next [`Engine::file_io`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Quick {
@@ -925,6 +931,8 @@ pub struct Engine<'a> {
     file_page: u32,
     /// The Config screen, over the story.
     pub config: Option<config_screen::ConfigScreen>,
+    /// The screen the closing menu leads to, readied over its close fade so that its open frame only draws.
+    prepared: Option<Prepared>,
     /// The Extra screen, over the title.
     pub extra: Option<extra_screen::ExtraScreen>,
     /// The scene tab's row a replay plays, while it plays: the PC's flag `0x88f3f4`, read by `0x6486f0`.
@@ -1559,6 +1567,7 @@ impl<'a> Engine<'a> {
             file: None,
             file_page: 0,
             config: None,
+            prepared: None,
             extra: None,
             replaying: None,
             asking: Ask::Quit,
@@ -2595,6 +2604,7 @@ impl<'a> Engine<'a> {
         }
         let dialogs = Instant::now();
         self.draw_dialogs(time, sink, pictures);
+        self.prepare(time, pictures);
         self.times.dialogs_us = micros(dialogs.elapsed());
         self.scene.effect = self.effect_at(time, prevprev);
         let (list, marks) = self.scene.marked_frame(time);
@@ -3150,7 +3160,13 @@ impl<'a> Engine<'a> {
             Some(menu::Command::Load) => self.open_file(file_screen::Mode::Load, time),
             // How the PC brings Config in is unread: it shows at once, on the game page, the first the PC reads (dialog-19).
             Some(menu::Command::Config) => {
-                self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Game));
+                let prepared = match self.prepared.take() {
+                    Some(Prepared::Config(screen)) => Some(screen),
+                    _ => None,
+                };
+                self.config = Some(prepared.unwrap_or_else(|| {
+                    config_screen::ConfigScreen::new(config_screen::Page::Game)
+                }));
             }
             Some(menu::Command::Backlog) => {
                 self.backlog_screen = Some(backlog_screen::Open::Wanted);
@@ -3324,12 +3340,49 @@ impl<'a> Engine<'a> {
         } else {
             0
         };
-        self.file = Some((FileScreen::new(mode, time), Some(page)));
+        let prepared = match self.prepared.take() {
+            Some(Prepared::File(mut screen)) if screen.mode == mode => {
+                screen.open_at(time);
+                Some(screen)
+            }
+            _ => None,
+        };
+        let screen = prepared.unwrap_or_else(|| FileScreen::new(mode, time));
+        self.file = Some((screen, Some(page)));
         self.dialog_sweep = Some(Sweep::Due {
             mask: Some(file_screen::OPEN_MASK),
             ms: file_screen::MASK_MS,
             at: None,
         });
+    }
+
+    /// Readies the screen the closing menu leads to, one part a frame, so that its open frame only draws. A command
+    /// that opens nothing, as a replay's Save and Load, readies nothing.
+    fn prepare(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        let command = self.menu.as_ref().and_then(Menu::leads_to);
+        let mode = match command {
+            Some(menu::Command::Save) => file_screen::Mode::Save,
+            Some(menu::Command::Load) => file_screen::Mode::Load,
+            Some(menu::Command::Config) => {
+                let prepared = self.prepared.get_or_insert_with(|| {
+                    Prepared::Config(config_screen::ConfigScreen::new(config_screen::Page::Game))
+                });
+                if let Prepared::Config(screen) = prepared {
+                    let _ = screen.load(pictures);
+                }
+                return;
+            }
+            _ => return,
+        };
+        if self.replaying.is_some() {
+            return;
+        }
+        let prepared = self
+            .prepared
+            .get_or_insert_with(|| Prepared::File(FileScreen::new(mode, time)));
+        if let Prepared::File(screen) = prepared {
+            screen.prepare(time, pictures);
+        }
     }
 
     /// Reads what the Save and Load screen waits for from `store`: the page it turned to, a save to a slot, or, once its

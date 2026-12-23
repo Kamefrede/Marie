@@ -101,6 +101,12 @@ impl Menu {
             .map(|(command, _)| command)
     }
 
+    /// The command the menu closes with, known from the click while its close fade runs.
+    #[must_use]
+    pub fn leads_to(&self) -> Option<Command> {
+        self.closed.and_then(|(command, _)| command)
+    }
+
     /// The pictures the menu holds resident.
     pub fn layers(&self) -> impl Iterator<Item = &Layer> {
         self.resident.iter().map(|(_, layer)| layer)

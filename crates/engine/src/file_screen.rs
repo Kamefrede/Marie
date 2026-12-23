@@ -175,6 +175,42 @@ impl FileScreen {
         Ok(true)
     }
 
+    /// Readies the screen before it opens, one part a call: its SVG read and parsed, then its pictures asked for.
+    /// Failures wait for [`FileScreen::draw`], which reports them.
+    pub fn prepare(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        if self.dialog.is_none() {
+            let _ = self.load(pictures);
+            return;
+        }
+        self.poll(time, pictures, &mut Vec::new());
+    }
+
+    /// Finds the pictures a draw at `time` shows, asking only for those not yet found.
+    fn poll(&mut self, time: Micros, pictures: &mut impl Pictures, failed: &mut Vec<String>) {
+        let Some(dialog) = &self.dialog else {
+            return;
+        };
+        let mut found = std::mem::take(&mut self.resident);
+        self.resident = self
+            .hrefs(time)
+            .into_iter()
+            .filter_map(|href| {
+                if let Some(at) = found.iter().position(|(each, _)| *each == href) {
+                    return Some(found.swap_remove(at));
+                }
+                let layer = picture(pictures, dialog, &href, failed)?;
+                Some((href, layer))
+            })
+            .collect();
+    }
+
+    /// Opens a screen [`FileScreen::prepare`] readied at `time`: its focus, pulse and open run from there.
+    pub fn open_at(&mut self, time: Micros) {
+        self.opened = time;
+        self.buttons = Buttons::new(Self::targets(), Some(Target::Slot(0)), time);
+        self.focused = (0, time);
+    }
+
     /// The focused slot of the page.
     #[must_use]
     pub const fn focus(&self) -> u32 {
@@ -256,8 +292,8 @@ impl FileScreen {
             })
     }
 
-    /// Shows page `page` with `slots`, as the store read them, the focus on its first slot. The old page's
-    /// thumbnails are freed; the new page's upload on the next draw.
+    /// Shows page `page` with `slots`, as the store read them, the focus on its first slot. A thumbnail stays
+    /// uploaded while its slot holds the same save on the same page; the others are freed, and upload on the next draw.
     pub fn show(
         &mut self,
         time: Micros,
@@ -265,8 +301,20 @@ impl FileScreen {
         slots: Vec<State>,
         pictures: &mut impl Pictures,
     ) {
-        self.free(pictures);
-        self.page = page % Self::pages(self.mode);
+        let page = page % Self::pages(self.mode);
+        let (kept, stale): (Vec<_>, Vec<_>) = self.thumbnails.drain(..).partition(|(index, _)| {
+            let i = *index as usize;
+            page == self.page
+                && self
+                    .slots
+                    .get(i)
+                    .is_some_and(|old| slots.get(i) == Some(old))
+        });
+        for (_, texture) in stale {
+            pictures.free(texture);
+        }
+        self.thumbnails = kept;
+        self.page = page;
         self.slots = slots;
         self.slide = self.turn.take().map(|side| (time, side));
         self.buttons
@@ -490,15 +538,7 @@ impl FileScreen {
             }
         }
         self.upload_thumbnails(pictures, &mut failed);
-        self.resident = self
-            .hrefs(time)
-            .into_iter()
-            .filter_map(|href| {
-                let dialog = self.dialog.as_ref()?;
-                let found = picture(pictures, dialog, &href, &mut failed)?;
-                Some((href, found))
-            })
-            .collect();
+        self.poll(time, pictures, &mut failed);
         let layers = self.page_at(time);
         for error in failed {
             if !self.reported.contains(&error) {
