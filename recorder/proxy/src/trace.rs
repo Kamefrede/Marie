@@ -25,6 +25,15 @@ pub fn open(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Microseconds since the trace opened, as each line's `t_us`; 0 before it opens.
+pub fn now_us() -> u128 {
+    TRACE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map_or(0, |trace| trace.opened.elapsed().as_micros())
+}
+
 /// Writes `fields`, a comma-separated list of JSON members, after the line's `seq` and `t_us`.
 pub fn event(fields: &str) {
     let mut guard = TRACE.lock().unwrap_or_else(PoisonError::into_inner);

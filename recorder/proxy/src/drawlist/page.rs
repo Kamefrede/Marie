@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
-use crate::trace;
+use crate::{mask, trace};
 
 const SUBPIXEL: f64 = 256.0;
 const VIEWPORT: [f64; 2] = [1280.0, 720.0];
@@ -308,16 +308,56 @@ impl Key {
     }
 }
 
+/// The clocks a frame's moving values read: the animators' `[0x7e56fc]` (ms), the tween pass's `[0x88f384]` and the
+/// story SVGs' `[0x88f6a0]` (ms), with the trace's own `t_us`: under skip the animators' clock ran about twice as fast
+/// as `t_us` and the SVG clock stands through loads (main-32).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Clocks {
+    pub t_us: u128,
+    pub animators: u32,
+    pub tweens: f32,
+    pub svg: u32,
+}
+
+impl Clocks {
+    fn now() -> Self {
+        Self {
+            t_us: trace::now_us(),
+            animators: mask::reveal_clock(),
+            tweens: mask::tween_time(),
+            svg: mask::engine_clock(),
+        }
+    }
+
+    fn json(self) -> String {
+        format!(
+            "{{\"t_us\":{},\"animators\":{},\"tweens\":{},\"svg\":{}}}",
+            self.t_us, self.animators, self.tweens, self.svg
+        )
+    }
+}
+
 struct State {
     /// D3D texture address to picture-file hash, from the loader's `dl_picture`.
     names: HashMap<usize, u64>,
     frame: Fold,
-    /// The page call waiting for its frame: name, the page's ordinal and key.
-    asked: Option<(&'static str, u32, Key)>,
+    /// The page call waiting for its frame: name, the page's ordinal, key and the clocks at the call.
+    asked: Option<(&'static str, u32, Key, Clocks)>,
     /// The page's frame, waiting for the frame after it.
-    shown: Option<(&'static str, u32, Key, u32, Fold)>,
+    shown: Option<Shown>,
     count: u32,
     key: Key,
+}
+
+/// A page's presented frame: the call's name, ordinal, key and clocks, then the frame's number, fold and clocks.
+struct Shown {
+    name: &'static str,
+    page: u32,
+    key: Key,
+    asked_at: Clocks,
+    frame: u32,
+    fold: Fold,
+    drawn_at: Clocks,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -477,46 +517,67 @@ pub fn clear(colour: u32) {
 
 /// The VM is about to call `name`: a page wait asks for the next frame.
 pub fn call(name: &'static str) {
+    let now = Clocks::now();
     with_state(|state| {
         state.count += 1;
         let count = state.count;
-        if let Some((name, page, key, frame, fold)) = state.shown.take() {
-            emit(name, page, &key, frame, &fold, None);
+        if let Some(shown) = state.shown.take() {
+            trace::event(&record(&shown, None));
         }
         let key = state.key.clone();
         state.key.segment += 1;
-        if let Some((name, page, key)) = state.asked.replace((name, count, key)) {
-            trace::event(&format!(
-                "\"ev\":\"page\",\"call\":{},\"page\":{page},{},\"frame\":null",
-                trace::string(name),
-                key.json()
-            ));
+        if let Some((name, page, key, asked_at)) = state.asked.replace((name, count, key, now)) {
+            trace::event(&unshown(name, page, &key, asked_at));
         }
     });
 }
 
 /// A frame was presented: `frame` is its number.
 pub fn frame_end(frame: u32) {
+    let now = Clocks::now();
     with_state(|state| {
         let fold = core::mem::take(&mut state.frame);
-        if let Some((name, page, key, at, shown)) = state.shown.take() {
-            let moving = shown.moved(&fold);
-            emit(name, page, &key, at, &shown, Some(moving));
+        if let Some(shown) = state.shown.take() {
+            let moving = shown.fold.moved(&fold);
+            trace::event(&record(&shown, Some(moving)));
         }
-        if let Some((name, page, key)) = state.asked.take() {
-            state.shown = Some((name, page, key, frame, fold));
+        if let Some((name, page, key, asked_at)) = state.asked.take() {
+            state.shown = Some(Shown {
+                name,
+                page,
+                key,
+                asked_at,
+                frame,
+                fold,
+                drawn_at: now,
+            });
         }
     });
 }
 
-fn emit(name: &str, page: u32, key: &Key, frame: u32, fold: &Fold, moving: Option<bool>) {
-    let moving = moving.map_or_else(|| "null".to_owned(), |moving| moving.to_string());
-    trace::event(&format!(
-        "\"ev\":\"page\",\"call\":{},\"page\":{page},{},\"frame\":{frame},\"moving\":{moving},{}",
+/// A page call that another followed before any frame was presented.
+fn unshown(name: &str, page: u32, key: &Key, asked_at: Clocks) -> String {
+    format!(
+        "\"ev\":\"page\",\"call\":{},\"page\":{page},{},\"frame\":null,\"asked_at\":{}",
         trace::string(name),
         key.json(),
-        fold.json()
-    ));
+        asked_at.json()
+    )
+}
+
+/// `asked_at` holds the clocks at the page call, `drawn_at` those the page's frame drew on.
+fn record(shown: &Shown, moving: Option<bool>) -> String {
+    let moving = moving.map_or_else(|| "null".to_owned(), |moving| moving.to_string());
+    format!(
+        "\"ev\":\"page\",\"call\":{},\"page\":{},{},\"frame\":{},\"moving\":{moving},\"asked_at\":{},\"drawn_at\":{},{}",
+        trace::string(shown.name),
+        shown.page,
+        shown.key.json(),
+        shown.frame,
+        shown.asked_at.json(),
+        shown.drawn_at.json(),
+        shown.fold.json()
+    )
 }
 
 #[cfg(test)]
@@ -526,6 +587,41 @@ mod tests {
     const IDENTITY: [f32; 16] = [
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ];
+
+    #[test]
+    fn a_page_record_carries_the_clocks_of_its_call_and_of_its_frame() {
+        let shown = Shown {
+            name: "_ms_page",
+            page: 7,
+            key: Key {
+                label: Some("x_1".to_owned()),
+                message: Some(3),
+                segment: 1,
+            },
+            asked_at: Clocks {
+                t_us: 5_000_000,
+                animators: 1000,
+                tweens: 1.5,
+                svg: 900,
+            },
+            frame: 42,
+            fold: Fold::default(),
+            drawn_at: Clocks {
+                t_us: 5_090_000,
+                animators: 1180,
+                tweens: 1.75,
+                svg: 1080,
+            },
+        };
+        let line = record(&shown, Some(false));
+        assert!(line.starts_with(
+            "\"ev\":\"page\",\"call\":\"_ms_page\",\"page\":7,\"label\":\"x_1\",\"message\":3,\"segment\":1,\"frame\":42,\"moving\":false,\"asked_at\":{\"t_us\":5000000,\"animators\":1000,\"tweens\":1.5,\"svg\":900},\"drawn_at\":{\"t_us\":5090000,\"animators\":1180,\"tweens\":1.75,\"svg\":1080},\"pictures\":[]"
+        ));
+        assert_eq!(
+            unshown("_ms_page", 8, &Key::default(), shown.asked_at),
+            "\"ev\":\"page\",\"call\":\"_ms_page\",\"page\":8,\"label\":null,\"message\":null,\"segment\":0,\"frame\":null,\"asked_at\":{\"t_us\":5000000,\"animators\":1000,\"tweens\":1.5,\"svg\":900}"
+        );
+    }
 
     #[test]
     fn the_viewport_corners_project_to_the_screen_corners_in_subpixels() {

@@ -17,6 +17,7 @@ use crate::{clock, grab, reveal, trace};
 const UPDATE: usize = 0x0054_6b30;
 const ENGINE_CLOCK: usize = 0x0088_f6a0;
 const REVEAL_CLOCK: usize = 0x007e_56fc;
+const TWEEN_TIME: usize = 0x0088_f384;
 
 type Update = extern "C" fn(usize, usize) -> u32;
 
@@ -50,6 +51,11 @@ pub fn engine_clock() -> u32 {
 /// sees (window-fade-10: a segment's start is the frame before's value); 0 before `enable`.
 pub fn reveal_clock() -> u32 {
     AT.get().map_or(0, |_| read(REVEAL_CLOCK))
+}
+
+/// `[0x88f384]` now, the time the frame loop's tween pass (`0x641630`) last stepped the tweens on; 0 before `enable`.
+pub fn tween_time() -> f32 {
+    AT.get().map_or(0.0, |_| f32::from_bits(read(TWEEN_TIME)))
 }
 
 const fn read(address: usize) -> u32 {
