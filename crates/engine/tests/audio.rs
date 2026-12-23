@@ -586,10 +586,11 @@ fn messages_182_and_143_and_se_loop_play_a_looping_effect_a_load_restarts() {
     assert!(!loaded.audio.contains(&Audio::SeStop { ms: 0 }));
 }
 
-/// A save after a one-shot effect holds no effect: the load stops the `<se>` channel, as the PC's does with the loop
-/// word clear (`0x626d50` with 0).
+/// A save after a one-shot effect holds no effect: the load fades the `<se>` channel out over 1,000 ms. The PC's
+/// pre-load `0x626d80(1000)` fades the channel's sound and clears its handle, so the slot's stop at once (`0x626d50`
+/// with 0, `0x627850(1, 0)`) finds no handle and cuts nothing.
 #[test]
-fn a_load_with_no_looping_effect_stops_the_effect_channel() {
+fn a_load_with_no_looping_effect_fades_the_effect_channel_over_the_pre_load() {
     let exec = exec_with("<se src='s1'>", "");
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let save = loop {
@@ -606,7 +607,7 @@ fn a_load_with_no_looping_effect_stops_the_effect_channel() {
     loaded
         .step(&mut Sounds::default(), &mut NoPictures)
         .unwrap();
-    assert_eq!(loaded.audio.first(), Some(&Audio::SeStop { ms: 0 }));
+    assert_eq!(loaded.audio.first(), Some(&Audio::SeStop { ms: 1_000 }));
 }
 
 /// A save with no music leaves the playing track alone on a load: the PC's load reads the music channel back but keeps

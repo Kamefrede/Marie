@@ -193,8 +193,9 @@ fn fold_layer(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Optio
     }
 }
 
-/// The `<se>` channel over a load. The PC's load stops it at once unless it restarts a looping effect (`0x626d50`);
-/// a restarted one rises while the one playing fades over the pre-load's [`LOAD_EFFECT_OUT_MS`].
+/// The `<se>` channel over a load: what plays fades over the pre-load's [`LOAD_EFFECT_OUT_MS`], under a restarted
+/// looping effect's rise. The slot's stop at once (`0x626d50` with 0 calls `0x627850(1, 0)`) finds the channel's handle
+/// already cleared by the pre-load's `0x627850(1, 1000)`, so it cuts nothing.
 fn load_effect(scene: &mut [(Command, Micros)]) -> Option<Audio> {
     let mut restarts = false;
     for (kept, _) in scene {
@@ -203,7 +204,9 @@ fn load_effect(scene: &mut [(Command, Micros)]) -> Option<Audio> {
             restarts = true;
         }
     }
-    (!restarts).then_some(Audio::SeStop { ms: 0 })
+    (!restarts).then_some(Audio::SeStop {
+        ms: LOAD_EFFECT_OUT_MS,
+    })
 }
 
 /// Drops the standing effect and returns `command` to stand in its place when it is a looping effect, as the load
