@@ -581,16 +581,6 @@ impl Story {
         }
     }
 
-    /// Puts the layer's place, scale, turn and opacity at their ends.
-    fn end_tweens(&mut self) {
-        let end = |tween: &mut Tween| *tween = Tween::constant(tween.to);
-        self.center
-            .iter_mut()
-            .chain(&mut self.position)
-            .chain([&mut self.scale, &mut self.rotate, &mut self.opacity])
-            .for_each(end);
-    }
-
     /// Runs the layer's animators `extra` further, as [`Camera::hurry`] runs the camera's: the PC's `<layer>` place,
     /// scale and turn are animators on the clock `0x7e56fc` too. main-33: `ka_13_13_m` 31436's 100 s pan crept on
     /// over the PC's page records under skip where ours stood at its end (16 pages); on this clock, 0.
@@ -5462,13 +5452,6 @@ impl<'a> Engine<'a> {
         if let Some(opacity) = *opacity {
             story.opacity = retarget(&story.opacity, opacity, moved, *ms, ease);
         }
-        // main-34: a tween whose tag runs under skip shows its end at once; one already running when the skip starts
-        // goes on, on the animators' clock. The PC's pans on page 1, before its skip, crept on at 2x their pace
-        // (`ka_13_13_m` 31436, `ke_13_ke_13i` 32159); those whose tags ran under it stood at their ends (31556, 32185,
-        // `r_6_6_z` 8825), and pages-5's 25 s fade was at its end 0.3 s after its tag (`r_1_1_d` 565.0).
-        if self.skip.on {
-            story.end_tweens();
-        }
         true
     }
 
@@ -6303,7 +6286,11 @@ impl<'a> Engine<'a> {
     /// The first held command, with no time of its own inside an `<imgblk>`.
     fn next_held(&self) -> Option<Command> {
         let mut command = self.held.front()?.clone();
-        if self.in_block() {
+        // The PC's reader of a `<layer>`'s, `<layerclear>`'s and `<char>`'s `time` (`0x65bac0`) returns 0 while the skip
+        // check `0x5096f0` holds, as it does inside an `<imgblk>`; a tween already running then goes on, on the
+        // animators' clock (`ka_13_13_m` 31436's pan crept on at 2x, `ka_13_13_x` 31556's, tagged under skip, stood at
+        // its end). `<layercamera>` reads its own time. The command stands so, and a save after it keeps the end.
+        if self.in_block() || self.skip.on && self.restoring == 0 {
             command.end_at_once();
         }
         Some(command)

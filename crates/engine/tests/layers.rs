@@ -646,6 +646,50 @@ fn a_layer_tween_started_under_skip_ends_at_once() {
     assert_eq!(ended[0].2, 1.0, "the fade's end");
 }
 
+/// A tag under skip ends only what it starts itself: the pan that ran before the skip goes on.
+#[test]
+fn a_tag_under_skip_leaves_the_layers_running_pan_running() {
+    let tags = [
+        PAN[0],
+        "<layer id='1' position='250,0' time='100000ms'>",
+        "<wait time='1'>",
+        "<layer id='1' opacity='1' time='1000ms'>",
+    ];
+    let skipped = stepped(&tags, 25, |frame| frame >= 20);
+    let ended = stepped(&PAN, 3010, |_| false);
+    assert_eq!(skipped[0].2, 1.0, "the fade's end");
+    assert!(skipped[0].1 < ended[0].1, "the pan is not at its end");
+}
+
+/// A save after a pan whose tag ran under skip keeps it at its end.
+#[test]
+fn a_save_after_a_skipped_pan_keeps_its_end() {
+    let exec = paged(&PAN, 30);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.skip.on = true;
+    for _ in 0..3 {
+        engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    }
+    engine.skip.on = false;
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save.to_bytes().unwrap();
+        }
+        assert!(engine.frame < 90, "a key wait after the skip");
+        engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
+        .unwrap();
+    let mut list = None;
+    for _ in 0..30 {
+        list = Some(loaded.step(&mut Tags::default(), &mut Fixed).unwrap());
+    }
+    let ended = stepped(&PAN, 3010, |_| false);
+    assert!(textures(&list.unwrap()).contains(&ended[0]));
+}
+
 /// The skip switched on, off and on again mid-pan: the pan runs 2x under each skip and 1x between, never jumping.
 #[test]
 fn a_pan_under_a_skip_switched_on_off_and_on_runs_2x_only_under_it() {

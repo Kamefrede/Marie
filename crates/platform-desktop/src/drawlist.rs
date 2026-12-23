@@ -292,8 +292,6 @@ impl Pages {
         })
     }
 
-    /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next: a
-    /// page is recorded on the frame after its call, as the PC's record takes the next presented frame.
     /// Puts `skip`'s next page turn off until the PC turned the page, and, under `--skip-after-page`, holds its button
     /// from that long after the first page on.
     pub fn steer(&self, skip: &mut engine::Skip, frame: u64) {
@@ -308,6 +306,8 @@ impl Pages {
         }
     }
 
+    /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next: a
+    /// page is recorded on the frame after its call, as the PC's record takes the next presented frame.
     pub fn frame(
         &mut self,
         frame: u64,
