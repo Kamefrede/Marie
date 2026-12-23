@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::task::{Context, Poll, Waker};
 
-use gfx::{Blend, CaptureSlot, DrawList, HEIGHT, Program, Quad, Source, Target, TextureId, WIDTH};
+use gfx::{
+    Blend, CaptureSlot, DrawList, Filter, HEIGHT, Program, Quad, Source, Target, TextureId, WIDTH,
+};
 
 /// The pixel grid the renderer draws on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,11 +121,10 @@ fn hue_value(hue: f32, m1: f32, m2: f32) -> f32 {
     return m1;
 }
 @fragment fn filtered(in: Varyings) -> @location(0) vec4<f32> {
-    let texel = textureSample(image, bilinear, in.uv);
+    let texel = textureLoad(image, vec2<i32>(in.position.xy), 0);
     let c = floor(texel.rgb * 255.0 + 0.5);
     let parameter = floor(in.parameter + 0.5);
     let kind = parameter % 4.0;
-    let premultiply = floor(parameter / 4.0) % 2.0;
     let weight = floor(parameter / 8.0);
     var filtered = c + div255((255.0 - 2.0 * c) * weight);
     if kind == 2.0 {
@@ -141,8 +142,7 @@ fn hue_value(hue: f32, m1: f32, m2: f32) -> f32 {
             hue_value(hue + 120.0, m1, m2), hue_value(hue, m1, m2), hue_value(hue - 120.0, m1, m2)));
         filtered = c + div255((table - c) * weight);
     }
-    let alpha = texel.a * in.colour.a;
-    return select(vec4(filtered / 255.0, alpha), vec4(filtered / 255.0 * alpha, alpha), premultiply == 1.0);
+    return vec4(filtered / 255.0, texel.a);
 }
 struct Taps {
     @builtin(position) position: vec4<f32>,
@@ -182,6 +182,9 @@ pub struct Renderer {
     captures: HashMap<CaptureSlot, wgpu::Texture>,
     /// Indexed by [`TextureId`]; a freed texture's place stays empty, so ids are never reused.
     textures: Vec<Option<wgpu::Texture>>,
+    /// Each filtered picture's copy, baked as the PC bakes it before its upload, by source texture and filter: a
+    /// filtered quad draws its copy through the plain programs, so the filter maps texels before they are blended.
+    baked: HashMap<(TextureId, Filter), TextureId>,
     sampler: wgpu::Sampler,
     /// Pictures' sampler: trilinear, as the PC samples its two-level picture textures (row 74).
     pictures: wgpu::Sampler,
@@ -235,8 +238,16 @@ impl Renderer {
         Ok(TextureId(index))
     }
 
-    /// Frees texture `id`; a later draw list naming it fails.
+    /// Frees texture `id` and its baked copies; a later draw list naming it fails.
     pub fn free(&mut self, id: TextureId) {
+        let baked: Vec<TextureId> = self
+            .baked
+            .extract_if(|&(source, _), _| source == id)
+            .map(|(_, copy)| copy)
+            .collect();
+        for copy in baked {
+            self.free(copy);
+        }
         let texture = usize::try_from(id.0)
             .ok()
             .and_then(|index| self.textures.get_mut(index))
@@ -326,19 +337,24 @@ impl Renderer {
             display,
             captures: HashMap::new(),
             textures: Vec::new(),
+            baked: HashMap::new(),
             sampler,
             pictures,
             pipelines,
         })
     }
 
+    fn texture(&self, TextureId(index): TextureId) -> Result<&wgpu::Texture, String> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.textures.get(index))
+            .and_then(Option::as_ref)
+            .ok_or_else(|| format!("unknown texture {index}"))
+    }
+
     fn view(&self, source: Source) -> Result<wgpu::TextureView, String> {
         let texture = match source {
-            Source::Texture(TextureId(index)) => usize::try_from(index)
-                .ok()
-                .and_then(|index| self.textures.get(index))
-                .and_then(Option::as_ref)
-                .ok_or_else(|| format!("unknown texture {index}"))?,
+            Source::Texture(id) => self.texture(id)?,
             Source::Capture(slot) => self
                 .captures
                 .get(&slot)
@@ -369,7 +385,7 @@ impl Renderer {
             Program::Mask { .. } => "masked",
             Program::RedAsAlpha => "red_as_alpha",
             Program::Premultiplied => "premultiplied",
-            Program::Filtered { .. } => "filtered",
+            Program::Filtered { .. } => return Err("a filtered quad drawn unbaked".to_owned()),
             Program::Shade => "shade",
         };
         let pipeline = &self.pipelines[&(entry, quad.blend)];
@@ -379,6 +395,116 @@ impl Renderer {
             entries: &entries,
         });
         Ok((pipeline, group))
+    }
+
+    /// `quad` as drawn: a filtered quad samples its picture's baked copy through [`Program::Texture`] or
+    /// [`Program::Premultiplied`], the copy baked into `encoder` on the copy's first draw.
+    fn baked(&mut self, quad: &Quad, encoder: &mut wgpu::CommandEncoder) -> Result<Quad, String> {
+        let Program::Filtered {
+            filter,
+            premultiply,
+        } = quad.program
+        else {
+            return Ok(*quad);
+        };
+        let Source::Texture(picture) = quad.source else {
+            return Err("a filter on a capture".to_owned());
+        };
+        let copy = if let Some(&copy) = self.baked.get(&(picture, filter)) {
+            copy
+        } else {
+            let copy = self.bake(picture, filter, encoder)?;
+            self.baked.insert((picture, filter), copy);
+            copy
+        };
+        let program = if premultiply {
+            Program::Premultiplied
+        } else {
+            Program::Texture
+        };
+        Ok(Quad {
+            source: Source::Texture(copy),
+            program,
+            ..*quad
+        })
+    }
+
+    /// Records the draws that bake `picture` through `filter`, each level texel for texel, into a new texture.
+    fn bake(
+        &mut self,
+        picture: TextureId,
+        filter: Filter,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<TextureId, String> {
+        let source = self.texture(picture)?;
+        let levels = source.mip_level_count();
+        let copy = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("baked"),
+            size: source.size(),
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let (colour, parameter) = filter.vertex(false, [1.0; 4]);
+        let vertices: Vec<u8> = [[-1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [1.0, -1.0]]
+            .into_iter()
+            .flat_map(|position: [f32; 2]| {
+                let mut vertex = [0.0; VERTEX_FLOATS];
+                vertex[..2].copy_from_slice(&position);
+                vertex[4..8].copy_from_slice(&colour);
+                vertex[8] = parameter;
+                vertex
+            })
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bake"),
+            size: u64::try_from(vertices.len()).map_err(|error| error.to_string())?,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, &vertices);
+        let pipeline = &self.pipelines[&("filtered", Blend::Opaque)];
+        for level in 0..levels {
+            let one_level = wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            };
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&source.create_view(&one_level)),
+                }],
+            });
+            let view = copy.create_view(&one_level);
+            let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bake"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            render.set_vertex_buffer(0, buffer.slice(..));
+            render.set_pipeline(pipeline);
+            render.set_bind_group(0, &group, &[]);
+            render.draw(0..4, 0..1);
+        }
+        self.textures.push(Some(copy));
+        let index = u32::try_from(self.textures.len() - 1).map_err(|error| error.to_string())?;
+        Ok(TextureId(index))
     }
 }
 
@@ -422,7 +548,16 @@ impl gfx::Renderer for Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut passes = Vec::with_capacity(list.passes.len());
         for pass in &list.passes {
+            let quads = pass
+                .quads
+                .iter()
+                .map(|quad| self.baked(quad, &mut encoder))
+                .collect::<Result<Vec<_>, _>>()?;
+            passes.push((pass, quads));
+        }
+        for (pass, quads) in &passes {
             if let Target::Capture(slot) = pass.target {
                 self.captures.entry(slot).or_insert_with(|| {
                     target(
@@ -433,8 +568,7 @@ impl gfx::Renderer for Renderer {
                     )
                 });
             }
-            let vertices: Vec<u8> = pass
-                .quads
+            let vertices: Vec<u8> = quads
                 .iter()
                 .flat_map(|quad| vertex_bytes(self.grid, quad))
                 .collect();
@@ -446,8 +580,7 @@ impl gfx::Renderer for Renderer {
                 mapped_at_creation: false,
             });
             self.queue.write_buffer(&buffer, 0, &vertices);
-            let draws = pass
-                .quads
+            let draws = quads
                 .iter()
                 .map(|quad| self.bind_group(quad))
                 .collect::<Result<Vec<_>, _>>()?;

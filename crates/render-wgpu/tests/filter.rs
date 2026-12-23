@@ -47,6 +47,50 @@ fn draw(renderer: &mut render_wgpu::Renderer, filter: Filter) -> Vec<[u8; 3]> {
         .collect()
 }
 
+/// Black and white side by side, drawn through `filter` as one pixel halfway between them: the blend of the two
+/// filtered texels, as the PC samples its baked picture.
+fn draw_between(renderer: &mut render_wgpu::Renderer, filter: Filter) -> [u8; 3] {
+    let texture = renderer
+        .upload(2, 1, &[0, 0, 0, 255, 255, 255, 255, 255])
+        .unwrap();
+    let quad = Quad {
+        source: Source::Texture(texture),
+        uv: [0.0, 0.0, 1.0, 1.0],
+        corners: [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],
+        colour: [1.0; 4],
+        program: Program::Filtered {
+            filter,
+            premultiply: false,
+        },
+        blend: Blend::Alpha,
+        pc_texels: None,
+    };
+    let list = DrawList {
+        passes: vec![Pass {
+            target: Target::Display,
+            clear: [0, 0, 0, 255],
+            quads: vec![quad],
+        }],
+    };
+    renderer.submit(&list).unwrap();
+    let frame = renderer.read_frame().unwrap();
+    renderer.free(texture);
+    let [red, green, blue, _] = frame.as_chunks::<4>().0[0];
+    [red, green, blue]
+}
+
+/// Black and white at col's full weight, blended halfway: the PC's mean of the two baked texels, (0 + 255) / 2,
+/// (0 + 254) / 2, (0 + 253) / 2. Filtering the sampled mid grey instead gives 254, 161, 0.
+fn between_failure(renderer: &mut render_wgpu::Renderer, hls: [u8; 3]) -> Option<String> {
+    let between = draw_between(renderer, Filter::Col { weight: 255, hls });
+    let pc = [127.5, 127.0, 126.5];
+    let off = between
+        .iter()
+        .zip(pc)
+        .any(|(&got, want)| (f32::from(got) - want).abs() > 1.0);
+    off.then(|| format!("between black and white: {between:?}, want {pc:?}"))
+}
+
 /// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
 /// The expected colours are picture-filters-2's model.py of the PC's bake (evidence/picture-filters-3/scripts/expect.py).
 fn main() {
@@ -140,5 +184,6 @@ fn main() {
             failures.push(format!("{name}: {got:?}, want {expected:?}"));
         }
     }
+    failures.extend(between_failure(&mut renderer, orange));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
