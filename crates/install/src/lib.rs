@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
-use format::libp::Entry;
+use format::libp::{Entry, Header};
 use res::{Source, Storage, Vfs};
 use sha2::{Digest, Sha256};
 
@@ -36,17 +36,121 @@ impl Storage for Files {
     }
 }
 
+/// Where the player gets the Steam archives.
+const STEAM_SOURCE: &str = "They come with Dies irae ~Amantes amentes~ on Steam: choose the game's folder, \
+     steamapps/common/Dies irae ~Amantes amentes~.";
+/// Where the player gets `data4.dat`.
+const PATCH_SOURCE: &str =
+    "data4.dat comes from the free English 18+ patch for Dies irae; Steam does not ship it.";
+
+/// What an archive is, told by its index: the key that opens it and its record count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Archive {
+    /// Steam's `data1`-`data3`, numbered.
+    Steam(u8),
+    /// Steam's `data4.cn.dat`, or any other archive the Steam key opens.
+    SteamOther,
+    /// The 18+ patch's `data4.dat`.
+    Patch,
+    Unknown,
+}
+
+/// Index records per Steam archive. `data3` has two known builds: 6,798 records (58,967,040 B) and 7,525
+/// (84,934,656 B) (`research/pc-data.md`).
+const STEAM_RECORDS: [(u32, u8); 4] = [(82_346, 1), (20_467, 2), (6_798, 3), (7_525, 3)];
+
+fn identify(file: &File) -> Archive {
+    let mut block = [0; Header::LEN];
+    if res::file::read_exact_at(file, &mut block, 0).is_err() {
+        return Archive::Unknown;
+    }
+    let records = |key: RotateKey| {
+        let mut block = block;
+        key.decrypt(0, &mut block);
+        Header::parse(&block).ok().map(|header| header.records)
+    };
+    if records(RotateKey::ACTA_EST_FABULA).is_some() {
+        return Archive::Patch;
+    }
+    let Some(steam) = records(RotateKey::AMANTES_AMENTES) else {
+        return Archive::Unknown;
+    };
+    STEAM_RECORDS
+        .iter()
+        .find(|&&(count, _)| count == steam)
+        .map_or(Archive::SteamOther, |&(_, number)| Archive::Steam(number))
+}
+
+/// Opens `data1`-`data3` from `steam_dir` and `data4` at its path, and checks each is the archive its place needs.
+/// Every error names the file and says where the player gets the right one.
+fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
+    let mut files = Vec::new();
+    for number in 1..=3 {
+        let name = format!("data{number}.dat");
+        let path = steam_dir.join(&name);
+        let file = File::open(&path).map_err(|error| {
+            format!(
+                "{name} is missing from {} ({error}). {STEAM_SOURCE}",
+                steam_dir.display()
+            )
+        })?;
+        match identify(&file) {
+            Archive::Steam(found) if found == number => {}
+            Archive::Steam(found) => {
+                return Err(format!(
+                    "{} holds Steam's data{found}.dat, not {name}. {STEAM_SOURCE}",
+                    path.display()
+                ));
+            }
+            Archive::Patch => {
+                return Err(format!(
+                    "{} is the 18+ patch's data4.dat, not {name}. {STEAM_SOURCE}",
+                    path.display()
+                ));
+            }
+            Archive::SteamOther | Archive::Unknown => {
+                return Err(format!(
+                    "{} is not Steam's {name}, or it is damaged. {STEAM_SOURCE}",
+                    path.display()
+                ));
+            }
+        }
+        files.push(file);
+    }
+    let file = File::open(data4)
+        .map_err(|error| format!("{} is missing ({error}). {PATCH_SOURCE}", data4.display()))?;
+    match identify(&file) {
+        Archive::Patch => {}
+        Archive::SteamOther => {
+            return Err(format!(
+                "{} is Steam's data4.cn.dat, not the 18+ patch's data4.dat. {PATCH_SOURCE}",
+                data4.display()
+            ));
+        }
+        Archive::Steam(found) => {
+            return Err(format!(
+                "{} is Steam's data{found}.dat, not data4.dat. {PATCH_SOURCE}",
+                data4.display()
+            ));
+        }
+        Archive::Unknown => {
+            return Err(format!(
+                "{} is not the 18+ patch's data4.dat, or it is damaged. {PATCH_SOURCE}",
+                data4.display()
+            ));
+        }
+    }
+    files.push(file);
+    Ok(files)
+}
+
 /// The Steam edition's `data1`-`data3` from `steam_dir`, then the r18 `data4`, merged in that order.
 ///
 /// # Errors
-/// When an archive cannot be opened or its index is malformed.
+/// When an archive is missing or not the one its place needs (in words a player can act on), or its index is
+/// malformed.
 pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage>, String> {
-    let paths = (1..=3)
-        .map(|n| steam_dir.join(format!("data{n}.dat")))
-        .chain([data4.to_path_buf()]);
-    let files = paths
-        .map(|path| File::open(&path).map_err(|error| format!("{}: {error}", path.display())))
-        .collect::<Result<Vec<_>, _>>()?;
+    let files = open_inputs(steam_dir, data4)?;
     let steam = RotateKey::AMANTES_AMENTES;
     Vfs::mount(
         Files(files),
@@ -333,7 +437,105 @@ fn write_manifest(jobs: &[Job], out: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    use format::cfi::RotateKey;
+
+    /// A folder of made-up archives: each a LIBP header with `records`, under `key`.
+    fn folder(name: &str, archives: &[(&str, RotateKey, u32)]) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/install-inputs")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for &(file, key, records) in archives {
+            let mut header = [0u8; 16];
+            header[..4].copy_from_slice(b"LIBP");
+            header[4..8].copy_from_slice(&records.to_le_bytes());
+            key.encrypt(0, &mut header);
+            std::fs::write(dir.join(file), header).unwrap();
+        }
+        dir
+    }
+
+    const STEAM: RotateKey = RotateKey::AMANTES_AMENTES;
+    const PATCH: RotateKey = RotateKey::ACTA_EST_FABULA;
+
+    fn inputs(name: &str, archives: &[(&str, RotateKey, u32)]) -> Result<usize, String> {
+        let dir = folder(name, archives);
+        super::open_inputs(&dir, &dir.join("data4.dat")).map(|files| files.len())
+    }
+
+    fn whole(data3: u32) -> Vec<(&'static str, RotateKey, u32)> {
+        vec![
+            ("data1.dat", STEAM, 82_346),
+            ("data2.dat", STEAM, 20_467),
+            ("data3.dat", STEAM, data3),
+            ("data4.dat", PATCH, 69_293),
+        ]
+    }
+
+    #[test]
+    fn both_known_data3_builds_are_accepted() {
+        assert_eq!(inputs("old-data3", &whole(6_798)), Ok(4));
+        assert_eq!(inputs("new-data3", &whole(7_525)), Ok(4));
+    }
+
+    #[test]
+    fn a_missing_steam_archive_is_named_with_where_it_comes_from() {
+        let mut archives = whole(6_798);
+        archives.remove(1);
+        let error = inputs("no-data2", &archives).unwrap_err();
+        assert!(error.starts_with("data2.dat is missing from "), "{error}");
+        assert!(error.contains("on Steam"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_data4_names_the_18_plus_patch() {
+        let mut archives = whole(6_798);
+        archives.pop();
+        let error = inputs("no-data4", &archives).unwrap_err();
+        assert!(error.contains("data4.dat is missing"), "{error}");
+        assert!(error.contains("free English 18+ patch"), "{error}");
+    }
+
+    #[test]
+    fn steams_data4_cn_given_as_data4_is_named() {
+        let mut archives = whole(6_798);
+        archives[3] = ("data4.dat", STEAM, 12_345);
+        let error = inputs("cn-data4", &archives).unwrap_err();
+        assert!(error.contains("is Steam's data4.cn.dat"), "{error}");
+    }
+
+    /// An archive is told by its index, not its file name: `data1` copied over `data2` is caught.
+    #[test]
+    fn an_archive_under_another_name_is_caught_by_its_index() {
+        let mut archives = whole(6_798);
+        archives[1] = ("data2.dat", STEAM, 82_346);
+        let error = inputs("swapped", &archives).unwrap_err();
+        assert!(
+            error.contains("holds Steam's data1.dat, not data2.dat"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_file_no_key_opens_is_not_an_archive() {
+        let mut archives = whole(6_798);
+        archives[2] = ("data3.dat", PATCH, 6_798);
+        let error = inputs("patch-as-data3", &archives).unwrap_err();
+        assert!(
+            error.contains("is the 18+ patch's data4.dat, not data3.dat"),
+            "{error}"
+        );
+        let dir = folder("garbage", &whole(6_798));
+        std::fs::write(dir.join("data4.dat"), [0u8; 16]).unwrap();
+        let error = super::open_inputs(&dir, &dir.join("data4.dat")).unwrap_err();
+        assert!(
+            error.contains("is not the 18+ patch's data4.dat"),
+            "{error}"
+        );
+    }
 
     /// A run that lists only movies has no pack job, and its output folder does not exist yet.
     #[test]

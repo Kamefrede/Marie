@@ -34,6 +34,39 @@ impl RotateKey {
         }
     }
 
+    /// Encrypts `blocks` in place, the inverse of [`Self::decrypt`]: how made-up archives in tests are written.
+    ///
+    /// # Panics
+    /// When `offset` is not a multiple of [`BLOCK`].
+    pub fn encrypt(&self, offset: u64, blocks: &mut [u8]) {
+        assert!(
+            offset.is_multiple_of(BLOCK as u64),
+            "CFI offset {offset:#x} is not block aligned"
+        );
+        let (whole, _partial) = blocks.as_chunks_mut::<BLOCK>();
+        for (block_index, block) in (offset >> 4..).zip(whole) {
+            self.encrypt_block(block_index, block);
+        }
+    }
+
+    fn encrypt_block(&self, block_index: u64, block: &mut [u8; BLOCK]) {
+        #[allow(clippy::cast_possible_truncation)]
+        let index = block_index as usize;
+        let k = |d: usize| u32::from(BYTE_KEY[(index + d) & 31] ^ 0xa5);
+        let [r0, r1, r2, r3] = self.0;
+        let [w0, w1, w2, w3] = block.as_chunks_mut::<4>().0 else {
+            unreachable!()
+        };
+        *w0 = (u32::from_le_bytes(*w0).rotate_left(k(12)) ^ r0.rotate_right(k(0))).to_le_bytes();
+        *w1 = (u32::from_le_bytes(*w1).rotate_right(k(15)) ^ r1.rotate_left(k(3))).to_le_bytes();
+        *w2 = (u32::from_le_bytes(*w2).rotate_left(k(18)) ^ r2.rotate_right(k(6))).to_le_bytes();
+        *w3 = (u32::from_le_bytes(*w3).rotate_right(k(21)) ^ r3.rotate_left(k(9))).to_le_bytes();
+        let [pivot, rest @ ..] = block;
+        for byte in rest {
+            *byte ^= *pivot;
+        }
+    }
+
     fn decrypt_block(&self, block_index: u64, block: &mut [u8; BLOCK]) {
         // Only the low bits of the block index select bytes; truncation is the cipher's own arithmetic.
         #[allow(clippy::cast_possible_truncation)]
@@ -59,5 +92,20 @@ impl RotateKey {
         *w3 = (u32::from_le_bytes(*w3) ^ r3.rotate_left(k(9)))
             .rotate_left(k(21))
             .to_le_bytes();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RotateKey;
+
+    #[test]
+    fn encrypt_undoes_decrypt() {
+        let plain: Vec<u8> = (0..64).collect();
+        let mut blocks = plain.clone();
+        RotateKey::AMANTES_AMENTES.encrypt(32, &mut blocks);
+        assert_ne!(blocks, plain);
+        RotateKey::AMANTES_AMENTES.decrypt(32, &mut blocks);
+        assert_eq!(blocks, plain);
     }
 }
