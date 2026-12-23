@@ -340,6 +340,14 @@ pub trait Pictures {
         ))
     }
 
+    /// A screen's movie `path` (a `WebM` below `data/`) at its own size at the origin, playing once, once resident.
+    ///
+    /// # Errors
+    /// When the movie cannot be found, read or decoded, or the platform does not draw screen movies (the default).
+    fn screen_movie(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        Err(format!("screen movie {path}: not drawn on this platform"))
+    }
+
     /// How story picture `name` (its query dropped) is drawn: [`Found::Svg`] when it is an SVG the flat
     /// [`Pictures::picture`] path does not read (animated, several elements, or a template), with its text and the
     /// archive directory its hrefs are relative to, once read (`None` until then). The default leaves every picture
@@ -1497,6 +1505,11 @@ pub enum Audio {
     System(SystemSe),
     /// The kind volumes Config's sound sliders set: what plays takes them at once, what starts later too.
     Volumes(audio::Volumes),
+    /// Config's movie preview `path` (below `data/`) sounds once from its start, its sound beside its picture, at the
+    /// movies' volume.
+    Preview { path: String },
+    /// The preview's sound stops at once, with no fade.
+    PreviewStop,
 }
 
 impl Audio {
@@ -1867,9 +1880,16 @@ impl<'a> Engine<'a> {
         self.vm.set_result(value).map_err(|error| error.to_string())
     }
 
-    /// A speaker button's press (`0x580040`). Of the speakers that take the pointer, only the SE and the system SE
-    /// sound here: no test holds a handle, so no button shows on.
+    /// A speaker button's press (`0x580040`): it first stops the preview playing (`0x581410`), and a press on the movie
+    /// speaker ends there; else the speaker plays its test.
     fn test_speaker(&mut self, speaker: config_screen::Speaker, sink: &mut impl Sink) {
+        let stopped = self
+            .config
+            .as_mut()
+            .is_some_and(config_screen::ConfigScreen::stop_preview);
+        if stopped {
+            self.play(Audio::PreviewStop, sink);
+        }
         match speaker {
             // Sound 0 by `0x6262a0` leaves no handle, so the button never shows on (`0x5801f0`).
             config_screen::Speaker::SystemSe => self.play(Audio::System(SystemSe::Ok), sink),
@@ -1877,7 +1897,29 @@ impl<'a> Engine<'a> {
             // effects' volume, over a press before it, which sounds on to its end: nothing holds it, so nothing
             // stops it and the button never shows on.
             config_screen::Speaker::Se => self.play(Audio::SeTest, sink),
-            config_screen::Speaker::Movie => {}
+            config_screen::Speaker::Movie => {
+                let time = frame_time(self.frame);
+                let started = !stopped
+                    && self
+                        .config
+                        .as_mut()
+                        .is_some_and(|screen| screen.start_preview(time));
+                if started {
+                    let path = config_screen::PREVIEW.to_owned();
+                    self.play(Audio::Preview { path }, sink);
+                }
+            }
+        }
+    }
+
+    /// Config's preview stops at its own end, its sound with it.
+    fn end_preview(&mut self, time: Micros, sink: &mut impl Sink) {
+        if self
+            .config
+            .as_mut()
+            .is_some_and(|screen| screen.end_preview(time))
+        {
+            self.play(Audio::PreviewStop, sink);
         }
     }
 
@@ -1886,7 +1928,12 @@ impl<'a> Engine<'a> {
         let Some(screen) = &mut self.config else {
             return;
         };
+        let previewing = screen.previewing();
         let (sound, command) = screen.input(frame_time(self.frame), input, &self.run.system);
+        // A tab's change stops the preview at once.
+        if previewing && !screen.previewing() {
+            self.play(Audio::PreviewStop, sink);
+        }
         if let Some(sound) = sound {
             self.play(Audio::System(sound), sink);
         }
@@ -1905,7 +1952,9 @@ impl<'a> Engine<'a> {
             Some(config_screen::Command::Slide { key, value }) => self.set_config(key, value),
             Some(config_screen::Command::Test(speaker)) => self.test_speaker(speaker, sink),
             Some(config_screen::Command::Close) => {
-                self.config = None;
+                if self.config.take().is_some_and(|screen| screen.previewing()) {
+                    self.play(Audio::PreviewStop, sink);
+                }
                 let time = frame_time(self.frame);
                 if let Some(title) = &mut self.title {
                     title.focus_on(time, title::Button::Config);
@@ -2674,6 +2723,7 @@ impl<'a> Engine<'a> {
             self.config_knob(sink);
         }
         let dialogs = Instant::now();
+        self.end_preview(time, sink);
         self.draw_dialogs(time, sink, pictures);
         self.arrivals(time, sink);
         self.prepare(time, pictures);
@@ -4443,7 +4493,7 @@ impl<'a> Engine<'a> {
             .chain(
                 self.config
                     .iter()
-                    .flat_map(config_screen::ConfigScreen::drawn),
+                    .flat_map(|screen| screen.drawn().iter().chain(screen.preview())),
             )
             .chain(self.extra.iter().flat_map(extra_screen::ExtraScreen::drawn))
             .chain(self.backlog_screen.iter().flat_map(|open| match open {
@@ -5421,6 +5471,8 @@ impl<'a> Engine<'a> {
             Audio::Picture { path } => ("se", Some(path.as_str()), None, None),
             Audio::System(sound) => ("system", Some(sound.name()), None, None),
             Audio::Volumes(_) => ("volumes", None, None, None),
+            Audio::Preview { path } => ("preview", Some(path.as_str()), None, None),
+            Audio::PreviewStop => ("preview", None, Some(0.0), None),
         };
         sink.event(&Event::Audio {
             channel,

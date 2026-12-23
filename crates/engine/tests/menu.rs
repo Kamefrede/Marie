@@ -67,7 +67,14 @@ const SOUND_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0
     <ui:button id='playvoice_chk' x='500' y='500' width='60' height='60'/>
     <ui:button id='playsystemse_chk' x='1100' y='380' width='60' height='60'/>
     <ui:button id='playse_chk' x='1123' y='278' width='65' height='41'/>
+    <ui:button id='playmovie_chk' x='1123' y='498' width='65' height='41'/>
+    <rect id='moviepreview' x='851' y='331' width='192' height='109'/>
+    <ui:scrollbar id='movie_vol' x='100' y='600' width='493' height='36' min='0' max='100' page='10' bar='29'/>
     </g></svg>";
+/// The preview's texture in [`Menu`].
+const PREVIEW_TEXTURE: TextureId = TextureId(70);
+/// The preview's length in [`Menu`], as the PC's `preview.webm`.
+const PREVIEW_US: u64 = 8_020_000;
 
 struct Menu;
 
@@ -93,6 +100,33 @@ impl Pictures for Menu {
         }
     }
 
+    fn screen_movie(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        if path != engine::config_screen::PREVIEW {
+            return Err(format!("no screen movie {path}"));
+        }
+        Ok(Some(Layer {
+            content: Content::Movie {
+                tile: Tile {
+                    texture: PREVIEW_TEXTURE,
+                    x: 0,
+                    y: 0,
+                    width: 128,
+                    height: 128,
+                    shown: [116, 66],
+                    border: 0,
+                },
+                start: 0,
+                length: PREVIEW_US,
+                once: true,
+            },
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [0.0; 2],
+            opacity: Tween::constant(1.0),
+            blend: Blend::Alpha,
+            filter: None,
+        }))
+    }
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
         let texture = match path {
             "screen/menu/frame.dzi" => FRAME_TEXTURE,
@@ -1331,6 +1365,176 @@ fn the_se_speaker_plays_its_test_at_every_press() {
         input(&mut engine, at(1000.0, 690.0)),
         [Audio::System(SystemSe::Cancel)]
     );
+}
+
+/// Config open on the sound page over a page wait, drawn once so the preview is resident.
+fn on_the_sound_page(exec: &Exec) -> Engine<'_> {
+    let mut engine = at_page_wait(exec);
+    engine.config = Some(engine::config_screen::ConfigScreen::new(
+        engine::config_screen::Page::Sound,
+    ));
+    steps(&mut engine, 2);
+    engine
+}
+
+const MOVIE_SPEAKER: (f32, f32) = (1150.0, 515.0);
+
+fn preview_start() -> Vec<Audio> {
+    vec![Audio::Preview {
+        path: engine::config_screen::PREVIEW.to_owned(),
+    }]
+}
+
+fn previewing(engine: &Engine<'_>) -> bool {
+    let screen = engine.config.as_ref().unwrap();
+    screen.checked(&saves::system::System::default(), "playmovie_chk")
+}
+
+/// The preview's layer in the scene: its place on the display, its scale and its clock's start.
+fn preview_shown(engine: &Engine<'_>) -> Option<([f32; 2], [f32; 2], u64)> {
+    engine
+        .scene
+        .layers
+        .iter()
+        .find_map(|layer| match &layer.content {
+            Content::Movie { tile, start, .. } if tile.texture == PREVIEW_TEXTURE => {
+                Some((layer.offset, layer.scale, *start))
+            }
+            _ => None,
+        })
+}
+
+#[test]
+fn the_movie_speaker_plays_the_preview_on_its_rect_and_a_second_press_stops_it() {
+    let exec = exec();
+    let mut engine = on_the_sound_page(&exec);
+    assert!(
+        engine.textures().any(|texture| texture == PREVIEW_TEXTURE),
+        "resident before the press"
+    );
+    let pressed = engine::frame_time(engine.frame);
+    assert_eq!(
+        input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1)),
+        preview_start()
+    );
+    steps(&mut engine, 1);
+    assert!(previewing(&engine), "the button shows on");
+    let (offset, scale, start) = preview_shown(&engine).expect("the preview draws");
+    let [left, top] = engine::dialog::to_display([851.0 * 0.8, 331.0 * 0.8]);
+    assert!((offset[0] - left).abs() < 0.01 && (offset[1] - top).abs() < 0.01);
+    let side = engine::dialog::SCALE * 0.8;
+    assert!((scale[0] * 116.0 / side - 192.0).abs() < 0.01);
+    assert!((scale[1] * 66.0 / side - 109.0).abs() < 0.01);
+    assert_eq!(start, pressed, "from its first frame at the press");
+    steps(&mut engine, 30);
+    assert_eq!(
+        input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1)),
+        [Audio::PreviewStop],
+        "a second press stops it and starts nothing"
+    );
+    steps(&mut engine, 1);
+    assert!(!previewing(&engine), "the button goes off");
+    assert_eq!(preview_shown(&engine), None, "the picture goes");
+}
+
+#[test]
+fn the_preview_ends_by_itself_once_and_the_button_goes_off() {
+    let exec = exec();
+    let mut engine = on_the_sound_page(&exec);
+    input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1));
+    let end = engine::frame_time(engine.frame) + PREVIEW_US;
+    let mut played = Vec::new();
+    while engine::frame_time(engine.frame) < end {
+        played.extend(steps(&mut engine, 1));
+        assert!(
+            played.is_empty() || engine::frame_time(engine.frame) >= end,
+            "nothing stops it before its end"
+        );
+    }
+    assert!(previewing(&engine) || played == [Audio::PreviewStop]);
+    played.extend(steps(&mut engine, 2));
+    assert_eq!(played, [Audio::PreviewStop], "stopped once at its end");
+    assert!(!previewing(&engine));
+    assert_eq!(preview_shown(&engine), None);
+    assert_eq!(
+        input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1)),
+        preview_start(),
+        "a press after its end plays it again"
+    );
+}
+
+#[test]
+fn a_tab_change_or_another_speakers_press_stops_the_preview_at_once() {
+    let exec = exec();
+    let mut engine = on_the_sound_page(&exec);
+    input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1));
+    steps(&mut engine, 5);
+    assert_eq!(
+        input(&mut engine, at(1150.0, 295.0)),
+        [Audio::PreviewStop, Audio::SeTest],
+        "the SE speaker stops it, then plays its own test"
+    );
+    steps(&mut engine, 1);
+    assert!(!previewing(&engine));
+    assert_eq!(preview_shown(&engine), None);
+    input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1));
+    steps(&mut engine, 5);
+    assert_eq!(
+        input(&mut engine, at(150.0, 30.0)),
+        [Audio::PreviewStop, Audio::System(SystemSe::Page)],
+        "the game tab stops it"
+    );
+    steps(&mut engine, 1);
+    assert!(!previewing(&engine));
+    assert_eq!(preview_shown(&engine), None);
+}
+
+#[test]
+fn the_movie_slider_reaches_the_playing_preview_without_stopping_it() {
+    let exec = exec();
+    let mut engine = on_the_sound_page(&exec);
+    input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1));
+    steps(&mut engine, 5);
+    let played = input(&mut engine, at(120.0, 618.0));
+    let [Audio::Volumes(volumes)] = played[..] else {
+        panic!("the slider sends the volumes alone: {played:?}");
+    };
+    assert!(
+        (volumes.movie_gain() - 0.7).abs() < 1e-6,
+        "a page below the fresh 80, heard at once"
+    );
+    steps(&mut engine, 1);
+    assert!(previewing(&engine));
+    assert!(preview_shown(&engine).is_some());
+}
+
+#[test]
+fn configs_close_stops_the_preview_and_config_opened_again_plays_it_again() {
+    let exec = exec();
+    let mut engine = on_the_sound_page(&exec);
+    input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1));
+    steps(&mut engine, 5);
+    assert_eq!(
+        input(&mut engine, at(1000.0, 690.0)),
+        [Audio::System(SystemSe::Cancel), Audio::PreviewStop]
+    );
+    assert!(engine.config.is_none());
+    assert!(steps(&mut engine, 2).is_empty(), "nothing stops it again");
+    assert!(
+        !engine.textures().any(|texture| texture == PREVIEW_TEXTURE),
+        "released with Config"
+    );
+    engine.config = Some(engine::config_screen::ConfigScreen::new(
+        engine::config_screen::Page::Sound,
+    ));
+    steps(&mut engine, 2);
+    assert!(!previewing(&engine), "off as Config opens again");
+    assert_eq!(
+        input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1)),
+        preview_start()
+    );
+    steps(&mut engine, 1);
+    assert!(preview_shown(&engine).is_some());
 }
 
 #[test]

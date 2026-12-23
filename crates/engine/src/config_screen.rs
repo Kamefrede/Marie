@@ -10,7 +10,7 @@ use saves::system::System;
 use scene::screen::Paint;
 use scene::{Content, Layer, Micros, Tween};
 
-use crate::dialog::{Buttons, Dialog, KnobOver};
+use crate::dialog::{self, Buttons, Dialog, KnobOver};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe, config};
 
@@ -160,6 +160,13 @@ impl Speaker {
     }
 }
 
+/// The sound page's movie preview below `data/`: `malie.ini [CONFIG]`'s movie test.
+pub const PREVIEW: &str = "screen/config/preview.webm";
+/// Where the preview plays (`0x580098` finds `sound#moviepreview` and places the movie on its rect).
+const PREVIEW_RECT: &str = "moviepreview";
+/// The movie speaker: on while the preview plays (`0x637910(..., id, 1)`).
+const MOVIE_SPEAKER: &str = "playmovie_chk";
+
 /// Black over the whole display.
 const fn black() -> Layer {
     Layer {
@@ -227,6 +234,10 @@ pub struct ConfigScreen {
     pointer: Option<[f32; 2]>,
     /// The slider whose knob the pointer stands on.
     knob_over: KnobOver<String>,
+    /// The preview's movie once resident: asked for from the sound page's first draw, kept while the screen is open.
+    preview: Option<Box<Layer>>,
+    /// When the preview started; none while it does not play.
+    preview_start: Option<Micros>,
 }
 
 /// A held track steps again this long after the press (`ScrollBar3D`'s timer, `0x66a52a`)...
@@ -264,7 +275,81 @@ impl ConfigScreen {
             held_step: None,
             pointer: None,
             knob_over: KnobOver::default(),
+            preview: None,
+            preview_start: None,
         }
+    }
+
+    /// Whether the preview plays.
+    #[must_use]
+    pub const fn previewing(&self) -> bool {
+        self.preview_start.is_some()
+    }
+
+    /// The preview's movie, held resident while the screen is open so a press starts it on its frame.
+    #[must_use]
+    pub fn preview(&self) -> Option<&Layer> {
+        self.preview.as_deref()
+    }
+
+    /// Starts the preview at `time`, once, from its first frame; false while its movie is not resident.
+    pub const fn start_preview(&mut self, time: Micros) -> bool {
+        if self.preview.is_none() {
+            return false;
+        }
+        self.preview_start = Some(time);
+        true
+    }
+
+    /// Stops the preview at once, with no fade (`0x581ab0`); true when it played.
+    pub const fn stop_preview(&mut self) -> bool {
+        self.preview_start.take().is_some()
+    }
+
+    /// Stops the preview once its movie has played to its end at `time`, as the frame update runs the second press's
+    /// stop (`0x57fa40` calls `0x581580`); true when it ends now.
+    pub fn end_preview(&mut self, time: Micros) -> bool {
+        let Some(start) = self.preview_start else {
+            return false;
+        };
+        let Some(Content::Movie { length, .. }) = self.preview.as_ref().map(|layer| &layer.content)
+        else {
+            return false;
+        };
+        if time < start + length {
+            return false;
+        }
+        self.preview_start = None;
+        true
+    }
+
+    /// The preview playing since `start`, placed on the sound page's `moviepreview` rect.
+    fn preview_layer(&self, start: Micros) -> Result<Option<Layer>, String> {
+        let Some(mut layer) = self.preview.as_deref().cloned() else {
+            return Ok(None);
+        };
+        let Some(page) = self.dialog(Page::Sound) else {
+            return Ok(None);
+        };
+        let [left, top, right, bottom] = page
+            .rect(PREVIEW_RECT)
+            .ok_or_else(|| format!("{PREVIEW_RECT}: not on the sound page"))?;
+        let Content::Movie { tile, .. } = &layer.content else {
+            return Err(format!("{PREVIEW}: not a movie"));
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a movie's size is far below 2^24"
+        )]
+        let [width, height] = tile.shown.map(|side| side as f32);
+        layer.scale = [
+            (right - left) * dialog::SCALE / width,
+            (bottom - top) * dialog::SCALE / height,
+        ];
+        layer.offset = dialog::to_display([left, top]);
+        layer.start_movie(start);
+        layer.play_once();
+        Ok(Some(layer))
     }
 
     /// Reads the frame and the page on show; true once both are read, false while either is still loading.
@@ -365,6 +450,9 @@ impl ConfigScreen {
     /// `system`. Its `on` states show.
     #[must_use]
     pub fn checked(&self, system: &System, id: &str) -> bool {
+        if id == MOVIE_SPEAKER {
+            return self.previewing();
+        }
         if let Some(page) = Page::of_tab(id) {
             return page == self.page;
         }
@@ -630,6 +718,19 @@ impl ConfigScreen {
                 }
             }
         }
+        if self.page == Page::Sound && self.preview.is_none() {
+            match pictures.screen_movie(PREVIEW) {
+                Ok(preview) => self.preview = preview.map(Box::new),
+                Err(error) => failed.push(error),
+            }
+        }
+        // The movie joins `moviepreview`'s own parent (`0x623b90`), so it draws over the page.
+        if let Some(start) = self.preview_start {
+            match self.preview_layer(start) {
+                Ok(preview) => layers.extend(preview),
+                Err(error) => failed.push(error),
+            }
+        }
         for error in failed {
             if !self.reported.contains(&error) {
                 missing.push((frame, format!("config screen: {error}")));
@@ -764,6 +865,7 @@ impl ConfigScreen {
             }
             self.switched = Some((self.page, time));
             self.fade_waits = true;
+            self.preview_start = None;
             self.page = page;
             // reader-13 `hover` run: each switch played `page` 11-77 ms after the click (4 of 4); the lit tab's click
             // played nothing.
