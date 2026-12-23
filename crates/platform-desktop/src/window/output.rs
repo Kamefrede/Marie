@@ -84,7 +84,7 @@ impl Output {
 
     /// The sample frames to mix this engine frame. In silence the mix still runs, for the script waits on its voices.
     pub fn wants(&self) -> usize {
-        if self.stream.is_none() || self.lost.load(Ordering::Relaxed) {
+        if self.stream.is_none() {
             return FRAME;
         }
         lock(&self.ring).room()
@@ -92,7 +92,11 @@ impl Output {
 
     /// Hands the device `mix`, the [`Self::wants`] sample frames asked for.
     pub fn push(&mut self, mix: &[i16]) {
-        if self.stream.is_none() || self.lost.load(Ordering::Relaxed) {
+        if self.lost.load(Ordering::Relaxed) {
+            // cpal goes on polling a dead device, which ALSA may abort on.
+            self.stream = None;
+        }
+        if self.stream.is_none() {
             return;
         }
         let short = {
@@ -223,5 +227,10 @@ mod tests {
             output.push(&vec![0; output.wants() * 2]);
         }
         assert!(!output.lost.load(Ordering::Relaxed));
+
+        output.lost.store(true, Ordering::Relaxed);
+        output.push(&[]);
+        assert!(output.stream.is_none(), "a lost device is let go");
+        assert_eq!(output.wants(), FRAME, "the mix runs on without it");
     }
 }
