@@ -185,19 +185,22 @@ pub struct Key {
 
 /// `--drawlist <file> --at-pages`: at each `_ms_page` and `_ms_pause` call, one `page_key` line per call keyed as the
 /// PC recorder keys its `page` record (label, message index, segment since that message), then the draw list of the
-/// frame the call ran in, which `tools page-fold` folds into the `page` record.
+/// frame after the call, as the PC's record is of the next frame it presents, which `tools page-fold` folds into the `page` record.
 ///
 /// With `--page-times <pc.jsonl>`, a page whose key the PC's records hold stays on screen as long as the PC's did: the
-/// skip is let go from the call until the engine's clock has moved on as far as the PC's `t_us` did from that page to
-/// its next, then taken up again for the turn, so a fade or pan under the page is caught where the PC caught it.
+/// skip's turn ([`engine::Skip::turn_at`]) waits until the engine's clock has moved on as far as the PC's `t_us` did
+/// from that page to its next, so a fade or pan under the page is caught where the PC caught it.
 pub struct Pages {
     out: BufWriter<File>,
     key: Key,
     calls: Vec<(&'static str, Key)>,
+    /// The page calls of the frame before, recorded on this one.
+    shown: Vec<(&'static str, Key)>,
     count: u64,
     lines: String,
     holds: HashMap<Key, Micros>,
-    held_until: Option<Micros>,
+    /// When the page last called turns: once it is recorded, and no sooner than the PC turned it.
+    pub turn_at: Option<Micros>,
 }
 
 /// Each PC `page` record's key and the `t_us` from it to the record after it.
@@ -266,36 +269,34 @@ impl Pages {
             out: BufWriter::new(file),
             key: Key::default(),
             calls: Vec::new(),
+            shown: Vec::new(),
             count: 0,
             lines: String::new(),
             holds,
-            held_until: None,
+            turn_at: None,
         })
     }
 
-    /// Whether the page on screen at engine time `now` is still held as long as the PC held it.
-    pub fn holding(&self, now: Micros) -> bool {
-        self.held_until.is_some_and(|until| now < until)
-    }
-
-    /// Whether the frame just stepped made a page call, so its list is to be written.
-    pub const fn called(&self) -> bool {
-        !self.calls.is_empty()
-    }
-
-    /// Writes the page calls of frame `frame`, which drew `list`, and forgets them.
+    /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next: a
+    /// page is recorded on the frame after its call, as the PC's record takes the next presented frame.
     pub fn frame(
         &mut self,
         frame: u64,
         list: &DrawList,
         name: impl FnMut(&Quad) -> Option<trace::drawlist::Named>,
     ) -> Result<(), String> {
-        for (call, key) in self.calls.drain(..) {
+        if let Some((_, key)) = self.calls.last() {
+            let hold = self.holds.get(key).copied().unwrap_or_default();
+            let recorded = engine::frame_time(frame + 2);
+            self.turn_at = Some((engine::frame_time(frame) + hold).max(recorded));
+        }
+        let called = std::mem::take(&mut self.calls);
+        let shown = std::mem::replace(&mut self.shown, called);
+        if shown.is_empty() {
+            return Ok(());
+        }
+        for (call, key) in shown {
             self.count += 1;
-            self.held_until = self
-                .holds
-                .get(&key)
-                .map(|hold| engine::frame_time(frame) + hold);
             let label = key.label.as_deref().map_or_else(
                 || "null".to_owned(),
                 |label| format!("\"{}\"", label.replace('\\', "\\\\").replace('"', "\\\"")),
@@ -339,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_the_pc_held_183_ms_holds_the_skip_back_183_ms_and_an_unknown_page_none() {
+    fn a_page_turns_when_the_pc_turned_it_and_no_sooner_than_it_is_recorded() {
         let records = concat!(
             r#"{"t_us":1000000,"ev":"page","label":"a","message":7,"segment":0,"frame":1}"#,
             "\n",
@@ -373,17 +374,22 @@ mod tests {
             ],
             30,
         );
-        let held: Vec<u64> = (30..40)
-            .filter(|&frame| pages.holding(engine::frame_time(frame)))
-            .collect();
-        assert_eq!(held, (30..36).collect::<Vec<_>>(), "183 ms is 5.49 frames");
+        assert_eq!(
+            pages.turn_at,
+            Some(engine::frame_time(30) + 183_000),
+            "as long as the PC held it"
+        );
+        assert_eq!(pages.count, 0, "recorded on the frame after its call");
+        call(&mut pages, &[], 31);
+        assert_eq!(pages.count, 1);
         call(
             &mut pages,
             &[trace::Event::Msg { index: 8, hash: 0 }, page],
             40,
         );
-        assert!(
-            !pages.holding(engine::frame_time(40)),
+        assert_eq!(
+            pages.turn_at,
+            Some(engine::frame_time(42)),
             "the PC's last page has no next to time it"
         );
         call(
@@ -391,8 +397,9 @@ mod tests {
             &[trace::Event::Msg { index: 9, hash: 0 }, page],
             41,
         );
-        assert!(
-            !pages.holding(engine::frame_time(41)),
+        assert_eq!(
+            pages.turn_at,
+            Some(engine::frame_time(43)),
             "a page the PC never showed is not held"
         );
         drop(pages);

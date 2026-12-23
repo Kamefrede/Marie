@@ -27,8 +27,8 @@
 //! where the first boot's scenario would start, with the same fresh state, as the PC recorder's `MARIE_RECORDER_LABEL`
 //! does, so both sides' draw lists of a label compare like for like. `--drawlist <file> --at-pages` writes, for each
 //! `_ms_page` and `_ms_pause` call, a `page_key` line keyed as the PC recorder's `page` record and the list of the frame
-//! the call ran in, for `tools page-fold`; no frame is drawn on the GPU, so a route runs at the engine's own pace.
-//! `--page-times <pc.jsonl>` after it holds each page the PC's records hold as long as the PC did, skip let go.
+//! after the call, for `tools page-fold`; no frame is drawn on the GPU, so a route runs at the engine's own pace.
+//! `--page-times <pc.jsonl>` after it holds each page the PC's records hold as long as the PC did, under the skip.
 
 mod archives;
 mod drawlist;
@@ -1092,10 +1092,10 @@ fn run(
             break format!("{end:?}");
         }
         try_save(&engine, &mut save_at)?;
-        let holding = pages
-            .as_ref()
-            .is_some_and(|pages| pages.holding(engine::frame_time(frame)));
-        if !take_input(&mut engine, choices.as_mut(), options, holding, &mut writer)? {
+        if let Some(due) = pages.as_ref().and_then(|pages| pages.turn_at) {
+            engine.skip.turn_at(due);
+        }
+        if !take_input(&mut engine, choices.as_mut(), options, &mut writer)? {
             if let Some((_, path)) = save_at.take() {
                 write_save(&engine, &path)?;
             }
@@ -1209,13 +1209,12 @@ fn draw_or_record(
     white: TextureId,
 ) -> Result<(), String> {
     match pages {
-        Some(pages) if pages.called() => {
+        Some(pages) => {
             let glyphs = text.glyph_codes();
             pages.frame(frame, list, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
             })?;
         }
-        Some(_) => {}
         None => loader.renderer.submit(list)?,
     }
     if let Some(completed) = frame.checked_sub(1) {
@@ -1838,14 +1837,11 @@ fn write_save(engine: &Engine<'_>, path: &Path) -> Result<(), String> {
 
 /// Answers an open choice from `choices`, then takes the frame's scripted inputs. With `choices`, a title waiting
 /// for a press takes the player's confirm on its focused button, New Game, as the title-play run's inputs do. False
-/// when a choice stays open that only an input could answer, outside play mode. While `holding` a page as long as the
-/// PC did, the skip button is let go and the skip is off: a press shorter than `SKIP_HOLD` would leave it on, and the
-/// press after the hold turns it on again for the turn.
+/// when a choice stays open that only an input could answer, outside play mode.
 fn take_input(
     engine: &mut Engine<'_>,
     choices: Option<&mut Choices>,
     options: &Options,
-    holding: bool,
     writer: &mut impl trace::Sink,
 ) -> Result<bool, String> {
     if choices.is_some() && engine.title.is_some() {
@@ -1859,10 +1855,7 @@ fn take_input(
         }
     }
     let frame = engine.frame;
-    engine.skip.held = !holding && options.skip_from.is_some_and(|from| frame >= from);
-    if holding {
-        engine.skip.on = false;
-    }
+    engine.skip.held = options.skip_from.is_some_and(|from| frame >= from);
     for (_, input) in options.inputs.iter().filter(|(at, _)| *at == frame) {
         engine.input(*input, writer)?;
     }

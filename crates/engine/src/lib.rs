@@ -1228,6 +1228,13 @@ pub struct Skip {
     reach: Reach,
 }
 
+impl Skip {
+    /// Puts normal skip's next page turn off until `due`: `marie --page-times` holds a page as long as the PC did.
+    pub const fn turn_at(&mut self, due: Micros) {
+        self.due = due;
+    }
+}
+
 /// How far a skip runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Reach {
