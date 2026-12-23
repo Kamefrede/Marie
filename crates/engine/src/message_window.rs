@@ -6,6 +6,7 @@ use gfx::Blend;
 use scene::text::{Boxes, Frame};
 use scene::{Layer, Micros, Tween};
 
+use crate::dialog::Buttons;
 use crate::{Pictures, Window};
 
 const DIR: &str = "screen/messageframe";
@@ -23,6 +24,11 @@ const TOP: f32 = 2.0;
 /// `dl_window` alpha 0.7). `0x6201c0` returns a float at `0x7bd318` instead when it is at least the one at `0x7a3170`:
 /// what sets it is unread.
 const OPACITY: f32 = 0.7;
+/// The frame's close button: a move onto it shows `close_o`, a click turns the page and hides the window.
+const CLOSE_ID: &str = "close_btn";
+/// How long `close_over`'s `animate` runs: `close_o`'s opacity 0 to 1 over 0.2 s, frozen (both frame SVGs). The
+/// frame art is resolved again on every frame until then.
+const CLOSE_ANIMATE: Micros = 200_000;
 /// How long the window's show and hide take: `0x661df0` tweens its alpha over `time` 0.3 (`0x3e99999a`).
 pub const FADE: Micros = 300_000;
 
@@ -42,6 +48,8 @@ pub struct MessageWindow {
     fade: Fade,
     /// The frame art's opacity once shown, Config's `MessageOpacity` over 100.
     opacity: f32,
+    /// The close button, over or not since when.
+    close: Buttons<()>,
 }
 
 impl Default for MessageWindow {
@@ -54,6 +62,7 @@ impl Default for MessageWindow {
             faded: Vec::new(),
             fade: Fade::default(),
             opacity: OPACITY,
+            close: Buttons::new([()], None, 0),
         }
     }
 }
@@ -230,6 +239,42 @@ impl MessageWindow {
         &self.faded
     }
 
+    /// The frame's close button in display px, once `window`'s SVG is read.
+    fn close_rect(&self, window: &Window) -> Option<[f32; 4]> {
+        let name = window.frame.as_deref().unwrap_or(DEFAULT_FRAME);
+        let (parsed, _) = self.parsed(name)?;
+        let (_, [left, top, right, bottom], _) = scene::screen::buttons(parsed)
+            .into_iter()
+            .find(|(id, _, _)| *id == CLOSE_ID)?;
+        Some([
+            left * SCALE,
+            top.mul_add(SCALE, TOP),
+            right * SCALE,
+            bottom.mul_add(SCALE, TOP),
+        ])
+    }
+
+    /// Whether display point `x`, `y` stands on the shown window's close button.
+    #[must_use]
+    pub fn on_close(&self, window: &Window, x: f32, y: f32) -> bool {
+        self.fade.shown
+            && self
+                .close_rect(window)
+                .is_some_and(|[left, top, right, bottom]| {
+                    (left..=right).contains(&x) && (top..=bottom).contains(&y)
+                })
+    }
+
+    /// The pointer at display point `x`, `y` at `time`: true when it moved onto the close button, which plays
+    /// `mouseover` (reader-4 `hide4`: `OVER`, then `mouseover.ogg`, then `close_o.dzi`).
+    pub fn hover(&mut self, window: &Window, time: Micros, x: f32, y: f32) -> bool {
+        let over = self.on_close(window, x, y).then_some(());
+        if over != self.close.over() {
+            self.complete = None;
+        }
+        self.close.hover(time, over)
+    }
+
     /// Reads and parses frame `name`'s SVG once: true once it is parsed or failed, false while it loads. Failures join
     /// `missing` once.
     pub fn load(
@@ -307,16 +352,28 @@ impl MessageWindow {
         let Some((parsed, _)) = self.parsed(name) else {
             return;
         };
-        let placed: Vec<(String, [f32; 4], f32, bool)> =
-            scene::screen::resolve(parsed, |_| ("off", 0.0))
-                .into_iter()
-                .filter_map(|placed| match placed.paint {
-                    scene::screen::Paint::Picture(href) => {
-                        Some((href.to_owned(), placed.rect, placed.opacity, placed.add))
-                    }
-                    scene::screen::Paint::Fill(_) | scene::screen::Paint::Text { .. } => None,
-                })
-                .collect();
+        let time = crate::frame_time(frame);
+        let (close, since) = self.close.state((), time, true);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a state's age in seconds, well under f32's exact range"
+        )]
+        let seconds = since as f32 / 1e6;
+        let placed: Vec<(String, [f32; 4], f32, bool)> = scene::screen::resolve(parsed, |id| {
+            if id == CLOSE_ID {
+                (close, seconds)
+            } else {
+                ("off", 0.0)
+            }
+        })
+        .into_iter()
+        .filter_map(|placed| match placed.paint {
+            scene::screen::Paint::Picture(href) => {
+                Some((href.to_owned(), placed.rect, placed.opacity, placed.add))
+            }
+            scene::screen::Paint::Fill(_) | scene::screen::Paint::Text { .. } => None,
+        })
+        .collect();
         let mut complete = true;
         for (href, rect, opacity, add) in placed {
             let picture = href.trim_start_matches("./").trim_end_matches(".png");
@@ -343,7 +400,8 @@ impl MessageWindow {
                 filter: None,
             });
         }
-        self.complete = complete.then(|| name.to_owned());
+        let animating = close != "off" && since < CLOSE_ANIMATE;
+        self.complete = (complete && !animating).then(|| name.to_owned());
     }
 }
 
