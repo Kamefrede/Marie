@@ -1264,6 +1264,13 @@ mod vita {
             }
             self.ahead = on;
         }
+
+        fn exact_pending(&mut self) -> bool {
+            self.residency
+                .exact_missing_on_screen()
+                .into_iter()
+                .any(|key| self.exact_sources.contains_key(key))
+        }
     }
 
     /// The decode worker's state: `game.dat` for DZIs and masks, and the queue it requests packs on.

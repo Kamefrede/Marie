@@ -31,6 +31,11 @@ pub const LOAD_START_MS: u32 = 300;
 /// black (leftovers-32 r1, 45,683 to 46,799 ms). Its black also holds through the host's slot read, decode and picture
 /// loads (about 440 ms); ours keeps the rule and drops those.
 pub const LOAD_FADE_IN: Micros = 500_000;
+/// The latest the black holds past the load for the restored pictures' exact copies, where a platform draws a
+/// picture's first copy before its exact one ([`crate::Pictures::exact_pending`]): the PC's own fade in began 739 ms
+/// after `loadgame` (leftovers-33), its black held through the host's picture loads. The saved sounds keep
+/// [`LOAD_START_MS`].
+pub const LOAD_EXACT_MS: u32 = 739;
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
@@ -544,6 +549,7 @@ impl Engine<'_> {
         let at_choice = self.choice().is_some();
         self.frame = save.frame;
         self.load_black = Some(frame_time(self.frame) + Micros::from(LOAD_START_MS) * 1000);
+        self.load_exact_until = Some(frame_time(self.frame) + Micros::from(LOAD_EXACT_MS) * 1000);
         self.reader_wait = if self.run.mode == Mode::Play && !at_choice {
             ReaderWait::Advance
         } else {

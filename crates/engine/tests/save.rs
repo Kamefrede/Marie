@@ -615,6 +615,76 @@ fn a_loads_black_holds_until_its_pictures_have_loaded() {
     assert!((0.3..0.8).contains(&black(&loaded)), "{}", black(&loaded));
 }
 
+/// [`Fixed`], with a picture on screen still waiting for its exact copy for the first `left` asks.
+struct Inexact {
+    left: usize,
+}
+
+impl Pictures for Inexact {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Fixed.mask(name)
+    }
+
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
+        Fixed.chara(name, dress, expression)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+
+    fn exact_pending(&mut self) -> bool {
+        let pending = self.left > 0;
+        self.left = self.left.saturating_sub(1);
+        pending
+    }
+}
+
+/// The black of a load stepped `frames` frames with `pictures`, each frame's.
+fn blacks(pictures: &mut Inexact, frames: usize) -> Vec<f32> {
+    let exec = exec();
+    let mut loaded = load_first_save(&exec, engine::Mode::Play);
+    (0..frames)
+        .map(|_| {
+            loaded.step(&mut Log::default(), pictures).unwrap();
+            black(&loaded)
+        })
+        .collect()
+}
+
+/// A restored picture's exact copy landing after the black's 300 ms holds the black until it lands, so the copy is
+/// never swapped in on a still page.
+#[test]
+fn a_loads_black_holds_for_an_exact_copy_landing_after_300_ms() {
+    let blacks = blacks(&mut Inexact { left: 15 }, 30);
+    assert!(
+        blacks[..14]
+            .iter()
+            .all(|&black| (black - 1.0).abs() < f32::EPSILON),
+        "{blacks:?}"
+    );
+    assert!((0.3..0.8).contains(&blacks[22]), "{blacks:?}");
+}
+
+/// The black holds for exact copies at most until 739 ms after the load, when the PC's own fade in began, then fades
+/// in with the first copies.
+#[test]
+fn a_loads_black_holds_for_exact_copies_no_later_than_739_ms() {
+    let blacks = blacks(&mut Inexact { left: usize::MAX }, 45);
+    assert!((blacks[20] - 1.0).abs() < f32::EPSILON, "{blacks:?}");
+    assert!((0.3..0.8).contains(&blacks[29]), "{blacks:?}");
+    assert!(blacks[40] < f32::EPSILON, "{blacks:?}");
+}
+
 /// A click under the load's black turns no page: the PC takes input again once its fade in has ended.
 #[test]
 fn no_click_turns_a_loaded_page_before_it_is_seen() {

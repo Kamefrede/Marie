@@ -293,6 +293,29 @@ impl Residency {
             .collect()
     }
 
+    /// The keys on screen or asked for this frame still without their exact copy, waiting or decoding: a picture a
+    /// load restores is asked before any frame draws it. None while skipping or with exact copies off
+    /// ([`EXACT_PICTURES`]).
+    #[must_use]
+    pub fn exact_missing_on_screen(&self) -> Vec<&str> {
+        if !self.exact || self.skipping {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(slot, entry)| {
+                entry
+                    .as_ref()
+                    .is_some_and(|entry| self.asked.contains(&entry.key))
+                    || self.on_screen.contains(slot)
+            })
+            .filter_map(|(_, entry)| entry.as_ref())
+            .filter(|entry| !matches!(entry.exact, Exact::Resident { .. }))
+            .map(|entry| entry.key.as_str())
+            .collect()
+    }
+
     /// Whether `key`'s exact copy, taking `bytes`, may start decoding: the key wants one ([`Residency::exact_wanted`])
     /// and the pinned and loading BC bytes plus every exact copy, held or decoding, plus `bytes` stay within the
     /// budget. Reserves `bytes` when it may.

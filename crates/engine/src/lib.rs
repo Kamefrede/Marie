@@ -499,6 +499,12 @@ pub trait Pictures {
     /// Marks the calls that follow, until the next call with `false`, as lookahead requests: the platform may
     /// refuse a new one that would exceed its byte budget, and pins the ones it takes until the next lookahead.
     fn look_ahead(&mut self, _on: bool) {}
+
+    /// Whether a picture on screen still waits for the exact copy that replaces its first one, so a load's black may
+    /// hold for it ([`save::LOAD_EXACT_MS`]). The default draws every picture exact from the start: none waits.
+    fn exact_pending(&mut self) -> bool {
+        false
+    }
 }
 
 /// Where a lookahead run stopped.
@@ -1271,6 +1277,8 @@ pub struct Engine<'a> {
     load_rises: Option<(Micros, Vec<Audio>)>,
     /// When a load's fade in from black starts: see [`save::LOAD_FADE_IN`].
     load_black: Option<Micros>,
+    /// The latest a load's black holds for exact copies: see [`save::LOAD_EXACT_MS`].
+    load_exact_until: Option<Micros>,
     /// A voice started since the last voice cut: a key wait's end has one to cut.
     voice_uncut: bool,
     /// The message window's look as `<msgframe>` and `<message>` last set it.
@@ -1998,6 +2006,7 @@ impl<'a> Engine<'a> {
             audio: Vec::new(),
             load_rises: None,
             load_black: None,
+            load_exact_until: None,
             voice_uncut: false,
             window: Window::default(),
             message_window: MessageWindow::default(),
@@ -4383,7 +4392,7 @@ impl<'a> Engine<'a> {
             let prompt = Content::Labels(yes_no.labels.clone());
             self.scene.layers.push(text_layer(prompt));
         }
-        if let Some((start, duration, from)) = self.black(time) {
+        if let Some((start, duration, from)) = self.black(time, pictures) {
             self.scene.layers.push(Layer {
                 content: Content::fill([0, 0, 0, 255]),
                 scale: [1.0; 2],
@@ -4404,9 +4413,21 @@ impl<'a> Engine<'a> {
 
     /// The black over everything at `time`: when it starts, how long it fades and from which opacity to the other end.
     /// End's yes and a quick load fade to black; a load's fade in from black ends it.
-    fn black(&mut self, time: Micros) -> Option<(Micros, Micros, f32)> {
+    fn black(
+        &mut self,
+        time: Micros,
+        pictures: &mut impl Pictures,
+    ) -> Option<(Micros, Micros, f32)> {
         // The fade in starts on a whole scene: a card slower than the hold keeps the black, as the PC's own loads do.
-        let earliest = if self.restoring > 0 { time } else { 0 };
+        // Before it begins it also waits for the restored pictures' exact copies, up to when the PC's began.
+        // The previous frame's time or a microsecond before it: a frame lasts 33,333 or 33,334 us.
+        let previous = time.saturating_sub(frame_time(1) + 1);
+        let before_fade = self.load_black.is_some_and(|start| previous <= start);
+        let exact = before_fade
+            && self.restoring == 0
+            && self.load_exact_until.is_some_and(|until| time < until)
+            && pictures.exact_pending();
+        let earliest = if self.restoring > 0 || exact { time } else { 0 };
         self.load_black = self
             .load_black
             .map(|start| start.max(earliest))

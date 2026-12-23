@@ -191,3 +191,22 @@ fn a_failed_decode_frees_its_reserved_bytes() {
         "the bytes are free again"
     );
 }
+
+#[test]
+fn a_shown_or_asked_picture_is_missing_its_exact_copy_until_it_is_swapped_in() {
+    let mut residency = Residency::new(10_000).with_exact(true);
+    load(&mut residency, "a", BC, 0);
+    load(&mut residency, "b", BC, 0);
+    load(&mut residency, "next", BC, 0);
+    residency.end_frame(0, [bc("a")]);
+    residency.begin_look_ahead();
+    assert!(residency.admit_ahead("next", BC));
+    assert_eq!(residency.exact_missing_on_screen(), ["a"]);
+    residency.ask("b");
+    assert_eq!(residency.exact_missing_on_screen(), ["a", "b"]);
+    assert!(residency.admit_exact("a", EXACT));
+    assert_eq!(residency.exact_missing_on_screen(), ["a", "b"]);
+    assert!(residency.exact_ready("a", EXACT, vec![exact("a")]));
+    make_exact(&mut residency, "b");
+    assert_eq!(residency.exact_missing_on_screen(), [] as [&str; 0]);
+}
