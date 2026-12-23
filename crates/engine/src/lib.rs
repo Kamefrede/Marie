@@ -114,6 +114,19 @@ pub fn place_svg_image(scale: f32, offset: [f32; 2]) -> ([f32; 2], [f32; 2]) {
     )
 }
 
+/// How much a picture SVG's `<image>` box of `size` stretches a picture `texels` wide and tall, per axis.
+///
+/// The PC draws the whole picture into the box, whatever its own size: data4's 1600x1200 DZI under a 1600x906 box
+/// fills the box's 906 rows, its texture coordinates 0 to 1 (pages-14, PC run of `ma_11_12_m`). Without a box the
+/// picture keeps its own size.
+#[must_use]
+pub fn image_box_scale(size: Option<[f32; 2]>, texels: [u32; 2]) -> [f32; 2] {
+    let Some(size) = size else {
+        return [1.0; 2];
+    };
+    [0, 1].map(|axis| size[axis] / to_f32(u64::from(texels[axis])))
+}
+
 /// Where a movie `width` by `height` goes on the display, as `(scale, offset)`.
 ///
 /// Fit to the display's width and centred in the picture area (movies-gate-2 measured a 1024x600 movie centred).

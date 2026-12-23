@@ -32,3 +32,35 @@ fn a_half_size_root_still_lays_its_image_out_in_the_page() {
         offset[1]
     );
 }
+
+/// pages-14: the PC draws a 1600x1200 picture under a 1600x906 `<image>` box into the box's rows (PC run of
+/// `ma_11_12_m`: texture coordinates 0 to 1 over the box's 906 rows), not 1200 rows below its top.
+#[test]
+fn a_picture_taller_than_its_box_is_squeezed_into_the_box() {
+    let svg = "<svg width='400' height='300'><g transform='scale(0.5) translate(0 0)'>\
+        <image x='0' y='144' width='1600' height='906' xlink:href='./a.dzi'/></g></svg>";
+    let Some(Picture::Image {
+        scale,
+        offset,
+        size,
+        ..
+    }) = svg::picture(svg.as_bytes(), Transform::IDENTITY)
+    else {
+        panic!("a picture SVG with one image");
+    };
+    let texels: [u16; 2] = [1600, 1200];
+    let (page_scale, _) = engine::place_svg_image(scale, offset);
+    let stretch = engine::image_box_scale(size, texels.map(u32::from));
+    let drawn = [0, 1].map(|axis| page_scale[axis] * stretch[axis] * f32::from(texels[axis]));
+    assert!(
+        (drawn[0] - 960.0).abs() < 1e-3,
+        "{} px wide against the display's 960",
+        drawn[0]
+    );
+    let box_height = 906.0 * 0.6;
+    assert!(
+        (drawn[1] - box_height).abs() < 1e-3,
+        "{} px tall against the box's {box_height}",
+        drawn[1]
+    );
+}

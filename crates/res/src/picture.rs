@@ -116,6 +116,7 @@ mod tests {
                 href: "./a.dzi",
                 scale: 0.5,
                 offset: [0.0, 24.0],
+                size: Some([1600.0, 1200.0]),
             })
         );
         assert_eq!(

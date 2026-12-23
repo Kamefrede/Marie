@@ -1062,19 +1062,20 @@ mod vita {
             };
             let shape = svg::picture(&bytes, framing)
                 .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
-            let (canvas, href, placement) = match shape {
+            let (canvas, href, placement, size) = match shape {
                 svg::Picture::Fill(fill) => return Ok(Decoded::Fill(fill)),
                 svg::Picture::Image {
                     canvas,
                     href,
                     scale,
                     offset,
-                } => (canvas, href, (scale, offset)),
+                    size,
+                } => (canvas, href, (scale, offset), size),
             };
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
             let (inflated, width, height) = self.dzi_level(&image, pack)?;
-            let placement = if unit {
+            let (scale, offset) = if unit {
                 let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
                 (
                     [unit_x * placement.0, unit_y * placement.0],
@@ -1083,7 +1084,12 @@ mod vita {
             } else {
                 engine::place_svg_image(placement.0, placement.1)
             };
-            Ok(placed(inflated, [width, height], placement))
+            let stretch = engine::image_box_scale(size, [width, height]);
+            Ok(placed(
+                inflated,
+                [width, height],
+                ([scale[0] * stretch[0], scale[1] * stretch[1]], offset),
+            ))
         }
 
         /// A story SVG's image `path` in the unit square: its stem through `.svg`, `.png` then `.dzi`, as the

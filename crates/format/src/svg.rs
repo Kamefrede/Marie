@@ -10,12 +10,13 @@ pub enum Picture<'a> {
     /// The first `<rect>`'s fill, opaque.
     Fill([u8; 4]),
     /// One `<image>` on a `canvas`-sized page, scaled evenly by `scale` then moved by `offset` (its own `x`/`y`
-    /// folded in).
+    /// folded in). `size` is the image's own `width` and `height`, when it has both: the box its picture fills.
     Image {
         canvas: [f32; 2],
         href: &'a str,
         scale: f32,
         offset: [f32; 2],
+        size: Option<[f32; 2]>,
     },
 }
 
@@ -53,6 +54,10 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
     };
     let at = |name| attribute(image, name).map_or(Some(0.0), |value| value.parse::<f32>().ok());
     let position = [at("x")?, at("y")?];
+    let size = match (attribute(image, "width"), attribute(image, "height")) {
+        (Some(width), Some(height)) => Some([width.parse().ok()?, height.parse().ok()?]),
+        _ => None,
+    };
     let [scale, scale_y] = [0, 1].map(|axis| group.scale[axis] * framing.scale[axis]);
     if (scale - scale_y).abs() > f32::EPSILON {
         return None;
@@ -66,6 +71,7 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
         href: attribute(image, "xlink:href")?,
         scale,
         offset,
+        size,
     })
 }
 
@@ -212,6 +218,7 @@ mod tests {
                 href: "./p.dzi",
                 scale: 0.5,
                 offset: [3.0, 3.0],
+                size: Some([1600.0, 1200.0]),
             })
         );
     }
@@ -232,6 +239,7 @@ mod tests {
                 href: "./p.dzi",
                 scale: 1.0,
                 offset: [4.0, 30.0],
+                size: None,
             })
         );
     }

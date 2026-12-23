@@ -605,7 +605,7 @@ fn decode_svg_in(
     };
     let shape = svg::picture(&bytes, framing)
         .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
-    let (canvas, href, placement) = match shape {
+    let (canvas, href, placement, size) = match shape {
         svg::Picture::Fill(fill) => {
             return Ok(Decoded {
                 fill: Some(fill),
@@ -621,11 +621,13 @@ fn decode_svg_in(
             href,
             scale,
             offset,
-        } => (canvas, href, (scale, offset)),
+            size,
+        } => (canvas, href, (scale, offset), size),
     };
     let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
-    let (tiles, vita_bytes, _, _) = decode_dzi_blurred(vfs, packs, dzis, &image, blur, rgba)?;
+    let (tiles, vita_bytes, width, height) =
+        decode_dzi_blurred(vfs, packs, dzis, &image, blur, rgba)?;
     let (scale, offset) = if unit {
         let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
         (
@@ -635,12 +637,13 @@ fn decode_svg_in(
     } else {
         engine::place_svg_image(placement.0, placement.1)
     };
+    let stretch = engine::image_box_scale(size, [width, height]);
     Ok(Decoded {
         fill: None,
         movie: None,
         vita_bytes,
         tiles,
-        scale,
+        scale: [scale[0] * stretch[0], scale[1] * stretch[1]],
         offset,
     })
 }
