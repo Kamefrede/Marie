@@ -1,5 +1,5 @@
-//! `tools engine-sweep <data-dir> <out.txt>`, with each run's ending in `<out>.runs.tsv`: runs marie's engine itself, headless, from every named label of the
-//! script, and counts what goes wrong. Labels, kinds, counts, ids, hashes and frame numbers only, never game text.
+//! `tools engine-sweep <data-dir> <out.txt>`: runs marie's engine itself, headless, from every named label of the
+//! script, and counts what goes wrong; each run's ending goes to `<out>.runs.tsv`. Labels, kinds, counts, ids, hashes and frame numbers only, never game text.
 //!
 //! Each label runs in its own [`Engine`] as `marie --play --label <label>` does, with the route-clear flag `g_ex` set,
 //! `SkipMode` `all`, `SkipSpeedHigh` and the skip held, until the code crosses into another label, the script ends, a
