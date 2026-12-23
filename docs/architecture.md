@@ -72,7 +72,7 @@ glyph   <- art-bench (the atlas fill in scene's platforms later)
 
 `trace` has no dependencies, so the eboot never links `serde_json`. Only `tools` reads traces.
 
-The **installer** is `install`. It runs on the player's PC, inside the desktop build, and writes the Vita install
+The **installer** is `install`. It runs on the player's PC, in a program of its own, and writes the Vita install
 folder. Today it converts pictures to BC + LZ4 packs ([picture-pack](../research/picture-pack.md)). The movie conversion
 to H.264 (§2.2) and any audio conversion join it later.
 
