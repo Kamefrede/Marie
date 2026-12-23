@@ -45,8 +45,8 @@ pub struct Picture {
     pub turn: u8,
     /// Stage 0's `D3DSAMP_MAGFILTER`, `MINFILTER`, `MIPFILTER`.
     pub sampling: [u32; 3],
-    /// `D3DRS_BLENDOP`, `D3DRS_ALPHATESTENABLE`, `D3DRS_COLORWRITEENABLE`.
-    pub states: [u32; 3],
+    /// `D3DRS_BLENDOP`, `D3DRS_ALPHATESTENABLE`, `D3DRS_COLORWRITEENABLE`, `D3DRS_ALPHAREF`, `D3DRS_ALPHAFUNC`.
+    pub states: [u32; 5],
 }
 
 /// One line of glyphs: a new line starts at a glyph wholly below or above the line so far.
@@ -179,9 +179,9 @@ impl Fold {
                     |[left, top, right, bottom]| format!("[{left},{top},{right},{bottom}]"),
                 );
                 let [mag, min, mip] = picture.sampling;
-                let [op, test, write] = picture.states;
+                let [op, test, write, reference, function] = picture.states;
                 format!(
-                    "[\"{:016x}\",{left},{top},{right},{bottom},{},{},{},{},\"{:06x}\",{uv},{},[{mag},{min},{mip}],[{op},{test},{write}]]",
+                    "[\"{:016x}\",{left},{top},{right},{bottom},{},{},{},{},\"{:06x}\",{uv},{},[{mag},{min},{mip}],[{op},{test},{write},{reference},{function}]]",
                     picture.file,
                     picture.alpha,
                     picture.factor,
@@ -245,7 +245,7 @@ impl Fold {
                     uv: None,
                     turn: 0,
                     sampling: [0; 3],
-                    states: [0; 3],
+                    states: [0; 5],
                     ..picture.clone()
                 })
                 .collect()
@@ -406,7 +406,7 @@ pub struct Look {
     /// Stage 0's texture level 0 width and height; `None` without a texture.
     pub size: Option<[u32; 2]>,
     pub sampling: [u32; 3],
-    pub states: [u32; 3],
+    pub states: [u32; 5],
 }
 
 fn texel_box(uvs: &[[f32; 2]], size: Option<[u32; 2]>) -> Option<[i64; 4]> {
@@ -601,12 +601,12 @@ mod tests {
             uv: Some([0, 0, 512, 256]),
             turn: 2,
             sampling: [2, 2, 0],
-            states: [1, 0, 15],
+            states: [1, 0, 15, 0, 8],
         };
         let mut fold = Fold::default();
         fold.pictures.push(picture);
         assert!(fold.json().contains(
-            "[\"0000000000000001\",0,0,2,2,255,255,5,6,\"ffffff\",[0,0,512,256],2,[2,2,0],[1,0,15]]"
+            "[\"0000000000000001\",0,0,2,2,255,255,5,6,\"ffffff\",[0,0,512,256],2,[2,2,0],[1,0,15,0,8]]"
         ));
         let mut turned = fold.clone();
         turned.pictures[0].turn = 0;

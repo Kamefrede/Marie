@@ -43,11 +43,11 @@ struct Picture {
     /// The vertex RGB, `rrggbb`; `None` in records before moving-9.
     tint: Option<String>,
     /// From moving-10 on, `None` before and where a side does not know it: the texture part shown in texels to
-    /// 1/256, the turn and mirror (0 upright), stage 0's sampling and the blend op, alpha test and colour write.
+    /// 1/256, the turn and mirror (0 upright), stage 0's sampling and the blend op, alpha test, colour write, alpha reference and alpha function.
     uv: Option<[i64; 4]>,
     turn: Option<i64>,
     sampling: Option<[i64; 3]>,
-    states: Option<[i64; 3]>,
+    states: Option<[i64; 5]>,
 }
 
 /// One line of glyphs: its rects' hash, its box and its glyph count.
@@ -588,7 +588,7 @@ mod tests {
         let new = PAGE
             .replace(
                 "255,5,6]",
-                r#"255,5,6,"ffffff",[0,0,2560,1280],0,[2,2,0],[1,0,15]]"#,
+                r#"255,5,6,"ffffff",[0,0,2560,1280],0,[2,2,0],[1,0,15,0,8]]"#,
             )
             .replace(
                 r#""glyph_hash":"0""#,
@@ -604,7 +604,7 @@ mod tests {
         let ours = new
             .replace("[0,0,2560,1280],0,", "[0,0,2560,768],2,")
             .replace("[2,2,0]", "[1,1,0]")
-            .replace("[1,0,15]", "[1,1,15]")
+            .replace("[1,0,15,0,8]", "[1,1,15,0,8]")
             .replace(r#"["a",10"#, r#"["b",10"#)
             .replace("[[1,0,0,512,512]]", "[[4,0,0,1024,512]]");
         let found = report(&pc, &parse(&ours));

@@ -252,9 +252,9 @@ fn picture_json(picture: &PagePicture) -> String {
             format!("[{left},{top},{right},{bottom}]")
         },
     );
-    // Marie has no alpha test and writes every colour channel; its sampling is the backend's, not the list's.
+    // Marie has no alpha test (D3D's off, reference 0, `ALWAYS`) and writes every colour channel; its sampling is the backend's, not the list's.
     format!(
-        "[\"{:016x}\",{left},{top},{right},{bottom},{},255,{},{},\"{:06x}\",{uv},{},null,[{},0,15]]",
+        "[\"{:016x}\",{left},{top},{right},{bottom},{},255,{},{},\"{:06x}\",{uv},{},null,[{},0,15,0,8]]",
         picture_hash(file),
         picture.fill >> 24,
         picture.blend[1],
@@ -349,7 +349,7 @@ mod tests {
                     null,
                     0,
                     null,
-                    [1, 0, 15]
+                    [1, 0, 15, 0, 8]
                 ])
             );
             assert_eq!(

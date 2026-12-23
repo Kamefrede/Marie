@@ -50,9 +50,11 @@ const RESOURCE_GET_TYPE_SLOT: usize = 10;
 const D3DRTYPE_TEXTURE: u32 = 3;
 /// `IDirect3DTexture9::GetLevelDesc`.
 const TEXTURE_GET_LEVEL_DESC_SLOT: usize = 17;
-/// `D3DRS_ALPHATESTENABLE`, `D3DRS_COLORWRITEENABLE`.
+/// `D3DRS_ALPHATESTENABLE`, `D3DRS_COLORWRITEENABLE`, `D3DRS_ALPHAREF`, `D3DRS_ALPHAFUNC`.
 const ALPHA_TEST_ENABLE: u32 = 15;
 const COLOR_WRITE_ENABLE: u32 = 168;
+const ALPHA_REF: u32 = 24;
+const ALPHA_FUNC: u32 = 25;
 const DRAW_PRIMITIVE_SLOT: usize = 81;
 const DRAW_INDEXED_PRIMITIVE_SLOT: usize = 82;
 const DRAW_PRIMITIVE_UP_SLOT: usize = 83;
@@ -611,8 +613,14 @@ fn page_picture(device: *mut c_void, data: *const u8, stride: u32, count: u32) {
         get_sampler(device, 0, state, &raw mut value);
         value
     });
-    let states = [BLEND_STATES[3], ALPHA_TEST_ENABLE, COLOR_WRITE_ENABLE]
-        .map(|state| render_state(device, state));
+    let states = [
+        BLEND_STATES[3],
+        ALPHA_TEST_ENABLE,
+        COLOR_WRITE_ENABLE,
+        ALPHA_REF,
+        ALPHA_FUNC,
+    ]
+    .map(|state| render_state(device, state));
     let look = page::Look {
         target: target_texture(device),
         uvs,

@@ -391,8 +391,8 @@ Added since (moving-9, moving-10; `tools page-diff` judges each where both sides
 the vertex RGB (field 10), glyph fill and edge counts, the clear; and from moving-10 per picture the texture part in
 the picture's texels to 1/256 (field 11; ours only where its list names the picture grid, a DZI picture), the turn
 (field 12: 4 a quarter turn, +2 screen `x` against the texture, +1 `y`), stage 0's mag, min and mip filter (field 13,
-the PC only: ours' sampling is the backend's, not in the list) and the blend op, alpha test and colour write (field
-14; ours 0 and 15 by construction); per page `glyph_lines` (per line, a new one at a glyph wholly above or below the
+the PC only: ours' sampling is the backend's, not in the list) and the blend op, alpha test, colour write, alpha
+reference and function (field 14; ours 0, 15, 0 and `ALWAYS` by construction); per page `glyph_lines` (per line, a new one at a glyph wholly above or below the
 line so far: its rects' hash, box and count) and `captures` (per render-target texture drawn into, in first-draw
 order: draw count and box; the PC's draws there no longer count as page pictures). Draw counts differ by unit (ours
 tiles), so only the targets and boxes compare. Still not held: the scissor, the glyph face, the order across kinds.
