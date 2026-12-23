@@ -5,6 +5,8 @@
 //! the same way. Events: `ds_buffer` (flags, size, format), `ds_volume` (every `SetVolume`), `ds_play`, `ds_stop`,
 //! `ds_position`, and `ds_unlock` (bytes written, peak and sum of squares of the 16-bit samples). Each buffer's written
 //! bytes go to `dsound/<id>.raw` next to the exe, at most `DUMP_BYTES` per buffer, in write order.
+//! `MARIE_RECORDER_DSOUND_FROM_MS=<ms>` holds back the dumps and `ds_unlock` events until `<ms>` of wall time after
+//! the proxy loads, and lifts the dump cap: a long track's end is dumped after minutes of play, nothing before it.
 #![allow(unsafe_code)]
 
 use core::ffi::c_void;
@@ -14,6 +16,7 @@ use std::fs::File;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::{clock, iat, reveal, trace};
 
@@ -57,12 +60,34 @@ struct Buffers {
 
 static BUFFERS: Mutex<Option<Buffers>> = Mutex::new(None);
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+static FROM: OnceLock<Option<(Instant, Duration)>> = OnceLock::new();
+
+fn writes_logged() -> bool {
+    FROM.get()
+        .copied()
+        .flatten()
+        .is_none_or(|(loaded, from)| loaded.elapsed() >= from)
+}
+
+fn dump_cap() -> u64 {
+    match FROM.get() {
+        Some(Some(_)) => u64::MAX,
+        _ => DUMP_BYTES,
+    }
+}
 
 /// Runs in `DllMain`, before the exe makes any `DirectSound` call.
 pub fn attach(exe: &std::path::Path) {
     let folder = exe.with_file_name("dsound");
     let made = std::fs::create_dir_all(&folder).is_ok();
     FOLDER.get_or_init(|| folder);
+    FROM.get_or_init(|| {
+        let from = std::env::var("MARIE_RECORDER_DSOUND_FROM_MS")
+            .ok()?
+            .parse()
+            .ok()?;
+        Some((Instant::now(), Duration::from_millis(from)))
+    });
     let previous = iat::patch_slot(CREATE_RVA, create_hook as Create as usize);
     if let Some(previous) = previous {
         // SAFETY: the slot held the loader-bound `DirectSoundCreate`.
@@ -350,7 +375,7 @@ fn dump(this: usize, id: u32, parts: [&[u8]; 2]) {
             }
         };
         for part in parts {
-            let room = usize::try_from(DUMP_BYTES.saturating_sub(*written)).unwrap_or(0);
+            let room = usize::try_from(dump_cap().saturating_sub(*written)).unwrap_or(0);
             let take = &part[..part.len().min(room)];
             if file.write_all(take).is_ok() {
                 *written += take.len() as u64;
@@ -375,6 +400,9 @@ extern "system" fn unlock_hook(
         // SAFETY: the locked region the exe just wrote, still mapped until the original Unlock below.
         unsafe { core::slice::from_raw_parts(pointer, bytes as usize) }
     };
+    if !writes_logged() {
+        return original(this, first, first_bytes, second, second_bytes);
+    }
     let parts = [part(first, first_bytes), part(second, second_bytes)];
     let (peak_a, squares_a) = level(parts[0]);
     let (peak_b, squares_b) = level(parts[1]);
