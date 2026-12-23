@@ -466,3 +466,29 @@ fn a_movie_ends_a_high_skip_run() {
     );
     assert!(engine.skip.on);
 }
+
+/// A skip started while the page's voice sounds fades it out over 300 ms, as a click does under `VoiceCut`: on the PC
+/// Ctrl held 418 ms into a voice set it to play 100 -> 0 over 300 ms 43 ms on, with the first skipped wait (leftovers-7
+/// run h3, `ke_12_ke_12m`, `SkipSpeedHigh` on).
+#[test]
+fn a_skip_started_on_a_sounding_voice_fades_it_over_300_ms() {
+    let exec = voiced_exec();
+    for high in ["TRUE", "FALSE"] {
+        let mut engine = boot(&exec, high, "all", None);
+        assert!(
+            engine
+                .audio
+                .iter()
+                .any(|audio| matches!(audio, Audio::Voice { .. })),
+            "message 0's voice sounds"
+        );
+        engine.audio.clear();
+        turns(&mut engine, 1);
+        assert_eq!(
+            engine.audio.first(),
+            Some(&Audio::VoiceStop { ms: 300 }),
+            "{high}: {:?}",
+            engine.audio
+        );
+    }
+}
