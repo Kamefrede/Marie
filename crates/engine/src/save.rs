@@ -14,6 +14,9 @@ use crate::{Audio, Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 /// rises from silence over 1,000 ms, and the play call (`0x6277d0`) fades what the channel played over 300 ms.
 const LOAD_RISE_MS: u32 = 1000;
 const EFFECT_CUT_MS: u32 = 300;
+/// The PC's pre-load fades the `<se>` channel out over 1,000 ms (`0x626d80`): a looping effect playing at the load
+/// fades that long under the saved one's rise (leftovers-32 r1: -360 to silence in about 1,000 ms from `loadgame`).
+const LOAD_EFFECT_OUT_MS: u32 = 1000;
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
@@ -188,6 +191,19 @@ fn fold_layer(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Optio
             Some(snapped)
         }
     }
+}
+
+/// The `<se>` channel over a load. The PC's load stops it at once unless it restarts a looping effect (`0x626d50`);
+/// a restarted one rises while the one playing fades over the pre-load's [`LOAD_EFFECT_OUT_MS`].
+fn load_effect(scene: &mut [(Command, Micros)]) -> Option<Audio> {
+    let mut restarts = false;
+    for (kept, _) in scene {
+        if let Command::Se { cut_ms, .. } = kept {
+            *cut_ms = LOAD_EFFECT_OUT_MS;
+            restarts = true;
+        }
+    }
+    (!restarts).then_some(Audio::SeStop { ms: 0 })
 }
 
 /// Drops the standing effect and returns `command` to stand in its place when it is a looping effect, as the load
@@ -536,15 +552,8 @@ impl Engine<'_> {
         self.reveal_start = frame_time(self.frame);
         self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;
-        // The PC's load stops the `<se>` channel at once unless it restarts a looping effect (`0x626d50`).
-        if !save
-            .scene
-            .iter()
-            .any(|(kept, _)| matches!(kept, Command::Se { .. }))
-        {
-            self.audio.push(Audio::SeStop { ms: 0 });
-        }
         let mut scene = save.scene;
+        self.audio.extend(load_effect(&mut scene));
         // The PC's load restarts the saved track at play volume 100, rising from silence (`0x627070`).
         let now = frame_time(self.frame);
         scene.retain(|(kept, _)| {

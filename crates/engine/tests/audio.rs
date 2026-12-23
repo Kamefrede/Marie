@@ -528,7 +528,7 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
 /// the PC (`0x64d6a0`, `0x626d50`, `0x6264c0`): 143 plays its effect by number on the `<se>` channel, looping while
 /// 182's loop word is set and fading the effect before it over 300 ms; 182(0) stops it at once; `<se loop='true'>`
 /// loops too, cutting the one before. A save there keeps the looping effect, and a load plays it again rising over
-/// 1,000 ms (`0x627070`).
+/// 1,000 ms (`0x627070`) while the effect playing fades over the pre-load's 1,000 ms (leftovers-32 r1).
 #[test]
 fn messages_182_and_143_and_se_loop_play_a_looping_effect_a_load_restarts() {
     let exec = exec_with("<se src='s1' loop='true'>", "");
@@ -579,7 +579,7 @@ fn messages_182_and_143_and_se_loop_play_a_looping_effect_a_load_restarts() {
         .step(&mut Sounds::default(), &mut NoPictures)
         .unwrap();
     assert!(
-        loaded.audio.contains(&effect("s1", true, 300, 1_000)),
+        loaded.audio.contains(&effect("s1", true, 1_000, 1_000)),
         "{:?}",
         loaded.audio
     );
