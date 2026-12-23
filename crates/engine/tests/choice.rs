@@ -409,3 +409,38 @@ fn a_choice_drops_keys_until_its_options_are_drawn() {
     engine.input(Input::Confirm, &mut Log::default()).unwrap();
     assert_eq!(engine.choice(), None, "keys pick once the options show");
 }
+
+/// The PC draws the options faded 17-33 ms after the press, on the pass that plays the select sound (main-1 choice2).
+/// A press reaches ours half a frame old on average, so the pick's frame draws the fade one PC pass in: alpha
+/// `1 - out_expo((1/60) / 0.5)`, about 0.794, and the next frame 33 ms further on.
+#[test]
+fn the_picks_frame_draws_the_answer_fade_one_pc_pass_in() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..20 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+    }
+    let shown = engine.choice_screen.labels[0].opacity;
+    assert!(
+        (shown - 1.0).abs() < 1e-3,
+        "the options have faded in: {shown}"
+    );
+    engine.answer(1, &mut Log::default()).unwrap();
+    let mut drawn = Vec::new();
+    for _ in 0..2 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+        drawn.push(engine.choice_screen.labels[0].opacity);
+    }
+    let out_expo = |seconds: f32| 1.0 - (-10.0 * seconds / 0.5).exp2();
+    for (at, (got, seconds)) in drawn
+        .iter()
+        .zip([1.0 / 60.0, 1.0 / 60.0 + 1.0 / 30.0])
+        .enumerate()
+    {
+        let want = 1.0 - out_expo(seconds);
+        assert!(
+            (got - want).abs() < 1e-3,
+            "frame {at} after the pick: {got} vs {want}"
+        );
+    }
+}

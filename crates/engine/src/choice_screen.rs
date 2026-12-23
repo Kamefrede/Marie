@@ -24,6 +24,9 @@ const FADE_SECONDS: f32 = 0.5;
 /// `System_GetResult` runs only after the pass 676 ms in).
 const ANSWER_FADE_FRAMES: u64 = 15;
 
+/// One pass of the PC's 60 Hz loop.
+const PC_PASS_SECONDS: f32 = 1.0 / 60.0;
+
 /// [`crate::frame_time`]'s rate.
 const FPS: f32 = 30.0;
 
@@ -201,10 +204,12 @@ impl ChoiceScreen {
         (frame < at + ANSWER_FADE_FRAMES).then(|| (texts.clone(), *picked))
     }
 
-    /// The options' alpha factor on `frame` from the answer's fade out, 1 before any answer.
+    /// The options' alpha factor on `frame` from the answer's fade out, 1 before any answer. The fade runs from one PC
+    /// pass before the pick's frame, which draws its first step: the PC draws it 17-33 ms after the press, and a press
+    /// reaches ours half a frame old on average (main-1, main-2).
     fn fade_out(&self, frame: u64) -> f32 {
         self.answered.as_ref().map_or(1.0, |&(_, _, at)| {
-            let seconds = to_f32(frame.saturating_sub(at)) / FPS;
+            let seconds = to_f32(frame.saturating_sub(at)) / FPS + PC_PASS_SECONDS;
             1.0 - fade_in(seconds)
         })
     }
@@ -270,11 +275,13 @@ mod tests {
         // PC frame 4481: every option window at 0.7576, 20 ms into the fade.
         let pc = 1.0 - fade_in(0.020);
         assert!((pc - 0.7576).abs() < 1e-3, "{pc}");
+        let first = 1.0 - fade_in(1.0 / 60.0);
         assert!(
-            (screen.fade_out(100) - 1.0).abs() < f32::EPSILON,
-            "the pick's frame draws whole"
+            (screen.fade_out(100) - first).abs() < 1e-6,
+            "the pick's frame draws the fade one PC pass in: {}",
+            screen.fade_out(100)
         );
-        assert!(screen.fade_out(101) < 0.65, "{}", screen.fade_out(101));
+        assert!(screen.fade_out(101) < 0.6, "{}", screen.fade_out(101));
         assert!(screen.closing(114).is_some());
         assert_eq!(screen.closing(115), None, "the fade ends 0.5 s on");
     }
