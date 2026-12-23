@@ -8,8 +8,12 @@
 //! A benchmark run is one whose `ux0:data/marie-bench/` holds a file `bench`: it reads that folder instead, with the
 //! control files below, ends after 3,000 frames unless `frames.txt` says otherwise, and writes its logs to `out/`.
 //!
+//! Before the engine starts, the folder is checked: all four archives, `install/manifest.sha256` and every file it lists
+//! (an existence check each). A missing file shows the system's message box, naming it and where it comes from, and
+//! the run ends when the player closes it.
+//!
 //! It reads `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
-//! copy's `data1.dat`-`data3.dat` under it when all three are there), and the picture packs
+//! copy's `data1.dat`-`data3.dat` under it), and the picture packs
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
 //! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
@@ -59,8 +63,9 @@ mod vita {
     use format::tf::Transform;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
-        Archives, Buttons, Controls, Keyboard, Movie, Renderer, Sample, TexelFormat, TextureMemory,
-        VideoFrame, exit_process, free_memory, log, place_current_thread, process_time_us, site,
+        Archives, Buttons, Controls, Keyboard, Message, Movie, Renderer, Sample, TexelFormat,
+        TextureMemory, VideoFrame, exit_process, free_memory, log, place_current_thread,
+        process_time_us, site,
     };
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
@@ -1610,30 +1615,107 @@ mod vita {
         }
     }
 
-    /// data4, with whichever of the PC copy's `data1`-`data3` are present under it, merged as the PC merges them (a
-    /// later archive's file overrides an earlier one). Pictures and sound share the one index: some story pictures
-    /// (`blood/N`) sit only in `data1`-`data3`, and sound only there; a second index of `data1` and `data2` for
-    /// sound alone did not fit the 48 MiB heap.
+    const STEAM: &str = "Copy it again from the game's folder in Steam.";
+    const PATCH: &str = "Copy it again from the English 18+ patch.";
+    const CONVERTER: &str = "Run the converter again and copy its output.";
+
+    /// The archives the game needs, in mount order, each with its key and where a player gets it.
+    const ARCHIVES: [(&str, RotateKey, &str); 4] = [
+        ("data1.dat", RotateKey::AMANTES_AMENTES, STEAM),
+        ("data2.dat", RotateKey::AMANTES_AMENTES, STEAM),
+        ("data3.dat", RotateKey::AMANTES_AMENTES, STEAM),
+        ("data4.dat", RotateKey::ACTA_EST_FABULA, PATCH),
+    ];
+    /// The converter's list of what it wrote under `install/`, a `sha256sum` line per file.
+    const INSTALL_MANIFEST: &str = "install/manifest.sha256";
+
+    /// Checks the folder before the engine starts: every archive, the install's manifest and every file it lists.
+    /// The error is a message for the player: which file, where, and where it comes from.
+    fn check_folder() -> Result<(), String> {
+        let dir = dir();
+        let missing = |file: &str, from: &str| format!("{file} is missing from {dir}.\n{from}");
+        for (file, _, from) in ARCHIVES {
+            if fs::metadata(format!("{dir}/{file}")).is_err() {
+                return Err(missing(file, from));
+            }
+        }
+        let started = process_time_us();
+        let manifest = fs::read_to_string(format!("{dir}/{INSTALL_MANIFEST}"))
+            .map_err(|_| missing(INSTALL_MANIFEST, CONVERTER))?;
+        let listed = manifest
+            .lines()
+            .filter_map(|line| line.split_once("  "))
+            .map(|(_, path)| path);
+        let mut files = 0_usize;
+        for path in listed {
+            if fs::metadata(format!("{dir}/install/{path}")).is_err() {
+                return Err(format!(
+                    "{dir}/install is incomplete.\n{CONVERTER}\nMissing: {path}"
+                ));
+            }
+            files += 1;
+        }
+        log(&format!(
+            "marie: install check: {files} files in {} us",
+            process_time_us() - started
+        ));
+        Ok(())
+    }
+
+    /// The four archives, merged as the PC merges them (a later archive's file overrides an earlier one). Pictures and
+    /// sound share the one index: some story pictures (`blood/N`) sit only in `data1`-`data3`, and sound only there; a
+    /// second index of `data1` and `data2` for sound alone did not fit the 48 MiB heap.
     fn mount_archives() -> Result<Vfs<Archives>, String> {
-        let mut paths: Vec<String> = (1..=3)
-            .map(|n| format!("{}/data{n}.dat", dir()))
-            .filter(|path| fs::metadata(path).is_ok())
-            .collect();
-        let mut keys = vec![RotateKey::AMANTES_AMENTES; paths.len()];
-        paths.push(format!("{}/data4.dat", dir()));
-        keys.push(RotateKey::ACTA_EST_FABULA);
-        log(&format!("marie: mounts {} archives", paths.len()));
-        let archives = Archives::open(&paths).map_err(|error| error.to_string())?;
-        Vfs::mount(archives, keys)
+        let dir = dir();
+        let paths = ARCHIVES.map(|(file, _, _)| format!("{dir}/{file}"));
+        let keys = ARCHIVES.map(|(_, key, _)| key).to_vec();
+        let unreadable = |error: &dyn std::fmt::Display| {
+            format!(
+                "The archives in {dir} cannot be read ({error}).\nCopy data1.dat-data4.dat again."
+            )
+        };
+        let archives = Archives::open(&paths).map_err(|error| unreadable(&error))?;
+        Vfs::mount(archives, keys).map_err(|error| unreadable(&error))
+    }
+
+    /// Shows `text` in the system's message box over a black frame until the player closes it.
+    fn tell(renderer: &mut Renderer, text: &str) {
+        let black = gfx::DrawList {
+            passes: vec![gfx::Pass {
+                target: Target::Display,
+                clear: [0, 0, 0, 255],
+                quads: Vec::new(),
+            }],
+        };
+        let shown = Message::open(text)
+            .map_err(|error| format!("{error:?}"))
+            .and_then(|mut message| {
+                renderer.set_dialog(true);
+                let closed = loop {
+                    if let Err(error) = renderer.submit(&black) {
+                        break Err(format!("{error:?}"));
+                    }
+                    match message.poll() {
+                        Ok(false) => {}
+                        Ok(true) => break Ok(()),
+                        Err(error) => break Err(format!("{error:?}")),
+                    }
+                };
+                renderer.set_dialog(false);
+                closed
+            });
+        if let Err(error) = shown {
+            log(&format!("marie: message box: {error}"));
+        }
     }
 
     /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
     /// frame thread's loader, the white texture and data4.
-    fn new_loader() -> Result<(Loader, TextureId, Arc<Vfs<Archives>>), String> {
-        site(c"archive index");
-        let vfs = Arc::new(mount_archives()?);
-        site(c"renderer");
-        let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
+    fn new_loader(
+        mut renderer: Renderer,
+        vfs: Vfs<Archives>,
+    ) -> Result<(Loader, TextureId, Arc<Vfs<Archives>>), String> {
+        let vfs = Arc::new(vfs);
         let white = renderer
             .upload(1, 1, &[255; 4])
             .map_err(|error| error.to_string())?;
@@ -2454,7 +2536,17 @@ mod vita {
     fn run(spool: &mut Option<Spool>) -> Result<String, String> {
         prepare()?;
         let mut memory = memory_csv(spool)?;
-        let (mut loader, white, vfs) = new_loader()?;
+        site(c"renderer");
+        let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
+        site(c"archive index");
+        let vfs = match check_folder().and_then(|()| mount_archives()) {
+            Ok(vfs) => vfs,
+            Err(problem) => {
+                tell(&mut renderer, &problem);
+                return Err(problem);
+            }
+        };
+        let (mut loader, white, vfs) = new_loader(renderer, vfs)?;
         let exec = load_exec(&vfs)?;
         site(c"trace and text");
         let (mut writer, mut times) = (trace_writer(spool, &exec)?, frames_csv(spool)?);
