@@ -4126,11 +4126,16 @@ impl<'a> Engine<'a> {
     /// the plate's easeOutExpo, then `text_page` with `text_fade` 1, no re-reveal). Compare mode's key wait resumes
     /// after it, as after a reveal.
     fn show_restored(&mut self, time: Micros) {
-        // A save is taken at a key wait, after the `_ms_out` that showed the window.
-        self.window.hidden = false;
-        let shown = self.message_window.show(true, time, false);
-        // The restore's show is no script's: the unbroken run traced its own show before the save.
-        self.traced_fade = (self.message_window.fade_start(), true);
+        // The PC's save holds the window's shown flag (`0x7bd63c`, written by `0x65ff47`): a window hidden at the
+        // save stays hidden.
+        let shown = if self.window.hidden {
+            time
+        } else {
+            let shown = self.message_window.show(true, time, false);
+            // The restore's show is no script's: the unbroken run traced its own show before the save.
+            self.traced_fade = (self.message_window.fade_start(), true);
+            shown
+        };
         self.reveal_start = shown;
         self.reveal_cut = Some(shown);
         if self.run.mode == Mode::Compare && self.rest == Some(Wait::Key) {

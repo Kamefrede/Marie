@@ -534,6 +534,19 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
         engine.pages.clear();
     };
     let at = engine.frame;
+    if std::env::var("SWEEP_DEBUG").as_deref() == Ok(label) {
+        for command in &save.scene {
+            if matches!(
+                command,
+                natives::Command::Layer { .. }
+                    | natives::Command::Cg { .. }
+                    | natives::Command::Camera { .. }
+                    | natives::Command::MessageFrame { .. }
+            ) {
+                eprintln!("scene {command:?}");
+            }
+        }
+    }
     let bytes = save.to_bytes()?;
     let mut unbroken = Vec::with_capacity(SAVE_SETTLE + SAVE_FRAMES);
     for _ in 0..SAVE_SETTLE + SAVE_FRAMES {

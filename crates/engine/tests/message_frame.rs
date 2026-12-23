@@ -49,15 +49,25 @@ impl Sink for Quiet {
 
 /// `main`: each of `tags` in turn, message 0 joins the page, `_ms_out` shows the window, a click pause, the end.
 fn exec(tags: &[&str]) -> Exec {
+    exec_around(tags, &[])
+}
+
+/// `main`: each of `before` in turn, message 0 joins the page, `_ms_out` shows the window, each of `after`, a click
+/// pause, the end.
+fn exec_around(before: &[&str], after: &[&str]) -> Exec {
     let mut data = Vec::new();
     let mut code = Vec::new();
-    for tag in tags {
-        let offset = u8::try_from(data.len()).unwrap();
-        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.extend([0x09, offset, 0x04, 0, 1, 0x0E]);
-    }
+    let mut tags = |code: &mut Vec<u8>, tags: &[&str]| {
+        for tag in tags {
+            let offset = u8::try_from(data.len()).unwrap();
+            data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+            code.extend([0x09, offset, 0x04, 0, 1, 0x0E]);
+        }
+    };
+    tags(&mut code, before);
     code.extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
     code.extend([0x11, 223, 0x0F, 0x04, 1, 2, 0x0E]);
+    tags(&mut code, after);
     code.extend([0x11, 221, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
     let message: Vec<u8> = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let message_len = u32::try_from(message.len()).unwrap();
@@ -141,4 +151,26 @@ fn a_load_sets_the_normal_frame_before_the_saves_screen() {
     engine.load(save, &mut Frames).unwrap();
     engine.step(&mut Quiet, &mut Frames).unwrap();
     assert_eq!(engine.text_boxes().message, Frame::from_box(NORMAL));
+}
+
+/// A window the script hides after `_ms_out` stays hidden through a save and load, as the PC's save holds the
+/// window's shown flag (engine-sweep: `ka_10_10_z`'s load showed the window its unbroken run hides).
+#[test]
+fn a_load_keeps_a_window_hidden_at_the_save_hidden() {
+    let exec = exec_around(&[], &["<msgframe src='normal' visibility='hidden'>"]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let save = (0..120)
+        .find_map(|_| {
+            engine.step(&mut Quiet, &mut Frames).unwrap();
+            engine.save().ok()
+        })
+        .unwrap();
+    assert!(engine.window.hidden);
+
+    engine.load(save, &mut Frames).unwrap();
+    for _ in 0..60 {
+        engine.step(&mut Quiet, &mut Frames).unwrap();
+    }
+    assert!(engine.window.hidden);
+    assert!(engine.text_alpha() <= 0.0);
 }

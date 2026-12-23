@@ -15,7 +15,7 @@ const EFFECT_CUT_MS: u32 = 300;
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
 /// its last file, and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
 /// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
-/// keeps one `<msgframe>` folding every frame name and visibility so far, and its last `<message color>`. Each filter keeps its last setting. The camera keeps one `<layercamera>` at its last targets until a `<cg>` resets it. A `<shake>`
+/// keeps one `<msgframe>` folding every frame name and visibility so far, `_ms_out` showing it, and its last `<message color>`. Each filter keeps its last setting. The camera keeps one `<layercamera>` at its last targets until a `<cg>` resets it. A `<shake>`
 /// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
 /// is restored to fade. A looping effect stands until the next effect or `<sestop>`; the load plays it again rising
 /// over [`LOAD_RISE_MS`], as the PC's load restarts the `<se>` channel's looping effect by number (`0x627070`).
@@ -92,13 +92,14 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             command.clone()
         }
         Command::MessageFrame { src, visible } => fold_frames(standing, src.clone(), *visible),
+        // `_ms_out` sets the window's shown flag again (`0x650bbd` -> `0x65fed0(1)`), a field the PC's save holds.
+        Command::MessageOut => fold_frames(standing, None, Some(true)),
         Command::Filter { character, .. } => {
             standing.retain(|kept| !matches!(kept, Command::Filter { character: other, .. } if other == character));
             command.clone()
         }
         Command::Message(_)
         | Command::MessageClear
-        | Command::MessageOut
         | Command::Speaker { .. }
         | Command::Label { .. }
         | Command::Voice { .. }
