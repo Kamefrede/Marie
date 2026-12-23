@@ -11,6 +11,14 @@ const SEND_MESSAGE: u8 = 0;
 
 struct None_;
 
+const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <image id='frame' x='0' y='0' width='1280' height='720' xlink:href='./frame.png'/>
+    <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69' off='#yes'/>
+    <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69' off='#no'/>
+    <image id='yes' x='324' y='292' width='312' height='72' xlink:href='./yes_n.png'/>
+    <image id='no' x='644' y='292' width='316' height='72' xlink:href='./no_n.png'/>
+    </g></svg>";
+
 impl Pictures for None_ {
     /// Picture `p`, the layer-wait test's, is one 100 px tile; any other is missing.
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
@@ -40,12 +48,19 @@ impl Pictures for None_ {
         Err(MaskError::Failed(format!("no mask {name}")))
     }
 
+    /// The yes/no box `SkipMode` `auto` asks with: `mb_yesno.svg`'s two buttons, as title.rs has them.
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
-        Err(format!("no screen {path}"))
+        if path != engine::yes_no::SVG {
+            return Err(format!("no screen {path}"));
+        }
+        Ok(Some(YES_NO_SVG.to_owned()))
     }
 
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
-        Err(format!("no screen picture {path}"))
+        if !path.starts_with("screen/messagebox/") {
+            return Err(format!("no screen picture {path}"));
+        }
+        self.picture("p")
     }
 }
 
@@ -380,5 +395,167 @@ fn skip_passes_a_timed_wait_within_its_frame() {
         engine.page,
         [7, 8],
         "the page turned and the wait after it passed in one frame"
+    );
+}
+
+const GET_RESULT: u8 = 1;
+const ENABLED: u32 = 0x1_0000;
+
+/// `main` shows messages 7 and 8, each its own page with its `_ms_out`, then with `choice` a two-option choice, then
+/// message 9's page.
+fn exec_out(choice: bool) -> Exec {
+    let mut code = Vec::new();
+    for message in [7, 8, 9] {
+        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
+        call(&mut code, SEND_MESSAGE, &[0, 223]);
+        call(&mut code, SEND_MESSAGE, &[0, 221]);
+        call(&mut code, SEND_MESSAGE, &[0, 222]);
+        if choice && message == 8 {
+            call(&mut code, SEND_MESSAGE, &[0, 115]);
+            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED]);
+            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED | 1]);
+            call(&mut code, SEND_MESSAGE, &[0, 117]);
+            call(&mut code, GET_RESULT, &[]);
+        }
+    }
+    code.push(0x05);
+    let function = |name: &str, id: u8| Function {
+        name: name.into(),
+        id: id.into(),
+        offset: 0,
+    };
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![
+            function("FrameLayer_SendMessage", SEND_MESSAGE),
+            function("System_GetResult", GET_RESULT),
+        ],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data: Vec::new(),
+        code,
+        message_index: Vec::new(),
+        messages: Vec::new(),
+    }
+}
+
+/// A store whose run passed `pages` page waits with clicks, under `SkipMode` `mode` from then on.
+fn read_pages(exec: &Exec, pages: usize, mode: &str) -> saves::slot::Memory {
+    let mut store = saves::slot::Memory::default();
+    let mut engine = boot_unchecked(exec, &mut store);
+    for _ in 0..pages {
+        turn(&mut engine);
+    }
+    engine.set_config("SkipMode", mode.to_owned());
+    engine.store_system(&mut store).unwrap();
+    store
+}
+
+fn boot_unchecked<'a>(exec: &'a Exec, store: &mut saves::slot::Memory) -> Engine<'a> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.load_system(store).unwrap();
+    steps(&mut engine, 10);
+    engine
+}
+
+/// Steps until `SkipMode` `auto` asks, then answers with `input`, the box closing.
+fn answer(engine: &mut Engine<'_>, input: Input) {
+    let mut frames = 0;
+    while engine.yes_no.is_none() {
+        steps(engine, 1);
+        frames += 1;
+        assert!(frames < 30, "auto asked to jump");
+    }
+    steps(engine, 16);
+    engine.input(input, &mut Ignore).unwrap();
+    steps(engine, 16);
+    assert!(engine.yes_no.is_none());
+}
+
+/// `SkipMode` `auto`: reaching read text asks (run auto-2: `ok` and `mb_yesno.svg` 0.54 s into New Game), and Yes
+/// jumps to the next choice (`0x64f4e0`, 40041).
+#[test]
+fn skip_mode_auto_asks_on_read_text_and_yes_jumps_to_the_choice() {
+    let exec = exec_out(true);
+    let mut store = read_pages(&exec, 2, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    answer(&mut engine, Input::Confirm);
+    steps(&mut engine, 20);
+    assert!(engine.choice().is_some(), "the jump stopped at the choice");
+    assert!(!engine.skip.on);
+}
+
+/// No leaves the read page waiting for a click.
+#[test]
+fn no_leaves_skip_mode_autos_page_waiting() {
+    let exec = exec_out(true);
+    let mut store = read_pages(&exec, 2, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    answer(&mut engine, Input::Cancel);
+    steps(&mut engine, 30);
+    assert_eq!(engine.page, [7]);
+    assert!(!engine.skip.on && engine.choice().is_none());
+}
+
+/// The jump passes unread text on its way, as the PC's Yes sets the scene skip (`0x64f600`).
+#[test]
+fn skip_mode_autos_jump_passes_unread_text_to_the_choice() {
+    let exec = exec_out(true);
+    let mut store = read_pages(&exec, 1, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    answer(&mut engine, Input::Confirm);
+    steps(&mut engine, 30);
+    assert!(engine.choice().is_some(), "unread page 8 passed");
+}
+
+/// No choice ahead: the jump runs to the scenario's end.
+#[test]
+fn skip_mode_autos_jump_runs_to_the_scenarios_end() {
+    let exec = exec_out(false);
+    let mut store = read_pages(&exec, 1, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    answer(&mut engine, Input::Confirm);
+    steps(&mut engine, 30);
+    assert!(engine.end.is_some(), "the script ended inside the jump");
+}
+
+/// A press during the jump stops it, as it stops a skip, and the next skip passes only read text again.
+#[test]
+fn a_press_stops_skip_mode_autos_jump() {
+    let exec = exec_out(false);
+    let mut store = read_pages(&exec, 1, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    answer(&mut engine, Input::Confirm);
+    assert!(engine.skip.on, "the jump runs");
+    engine.input(Input::Back, &mut Ignore).unwrap();
+    assert!(!engine.skip.on);
+    steps(&mut engine, 30);
+    let at_press = engine.page.clone();
+    steps(&mut engine, 30);
+    assert_eq!(engine.page, at_press, "no page turned after the press");
+    assert!(engine.end.is_none());
+}
+
+/// `auto` set in Config while reading read text: the next read segment asks, as the PC keeps the last gate only
+/// while the mode is `auto`.
+#[test]
+fn skip_mode_auto_set_while_reading_asks_at_the_next_segment() {
+    let exec = exec_out(true);
+    let mut store = read_pages(&exec, 2, "readonly");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    assert_eq!(engine.page, [7], "readonly waits on read text");
+    engine.set_config("SkipMode", "auto".to_owned());
+    steps(&mut engine, 10);
+    assert!(engine.yes_no.is_none(), "the shown segment does not ask");
+    turn(&mut engine);
+    answer(&mut engine, Input::Confirm);
+    steps(&mut engine, 20);
+    assert!(
+        engine.choice().is_some(),
+        "the next read segment jumped to the choice"
     );
 }

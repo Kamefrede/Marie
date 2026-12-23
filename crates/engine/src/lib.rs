@@ -852,6 +852,8 @@ enum Ask {
     QuickLoad(saves::slot::Slot),
     /// The Save screen's comment box: either answer saves, with the comment the box gives.
     Comment(saves::slot::Slot),
+    /// `SkipMode` `auto` on reaching read text (`0x64f4e0`): Yes jumps to the next choice.
+    NextChoice,
 }
 
 /// The most characters a save comment holds: `SaveCommentLength`, which data4's `malie.ini` leaves unset, so the
@@ -1204,6 +1206,29 @@ pub struct Skip {
     pub on: bool,
     /// When normal skip's next page turn is due.
     due: Micros,
+    /// What the last `_ms_out` under `SkipMode` `auto` showed: `auto` asks to jump on its rise to read
+    /// (`0x620130`, which keeps the last value at `[0x875830]` only while the mode is `auto`).
+    auto_out: Segment,
+    /// How far the skip runs.
+    reach: Reach,
+}
+
+/// How far a skip runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reach {
+    /// To the first text it may not pass.
+    #[default]
+    Unread,
+    /// To the next choice, past unread text: the jump `SkipMode` `auto` asks for, under the PC's scene skip.
+    Choice,
+}
+
+/// Whether a segment's text was read before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Segment {
+    #[default]
+    Unread,
+    Read,
 }
 
 /// The phases of one [`Engine::step`], in microseconds of wall time.
@@ -2911,6 +2936,12 @@ impl<'a> Engine<'a> {
             }
             Ask::Notice | Ask::Comment(_) => {}
             Ask::QuickLoad(slot) => self.quick = Some(Quick::Load(slot, time)),
+            // Yes sets the scene skip (`0x64f600`, `[0x88f9a8]`), which passes unread text too, and starts the jump
+            // (`0x64f620`); it runs to the next choice.
+            Ask::NextChoice => {
+                self.skip.on = true;
+                self.skip.reach = Reach::Choice;
+            }
         }
         Ok(())
     }
@@ -2963,6 +2994,9 @@ impl<'a> Engine<'a> {
         if released && time.saturating_sub(self.skip.pressed_at) >= SKIP_HOLD {
             self.skip.on = false;
         }
+        if !self.skip.on {
+            self.skip.reach = Reach::Unread;
+        }
         if !self.skip.on || self.in_a_screen() {
             return;
         }
@@ -2986,7 +3020,6 @@ impl<'a> Engine<'a> {
         if self.rest != Some(Wait::Key) || self.stopped.is_some() || self.run.mode != Mode::Play {
             return;
         }
-        // `auto` jumps to the next choice on reaching read text (`0x620130`), not built: it stops as `readonly` does.
         if !self.may_pass_segment() {
             self.skip.on = false;
             return;
@@ -3058,7 +3091,9 @@ impl<'a> Engine<'a> {
     /// The PC's gate `0x61ebf0`: whether the reader may pass the shown segment's text unseen, as it is read or Config's
     /// `SkipMode` is `all` (`[0x88bfec]` 1, tested by `0x629720`). Its scene skip (`[0x88f9a8]`) is a script's, not built.
     fn may_pass_segment(&self) -> bool {
-        self.segment_read() || config::get(&self.run.system, "SkipMode") == "all"
+        self.segment_read()
+            || config::get(&self.run.system, "SkipMode") == "all"
+            || (self.skip.on && self.skip.reach == Reach::Choice)
     }
 
     /// Whether the skip passes the page the held commands lead to: its first message, still held, is read, or `SkipMode`
@@ -3068,7 +3103,7 @@ impl<'a> Engine<'a> {
         if !self.skip.on {
             return false;
         }
-        if config::get(&self.run.system, "SkipMode") == "all" {
+        if config::get(&self.run.system, "SkipMode") == "all" || self.skip.reach == Reach::Choice {
             return true;
         }
         let next = self.held.iter().find_map(|command| match command {
@@ -3986,6 +4021,24 @@ impl<'a> Engine<'a> {
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;
+        if config::get(&self.run.system, "SkipMode") == "auto" {
+            let segment = if self.segment_read() {
+                Segment::Read
+            } else {
+                Segment::Unread
+            };
+            if segment == Segment::Read
+                && self.skip.auto_out == Segment::Unread
+                && !self.skip.on
+                && self.yes_no.is_none()
+            {
+                self.play(Audio::System(SystemSe::Ok), sink);
+                let prompt = self.prompt(translation::NEXT_CHOICE);
+                self.yes_no = Some(YesNo::new(prompt));
+                self.asking = Ask::NextChoice;
+            }
+            self.skip.auto_out = segment;
+        }
         // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
         // a page costs one step, as on the PC.
         let skipped = self.skip.on && self.may_pass_segment();

@@ -19,6 +19,8 @@ pub const QUICK_MISSING: u64 = 0x8b5b_0bea_ca80_6ac6;
 /// The key of the save comment box's prompt (row 36): the literal `0x719180` the PC's `0x4ef9a0` hands its
 /// `mb_input` box.
 pub const COMMENT: u64 = 0x0d9a_aa31_153e_c9f1;
+/// `SkipMode` `auto`'s question before the jump to the next choice: the exe's literal at `0x76993c` (`0x64f507`).
+pub const NEXT_CHOICE: u64 = 0xb734_b804_32ae_486a;
 /// The English's own mark: the Japanese key pads the number to three digits, the English does not.
 pub const SLOT_NUMBER: &str = "%d";
 
