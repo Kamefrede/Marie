@@ -445,6 +445,11 @@ impl Engine<'_> {
         // The page shows whole once the window has faded in, not segment by segment.
         self.reveal_from = 0;
         self.reveal_to = save.reveal[1] as usize;
+        self.reveal_pauses = self
+            .page_pauses
+            .iter()
+            .filter(|&&pause| pause <= self.reveal_to)
+            .count();
         self.reveal_start = frame_time(self.frame);
         self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;

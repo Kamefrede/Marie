@@ -1079,6 +1079,9 @@ pub struct Engine<'a> {
     /// `_ms_out` reveals from the last segment's end up to the next click pause, as the PC's `0x522884` does.
     reveal_from: usize,
     reveal_to: usize,
+    /// How many of `page_pauses` the page's `_ms_out`s have reached. Two pauses with no glyph between end two segments,
+    /// the second empty (pages-12, PC run of `ma_11_11_h` 26143: an `_ms_out` with no `text_range`).
+    reveal_pauses: usize,
     reveal_start: Micros,
     /// When a click completed the segment before its reveal ran out, as the PC's click does.
     reveal_cut: Option<Micros>,
@@ -1735,6 +1738,7 @@ impl<'a> Engine<'a> {
             page_pauses: Vec::new(),
             reveal_from: 0,
             reveal_to: 0,
+            reveal_pauses: 0,
             reveal_start: 0,
             reveal_cut: None,
             held_input: None,
@@ -4238,6 +4242,7 @@ impl<'a> Engine<'a> {
         self.page_ends.clear();
         self.reveal_from = 0;
         self.reveal_to = 0;
+        self.reveal_pauses = 0;
         self.reveal_cut = None;
         if !self.page.is_empty() {
             let boxes = self.text_boxes();
@@ -4294,12 +4299,12 @@ impl<'a> Engine<'a> {
     /// the window has shown.
     fn next_segment(&mut self, time: Micros, sink: &mut impl Sink) {
         let from = self.reveal_to;
-        let to = self
-            .page_pauses
+        let next = self.page_pauses[self.reveal_pauses.min(self.page_pauses.len())..]
             .iter()
-            .copied()
-            .find(|&pause| pause > from)
-            .unwrap_or(self.page_records);
+            .position(|&pause| pause >= from)
+            .map(|at| self.reveal_pauses + at);
+        let to = next.map_or(self.page_records, |at| self.page_pauses[at]);
+        self.reveal_pauses = next.map_or(self.page_pauses.len(), |at| at + 1);
         // `_ms_out` sets the window's flag again (`0x650bb0` calls `0x65fed0(1)`) and shows the window. The show
         // blocks the script until its fade ends (`0x662650`), and the reveal starts then (recorder-wine-11 to 16: 54
         // shows, the first `text_range` 0-4 ms after the show returns).

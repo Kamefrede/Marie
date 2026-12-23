@@ -44,16 +44,24 @@ fn send(code: &mut Vec<u8>, args: &[u32]) {
 
 /// `main`: message 0 (4 glyphs, a click pause, 6 glyphs) joins the page; `_ms_out` and a key wait, twice; `_ms_clear`.
 fn exec() -> Exec {
+    exec_with_pauses(1)
+}
+
+/// `main`: message 0 (4 glyphs, `pauses` click pauses, 6 glyphs) joins the page; `_ms_out` and a key wait, once per
+/// segment; `_ms_clear`.
+fn exec_with_pauses(pauses: usize) -> Exec {
     let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
-    text.extend([0x07, 0x06]);
+    for _ in 0..pauses {
+        text.extend([0x07, 0x06]);
+    }
     text.extend("yyyyyy\0".encode_utf16());
     let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
     let mut code = Vec::new();
     send(&mut code, &[0, 224, 0, 0]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
+    for _ in 0..=pauses {
+        send(&mut code, &[0, 223]);
+        send(&mut code, &[0, 221]);
+    }
     send(&mut code, &[0, 222]);
     code.push(0x05);
     Exec {
@@ -651,4 +659,23 @@ fn a_click_held_before_a_cg_leaves_the_cg_whole_and_shows_the_next_segment_whole
         (4, 10, 1.0),
         "shown whole"
     );
+}
+
+/// Two click pauses with no glyph between end two segments, the second empty: the `_ms_out` after it shows nothing
+/// new, and the next one the glyphs after the pauses (pages-12, PC run of `ma_11_11_h` 26143: four `text_range`s for
+/// five `_ms_out`s, the third empty, the fourth from the pauses' record).
+#[test]
+fn two_pauses_together_make_an_empty_segment() {
+    let exec = exec_with_pauses(2);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let mut segments = Vec::new();
+    while engine.pages.is_empty() {
+        assert!(engine.frame < 200, "the page never clears");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        let reveal = engine.reveal();
+        if segments.last() != Some(&(reveal.from, reveal.to)) {
+            segments.push((reveal.from, reveal.to));
+        }
+    }
+    assert_eq!(segments[..3], [(0, 4), (4, 4), (4, 10)]);
 }
