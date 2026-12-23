@@ -1208,7 +1208,7 @@ pub struct Skip {
     pub on: bool,
     /// When normal skip's next page turn is due.
     due: Micros,
-    /// What the last `_ms_out` under `SkipMode` `auto` showed: `auto` asks to jump on its rise to read
+    /// What the last label or `_ms_out` under `SkipMode` `auto` showed: `auto` asks to jump on its rise to read
     /// (`0x620130`, which keeps the last value at `[0x875830]` only while the mode is `auto`).
     auto_out: Segment,
     /// How far the skip runs.
@@ -4020,6 +4020,50 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Applies a command that names something: the page's speaker or the label the script enters.
+    fn name_command(&mut self, command: &Command, sink: &mut impl Sink) {
+        match command {
+            Command::Speaker { name } => self.speaker = Some(name.clone()),
+            Command::Label { name } => self.enter_label(name, sink),
+            _ => {}
+        }
+    }
+
+    /// The PC's label (`0x6202e0`) starts the label's segment count at 0 and runs the `auto` gate (`0x620130`): the
+    /// segment about to show is read when the label's record holds a read segment. A load's restore replays the label
+    /// without asking.
+    fn enter_label(&mut self, name: &str, sink: &mut impl Sink) {
+        if self.restoring > 0 {
+            return;
+        }
+        let marked = self.run.system.read.iter().any(|(label, _)| label == name);
+        let segment = if marked {
+            Segment::Read
+        } else {
+            Segment::Unread
+        };
+        self.auto_gate(segment, sink);
+    }
+
+    /// `SkipMode` `auto`'s gate (`0x620130`) on `segment`, the one about to show, at a label or an `_ms_out`: its rise to
+    /// read plays `ok` and asks to jump to the next choice, before any of the segment's text shows.
+    fn auto_gate(&mut self, segment: Segment, sink: &mut impl Sink) {
+        if config::get(&self.run.system, "SkipMode") != "auto" {
+            return;
+        }
+        if segment == Segment::Read
+            && self.skip.auto_out == Segment::Unread
+            && !self.skip.on
+            && self.yes_no.is_none()
+        {
+            self.play(Audio::System(SystemSe::Ok), sink);
+            let prompt = self.prompt(translation::NEXT_CHOICE);
+            self.yes_no = Some(YesNo::new(prompt));
+            self.asking = Ask::NextChoice;
+        }
+        self.skip.auto_out = segment;
+    }
+
     /// `_ms_out` at `time`: the next segment, up to the next click pause or the page's end, starts its reveal once
     /// the window has shown.
     fn next_segment(&mut self, time: Micros, sink: &mut impl Sink) {
@@ -4038,24 +4082,12 @@ impl<'a> Engine<'a> {
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;
-        if config::get(&self.run.system, "SkipMode") == "auto" {
-            let segment = if self.segment_read() {
-                Segment::Read
-            } else {
-                Segment::Unread
-            };
-            if segment == Segment::Read
-                && self.skip.auto_out == Segment::Unread
-                && !self.skip.on
-                && self.yes_no.is_none()
-            {
-                self.play(Audio::System(SystemSe::Ok), sink);
-                let prompt = self.prompt(translation::NEXT_CHOICE);
-                self.yes_no = Some(YesNo::new(prompt));
-                self.asking = Ask::NextChoice;
-            }
-            self.skip.auto_out = segment;
-        }
+        let segment = if self.segment_read() {
+            Segment::Read
+        } else {
+            Segment::Unread
+        };
+        self.auto_gate(segment, sink);
         // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
         // a page costs one step, as on the PC.
         let skipped = self.skip.on && self.may_pass_segment();
@@ -4229,7 +4261,8 @@ impl<'a> Engine<'a> {
                 | Command::Voice { .. }
                 | Command::Scene { .. }
                 | Command::ImageBlock(_)
-                | Command::Speaker { .. } => {
+                | Command::Speaker { .. }
+                | Command::Label { .. } => {
                     requested -= 1;
                     continue;
                 }
@@ -5433,7 +5466,11 @@ impl<'a> Engine<'a> {
                 self.show_restored(time);
             }
         }
-        while self.apply_one(time, sink, pictures) {}
+        // The PC asks to jump through a modal box (`0x6217a0`): the script stands until the answer (reader-8 run 2: no
+        // page message in the 115 s the box stood).
+        while !(self.yes_no.is_some() && self.asking == Ask::NextChoice)
+            && self.apply_one(time, sink, pictures)
+        {}
     }
 
     /// Shows movie `src` as the background, to play once; false while it loads.
@@ -5517,8 +5554,8 @@ impl<'a> Engine<'a> {
                 self.text_style(&command);
                 true
             }
-            Command::Speaker { name } => {
-                self.speaker = Some(name.clone());
+            Command::Speaker { .. } | Command::Label { .. } => {
+                self.name_command(&command, sink);
                 true
             }
             Command::Scene { .. } => true,
@@ -5674,7 +5711,8 @@ impl<'a> Engine<'a> {
             | Command::Voice { .. }
             | Command::Scene { .. }
             | Command::ImageBlock(_)
-            | Command::Speaker { .. } => {}
+            | Command::Speaker { .. }
+            | Command::Label { .. } => {}
         }
     }
 }

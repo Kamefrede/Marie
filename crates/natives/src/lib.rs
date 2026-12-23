@@ -51,6 +51,8 @@ const MESSAGE_CHOICE_SHOW: u32 = 117;
 /// returns (research/title-flow.md).
 const MESSAGE_TITLE_POINT: u32 = 157;
 const MESSAGE_SCENARIO_END: u32 = 1000;
+/// `MALIE_LABLE`: the script enters a label, its name's `VM_DATA` offset in the fourth argument (`0x64affc` -> `0x6202e0`).
+const MESSAGE_LABEL: u32 = 250;
 const OPTION_ENABLED: u32 = 0x1_0000;
 /// `MALIE_MOVIE`: a full-screen movie the script waits for. The message carries the bare movie name; the PC runs it as
 /// a `<movie src>` tag, which it expands into tags of its own (movies-fix report, recorder-19 seq 3390-3574).
@@ -242,6 +244,8 @@ pub enum Command {
     Filter { character: bool, text: String },
     /// The page's speaker is `name` until the page empties.
     Speaker { name: String },
+    /// `MALIE_LABLE`: the script enters label `name`, whose read record the PC's `SkipMode` `auto` gate reads next.
+    Label { name: String },
     /// Voice line `name` (`voice/`) plays now.
     Voice { name: String },
     /// `<se>` or message 143: sound effect `src` (`se/<src>.ogg`) plays at play volume `volume` (1 is the PC's 100),
@@ -1261,6 +1265,10 @@ impl<'a> Natives<'a> {
             MESSAGE_SPEAKER => match rest.get(1).and_then(|&name| self.data(name)) {
                 Some(name) => self.commands.push(Command::Speaker { name }),
                 None => self.count(Unknown::Message(MESSAGE_SPEAKER), sink),
+            },
+            MESSAGE_LABEL => match rest.get(1).and_then(|&name| self.data(name)) {
+                Some(name) => self.commands.push(Command::Label { name }),
+                None => self.count(Unknown::Message(MESSAGE_LABEL), sink),
             },
             MESSAGE_VOICE => match rest.get(1).and_then(|&name| self.data(name)) {
                 Some(name) => self.commands.push(Command::Voice { name }),

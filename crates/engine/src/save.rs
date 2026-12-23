@@ -99,6 +99,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::MessageClear
         | Command::MessageOut
         | Command::Speaker { .. }
+        | Command::Label { .. }
         | Command::Voice { .. }
         | Command::Shake { .. }
         | Command::ShakeStop

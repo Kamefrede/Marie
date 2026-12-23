@@ -410,6 +410,8 @@ fn exec_out(choice: bool) -> Exec {
 /// [`exec_out`] with its pages from message 7 up to message `last`.
 fn exec_pages(last: u32, choice: bool) -> Exec {
     let mut code = Vec::new();
+    // `MALIE_LABLE` for `main`, its name at `VM_DATA` 0.
+    call(&mut code, SEND_MESSAGE, &[0, 250, 0, vm::DATA_BASE]);
     for message in 7..=last {
         call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
         call(&mut code, SEND_MESSAGE, &[0, 223]);
@@ -440,7 +442,7 @@ fn exec_pages(last: u32, choice: bool) -> Exec {
             name: "main".into(),
             offset: 0,
         }],
-        data: Vec::new(),
+        data: "main\0".encode_utf16().flat_map(u16::to_le_bytes).collect(),
         code,
         message_index: Vec::new(),
         messages: Vec::new(),
@@ -492,6 +494,36 @@ fn skip_mode_auto_asks_on_read_text_and_yes_jumps_to_the_choice() {
     steps(&mut engine, 20);
     assert!(engine.choice().is_some(), "the jump stopped at the choice");
     assert!(!engine.skip.on);
+}
+
+/// The PC asks at the label (`0x6202e0` -> `0x620130`), before the first `_ms_out`: the box opens over the picture
+/// with none of the page begun, and the script stands until the answer (reader-8 run 2: `ok` and the box 0.54 s in,
+/// no page message after).
+#[test]
+fn skip_mode_auto_asks_at_the_label_before_any_text() {
+    let exec = exec_out(true);
+    let mut store = read_pages(&exec, 2, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    let mut frames = 0;
+    while engine.yes_no.is_none() {
+        steps(&mut engine, 1);
+        frames += 1;
+        assert!(frames < 30, "auto asked to jump");
+    }
+    assert!(engine.page.is_empty(), "no message joined the page");
+    steps(&mut engine, 60);
+    assert!(engine.page.is_empty(), "the script stood under the box");
+}
+
+/// A label with no read segment does not ask: its first segment is unread.
+#[test]
+fn skip_mode_auto_does_not_ask_at_an_unread_label() {
+    let exec = exec_out(true);
+    let mut store = read_pages(&exec, 0, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    steps(&mut engine, 30);
+    assert!(engine.yes_no.is_none());
+    assert_eq!(engine.page, [7]);
 }
 
 /// No leaves the read page waiting for a click.
