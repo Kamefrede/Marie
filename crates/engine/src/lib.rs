@@ -2539,7 +2539,8 @@ impl<'a> Engine<'a> {
 
     /// Replays the scene tab's row `row` as the PC's pick does (`0x4f62b0` -> `0x648610`): Extra and the title close,
     /// `s_scene` is set to 1 and the row's label starts as New Game starts its own. A label the script lacks plays
-    /// `error` and leaves Extra open (the PC's `mb_yes` box is not built).
+    /// `error` and leaves Extra open. The PC then opens an `mb_yes` box too; no pick reaches it, as the script has all 14
+    /// labels of `scene.csv`.
     fn replay(&mut self, row: usize, sink: &mut impl Sink) -> Result<(), String> {
         let label = self
             .run
