@@ -249,14 +249,41 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The inline images `06 n` inside an italic run `07 0F` .. `07 10` of one message, and whether the message ends with
+/// its italic run still open.
+fn images_in_italic(units: &[u16]) -> (usize, bool) {
+    let mut italic = false;
+    let mut images = 0;
+    let mut at = 0;
+    while at < units.len() {
+        let Some((code, span)) = code_at(units, at) else {
+            at += 1;
+            continue;
+        };
+        match code {
+            0 => italic = true,
+            1 => italic = false,
+            3 if italic => images += 1,
+            _ => {}
+        }
+        at += span.max(1);
+    }
+    (images, italic)
+}
+
 /// Each inline image `06 n` the messages name, with its runs, and the bytes, PNG size, depth and colour type of `screen/char/NN.png`, the
 /// picture the PC loads for it at start (`0x62bbc0`).
 fn print_images(exec: &Exec, archives: &crate::archives::Archives) {
     let mut images: BTreeMap<u16, usize> = BTreeMap::new();
+    let (mut italic_images, mut italic_messages, mut open_italic) = (0, 0, 0);
     for index in 0..exec.message_index.len() {
         let units = exec
             .message_utf16(u32::try_from(index).unwrap_or(u32::MAX))
             .unwrap_or_default();
+        let (inside, open) = images_in_italic(&units);
+        italic_images += inside;
+        italic_messages += usize::from(inside > 0);
+        open_italic += usize::from(open);
         let mut at = 0;
         while at < units.len() {
             let Some((code, span)) = code_at(&units, at) else {
@@ -271,6 +298,9 @@ fn print_images(exec: &Exec, archives: &crate::archives::Archives) {
             at += span.max(1);
         }
     }
+    println!(
+        "inline images inside an italic run: {italic_images} in {italic_messages} messages; messages ending in an open italic run: {open_italic}"
+    );
     for (number, runs) in &images {
         let path = format!("data/screen/char/{number:02}.png");
         let picture = archives.read(&path).map_or_else(
@@ -324,6 +354,15 @@ mod tests {
             .encode_utf16()
             .collect();
         assert_eq!(super::runs(&text), [1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn counts_an_inline_image_only_inside_an_italic_run() {
+        let text: Vec<u16> =
+            "\u{6}\u{1}\u{7}\u{f}a\u{6}\u{2}\u{7}\u{10}\u{6}\u{3}\u{7}\u{f}\u{6}\u{4}"
+                .encode_utf16()
+                .collect();
+        assert_eq!(super::images_in_italic(&text), (2, true));
     }
 
     #[test]
