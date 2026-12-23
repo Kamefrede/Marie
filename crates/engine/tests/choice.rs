@@ -278,3 +278,84 @@ fn a_hide_at_a_choice_hides_the_options_and_a_click_brings_them_back_without_pic
     assert!(layers[0] < layers[1], "{layers:?}");
     assert_eq!([layers[0], layers[1]], [layers[2], layers[3]]);
 }
+
+/// `FrameLayer_SendMessage(0, ...)` with any arguments, the last pushed first.
+fn call(code: &mut Vec<u8>, args: &[u32]) {
+    for arg in args.iter().rev() {
+        code.push(0x0D);
+        code.extend(arg.to_le_bytes());
+    }
+    code.extend([0x04, SEND_MESSAGE, u8::try_from(args.len()).unwrap(), 0x0E]);
+}
+
+/// `main`: message 0 (4 glyphs) on a page with its `_ms_out` and key wait, the page cleared, a one-option choice,
+/// then message 1 (8 glyphs) as the next page's first segment.
+fn page_choice_page_exec() -> Exec {
+    let mut text: Vec<u16> = "xxxx\0".encode_utf16().collect();
+    let first = 0..u32::try_from(text.len() * 2).unwrap();
+    text.extend("yyyyyyyy\0".encode_utf16());
+    let second = first.end..u32::try_from(text.len() * 2).unwrap();
+    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+    let mut code = Vec::new();
+    let mut data = Vec::new();
+    for message in [0, 1] {
+        if message == 1 {
+            call(&mut code, &[0, 115, 0]);
+            option(&mut code, &mut data, OPTION_ENABLED | 1, "a");
+            call(&mut code, &[0, 117, 0]);
+            code.extend([0x04, GET_RESULT, 0, 0x0E]);
+        }
+        call(&mut code, &[0, 224, 0, message]);
+        call(&mut code, &[0, 223]);
+        call(&mut code, &[0, 221]);
+        call(&mut code, &[0, 222]);
+    }
+    code.push(0x05);
+    Exec {
+        data,
+        code,
+        message_index: vec![first, second],
+        messages,
+        ..exec()
+    }
+}
+
+/// The reveal of the first segment after the pick, on the frame it starts, when the reader clicked `clicks` times at
+/// message 0's key wait before the choice opened.
+fn first_segment_after_the_pick(clicks: usize) -> scene::text::Reveal {
+    let exec = page_choice_page_exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    let mut log = Log::default();
+    for _ in 0..20 {
+        engine.step(&mut log, &mut None_).unwrap();
+    }
+    assert_eq!(engine.reveal().to, 4, "message 0 waits whole");
+    for _ in 0..clicks {
+        engine.input(Input::Confirm, &mut log).unwrap();
+    }
+    while engine.choice().is_none() {
+        assert!(engine.frame < 80, "the choice never opens");
+        engine.step(&mut log, &mut None_).unwrap();
+    }
+    let picked = engine.choice().unwrap()[0];
+    engine.answer(picked, &mut log).unwrap();
+    while engine.reveal().to != 8 {
+        assert!(engine.frame < 160, "message 1 never starts");
+        engine.step(&mut log, &mut None_).unwrap();
+    }
+    engine.reveal()
+}
+
+/// reader-10 `pick` run 2: two clicks 82 ms apart on the page before a choice, the pick, and the first segment after
+/// it (8 letters) went from its reveal's start to whole in 0 ms. The second click is held across the pick. With one
+/// click the segment types.
+#[test]
+fn a_click_held_before_a_choice_shows_the_first_segment_after_the_pick_whole() {
+    assert!(
+        first_segment_after_the_pick(1).progress < 1.0,
+        "with only the page's click it types"
+    );
+    let reveal = first_segment_after_the_pick(2);
+    assert_eq!((reveal.from, reveal.to, reveal.progress), (0, 8, 1.0));
+}
