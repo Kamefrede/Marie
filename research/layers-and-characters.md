@@ -35,8 +35,12 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
   file; the exec passes it only `black`. The rest are `black`, `white` or `red`, all read. Screens: the 74 empty
   fills are layout templates in `<defs>` that no `<use>` draws. The 2 rects with no `fill` are `clipPath` shapes.
   The 6 `yellow`/`blue` ones (ours reads neither) are list highlights at opacity 0.5 in a group at 0.5, on
-  `config/file` and `extra/movie`; ours builds the movie tab from `extra/cg`, and whether the PC opens either
-  file is unread.
+  `config/file` and `extra/movie`; ours builds the movie tab from `extra/cg`. No player reaches `config/file`
+  (moving-5): the config's page switch (`0x580e7f`, page `[0x84a240]`) includes `./file.svg` for pages 4 and 5
+  (`0x581048`). Only the buttons `tab_save` and `tab_load` (ids 54 and 55, `0x57f4c3`, `0x57f521`) and the
+  `tab#prevmenu_btn`/`tab#nextmenu_btn` cycle (75 and 76, `0x5813b0`) set those pages, and `config.svg` holds
+  none of them: its tabs are `game`, `text`, `sound` and `voice`. The opener by name (`0x6203a0` ->
+  `0x5821c0`) passes pages 0-3 and 6-10 only. Whether the PC opens `extra/movie` is unread.
 - A story SVG's clock on the PC falls behind wall time when its frames run long (moving-3, l-061 run, `r_3_3_u`
   4529.0-4532.0). The `<layer>` at 58,813 ms of wall time shows a story SVG that fades in 8 `<use>`s, 33.3 ms
   apart, over 0.267 s (`begin='0'`). The PC's records show use 3 (`00ab84`) first at 59,104 ms, use 5 (`5c391c`) at
