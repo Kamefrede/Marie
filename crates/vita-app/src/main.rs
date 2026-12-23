@@ -12,6 +12,11 @@
 //! (an existence check each). A missing file shows the system's message box, naming it and where it comes from, and
 //! the run ends when the player closes it.
 //!
+//! Errors a player would report (a panic, the error that ended the run, no sound, no pad) go to
+//! `ux0:data/marie/log.txt`, one line each with the app's version; a clean run writes nothing there. Past 64 KiB the
+//! next line starts the file over. A fatal error after boot shows a message box pointing at that file; a panic only
+//! writes its line.
+//!
 //! It reads `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
 //! copy's `data1.dat`-`data3.dat` under it), and the picture packs
 //! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
@@ -85,6 +90,12 @@ mod vita {
     const SAVES: &str = "ux0:data/marie/saves";
     const DEFAULT_FRAMES: u64 = 3000;
     static BENCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    /// The errors a player can send: one line each, written only when something went wrong.
+    const ERROR_LOG: &str = "ux0:data/marie/log.txt";
+    /// Past this size the next line starts [`ERROR_LOG`] over, so it never holds more than 64 KiB and one line.
+    const ERROR_LOG_CAP: u64 = 64 * 1024;
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+    const FATAL: &str = "The game stopped on an error.\nIts details are in ux0:data/marie/log.txt.";
     const LEVEL: usize = 0;
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;
@@ -126,11 +137,36 @@ mod vita {
         bench().then(|| format!("{BENCH_DIR}/{name}"))
     }
 
+    /// Logs `line` and adds it to [`ERROR_LOG`].
+    fn report(line: &str) {
+        log(&format!("marie: {line}"));
+        drop(fs::create_dir_all(PLAYER_DIR));
+        let full = fs::metadata(ERROR_LOG).is_ok_and(|meta| meta.len() >= ERROR_LOG_CAP);
+        let mut options = fs::OpenOptions::new();
+        if full {
+            options.write(true).create(true).truncate(true);
+        } else {
+            options.append(true).create(true);
+        }
+        let written = options
+            .open(ERROR_LOG)
+            .and_then(|mut file| writeln!(file, "marie {VERSION}: {}", line.replace('\n', " ")));
+        if let Err(error) = written {
+            log(&format!("marie: {ERROR_LOG}: {error}"));
+        }
+    }
+
     pub fn main() {
+        // Draws nothing: the frame thread may hold the renderer mid-frame.
         std::panic::set_hook(Box::new(|info| {
-            let line = format!("marie: panic {info}");
-            log(&line);
-            drop(fs::write(format!("{OUT}/panic.txt"), line));
+            let line = format!("panic {info}");
+            report(&line);
+            if bench() {
+                drop(fs::write(
+                    format!("{OUT}/panic.txt"),
+                    format!("marie: {line}"),
+                ));
+            }
         }));
         log(&format!(
             "marie: {} run from {}",
@@ -147,7 +183,8 @@ mod vita {
         });
         match run(&mut spool) {
             Ok(summary) => log(&format!("marie: end ok, {summary}")),
-            Err(error) => log(&format!("marie: end fatal {error}")),
+            Err(Fatal::Unshown(error)) => report(&format!("end fatal {error}")),
+            Err(Fatal::Shown) => log("marie: end after the message box"),
         }
         if let Some(spool) = spool {
             if let Err(error) = spool.finish() {
@@ -1705,7 +1742,7 @@ mod vita {
                 closed
             });
         if let Err(error) = shown {
-            log(&format!("marie: message box: {error}"));
+            report(&format!("message box: {error}"));
         }
     }
 
@@ -1956,7 +1993,7 @@ mod vita {
                 Ok(None) => return Vec::new(),
                 Ok(Some(answer)) => answer,
                 Err(error) => {
-                    log(&format!("marie: keyboard: {error:?}"));
+                    report(&format!("keyboard: {error:?}"));
                     None
                 }
             };
@@ -1975,7 +2012,7 @@ mod vita {
                 Vec::new()
             }
             Err(error) => {
-                log(&format!("marie: keyboard: {error:?}"));
+                report(&format!("keyboard: {error:?}"));
                 engine.give_text(None);
                 inputs
             }
@@ -2014,7 +2051,7 @@ mod vita {
                 Some((Err(error), path)) => return Err(format!("{path}: {error}")),
             };
             let controls = Controls::start()
-                .inspect_err(|error| log(&format!("marie: no pad or touch: {error}")))
+                .inspect_err(|error| report(&format!("no pad or touch: {error}")))
                 .ok();
             let circle_confirms = platform_vita::circle_confirms()
                 .inspect_err(|error| log(&format!("marie: enter button: {error}")))
@@ -2402,7 +2439,7 @@ mod vita {
         if !grains {
             return Ok(
                 crate::sound::Sound::start(dir(), Arc::clone(vfs), None::<Spooled>)
-                    .inspect_err(|error| log(&format!("marie: no sound: {error}")))
+                    .inspect_err(|error| report(&format!("no sound: {error}")))
                     .ok(),
             );
         }
@@ -2533,33 +2570,63 @@ mod vita {
         paced && skips.is_none_or(|every| !frame.is_multiple_of(every))
     }
 
-    fn run(spool: &mut Option<Spool>) -> Result<String, String> {
+    /// How a run that failed ended.
+    enum Fatal {
+        /// Reported to [`ERROR_LOG`] and shown to the player.
+        Shown,
+        /// Not reported yet: the failure came before there was a frame to show it on.
+        Unshown(String),
+    }
+
+    impl From<String> for Fatal {
+        fn from(error: String) -> Self {
+            Self::Unshown(error)
+        }
+    }
+
+    /// Reports `problem` to [`ERROR_LOG`], then shows `message` until the player closes it.
+    fn end_shown(renderer: &mut Renderer, problem: &str, message: &str) -> Fatal {
+        report(&format!("end fatal {problem}"));
+        tell(renderer, message);
+        Fatal::Shown
+    }
+
+    fn run(spool: &mut Option<Spool>) -> Result<String, Fatal> {
         prepare()?;
-        let mut memory = memory_csv(spool)?;
+        let memory = memory_csv(spool)?;
         site(c"renderer");
         let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
         site(c"archive index");
         let vfs = match check_folder().and_then(|()| mount_archives()) {
             Ok(vfs) => vfs,
-            Err(problem) => {
-                tell(&mut renderer, &problem);
-                return Err(problem);
-            }
+            Err(problem) => return Err(end_shown(&mut renderer, &problem, &problem)),
         };
         let (mut loader, white, vfs) = new_loader(renderer, vfs)?;
-        let exec = load_exec(&vfs)?;
+        play(spool, memory, &mut loader, white, &vfs)
+            .map_err(|error| end_shown(&mut loader.renderer, &error, FATAL))
+    }
+
+    /// Runs the game from the loaded engine until it ends.
+    fn play(
+        spool: &mut Option<Spool>,
+        mut memory: Spooled,
+        loader: &mut Loader,
+        white: TextureId,
+        vfs: &Arc<Vfs<Archives>>,
+    ) -> Result<String, String> {
+        let exec = load_exec(vfs)?;
         site(c"trace and text");
         let (mut writer, mut times) = (trace_writer(spool, &exec)?, frames_csv(spool)?);
-        let mut text = Text::new(&vfs, &mut loader.renderer)?;
+        let mut text = Text::new(vfs, &mut loader.renderer)?;
         let mut changes = spooled(spool, &format!("{OUT}/changes.txt"))?;
         let (mut underruns, mut movies) = (underruns_csv(spool)?, movies_csv(spool)?);
         site(c"engine and load");
         let mut player = Player::start()?;
-        let mut engine = start_engine(&exec, white, &player, &mut loader)?;
+        let mut engine = start_engine(&exec, white, &player, loader)?;
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
         let mut copy_dump = CopyDump::asked();
         site(c"sound");
-        let mut sound = start_sound(&vfs, spool)?;
+        let mut sound = start_sound(vfs, spool)?;
         site(c"frame loop");
         let (max_frames, mut ppms) = (max_frames(), compares()?.then_some(0));
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
@@ -2576,19 +2643,19 @@ mod vita {
             // A change frame or a shot is benchmark output, so it is drawn even when the clock has passed it.
             let draw = draws(&mut clock, frame, worked) || ppms.is_some();
             let resting = shots.resting(&engine);
-            sample_memory(&mut memory, frame, &loader)?;
+            sample_memory(&mut memory, frame, loader)?;
             try_save(&engine, &mut save_at)?;
             let inputs = player.inputs(frame);
             for input in type_text(inputs, &mut keyboard, &mut engine, &mut loader.renderer) {
                 engine.input(input, &mut writer)?;
             }
             engine.skip.held = player.skip_held();
-            capture_and_file_io(&mut engine, &mut store, &mut loader)?;
+            capture_and_file_io(&mut engine, &mut store, loader)?;
             text.open_backlog(&exec, &mut engine, &mut loader.renderer)?;
             loader.load_us = 0;
             let started = process_time_us();
-            let mut list = engine.step(&mut writer, &mut loader)?;
-            engine.file_io(&mut store, &mut loader)?;
+            let mut list = engine.step(&mut writer, loader)?;
+            engine.file_io(&mut store, loader)?;
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
             loader.end_frame(frame, engine.textures())?;
@@ -2603,7 +2670,7 @@ mod vita {
             }
             let texted = process_time_us();
             if draw {
-                submit_baking(&mut engine, &mut loader, &mut copy_dump, frame, &list)?;
+                submit_baking(&mut engine, loader, &mut copy_dump, frame, &list)?;
             }
             let submitted = process_time_us();
             let step_us = stepped - started - loader.load_us;
@@ -2617,16 +2684,9 @@ mod vita {
                 submit_us,
                 started,
             ];
-            write_times(
-                &mut times,
-                frame,
-                &mut loader,
-                &engine,
-                underrun_frames,
-                phases,
-            )?;
+            write_times(&mut times, frame, loader, &engine, underrun_frames, phases)?;
             if let Some(name) = &shot {
-                write_shot(&mut loader, name)?;
+                write_shot(loader, name)?;
             }
             if let Some(sound) = &mut sound {
                 sound
@@ -2634,7 +2694,7 @@ mod vita {
                     .map_err(|error| error.to_string())?;
             }
             if draw {
-                write_ended_changes(&mut changes, &mut ppms, frame, &engine, &mut loader, &list)?;
+                write_ended_changes(&mut changes, &mut ppms, frame, &engine, loader, &list)?;
             }
         };
         engine.close_system(&mut store);
