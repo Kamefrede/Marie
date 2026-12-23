@@ -45,6 +45,8 @@ pub fn play(screen: &Screen, seconds: f32) -> Vec<Placed<'_>> {
         state: &state,
         value: &|_| None,
         placed: Vec::new(),
+        slots: None,
+        inside: 0,
     };
     walk.nodes(&screen.nodes, Transform::IDENTITY, 1.0, seconds);
     walk.placed
@@ -76,10 +78,194 @@ pub fn resolve_sliders(
         state: &state,
         value: &value,
         placed: Vec::new(),
+        slots: None,
+        inside: 0,
     };
     walk.collect_states(&screen.nodes);
     walk.nodes(&screen.nodes, Transform::IDENTITY, 1.0, 0.0);
     walk.placed
+}
+
+/// What [`resolve_sliders`] last gave for a screen, kept with the state each button and slider drew in.
+///
+/// [`Kept::resolve`] walks again only the buttons and sliders whose state, seconds or value changed: a focus pulse
+/// re-places its own button's pictures and nothing else. Seconds past the end of every animate in a button's states
+/// draw the same, so a settled button walks no more.
+pub struct Kept<'a> {
+    screen: &'a Screen,
+    states: Vec<&'a str>,
+    slots: Vec<Slot<'a>>,
+    placed: Vec<Placed<'a>>,
+    /// A button drawn inside another's state: walked whole each time.
+    nested: bool,
+}
+
+/// A button or slider as the walk met it, with what it drew.
+struct Slot<'a> {
+    node: &'a Node,
+    at: Transform,
+    opacity: f32,
+    clock: f32,
+    /// The seconds from which none of its states' animates changes any more; infinite with a repeating one.
+    settle: f32,
+    key: Key,
+    placed: std::ops::Range<usize>,
+}
+
+/// What a button or slider draws from: its state's name, its seconds until it settles and a slider's value.
+#[derive(Clone, Copy, PartialEq)]
+struct Key {
+    state: &'static str,
+    seconds: Option<f32>,
+    value: Option<f32>,
+}
+
+impl<'a> Kept<'a> {
+    #[must_use]
+    pub const fn new(screen: &'a Screen) -> Self {
+        Self {
+            screen,
+            states: Vec::new(),
+            slots: Vec::new(),
+            placed: Vec::new(),
+            nested: true,
+        }
+    }
+
+    /// What [`resolve_sliders`] gives, walking only what changed since the last call.
+    pub fn resolve(
+        &mut self,
+        state: impl Fn(&str) -> (&'static str, f32),
+        value: impl Fn(&str) -> Option<f32>,
+    ) -> Vec<Placed<'a>> {
+        if self.nested {
+            self.walk_whole(&state, &value);
+            return self.placed.clone();
+        }
+        let keys: Vec<Key> = self
+            .slots
+            .iter()
+            .map(|slot| key(slot.node, slot.settle, &state, &value))
+            .collect();
+        if keys
+            .iter()
+            .zip(&self.slots)
+            .all(|(key, slot)| *key == slot.key)
+        {
+            return self.placed.clone();
+        }
+        let mut walk = Walk {
+            all: &self.screen.nodes,
+            states: std::mem::take(&mut self.states),
+            state: &state,
+            value: &value,
+            placed: Vec::with_capacity(self.placed.len()),
+            slots: None,
+            inside: 0,
+        };
+        let mut copied = 0;
+        for (slot, key) in self.slots.iter_mut().zip(keys) {
+            walk.placed
+                .extend_from_slice(&self.placed[copied..slot.placed.start]);
+            let start = walk.placed.len();
+            if key == slot.key {
+                walk.placed
+                    .extend_from_slice(&self.placed[slot.placed.clone()]);
+            } else {
+                walk.node(slot.node, slot.at, slot.opacity, slot.clock);
+                slot.key = key;
+            }
+            copied = slot.placed.end;
+            slot.placed = start..walk.placed.len();
+        }
+        walk.placed.extend_from_slice(&self.placed[copied..]);
+        self.states = walk.states;
+        self.placed = walk.placed;
+        self.placed.clone()
+    }
+
+    fn walk_whole(
+        &mut self,
+        state: &impl Fn(&str) -> (&'static str, f32),
+        value: &dyn Fn(&str) -> Option<f32>,
+    ) {
+        let mut walk = Walk {
+            all: &self.screen.nodes,
+            states: Vec::new(),
+            state,
+            value,
+            placed: Vec::new(),
+            slots: Some((Vec::new(), false)),
+            inside: 0,
+        };
+        walk.collect_states(&self.screen.nodes);
+        walk.nodes(&self.screen.nodes, Transform::IDENTITY, 1.0, 0.0);
+        let (slots, nested) = walk.slots.take().unwrap_or_default();
+        self.slots = slots;
+        self.nested = nested;
+        self.states = walk.states;
+        self.placed = walk.placed;
+    }
+}
+
+fn key(
+    node: &Node,
+    settle: f32,
+    state: &impl Fn(&str) -> (&'static str, f32),
+    value: &dyn Fn(&str) -> Option<f32>,
+) -> Key {
+    let id = node.id.as_deref().unwrap_or_default();
+    let (name, seconds) = state(id);
+    let value = matches!(node.kind, Kind::Scrollbar { .. })
+        .then(|| value(id))
+        .flatten();
+    Key {
+        state: name,
+        seconds: (seconds < settle).then_some(seconds),
+        value,
+    }
+}
+
+/// The seconds after which no animate under `node`, through its `use`s and its button's or slider's states, changes:
+/// infinite under a repeating one. A margin keeps a settled clock's progress at or past 1 in `f32`.
+fn settle(all: &[Node], node: &Node, depth: u32) -> f32 {
+    const MARGIN: f32 = 0.001;
+    let animate = |animate: &Animate| {
+        if animate.repeat {
+            f32::INFINITY
+        } else {
+            animate.begin + animate.dur.max(0.0) + MARGIN
+        }
+    };
+    if depth > 16 {
+        return f32::INFINITY;
+    }
+    let below = |href: &str| {
+        find(all, href.trim_start_matches('#')).map_or(0.0, |used| settle(all, used, depth + 1))
+    };
+    match &node.kind {
+        Kind::Scale(each) | Kind::Opacity(each) => animate(each),
+        Kind::Translate { x, y, .. } => animate(x).max(animate(y)),
+        Kind::Use {
+            href, animations, ..
+        } => animations
+            .iter()
+            .map(|child| settle(all, child, depth + 1))
+            .fold(below(href), f32::max),
+        Kind::Group { children, .. } => children
+            .iter()
+            .map(|child| settle(all, child, depth + 1))
+            .fold(0.0, f32::max),
+        Kind::Button { states, .. } => states
+            .iter()
+            .map(|(_, href)| below(href))
+            .fold(0.0, f32::max),
+        Kind::Scrollbar { knobs, .. } => knobs
+            .iter()
+            .map(|(_, href)| below(href))
+            .fold(0.0, f32::max),
+        _ => 0.0,
+    }
 }
 
 /// Each `ui:button`, `ui:scrollbar` and `ui:textedit` of `screen` drawn in place, in document order.
@@ -167,9 +353,46 @@ struct Walk<'s, 'a, F> {
     /// A slider's value by its id.
     value: &'s dyn Fn(&str) -> Option<f32>,
     placed: Vec<Placed<'a>>,
+    /// While a [`Kept`] walks the whole screen: each button and slider met outside another's state, and whether one
+    /// was met inside.
+    slots: Option<(Vec<Slot<'a>>, bool)>,
+    /// How many buttons' or sliders' states the walk is in.
+    inside: u32,
 }
 
 impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
+    /// Walks button or slider `node` as [`Self::node`] does, kept as a slot when a [`Kept`] walks.
+    fn slot(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
+        if self.slots.is_none() {
+            self.drawn(node, at, opacity, clock);
+            return;
+        }
+        if self.inside > 0 {
+            if let Some((_, nested)) = &mut self.slots {
+                *nested = true;
+            }
+            self.drawn(node, at, opacity, clock);
+            return;
+        }
+        let start = self.placed.len();
+        self.inside += 1;
+        self.drawn(node, at, opacity, clock);
+        self.inside -= 1;
+        let settle = settle(self.all, node, 0);
+        let key = key(node, settle, self.state, self.value);
+        if let Some((slots, _)) = &mut self.slots {
+            slots.push(Slot {
+                node,
+                at,
+                opacity,
+                clock,
+                settle,
+                key,
+                placed: start..self.placed.len(),
+            });
+        }
+    }
+
     fn collect_states(&mut self, nodes: &'a [Node]) {
         for node in nodes {
             match &node.kind {
@@ -346,6 +569,15 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             | Kind::Translate { .. }
             | Kind::Audio(_)
             | Kind::Custom { .. } => {}
+            Kind::Scrollbar { .. } | Kind::Button { .. } => self.slot(node, at, opacity, clock),
+        }
+    }
+
+    /// Button or slider `node` in its state.
+    fn drawn(&mut self, node: &'a Node, at: Transform, opacity: f32, clock: f32) {
+        let all = self.all;
+        let target = |href: &str| href.strip_prefix('#').and_then(|id| find(all, id));
+        match &node.kind {
             Kind::Scrollbar { .. } => self.knob(node, at, opacity, clock),
             Kind::Button { states, .. } => {
                 let (wanted, since) = (self.state)(node.id.as_deref().unwrap_or_default());
@@ -361,6 +593,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                     }
                 }
             }
+            _ => {}
         }
     }
 }
@@ -495,7 +728,7 @@ const fn apply(transform: Transform, [x, y]: [f32; 2]) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paint, Placed, play, resolve, resolve_sliders};
+    use super::{Kept, Paint, Placed, play, resolve, resolve_sliders};
 
     const SCREEN: &str = "<svg width='640px' height='360px'>
         <g transform='scale(0.5)'>
@@ -625,6 +858,51 @@ mod tests {
         assert_eq!(glow("off_over", 0.0), Some(0.0));
         assert_eq!(glow("off_over", 0.1), Some(0.5));
         assert_eq!(glow("off_over", 3.0), Some(1.0));
+    }
+
+    /// A kept screen gives what a whole walk gives, frame after frame, as buttons pulse, fade in, settle and change
+    /// state and a slider moves.
+    #[test]
+    fn a_kept_screen_draws_as_a_whole_walk_does() {
+        let text = ANIMATED.replace(
+            "</svg>",
+            "<image id='b_n' x='20' y='0' width='8' height='8' xlink:href='./b_n.png'/>
+            <g id='b_normal'><use xlink:href='#b_n'/></g>
+            <ui:button id='b_btn' x='20' y='0' width='8' height='8' off='#b_normal'/>
+            <defs><image id='knob' x='-4' y='-4' width='8' height='8' xlink:href='./knob.png'/></defs>
+            <use id='v_knob' xlink:href='#knob'/>
+            <ui:scrollbar id='v_vol' x='0' y='40' width='100' height='8' min='0' max='100' page='10' bar='8'
+              slider-normal='v_knob'/>
+            </svg>",
+        );
+        let screen = format::screen::parse(&text).unwrap();
+        let mut kept = Kept::new(&screen);
+        let steps = [
+            ("off", 0.0, 10.0),
+            ("off", 0.5, 10.0),
+            ("off_focus", 0.0, 10.0),
+            ("off_focus", 0.25, 10.0),
+            ("off_focus", 0.25, 60.0),
+            ("off_over", 0.1, 60.0),
+            ("off_over", 3.0, 60.0),
+            ("off_over", 4.0, 60.0),
+            ("off_focus", 1.75, 60.0),
+        ];
+        for (name, seconds, value) in steps {
+            let state = |id: &str| {
+                if id == "a_btn" {
+                    (name, seconds)
+                } else {
+                    ("off", 0.0)
+                }
+            };
+            let value = |id: &str| (id == "v_vol").then_some(value);
+            assert_eq!(
+                kept.resolve(state, value),
+                resolve_sliders(&screen, state, value),
+                "{name} at {seconds}"
+            );
+        }
     }
 
     const STORY: &str = "<svg width='800' height='600' xmlns:a='' xmlns:m=''>

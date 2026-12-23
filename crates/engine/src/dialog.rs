@@ -2,7 +2,10 @@
 //! (`research/screens.md`, "The design"). What a screen does with a pick is its own.
 
 use format::screen::{self, Screen};
-use scene::screen::Placed;
+use scene::screen::{Kept, Placed};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use crate::Pictures;
 use scene::Micros;
@@ -19,7 +22,9 @@ pub fn to_display([x, y]: [f32; 2]) -> [f32; 2] {
 }
 
 pub struct Dialog {
-    screen: Screen,
+    screen: &'static Screen,
+    /// What the last [`Self::resolve`] gave: a frame at rest walks no button again.
+    kept: RefCell<Kept<'static>>,
     /// Each `ui:button` in document order: its id, its hit box in the root's units and whether it is a tab stop.
     buttons: Vec<(String, [f32; 4], bool)>,
     /// The SVG's directory, where its `./name.png` pictures sit as `name.dzi`.
@@ -35,14 +40,15 @@ impl Dialog {
         let Some(text) = pictures.screen(path)? else {
             return Ok(None);
         };
-        let screen = screen::parse(&text).map_err(|error| format!("{path}: {error}"))?;
+        let screen = parsed(&text).map_err(|error| format!("{path}: {error}"))?;
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
-        let buttons = scene::screen::buttons(&screen)
+        let buttons = scene::screen::buttons(screen)
             .into_iter()
             .map(|(id, rect, tabstop)| (id.to_owned(), rect, tabstop))
             .collect();
         Ok(Some(Self {
             screen,
+            kept: RefCell::new(Kept::new(screen)),
             buttons,
             dir,
         }))
@@ -56,7 +62,7 @@ impl Dialog {
 
     /// What the dialog shows with each button in `state(button id)`.
     pub fn resolve(&self, state: impl Fn(&str) -> (&'static str, f32)) -> Vec<Placed<'_>> {
-        scene::screen::resolve(&self.screen, state)
+        self.kept.borrow_mut().resolve(state, |_| None)
     }
 
     /// What the dialog shows as [`Self::resolve`] does, each slider's knob at `value(slider id)`.
@@ -65,13 +71,13 @@ impl Dialog {
         state: impl Fn(&str) -> (&'static str, f32),
         value: impl Fn(&str) -> Option<f32>,
     ) -> Vec<Placed<'_>> {
-        scene::screen::resolve_sliders(&self.screen, state, value)
+        self.kept.borrow_mut().resolve(state, value)
     }
 
     /// The `<image>` or `<rect>` `id`'s place in the root's units: left, top, right, bottom.
     #[must_use]
     pub fn rect(&self, id: &str) -> Option<[f32; 4]> {
-        scene::screen::rect(&self.screen, id)
+        scene::screen::rect(self.screen, id)
     }
 
     /// The picture path a placed `./name.png` href stands for.
@@ -349,4 +355,21 @@ impl<K: Copy + PartialEq> Buttons<K> {
             }
         }
     }
+}
+
+/// The screen `text` parses to, parsed once a run: a dialog opened again keeps its parse. The set of system screens
+/// is fixed, so what stays is bounded by their files.
+fn parsed(text: &str) -> Result<&'static Screen, String> {
+    static PARSED: OnceLock<Mutex<HashMap<String, &'static Screen>>> = OnceLock::new();
+    let mut parsed = PARSED
+        .get_or_init(Mutex::default)
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if let Some(screen) = parsed.get(text) {
+        return Ok(screen);
+    }
+    let screen: &'static Screen = Box::leak(Box::new(screen::parse(text)?));
+    parsed.insert(text.to_owned(), screen);
+    drop(parsed);
+    Ok(screen)
 }
