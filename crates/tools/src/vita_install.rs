@@ -15,6 +15,7 @@ use res::picture::{self, Kind};
 use res::{Source, Storage, Vfs};
 
 use crate::bench_prep::{AAC_ARGS, H264_ARGS, ffmpeg, ffprobe};
+use crate::ogg_granules::count_granules;
 
 pub struct Options {
     /// Convert every `stride`-th DZI only; 1 converts them all.
@@ -675,7 +676,8 @@ fn short_movie(
     ))
 }
 
-/// Copies `webm`'s sound track, Vorbis, into an Ogg file at `ogg`, not encoded again.
+/// Copies `webm`'s sound track, Vorbis, into an Ogg file at `ogg`, not encoded again, with each page's granule
+/// position counted from its packets so no decoder trims samples mid-stream.
 fn copy_sound(webm: &Path, ogg: &Path) -> Result<(), String> {
     let partial = ogg.with_extension("ogg.part");
     ffmpeg(&[
@@ -689,6 +691,10 @@ fn copy_sound(webm: &Path, ogg: &Path) -> Result<(), String> {
         "ogg",
         utf8(&partial)?,
     ])?;
+    let remuxed = fs::read(&partial).map_err(|error| format!("{}: {error}", partial.display()))?;
+    let counted =
+        count_granules(&remuxed).map_err(|error| format!("{}: {error}", webm.display()))?;
+    fs::write(&partial, counted).map_err(|error| format!("{}: {error}", partial.display()))?;
     fs::rename(&partial, ogg).map_err(|error| format!("{}: {error}", ogg.display()))
 }
 
@@ -884,5 +890,60 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(codec.trim(), "vorbis");
+    }
+
+    fn decode_webm(webm: &std::path::Path) -> Vec<i16> {
+        let file = std::fs::read(webm).unwrap();
+        let mut samples = Vec::new();
+        codec::decode_vorbis(&file, 44_100, |packet| samples.extend_from_slice(packet)).unwrap();
+        samples
+    }
+
+    fn stream_ogg(ogg: &std::path::Path) -> Vec<i16> {
+        let file = std::fs::read(ogg).unwrap();
+        let mut stream = codec::VorbisStream::new(44_100);
+        let mut samples = Vec::new();
+        for chunk in file.chunks(4_096) {
+            stream.push(chunk);
+            stream
+                .decode(|packet| samples.extend_from_slice(packet))
+                .unwrap();
+        }
+        stream.finish();
+        assert!(
+            stream
+                .decode(|packet| samples.extend_from_slice(packet))
+                .unwrap()
+        );
+        samples
+    }
+
+    /// The Vita's decoder, fed the installed Ogg, gives the `WebM`'s own track sample for sample. Noise bursts over
+    /// silence make libvorbis switch between short and long blocks, whose packets ffmpeg's millisecond times miscount.
+    #[test]
+    fn the_previews_ogg_holds_every_sample_of_its_webm() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/preview-ogg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let webm = dir.join("bursts.webm");
+        crate::bench_prep::ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=if(lt(mod(t\\,0.37)\\,0.04)\\,random(0)*2-1\\,0)|if(lt(mod(t\\,0.29)\\,0.03)\\,random(1)*2-1\\,0):s=44100:d=6",
+            "-c:a",
+            "libvorbis",
+            "-f",
+            "webm",
+            webm.to_str().unwrap(),
+        ])
+        .unwrap();
+        let ogg = dir.join("bursts.ogg");
+        copy_sound(&webm, &ogg).unwrap();
+
+        let expected = decode_webm(&webm);
+        let installed = stream_ogg(&ogg);
+        assert_eq!(installed.len(), expected.len());
+        assert!(installed == expected, "the samples differ");
     }
 }
