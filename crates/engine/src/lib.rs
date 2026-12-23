@@ -2874,6 +2874,7 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// Plays each story SVG's sound whose `begin` its picture's clock passed since the last frame.
     fn play_picture_sounds(&mut self, time: Micros, sink: &mut impl Sink) {
         let backs = self.back.iter_mut().filter_map(|back| match back {
             Back::Svg(story) => Some(&mut **story),
@@ -2885,6 +2886,8 @@ impl<'a> Engine<'a> {
             .values_mut()
             .chain(backs)
             .filter_map(|story| story.svg.as_mut())
+            // A load stands the SVG at its saved cell, so its clock steps past no `begin` again.
+            .filter(|svg| svg.stands_at.is_none())
         {
             let seconds = to_f32(time.saturating_sub(svg.start) / 1000) / 1000.0;
             let (now, later) = std::mem::take(&mut svg.sounds)

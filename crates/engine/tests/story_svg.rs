@@ -231,6 +231,12 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_stands_after_a_load() {
         loaded.step(&mut Log::default(), &mut Fixed).unwrap();
     }
     let later = loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    let heard = |audio: &Audio| matches!(audio, Audio::Picture { .. });
+    assert!(
+        !loaded.audio.iter().any(heard),
+        "its clock stands after the load, so it passes no begin: {:?}",
+        loaded.audio
+    );
     assert_eq!(
         story_opacity(&later),
         after_save,
