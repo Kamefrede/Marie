@@ -556,6 +556,9 @@ struct Story {
     change: Option<StoryChange>,
     /// Above that of every layer standing when it was made: the PC draws its layers in the order it made them.
     born: u64,
+    /// How far its animators' clock runs ahead of the frame clock ([`Story::hurry`]): `center`, `position`, `scale`,
+    /// `rotate` and `opacity` start and read on that clock.
+    lead: Micros,
 }
 
 /// A story layer's picture change: the picture it showed and the change's progress, p running 0 to 1 from the frame
@@ -569,9 +572,16 @@ struct StoryChange {
 }
 
 impl Story {
-    /// Puts each of the layer's tweens, its leave and its picture change at their ends, as the PC's skip shows them:
-    /// pages-5's route, a 25 s `<layer opacity>` fade at its end on the PC's next page record (`r_1_1_d` 565.0, 0.3 s
-    /// after the tag) and a pan and fade the same (572.0), where ours ran them in time.
+    /// Puts the layer's leave and its picture change at their ends, as the PC's skip shows them.
+    fn end_changes(&mut self) {
+        let end = |tween: &mut Tween| *tween = Tween::constant(tween.to);
+        self.leave.iter_mut().for_each(end);
+        if let Some(change) = &mut self.change {
+            end(&mut change.progress);
+        }
+    }
+
+    /// Puts the layer's place, scale, turn and opacity at their ends.
     fn end_tweens(&mut self) {
         let end = |tween: &mut Tween| *tween = Tween::constant(tween.to);
         self.center
@@ -579,10 +589,25 @@ impl Story {
             .chain(&mut self.position)
             .chain([&mut self.scale, &mut self.rotate, &mut self.opacity])
             .for_each(end);
-        self.leave.iter_mut().for_each(end);
-        if let Some(change) = &mut self.change {
-            end(&mut change.progress);
-        }
+    }
+
+    /// Runs the layer's animators `extra` further, as [`Camera::hurry`] runs the camera's: the PC's `<layer>` place,
+    /// scale and turn are animators on the clock `0x7e56fc` too. main-33: `ka_13_13_m` 31436's 100 s pan crept on
+    /// over the PC's page records under skip where ours stood at its end (16 pages); on this clock, 0.
+    const fn hurry(&mut self, extra: Micros) {
+        self.lead += extra;
+    }
+
+    /// The opacity tween as the frame clock reads it at `time`: moved back by the lead, or its value at `time` where
+    /// it started less than the lead after the frame clock's 0.
+    fn opacity_at(&self, time: Micros) -> Tween {
+        self.opacity.start.checked_sub(self.lead).map_or_else(
+            || Tween::constant(self.opacity.at(time + self.lead)),
+            |start| Tween {
+                start,
+                ..self.opacity
+            },
+        )
     }
 
     /// A layer drawn as placed on the page, its centre and position both at page point `centre`.
@@ -598,6 +623,7 @@ impl Story {
             leave: None,
             change: None,
             born,
+            lead: 0,
         }
     }
 
@@ -627,7 +653,7 @@ impl Story {
             &self.opacity,
         ]
         .iter()
-        .map(|tween| tween.start + tween.duration)
+        .map(|tween| (tween.start + tween.duration).saturating_sub(self.lead))
         .chain(leave)
         .chain(change)
         .chain(animations)
@@ -638,6 +664,7 @@ impl Story {
     /// The display point `point` (the page fitted to the display) where the layer's transform at `time` shows it:
     /// moved so `center` lies at `position`, scaled by `scale` and turned by `turn` about it.
     fn place(&self, point: [f32; 2], time: Micros) -> [f32; 2] {
+        let time = time + self.lead;
         let scale = self.scale.at(time);
         let (sin, cos) = self.turn(time).sin_cos();
         let from_center = [0, 1].map(|axis| {
@@ -654,7 +681,7 @@ impl Story {
 
     /// The layer's turn at `time` in radians, clockwise on the display.
     fn turn(&self, time: Micros) -> f32 {
-        self.rotate.at(time).to_radians()
+        self.rotate.at(time + self.lead).to_radians()
     }
 
     fn layers(&self, time: Micros) -> Vec<Layer> {
@@ -666,7 +693,7 @@ impl Story {
         let Some(svg) = svg else {
             return self.layer(base, time).into_iter().collect();
         };
-        let scale = self.scale.at(time);
+        let scale = self.scale.at(time + self.lead);
         let turn = self.turn(time);
         let (sin, cos) = turn.sin_cos();
         let on_display = |[x, y]: [f32; 2]| {
@@ -678,10 +705,11 @@ impl Story {
         };
         let clock = svg.stands_at.map_or(time, |stands| stands.min(time));
         let seconds = story_seconds(clock.saturating_sub(svg.start));
+        let shown = self.opacity_at(time);
         let opacity = |own: f32| Tween {
-            from: self.opacity.from * own,
-            to: self.opacity.to * own,
-            ..self.opacity
+            from: shown.from * own,
+            to: shown.to * own,
+            ..shown
         };
         let page = PAGE_SCALE * scale;
         let mut layers = Vec::new();
@@ -733,13 +761,13 @@ impl Story {
 
     fn layer(&self, base: Option<&Layer>, time: Micros) -> Option<Layer> {
         let base = base?;
-        let scale = self.scale.at(time);
+        let scale = self.scale.at(time + self.lead);
         Some(Layer {
             content: base.content.clone(),
             scale: base.scale.map(|base| base * scale),
             turn: self.turn(time),
             offset: self.place(base.offset, time),
-            opacity: self.opacity,
+            opacity: self.opacity_at(time),
             blend: gfx::Blend::Alpha,
             filter: None,
         })
@@ -3455,7 +3483,7 @@ impl<'a> Engine<'a> {
             // the camera's end too (moving-6, `r_2_2_i` 2883).
             Some(Wait::Time(_) | Wait::Layers | Wait::Layer { .. }) => {
                 let end = self.resume_at.map_or(self.frame, |end| end.max(self.frame));
-                self.camera.hurry(frame_time(end) - frame_time(self.frame));
+                self.hurry_animators(frame_time(end) - frame_time(self.frame));
                 self.resume_at = Some(self.frame);
             }
             // The effect's update (`0x5420d0`) ends it once its done flag is set or the skip check `0x5096f0` holds.
@@ -5105,7 +5133,21 @@ impl<'a> Engine<'a> {
         } else {
             2
         };
-        self.camera.hurry((rate - 1) * passed);
+        self.hurry_animators((rate - 1) * passed);
+    }
+
+    /// Runs every animator `extra` ahead of the frame clock: the camera's, and each story layer's with its standing
+    /// tag's start, so a save keeps the start on the frame clock.
+    fn hurry_animators(&mut self, extra: Micros) {
+        self.camera.hurry(extra);
+        self.stories
+            .values_mut()
+            .for_each(|story| story.hurry(extra));
+        for (command, start) in &mut self.standing {
+            if matches!(command, Command::Layer { .. }) {
+                *start = start.saturating_sub(extra);
+            }
+        }
     }
 
     /// Drops the characters' leaving pictures and the `<shake>` whose time ended by `time`, and the `<ef>` whose tail
@@ -5122,7 +5164,7 @@ impl<'a> Engine<'a> {
                 chara.depth = Tween::constant(chara.depth.to);
             }
             self.exits.clear();
-            self.stories.values_mut().for_each(Story::end_tweens);
+            self.stories.values_mut().for_each(Story::end_changes);
             // The PC's page records under skip hold the stage at rest 1 to 3 of its passes into a 0.2 s shake
             // (pages-9, `ka_13_13_l` 31231.0 to 31249.0). A looping one stays, at rest (`shake_moved`).
             self.shake.take_if(|shake| !shake.looping);
@@ -5398,26 +5440,34 @@ impl<'a> Engine<'a> {
                 },
             });
         }
+        let moved = time + story.lead;
         if let Some([x, y]) = *center {
             story.center = [
-                retarget(&story.center[0], x, time, *ms, ease),
-                retarget(&story.center[1], y, time, *ms, ease),
+                retarget(&story.center[0], x, moved, *ms, ease),
+                retarget(&story.center[1], y, moved, *ms, ease),
             ];
         }
         if let Some([x, y]) = *position {
             story.position = [
-                retarget(&story.position[0], x, time, *ms, ease),
-                retarget(&story.position[1], y, time, *ms, ease),
+                retarget(&story.position[0], x, moved, *ms, ease),
+                retarget(&story.position[1], y, moved, *ms, ease),
             ];
         }
         if let Some(scale) = *scale {
-            story.scale = retarget(&story.scale, scale, time, *ms, ease);
+            story.scale = retarget(&story.scale, scale, moved, *ms, ease);
         }
         if let Some(rotate) = *rotate {
-            story.rotate = retarget(&story.rotate, rotate, time, *ms, ease);
+            story.rotate = retarget(&story.rotate, rotate, moved, *ms, ease);
         }
         if let Some(opacity) = *opacity {
-            story.opacity = retarget(&story.opacity, opacity, time, *ms, ease);
+            story.opacity = retarget(&story.opacity, opacity, moved, *ms, ease);
+        }
+        // main-34: a tween whose tag runs under skip shows its end at once; one already running when the skip starts
+        // goes on, on the animators' clock. The PC's pans on page 1, before its skip, crept on at 2x their pace
+        // (`ka_13_13_m` 31436, `ke_13_ke_13i` 32159); those whose tags ran under it stood at their ends (31556, 32185,
+        // `r_6_6_z` 8825), and pages-5's 25 s fade was at its end 0.3 s after its tag (`r_1_1_d` 565.0).
+        if self.skip.on {
+            story.end_tweens();
         }
         true
     }

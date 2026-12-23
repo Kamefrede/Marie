@@ -600,26 +600,136 @@ fn skip_ends_a_character_change_and_leave_at_once() {
     assert_eq!(textures(&cleared), []);
 }
 
-/// Under skip a `<layer>` tween shows its end on the frame it starts, as the PC's page records do: pages-5's route,
-/// a 25 s fade at its end on the PC's next page (`r_1_1_d` 565.0), where ours ran it in time.
+/// The frame's last pass after `frames` steps of `tags`, the skip on at the frames `skip` holds.
+fn stepped(
+    tags: &[&str],
+    frames: usize,
+    skip: impl Fn(usize) -> bool,
+) -> Vec<(TextureId, f32, f32)> {
+    let exec = exec(tags);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut list = None;
+    for frame in 0..frames {
+        engine.skip.on = skip(frame);
+        list = Some(engine.step(&mut Tags::default(), &mut Fixed).unwrap());
+    }
+    textures(&list.unwrap())
+}
+
+const PAN: [&str; 2] = [
+    "<layer id='1' src='p' position='50,0' opacity='0'>",
+    "<layer id='1' opacity='1' position='250,0' time='100000ms'>",
+];
+
+/// main-34: a `<layer>` tween already running when the skip starts goes on, on the animators' clock `0x7e56fc`, twice
+/// the wall time a frame, as the camera's does: the PC's pans on page 1, before its skip, crept on at 2x their pace
+/// (`ka_13_13_m` 31436, `ke_13_ke_13i` 32159).
 #[test]
-fn skip_ends_a_layer_tween_at_once() {
-    let exec = exec(&[
+fn a_layer_tween_running_when_the_skip_starts_runs_on_the_animators_clock() {
+    let skipped = stepped(&PAN, 41, |frame| frame >= 10);
+    let played = stepped(&PAN, 71, |_| false);
+    assert_eq!(
+        skipped[0].1, played[0].1,
+        "10 frames, then 2 s of the pan in 1 s"
+    );
+    assert!(skipped[0].1 < 100.0, "the pan still running");
+}
+
+/// main-34: a `<layer>` tween whose tag runs under skip shows its end at once: the PC's pans whose tags ran under its
+/// skip stood at their ends (`ka_13_13_x` 31556, `ke_13_ke_13i` 32185, `r_6_6_z` 8825), and pages-5's 25 s fade was at
+/// its end 0.3 s after its tag (`r_1_1_d` 565.0).
+#[test]
+fn a_layer_tween_started_under_skip_ends_at_once() {
+    let skipped = stepped(&PAN, 2, |_| true);
+    let ended = stepped(&PAN, 3010, |_| false);
+    assert_eq!(skipped, ended);
+    assert_eq!(ended[0].2, 1.0, "the fade's end");
+}
+
+/// The skip switched on, off and on again mid-pan: the pan runs 2x under each skip and 1x between, never jumping.
+#[test]
+fn a_pan_under_a_skip_switched_on_off_and_on_runs_2x_only_under_it() {
+    let skip = |frame: usize| (10..20).contains(&frame) || (30..40).contains(&frame);
+    let skipped = stepped(&PAN, 50, skip);
+    let played = stepped(&PAN, 70, |_| false);
+    assert_eq!(skipped[0].1, played[0].1, "50 frames, 20 of them at 2x");
+}
+
+/// `tags`, then `pages` pages of one message, each a key wait.
+fn paged(tags: &[&str], pages: usize) -> Exec {
+    let mut exec = exec(tags);
+    exec.code.pop();
+    for _ in 0..pages {
+        exec.code
+            .extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
+        exec.code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E]);
+    }
+    exec.code.push(0x05);
+    exec.functions.push(Function {
+        name: "FrameLayer_SendMessage".into(),
+        id: 1,
+        offset: 0,
+    });
+    exec.messages = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    exec.message_index = std::iter::once(0..4).collect();
+    exec
+}
+
+/// A save in the middle of a pan the skip hurried loads with the pan where it stood, on the frame clock. The pan starts
+/// 1 s in: a start moved back past the frame clock's 0 stands at 0, as the camera's does.
+#[test]
+fn a_save_mid_pan_keeps_the_hurried_pan() {
+    let exec = paged(&[PAN[0], "<wait time='1'>", PAN[1]], 30);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut played = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    for frame in 0..50 {
+        engine.skip.on = frame >= 35;
+        engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+        played.step(&mut Tags::default(), &mut Fixed).unwrap();
+    }
+    engine.skip.on = false;
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save.to_bytes().unwrap();
+        }
+        assert!(engine.frame < 90, "a key wait after the skip");
+        engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
+        .unwrap();
+    let mut kept = Vec::new();
+    let mut went_on = Vec::new();
+    for _ in 0..5 {
+        kept = textures(&loaded.step(&mut Tags::default(), &mut Fixed).unwrap());
+        went_on = textures(&engine.step(&mut Tags::default(), &mut Fixed).unwrap());
+    }
+    let pan = |list: &[(TextureId, f32, f32)]| {
+        list.iter()
+            .find(|(texture, ..)| *texture == STORY)
+            .map(|(_, x, _)| *x)
+    };
+    let unhurried = textures(&played.step(&mut Tags::default(), &mut Fixed).unwrap());
+    assert_eq!(pan(&kept), pan(&went_on));
+    assert!(
+        pan(&kept) > pan(&unhurried),
+        "the save keeps the skip's lead"
+    );
+}
+
+/// A skipped `<wait>` moves the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`), so a `<layer>` tween
+/// running when the skip starts and shorter than the wait shows its end on the next frame.
+#[test]
+fn a_skipped_wait_ends_a_running_layer_tween() {
+    let tags = [
         "<layer id='1' src='p' position='50,0' opacity='0'>",
         "<layer id='1' opacity='1' position='100,0' time='25000ms'>",
-    ]);
-    let mut played = Engine::new(&exec, Vec::new(), WHITE).unwrap();
-    let mut ended = None;
-    for _ in 0..760 {
-        ended = Some(played.step(&mut Tags::default(), &mut Fixed).unwrap());
-    }
-    let ended = textures(&ended.unwrap());
-
-    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
-    engine.skip.on = true;
-    let skipped = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
-    assert_eq!(textures(&skipped), ended);
-    assert_eq!(ended[0].2, 1.0, "the fade's end");
+        "<wait time='30'>",
+    ];
+    let skipped = stepped(&tags, 4, |frame| frame >= 2);
+    let ended = stepped(&tags[..2], 1510, |_| false);
+    assert_eq!(skipped, ended);
 }
 
 /// PC main-14 `clear` (`r_2_2_i1`'s start): `<layerclear id='01' time='300ms'>` and `id='02' time='500ms'` 2 ms
