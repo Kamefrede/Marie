@@ -1,0 +1,607 @@
+//! `tools text-fit <data-dir> [--short-box | --ppem <n>]`: lays out every page the script shows with the story text's own
+//! layout and split ([`scene::story`]) and fails when one does not fit. Message ids, codes and counts only, never game
+//! text.
+//!
+//! The pages come from [`crate::script_sweep`]'s two walks, each with its frame, font size, alignment and speaker. A page
+//! whose frame neither walk knows is laid out in both boxes. Each speaker is checked against the name box, and each page
+//! and speaker against the backlog's columns.
+//!
+//! The two options show that the check fails: `--short-box` checks against boxes one line shorter than the layout fills,
+//! `--ppem` draws the text at `n` px on the same lines.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use format::exec::Exec;
+use glyph::raster::Bitmap;
+use scene::story::{Column, Cut, Fonts, Key, Page, Placed, SHORT, Screen, Source, Style, TALL};
+use scene::text::{Align, Item, items};
+
+use crate::script_sweep::Shown;
+
+/// A box in display pixels: left, top, right, bottom.
+type Rect = [f32; 4];
+
+/// The part of each frame's panel that is solid art: PC px x 172-1112, y 472-692 and 32-692, at 0.75.
+const SHORT_PANEL: Rect = [129.0, 354.0, 834.0, 519.0];
+const TALL_PANEL: Rect = [129.0, 24.0, 834.0, 519.0];
+/// The name box of the `normal` frame's SVG: PC px 203, 444, 290x27, whose text wraps at 288.
+const NAME: Column = Column {
+    left: 152.25,
+    top: 333,
+    width: 216.0,
+    height: 35,
+};
+/// The backlog's columns: PC px x 275, wrap 867 for the text, and x 118, wrap 157 for a name.
+const BACKLOG: Column = Column {
+    left: 206.25,
+    top: 0,
+    width: 650.25,
+    height: i32::MAX,
+};
+const BACKLOG_NAME: Column = Column {
+    left: 88.5,
+    top: 0,
+    width: 117.75,
+    height: 28,
+};
+/// A name's size in the backlog, the largest at which every speaker's name stays on one line.
+const BACKLOG_NAME_STYLE: Style = Style {
+    ppem: 16,
+    pitch: 28,
+};
+/// How far a letter's ink may hang out of its box's side: an italic's slant, not a letter's width.
+const OVERHANG: f32 = 3.0;
+/// How far a letter's ink may run under the next one's: a kerned italic's.
+const RUN_OVER: f32 = 6.0;
+/// The coverage, of 255, from which a pixel is a letter's: two letters may share a fainter edge.
+const INKED: u8 = 64;
+/// After a frame's name: the walk could not tell which frame shows the page.
+const UNKNOWN: &str = " ?";
+/// Ids a failure lists.
+const LISTED: usize = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fault {
+    LeavesPanel,
+    LeavesSides,
+    PastBottom,
+    LinesOverlap,
+    MissingGlyph,
+    EmptyScreen,
+    TextDiffers,
+    UnknownFrame,
+    NameTooWide,
+    BacklogNameTooWide,
+}
+
+/// The smallest room left to each edge, in display pixels.
+#[derive(Clone, Copy)]
+struct Margins {
+    /// Ink and shadow to the panel's left, top, right and bottom.
+    panel: Rect,
+    /// Ink to the box's left, right and bottom.
+    sides: [f32; 3],
+}
+
+impl Default for Margins {
+    fn default() -> Self {
+        Self {
+            panel: [f32::MAX; 4],
+            sides: [f32::MAX; 3],
+        }
+    }
+}
+
+/// Where text must stay: a panel when it has one, and its box.
+#[derive(Clone, Copy)]
+struct Room {
+    panel: Option<Rect>,
+    column: Column,
+}
+
+fn rect(origin: [i32; 2], bitmap: &Bitmap) -> Option<Rect> {
+    if bitmap.buffer.is_empty() {
+        return None;
+    }
+    let (left, top) = (origin[0] + bitmap.left, origin[1] - bitmap.top);
+    let edges = [
+        left,
+        top,
+        left + bitmap.width.cast_signed(),
+        top + bitmap.rows.cast_signed(),
+    ];
+    Some(edges.map(float))
+}
+
+#[expect(clippy::cast_precision_loss, reason = "a place on the display")]
+const fn float(value: i32) -> f32 {
+    value as f32
+}
+
+/// A letter's ink on the display.
+struct Ink {
+    line: usize,
+    reading: bool,
+    key: Key,
+    origin: [i32; 2],
+    edges: Rect,
+}
+
+impl Ink {
+    fn boxes_meet(&self, other: &Self) -> bool {
+        let (a, b) = (self.edges, other.edges);
+        a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+    }
+
+    /// The pixels the letter inks.
+    fn pixels(&self, fonts: &mut Fonts) -> Result<BTreeSet<[i32; 2]>, String> {
+        let baked = fonts.bake(self.key).map_err(|error| error.to_string())?;
+        let bitmap = &baked.letter;
+        let (left, top) = (self.origin[0] + bitmap.left, self.origin[1] - bitmap.top);
+        let rows = bitmap.buffer.chunks_exact((bitmap.width as usize).max(1));
+        Ok((top..)
+            .zip(rows)
+            .flat_map(|(y, row)| (left..).zip(row).map(move |(x, &texel)| ([x, y], texel)))
+            .filter_map(|(pixel, texel)| (texel >= INKED).then_some(pixel))
+            .collect())
+    }
+}
+
+/// Checks one screen's glyphs against `room`.
+fn check_screen(
+    fonts: &mut Fonts,
+    placed: &[Placed],
+    room: Room,
+    margins: &mut Margins,
+    faults: &mut BTreeSet<Fault>,
+) -> Result<(), String> {
+    let mut inks: Vec<Ink> = Vec::new();
+    for glyph in placed {
+        if glyph.missing {
+            faults.insert(Fault::MissingGlyph);
+        }
+        let baked = fonts.bake(glyph.key).map_err(|error| error.to_string())?;
+        let ink = rect(glyph.origin, &baked.letter);
+        let shadow = rect(glyph.origin, &baked.shadow);
+        if let Some(panel) = room.panel {
+            for edges in ink.iter().chain(&shadow) {
+                let left_over = [
+                    edges[0] - panel[0],
+                    edges[1] - panel[1],
+                    panel[2] - edges[2],
+                    panel[3] - edges[3],
+                ];
+                for (margin, room) in margins.panel.iter_mut().zip(left_over) {
+                    *margin = margin.min(room);
+                    if room < 0.0 {
+                        faults.insert(Fault::LeavesPanel);
+                    }
+                }
+            }
+        }
+        inks.extend(ink.map(|edges| Ink {
+            line: glyph.line,
+            reading: glyph.reading,
+            key: glyph.key,
+            origin: glyph.origin,
+            edges,
+        }));
+    }
+    if inks.is_empty() {
+        faults.insert(Fault::EmptyScreen);
+    }
+    let column = room.column;
+    let bottom = float(column.top.saturating_add(column.height));
+    for Ink { edges: ink, .. } in &inks {
+        let left_over = [
+            ink[0] - column.left,
+            column.left + column.width - ink[2],
+            bottom - ink[3],
+        ];
+        for (margin, room) in margins.sides.iter_mut().zip(left_over) {
+            *margin = margin.min(room);
+        }
+        if left_over[0] < -OVERHANG || left_over[1] < -OVERHANG {
+            faults.insert(Fault::LeavesSides);
+        }
+        if left_over[2] < 0.0 {
+            faults.insert(Fault::PastBottom);
+        }
+    }
+    // Two readings side by side, or a line run back over itself.
+    let mut overlap = inks.windows(2).any(|pair| {
+        let [one, next] = [&pair[0], &pair[1]];
+        (one.line, one.reading) == (next.line, next.reading)
+            && next.edges[0] < one.edges[2] - RUN_OVER
+    });
+    for (index, one) in inks.iter().enumerate() {
+        for other in &inks[index + 1..] {
+            if (one.line, one.reading) != (other.line, other.reading) && one.boxes_meet(other) {
+                overlap |= !one.pixels(fonts)?.is_disjoint(&other.pixels(fonts)?);
+            }
+        }
+    }
+    if overlap {
+        faults.insert(Fault::LinesOverlap);
+    }
+    Ok(())
+}
+
+/// The drawn codes of a page's items, its base and its readings: what the screens must show between them.
+fn codes(items: &[Item]) -> [Vec<u32>; 2] {
+    let mut out = [Vec::new(), Vec::new()];
+    for item in items {
+        match *item {
+            Item::Char(code) | Item::Picture(code) => out[0].push(code),
+            Item::Reading(code) => out[1].push(code),
+            Item::Newline | Item::Pause | Item::Italic(_) | Item::Ruby | Item::Code => {}
+        }
+    }
+    out
+}
+
+/// Lays `items` out in `column` as the game does and checks every screen against `room`.
+fn check_page(
+    fonts: &mut Fonts,
+    items: &[Item],
+    column: Column,
+    room: Room,
+    style: Style,
+    align: Align,
+    margins: &mut Margins,
+) -> Result<(Vec<Screen>, BTreeSet<Fault>), String> {
+    let page = Page::new(items);
+    let screens = fonts.split(&page, column, style);
+    let mut faults = BTreeSet::new();
+    let mut shown = [Vec::new(), Vec::new()];
+    for screen in &screens {
+        let placed = fonts.place(&page, screen.letters.clone(), column, style, align);
+        for glyph in &placed {
+            shown[usize::from(glyph.reading)].push(glyph.code);
+        }
+        check_screen(fonts, &placed, room, margins, &mut faults)?;
+    }
+    if shown != codes(items) {
+        faults.insert(Fault::TextDiffers);
+    }
+    Ok((screens, faults))
+}
+
+#[derive(Default)]
+struct Count {
+    pages: usize,
+    /// Pages of more than one screen, and the screens past each page's first.
+    over: usize,
+    extra: usize,
+    cuts: BTreeMap<Cut, usize>,
+    margins: Margins,
+}
+
+/// What the check found so far.
+struct Check {
+    fonts: Fonts,
+    /// How far the boxes checked against end above the ones the layout fills.
+    shorter: i32,
+    /// The size to draw at in place of the page's own.
+    ppem: Option<u32>,
+    faults: BTreeMap<Fault, BTreeSet<u32>>,
+    counts: BTreeMap<String, Count>,
+    backlog: Margins,
+    /// Characters drawn from the message font, and how often.
+    fallbacks: BTreeMap<u32, usize>,
+}
+
+impl Check {
+    fn new(fonts: Fonts, options: &[String]) -> Result<Self, String> {
+        let (shorter, ppem) = match options {
+            [] => (0, None),
+            [flag] if flag == "--short-box" => (35, None),
+            [flag, size] if flag == "--ppem" => (
+                0,
+                Some(size.parse().map_err(|error| format!("{size}: {error}"))?),
+            ),
+            _ => {
+                return Err(
+                    "usage: tools text-fit <data-dir> [--short-box | --ppem <n>]".to_owned(),
+                );
+            }
+        };
+        Ok(Self {
+            fonts,
+            shorter,
+            ppem,
+            faults: BTreeMap::new(),
+            counts: BTreeMap::new(),
+            backlog: Margins::default(),
+            fallbacks: BTreeMap::new(),
+        })
+    }
+
+    fn style(&self, font_size: Option<u32>) -> Style {
+        let style = Style::new(font_size);
+        Style {
+            ppem: self.ppem.unwrap_or(style.ppem),
+            ..style
+        }
+    }
+
+    fn fail(&mut self, faults: impl IntoIterator<Item = Fault>, id: u32) {
+        for fault in faults {
+            self.faults.entry(fault).or_default().insert(id);
+        }
+    }
+
+    /// Checks page `id` of `items` in the box of `frame`, [`UNKNOWN`] after its name when the walk could not tell it.
+    fn window(
+        &mut self,
+        id: u32,
+        items: &[Item],
+        shown: &Shown,
+        frame: &str,
+    ) -> Result<(), String> {
+        let (column, panel) = match frame.trim_end_matches(UNKNOWN) {
+            "normal" => (SHORT, SHORT_PANEL),
+            "novel" => (TALL, TALL_PANEL),
+            _ => {
+                self.fail([Fault::UnknownFrame], id);
+                return Ok(());
+            }
+        };
+        let room = Room {
+            panel: Some(panel),
+            column: Column {
+                height: column.height - self.shorter,
+                ..column
+            },
+        };
+        let style = self.style(shown.font_size);
+        let align = Align::from_flags(shown.flags);
+        let count = self.counts.entry(frame.to_owned()).or_default();
+        let margins = &mut count.margins;
+        let (screens, faults) =
+            check_page(&mut self.fonts, items, column, room, style, align, margins)?;
+        count.pages += 1;
+        count.over += usize::from(screens.len() > 1);
+        count.extra += screens.len() - 1;
+        for cut in screens.iter().filter_map(|screen| screen.cut) {
+            *count.cuts.entry(cut).or_default() += 1;
+        }
+        self.fail(faults, id);
+        Ok(())
+    }
+
+    /// Checks page `id` of `items` as a backlog entry, whose lines keep the low nibble of the page's `flags`.
+    fn entry(&mut self, id: u32, items: &[Item], flags: u8) -> Result<(), String> {
+        let align = Align::from_flags(flags & 0xf);
+        let style = self.style(None);
+        let room = Room {
+            panel: None,
+            column: BACKLOG,
+        };
+        let margins = &mut self.backlog;
+        let (_, faults) = check_page(&mut self.fonts, items, BACKLOG, room, style, align, margins)?;
+        self.fail(faults, id);
+        let page = Page::new(items);
+        for glyph in self
+            .fonts
+            .place(&page, 0..page.len(), BACKLOG, style, align)
+        {
+            if glyph.key.source == Source::Symbols {
+                *self.fallbacks.entry(glyph.code).or_default() += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks speaker `name`, met on page `id`, against the name box and the backlog's name column.
+    fn name(&mut self, id: u32, name: &str) {
+        let letters: Vec<Item> = name.chars().map(|c| Item::Char(c.into())).collect();
+        let name = Page::new(&letters);
+        for (column, style, fault) in [
+            (NAME, self.style(None), Fault::NameTooWide),
+            (BACKLOG_NAME, BACKLOG_NAME_STYLE, Fault::BacklogNameTooWide),
+        ] {
+            if self.fonts.split(&name, column, style).len() > 1 {
+                self.fail([fault], id);
+            }
+        }
+    }
+
+    /// Prints the counts, and fails when anything did not fit.
+    fn report(&self) -> Result<(), String> {
+        for (frame, count) in &self.counts {
+            println!(
+                "{frame}: pages {}, over {}, extra screens {}, cuts {:?}\n  room to the panel (left, top, right, bottom) {:?}, ink to the box (left, right, bottom) {:?}",
+                count.pages,
+                count.over,
+                count.extra,
+                count.cuts,
+                count.margins.panel,
+                count.margins.sides
+            );
+        }
+        println!(
+            "backlog: ink to the column (left, right) {:?}",
+            &self.backlog.sides[..2]
+        );
+        let symbols: Vec<String> = self
+            .fallbacks
+            .iter()
+            .map(|(code, count)| format!("U+{code:04X} {count}"))
+            .collect();
+        println!("drawn from the message font: {}", symbols.join(", "));
+        for (fault, ids) in &self.faults {
+            let listed: Vec<String> = ids.iter().take(LISTED).map(ToString::to_string).collect();
+            println!("{fault:?}: {} messages: {}", ids.len(), listed.join(" "));
+        }
+        if self.faults.is_empty() {
+            return Ok(());
+        }
+        Err(format!("{} kinds of failure", self.faults.len()))
+    }
+}
+
+pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
+    let archives = crate::archives::Archives::open(data_dir)?;
+    let exec =
+        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let symbols: Arc<[u8]> = archives.read(scene::text::FONT)?.into();
+    let pictures = scene::text::pictures(|path| {
+        let file = archives.read(&format!("data/{path}")).ok()?;
+        let mut rgba = Vec::new();
+        let image = codec::decode_png(&file, &mut rgba).ok()?;
+        Some(scene::text::picture(image.width, image.height, &rgba))
+    });
+    let fonts = Fonts::new(symbols, pictures).map_err(|error| error.to_string())?;
+    let mut check = Check::new(fonts, options)?;
+
+    let [all, play] = crate::script_sweep::pages(&exec)?;
+    let mut frames: BTreeMap<&[u32], BTreeSet<&str>> = BTreeMap::new();
+    for page in all.iter().chain(&play) {
+        let known = frames.entry(&page.messages).or_default();
+        known.extend(page.frame.as_deref());
+    }
+    let mut names: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut done = BTreeSet::new();
+    for shown in all.iter().chain(&play) {
+        let id = *shown.messages.first().ok_or("a page without a message")?;
+        let page = page_items(&exec, shown)?;
+        if let Some(name) = &shown.speaker {
+            names.entry(name).or_insert(id);
+        }
+        let known = &frames[shown.messages.as_slice()];
+        let tried: Vec<String> = match &shown.frame {
+            Some(frame) => vec![frame.clone()],
+            None if known.is_empty() => ["normal", "novel"]
+                .map(|frame| format!("{frame}{UNKNOWN}"))
+                .into(),
+            None => known.iter().map(ToString::to_string).collect(),
+        };
+        for frame in tried {
+            let key = (&shown.messages, frame.clone(), shown.font_size, shown.flags);
+            if done.insert(key) {
+                check.window(id, &page, shown, &frame)?;
+            }
+        }
+        let entry = (
+            &shown.messages,
+            "backlog".to_owned(),
+            None,
+            shown.flags & 0xf,
+        );
+        if done.insert(entry) {
+            check.entry(id, &page, shown.flags)?;
+        }
+    }
+    let unknown = frames.values().filter(|known| known.is_empty()).count();
+    for (name, &id) in &names {
+        check.name(id, name);
+    }
+    println!(
+        "pages {} (label walk {}, play walk {}), frame unknown {unknown}, speakers {}",
+        frames.len(),
+        all.len(),
+        play.len(),
+        names.len()
+    );
+    check.report()
+}
+
+fn page_items(exec: &Exec, shown: &Shown) -> Result<Vec<Item>, String> {
+    let mut page = Vec::new();
+    for &index in &shown.messages {
+        let units = exec
+            .message_utf16(index)
+            .ok_or_else(|| format!("message {index} is not in the table"))?;
+        page.extend(items(&units).0);
+    }
+    Ok(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use super::{Fault, Margins, NAME, Room, SHORT_PANEL, check_page};
+    use scene::story::{Column, Fonts, Page, SHORT, Style};
+    use scene::text::{Align, Item};
+
+    fn faults(text: &str, room: Room, style: Style) -> Vec<Fault> {
+        let mut fonts = fonts();
+        let items: Vec<Item> = text.chars().map(|c| Item::Char(c.into())).collect();
+        let mut margins = Margins::default();
+        let (_, found): (_, BTreeSet<Fault>) = check_page(
+            &mut fonts,
+            &items,
+            SHORT,
+            room,
+            style,
+            Align::TOP,
+            &mut margins,
+        )
+        .expect("the page draws");
+        found.into_iter().collect()
+    }
+
+    fn fonts() -> Fonts {
+        Fonts::new(glyph::story::UPRIGHT, Arc::new([])).expect("the fonts open")
+    }
+
+    #[test]
+    fn a_page_fails_by_what_does_not_fit() {
+        let room = Room {
+            panel: Some(SHORT_PANEL),
+            column: SHORT,
+        };
+        let style = Style::new(None);
+        let page = "The jolly fjord keeps going by. ".repeat(12);
+        assert_eq!(faults(&page, room, style), []);
+
+        let shorter = Column {
+            height: SHORT.height - 35,
+            ..SHORT
+        };
+        let short_box = Room {
+            column: shorter,
+            ..room
+        };
+        assert_eq!(faults(&page, short_box, style), [Fault::PastBottom]);
+        let big = Style { ppem: 30, ..style };
+        assert_eq!(faults(&page, room, big), [Fault::PastBottom]);
+        let narrower = Column {
+            width: 500.0,
+            ..SHORT
+        };
+        let narrow_box = Room {
+            column: narrower,
+            ..room
+        };
+        assert_eq!(faults(&page, narrow_box, style), [Fault::LeavesSides]);
+        let [left, top, _, bottom] = SHORT_PANEL;
+        let small_panel = Room {
+            panel: Some([left, top, 700.0, bottom]),
+            ..room
+        };
+        assert_eq!(faults(&page, small_panel, style), [Fault::LeavesPanel]);
+        let close = Style { pitch: 12, ..style };
+        assert_eq!(faults(&page, room, close), [Fault::LinesOverlap]);
+        assert_eq!(faults("a \u{e000}", room, style), [Fault::MissingGlyph]);
+        assert_eq!(faults("  ", room, style), [Fault::EmptyScreen]);
+    }
+
+    #[test]
+    fn a_name_wider_than_its_box_takes_a_second_line() {
+        let mut fonts = fonts();
+        let mut lines = |name: &str| {
+            let letters: Vec<Item> = name.chars().map(|c| Item::Char(c.into())).collect();
+            fonts
+                .split(&Page::new(&letters), NAME, Style::new(None))
+                .len()
+        };
+        assert_eq!(lines("Aldous Finch"), 1);
+        assert!(lines("Aldous Bartholomew Finchley") > 1);
+    }
+}

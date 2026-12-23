@@ -213,8 +213,44 @@ impl EffectClock {
     }
 }
 
+/// A page of the message window as the script shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Shown {
+    pub messages: Vec<u32>,
+    /// The window's frame, `None` in the label walk until the label sets one.
+    pub frame: Option<String>,
+    /// Message 105's font size and message 173's flags, as the script last set them.
+    pub font_size: Option<u32>,
+    pub flags: u8,
+    pub speaker: Option<String>,
+}
+
+impl Shown {
+    /// Takes `command` in, and returns the page that a `_ms_clear` ends.
+    fn take(&mut self, command: &natives::Command) -> Option<Self> {
+        match command {
+            natives::Command::Message(index) => self.messages.push(*index),
+            natives::Command::Speaker { name } => self.speaker = Some(name.clone()),
+            natives::Command::FontSize { size } => self.font_size = *size,
+            natives::Command::MessageAlign { flags } => self.flags = *flags,
+            natives::Command::MessageFrame { src: Some(src), .. } => {
+                self.frame = Some(src.clone());
+            }
+            natives::Command::MessageClear => {
+                let page = self.clone();
+                self.messages.clear();
+                self.speaker = None;
+                return (!page.messages.is_empty()).then_some(page);
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 struct Tally {
+    pages: BTreeSet<Shown>,
     /// The label the branch is in now.
     label: String,
     /// Set by a label event; the walk reads and clears it after each instruction.
@@ -287,6 +323,17 @@ impl Tally {
         }
         if let Some(block) = &mut self.block {
             block.push("(key wait)".to_owned());
+        }
+    }
+
+    fn ask(&mut self, command: &natives::Command) {
+        for asked in crate::script_assets::requests(command) {
+            *self
+                .asked
+                .entry(asked)
+                .or_default()
+                .entry(self.label.clone())
+                .or_default() += 1;
         }
     }
 
@@ -400,21 +447,16 @@ fn step(
     vm: &mut Vm<'_>,
     natives: &mut Natives<'_>,
     clock: &mut EffectClock,
+    page: &mut Shown,
     tally: &mut Tally,
     cuts: &mut Cuts,
 ) -> Next {
     let stop = vm.run(natives, tally, 1);
     for command in natives.commands.drain(..) {
+        tally.pages.extend(page.take(&command));
         tally.rare_command(&command);
         tally.shake(&command);
-        for asked in crate::script_assets::requests(&command) {
-            *tally
-                .asked
-                .entry(asked)
-                .or_default()
-                .entry(tally.label.clone())
-                .or_default() += 1;
-        }
+        tally.ask(&command);
         if let natives::Command::Char {
             name,
             place: Some(x),
@@ -511,6 +553,7 @@ struct Branch<'a> {
     label: String,
     pass: u32,
     clock: EffectClock,
+    page: Shown,
 }
 
 fn forks<'a>(branch: &Branch<'a>, picks: &[u32], tally: &mut Tally) -> Vec<Branch<'a>> {
@@ -527,6 +570,7 @@ fn forks<'a>(branch: &Branch<'a>, picks: &[u32], tally: &mut Tally) -> Vec<Branc
                 label: branch.label.clone(),
                 pass: branch.pass,
                 clock: branch.clock.clone(),
+                page: branch.page.clone(),
             })
         })
         .collect()
@@ -556,6 +600,7 @@ fn walk<'a>(
                 &mut branch.vm,
                 &mut branch.natives,
                 &mut branch.clock,
+                &mut branch.page,
                 tally,
                 cuts,
             );
@@ -610,7 +655,16 @@ fn replay(branch: &mut Branch<'_>, exec: &Exec) -> Option<()> {
     engine::play(&mut branch.vm, exec, title::SCENARIO, 1).ok()?;
     branch.pass += 1;
     title::SCENARIO.clone_into(&mut branch.label);
+    branch.page = played();
     Some(())
+}
+
+/// The window as the title leaves it: the engine's `clear` ends on the default frame.
+fn played() -> Shown {
+    Shown {
+        frame: Some(engine::message_window::DEFAULT_FRAME.to_owned()),
+        ..Shown::default()
+    }
 }
 
 /// Variable memory as a key: a label entered again with the same variables runs the same way.
@@ -628,25 +682,31 @@ pub fn named_labels(exec: &Exec) -> Vec<&str> {
         .collect()
 }
 
-pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
-    let archives = crate::archives::Archives::open(data_dir)?;
-    let exec =
-        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
-    let labels = named_labels(&exec);
+/// What the label walk and the play walk saw.
+struct Walks {
+    all: Tally,
+    label_cuts: Cuts,
+    play: Tally,
+    play_cuts: Cuts,
+    /// Label -> the variable states the play walk entered it with.
+    reached: BTreeMap<String, BTreeSet<u64>>,
+}
 
+fn walks(exec: &Exec, labels: &[&str]) -> Result<Walks, String> {
     let mut all = Tally::default();
     let mut label_cuts = Cuts::default();
-    for &label in &labels {
-        let mut vm = Vm::new(&exec);
+    for &label in labels {
+        let mut vm = Vm::new(exec);
         vm.start_label(label).map_err(|error| error.to_string())?;
         let first = Branch {
             vm,
-            natives: Natives::new(&exec, Vec::new()),
+            natives: Natives::new(exec, Vec::new()),
             label: label.to_owned(),
             pass: 0,
             clock: EffectClock::default(),
+            page: Shown::default(),
         };
-        walk(first, &exec, &mut all, &mut label_cuts, |_, _| true);
+        walk(first, exec, &mut all, &mut label_cuts, |_, _| true);
     }
 
     let mut play = Tally::default();
@@ -654,16 +714,17 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     let mut reached: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     let mut capped = 0u32;
     for f in [0, 1] {
-        let mut vm = Vm::new(&exec);
-        engine::play(&mut vm, &exec, title::SCENARIO, f)?;
+        let mut vm = Vm::new(exec);
+        engine::play(&mut vm, exec, title::SCENARIO, f)?;
         let first = Branch {
             vm,
-            natives: Natives::new(&exec, Vec::new()),
+            natives: Natives::new(exec, Vec::new()),
             label: title::SCENARIO.to_owned(),
             pass: 1,
             clock: EffectClock::default(),
+            page: played(),
         };
-        walk(first, &exec, &mut play, &mut play_cuts, |branch, label| {
+        walk(first, exec, &mut play, &mut play_cuts, |branch, label| {
             let states = reached.entry(label.to_owned()).or_default();
             let hash = memory_hash(&branch.vm);
             if states.contains(&hash) {
@@ -681,6 +742,34 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     play_cuts
         .ends
         .insert("capped at the state limit".to_owned(), capped);
+    Ok(Walks {
+        all,
+        label_cuts,
+        play,
+        play_cuts,
+        reached,
+    })
+}
+
+/// Every page the walks saw, the label walk's first, then the play walk's.
+pub fn pages(exec: &Exec) -> Result<[BTreeSet<Shown>; 2], String> {
+    let walks = walks(exec, &named_labels(exec))?;
+    Ok([walks.all.pages, walks.play.pages])
+}
+
+pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
+    let archives = crate::archives::Archives::open(data_dir)?;
+    let exec =
+        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let labels = named_labels(&exec);
+
+    let Walks {
+        all,
+        label_cuts,
+        play,
+        play_cuts,
+        reached,
+    } = walks(&exec, &labels)?;
     let reached_labels: BTreeSet<&str> = reached.keys().map(String::as_str).collect();
 
     let mut report = render(

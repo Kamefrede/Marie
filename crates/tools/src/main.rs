@@ -31,6 +31,9 @@
 //! over the whole script from every named label and over the play a player reaches by choices, with their labels, and
 //! every picture, mask, movie, sound and effect name marie resolves to no file or reader, by id.
 //!
+//! `tools text-fit <data-dir>` lays every page of the script out as the story text and fails when one does not fit its
+//! box, naming the messages by id.
+//!
 //! `tools route-walk <data-dir> <global.dat|fresh> <picks|-> <label>...` plays each label headless to the scenario's
 //! end and prints the labels entered, each choice's options and the globals the run writes; `tools route-choices
 //! <data-dir> <global.dat|fresh>` lists every choice site, its enabled options and where each leads; `tools global-dump
@@ -108,6 +111,7 @@ mod tag_text;
 mod text_codes;
 mod text_diff;
 mod text_faces;
+mod text_fit;
 mod text_timeline;
 mod texture_compare;
 mod trace_align;
@@ -205,6 +209,7 @@ fn main() -> ExitCode {
         Some((command, [path])) if command == "global-dump" => route_walk::dump(path.as_ref()),
         Some((command, [dir, pages])) if command == "long-walk" => long_walk::run(dir.as_ref(), pages, None),
         Some((command, [dir, pages, start])) if command == "long-walk" => long_walk::run(dir.as_ref(), pages, Some(start)),
+        Some((command, [dir, options @ ..])) if command == "text-fit" => text_fit::run(dir.as_ref(), options),
         Some((command, [dir, out])) if command == "script-sweep" => script_sweep::run(dir.as_ref(), out.as_ref()),
         Some((command, [steam, data4, list, out])) if command == "texture-compare" => texture_compare::run(
             &PathBuf::from(steam),
@@ -232,7 +237,7 @@ fn main() -> ExitCode {
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
         Some((command, rest)) if command == "page-diff" => page_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools long-walk <data-dir> <pages> [<start-label>] | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools text-faces <data-dir> <out-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools long-walk <data-dir> <pages> [<start-label>] | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools text-faces <data-dir> <out-dir> | tools text-fit <data-dir> [--short-box | --ppem <n>] | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

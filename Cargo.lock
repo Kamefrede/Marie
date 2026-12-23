@@ -1312,6 +1312,7 @@ dependencies = [
  "engine",
  "format",
  "gfx",
+ "glyph",
  "install",
  "lz4_flex",
  "natives",

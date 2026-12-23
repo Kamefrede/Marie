@@ -17,6 +17,7 @@ trace = { path = "../trace" }
 vm = { path = "../vm" }
 title = { path = "../title" }
 gfx = { path = "../gfx" }
+glyph = { path = "../glyph" }
 scene = { path = "../scene" }
 render-wgpu = { path = "../render-wgpu" }
 res = { path = "../res" }
