@@ -1968,6 +1968,38 @@ impl BacklogText {
     }
 }
 
+/// A backlog entry's lines as the PC marks them, `[left, top, right, bottom]`, and each record's line.
+fn line_marks(message: &[Record]) -> (Vec<[i32; 4]>, Vec<usize>) {
+    let mut lines: Vec<[i32; 4]> = Vec::new();
+    let mut line_of = Vec::with_capacity(message.len());
+    for record in message {
+        let last = lines.len().saturating_sub(1);
+        let on = match lines.last_mut() {
+            Some(line) if line[3] == record.pen[3] => {
+                line[0] = line[0].min(record.pen[0]);
+                line[2] = line[2].max(record.pen[2]);
+                last
+            }
+            // A reading, after its base: the PC's mark is one box, the reading's room included (reader-1 a: 431 to
+            // 468). A base on two lines has both readings after it, each over its own line.
+            Some(line) if record.pen[3] < line[3] => {
+                let own = lines
+                    .iter()
+                    .position(|line| record.pen[3] < line[3])
+                    .unwrap_or(last);
+                lines[own][1] = lines[own][1].min(record.pen[1]);
+                own
+            }
+            _ => {
+                lines.push(record.pen);
+                lines.len() - 1
+            }
+        };
+        line_of.push(on);
+    }
+    (lines, line_of)
+}
+
 /// Each range's first and last line, the letters on the lines `line_of`.
 fn backlog_items(line_of: &[usize], ranges: &[BacklogRange]) -> Vec<BacklogItem> {
     let last_line = line_of.iter().copied().max().unwrap_or(0);
@@ -2067,29 +2099,7 @@ impl Backlog {
                 .typesetter
                 .page(&entry.items, column(BACKLOG_MESSAGE), entry.align)
                 .map_err(|error| format!("backlog entry {index}: {error:?}"))?;
-            let mut lines: Vec<[i32; 4]> = Vec::new();
-            let mut line_of = Vec::with_capacity(message.len());
-            for record in &message {
-                match lines.last_mut() {
-                    Some(line) if line[3] == record.pen[3] => {
-                        line[0] = line[0].min(record.pen[0]);
-                        line[2] = line[2].max(record.pen[2]);
-                    }
-                    // A reading, after its base: the PC's mark is one box, the reading's room included (reader-1 a:
-                    // 431 to 468). A base on two lines has both readings after it, each over its own line.
-                    Some(line) if record.pen[3] < line[3] => {
-                        let own = lines
-                            .iter()
-                            .position(|line| record.pen[3] < line[3])
-                            .unwrap_or(lines.len() - 1);
-                        lines[own][1] = lines[own][1].min(record.pen[1]);
-                        line_of.push(own);
-                        continue;
-                    }
-                    _ => lines.push(record.pen),
-                }
-                line_of.push(lines.len() - 1);
-            }
+            let (lines, line_of) = line_marks(&message);
             self.items.push(backlog_items(&line_of, &entry.ranges));
             // reader-6: a line whose glyphs run past the column (a hanging mark, a reading) is marked to the column's
             // right edge, 275 + 869, on the PC (fills ending at 1144 where ours ended at 1145 and 1148).
