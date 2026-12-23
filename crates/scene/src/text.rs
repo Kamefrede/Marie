@@ -15,61 +15,6 @@ pub const FONT_SIZE: u32 = 20;
 pub const LAYOUT_PPEM: u32 = 25;
 /// The message font.
 pub const FONT: &str = "data/font/anticcezannepro.otf";
-/// The face Android's engine hard-codes (research/english-text.md, Q2).
-pub const TSUKUGO_FONT: &str = "data/font/tsukugopro-m.otf";
-
-/// The reader's text face and size, picked once at start (scoreboard A1).
-///
-/// [`TextFace::Pc`] is the PC's own. The others draw the page's glyphs at 28 display px, the size the earlier port's
-/// atlas cells held, laid out on each face's own widths under the PC's line rule.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TextFace {
-    #[default]
-    Pc,
-    AnticCezanne28,
-    TsukuGo28,
-}
-
-impl TextFace {
-    pub const ALL: [Self; 3] = [Self::Pc, Self::AnticCezanne28, Self::TsukuGo28];
-
-    /// The setting's value: `pc`, `anticcezanne-28` or `tsukugo-28`.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|face| face.name() == value)
-    }
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Pc => "pc",
-            Self::AnticCezanne28 => "anticcezanne-28",
-            Self::TsukuGo28 => "tsukugo-28",
-        }
-    }
-
-    #[must_use]
-    pub const fn font(self) -> &'static str {
-        match self {
-            Self::Pc | Self::AnticCezanne28 => FONT,
-            Self::TsukuGo28 => TSUKUGO_FONT,
-        }
-    }
-
-    /// The layout and draw sizes for the PC's `FontSize` `size`. The PC's: trunc(size x 1.25) and
-    /// ceil(size x 1.25 x [`DISPLAY_SCALE`]). The 28 px faces: 28 display px at the default 20, scaled with `size`,
-    /// laid out at the draw size over [`DISPLAY_SCALE`], rounded.
-    #[must_use]
-    pub const fn sizes(self, size: u32) -> (u32, u32) {
-        match self {
-            Self::Pc => (size * 5 / 4, (size * 15).div_ceil(16)),
-            Self::AnticCezanne28 | Self::TsukuGo28 => {
-                let draw = (size * 28 + FONT_SIZE / 2) / FONT_SIZE;
-                ((draw * 4 + 1) / 3, draw)
-            }
-        }
-    }
-}
 /// The glyph bitmaps' size: the layout font at the display's scale, 25 px x 0.75 rounded (architecture, Text).
 pub const DRAW_PPEM: u32 = 19;
 /// Display pixels per PC widget unit: the PC lays out at 1280 wide, the display is 960.
@@ -727,9 +672,6 @@ pub struct Typesetter {
     metrics: HashMap<(u32, u32), (i32, [i32; 4])>,
     pub atlas: glyph::Atlas,
     pictures: Arc<[Option<Picture>]>,
-    text_face: TextFace,
-    /// The name plate's sizes: [`PLATE`] under [`TextFace::Pc`], the face's own at [`FONT_SIZE`] otherwise.
-    plate: Sizes,
 }
 
 impl Typesetter {
@@ -751,34 +693,7 @@ impl Typesetter {
             metrics: HashMap::new(),
             atlas: glyph::Atlas::new(atlas_size),
             pictures: Arc::new([]),
-            text_face: TextFace::Pc,
-            plate: PLATE,
         })
-    }
-
-    /// Lays out and draws in `face` from now on, at [`FONT_SIZE`]. [`TextFace::Pc`] keeps the sizes [`Typesetter::new`]
-    /// set.
-    pub fn set_face(&mut self, face: TextFace) {
-        self.text_face = face;
-        if face == TextFace::Pc {
-            return;
-        }
-        self.sizes = self.sizes_at(FONT_SIZE);
-        self.plate = self.sizes;
-        self.metrics.clear();
-        self.atlas.clear();
-    }
-
-    /// The face's sizes for the PC's `FontSize` `size`, the baseline the font's ascender below the pen box's top.
-    fn sizes_at(&self, size: u32) -> Sizes {
-        let (layout_ppem, draw_ppem) = self.text_face.sizes(size);
-        let (ascender, units_per_em) = self.face.ascender();
-        Sizes {
-            layout_ppem,
-            draw_ppem,
-            baseline: i32::from(ascender) * layout_ppem.cast_signed()
-                / i32::from(units_per_em.max(1)),
-        }
     }
 
     /// Sets the pictures [`Item::Picture`] draws, as [`pictures`] loads them.
@@ -829,13 +744,15 @@ impl Typesetter {
     /// layout and draw sizes and the baseline as [`Typesetter::set_font_size`] makes them. Every reading of a line has
     /// that one size, so the tallest reading's ascent is the font's ascender at it.
     fn ruby_sizes(&self, sizes: Sizes) -> Sizes {
-        let size = match self.text_face {
-            TextFace::Pc => (sizes.layout_ppem * 4).div_ceil(5),
-            TextFace::AnticCezanne28 | TextFace::TsukuGo28 => {
-                (sizes.draw_ppem * FONT_SIZE + 14) / 28
-            }
-        };
-        self.sizes_at(size / 2)
+        let size = (sizes.layout_ppem * 4).div_ceil(5) / 2;
+        let layout_ppem = size * 5 / 4;
+        let (ascender, units_per_em) = self.face.ascender();
+        Sizes {
+            layout_ppem,
+            draw_ppem: (size * 15).div_ceil(16),
+            baseline: i32::from(ascender) * layout_ppem.cast_signed()
+                / i32::from(units_per_em.max(1)),
+        }
     }
 
     /// Sets the sizes for the PC's `FontSize` `size`, the window's text size (`0x65f890`): the layout font at
@@ -843,11 +760,17 @@ impl Typesetter {
     /// high as the layout font and the baseline the font's ascender below the pen box's top (`0x50cd40`). A change
     /// empties the atlas. Returns whether the size changed.
     pub fn set_font_size(&mut self, size: u32) -> bool {
-        let sizes = self.sizes_at(size);
-        if sizes.layout_ppem == self.sizes.layout_ppem {
+        let layout_ppem = size * 5 / 4;
+        if layout_ppem == self.sizes.layout_ppem {
             return false;
         }
-        self.sizes = sizes;
+        let (ascender, units_per_em) = self.face.ascender();
+        self.sizes = Sizes {
+            layout_ppem,
+            draw_ppem: (size * 15).div_ceil(16),
+            baseline: i32::from(ascender) * layout_ppem.cast_signed()
+                / i32::from(units_per_em.max(1)),
+        };
         self.atlas.clear();
         true
     }
@@ -1123,7 +1046,6 @@ impl Window {
     /// When FreeType rejects the font, or `renderer` cannot hold the atlas texture.
     pub fn new<R: gfx::Renderer>(
         font: Arc<[u8]>,
-        face: TextFace,
         offset: [f32; 2],
         renderer: &mut R,
     ) -> Result<Self, String>
@@ -1132,7 +1054,6 @@ impl Window {
     {
         let mut typesetter = Typesetter::new(font, LAYOUT_PPEM, DRAW_PPEM, ATLAS_SIZE)
             .map_err(|error| format!("font: {error:?}"))?;
-        typesetter.set_face(face);
         // The first glyph through FreeType and the rasteriser cost 38 ms on Vita3K's frame 0, against under 1 ms for
         // the next (message-text-8), so a few glyphs go through at boot and the atlas starts empty again.
         typesetter
@@ -1210,10 +1131,9 @@ impl Window {
     /// When a character has no glyph.
     pub fn name_records(&mut self, name: &str, frame: Frame) -> Result<Vec<Record>, String> {
         let items: Vec<Item> = name.chars().map(|c| Item::Char(u32::from(c))).collect();
-        let plate = self.typesetter.plate;
         let mut records = self
             .typesetter
-            .page_at(&items, frame, Align::TOP, plate)
+            .page_at(&items, frame, Align::TOP, PLATE)
             .map_err(|error| format!("name plate: {error:?}"))?;
         let right = records.iter().map(|record| record.pen[2]).max();
         let width = right.map_or(0, |right| right - frame.left);
@@ -2112,17 +2032,12 @@ pub struct Backlog {
 impl Backlog {
     /// # Errors
     /// When FreeType rejects the font, or `renderer` cannot hold the atlas texture.
-    pub fn new<R: gfx::Renderer>(
-        font: Arc<[u8]>,
-        face: TextFace,
-        renderer: &mut R,
-    ) -> Result<Self, String>
+    pub fn new<R: gfx::Renderer>(font: Arc<[u8]>, renderer: &mut R) -> Result<Self, String>
     where
         R::Error: core::fmt::Debug,
     {
-        let mut typesetter = Typesetter::new(font, LAYOUT_PPEM, DRAW_PPEM, BACKLOG_ATLAS_SIZE)
+        let typesetter = Typesetter::new(font, LAYOUT_PPEM, DRAW_PPEM, BACKLOG_ATLAS_SIZE)
             .map_err(|error| format!("font: {error:?}"))?;
-        typesetter.set_face(face);
         let texture = renderer
             .upload(
                 BACKLOG_ATLAS_SIZE,
@@ -2389,8 +2304,8 @@ mod tests {
             return;
         };
         let font = std::fs::read(font).expect("the font reads");
-        let mut window = Window::new(font.into(), TextFace::Pc, [0.0; 2], &mut NoRenderer)
-            .expect("the window opens");
+        let mut window =
+            Window::new(font.into(), [0.0; 2], &mut NoRenderer).expect("the window opens");
         window.set_font_size(15);
         let heights = |records: &[Record]| {
             records

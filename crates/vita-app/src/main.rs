@@ -24,8 +24,7 @@
 //! `dump-copies.txt`, when present, writes the first baked copy of each filter and its picture as `copy-<picture>.bin`.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
 //! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
-//! after it. `text-face.txt`, when present, holds the reader's text face: `pc` (the default), `anticcezanne-28` or
-//! `tsukugo-28` (scoreboard A1). `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
+//! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
 //! back and writes `change-N.ppm`; a normal run skips both.
 
 #[cfg(any(target_os = "vita", test))]
@@ -62,9 +61,7 @@ mod vita {
     use res::pack::{PackLoad, Plain};
     use res::picture::{self, Kind};
     use res::{Chunk, Queue, Source as _, Storage, Vfs, next_chunk};
-    use scene::text::{
-        Backlog, BacklogText, FONT, GLYPHS_AHEAD, Labels, Picture, TextFace, Window,
-    };
+    use scene::text::{Backlog, BacklogText, FONT, GLYPHS_AHEAD, Labels, Picture, Window};
     use scene::{Content, Layer, Tile, Tween};
     use trace::Writer;
 
@@ -1378,16 +1375,6 @@ mod vita {
         value as f32
     }
 
-    /// `text-face.txt`'s face (scoreboard A1), `pc` without the file.
-    fn text_face() -> Result<TextFace, String> {
-        let Ok(text) = fs::read_to_string(format!("{DIR}/text-face.txt")) else {
-            return Ok(TextFace::Pc);
-        };
-        TextFace::parse(text.trim()).ok_or_else(|| {
-            format!("text-face.txt: {text:?} is not pc, anticcezanne-28 or tsukugo-28")
-        })
-    }
-
     fn max_frames() -> u64 {
         fs::read_to_string(format!("{DIR}/frames.txt"))
             .ok()
@@ -2171,9 +2158,7 @@ mod vita {
     struct Text {
         window: Window,
         labels: Labels,
-        /// The page's face's font, which the backlog shares.
         font: Arc<[u8]>,
-        text_face: TextFace,
         pictures: Arc<[Option<Picture>]>,
         /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
         backlog: Option<Backlog>,
@@ -2181,8 +2166,7 @@ mod vita {
 
     impl Text {
         fn new(vfs: &Vfs<Archives>, renderer: &mut Renderer) -> Result<Self, String> {
-            let text_face = text_face()?;
-            let font: Arc<[u8]> = read(vfs, text_face.font())?.into();
+            let font: Arc<[u8]> = read(vfs, FONT)?.into();
             // The pictures message text draws inline, loaded once as the PC loads them at start.
             let pictures = scene::text::pictures(|path| {
                 let file = read(vfs, &format!("data/{path}")).ok()?;
@@ -2190,18 +2174,12 @@ mod vita {
                 let image = codec::decode_png(&file, &mut rgba).ok()?;
                 Some(scene::text::picture(image.width, image.height, &rgba))
             });
-            let mut window = Window::new(
-                Arc::clone(&font),
-                text_face,
-                [0.0, scene::AREA_TOP],
-                renderer,
-            )?;
+            let mut window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)?;
             window.set_pictures(Arc::clone(&pictures));
             Ok(Self {
                 window,
-                labels: Labels::new(read(vfs, FONT)?.into(), renderer)?,
+                labels: Labels::new(Arc::clone(&font), renderer)?,
                 font,
-                text_face,
                 pictures,
                 backlog: None,
             })
@@ -2225,8 +2203,7 @@ mod vita {
             let backlog = match &mut self.backlog {
                 Some(backlog) => backlog,
                 empty => {
-                    let mut backlog =
-                        Backlog::new(Arc::clone(&self.font), self.text_face, renderer)?;
+                    let mut backlog = Backlog::new(Arc::clone(&self.font), renderer)?;
                     backlog.set_pictures(Arc::clone(&self.pictures));
                     empty.insert(backlog)
                 }

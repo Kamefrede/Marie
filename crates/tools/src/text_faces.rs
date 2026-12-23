@@ -1,17 +1,22 @@
 //! `tools text-faces <data-dir> <out-dir>`: the A1 comparison's pictures. Three made-up pages, drawn by the message
-//! window under each reader's face at 960x544 on a plain ground, as `<page>-<face>.png`, and per page the three
-//! stacked with a plain A, B, C under each as `<page>-abc.png`. Made-up text only, nothing of the game but its fonts.
+//! window in each candidate face at 960x544 on a plain ground, as `<page>-<face>.png`, and per page the faces stacked
+//! with a plain A, B under each as `<page>-ab.png`. Made-up text only, nothing of the game but its fonts.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use format::exec::Exec;
 use gfx::{DrawList, Pass, Renderer as _, Target};
-use scene::text::{Align, Boxes, MESSAGE, Reveal, TextFace, Window};
+use scene::text::{Align, Boxes, FONT, MESSAGE, Reveal, Window};
 
 const WIDTH: usize = 960;
 const HEIGHT: usize = 544;
 const LABEL_HEIGHT: usize = 48;
+/// The PC's face and the one Android's engine hard-codes (research/english-text.md, Q2).
+const FACES: [(&str, &str); 2] = [
+    ("anticcezanne", FONT),
+    ("tsukugo", "data/font/tsukugopro-m.otf"),
+];
 
 /// Made-up text as the script encodes it: `07 0F`/`07 10` around italics, `07 01` base `\n` reading `\0` for ruby.
 const PAGES: [(&str, &str); 3] = [
@@ -35,10 +40,9 @@ const PAGES: [(&str, &str); 3] = [
 ];
 
 /// 5x7 block letters for the stacked pictures' labels, one row per byte, high bit on the left.
-const LETTERS: [[u8; 7]; 3] = [
+const LETTERS: [[u8; 7]; 2] = [
     [0x70, 0x88, 0x88, 0xF8, 0x88, 0x88, 0x88],
     [0xF0, 0x88, 0x88, 0xF0, 0x88, 0x88, 0xF0],
-    [0x70, 0x88, 0x80, 0x80, 0x80, 0x88, 0x70],
 ];
 
 pub fn run(data_dir: &str, out: &str) -> Result<(), String> {
@@ -48,9 +52,9 @@ pub fn run(data_dir: &str, out: &str) -> Result<(), String> {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display)?;
     let exec = made_up_exec();
     let mut frames = vec![Vec::new(); PAGES.len()];
-    for face in TextFace::ALL {
-        let font: Arc<[u8]> = archives.read(face.font())?.into();
-        let mut window = Window::new(font, face, [0.0, scene::AREA_TOP], &mut renderer)?;
+    for (face, path) in FACES {
+        let font: Arc<[u8]> = archives.read(path)?.into();
+        let mut window = Window::new(font, [0.0, scene::AREA_TOP], &mut renderer)?;
         window.colour = [1.0; 3];
         for (index, (name, _)) in PAGES.iter().enumerate() {
             let message = [u32::try_from(index).unwrap_or(0)];
@@ -77,7 +81,7 @@ pub fn run(data_dir: &str, out: &str) -> Result<(), String> {
             renderer.submit(&list)?;
             let rgba = renderer.read_frame()?;
             write_png(
-                &out.join(format!("{name}-{}.png", face.name())),
+                &out.join(format!("{name}-{face}.png")),
                 WIDTH,
                 HEIGHT,
                 &rgba,
@@ -88,9 +92,9 @@ pub fn run(data_dir: &str, out: &str) -> Result<(), String> {
     for ((name, _), faces) in PAGES.iter().zip(&frames) {
         let rgba = stacked(faces);
         let height = rgba.len() / (WIDTH * 4);
-        write_png(&out.join(format!("{name}-abc.png")), WIDTH, height, &rgba)?;
+        write_png(&out.join(format!("{name}-ab.png")), WIDTH, height, &rgba)?;
     }
-    println!("{} pictures in {}", PAGES.len() * 4, out.display());
+    println!("{} pictures in {}", PAGES.len() * (FACES.len() + 1), out.display());
     Ok(())
 }
 
