@@ -27,12 +27,41 @@ impl Pictures for None_ {
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
-        if path != "screen/select/select.svg" {
-            return Err(format!("no screen {path}"));
+        match path {
+            "screen/select/select.svg" => Ok(Some(SELECT.to_owned())),
+            engine::menu::SVG => Ok(Some(MENU.to_owned())),
+            _ => Err(format!("no screen {path}")),
         }
-        Ok(Some(SELECT.to_owned()))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        if path != "screen/menu/frame.dzi" {
+            return Err(format!("no screen picture {path}"));
+        }
+        Ok(Some(Layer {
+            content: scene::Content::Picture(vec![scene::Tile {
+                texture: MENU_BAR,
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 64,
+                shown: [64, 64],
+                border: 0,
+            }]),
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [0.0; 2],
+            opacity: scene::Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+            filter: None,
+        }))
     }
 }
+
+/// A made-up menu of its bar alone, `frame.png` as `menu.svg` places it.
+const MENU: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>\
+    <image id='frame' x='0' y='0' width='1282' height='79' xlink:href='./frame.png' opacity='1'/></g></svg>";
+const MENU_BAR: TextureId = TextureId(50);
 
 /// A made-up option template with `select.svg`'s geometry: the root's size, the art's `scale(0.8)`, one tab-stop
 /// button and a white and a red text box.
@@ -552,5 +581,74 @@ fn a_choice_under_the_menu_takes_a_pick_after_the_close_and_after_a_load() {
         engine.input(Input::Forward, &mut log).unwrap();
         engine.input(Input::Confirm, &mut log).unwrap();
         assert_eq!(log.0, ["choice 1 of 3"]);
+    }
+}
+
+/// PC main-15 `fade` (`r_3_3_f`): Escape 104 ms after message 117, before the options' first frame, opened the menu
+/// (`setFocus 10000`); the options drew under the menu's bar and focus, fading in on their own clock as without it
+/// (0xf9 on their first frame, 0xff three frames on). Escape closed the menu, and a lone Return then picked nothing.
+#[test]
+fn escape_while_the_options_fade_in_opens_the_menu_over_them_and_a_lone_return_after_its_close_picks_nothing()
+ {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..3 {
+        engine.step(&mut Log::default(), &mut Loading).unwrap();
+    }
+    engine.step(&mut Log::default(), &mut None_).unwrap();
+    assert!(engine.choice_screen.fading_in(engine.frame - 1));
+    engine.input(Input::Cancel, &mut Log::default()).unwrap();
+    assert!(engine.menu.is_some(), "the menu opened over the fade");
+    for _ in 0..15 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+    }
+    let options = engine
+        .scene
+        .layers
+        .iter()
+        .position(|layer| matches!(layer.content, scene::Content::Labels(_)));
+    let bar = engine.scene.layers.iter().position(|layer| {
+        matches!(&layer.content, scene::Content::Picture(tiles) if tiles[0].texture == MENU_BAR)
+    });
+    assert!(options.is_some() && bar.is_some());
+    assert!(options < bar, "the options draw under the menu's bar");
+    assert!(
+        engine.choice_screen.faded_in(engine.frame - 1),
+        "the fade ran under the menu"
+    );
+
+    engine.input(Input::Cancel, &mut Log::default()).unwrap();
+    for _ in 0..40 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+    }
+    assert!(engine.menu.is_none(), "the menu closed");
+    let mut log = Log::default();
+    engine.input(Input::Confirm, &mut log).unwrap();
+    assert!(
+        engine.choice().is_some(),
+        "Return with no focus picks nothing"
+    );
+    engine.input(Input::Forward, &mut log).unwrap();
+    engine.input(Input::Confirm, &mut log).unwrap();
+    assert_eq!(log.0, ["choice 1 of 3"]);
+}
+
+/// PC main-15 `buttons` (`r_3_3_f`): the menu's skip at an open choice closed the menu (`App_EndModal 1022`), and Escape
+/// then played `check` and opened no menu: it stopped the skip, as at a page. The menu's auto the same (1051).
+#[test]
+fn escape_at_a_choice_stops_a_running_skip_or_auto_with_check_and_opens_no_menu() {
+    let exec = exec();
+    for skip in [true, false] {
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        for _ in 0..3 + 15 {
+            engine.step(&mut Log::default(), &mut None_).unwrap();
+        }
+        engine.skip.on = skip;
+        engine.auto.on = !skip;
+        engine.input(Input::Cancel, &mut Log::default()).unwrap();
+        assert!(engine.menu.is_none(), "no menu, skip {skip}");
+        assert!(!engine.skip.on && !engine.auto.on);
+        assert_eq!(engine.audio, [Audio::System(SystemSe::Check)]);
+        assert!(engine.choice().is_some());
     }
 }

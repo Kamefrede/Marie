@@ -2359,8 +2359,17 @@ impl<'a> Engine<'a> {
 
     /// What a press does while the skip runs: it stops it and does nothing more. True when the press was the skip's.
     fn press_in_skip(&mut self, input: Input, sink: &mut impl Sink) -> bool {
-        if !self.skip.on || self.choice().is_some() {
+        if !self.skip.on {
             return false;
+        }
+        // PC main-15 `buttons`: the menu's skip at an open choice, then Escape: `check` and no menu.
+        if self.choice().is_some() {
+            if input != Input::Cancel {
+                return false;
+            }
+            self.skip.on = false;
+            self.play(Audio::System(SystemSe::Check), sink);
+            return true;
         }
         // No press stops the jump to the next choice: only its own end does (`0x64f820`'s callers; reader-12 `press`: a
         // click on page 85 of the 95 it ran left it running).
@@ -3918,6 +3927,38 @@ impl<'a> Engine<'a> {
         self.titled = self.scene.layers.len() - self.staged;
         self.draw_title(time, pictures);
         self.play_extra_music(time, sink);
+        // PC main-15 `fade`: the options draw under the menu's bar, its yes/no boxes and the quick load's black.
+        // reader-6, `hide7`: the options' plates and texts stop drawing on the frame of the player's hide at a choice
+        // and draw again on the frame it ends, with no fade.
+        if self.choice().is_some() && self.reader_hidden {
+            self.choice_screen.labels.clear();
+        } else if self.choice().is_some() {
+            self.choice_screen.skip_fade_in(self.skip.held_on());
+            let shown = self.choice_screen.draw(
+                self.frame,
+                &self.natives.unanswered_texts(),
+                self.choice_focus,
+                pictures,
+                &mut self.run.missing,
+            );
+            self.scene.layers.extend_from_slice(shown);
+        } else if let Some((texts, picked)) = self.choice_screen.closing(self.frame) {
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let shown = self.choice_screen.draw(
+                self.frame,
+                &texts,
+                Some(picked),
+                pictures,
+                &mut self.run.missing,
+            );
+            self.scene.layers.extend_from_slice(shown);
+        } else {
+            self.choice_screen.close();
+        }
+        if !self.choice_screen.labels.is_empty() {
+            let options = Content::Labels(self.choice_screen.labels.clone());
+            self.scene.layers.push(text_layer(options));
+        }
         if let Some(menu) = &mut self.menu {
             let (shown, opens) = menu.draw(self.frame, time, pictures, &mut self.run.missing);
             self.menu_layers = (self.scene.layers.len(), shown.len());
@@ -3969,37 +4010,6 @@ impl<'a> Engine<'a> {
                 blend: gfx::Blend::Alpha,
                 filter: None,
             });
-        }
-        // reader-6, `hide7`: the options' plates and texts stop drawing on the frame of the player's hide at a choice
-        // and draw again on the frame it ends, with no fade.
-        if self.choice().is_some() && self.reader_hidden {
-            self.choice_screen.labels.clear();
-        } else if self.choice().is_some() {
-            self.choice_screen.skip_fade_in(self.skip.held_on());
-            let shown = self.choice_screen.draw(
-                self.frame,
-                &self.natives.unanswered_texts(),
-                self.choice_focus,
-                pictures,
-                &mut self.run.missing,
-            );
-            self.scene.layers.extend_from_slice(shown);
-        } else if let Some((texts, picked)) = self.choice_screen.closing(self.frame) {
-            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-            let shown = self.choice_screen.draw(
-                self.frame,
-                &texts,
-                Some(picked),
-                pictures,
-                &mut self.run.missing,
-            );
-            self.scene.layers.extend_from_slice(shown);
-        } else {
-            self.choice_screen.close();
-        }
-        if !self.choice_screen.labels.is_empty() {
-            let options = Content::Labels(self.choice_screen.labels.clone());
-            self.scene.layers.push(text_layer(options));
         }
     }
 
