@@ -2,7 +2,7 @@
 //! first choice in 1.4 s of its 60 Hz frames (dialog-26 `align-after.txt`): up to 8 a frame, nothing of a passed page
 //! drawn. Normal skip turns one a frame.
 
-use engine::{Audio, Engine, MaskError, Mode, Pictures};
+use engine::{Audio, Engine, Input, MaskError, Mode, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -545,5 +545,32 @@ fn a_skip_started_on_a_sounding_voice_fades_it_over_300_ms() {
             "{high}: {:?}",
             engine.audio
         );
+    }
+}
+
+/// The skip switched on while the page's voice sounds fades it over 500 ms at once, by the menu's button on the PC
+/// (leftovers-21 r3: 490 ms, begun before the page turned) and by the Vita's R and Right, the same switch; the turn's own
+/// 300 ms stop then has no voice to fade.
+#[test]
+fn the_skip_switched_on_over_a_voice_fades_it_over_500_ms_at_once() {
+    let exec = voiced_exec();
+    for right in [true, false] {
+        let mut engine = boot(&exec, "FALSE", "all", None);
+        engine.pad = engine::Pad::Vita;
+        engine.audio.clear();
+        if right {
+            engine.input(Input::Right, &mut Ignore).unwrap();
+        } else {
+            engine.skip.held = true;
+        }
+        for _ in 0..30 {
+            engine.step(&mut Ignore, &mut None_).unwrap();
+        }
+        let stops: Vec<_> = engine
+            .audio
+            .iter()
+            .filter(|audio| matches!(audio, Audio::VoiceStop { .. }))
+            .collect();
+        assert_eq!(stops, [&Audio::VoiceStop { ms: 500 }], "right {right}");
     }
 }

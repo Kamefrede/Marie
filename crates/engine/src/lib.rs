@@ -150,6 +150,8 @@ const SLOT_LEAVE_MS: u32 = 350;
 /// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
 /// (script-fixes-34 run 1, `voice-1.txt`: 4 fades, each on a click, none without one).
 const VOICE_CUT_MS: u32 = 300;
+/// The voice's fade when the skip is switched on (`0x64e5c0`).
+const SKIP_VOICE_MS: u32 = 500;
 /// The backlog's open and close: a plain crossfade from the screen before, no mask.
 const BACKLOG_SWEEP: Sweep = Sweep::Due {
     mask: None,
@@ -2340,7 +2342,7 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         if input == Input::Right && self.pad == Pad::Vita && self.title.is_none() {
-            self.skip.on = true;
+            self.switch_skip_on(sink);
             return Ok(());
         }
         if self.click_close_button(input) {
@@ -2833,7 +2835,7 @@ impl<'a> Engine<'a> {
         self.touch_hold(time);
         let resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
-        self.skip_read(time);
+        self.skip_read(time, sink);
         let mut resumed = resumed;
         let mut lap = started;
         let mut look_ahead = false;
@@ -2861,7 +2863,7 @@ impl<'a> Engine<'a> {
                 look_ahead = matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
                     && !waits_for_title;
             }
-            if self.skip_passes_wait(page, time) || self.block_passes_wait(page) {
+            if self.skip_passes_wait(page, time, sink) || self.block_passes_wait(page) {
                 resumed = None;
                 lap = Instant::now();
                 continue;
@@ -2876,7 +2878,7 @@ impl<'a> Engine<'a> {
             {
                 break;
             }
-            self.skip_read(time);
+            self.skip_read(time, sink);
             if !self.skip.on || self.reader_wait != ReaderWait::None {
                 break;
             }
@@ -3266,19 +3268,35 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Switches the skip on, as the menu's button, the PC's skip key and the Vita's R and Right do: the PC's switch
+    /// (`0x61ffc0`) fades the voice out over 500 ms at once, `VoiceCut` or not (leftovers-21 r3: 490 ms, from before the
+    /// page's turn). The PC's held Ctrl is no switch: the voice fades at the first wait it skips.
+    fn switch_skip_on(&mut self, sink: &mut impl Sink) {
+        if !self.skip.on && std::mem::take(&mut self.voice_uncut) {
+            self.play(Audio::VoiceStop { ms: SKIP_VOICE_MS }, sink);
+        }
+        self.skip.on = true;
+    }
+
     /// Skip's step: a read segment shows whole at once and its page wait turns, one turn a frame. Page waits come only
     /// once every command the script issued is applied, so a skipped page never shows half-loaded. A timed wait ends at
     /// once at both speeds: the PC's three `MALIE_WAIT`s from New Game to the first choice take 20 ms at normal and
     /// 10 ms at high (dialog-26 `align.txt`). A movie ends at once at both speeds: the PC's movie wait `0x65b830` holds
     /// only while the skip check `0x5096f0` fails (research/pc-reference-hooks.md).
-    fn skip_read(&mut self, time: Micros) {
+    fn skip_read(&mut self, time: Micros, sink: &mut impl Sink) {
         let pressed = self.skip.held && !self.skip.was_held;
         let released = !self.skip.held && self.skip.was_held;
         self.skip.was_held = self.skip.held;
         // A screen's R turns its page, no skip behind it.
         if pressed && !self.in_a_screen() {
-            self.skip.on = !self.skip.on;
             self.skip.pressed_at = time;
+            if self.skip.on {
+                self.skip.on = false;
+            } else if self.pad == Pad::Vita {
+                self.switch_skip_on(sink);
+            } else {
+                self.skip.on = true;
+            }
         }
         if released && time.saturating_sub(self.skip.pressed_at) >= SKIP_HOLD {
             self.skip.on = false;
@@ -3348,7 +3366,7 @@ impl<'a> Engine<'a> {
     /// Whether skip ends the wait the script just stopped on within this frame, so the script runs on: as the PC
     /// passes 44 `MALIE_WAIT`s in 0.33 s of its 60 Hz frames (leftovers-5, `ma_11_11_d`), where ours had paid a
     /// 30 fps frame for each. `page` counts the runs this frame, bounded as high skip's pages are.
-    fn skip_passes_wait(&mut self, page: u32, time: Micros) -> bool {
+    fn skip_passes_wait(&mut self, page: u32, time: Micros, sink: &mut impl Sink) -> bool {
         let passable = matches!(
             self.rest,
             Some(
@@ -3359,7 +3377,7 @@ impl<'a> Engine<'a> {
             return false;
         }
         let timed = matches!(self.rest, Some(Wait::Time(_)));
-        self.skip_read(time);
+        self.skip_read(time, sink);
         let passes = self.resume_at == Some(self.frame);
         if passes && timed {
             self.skip_owes(SKIP_WAIT_STEPS);
@@ -3540,7 +3558,7 @@ impl<'a> Engine<'a> {
             Some(menu::Command::QLoad) => self.quick = Some(Quick::Ask),
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
             // is assumed, as `0x662600` is unread.
-            Some(menu::Command::Skip) => self.skip.on = true,
+            Some(menu::Command::Skip) => self.switch_skip_on(sink),
             // `voice_btn` runs `0x41a`, the `V` key's replay of the slot (research/screens.md, "The menu").
             Some(menu::Command::Voice) => {
                 if let Some(name) = self.voice_slot.clone() {
