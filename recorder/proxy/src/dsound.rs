@@ -375,7 +375,7 @@ fn dump(this: usize, id: u32, parts: [&[u8]; 2]) {
             }
         };
         for part in parts {
-            let room = usize::try_from(dump_cap().saturating_sub(*written)).unwrap_or(0);
+            let room = usize::try_from(dump_cap().saturating_sub(*written)).unwrap_or(usize::MAX);
             let take = &part[..part.len().min(room)];
             if file.write_all(take).is_ok() {
                 *written += take.len() as u64;
