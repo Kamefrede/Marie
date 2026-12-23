@@ -3511,20 +3511,18 @@ impl<'a> Engine<'a> {
         }
         // reader-6, `hide7`: the options' plates and texts stop drawing on the frame of the player's hide at a choice
         // and draw again on the frame it ends, with no fade.
-        if self.choice().is_some() {
-            if self.reader_hidden {
-                self.choice_screen.labels.clear();
-            } else {
-                let texts = self.natives.unanswered_texts();
-                let shown = self.choice_screen.draw(
-                    self.frame,
-                    &texts,
-                    self.choice_focus,
-                    pictures,
-                    &mut self.run.missing,
-                );
-                self.scene.layers.extend_from_slice(shown);
-            }
+        if self.choice().is_some() && self.reader_hidden {
+            self.choice_screen.labels.clear();
+        } else if self.choice().is_some() {
+            let texts = self.natives.unanswered_texts();
+            let shown = self.choice_screen.draw(
+                self.frame,
+                &texts,
+                self.choice_focus,
+                pictures,
+                &mut self.run.missing,
+            );
+            self.scene.layers.extend_from_slice(shown);
         } else if let Some((texts, picked)) = self.choice_screen.closing(self.frame) {
             let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
             let shown = self.choice_screen.draw(
