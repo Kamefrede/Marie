@@ -102,7 +102,8 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
     let summary = if options.check {
         install::check(&vfs, &jobs, out, threads, show)
     } else {
-        install::convert(&vfs, &jobs, out, threads, show)?
+        install::begin(out)?;
+        install::convert(&vfs, &jobs, out, threads, show)
     };
     println!(
         "{}: {} packs ({} tiles), {} skipped as present, {} failed, {:.1} s",
@@ -117,20 +118,20 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
         summary.failed.len(),
         started.elapsed().as_secs_f64()
     );
-    let movies = movie::movies(
-        &encoder,
-        &vfs,
-        &movie::movie_paths(&vfs, &options.pictures)?,
-        out,
-        show,
-    )?;
+    let movie_paths = movie::movie_paths(&vfs, &options.pictures)?;
+    let movies = movie::movies(&encoder, &vfs, &movie_paths, out, show)?;
     for failure in &summary.failed {
         eprintln!("{failure}");
     }
-    if summary.failed.is_empty() {
-        println!("{movies}");
-        Ok(())
-    } else {
-        Err(format!("{} packs failed", summary.failed.len()))
+    if !summary.failed.is_empty() {
+        return Err(format!(
+            "{} packs failed; no manifest written",
+            summary.failed.len()
+        ));
     }
+    println!("{movies}");
+    if !options.check {
+        install::write_manifest(&jobs, &movie_paths, out)?;
+    }
+    Ok(())
 }

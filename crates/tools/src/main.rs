@@ -45,7 +45,8 @@
 //! `tools texture-compare <steam-data-dir> <data4.dat> <pictures.txt> <out.csv>` compares candidate texture formats
 //! decoded texels with each listed DZI's source, per picture (`texture_compare`).
 //! `tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir>` writes the Vita picture packs,
-//! one per DZI level, and their SHA-256 manifest; a rerun skips packs already written. `--every <n>` takes every n-th
+//! one per DZI level, the movies, and last, when nothing failed, the manifest of every file written with its SHA-256 and
+//! size; a rerun removes the manifest first and skips packs and movies already written. `--every <n>` takes every n-th
 //! DZI only; `--picture <dzi>` (repeatable) takes only those DZIs. `--check` instead decodes each pack and compares it byte for byte with the source encoded and decoded without a pack.
 //!
 //! `tools replay <data4.dat> <out-dir> <frame>...` builds the draw list of build step 3's scene change from `data4`,

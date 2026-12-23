@@ -527,7 +527,10 @@ fn short_movie(
         bc1.add(&level.rgba, &shown.rgba);
         file.extend(tiles::swizzle_blocks(&linear, 8, columns, rows));
     }
-    fs::write(out, &file).map_err(|error| crate::io_error(out, &error))?;
+    // Written beside the final name, then renamed, so an interrupted run leaves no frames file a rerun would skip.
+    let partial = out.with_extension("frames.part");
+    fs::write(&partial, &file).map_err(|error| crate::io_error(&partial, &error))?;
+    fs::rename(&partial, out).map_err(|error| crate::io_error(out, &error))?;
     Ok(format!(
         "{} frames {width}x{kept} kept of {}x{}, length {} us, {} B, frame {frame_bytes} B, BC1 error {}",
         probe.times.len(),

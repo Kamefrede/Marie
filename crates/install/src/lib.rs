@@ -1,7 +1,7 @@
 //! The PC-side install step: reads the player's Dies irae archives and writes the Vita install folder: the picture
 //! packs (`format::pack`), one per DZI from its level 0 (each tile carries its own second level; no draw reads the
-//! DZI's smaller levels) and one per blurred picture ([`blur`]), a manifest of their SHA-256s, and the movies
-//! ([`movie`]).
+//! DZI's smaller levels) and one per blurred picture ([`blur`]), the movies ([`movie`]), and last a manifest of every
+//! file written, with its SHA-256 and size.
 //!
 //! It lives in its own crate because it ships to players inside the desktop build, and `tools` must not ship.
 
@@ -249,21 +249,19 @@ pub struct Summary {
     pub failed: Vec<String>,
 }
 
-/// Writes each job's pack on `threads` workers, then the manifest over all jobs' packs.
+/// Writes each job's pack on `threads` workers.
 ///
 /// A pack already present is skipped. Each pack is written to a temporary name and renamed, so a killed run leaves only whole packs and a rerun
 /// resumes.
-///
-/// # Errors
-/// When the manifest cannot be written.
+#[must_use]
 pub fn convert(
     vfs: &Vfs<impl Storage>,
     jobs: &[Job],
     out: &Path,
     threads: usize,
     progress: impl Fn(Progress) + Sync,
-) -> Result<Summary, String> {
-    let summary = for_each_job(jobs, threads, progress, |job| {
+) -> Summary {
+    for_each_job(jobs, threads, progress, |job| {
         let path = job.pack_path(out);
         if path.is_file() {
             return Ok(None);
@@ -275,9 +273,7 @@ pub fn convert(
         fs::write(&partial, &pack).map_err(|error| crate::io_error(&partial, &error))?;
         fs::rename(&partial, &path).map_err(|error| crate::io_error(&path, &error))?;
         Ok(Some(stored))
-    });
-    write_manifest(jobs, out)?;
-    Ok(summary)
+    })
 }
 
 /// Decodes each job's pack and compares every slot, byte for byte, with the source picture's tile encoded and decoded
@@ -478,25 +474,57 @@ fn exec(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
     Exec::parse(&vfs.read(entry, 0, len)?).map_err(|error| format!("{EXEC}: {error}"))
 }
 
-/// `<sha256>  <path>` per present pack, sorted by path, in `sha256sum -c` form.
-fn write_manifest(jobs: &[Job], out: &Path) -> Result<(), String> {
-    let mut lines: Vec<String> = Vec::new();
-    for job in jobs {
-        let path = job.pack_path(out);
+/// Removes the manifest a former run wrote, so a run that stops or fails leaves none: the Vita reads a manifest as
+/// "the install finished".
+///
+/// # Errors
+/// When the manifest is there and cannot be removed.
+pub fn begin(out: &Path) -> Result<(), String> {
+    let manifest = out.join(MANIFEST);
+    match fs::remove_file(&manifest) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(crate::io_error(&manifest, &error))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Writes the manifest, for a run in which nothing failed: a line per file the Vita opens under the install folder.
+///
+/// Each line is `<sha256>  <bytes>  <path>`, sorted by path, `/`-separated: each job's pack and each movie's MP4,
+/// frames file and sound (whichever its conversion wrote). It is written under a temporary name and renamed, so it is
+/// whole or absent.
+///
+/// # Errors
+/// When a file cannot be read or the manifest cannot be written.
+pub fn write_manifest(jobs: &[Job], movies: &[String], out: &Path) -> Result<(), String> {
+    let packs = jobs.iter().map(|job| job.pack_path(out));
+    let movie_files = movies.iter().flat_map(|path| {
+        ["mp4", "frames", "ogg"].map(|extension| out.join(path).with_extension(extension))
+    });
+    let mut lines: Vec<(String, String)> = Vec::new();
+    for path in packs.chain(movie_files) {
         let Ok(file) = fs::read(&path) else { continue };
         let relative = path.strip_prefix(out).map_err(|error| error.to_string())?;
+        let relative: Vec<_> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect();
+        let relative = relative.join("/");
         let mut line = String::new();
         for byte in Sha256::digest(&file) {
             write!(line, "{byte:02x}").map_err(|error| error.to_string())?;
         }
-        write!(line, "  {}", relative.display()).map_err(|error| error.to_string())?;
-        lines.push(line);
+        write!(line, "  {}  {relative}", file.len()).map_err(|error| error.to_string())?;
+        lines.push((relative, line));
     }
-    lines.sort_by(|a, b| a[66..].cmp(&b[66..]));
+    lines.sort();
+    let text: String = lines.into_iter().map(|(_, line)| line + "\n").collect();
     fs::create_dir_all(out).map_err(|error| crate::io_error(out, &error))?;
     let manifest = out.join(MANIFEST);
-    fs::write(&manifest, lines.join("\n") + "\n")
-        .map_err(|error| crate::io_error(&manifest, &error))
+    let partial = manifest.with_extension("sha256.partial");
+    fs::write(&partial, text).map_err(|error| crate::io_error(&partial, &error))?;
+    fs::rename(&partial, &manifest).map_err(|error| crate::io_error(&manifest, &error))
 }
 
 #[cfg(test)]
@@ -663,17 +691,50 @@ mod tests {
         );
     }
 
-    /// A run that lists only movies has no pack job, and its output folder does not exist yet.
+    /// The manifest lists every file the Vita opens, packs and movies alike, with its size, and a rerun's
+    /// [`super::begin`] removes it.
     #[test]
-    fn a_manifest_with_no_pack_makes_its_folder() {
-        let out =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/install-test-empty-manifest");
+    fn the_manifest_lists_packs_and_movies_with_their_sizes() {
+        let out = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/install-manifest");
         let _ = std::fs::remove_dir_all(&out);
-        super::write_manifest(&[], &out).unwrap();
+        let job = super::Job {
+            dzi: "data/a/b.dzi".to_owned(),
+            level: 0,
+            blur: Some(4.0),
+        };
+        let pack = job.pack_path(&out);
+        std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+        std::fs::write(&pack, [1; 5]).unwrap();
+        std::fs::create_dir_all(out.join("data/m")).unwrap();
+        std::fs::write(out.join("data/m/long.mp4"), [2; 7]).unwrap();
+        std::fs::write(out.join("data/m/short.frames"), [3; 2]).unwrap();
+        std::fs::write(out.join("data/m/short.ogg"), [4; 3]).unwrap();
+        let movies = [
+            "data/m/long.webm".to_owned(),
+            "data/m/short.webm".to_owned(),
+        ];
+        super::write_manifest(&[job], &movies, &out).unwrap();
+        let manifest = std::fs::read_to_string(out.join(super::MANIFEST)).unwrap();
+        let listed: Vec<(&str, &str)> = manifest
+            .lines()
+            .map(|line| {
+                let (_, rest) = line.split_once("  ").unwrap();
+                rest.split_once("  ").unwrap()
+            })
+            .collect();
         assert_eq!(
-            std::fs::read_to_string(out.join(super::MANIFEST)).unwrap(),
-            "\n"
+            listed,
+            [
+                ("5", "data/a/b/0@blur 4.mpk"),
+                ("7", "data/m/long.mp4"),
+                ("2", "data/m/short.frames"),
+                ("3", "data/m/short.ogg"),
+            ]
         );
+        super::begin(&out).unwrap();
+        assert!(!out.join(super::MANIFEST).exists());
+        super::begin(&out).unwrap();
         std::fs::remove_dir_all(&out).unwrap();
     }
 }
