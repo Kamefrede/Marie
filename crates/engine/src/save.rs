@@ -24,7 +24,8 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         Command::Cg { src, .. } | Command::Movie { src } => {
             let camera_reset = matches!(command, Command::Cg { .. });
             standing.retain(|kept| match kept {
-                Command::Cg { .. } | Command::Layer { .. } | Command::Char { .. } => false,
+                // The engine keeps the story layers over a new picture: only the characters leave with it.
+                Command::Cg { .. } | Command::Char { .. } => false,
                 Command::Camera { .. } => !camera_reset,
                 _ => true,
             });
@@ -490,6 +491,48 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A `<cg>` takes the characters off but leaves the story layers standing, as the engine draws them on over the
+    /// new picture, so a load after it shows the layers too (engine-sweep: 11 labels' loads lost a layer).
+    #[test]
+    fn a_cg_keeps_the_story_layers_for_a_load() {
+        let layer = Command::Layer {
+            parent: None,
+            id: "l".to_owned(),
+            src: Some(natives::LayerSource::Picture("p".to_owned())),
+            position: None,
+            center: None,
+            scale: None,
+            rotate: None,
+            opacity: Some(0.8),
+            ms: 500,
+            accel: 0,
+            mask: None,
+        };
+        let mut standing = Vec::new();
+        for command in [chara("a"), layer] {
+            stand(&mut standing, &command);
+        }
+        stand(
+            &mut standing,
+            &Command::Cg {
+                src: "c".to_owned(),
+                mask: None,
+                ms: 1000,
+                hide: true,
+                shade: false,
+            },
+        );
+        assert_eq!(names(&standing), Vec::<&str>::new());
+        let layers: Vec<_> = standing
+            .iter()
+            .filter_map(|command| match command {
+                Command::Layer { id, ms, .. } => Some((id.as_str(), *ms)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(layers, [("l", 0)]);
     }
 
     /// `<charclear na='a'>` takes character a off and keeps the others for a load; a bare `<charclear>` takes all.
