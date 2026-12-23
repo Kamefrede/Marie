@@ -538,22 +538,24 @@ fn no_leaves_skip_mode_autos_page_waiting() {
     assert!(!engine.skip.on && engine.choice().is_none());
 }
 
-/// The jump passes unread text on its way, as the PC's Yes sets the scene skip (`0x64f600`).
+/// The jump stops at the first unread page short of the choice (reader-11 `yes`: on a tree read to page 95 of the 167
+/// before the choice, Yes ran pages 1 to 95 in 0.7 s and stood on 95 for the run's last 120 s).
 #[test]
-fn skip_mode_autos_jump_passes_unread_text_to_the_choice() {
+fn skip_mode_autos_jump_stops_at_the_first_unread_page() {
     let exec = exec_out(true);
     let mut store = read_pages(&exec, 1, "auto");
     let mut engine = boot_unchecked(&exec, &mut store);
     answer(&mut engine, Input::Confirm);
     steps(&mut engine, 30);
-    assert!(engine.choice().is_some(), "unread page 8 passed");
+    assert!(engine.choice().is_none(), "unread page 8 not passed");
+    assert_eq!(engine.page, [8]);
 }
 
 /// No choice ahead: the jump runs to the scenario's end.
 #[test]
 fn skip_mode_autos_jump_runs_to_the_scenarios_end() {
     let exec = exec_out(false);
-    let mut store = read_pages(&exec, 1, "auto");
+    let mut store = read_pages(&exec, 3, "auto");
     let mut engine = boot_unchecked(&exec, &mut store);
     answer(&mut engine, Input::Confirm);
     steps(&mut engine, 30);
@@ -564,7 +566,7 @@ fn skip_mode_autos_jump_runs_to_the_scenarios_end() {
 #[test]
 fn skip_mode_autos_jump_turns_several_pages_a_frame() {
     let exec = exec_pages(106, false);
-    let mut store = read_pages(&exec, 1, "auto");
+    let mut store = read_pages(&exec, 100, "auto");
     let mut engine = boot_unchecked(&exec, &mut store);
     answer(&mut engine, Input::Confirm);
     let mut frames = 0;
@@ -580,7 +582,7 @@ fn skip_mode_autos_jump_turns_several_pages_a_frame() {
 #[test]
 fn a_press_stops_skip_mode_autos_jump() {
     let exec = exec_pages(1000, false);
-    let mut store = read_pages(&exec, 1, "auto");
+    let mut store = read_pages(&exec, 500, "auto");
     let mut engine = boot_unchecked(&exec, &mut store);
     answer(&mut engine, Input::Confirm);
     assert!(engine.skip.on, "the jump runs");

@@ -1226,7 +1226,7 @@ enum Reach {
     /// To the first text it may not pass.
     #[default]
     Unread,
-    /// To the next choice, past unread text: the jump `SkipMode` `auto` asks for, under the PC's scene skip.
+    /// To the next choice at the high pace, stopping at unread text: the jump `SkipMode` `auto` asks for.
     Choice,
 }
 
@@ -2985,8 +2985,8 @@ impl<'a> Engine<'a> {
             }
             Ask::Notice | Ask::Comment(_) => {}
             Ask::QuickLoad(slot) => self.quick = Some(Quick::Load(slot, time)),
-            // Yes sets the scene skip (`0x64f600`, `[0x88f9a8]`), which passes unread text too, and starts the jump
-            // (`0x64f620`); it runs to the next choice.
+            // Yes sets the scene skip (`0x64f600`, `[0x88f9a8]`) and starts the jump (`0x64f620`) toward the next
+            // choice; it stops at the first unread page as a skip does (reader-11 `yes`).
             Ask::NextChoice => {
                 self.skip.on = true;
                 self.skip.reach = Reach::Choice;
@@ -3138,12 +3138,10 @@ impl<'a> Engine<'a> {
     }
 
     /// The PC's gate `0x61ebf0`: whether the reader may pass the shown segment's text unseen, as it is read or Config's
-    /// `SkipMode` is `all` (`[0x88bfec]` 1, tested by `0x629720`), or the jump to the next choice runs (its scene skip,
-    /// `[0x88f9a8]`, set by the Yes that starts it).
+    /// `SkipMode` is `all` (`[0x88bfec]` 1, tested by `0x629720`). The jump to the next choice passes no unread text
+    /// either (reader-11 `yes`: on a tree read to page 95 of 167 it ran pages 1 to 95 in 0.7 s and stopped there).
     fn may_pass_segment(&self) -> bool {
-        self.segment_read()
-            || config::get(&self.run.system, "SkipMode") == "all"
-            || (self.skip.on && self.skip.reach == Reach::Choice)
+        self.segment_read() || config::get(&self.run.system, "SkipMode") == "all"
     }
 
     /// Whether the skip runs several pages a frame: under Config's `SkipSpeedHigh`, and on the jump to the next choice
@@ -3160,7 +3158,7 @@ impl<'a> Engine<'a> {
         if !self.skip.on {
             return false;
         }
-        if config::get(&self.run.system, "SkipMode") == "all" || self.skip.reach == Reach::Choice {
+        if config::get(&self.run.system, "SkipMode") == "all" {
             return true;
         }
         let next = self.held.iter().find_map(|command| match command {
