@@ -276,6 +276,12 @@ mod vita {
     /// A picture's exact copy decoded into texture memory, and its tiles' layouts, slot for slot its BC pack's.
     type Exact = (TextureMemory, Vec<(usize, u32, u32, TexelFormat)>);
 
+    /// When a key first wanted its exact copy, and the frame and cause (the worker or a BC load) that last held it.
+    struct ExactWait {
+        since: u64,
+        held: Option<(u64, &'static str)>,
+    }
+
     /// An exact copy to decode: the picture's key, its DZI and blur.
     struct ExactJob {
         key: String,
@@ -442,7 +448,7 @@ mod vita {
         exact_shown: HashMap<String, Vec<TextureId>>,
         /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
         /// kept it waiting: the log names which held a copy back.
-        exact_waits: HashMap<String, (u64, Option<(u64, &'static str)>)>,
+        exact_waits: HashMap<String, ExactWait>,
     }
 
     impl Loader {
@@ -815,7 +821,10 @@ mod vita {
             self.exact_waits
                 .retain(|key, _| wanted.contains(key) || self.exact_busy.as_ref() == Some(key));
             for key in &wanted {
-                self.exact_waits.entry(key.clone()).or_insert((frame, None));
+                self.exact_waits.entry(key.clone()).or_insert(ExactWait {
+                    since: frame,
+                    held: None,
+                });
             }
             let loading = self
                 .slots
@@ -829,7 +838,7 @@ mod vita {
             if let Some(held) = held {
                 for key in &wanted {
                     if let Some(wait) = self.exact_waits.get_mut(key) {
-                        wait.1 = Some((frame, held));
+                        wait.held = Some((frame, held));
                     }
                 }
                 return Ok(());
@@ -849,7 +858,7 @@ mod vita {
                     self.residency.exact_failed(&key);
                     return Err("the exact worker has stopped".to_owned());
                 }
-                if let Some((since, held)) = self.exact_waits.get(&key) {
+                if let Some(ExactWait { since, held }) = self.exact_waits.get(&key) {
                     log(&format!(
                         "marie: exact start {key} at frame {frame}, wanted since {since}, last held {held:?}"
                     ));
