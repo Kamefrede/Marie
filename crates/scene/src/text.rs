@@ -231,6 +231,9 @@ pub enum Item {
     Reading(u32),
     /// `06 n`: picture `n`, `screen/char/NN.png`, set in the line as a character (research/inline-images.md).
     Picture(u32),
+    /// Any other control code: a voice's start or end, `07 02 n`, a code below `0x20`. It draws nothing, but like every
+    /// control code it ends the token it follows (the PC's lexer `0x671d70`).
+    Code,
 }
 
 /// Where the layout's codes for [`Item::Picture`] start: past Unicode, so a picture is no word character, no kinsoku
@@ -270,23 +273,26 @@ fn is_word(code: u32) -> bool {
         || (0xC0..=0x2B8).contains(&code)
 }
 
-/// The PC tokenizer: a word is a run of word characters, a `-` ends the word it follows, a run of spaces is one
-/// token, and any other character is a token of its own.
-fn tokens(codes: &[u32]) -> Vec<std::ops::Range<usize>> {
+/// The PC tokenizer `0x671d70`: a word is a run of word characters, a `-` ends the word it follows, a run of spaces
+/// is one token, and any other character is a token of its own. Every control code, drawn or not, is a record of its
+/// own (`0x672378`, `0x6723a4`), so no token runs across one: `cuts` are the code positions a control code stood
+/// before (pages-15: 25,578 PC records of `l-060`).
+fn tokens(codes: &[u32], cuts: &[usize]) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
+    let goes_on = |end: usize| end < codes.len() && !cuts.contains(&end);
     while start < codes.len() {
         let first = codes[start];
         let mut end = start + 1;
         if first == u32::from(' ') {
-            while end < codes.len() && codes[end] == first {
+            while goes_on(end) && codes[end] == first {
                 end += 1;
             }
         } else if is_word(first) {
-            while end < codes.len() && is_word(codes[end]) {
+            while goes_on(end) && is_word(codes[end]) {
                 end += 1;
             }
-            if end < codes.len() && codes[end] == u32::from('-') {
+            if goes_on(end) && codes[end] == u32::from('-') {
                 end += 1;
             }
         }
@@ -369,12 +375,13 @@ pub fn layout(
             italics,
             groups,
             readings,
+            cuts,
         } = Paragraph::read(paragraph, &mut italic);
         // The PC advances no line for an empty paragraph: `\n\n` leaves no blank line (recorder 16, 20 pages).
         if codes.is_empty() {
             continue;
         }
-        let tokens = tokens(&codes);
+        let tokens = tokens(&codes, &cuts);
         let token_width = |range: &std::ops::Range<usize>| -> i32 {
             codes[range.clone()]
                 .iter()
@@ -466,6 +473,8 @@ struct Paragraph {
     italics: Vec<bool>,
     groups: Vec<Option<usize>>,
     readings: Vec<Vec<(u32, bool)>>,
+    /// The code positions a control code stood before: no token runs across one.
+    cuts: Vec<usize>,
 }
 
 impl Paragraph {
@@ -476,9 +485,17 @@ impl Paragraph {
             italics: Vec::new(),
             groups: Vec::new(),
             readings: Vec::new(),
+            cuts: Vec::new(),
         };
         let mut in_base = false;
+        let mut in_reading = false;
         for item in items {
+            let reading = matches!(item, Item::Reading(_));
+            // A reading ends at its NUL, a control code too.
+            if !matches!(item, Item::Char(_) | Item::Picture(_)) || (in_reading && !reading) {
+                paragraph.cuts.push(paragraph.codes.len());
+            }
+            in_reading = reading;
             match *item {
                 Item::Char(code) => {
                     paragraph.codes.push(code);
@@ -505,7 +522,7 @@ impl Paragraph {
                         .groups
                         .push(in_base.then(|| paragraph.readings.len() - 1));
                 }
-                Item::Newline | Item::Pause => {}
+                Item::Newline | Item::Pause | Item::Code => {}
             }
         }
         paragraph
@@ -527,7 +544,7 @@ fn place_reading(
         return Vec::new();
     }
     let codes: Vec<u32> = reading.iter().map(|&(code, _)| code).collect();
-    let tokens = tokens(&codes);
+    let tokens = tokens(&codes, &[]);
     let token_width = |token: &std::ops::Range<usize>| -> i32 {
         codes[token.clone()]
             .iter()
@@ -1174,7 +1191,7 @@ impl Window {
                 Item::Char(code) => Some((code, false)),
                 Item::Reading(code) => Some((code, true)),
                 Item::Picture(n) => Some((PICTURE + n, false)),
-                Item::Newline | Item::Pause | Item::Italic(_) | Item::Ruby => None,
+                Item::Newline | Item::Pause | Item::Italic(_) | Item::Ruby | Item::Code => None,
             }));
         }
         let done = self
@@ -1742,6 +1759,7 @@ fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>, Vec<usize>)
                 // Voice: a name up to the next NUL.
                 Some(0x08) => {
                     skipped += 1;
+                    out.push(Item::Code);
                     voices.push(out.len());
                     for code in chars.by_ref() {
                         if code == 0 {
@@ -1764,16 +1782,23 @@ fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>, Vec<usize>)
                 }
                 Some(0x02) => {
                     skipped += 1;
+                    out.push(Item::Code);
                     chars.next();
                 }
-                _ => skipped += 1,
+                _ => {
+                    skipped += 1;
+                    out.push(Item::Code);
+                }
             },
             0x06 => {
                 if let Some(n) = chars.next() {
                     out.push(Item::Picture(n));
                 }
             }
-            code if code < 0x20 => skipped += 1,
+            code if code < 0x20 => {
+                skipped += 1;
+                out.push(Item::Code);
+            }
             code => out.push(Item::Char(code)),
         }
     }
@@ -1899,7 +1924,7 @@ impl BacklogText {
                     shown = true;
                     letters += 1;
                 }
-                Item::Newline | Item::Pause | Item::Ruby | Item::Italic(_) => {}
+                Item::Newline | Item::Pause | Item::Ruby | Item::Italic(_) | Item::Code => {}
             }
         }
         close(&mut ranges, [start, letters], shown, voice_at_start);
@@ -2485,6 +2510,10 @@ mod tests {
 
     /// Each line's characters, for a 4 px advance and a wrap of `wrap`.
     fn lines_of(text: &str, wrap: i32) -> Vec<String> {
+        lines_of_items(&chars(text), wrap)
+    }
+
+    fn lines_of_items(items: &[Item], wrap: i32) -> Vec<String> {
         let frame = Frame {
             left: 0,
             top: -1,
@@ -2494,7 +2523,7 @@ mod tests {
         };
         let mut lines: Vec<String> = Vec::new();
         let mut top = None;
-        for placed in layout(&chars(text), frame, Align::TOP, |_, _| 4) {
+        for placed in layout(items, frame, Align::TOP, |_, _| 4) {
             if top != Some(placed.pen[1]) {
                 lines.push(String::new());
                 top = Some(placed.pen[1]);
@@ -2503,6 +2532,17 @@ mod tests {
             line.push(char::from_u32(placed.code).expect("a char"));
         }
         lines
+    }
+
+    #[test]
+    fn a_control_code_ends_the_token_so_a_lone_quote_hangs_on_its_line() {
+        let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+        let (cut, _) = items(&units("aa bb.\u{7}\u{9}\""));
+        // The PC's lexer makes `bb.` and `"` two records across the voice's end (pages-15, `r_3_3n` 3759): the quote
+        // may end a line, so it stays though the line is 28 px in a 24 px wrap.
+        assert_eq!(lines_of_items(&cut, 24), ["aa bb.\""]);
+        let (whole, _) = items(&units("aa bb.\""));
+        assert_eq!(lines_of_items(&whole, 24), ["aa ", "bb.\""]);
     }
 
     #[test]
@@ -2668,7 +2708,7 @@ mod tests {
     #[test]
     fn hyphens_end_their_word_and_other_symbols_stand_alone() {
         let codes: Vec<u32> = "ab-cd\u{2014}e".chars().map(u32::from).collect();
-        assert_eq!(tokens(&codes), [0..3, 3..5, 5..6, 6..7]);
+        assert_eq!(tokens(&codes, &[]), [0..3, 3..5, 5..6, 6..7]);
     }
 
     #[test]

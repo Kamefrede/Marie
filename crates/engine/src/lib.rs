@@ -4298,7 +4298,8 @@ impl<'a> Engine<'a> {
                 scene::text::Item::Pause => self.page_pauses.push(self.page_records),
                 scene::text::Item::Newline
                 | scene::text::Item::Italic(_)
-                | scene::text::Item::Ruby => {}
+                | scene::text::Item::Ruby
+                | scene::text::Item::Code => {}
             }
         }
         self.page_ends.push(self.page_records);
