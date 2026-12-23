@@ -162,7 +162,7 @@ fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
 /// # Errors
 /// When an archive is missing or not the one its place needs (in words a player can act on), or its index is
 /// malformed.
-pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage>, String> {
+pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
     let files = open_inputs(steam_dir, data4)?;
     let steam = RotateKey::AMANTES_AMENTES;
     Vfs::mount(

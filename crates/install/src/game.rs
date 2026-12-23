@@ -275,7 +275,7 @@ impl Layout {
 ///
 /// # Errors
 /// When it cannot be read or its index is malformed.
-pub fn mount(folder: &Path) -> Result<Vfs<impl Storage>, String> {
+pub fn mount(folder: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
     let path = folder.join(GAME);
     let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     Vfs::mount(crate::Files(vec![file]), vec![KEY])
