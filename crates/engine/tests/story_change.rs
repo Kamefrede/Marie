@@ -412,3 +412,41 @@ fn a_shade_fades_from_the_pc_step_after_its_capture() {
         (1_000_000 / 60, 1_000_000)
     );
 }
+
+/// The message window's text alpha over `frames` frames of `change`, 0.1 s after the window shows as a page shows it.
+fn window_alphas(change: &str, frames: u64) -> Vec<f32> {
+    let exec = exec(&["<layer id='1' src='p'>", "<wait time='0.1'>", change]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut pictures = Fixed::default();
+    // After the engine start's `clear`, whose `<msgframe visibility='hidden'>` hides the window.
+    engine.step(&mut Quiet, &mut pictures).unwrap();
+    engine
+        .message_window
+        .show(true, engine::frame_time(engine.frame), true);
+    let mut alphas = Vec::new();
+    while engine.frame < frames {
+        engine.step(&mut Quiet, &mut pictures).unwrap();
+        let time = engine::frame_time(engine.frame);
+        alphas.push(engine.message_window.text_alpha(time, time));
+    }
+    alphas
+}
+
+/// A `<layer>` back change keeps the shown window, where a `<cg>` hides it first: the PC's `r_0_1_pro` page 275, whose
+/// back changes by six `<layer>` tags, draws the frame art at 0xb2 on every frame from the page before it on
+/// (leftovers-29 r1).
+#[test]
+fn a_layer_change_keeps_the_window_where_a_cg_hides_it() {
+    let layer = window_alphas("<layer id='1' src='q' time='300ms'>", 40);
+    assert!(
+        layer
+            .iter()
+            .all(|&alpha| (alpha - 1.0).abs() < f32::EPSILON),
+        "the window stays shown: {layer:?}"
+    );
+    let cg = window_alphas("<cg src='q' time='300ms'>", 40);
+    assert!(
+        cg.contains(&0.0) || cg.windows(2).any(|pair| pair[1] < pair[0]),
+        "the <cg> hides the window: {cg:?}"
+    );
+}
