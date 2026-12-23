@@ -55,7 +55,8 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
 
 - `<char>` draws the character's picture at its place, fading the new picture in over `tm` above the previous ones,
   which go when the fade ends. The script carries on.
-- `<layer>` keeps a story layer per `id`, drawn between the `<cg>` picture and the characters, in `id` order. Page
+- `<layer>` keeps a story layer per `id`, drawn in the order it was made: of a `parent`, over the `<cg>` picture; of
+  none, over the characters (moving-8: the PC's page records at 0 misordered pages on all 119 game-1 entries). Page
   point `center` is drawn at `position`, scaled by `scale` about it; `position`, `scale` and `opacity` tween over
   `time`. A new layer's centre and position default to `0,0`. `rotate` (degrees, the first number of the vector
   reader `0x655960`) tweens with the others and turns the layer clockwise about `center`, after
