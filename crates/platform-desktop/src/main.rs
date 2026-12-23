@@ -1282,7 +1282,6 @@ fn start<'a>(
             let ini = String::from_utf8_lossy(&ini);
             engine.run.characters = engine::config::characters(&ini);
             engine.run.voice_test = engine::config::voice_test(&ini);
-            engine.run.se_test = Some(engine::config::se_test(&ini));
         }
         Err(error) => engine.run.missing.push((0, error)),
     }

@@ -132,7 +132,6 @@ impl Sound {
         Ok(engine::Sounding {
             voice: self.feeder.sounds(Channel::Voice),
             music: self.feeder.sounds(Channel::Bgm),
-            se_test: self.feeder.sounds(Channel::SeTest),
         })
     }
 
@@ -163,7 +162,6 @@ impl Sound {
             | Audio::MusicMark
             | Audio::MusicStop { .. }
             | Audio::SeStop { .. }
-            | Audio::SeTestStop { .. }
             | Audio::VoiceStop { .. } => return Ok(()),
             Audio::System(sound) => {
                 self.feeder
@@ -177,12 +175,13 @@ impl Sound {
                 )
                 .map_err(|error| error.to_string());
             }
-            Audio::SeTest { src } => (
-                Channel::SeTest,
-                Some(format!("data/se/{src}.ogg")),
-                Some(1.0),
-                0,
-            ),
+            // The test's clip comes after the screen sounds' (`audio::system_se::load`).
+            Audio::SeTest => {
+                return self
+                    .feeder
+                    .one_shot(SystemSe::ALL.len())
+                    .map_err(|error| error.to_string());
+            }
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
             Audio::Se {

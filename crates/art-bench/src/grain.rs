@@ -76,7 +76,8 @@ impl<'a> Grains<'a> {
                 let (format, samples) = first_second(ogg)?;
                 (0..ONE_SHOTS)
                     .map(|_| {
-                        Clip::new(format, samples.clone(), RATE).map_err(|error| error.to_string())
+                        Clip::new(audio::ClipKind::System, format, samples.clone(), RATE)
+                            .map_err(|error| error.to_string())
                     })
                     .collect::<Result<_, _>>()?
             }

@@ -1,5 +1,5 @@
 //! The mixer: one stereo output fed by seven channels (BGM, the BGM fading out under it, sound effects, the effect
-//! fading out under them, voice, the voice fading out under it, system voice), each with its own volume and fade, and by a pool of one-shots: short
+//! fading out under them, voice, the voice fading out under it), each with its own volume and fade, and by a pool of one-shots: short
 //! [`Clip`]s decoded whole before the mixer is made, which overlap
 //! and cut nothing. The platform pushes decoded PCM into a channel through a [`Feeder`] and pulls mixed grains out of
 //! the [`Mixer`]. Each channel's PCM waits in a fixed ring, so sound memory is set when the mixer is made. The mixer
@@ -18,9 +18,6 @@ pub enum Channel {
     Bgm,
     Se,
     Voice,
-    /// The effect Config's SE speaker tests, at the effects' kind volume: beside [`Channel::Se`], as the PC plays it on a
-    /// buffer of its own.
-    SeTest,
     /// A music track set aside by [`Feeder::set_music_aside`]: it plays its own fade-out to the end under the new
     /// [`Channel::Bgm`] track, as the PC's play list keeps a fading track while the next one starts.
     FadingBgm,
@@ -36,18 +33,17 @@ pub const CHANNELS: [Channel; LANES] = [
     Channel::Bgm,
     Channel::Se,
     Channel::Voice,
-    Channel::SeTest,
     Channel::FadingBgm,
     Channel::FadingSe,
     Channel::FadingVoice,
 ];
-const LANES: usize = 7;
+const LANES: usize = 6;
 /// The two music lanes: [`Channel::Bgm`] uses one, [`Channel::FadingBgm`] the other.
-const MUSIC_LANES: [usize; 2] = [0, 4];
+const MUSIC_LANES: [usize; 2] = [0, 3];
 /// The two effect lanes: [`Channel::Se`] uses one, [`Channel::FadingSe`] the other.
-const EFFECT_LANES: [usize; 2] = [1, 5];
+const EFFECT_LANES: [usize; 2] = [1, 4];
 /// The two voice lanes: [`Channel::Voice`] uses one, [`Channel::FadingVoice`] the other.
-const VOICE_LANES: [usize; 2] = [2, 6];
+const VOICE_LANES: [usize; 2] = [2, 5];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -160,9 +156,19 @@ impl Volumes {
     }
 }
 
+/// Whose kind volume a [`Clip`] plays at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipKind {
+    /// [`Volumes::system_se`].
+    System,
+    /// [`Volumes::se`]: the effect Config's SE speaker tests.
+    Effect,
+}
+
 /// A short sound decoded whole, for the one-shot pool.
 #[derive(Debug)]
 pub struct Clip {
+    kind: ClipKind,
     channels: u16,
     samples: Box<[i16]>,
 }
@@ -171,7 +177,12 @@ impl Clip {
     /// # Errors
     ///
     /// When `format` is not `rate`, or not mono or stereo.
-    pub fn new(format: codec::Pcm, samples: Vec<i16>, rate: u32) -> Result<Self, Error> {
+    pub fn new(
+        kind: ClipKind,
+        format: codec::Pcm,
+        samples: Vec<i16>,
+        rate: u32,
+    ) -> Result<Self, Error> {
         if format.rate != rate {
             return Err(Error::Rate {
                 pcm: format.rate,
@@ -182,6 +193,7 @@ impl Clip {
             return Err(Error::Channels(format.channels));
         }
         Ok(Self {
+            kind,
             channels: format.channels,
             samples: samples.into_boxed_slice(),
         })
@@ -199,9 +211,12 @@ impl Clip {
     }
 }
 
-/// One-shots that play at once. The PC's system sounds last up to 176 ms (`focus`); at a press every 100 ms two
-/// focus sounds overlap, with a hover and a click on top. A fifth takes the lane of the oldest.
-pub const ONE_SHOT_LANES: usize = 4;
+/// One-shots that play at once.
+///
+/// The PC's system sounds last up to 176 ms (`focus`); at a press every 100 ms two
+/// focus sounds overlap, with a hover and a click on top. Config's SE test lasts 1.9 s and plays over itself at each
+/// press (reader-11). One more takes the lane of the oldest.
+pub const ONE_SHOT_LANES: usize = 8;
 /// One-shot plays the feeder may queue between two grains.
 const SHOT_QUEUE: usize = 16;
 
@@ -305,8 +320,8 @@ struct Shared {
     /// Per lane: output frames where it was open and empty.
     starved: [AtomicU64; LANES],
     clips: Box<[Clip]>,
-    /// The one-shots' gain as `f32` bits: system SE at play volume 100.
-    clip_gain: AtomicU32,
+    /// The one-shots' gain by [`ClipKind`], as `f32` bits: play volume 100.
+    clip_gains: [AtomicU32; 2],
     /// Clip indices to start, single-producer, single-consumer like a lane's ring.
     shots: [AtomicUsize; SHOT_QUEUE],
     shot_head: AtomicUsize,
@@ -325,9 +340,13 @@ impl Shared {
             Channel::FadingSe => EFFECT_LANES[0] + EFFECT_LANES[1] - effects,
             Channel::Voice => voices,
             Channel::FadingVoice => VOICE_LANES[0] + VOICE_LANES[1] - voices,
-            Channel::SeTest => channel as usize,
         }
     }
+}
+
+/// Each [`ClipKind`]'s gain at play volume 100, as `f32` bits.
+fn clip_gains(volumes: Volumes) -> [u32; 2] {
+    [volumes.system_se, volumes.se].map(|volume| pc_gain(volume).to_bits())
 }
 
 /// Makes a mixer and the feeder that fills it, with `clips` for [`Feeder::one_shot`] and the kind `volumes`. Each may
@@ -340,7 +359,6 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Lane::new(volumes.bgm),
             Lane::new(volumes.se),
             Lane::new(volumes.voice),
-            Lane::new(volumes.se),
             Lane::new(volumes.bgm),
             Lane::new(volumes.se),
             Lane::new(volumes.fading_voice),
@@ -351,7 +369,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
         underruns: AtomicU64::new(0),
         starved: [const { AtomicU64::new(0) }; LANES],
         clips: clips.into_boxed_slice(),
-        clip_gain: AtomicU32::new(pc_gain(volumes.system_se).to_bits()),
+        clip_gains: clip_gains(volumes).map(AtomicU32::new),
         shots: [const { AtomicUsize::new(0) }; SHOT_QUEUE],
         shot_head: AtomicUsize::new(0),
         shot_tail: AtomicUsize::new(0),
@@ -362,7 +380,6 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Track::new(volumes.bgm),
             Track::new(volumes.se),
             Track::new(volumes.voice),
-            Track::new(volumes.se),
             Track::new(volumes.bgm),
             Track::new(volumes.se),
             Track::new(volumes.fading_voice),
@@ -593,16 +610,15 @@ impl Feeder {
             (shared.index(Channel::FadingSe), volumes.se),
             (shared.index(Channel::Voice), volumes.voice),
             (shared.index(Channel::FadingVoice), volumes.fading_voice),
-            (shared.index(Channel::SeTest), volumes.se),
         ];
         for (lane, kind) in kinds {
             shared.lanes[lane]
                 .kind
                 .store(kind.to_bits(), Ordering::Relaxed);
         }
-        self.shared
-            .clip_gain
-            .store(pc_gain(volumes.system_se).to_bits(), Ordering::Relaxed);
+        for (gain, bits) in shared.clip_gains.iter().zip(clip_gains(volumes)) {
+            gain.store(bits, Ordering::Relaxed);
+        }
     }
 
     /// Moves `channel`'s play volume to `volume` (1 = the PC's 100) over `frames` output frames, in a straight line.
@@ -930,12 +946,13 @@ impl Mixer {
 
     fn mix_voices(&mut self, sums: &mut [[i32; 2]]) {
         let shared = &self.shared;
-        let gain = f32::from_bits(shared.clip_gain.load(Ordering::Relaxed));
         for slot in &mut self.voices {
             let Some(voice) = slot else {
                 continue;
             };
             let clip = &shared.clips[voice.clip];
+            let gain =
+                f32::from_bits(shared.clip_gains[clip.kind as usize].load(Ordering::Relaxed));
             let end = clip.frames().min(voice.position + sums.len());
             for (sum, index) in sums.iter_mut().zip(voice.position..end) {
                 for (side, sample) in sum.iter_mut().zip(clip.frame(index)) {
@@ -1056,20 +1073,6 @@ mod tests {
         assert_eq!(mix(&mut mixer, 4), [1, -1, 32_767, -32_768, 7, 9, 0, 0]);
         assert_eq!(mixer.position(Channel::Voice), 3);
         assert_eq!(feeder.underruns(), 0);
-    }
-
-    #[test]
-    fn a_se_test_plays_beside_the_effect_and_its_stop_leaves_the_effect() {
-        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
-        for (channel, samples) in [(Channel::Se, [1; 4]), (Channel::SeTest, [10; 4])] {
-            feeder.start(channel);
-            feeder.push(channel, MONO, &samples).unwrap();
-            feeder.play(channel);
-        }
-        assert_eq!(mix(&mut mixer, 1), [11, 11]);
-        feeder.stop(Channel::SeTest);
-        assert_eq!(mix(&mut mixer, 1), [1, 1]);
-        assert!(feeder.sounds(Channel::Se));
     }
 
     #[test]
@@ -1361,7 +1364,9 @@ mod tests {
         lengths
             .iter()
             .zip(1..)
-            .map(|(&frames, value)| Clip::new(MONO, vec![value; frames], RATE).unwrap())
+            .map(|(&frames, value)| {
+                Clip::new(ClipKind::System, MONO, vec![value; frames], RATE).unwrap()
+            })
             .collect()
     }
 
@@ -1399,11 +1404,26 @@ mod tests {
 
     #[test]
     fn one_shots_play_at_the_pool_gain_and_refuse_an_unknown_clip() {
-        let loud = Clip::new(MONO, vec![10_000; 2], RATE).unwrap();
+        let loud = Clip::new(ClipKind::System, MONO, vec![10_000; 2], RATE).unwrap();
         let (mut feeder, mut mixer) = mixer(RATE, vec![loud], Volumes::PC);
         assert_eq!(feeder.one_shot(1), Err(Error::Clip(1)));
         feeder.one_shot(0).unwrap();
         assert_eq!(mix(&mut mixer, 1), [1_905, 1_905]);
+    }
+
+    /// The SE test plays at the effects' volume, a second press over the first, and leaves the effect channel alone.
+    #[test]
+    fn an_effect_clip_plays_at_the_effects_volume_over_itself() {
+        let clip = Clip::new(ClipKind::Effect, MONO, vec![10_000; 3], RATE).unwrap();
+        let (mut feeder, mut mixer) = mixer(RATE, vec![clip], Volumes::PC);
+        let one = scale(10_000, pc_gain(Volumes::PC.se));
+        assert_ne!(one, scale(10_000, pc_gain(Volumes::PC.system_se)));
+        let heard = |mixer: &mut Mixer| i32::from(mix(mixer, 1)[0]);
+        feeder.one_shot(0).unwrap();
+        assert_eq!(heard(&mut mixer), one);
+        feeder.one_shot(0).unwrap();
+        assert_eq!(heard(&mut mixer), 2 * one);
+        assert!(!feeder.sounds(Channel::Se));
     }
 
     #[test]
@@ -1586,7 +1606,7 @@ mod tests {
 
         let lanes = feeder.meter().starved();
         assert_eq!(lanes[1], (Channel::FadingSe, 3));
-        assert_eq!(lanes[5], (Channel::Se, 0));
+        assert_eq!(lanes[4], (Channel::Se, 0));
     }
 
     #[test]

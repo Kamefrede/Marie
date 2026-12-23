@@ -156,17 +156,6 @@ pub fn voice_test(ini: &str) -> Option<String> {
     config_value(ini, "VoiceTest").map(str::to_owned)
 }
 
-/// `malie.ini [CONFIG] SeTest`, the effect the sound page's SE speaker plays, as its file name.
-///
-/// The PC's `0x627320` writes the number `%02d` below 100, else `%d` (data4: 189); a missing key reads 1 (`0x5801c7`).
-#[must_use]
-pub fn se_test(ini: &str) -> String {
-    let number = config_value(ini, "SeTest")
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(1);
-    format!("{number:02}")
-}
-
 /// `key`'s value in `malie.ini`'s `[CONFIG]` section, when not empty.
 fn config_value<'i>(ini: &'i str, key: &str) -> Option<&'i str> {
     let mut in_section = false;
