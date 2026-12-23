@@ -2622,9 +2622,12 @@ impl<'a> Engine<'a> {
     /// the focused one. As on the PC (`0x652090`), no option is focused until the first cursor press: Forward then
     /// focuses the first option and Back the last. Hidden options are not in the cursor's path, as the PC does not show them (research/playthrough.md).
     /// The pointer over an option shows it over, as the PC's mouse hover does, without moving the focus, and a tap
-    /// on one picks it.
+    /// on one picks it. While its options wait on their loading every input is dropped, not kept: the PC's keys and
+    /// clicks act from the first frame that draws them, whenever its loading lets it come (leftovers-8 run k: 16 keys
+    /// 4-236 ms after message 117, before that frame at 252 ms, did nothing, a Down after it focused; run c2: 8 clicks
+    /// on option 0 before that frame at 349 ms did nothing, one after it picked).
     fn choose(&mut self, input: Input, count: usize, sink: &mut impl Sink) -> Result<(), String> {
-        if count == 0 {
+        if count == 0 || self.choice_screen.loading() {
             return Ok(());
         }
         match input {

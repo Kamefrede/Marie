@@ -359,3 +359,53 @@ fn a_click_held_before_a_choice_shows_the_first_segment_after_the_pick_whole() {
     let reveal = first_segment_after_the_pick(2);
     assert_eq!((reveal.from, reveal.to, reveal.progress), (0, 8, 1.0));
 }
+
+/// `select.svg` still loading, so no option is drawn.
+struct Loading;
+
+impl Pictures for Loading {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        None_.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        None_.mask(name)
+    }
+
+    fn chara(&mut self, name: &str, mood: &str, pose: &str) -> Result<Option<Layer>, String> {
+        None_.chara(name, mood, pose)
+    }
+
+    fn screen(&mut self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
+/// leftovers-8 run k: keys every 15 ms from message 117 did nothing until the first frame that drew the options
+/// (252 ms), and a Down after it focused option 0; run c2's clicks the same (that frame at 349 ms). Input before it is
+/// dropped, not kept for that frame.
+#[test]
+fn a_choice_drops_keys_until_its_options_are_drawn() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..3 {
+        engine.step(&mut Log::default(), &mut Loading).unwrap();
+    }
+    assert!(engine.choice().is_some());
+    for input in [Input::Forward, Input::Confirm, Input::Back, Input::Confirm] {
+        engine.input(input, &mut Log::default()).unwrap();
+    }
+    assert!(engine.choice().is_some(), "no pick before the options show");
+    assert_eq!(
+        std::mem::take(&mut engine.audio),
+        [],
+        "no focus before the options show"
+    );
+
+    engine.step(&mut Log::default(), &mut None_).unwrap();
+    engine.input(Input::Confirm, &mut Log::default()).unwrap();
+    assert!(engine.choice().is_some(), "the early Forward was not kept");
+    engine.input(Input::Forward, &mut Log::default()).unwrap();
+    engine.input(Input::Confirm, &mut Log::default()).unwrap();
+    assert_eq!(engine.choice(), None, "keys pick once the options show");
+}

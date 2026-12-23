@@ -36,6 +36,8 @@ pub struct ChoiceScreen {
     buttons: Buttons<usize>,
     /// The frame the options were first drawn on; their fade in runs from the frame before.
     shown: Option<u64>,
+    /// `select.svg` was still loading at the last draw, so no option showed.
+    loading: bool,
     /// The answered choice's option texts, the picked option and the frame of the pick; its fade out runs from there.
     answered: Option<(Vec<String>, usize, u64)>,
     /// What failed to load, reported once each.
@@ -53,6 +55,7 @@ impl Default for ChoiceScreen {
             over: None,
             buttons: Buttons::new([], None, 0),
             shown: None,
+            loading: false,
             answered: None,
             reported: Vec::new(),
             layers: Vec::new(),
@@ -99,7 +102,9 @@ impl ChoiceScreen {
             }
         };
         if self.dialog.is_none() {
-            match Dialog::load(pictures, SVG) {
+            let loaded = Dialog::load(pictures, SVG);
+            self.loading = matches!(loaded, Ok(None));
+            match loaded {
                 Ok(dialog) => self.dialog = dialog,
                 Err(error) => report(&mut self.reported, error),
             }
@@ -168,6 +173,13 @@ impl ChoiceScreen {
             }
         }
         &self.layers
+    }
+
+    /// Whether `select.svg` is still loading, so no option has shown: the PC's choice takes no key or click before
+    /// its first frame with them. A screen that failed to load leaves the cursor keys working.
+    #[must_use]
+    pub const fn loading(&self) -> bool {
+        self.loading
     }
 
     /// Forgets the drawn choice, so the next one fades in from its own first frame.
