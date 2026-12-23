@@ -1332,6 +1332,34 @@ impl Renderer {
         Ok(())
     }
 
+    /// Swaps what textures `a` and `b` show: each id draws the other's texels from the next submit on, so a picture's
+    /// tiles change whole between two frames. Each baked filter copy moves with the texels it was baked from; the id
+    /// now showing other texels bakes its copy again on the draw that names it.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an unknown texture, or when the draw-list state cannot be made.
+    pub fn swap_textures(&mut self, a: TextureId, b: TextureId) -> Result<(), Error> {
+        let state = self.draw_list_state()?;
+        let index = |id: TextureId| {
+            usize::try_from(id.0)
+                .ok()
+                .map(|index| index + 1)
+                .filter(|&index| state.textures.get(index).is_some_and(Option::is_some))
+                .ok_or(Error::Invalid("unknown texture"))
+        };
+        let (a_index, b_index) = (index(a)?, index(b)?);
+        state.textures.swap(a_index, b_index);
+        let moved: Vec<((TextureId, gfx::Filter), TextureId)> = state
+            .baked
+            .extract_if(|&(source, _), _| source == a || source == b)
+            .collect();
+        for ((source, filter), copy) in moved {
+            let source = if source == a { b } else { a };
+            state.baked.insert((source, filter), copy);
+        }
+        Ok(())
+    }
+
     /// Makes capture slots 0 to `count - 1` now, so no frame pays for a render target's creation mid-fade.
     ///
     /// # Errors
