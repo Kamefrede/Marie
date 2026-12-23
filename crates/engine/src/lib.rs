@@ -659,7 +659,7 @@ impl Story {
             self.place(page, time)
         };
         let clock = svg.stands_at.map_or(time, |stands| stands.min(time));
-        let seconds = to_f32(clock.saturating_sub(svg.start) / 1000) / 1000.0;
+        let seconds = story_seconds(clock.saturating_sub(svg.start));
         let opacity = |own: f32| Tween {
             from: self.opacity.from * own,
             to: self.opacity.to * own,
@@ -2898,7 +2898,7 @@ impl<'a> Engine<'a> {
             // A load stands the SVG at its saved cell, so its clock steps past no `begin` again.
             .filter(|svg| svg.stands_at.is_none())
         {
-            let seconds = to_f32(time.saturating_sub(svg.start) / 1000) / 1000.0;
+            let seconds = story_seconds(time.saturating_sub(svg.start));
             let (now, later) = std::mem::take(&mut svg.sounds)
                 .into_iter()
                 .partition(|sound| seconds > sound.begin);
@@ -6637,6 +6637,19 @@ fn clear() -> [Command; 3] {
         layers(None),
         layers(Some("cutin")),
     ]
+}
+
+/// A story SVG's clock `elapsed` in seconds, so a 15 fps cell's step lands on the frame of ours that reaches it
+/// (main-30: in whole ms, show + 66.7 ms read 66 ms, short of the `noise` SVG's 1/3 step). [`frame_time`] rounds
+/// down, so a span between two frames reads up to 1 us short: it counts up to its last us, as [`frame_at`] does.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a story clock's seconds fit an f32 as the SVG's own times do"
+)]
+fn story_seconds(elapsed: Micros) -> f32 {
+    let counted = elapsed + u64::from(elapsed > 0);
+    (counted as f64 / 1_000_000.0) as f32
 }
 
 #[allow(

@@ -28,6 +28,14 @@ const BLANK: &str = "<svg width='800px' height='600px'>
   <rect id='' x='0' y='0' width='800' height='600' fill='' opacity='1'/>
 </svg>";
 
+/// The `noise` SVG's step: a 15 fps cell whose discrete key is written to six decimals, shown from 1/3 of 0.2 s.
+const CELLS: &str = "<svg width='640px' height='360px'>
+  <g>
+    <animate attributeName='opacity' begin='0' dur='0.2' repeatCount='indefinite' calcMode='discrete' keyTimes='0;0.333333' values='0;1'/>
+    <image x='0' y='0' width='1280' height='720' xlink:href='./{$id}.png'/>
+  </g>
+</svg>";
+
 struct Fixed;
 
 impl Pictures for Fixed {
@@ -54,6 +62,7 @@ impl Pictures for Fixed {
             "anim" => SVG.to_owned(),
             "slow" => SVG.replace("dur='1'", "dur='3'"),
             "blank" => BLANK.to_owned(),
+            "cells" => CELLS.to_owned(),
             _ => panic!("the query is not part of the name: {name}"),
         };
         Ok(Some(Found::Svg {
@@ -242,6 +251,20 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_stands_after_a_load() {
         after_save,
         "the animation stands after the load, as the PC's `noise` held its flip (saves-6)"
     );
+}
+
+/// main-30: the `noise` cells on ours' frames. The story clock read in whole ms put show + 66.7 ms at 66 ms, short of
+/// the 1/3 step, so every cell drew a frame late and a five-frame `noise` never reached its third cell.
+#[test]
+fn a_story_svg_cell_steps_on_the_frame_that_reaches_its_key() {
+    let exec = exec_tag("<layer id='1' src='cells?id=7'>", false);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut log = Log::default();
+    let opacities: Vec<f32> = (0..7)
+        .map(|_| story_opacity(&engine.step(&mut log, &mut Fixed).unwrap()))
+        .collect();
+    // On at 66,666 us (1/3 of 0.2 s less the frame clock's rounding), off again at 200,000 us.
+    assert_eq!(opacities, [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0]);
 }
 
 /// Records the story pictures requested while a lookahead runs.
