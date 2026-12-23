@@ -316,24 +316,24 @@ fn auto_with_no_voice_gives_each_screen_its_own_letters_time() {
 }
 
 /// Auto at the first screen's cut under a voice of 10 s, whose clock the test sets.
-fn auto_under_a_voice(text: String, clock: impl Fn(u64) -> Option<VoiceClock>, played: [u64; 2]) {
+fn auto_under_a_voice(text: String, played: [u64; 2]) {
     let exec = exec(&[text, "Short.".to_owned()]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;
     engine.run.fonts = Some(fonts());
     engine.auto.on = true;
     engine.sounding.voice = true;
-    engine.sounding.voice_clock = clock(0);
+    engine.sounding.voice_clock = Some(ten_seconds(0));
     whole(&mut engine);
     let cut = screen(&engine).1;
     let [before, after] = played;
-    engine.sounding.voice_clock = clock(before);
+    engine.sounding.voice_clock = Some(ten_seconds(before));
     steps(&mut engine, 300);
     assert_eq!(screen(&engine), (0, cut), "the voice still reads it");
-    engine.sounding.voice_clock = clock(after);
+    engine.sounding.voice_clock = Some(ten_seconds(after));
     steps(&mut engine, 1);
     assert_eq!(screen(&engine).0, cut, "the voice has read it out");
-    engine.sounding.voice_clock = clock(9_990);
+    engine.sounding.voice_clock = Some(ten_seconds(9_990));
     steps(&mut engine, 600);
     assert_eq!(
         engine.page,
@@ -345,11 +345,11 @@ fn auto_under_a_voice(text: String, clock: impl Fn(u64) -> Option<VoiceClock>, p
     assert_eq!(engine.page, [1]);
 }
 
-const fn ten_seconds(played_ms: u64) -> Option<VoiceClock> {
-    Some(VoiceClock {
+const fn ten_seconds(played_ms: u64) -> VoiceClock {
+    VoiceClock {
         played_ms,
         length_ms: 10_000,
-    })
+    }
 }
 
 #[test]
@@ -359,12 +359,11 @@ fn auto_leaves_a_screen_once_the_voice_has_played_its_share() {
     let probe = exec(std::slice::from_ref(&text));
     let sentences = u64::try_from(screen(&boot(&probe)).1 / SENTENCE.len()).unwrap();
     let share = 10_000 * sentences / 14;
-    auto_under_a_voice(format!("~{text}"), ten_seconds, [share - 20, share + 20]);
+    auto_under_a_voice(format!("~{text}"), [share - 20, share + 20]);
     // A voice that starts two sentences in covers the 12 after them.
     let share = 10_000 * (sentences - 2) / 12;
     auto_under_a_voice(
         format!("{}~{}", SENTENCE.repeat(2), SENTENCE.repeat(12)),
-        ten_seconds,
         [share - 20, share + 20],
     );
 }

@@ -604,11 +604,12 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
         let started = Instant::now();
         let mut fonts = fresh()?;
         let opened = started.elapsed();
+        let started = Instant::now();
         let screens = fonts.split(page, *column, *style).len();
+        let took = started.elapsed();
         println!(
-            "the longest split, {walked} letters walked over {screens} screens of {} letters, on fonts just opened: {:?} after {opened:?} to open them",
-            page.len(),
-            started.elapsed() - opened
+            "the longest split, {walked} letters walked over {screens} screens of {} letters, on fonts just opened: {took:?} after {opened:?} to open them",
+            page.len()
         );
     }
     check.report()
