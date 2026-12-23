@@ -1239,7 +1239,7 @@ mod vita {
         fn decode(&self, job: &Job) -> Result<Decoded, String> {
             match job {
                 Job::Picture(name) => self.picture(name),
-                Job::Chara(path) => self.svg(path, &LEVEL.to_string(), false),
+                Job::Chara(path) => self.svg(path, None, false),
                 Job::Mask(name) => self.mask(&mask_path(name)),
                 Job::Svg(path) => String::from_utf8(read(&self.vfs, path)?)
                     .map(Decoded::Text)
@@ -1314,7 +1314,7 @@ mod vita {
             if let Some(amount) = blur {
                 let level = scene::filter::blurred(&LEVEL.to_string(), amount);
                 return match kind {
-                    Kind::Svg => self.svg(&path, &level, false),
+                    Kind::Svg => self.svg(&path, blur, false),
                     Kind::Dzi => {
                         let (inflated, width, height) = self.dzi_level(&path, &level)?;
                         let decoded = placed(
@@ -1330,7 +1330,7 @@ mod vita {
                 };
             }
             match kind {
-                Kind::Svg => self.svg(&path, &LEVEL.to_string(), false),
+                Kind::Svg => self.svg(&path, None, false),
                 Kind::Png => self.png(&path, true),
                 Kind::Dzi => {
                     let (inflated, width, height) = self.dzi(&path)?;
@@ -1368,8 +1368,8 @@ mod vita {
         }
 
         /// A picture SVG placed on the display's page, or with `unit` its canvas in the unit square.
-        /// A picture SVG from its image's pack `pack` (`0`, or `0@blur <n>` for a blur over it).
-        fn svg(&self, path: &str, pack: &str, unit: bool) -> Result<Decoded, String> {
+        /// A picture SVG from its image's pack, blurred by `blur` when given.
+        fn svg(&self, path: &str, blur: Option<f32>, unit: bool) -> Result<Decoded, String> {
             let bytes = read(&self.vfs, path)?;
             let framing = if unit {
                 Transform::IDENTITY
@@ -1406,9 +1406,14 @@ mod vita {
             };
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
-            let (inflated, width, height) = self.dzi_level(&image, pack)?;
+            let pack = blur.map_or_else(
+                || LEVEL.to_string(),
+                |amount| scene::filter::blurred(&LEVEL.to_string(), amount),
+            );
+            let (inflated, width, height) = self.dzi_level(&image, &pack)?;
             let (scale, offset) = engine::place_svg_picture(unit, placement, size, [width, height]);
-            Ok(placed(inflated, [width, height], (scale, offset)))
+            let decoded = placed(inflated, [width, height], (scale, offset));
+            Ok(with_source(decoded, &image, blur))
         }
 
         /// A story SVG's image `path` in the unit square: its stem through `.svg`, `.png` then `.dzi`, as the
@@ -1421,12 +1426,13 @@ mod vita {
                 .find(|candidate| self.vfs.lookup(candidate).is_some())
                 .ok_or_else(|| format!("story picture {path} not found"))?;
             match found.rsplit_once('.').map(|(_, extension)| extension) {
-                Some("svg") => self.svg(&found, &LEVEL.to_string(), true),
+                Some("svg") => self.svg(&found, None, true),
                 Some("png") => self.png(&found, false),
                 _ => {
                     let (inflated, width, height) = self.dzi(&found)?;
                     let scale = [1.0 / to_f32(width), 1.0 / to_f32(height)];
-                    Ok(placed(inflated, [width, height], (scale, [0.0; 2])))
+                    let decoded = placed(inflated, [width, height], (scale, [0.0; 2]));
+                    Ok(with_source(decoded, &found, None))
                 }
             }
         }
