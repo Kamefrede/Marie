@@ -729,8 +729,6 @@ impl Back {
     }
 }
 
-/// A character on screen; `leaving` holds its previous picture, crossfaded into `shown` by `shown`'s opacity tween.
-/// Without one, `shown` fades in by it.
 /// Picture tiles the lookahead saw coming under a filter, which [`Engine::bake_ahead`] hands out one a frame so the
 /// switch's frame bakes nothing; `offered` holds every pair queued, so none comes twice.
 #[derive(Default)]
@@ -739,6 +737,8 @@ struct BakesAhead {
     offered: HashSet<(TextureId, gfx::Filter)>,
 }
 
+/// A character on screen; `leaving` holds its previous picture, crossfaded into `shown` by `shown`'s opacity tween.
+/// Without one, `shown` fades in by it.
 struct Chara {
     name: String,
     dress: String,
@@ -4678,8 +4678,6 @@ impl<'a> Engine<'a> {
         (messages, bakes)
     }
 
-    /// The scene commands the script issues over the next messages, every branch's at a choice, and whether one
-    /// path returns to the title.
     /// The picture tiles a filter the script sets over the next messages will draw through: the charas or the `<cg>`
     /// shown when the set comes, and each chara shown under it once resident.
     fn filters_ahead(
@@ -4758,6 +4756,8 @@ impl<'a> Engine<'a> {
         self.bakes.queue.pop_front()
     }
 
+    /// The scene commands the script issues over the next messages, every branch's at a choice, and whether one
+    /// path returns to the title.
     fn ahead_commands(&self) -> (Vec<Command>, bool) {
         let mut commands = Vec::new();
         let mut title = false;
