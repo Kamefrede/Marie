@@ -13,9 +13,16 @@ pub fn video_size(head: &[u8]) -> Option<(u32, u32)> {
         .find_map(|(_, tkhd)| track_size(tkhd))
 }
 
-/// The length in microseconds of the first track with a size, from its media header (`moov/trak/mdia/mdhd`).
+/// The length in microseconds of the first track with a size: what its edit list presents, else its media header
+/// (`moov/trak/mdia/mdhd`).
+///
+/// `tools vita-install`'s encoder writes a media header two frames longer than the edit list presents (`mv_55`:
+/// 6,400 ms against 6,366, the webm's and the PC's), so a `<layerwait>` on the movie ended a frame late (main-29).
 #[must_use]
 pub fn video_length(head: &[u8]) -> Option<u64> {
+    if let Some(elst) = edit_list(video_track(head)?) {
+        return presented_length(head, elst);
+    }
     let mdia = video_media(head)?;
     let mdhd = boxes(mdia).find(|(kind, _)| kind == b"mdhd")?.1;
     let (timescale, duration) = match mdhd.first()? {
@@ -102,6 +109,34 @@ fn video_track(head: &[u8]) -> Option<&[u8]> {
             })?
             .1,
     )
+}
+
+/// The track's edit list (`edts/elst`) body, if it has one.
+fn edit_list(trak: &[u8]) -> Option<&[u8]> {
+    let edts = boxes(trak).find(|(kind, _)| kind == b"edts")?.1;
+    Some(boxes(edts).find(|(kind, _)| kind == b"elst")?.1)
+}
+
+/// The edit list's edits summed, in microseconds: their durations are in the movie header's (`moov/mvhd`) timescale.
+fn presented_length(head: &[u8], elst: &[u8]) -> Option<u64> {
+    let moov = boxes(head).find(|(kind, _)| kind == b"moov")?.1;
+    let mvhd = boxes(moov).find(|(kind, _)| kind == b"mvhd")?.1;
+    let timescale = match mvhd.first()? {
+        0 => number(mvhd, 12, 4)?,
+        1 => number(mvhd, 20, 4)?,
+        _ => return None,
+    };
+    let wide = match elst.first()? {
+        0 => 4,
+        1 => 8,
+        _ => return None,
+    };
+    let entries = usize::try_from(number(elst, 4, 4)?).ok()?;
+    let mut ticks = 0_u64;
+    for entry in 0..entries {
+        ticks = ticks.checked_add(number(elst, 8 + entry * (2 * wide + 4), wide)?)?;
+    }
+    (timescale > 0).then(|| ticks * 1_000_000 / timescale)
 }
 
 /// The media time, in `mdhd` ticks, the track's edit list starts presenting from: its first edit that is not empty
@@ -248,6 +283,30 @@ mod tests {
         let video = mp4_box(*b"trak", &[tkhd(800, 600), media].concat());
         let head = mp4_box(*b"moov", &[audio, video].concat());
         assert_eq!(video_length(&head), Some(276_500_000));
+    }
+
+    /// Row 8: `mv_55`'s media header holds 6,400 ms, its edit list 6,366 (the webm's and the PC's), and the
+    /// `<layerwait>` on it ends on the frame the presented length does.
+    #[test]
+    fn the_edit_list_gives_the_presented_length() {
+        let mut movie = vec![0; 12];
+        movie.extend(1_000_u32.to_be_bytes());
+        movie.extend(6_367_u32.to_be_bytes());
+        movie.extend([0; 80]);
+        let mut mdhd = vec![0; 12];
+        mdhd.extend(15_360_u32.to_be_bytes());
+        mdhd.extend(98_304_u32.to_be_bytes());
+        mdhd.extend([0; 4]);
+        let mut elst = vec![0; 4];
+        elst.extend(1_u32.to_be_bytes());
+        elst.extend(6_366_u32.to_be_bytes());
+        elst.extend(1_024_u32.to_be_bytes());
+        elst.extend(0x0001_0000_u32.to_be_bytes());
+        let edts = mp4_box(*b"edts", &mp4_box(*b"elst", &elst));
+        let media = mp4_box(*b"mdia", &mp4_box(*b"mdhd", &mdhd));
+        let video = mp4_box(*b"trak", &[tkhd(800, 600), edts, media].concat());
+        let head = mp4_box(*b"moov", &[mp4_box(*b"mvhd", &movie), video].concat());
+        assert_eq!(video_length(&head), Some(6_366_000));
     }
 
     /// The Vita's packet table (row 66): `mv_11`'s 67 ms step survives the trip through `stts`, and a `ctts` reorder
