@@ -365,3 +365,31 @@ fn a_shake_moves_the_camera_in_page_units() {
         close(peak, expected, &format!("zoom {zoom}"));
     }
 }
+
+/// Under skip a `<shake>` never moves the stage: the PC's page records of `ka_13_13_l` 31231.0 to 31249.0, 2 to 3 of
+/// its passes apart with a 0.2 s shake on most, hold file `429b7b` at its rest throughout, where ours drew the
+/// shake's -27.7 display px 33 ms in (pages-9).
+#[test]
+fn skip_shows_no_shake() {
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<shake src='shake?amp=20&time=0.2'>",
+    ]);
+    let point = display([200.0, 150.0]);
+    let furthest = |skip: bool| {
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.skip.on = skip;
+        let mut furthest = 0.0f32;
+        for _ in 0..12 {
+            engine.step(&mut Quiet, &mut Fixed).unwrap();
+            let time = frame_time(engine.frame);
+            if !engine.scene_at(time, time, time).layers.is_empty() {
+                furthest = furthest.max((shown(&engine, time, point)[1] - point[1]).abs());
+            }
+        }
+        furthest
+    };
+
+    assert!(furthest(false) > 20.0, "played, the shake moves the stage");
+    assert!(furthest(true) < 0.01, "skipped, it does not");
+}
