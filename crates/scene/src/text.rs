@@ -1270,14 +1270,10 @@ impl Window {
     /// (recorder-wine-15: the PC draws both with a white fill and a black edge, mode 0).
     pub fn extend(&self, display: &mut Vec<Quad>, reveal: Reveal, window_alpha: f32) {
         display.reserve((self.name_quads.len() + self.quads.len()) * (EDGE.len() + 1));
+        // A picture takes the `<message color>` as a glyph does: the PC fills l-085's 83 inline images on message
+        // 27516 0xffff0000 (moving-12, pages-last), and white under a white colour (text-forms-3 run1).
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
-            // A picture's fill is white whatever `<message color>` says (text-forms-3 run1: fill 0xffffffff).
-            let fill = if is_picture(&self.records[record]) {
-                [1.0; 3]
-            } else {
-                self.colour
-            };
-            if let Some((fill, edge)) = colours(fill, reveal.alpha(record) * window_alpha) {
+            if let Some((fill, edge)) = colours(self.colour, reveal.alpha(record) * window_alpha) {
                 push_edged(display, quad, fill, edge, DISPLAY_SCALE);
             }
         }
@@ -2921,6 +2917,41 @@ mod tests {
     }
 
     /// Needs `MARIE_GLYPH_FONT`, as above.
+    #[test]
+    fn a_picture_takes_the_message_colour() {
+        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
+            eprintln!("skipped: set MARIE_GLYPH_FONT to draw a picture in a red page");
+            return;
+        };
+        let font = std::fs::read(font).expect("the font reads");
+        let mut window =
+            Window::new(font.into(), [0.0; 2], &mut NoRenderer).expect("the window opens");
+        let mut pictures: Vec<Option<Picture>> = (0..100).map(|_| None).collect();
+        pictures[5] = Some(made_up_picture());
+        window.set_pictures(pictures.into());
+        let records = window
+            .typesetter
+            .page(&[Item::Picture(5)], MESSAGE, Align::TOP)
+            .expect("a page");
+        let quads = window
+            .typesetter
+            .quads(&records, TextureId(0), 1.0, [0.0; 2])
+            .expect("quads");
+        window.quad_records = vec![0; quads.len()];
+        window.quads = quads;
+        window.records = records;
+        window.colour = [1.0, 0.0, 0.0];
+        let mut display = Vec::new();
+        let shown = Reveal {
+            from: 1,
+            to: 1,
+            progress: 1.0,
+        };
+        window.extend(&mut display, shown, 1.0);
+        let fill = display.last().expect("the picture's fill").colour;
+        assert_eq!(fill, [1.0, 0.0, 0.0, 1.0]);
+    }
+
     #[test]
     fn a_picture_is_measured_placed_and_packed_as_the_pc_does() {
         let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
