@@ -12,7 +12,7 @@ pub mod slot;
 pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 31;
+pub const VERSION: u32 = 32;
 
 /// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
 #[must_use]
@@ -43,7 +43,8 @@ pub struct Save {
     pub natives: natives::State,
     /// The message indices on the window's page.
     pub page: Vec<u32>,
-    /// The page's records before the shown segment and at its end: the segment shows whole.
+    /// The page's records shown, all of them whole, and those up to the end of the segment they are in: more than the
+    /// shown ones when the page waits on a screen that cuts the segment.
     pub reveal: [u32; 2],
     pub speaker: Option<String>,
     /// The backlog's entries, oldest first: the PC's save holds its log and a load gives it back (backlog-11).

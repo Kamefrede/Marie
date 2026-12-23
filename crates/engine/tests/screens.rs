@@ -1,0 +1,442 @@
+//! A page too long for its frame's box shows a screen at a time once the story text's fonts are set, and stays one
+//! page: to the reader's clicks at its pauses, skip, auto, the read marks, the backlog and the saves.
+
+use std::sync::Arc;
+
+use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, VoiceClock};
+use format::exec::{Exec, Function, Label};
+use gfx::TextureId;
+use scene::Layer;
+use scene::story::Fonts;
+use trace::{Event, Sink};
+
+const LITERATA: &[u8] = include_bytes!("../../glyph/fonts/Literata-24.ttf");
+/// 32 letters. The short box holds 4 lines of some 60, so 12 of these take two screens.
+const SENTENCE: &str = "The jolly fjord keeps going by. ";
+const VOICE: &str = "v_aa0001";
+
+struct NoPictures;
+
+impl Pictures for NoPictures {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Err(format!("no picture {name}"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+}
+
+struct Ignore;
+
+impl Sink for Ignore {
+    fn event(&mut self, _: &Event<'_>) {}
+}
+
+fn send(code: &mut Vec<u8>, args: &[u32]) {
+    for arg in args.iter().rev() {
+        code.push(0x0D);
+        code.extend(arg.to_le_bytes());
+    }
+    code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
+}
+
+/// `main` shows each of `pages`: its message, an `_ms_out` and a page wait a segment, then `_ms_clear`. In a page's text `|`
+/// is a click pause and `~` starts [`VOICE`], which the script plays before the page's first `_ms_out`.
+fn exec(pages: &[String]) -> Exec {
+    let mut code = Vec::new();
+    let mut messages = Vec::new();
+    let mut message_index = Vec::new();
+    for (page, text) in (0..).zip(pages) {
+        let mut units = Vec::new();
+        for unit in text.encode_utf16() {
+            match char::from_u32(unit.into()) {
+                Some('|') => units.extend([0x07, 0x06]),
+                Some('~') => {
+                    units.extend([0x07, 0x08]);
+                    units.extend(VOICE.encode_utf16());
+                    units.push(0);
+                }
+                _ => units.push(unit),
+            }
+        }
+        units.push(0);
+        let start = u32::try_from(messages.len()).unwrap();
+        messages.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
+        message_index.push(start..u32::try_from(messages.len()).unwrap());
+
+        send(&mut code, &[0, 224, 0, page]);
+        if text.contains('~') {
+            send(&mut code, &[0, 142, 0, vm::DATA_BASE]);
+        }
+        for _ in 0..=text.matches('|').count() {
+            send(&mut code, &[0, 223]);
+            send(&mut code, &[0, 221]);
+        }
+        send(&mut code, &[0, 222]);
+    }
+    code.push(0x05);
+    Exec {
+        variables: Vec::new(),
+        memory_size: 16,
+        functions: vec![Function {
+            name: "FrameLayer_SendMessage".into(),
+            id: 0,
+            offset: 0,
+        }],
+        labels: vec![Label {
+            name: "main".into(),
+            offset: 0,
+        }],
+        data: format!("{VOICE}\0")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+        code,
+        message_index,
+        messages,
+    }
+}
+
+/// One page of two screens, cut after a sentence, and a short page after it.
+fn long_and_short() -> Exec {
+    exec(&[SENTENCE.repeat(12), "Short.".to_owned()])
+}
+
+fn fonts() -> Fonts {
+    Fonts::new(LITERATA, Arc::new([])).unwrap()
+}
+
+fn steps(engine: &mut Engine<'_>, frames: u32) {
+    for _ in 0..frames {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+}
+
+fn input(engine: &mut Engine<'_>, input: Input) {
+    engine.input(input, &mut Ignore).unwrap();
+}
+
+/// A run in play mode at its first page wait, the text's reveal ended.
+fn boot(exec: &Exec) -> Engine<'_> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.run.fonts = Some(fonts());
+    whole(&mut engine);
+    engine
+}
+
+/// Steps until what is on show shows whole.
+fn whole(engine: &mut Engine<'_>) {
+    steps(engine, 1);
+    for _ in 0..600 {
+        if engine.reveal().progress >= 1.0 && engine.save().is_ok() {
+            return;
+        }
+        steps(engine, 1);
+    }
+    panic!("the text never shows whole");
+}
+
+/// The screen's first letter and one past its last.
+fn screen(engine: &Engine<'_>) -> (usize, usize) {
+    let screen = engine.screen().expect("the page is split");
+    (screen.start, screen.end)
+}
+
+fn voice_stops(engine: &mut Engine<'_>) -> usize {
+    std::mem::take(&mut engine.audio)
+        .iter()
+        .filter(|audio| matches!(audio, Audio::VoiceStop { .. }))
+        .count()
+}
+
+#[test]
+fn a_cut_inside_a_segment_waits_for_one_more_click_and_the_page_stays_one_entry() {
+    let exec = long_and_short();
+    let mut engine = boot(&exec);
+    let (start, cut) = screen(&engine);
+    assert_eq!(start, 0);
+    assert_eq!(cut % SENTENCE.len(), 0, "the first screen ends a sentence");
+    assert!(cut > 0 && cut < 12 * SENTENCE.len());
+    assert_eq!((engine.reveal().from, engine.reveal().to), (0, cut));
+    steps(&mut engine, 60);
+    assert_eq!(screen(&engine), (0, cut), "the screen waits for its click");
+
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 1);
+    assert_eq!(screen(&engine), (cut, 12 * SENTENCE.len()));
+    let reveal = engine.reveal();
+    assert_eq!((reveal.from, reveal.to), (cut, 12 * SENTENCE.len()));
+    assert!(reveal.progress < 1.0, "the next screen types");
+    assert_eq!(engine.page, [0]);
+    assert_eq!(engine.run.backlog.entries().len(), 0);
+
+    whole(&mut engine);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 2);
+    assert_eq!(engine.page, [1]);
+    let filed: Vec<_> = engine.run.backlog.entries().collect();
+    assert_eq!(filed.len(), 1, "one page, one entry");
+    assert_eq!(filed[0].messages, [0]);
+}
+
+#[test]
+fn a_click_during_a_screens_reveal_shows_that_screen_whole_and_no_more() {
+    let exec = long_and_short();
+    let mut engine = boot(&exec);
+    let cut = screen(&engine).1;
+    for _ in 0..2 {
+        input(&mut engine, Input::Confirm);
+        steps(&mut engine, 1);
+    }
+    assert_eq!(screen(&engine).0, cut);
+    assert!(engine.reveal().progress >= 1.0);
+    assert_eq!(engine.page, [0]);
+}
+
+#[test]
+fn a_cut_at_a_click_pause_adds_no_click() {
+    let exec = exec(&[
+        format!("{}|{}", SENTENCE.repeat(6), SENTENCE.repeat(6)),
+        "Short.".to_owned(),
+    ]);
+    let mut engine = boot(&exec);
+    let pause = 6 * SENTENCE.len();
+    assert_eq!(screen(&engine), (0, pause));
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 1);
+    assert_eq!(screen(&engine), (pause, 2 * pause));
+    whole(&mut engine);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 2);
+    assert_eq!(engine.page, [1], "two segments, two clicks");
+}
+
+#[test]
+fn without_the_fonts_a_long_page_is_one_screen() {
+    let exec = long_and_short();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    whole(&mut engine);
+    assert_eq!(engine.screen(), None);
+    assert_eq!(engine.reveal().to, 12 * SENTENCE.len());
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 2);
+    assert_eq!(engine.page, [1]);
+}
+
+#[test]
+fn the_voice_plays_on_over_a_cut_and_the_pages_last_click_cuts_it() {
+    let half = SENTENCE.repeat(6);
+    for text in [format!("~{half}{half}"), format!("~{half}|{half}")] {
+        let exec = exec(&[text, "Short.".to_owned()]);
+        let mut engine = boot(&exec);
+        assert_eq!(voice_stops(&mut engine), 0);
+        input(&mut engine, Input::Confirm);
+        whole(&mut engine);
+        assert!(screen(&engine).0 > 0);
+        assert_eq!(voice_stops(&mut engine), 0, "the cut leaves the voice");
+        input(&mut engine, Input::Confirm);
+        steps(&mut engine, 2);
+        assert_eq!(voice_stops(&mut engine), 1, "Config's VoiceCut");
+    }
+}
+
+#[test]
+fn a_page_is_read_once_its_last_screen_is_passed() {
+    let exec = long_and_short();
+    let mut engine = boot(&exec);
+    input(&mut engine, Input::Confirm);
+    whole(&mut engine);
+    assert_eq!(engine.read_mark(), None, "its first screen alone is not it");
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 2);
+    assert_eq!(engine.read_mark(), Some(0));
+}
+
+/// Skip over a read page of two screens stops at the unread page after it, at both speeds.
+#[test]
+fn skip_passes_the_screens_of_a_read_page() {
+    let exec = long_and_short();
+    for high in ["FALSE", "TRUE"] {
+        let mut store = saves::slot::Memory::default();
+        let mut engine = boot(&exec);
+        for _ in 0..2 {
+            input(&mut engine, Input::Confirm);
+            whole(&mut engine);
+        }
+        assert_eq!(engine.page, [1]);
+        engine.store_system(&mut store).unwrap();
+
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.run.mode = Mode::Play;
+        engine.run.fonts = Some(fonts());
+        engine.load_system(&mut store).unwrap();
+        engine.set_config("SkipSpeedHigh", high.to_owned());
+        whole(&mut engine);
+        assert_eq!(engine.page, [0]);
+        let colour = engine.text_colour();
+        let cut = screen(&engine).1;
+        engine.skip.on = true;
+        let mut seen_second = false;
+        for _ in 0..10 {
+            steps(&mut engine, 1);
+            if engine.page == [0] && screen(&engine).0 == cut {
+                seen_second = true;
+                assert_eq!(engine.text_colour(), colour, "one page, one read colour");
+            }
+        }
+        assert_eq!(engine.page, [1], "SkipSpeedHigh {high}");
+        assert!(!engine.skip.on, "the unread page stops it");
+        assert_eq!(seen_second, high == "FALSE", "high shows no passed screen");
+    }
+}
+
+/// Auto's frames from a screen's turn to its own turn, by the letters it reveals at speed 50: `15` ms each and 2,500 ms.
+fn auto_frames(letters: usize) -> u32 {
+    u32::try_from((15 * letters + 2500) * 30 / 1000).unwrap()
+}
+
+#[test]
+fn auto_with_no_voice_gives_each_screen_its_own_letters_time() {
+    let exec = long_and_short();
+    let mut engine = boot(&exec);
+    let cut = screen(&engine).1;
+    // Auto's switch turns the first screen at once, as it turns a page.
+    input(&mut engine, Input::Auto);
+    steps(&mut engine, 1);
+    assert_eq!(screen(&engine).0, cut);
+    // The second screen's reveal outlasts no wait: 25 ms a letter types slower than 15 ms and 2.5 s only past 250.
+    let waits = auto_frames(12 * SENTENCE.len() - cut);
+    steps(&mut engine, waits - 2);
+    assert_eq!(engine.page, [0], "its own letters are not out yet");
+    steps(&mut engine, 5);
+    assert_eq!(engine.page, [1]);
+}
+
+/// Auto at the first screen's cut under a voice of 10 s, whose clock the test sets.
+fn auto_under_a_voice(text: String, clock: impl Fn(u64) -> Option<VoiceClock>, played: [u64; 2]) {
+    let exec = exec(&[text, "Short.".to_owned()]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.run.fonts = Some(fonts());
+    engine.auto.on = true;
+    engine.sounding.voice = true;
+    engine.sounding.voice_clock = clock(0);
+    whole(&mut engine);
+    let cut = screen(&engine).1;
+    let [before, after] = played;
+    engine.sounding.voice_clock = clock(before);
+    steps(&mut engine, 300);
+    assert_eq!(screen(&engine), (0, cut), "the voice still reads it");
+    engine.sounding.voice_clock = clock(after);
+    steps(&mut engine, 1);
+    assert_eq!(screen(&engine).0, cut, "the voice has read it out");
+    engine.sounding.voice_clock = clock(9_990);
+    steps(&mut engine, 600);
+    assert_eq!(
+        engine.page,
+        [0],
+        "the last screen waits for the voice's end"
+    );
+    engine.sounding.voice = false;
+    steps(&mut engine, 2);
+    assert_eq!(engine.page, [1]);
+}
+
+const fn ten_seconds(played_ms: u64) -> Option<VoiceClock> {
+    Some(VoiceClock {
+        played_ms,
+        length_ms: 10_000,
+    })
+}
+
+#[test]
+fn auto_leaves_a_screen_once_the_voice_has_played_its_share() {
+    // 14 sentences: the first screen's share of the voice is its sentences over 14.
+    let text = SENTENCE.repeat(14);
+    let probe = exec(std::slice::from_ref(&text));
+    let sentences = u64::try_from(screen(&boot(&probe)).1 / SENTENCE.len()).unwrap();
+    let share = 10_000 * sentences / 14;
+    auto_under_a_voice(format!("~{text}"), ten_seconds, [share - 20, share + 20]);
+    // A voice that starts two sentences in covers the 12 after them.
+    let share = 10_000 * (sentences - 2) / 12;
+    auto_under_a_voice(
+        format!("{}~{}", SENTENCE.repeat(2), SENTENCE.repeat(12)),
+        ten_seconds,
+        [share - 20, share + 20],
+    );
+}
+
+#[test]
+fn auto_falls_back_on_the_letters_under_a_voice_of_unknown_length() {
+    let exec = exec(&[format!("~{}", SENTENCE.repeat(12))]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.run.fonts = Some(fonts());
+    engine.auto.on = true;
+    engine.sounding.voice = true;
+    whole(&mut engine);
+    let cut = screen(&engine).1;
+    steps(&mut engine, auto_frames(cut));
+    assert_eq!(screen(&engine).0, cut);
+}
+
+#[test]
+fn a_save_on_a_second_screen_loads_there_whole() {
+    let exec = exec(&[
+        format!("{}|{}", SENTENCE.repeat(12), SENTENCE),
+        "Short.".to_owned(),
+    ]);
+    let mut engine = boot(&exec);
+    let cut = screen(&engine).1;
+    for at in [0, 1] {
+        let bytes = engine.save().unwrap().to_bytes().unwrap();
+        let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        loaded.run.mode = Mode::Play;
+        loaded.run.fonts = Some(fonts());
+        let save = saves::Save::from_bytes(&bytes).unwrap();
+        loaded.load(save, &mut NoPictures).unwrap();
+        steps(&mut loaded, 30);
+        assert_eq!(screen(&loaded), screen(&engine), "screen {at}");
+        assert_eq!(loaded.reveal().to, engine.reveal().to);
+        assert!(loaded.reveal().progress >= 1.0);
+        // The clicks left to the next page are the unbroken run's.
+        for click in at..3 {
+            assert_eq!(loaded.page, [0], "click {click} from screen {at}");
+            input(&mut loaded, Input::Confirm);
+            whole(&mut loaded);
+        }
+        assert_eq!(loaded.page, [1]);
+
+        input(&mut engine, Input::Confirm);
+        whole(&mut engine);
+        assert!(screen(&engine).0 >= cut);
+    }
+}
+
+#[test]
+fn a_hide_a_menu_and_a_replayed_voice_leave_the_second_screen_as_it_was() {
+    let exec = exec(&[format!("~{}", SENTENCE.repeat(12)), "Short.".to_owned()]);
+    let mut engine = boot(&exec);
+    input(&mut engine, Input::Confirm);
+    whole(&mut engine);
+    let stood = (screen(&engine), engine.reveal());
+    assert!(stood.0.0 > 0);
+    for pair in [
+        [Input::Hide, Input::Confirm],
+        [Input::Menu, Input::Menu],
+        [Input::Voice, Input::Voice],
+    ] {
+        for one in pair {
+            input(&mut engine, one);
+            steps(&mut engine, 30);
+            assert_eq!((screen(&engine), engine.reveal()), stood, "{one:?}");
+        }
+        assert!(engine.menu.is_none());
+    }
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 2);
+    assert_eq!(engine.page, [1]);
+}

@@ -59,6 +59,8 @@ pub struct Sound<W> {
     mixer: Mixer,
     /// What plays, at most one a channel. One set aside decodes on until its fade-out ends.
     playing: Vec<Playing>,
+    /// The length in ms of the voice last started, by its file: 0 when that does not tell.
+    voice_ms: u64,
     wav: W,
     events: W,
     frames: u64,
@@ -137,6 +139,7 @@ impl<W: std::io::Write> Sound<W> {
             feeder,
             mixer,
             playing: Vec::new(),
+            voice_ms: 0,
             wav,
             events,
             frames: 0,
@@ -200,6 +203,13 @@ impl<W: std::io::Write> Sound<W> {
         self.frames += mixed as u64;
         Ok(engine::Sounding {
             voice: self.feeder.sounds(Channel::Voice),
+            voice_clock: Some(engine::VoiceClock {
+                played_ms: audio::frames_millis(
+                    self.feeder.played(Channel::Voice) as u64,
+                    self.rate,
+                ),
+                length_ms: self.voice_ms,
+            }),
             music: self.feeder.sounds(Channel::Bgm),
         })
     }
@@ -484,6 +494,10 @@ impl<W: std::io::Write> Sound<W> {
         } else {
             0
         };
+        if channel == Channel::Voice {
+            let file = whole(&self.vfs, entry)?;
+            self.voice_ms = codec::vorbis_ms(&file, &file).unwrap_or(0);
+        }
         self.feeder.start(channel);
         self.playing.retain(|sound| sound.track.channel != channel);
         self.playing.push(Playing {

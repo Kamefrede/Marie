@@ -20,6 +20,7 @@ pub mod menu;
 pub mod message_window;
 pub mod residency;
 mod save;
+mod screens;
 pub mod title_screen;
 pub mod translation;
 pub mod yes_no;
@@ -1245,6 +1246,10 @@ pub struct Engine<'a> {
     /// `_ms_out` reveals from the last segment's end up to the next click pause, as the PC's `0x522884` does.
     reveal_from: usize,
     reveal_to: usize,
+    /// The segment's end: past `reveal_to` while a screen's end cuts it, and then the page waits for one more advance.
+    segment_to: usize,
+    /// The screens the page takes: none while [`Run::fonts`] are not set.
+    screens: screens::Screens,
     /// Whether the shown segment was read when it showed: passing its page wait does not recolour it.
     shown_as: Segment,
     /// How many of `page_pauses` the page's `_ms_out`s have reached. Two pauses with no glyph between end two segments,
@@ -1362,6 +1367,9 @@ pub struct Run {
     /// The segments read, for the backlog. A load gives back the save's log, as the PC's save holds its entries
     /// (backlog-11: the voice names of all the log's entries in backlog-9's quick save).
     pub backlog: backlog::Backlog,
+    /// The story text's fonts, set by a platform that draws the page with them: a page too long for its frame's box
+    /// then shows a screen at a time. Without them every page is one screen.
+    pub fonts: Option<scene::story::Fonts>,
 }
 
 /// What the mixer reports of its channels, for the next step.
@@ -1370,8 +1378,17 @@ pub struct Sounding {
     /// Whether the voice channel sounds, as the PC asks its slot 9 (`0x626bb0`). A voice sent and not yet open counts
     /// as sounding.
     pub voice: bool,
+    /// How far that voice has played, once the mixer knows its length.
+    pub voice_clock: Option<VoiceClock>,
     /// Whether the music channel sounds. A track sent and not yet open counts as sounding.
     pub music: bool,
+}
+
+/// A voice's ms played and its whole length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoiceClock {
+    pub played_ms: u64,
+    pub length_ms: u64,
 }
 
 /// The two stages of the title's open after a scenario's end.
@@ -1919,6 +1936,13 @@ impl SystemSe {
     }
 }
 
+/// The script's VM at `main`.
+fn started(exec: &Exec) -> Result<Vm<'_>, String> {
+    let mut vm = Vm::new(exec);
+    vm.start_label("main").map_err(|error| error.to_string())?;
+    Ok(vm)
+}
+
 impl<'a> Engine<'a> {
     /// Starts at label `main` with every script global at 0, as a fresh install does, choices answered from
     /// `picks`.
@@ -1926,11 +1950,9 @@ impl<'a> Engine<'a> {
     /// # Errors
     /// When the label does not exist.
     pub fn new(exec: &'a Exec, picks: Vec<u32>, white: TextureId) -> Result<Self, String> {
-        let mut vm = Vm::new(exec);
-        vm.start_label("main").map_err(|error| error.to_string())?;
         Ok(Self {
             exec,
-            vm,
+            vm: started(exec)?,
             natives: Natives::new(exec, picks),
             scene: Scene::new(white),
             frame: 0,
@@ -1993,6 +2015,8 @@ impl<'a> Engine<'a> {
             page_pauses: Vec::new(),
             reveal_from: 0,
             reveal_to: 0,
+            segment_to: 0,
+            screens: screens::Screens::default(),
             shown_as: Segment::Unread,
             reveal_pauses: 0,
             reveal_start: 0,
@@ -2677,8 +2701,8 @@ impl<'a> Engine<'a> {
         if !self.at_page_wait() || !self.message_window.on_close(&self.window, x, y) {
             return false;
         }
-        self.advance();
         self.held_input = Some(Input::Hide);
+        self.advance();
         true
     }
 
@@ -3147,7 +3171,8 @@ impl<'a> Engine<'a> {
             self.trace_window(sink);
             let applied = Instant::now();
             self.times.apply_us += micros(applied - ran);
-            look_ahead = false;
+            // A page's next screen runs no script, so the page's own lookahead stays due.
+            look_ahead &= self.stopped.is_none();
             if self.held.is_empty()
                 && time >= self.hidden_at
                 && let Some(stop) = self.stopped.take()
@@ -3246,11 +3271,17 @@ impl<'a> Engine<'a> {
         if self.end.is_none() && self.stopped.is_none() && self.restoring == 0 && !waiting && due {
             self.resume_at = None;
             self.reader_wait = ReaderWait::None;
+            if self.rest == Some(Wait::Key) && self.cut_by_screen() {
+                self.next_screen(sink);
+                return Ok(());
+            }
             if self.rest == Some(Wait::Movie) {
                 self.natives.end_movie(sink);
             }
             if config::flag(&self.run.system, "VoiceCut")
                 && self.rest == Some(Wait::Key)
+                // Ours: a voice plays on over the page's next screen, at a click pause too.
+                && !self.screens.more_after(self.reveal_to)
                 && std::mem::take(&mut self.voice_uncut)
             {
                 self.play(Audio::VoiceStop { ms: VOICE_CUT_MS }, sink);
@@ -3554,7 +3585,8 @@ impl<'a> Engine<'a> {
 
     /// Turns the page as a click does once auto's wait from the page wait has run (screens-12): with a voice sounding
     /// as the wait starts, until it is silent; with none, `15 ms` a letter of the segment plus
-    /// `10 * (3 * (100 - speed) + 100)` ms.
+    /// `10 * (3 * (100 - speed) + 100)` ms. Ours: a screen cut inside its segment leaves under a voice once the voice has
+    /// played its share ([`Engine::screen_leaves_ms`]), and by its letters when the voice's length is not known.
     fn turn_auto(&mut self, time: Micros) {
         if !self.at_page_wait() {
             return;
@@ -3570,11 +3602,24 @@ impl<'a> Engine<'a> {
         {
             return;
         }
-        if voiced {
-            if !self.sounding.voice {
-                self.advance();
-            }
+        if voiced && !self.sounding.voice {
+            self.advance();
             return;
+        }
+        if voiced {
+            if !self.cut_by_screen() {
+                return;
+            }
+            if let Some((clock, leaves_ms)) = self
+                .sounding
+                .voice_clock
+                .and_then(|clock| Some((clock, self.screen_leaves_ms(clock.length_ms)?)))
+            {
+                if clock.played_ms >= leaves_ms {
+                    self.advance();
+                }
+                return;
+            }
         }
         let letters = Micros::try_from(self.reveal_to - self.reveal_from).unwrap_or(Micros::MAX);
         let speed = Micros::from(config::int(&self.run.system, "AutoSpeed").min(100));
@@ -3582,6 +3627,21 @@ impl<'a> Engine<'a> {
         if time >= self.auto.page_wait_at.saturating_add(wait_ms * 1000) {
             self.advance();
         }
+    }
+
+    /// The ms into the page's voice, `length_ms` long, at which the voice has read the shown screen out: its share of the
+    /// voice's letters. None when the screen shows none of them.
+    fn screen_leaves_ms(&self, length_ms: u64) -> Option<u64> {
+        let voice = self.run.backlog.page_voices().len().checked_sub(1)?;
+        let share = self.screens.voice_share(voice, self.reveal_to)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a voice lasts far less than 2^52 ms"
+        )]
+        let leaves = (length_ms as f64 * f64::from(share)) as u64;
+        Some(leaves)
     }
 
     /// Steps [`BgmDuck`] and, with `FadeBGM` on and the dip moving, hands the mixer the music's dipped volume.
@@ -3767,10 +3827,10 @@ impl<'a> Engine<'a> {
 
     /// Whether the label's read mark covers the message the shown segment ends in.
     fn segment_read(&self) -> bool {
-        let ends_in = if self.reveal_to > 0 {
+        let ends_in = if self.segment_to > 0 {
             self.page_ends
                 .iter()
-                .position(|&end| end >= self.reveal_to)
+                .position(|&end| end >= self.segment_to)
                 .and_then(|at| self.page.get(at))
         } else {
             self.page.last()
@@ -4447,6 +4507,19 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Waits for the reader's advance; compare mode waits for the reveal alone.
+    fn wait_for_reader(&mut self) {
+        // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
+        if self.run.mode == Mode::Play {
+            self.reader_wait = ReaderWait::Advance;
+            self.auto.page_wait_at = frame_time(self.frame);
+            self.auto.page_wait_voice = None;
+        } else {
+            self.reader_wait = ReaderWait::Reveal;
+            self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
+        }
+    }
+
     /// Sets when the script resumes after `stop`, once every command it issued is applied.
     fn settle(&mut self, stop: &Stop<Wait>) -> Result<(), String> {
         let timed = matches!(
@@ -4499,16 +4572,7 @@ impl<'a> Engine<'a> {
                     .and_then(Layer::movie_end);
                 self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
             }
-            // The PC's `_ms_out` blocks until a frame shows the segment whole; the reader's advance comes after it.
-            Stop::Wait(Wait::Key) if self.run.mode == Mode::Play => {
-                self.reader_wait = ReaderWait::Advance;
-                self.auto.page_wait_at = frame_time(self.frame);
-                self.auto.page_wait_voice = None;
-            }
-            Stop::Wait(Wait::Key) => {
-                self.reader_wait = ReaderWait::Reveal;
-                self.resume_at = Some(first_frame_at(self.reveal_end()).max(self.frame) + 1);
-            }
+            Stop::Wait(Wait::Key) => self.wait_for_reader(),
             Stop::Wait(Wait::Time(ms)) => self.resume_at = Some(timed_wait_end(self.frame, ms)),
             // The label starts now and waits out the logo, so the lookahead can run the scenario ahead during it.
             Stop::Wait(Wait::Dialog(TITLE_DIALOG)) if self.replaying.is_some() => {
@@ -4667,7 +4731,9 @@ impl<'a> Engine<'a> {
             return false;
         }
         self.reader_wait = ReaderWait::None;
-        self.mark_read();
+        if !self.cut_by_screen() {
+            self.mark_read();
+        }
         true
     }
 
@@ -4809,6 +4875,8 @@ impl<'a> Engine<'a> {
         self.page_ends.clear();
         self.reveal_from = 0;
         self.reveal_to = 0;
+        self.segment_to = 0;
+        self.screens = screens::Screens::default();
         self.reveal_pauses = 0;
         self.reveal_cut = None;
         std::mem::take(&mut self.page)
@@ -4907,12 +4975,64 @@ impl<'a> Engine<'a> {
         let shown = self
             .message_window
             .show(!self.voice_only(), time, self.skip.on);
-        self.reveal_from = from;
-        self.reveal_to = to;
-        self.reveal_start = shown;
+        self.segment_to = to;
+        self.split_page();
         let segment = self.segment_state();
         self.shown_as = segment;
         self.auto_gate(segment, sink);
+        self.start_reveal(from, shown, sink);
+    }
+
+    /// Whether the shown screen ends inside its segment: the next advance shows the page's next screen, and the script
+    /// stands.
+    const fn cut_by_screen(&self) -> bool {
+        self.reveal_to < self.segment_to
+    }
+
+    /// The segment goes on, on the page's next screen, and the page waits again. The voice plays on.
+    fn next_screen(&mut self, sink: &mut impl Sink) {
+        self.start_reveal(self.reveal_to, frame_time(self.frame), sink);
+        self.wait_for_reader();
+    }
+
+    /// Splits the page as it stands into its screens, unless they are split already.
+    fn split_page(&mut self) {
+        let Some(fonts) = &mut self.run.fonts else {
+            return;
+        };
+        let made_for = (
+            self.page.len(),
+            message_window::column(&self.window),
+            scene::story::Style::new(Some(self.font_size)),
+        );
+        if self.screens.is_for(made_for) {
+            return;
+        }
+        let mut page = Vec::new();
+        let mut voices = Vec::new();
+        for &index in &self.page {
+            let units = self.exec.message_utf16(index).unwrap_or_default();
+            let (items, starts) = scene::text::voiced_items(&units);
+            voices.extend(starts.into_iter().map(|start| page.len() + start));
+            page.extend(items);
+        }
+        self.screens = screens::Screens::split(fonts, made_for, &page, &voices);
+    }
+
+    /// The letters of the page's screen on show, by [`scene::story::Page`]'s count: none without [`Run::fonts`].
+    #[must_use]
+    pub fn screen(&self) -> Option<std::ops::Range<usize>> {
+        self.screens.at(self.reveal_to)
+    }
+
+    /// Reveals the segment from record `from` at `shown`, up to its end or its screen's.
+    fn start_reveal(&mut self, from: usize, shown: Micros, sink: &mut impl Sink) {
+        self.reveal_from = from;
+        self.reveal_to = self
+            .screens
+            .end_after(from)
+            .map_or(self.segment_to, |end| end.min(self.segment_to));
+        self.reveal_start = shown;
         // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
         // a page costs one step, as on the PC.
         let skipped = self.skip.on && self.may_pass_segment();
@@ -4921,7 +5041,7 @@ impl<'a> Engine<'a> {
         let held = self.held_input.take();
         if held == Some(Input::Hide) {
             self.reader_hidden = true;
-            self.message_window.hide_for_player(time);
+            self.message_window.hide_for_player(frame_time(self.frame));
             self.play(Audio::System(SystemSe::Check), sink);
         }
         let clicked = held.is_some_and(|input| input != Input::Hide);
@@ -4949,6 +5069,7 @@ impl<'a> Engine<'a> {
         };
         self.reveal_start = shown;
         self.reveal_cut = Some(shown);
+        self.split_page();
         if self.run.mode == Mode::Compare && self.rest == Some(Wait::Key) {
             self.reader_wait = ReaderWait::Reveal;
             self.resume_at = Some(first_frame_at(shown) + 1);

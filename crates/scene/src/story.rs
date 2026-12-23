@@ -231,13 +231,16 @@ impl Page {
             return false;
         }
         if one_of(before, DASHES) {
+            // Before the walk back: a page of dashes would walk its whole run at each one.
+            if one_of(after, DASHES) {
+                return false;
+            }
             // A dash after a word ends it; one that starts a word, or runs on, does not.
             let word = self.letters[..at]
                 .iter()
                 .rev()
                 .find(|letter| !one_of(**letter, DASHES));
-            return !one_of(after, DASHES)
-                && word.is_some_and(|letter| !letter.is_space() && !one_of(*letter, OPENERS));
+            return word.is_some_and(|letter| !letter.is_space() && !one_of(*letter, OPENERS));
         }
         let alone =
             |letter: Letter| letter.picture || letter.code >= 0x2E80 || letter.is('\u{2234}');

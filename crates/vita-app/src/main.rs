@@ -2853,6 +2853,7 @@ mod vita {
         let frame = u32::try_from(frame).map_err(|error| error.to_string())?;
         sound.play(frame, audio);
         engine.sounding.voice = sound.voice();
+        engine.sounding.voice_clock = sound.voice_clock();
         engine.sounding.music = sound.music();
         Ok(())
     }

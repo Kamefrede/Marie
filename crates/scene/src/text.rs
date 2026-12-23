@@ -1807,6 +1807,13 @@ pub fn items(units: &[u16]) -> (Vec<Item>, usize) {
     (out, skipped)
 }
 
+/// [`items`]' items, and the item each voice starts at.
+#[must_use]
+pub fn voiced_items(units: &[u16]) -> (Vec<Item>, Vec<usize>) {
+    let (items, _, voices, _) = items_and_voices(units);
+    (items, voices)
+}
+
 /// [`items`], and where each voice code and each `0A` (not `07 04`) stands: the count of items before it.
 fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>, Vec<usize>) {
     let mut out = Vec::new();

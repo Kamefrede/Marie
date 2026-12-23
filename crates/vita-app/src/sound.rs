@@ -44,6 +44,8 @@ pub struct Sound {
     voices_to_open: Arc<AtomicU32>,
     /// Tracks sent to the decoder and not yet started on the music channel.
     tracks_to_open: Arc<AtomicU32>,
+    /// The length in ms of the voice last started, 0 until it is read.
+    voice_ms: Arc<AtomicU32>,
     /// Per mixer lane, the starved frames already written to the underrun log.
     logged: [u64; audio::CHANNELS.len()],
 }
@@ -76,6 +78,7 @@ impl Sound {
         let grains_out = Arc::new(AtomicU32::new(0));
         let voices_to_open = Arc::new(AtomicU32::new(0));
         let tracks_to_open = Arc::new(AtomicU32::new(0));
+        let voice_ms = Arc::new(AtomicU32::new(0));
         let mut decoder = Decoder {
             vfs,
             install: format!("{dir}/install"),
@@ -85,6 +88,7 @@ impl Sound {
             grains_out: Arc::clone(&grains_out),
             voices_to_open: Arc::clone(&voices_to_open),
             tracks_to_open: Arc::clone(&tracks_to_open),
+            voice_ms: Arc::clone(&voice_ms),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
@@ -124,6 +128,7 @@ impl Sound {
             meter,
             voices_to_open,
             tracks_to_open,
+            voice_ms,
             logged: [0; audio::CHANNELS.len()],
         })
     }
@@ -144,6 +149,17 @@ impl Sound {
     /// Whether the voice channel sounds, a voice still to open counted as sounding.
     pub fn voice(&self) -> bool {
         self.voices_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Voice)
+    }
+
+    /// How far the voice last started has played: none until it has opened and its length is read.
+    pub fn voice_clock(&self) -> Option<engine::VoiceClock> {
+        let opened = self.voices_to_open.load(Ordering::Acquire) == 0;
+        let length_ms = self.voice_ms.load(Ordering::Acquire);
+        let played = self.meter.played(Channel::Voice);
+        (opened && length_ms > 0).then(|| engine::VoiceClock {
+            played_ms: audio::frames_millis(played as u64, RATE),
+            length_ms: length_ms.into(),
+        })
     }
 
     /// Whether the music channel sounds, a track still to open counted as sounding.
@@ -249,6 +265,8 @@ struct Decoder {
     voices_to_open: Arc<AtomicU32>,
     /// Tracks received and not yet started, shared with [`Sound::music`].
     tracks_to_open: Arc<AtomicU32>,
+    /// The length of the voice last started, shared with [`Sound::voice_clock`].
+    voice_ms: Arc<AtomicU32>,
 }
 
 /// Whether `command` starts a music file.
@@ -293,6 +311,11 @@ impl Decoder {
                 }
             }
             if voice {
+                let ms = self.measure_voice().unwrap_or_else(|error| {
+                    log(&format!("marie: voice length: {error}"));
+                    0
+                });
+                self.voice_ms.store(ms, Ordering::Release);
                 self.voices_to_open.fetch_sub(1, Ordering::Release);
             }
             if track {
@@ -428,6 +451,29 @@ impl Decoder {
         let bytes = self.preview(path)?;
         self.start_stream(Channel::Preview, Source::Memory(bytes), false);
         Ok(())
+    }
+
+    /// The playing voice's length in ms, 0 when its file does not tell: read from the file's ends once the voice is
+    /// queued, so it delays no voice.
+    fn measure_voice(&self) -> Result<u32, String> {
+        let playing = self
+            .streams
+            .iter()
+            .find(|stream| stream.track.channel == Channel::Voice);
+        let Some(Source::Archive(entry)) = playing.map(|stream| &stream.source) else {
+            return Ok(0);
+        };
+        let size = u64::from(entry.size);
+        // The last whole chunk and what follows it: a voice's last page starts inside them.
+        let tail = (size / CHUNK).saturating_sub(1) * CHUNK;
+        let read = |from: u64, to: u64| {
+            let len = usize::try_from(to - from).map_err(|error| error.to_string())?;
+            self.vfs.read(*entry, from, len)
+        };
+        let head = read(0, entry.read_len().min(64))?;
+        let end = read(tail, entry.read_len())?;
+        let ms = codec::vorbis_ms(&head, &end).unwrap_or(0);
+        u32::try_from(ms).map_err(|error| error.to_string())
     }
 
     /// Config's preview `path` (a `WebM` below `data/`): its sound beside it in the install, read whole once.

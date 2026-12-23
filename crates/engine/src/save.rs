@@ -402,7 +402,8 @@ impl Engine<'_> {
 
     /// The engine as a save, at a key wait or an open choice once the page's segment shows whole: where the PC's save
     /// menu can open, every command the script issued is applied, no transition runs and no text reveals. Of the
-    /// reveal only the shown segment's records are kept: the page's records and click pauses follow from its messages.
+    /// reveal only what shows and the segment's end are kept: the page's records, click pauses and screens follow from
+    /// its messages.
     ///
     /// # Errors
     /// Anywhere else.
@@ -426,7 +427,7 @@ impl Engine<'_> {
             vm: self.vm.state(),
             natives: self.natives.state(),
             page: self.page.clone(),
-            reveal: [self.reveal_from, self.reveal_to]
+            reveal: [self.reveal_to, self.segment_to]
                 .map(|records| u32::try_from(records).unwrap_or(u32::MAX)),
             speaker: self.speaker.clone(),
             log: self.run.backlog.entries().cloned().collect(),
@@ -493,7 +494,7 @@ impl Engine<'_> {
     }
 
     /// Continues from `save` as a fresh engine would, in [`Engine::mode`] as set: the script where it was, the
-    /// screen and music rebuilt by name over the next steps without trace events or lateness, the page's segment whole
+    /// screen and music rebuilt by name over the next steps without trace events or lateness, the page's screen whole
     /// (as after a click at its start) with its records and click pauses counted again, and the lookahead run again
     /// so the platform prepares the page's next messages. Compare mode resumes on the next step, as the unbroken run
     /// does a frame after the segment shows whole. Global (class 3) variables keep their current values, as the PC's
@@ -566,12 +567,12 @@ impl Engine<'_> {
         self.page = save.page;
         // The page shows whole once the window has faded in, not segment by segment.
         self.reveal_from = 0;
-        self.reveal_to = save.reveal[1] as usize;
+        [self.reveal_to, self.segment_to] = save.reveal.map(|records| records as usize);
         self.shown_as = self.segment_state();
         self.reveal_pauses = self
             .page_pauses
             .iter()
-            .filter(|&&pause| pause <= self.reveal_to)
+            .filter(|&&pause| pause <= self.segment_to)
             .count();
         self.reveal_start = frame_time(self.frame);
         self.reveal_cut = Some(self.reveal_start);
