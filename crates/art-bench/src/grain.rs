@@ -6,7 +6,9 @@
 //! Every decoding lane plays the same Ogg Vorbis file. Voices and effects are shorter files of the same codec, most of
 //! them mono, so a stereo music file is the dearer case. The four one-shots are clips of the file's first second.
 
-use audio::{Channel, Clip, Feeder, Mixer, Volumes};
+use std::borrow::Cow;
+
+use audio::{Channel, Clip, Fed, Feeder, Mixer, Streamed, Volumes};
 use codec::{Decoded, Pcm, VorbisStream};
 
 /// vita-app's grain and port rate (crates/vita-app/src/sound.rs).
@@ -47,18 +49,11 @@ pub struct Cost {
     pub mix_us: u64,
 }
 
-struct Lane {
-    channel: Channel,
-    stream: VorbisStream,
-    /// Bytes of the file handed to `stream` so far.
-    read: usize,
-}
-
 pub struct Grains<'a> {
     ogg: &'a [u8],
     feeder: Feeder,
     mixer: Mixer,
-    lanes: Vec<Lane>,
+    lanes: Vec<Streamed>,
     shots: bool,
     out: Vec<i16>,
 }
@@ -143,11 +138,7 @@ impl<'a> Grains<'a> {
     }
 
     fn open(&mut self, channel: Channel) -> Result<(), String> {
-        let mut lane = Lane {
-            channel,
-            stream: VorbisStream::new(RATE),
-            read: 0,
-        };
+        let mut lane = Streamed::new(channel, self.ogg.len() as u64, true, RATE);
         self.feeder.start(channel);
         fill(&mut self.feeder, &mut lane, self.ogg)?;
         self.feeder.play(channel);
@@ -157,26 +148,13 @@ impl<'a> Grains<'a> {
 }
 
 /// Keeps `lane` a grain ahead of the mixer, restarting the file at its end as music loops.
-fn fill(feeder: &mut Feeder, lane: &mut Lane, ogg: &[u8]) -> Result<(), String> {
-    while feeder.queued(lane.channel) < GRAIN {
-        match lane
-            .stream
-            .decode_packet()
-            .map_err(|error| error.to_string())?
-        {
-            Decoded::Packet(format, samples) => {
-                feeder
-                    .push(lane.channel, format, samples)
-                    .map_err(|error| error.to_string())?;
-            }
-            Decoded::Ended => {
-                if !lane.stream.rewind() {
-                    return Err("the file holds no samples".to_owned());
-                }
-                lane.read = 0;
-            }
-            Decoded::Starved => push_chunk(&mut lane.stream, &mut lane.read, ogg)?,
-        }
+fn fill(feeder: &mut Feeder, lane: &mut Streamed, ogg: &[u8]) -> Result<(), String> {
+    let fed = lane.feed(feeder, GRAIN, |offset| {
+        let start = usize::try_from(offset).map_err(|error| error.to_string())?;
+        Ok(Cow::Borrowed(&ogg[start..ogg.len().min(start + CHUNK)]))
+    })?;
+    if fed == Fed::Hollow {
+        return Err("the file holds no samples".to_owned());
     }
     Ok(())
 }

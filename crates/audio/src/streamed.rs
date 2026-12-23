@@ -1,0 +1,116 @@
+//! A compressed file played into its channel a packet at a time: the decode-and-feed loop the desktop, the Vita and
+//! the art benchmark share. Where the file's bytes come from and when the channel starts and plays stay with them.
+
+use std::borrow::Cow;
+
+use codec::{Decoded, VorbisStream};
+
+use crate::{Channel, Feeder};
+
+/// A file decoded into its channel's ring, its bytes handed to the decoder a chunk at a time.
+pub struct Streamed {
+    pub channel: Channel,
+    /// Back to the first packet at the end: music always, an effect when the script asks.
+    pub looping: bool,
+    stream: VorbisStream,
+    size: u64,
+    /// Bytes of the file read so far, a chunk's padding included.
+    read: u64,
+}
+
+/// Why [`Streamed::feed`] stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fed {
+    /// The target is queued or the ring has no room for a packet.
+    Queued,
+    /// The file ended and the channel with it, or the channel closed.
+    Ended,
+    /// A looping file holds no samples: the channel ended.
+    Hollow,
+}
+
+impl Streamed {
+    /// A `size`-byte file on `channel`, decoded to `rate`.
+    #[must_use]
+    pub fn new(channel: Channel, size: u64, looping: bool, rate: u32) -> Self {
+        Self {
+            channel,
+            looping,
+            stream: VorbisStream::new(rate),
+            size,
+            read: 0,
+        }
+    }
+
+    /// Plays a `size`-byte file from its start, the decoder's setup kept for reuse.
+    pub fn restart(&mut self, size: u64, looping: bool) {
+        self.stream.restart();
+        self.size = size;
+        self.read = 0;
+        self.looping = looping;
+    }
+
+    /// Decodes until `target` frames are queued, the ring has no room for a packet, or the file ends. Whenever the
+    /// decoder runs out of whole pages, `chunk(offset)` gives the file's next bytes from `offset`; bytes past the
+    /// file's size are read but not decoded. A looping file starts over from its first sample, so the ring holds
+    /// the seam with no gap. Frames of a restarted channel stay in the ring until the next mix, so `queued` alone
+    /// could let a packet overflow it.
+    ///
+    /// # Errors
+    ///
+    /// When decoding or a chunk read fails, a chunk is empty before the file's end, or the file ends mid-packet.
+    pub fn feed<'a>(
+        &mut self,
+        feeder: &mut Feeder,
+        target: usize,
+        mut chunk: impl FnMut(u64) -> Result<Cow<'a, [u8]>, String>,
+    ) -> Result<Fed, String> {
+        while feeder.queued(self.channel) < target
+            && feeder.free(self.channel) >= codec::MAX_PACKET_FRAMES
+        {
+            match self
+                .stream
+                .decode_packet()
+                .map_err(|error| error.to_string())?
+            {
+                Decoded::Packet(format, samples) => {
+                    feeder
+                        .push(self.channel, format, samples)
+                        .map_err(|error| error.to_string())?;
+                    if feeder.closed(self.channel) {
+                        return Ok(Fed::Ended);
+                    }
+                }
+                // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
+                Decoded::Ended => {
+                    let rewound = self.looping && self.stream.rewind();
+                    if rewound {
+                        self.read = 0;
+                        continue;
+                    }
+                    feeder.end(self.channel);
+                    return Ok(if self.looping {
+                        Fed::Hollow
+                    } else {
+                        Fed::Ended
+                    });
+                }
+                Decoded::Starved if self.read < self.size => {
+                    let bytes = chunk(self.read)?;
+                    if bytes.is_empty() {
+                        return Err("a chunk read gave no bytes".to_owned());
+                    }
+                    let real = usize::try_from(self.size - self.read)
+                        .map_or(bytes.len(), |left| left.min(bytes.len()));
+                    self.stream.push(&bytes[..real]);
+                    self.read += bytes.len() as u64;
+                    if self.read >= self.size {
+                        self.stream.finish();
+                    }
+                }
+                Decoded::Starved => return Err("the file ends mid-packet".to_owned()),
+            }
+        }
+        Ok(Fed::Queued)
+    }
+}

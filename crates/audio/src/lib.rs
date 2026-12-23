@@ -6,11 +6,14 @@
 //! does no I/O, starts no threads and reads no clock: a channel's position is the number of frames mixed since it
 //! started.
 
+mod streamed;
 pub mod system_se;
 
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
+
+pub use streamed::{Fed, Streamed};
 
 /// The sound kinds the script addresses, one mixer channel each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use audio::{Channel, Feeder, Meter};
-use codec::Decoded;
+use std::borrow::Cow;
+
+use audio::{Channel, Fed, Feeder, Meter, Streamed};
 use engine::{Audio, SystemSe};
 use format::libp::Entry;
 use platform_vita::{Archives, AudioOut, log, place_current_thread};
@@ -202,14 +203,10 @@ fn log_grain(out: &mut impl Write, frame: u32, grain: &[i16]) -> io::Result<()> 
 /// A file being read in chunks and decoded into its channel's ring a packet at a time. A channel's
 /// stream outlives its file: the next file on the channel restarts it and reuses its decoder's tables.
 struct Stream {
-    channel: Channel,
     source: Source,
-    read: u64,
-    vorbis: codec::VorbisStream,
+    track: Streamed,
     fill: Fill,
     playing: bool,
-    /// Back to the first packet at the end: music always, an effect when the script asks.
-    looping: bool,
 }
 
 /// Where a stream's file lies.
@@ -286,14 +283,14 @@ impl Decoder {
                 for stream in self.streams.iter_mut().filter(|stream| stream.playing) {
                     let opened = stream.fill == Fill::Open;
                     stream.playing = feed(vfs, feeder, stream, target).unwrap_or_else(|error| {
-                        log(&format!("marie: sound {:?}: {error}", stream.channel));
-                        feeder.stop(stream.channel);
+                        log(&format!("marie: sound {:?}: {error}", stream.track.channel));
+                        feeder.stop(stream.track.channel);
                         false
                     });
                     if stream.fill == Fill::Open && !opened {
                         log(&format!(
                             "marie: sound {:?} opens at grain {}",
-                            stream.channel,
+                            stream.track.channel,
                             self.grains_out.load(Ordering::Relaxed)
                         ));
                     }
@@ -470,24 +467,19 @@ impl Decoder {
         match self
             .streams
             .iter_mut()
-            .find(|stream| stream.channel == channel)
+            .find(|stream| stream.track.channel == channel)
         {
             Some(stream) => {
+                stream.track.restart(source.size(), looping);
                 stream.source = source;
-                stream.read = 0;
-                stream.vorbis.restart();
                 stream.fill = Fill::Empty;
                 stream.playing = true;
-                stream.looping = looping;
             }
             None => self.streams.push(Stream {
-                channel,
+                track: Streamed::new(channel, source.size(), looping, RATE),
                 source,
-                read: 0,
-                vorbis: codec::VorbisStream::new(RATE),
                 fill: Fill::Empty,
                 playing: true,
-                looping,
             }),
         }
     }
@@ -513,10 +505,10 @@ impl Decoder {
             _ => Channel::FadingVoice,
         };
         for stream in &mut self.streams {
-            if stream.channel == current {
-                stream.channel = fading;
-            } else if stream.channel == fading {
-                stream.channel = current;
+            if stream.track.channel == current {
+                stream.track.channel = fading;
+            } else if stream.track.channel == fading {
+                stream.track.channel = current;
             }
         }
     }
@@ -527,7 +519,7 @@ impl Decoder {
         let Some(stream) = self
             .streams
             .iter_mut()
-            .find(|stream| stream.channel == channel && stream.playing)
+            .find(|stream| stream.track.channel == channel && stream.playing)
         else {
             self.feeder.fade_out(channel, frames);
             return;
@@ -542,87 +534,52 @@ impl Decoder {
     }
 }
 
-/// Decodes `stream` a packet at a time, reading a chunk whenever the decoder runs out of whole pages, until `target`
-/// frames are queued, the ring has no room for a packet, or the file ends; false once it ended. The channel starts
-/// with its first packet and plays once [`OPEN_AT`] frames are queued, so a file's start is no underrun.
+/// Feeds `stream` until `target` frames are queued, the ring has no room for a packet, or the file ends; false once
+/// it ended. The channel starts with its first fill and plays once [`OPEN_AT`] frames are queued, so a file's start is
+/// no underrun.
 fn feed(
     vfs: &Vfs<Archives>,
     feeder: &mut Feeder,
     stream: &mut Stream,
     target: usize,
 ) -> Result<bool, String> {
-    let size = stream.source.size();
-    while feeder.queued(stream.channel) < target
-        && feeder.free(stream.channel) >= codec::MAX_PACKET_FRAMES
-    {
-        let (format, samples) = match stream
-            .vorbis
-            .decode_packet()
-            .map_err(|error| error.to_string())?
-        {
-            Decoded::Packet(format, samples) => (format, samples),
-            // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
-            Decoded::Ended => {
-                if stream.looping {
-                    if stream.vorbis.rewind() {
-                        stream.read = 0;
-                        continue;
-                    }
-                    log("marie: a looping file holds no samples, ending it");
-                }
-                feeder.end(stream.channel);
-                stream.fill = Fill::Open;
-                return Ok(false);
-            }
-            Decoded::Starved if stream.read < size => {
-                read_chunk(vfs, stream)?;
-                continue;
-            }
-            Decoded::Starved => return Err("the file ends mid-packet".to_owned()),
-        };
-        if stream.fill == Fill::Empty {
-            feeder.start(stream.channel);
-            stream.fill = Fill::Held;
-        }
-        feeder
-            .push(stream.channel, format, samples)
-            .map_err(|error| error.to_string())?;
-        if feeder.closed(stream.channel) {
-            return Ok(false);
-        }
+    if stream.fill == Fill::Empty {
+        feeder.start(stream.track.channel);
+        stream.fill = Fill::Held;
     }
-    feeder.play(stream.channel);
-    stream.fill = Fill::Open;
-    Ok(true)
-}
-
-fn read_chunk(vfs: &Vfs<Archives>, stream: &mut Stream) -> Result<(), String> {
-    let size = stream.source.size();
-    let len = match &stream.source {
+    let source = &stream.source;
+    let fed = stream.track.feed(feeder, target, |offset| match source {
         Source::Archive(entry) => {
-            let len = CHUNK.min(entry.read_len() - stream.read);
+            let len = CHUNK.min(entry.read_len() - offset);
             let chunk = vfs.read(
                 *entry,
-                stream.read,
+                offset,
                 usize::try_from(len).map_err(|error| error.to_string())?,
             )?;
-            let real =
-                usize::try_from(len.min(size - stream.read)).map_err(|error| error.to_string())?;
-            stream.vorbis.push(&chunk[..real]);
-            len
+            Ok(Cow::Owned(chunk))
         }
         Source::Memory(bytes) => {
-            let start = usize::try_from(stream.read).map_err(|error| error.to_string())?;
+            let start = usize::try_from(offset).map_err(|error| error.to_string())?;
             let end = bytes
                 .len()
                 .min(start + usize::try_from(CHUNK).unwrap_or(usize::MAX));
-            stream.vorbis.push(&bytes[start..end]);
-            (end - start) as u64
+            Ok(Cow::Borrowed(&bytes[start..end]))
         }
-    };
-    stream.read += len;
-    if stream.read >= size {
-        stream.vorbis.finish();
+    })?;
+    match fed {
+        Fed::Queued => {
+            feeder.play(stream.track.channel);
+            stream.fill = Fill::Open;
+            Ok(true)
+        }
+        Fed::Hollow => {
+            log("marie: a looping file holds no samples, ending it");
+            stream.fill = Fill::Open;
+            Ok(false)
+        }
+        Fed::Ended => {
+            stream.fill = Fill::Open;
+            Ok(false)
+        }
     }
-    Ok(())
 }

@@ -7,8 +7,9 @@ use std::io::{BufWriter, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 use std::sync::Arc;
 
-use audio::{Channel, Feeder, Mixer};
-use codec::Decoded;
+use std::borrow::Cow;
+
+use audio::{Channel, Fed, Feeder, Mixer, Streamed};
 use engine::{Audio, SystemSe};
 use format::libp::Entry;
 use res::{Source as _, Vfs};
@@ -23,9 +24,15 @@ const BGM_CHUNK: u64 = 64 * 1024;
 
 struct Bgm {
     entry: Entry,
-    read: u64,
-    looping: bool,
-    stream: codec::VorbisStream,
+    track: Streamed,
+}
+
+impl Bgm {
+    /// The track moved to the channel a fading track plays on.
+    const fn aside(mut self) -> Self {
+        self.track.channel = Channel::FadingBgm;
+        self
+    }
 }
 
 /// A sound effect or voice decoded whole at its command, entering its channel's ring as room frees up. A looping one
@@ -124,13 +131,8 @@ impl Sound {
             }
             self.apply(frame, command)?;
         }
-        feed_music(&self.vfs, &mut self.feeder, &mut self.bgm, Channel::Bgm)?;
-        feed_music(
-            &self.vfs,
-            &mut self.feeder,
-            &mut self.fading,
-            Channel::FadingBgm,
-        )?;
+        feed_music(&self.vfs, &mut self.feeder, &mut self.bgm)?;
+        feed_music(&self.vfs, &mut self.feeder, &mut self.fading)?;
         self.feed_pending()?;
         self.mixer.mix(&mut self.grain);
         let bytes: Vec<u8> = self
@@ -323,7 +325,7 @@ impl Sound {
             && let Some(path) = &path
             && self.feeder.set_music_aside(path)
         {
-            self.fading = self.bgm.take();
+            self.fading = self.bgm.take().map(Bgm::aside);
         }
         if let Some(volume) = volume {
             if rises {
@@ -381,9 +383,7 @@ impl Sound {
             self.feeder.start(Channel::Bgm);
             self.bgm = Some(Bgm {
                 entry,
-                read: 0,
-                looping,
-                stream: codec::VorbisStream::new(RATE),
+                track: Streamed::new(Channel::Bgm, u64::from(entry.size), looping, RATE),
             });
             return Ok(0);
         }
@@ -477,70 +477,34 @@ fn feed(feeder: &mut Feeder, pending: &mut Pending) -> Result<(), String> {
     Ok(())
 }
 
-/// Decodes the track in `slot` into `channel` a packet at a time, reading a chunk whenever the decoder runs out of
-/// whole pages, until a second is queued, the ring has no room for a packet, or the file ends. Frames of a restarted
-/// track stay in the ring until the next mix, so `queued` alone can let a packet overflow it.
+/// Keeps the track in `slot` a second ahead of the mixer, a [`BGM_CHUNK`] read whenever its decoder runs out of whole
+/// pages; the slot empties when the track ends.
 fn feed_music(
     vfs: &Vfs<Archives>,
     feeder: &mut Feeder,
     slot: &mut Option<Bgm>,
-    channel: Channel,
 ) -> Result<(), String> {
     let Some(bgm) = slot else {
         return Ok(());
     };
-    let size = u64::from(bgm.entry.size);
-    while feeder.queued(channel) < RATE as usize && feeder.free(channel) >= codec::MAX_PACKET_FRAMES
-    {
-        match bgm
-            .stream
-            .decode_packet()
-            .map_err(|error| error.to_string())?
-        {
-            Decoded::Packet(format, samples) => {
-                feeder
-                    .push(channel, format, samples)
-                    .map_err(|error| error.to_string())?;
-                if feeder.closed(channel) {
-                    *slot = None;
-                    return Ok(());
-                }
-            }
-            // The PC's `<sound>` and message 140 play music with the loop flag set and no loop points.
-            Decoded::Ended => {
-                if !bgm.looping {
-                    feeder.end(channel);
-                    *slot = None;
-                    return Ok(());
-                }
-                if bgm.stream.rewind() {
-                    bgm.read = 0;
-                    continue;
-                }
-                println!("BGM at {} holds no samples, ending it", bgm.entry.offset);
-                feeder.end(channel);
-                *slot = None;
-                return Ok(());
-            }
-            Decoded::Starved if bgm.read < size => {
-                let len = BGM_CHUNK.min(bgm.entry.read_len() - bgm.read);
-                let chunk = vfs.read(
-                    bgm.entry,
-                    bgm.read,
-                    usize::try_from(len).map_err(|error| error.to_string())?,
-                )?;
-                let real =
-                    usize::try_from(len.min(size - bgm.read)).map_err(|error| error.to_string())?;
-                bgm.read += len;
-                bgm.stream.push(&chunk[..real]);
-                if bgm.read >= size {
-                    bgm.stream.finish();
-                }
-            }
-            Decoded::Starved => return Err("BGM ends mid-packet".to_owned()),
+    let entry = bgm.entry;
+    let fed = bgm.track.feed(feeder, RATE as usize, |offset| {
+        let len = BGM_CHUNK.min(entry.read_len() - offset);
+        let chunk = vfs.read(
+            entry,
+            offset,
+            usize::try_from(len).map_err(|error| error.to_string())?,
+        )?;
+        Ok(Cow::Owned(chunk))
+    })?;
+    match fed {
+        Fed::Queued => feeder.play(bgm.track.channel),
+        Fed::Hollow => {
+            println!("BGM at {} holds no samples, ending it", entry.offset);
+            *slot = None;
         }
+        Fed::Ended => *slot = None,
     }
-    feeder.play(channel);
     Ok(())
 }
 
