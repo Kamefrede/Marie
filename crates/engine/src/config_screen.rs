@@ -399,10 +399,14 @@ impl ConfigScreen {
                 return (None, self.press_slider(time, system, &id, x));
             }
             Input::Hover { x, y } => {
-                let over = self.hit(x, y).and_then(|id| self.key(&id));
-                // Assumed silent, as the menu and the Save screen are: Config's mouseover sound is unread.
-                self.buttons.hover(time, over);
-                return (None, None);
+                let id = self.hit(x, y);
+                let over = id.as_deref().and_then(|id| self.key(id));
+                // reader-13 `hover` run: `mouseover` on each arrival at a tab (the lit one too), the close, an option
+                // (on or off), a character's box and a speaker that takes the pointer. A slider sounds on its knob
+                // alone (`Self::knob`).
+                let enters = self.buttons.hover(time, over);
+                let button = id.as_deref().is_some_and(|id| slider(id).is_none());
+                return ((enters && button).then_some(SystemSe::Mouseover), None);
             }
             Input::Back | Input::Forward => return (self.step(time, input.forward()), None),
             Input::Left | Input::Right => {
@@ -731,8 +735,9 @@ impl ConfigScreen {
             self.switched = Some((self.page, time));
             self.fade_waits = true;
             self.page = page;
-            // The PC plays sound 5 only when the switch fails (`0x57f34b`-`0x57f3a4`): a switch is silent.
-            return (None, None);
+            // reader-13 `hover` run: each switch played `page` 11-77 ms after the click (4 of 4); the lit tab's click
+            // played nothing.
+            return (Some(SystemSe::Page), None);
         }
         if let Some(speaker) = Speaker::of(id) {
             // No click sound of its own besides the test (`0x580082`-`0x580261`).

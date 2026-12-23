@@ -1538,16 +1538,18 @@ pub enum SystemSe {
     Mouseover,
     Check,
     Error,
+    Page,
 }
 
 impl SystemSe {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Ok,
         Self::Cancel,
         Self::Focus,
         Self::Mouseover,
         Self::Check,
         Self::Error,
+        Self::Page,
     ];
 
     /// The `[SYSTEMSE]` key, upper case as in the ini.
@@ -1560,6 +1562,7 @@ impl SystemSe {
             Self::Mouseover => "MOUSEOVER",
             Self::Check => "CHECK",
             Self::Error => "ERROR",
+            Self::Page => "PAGE",
         }
     }
 
@@ -1573,6 +1576,7 @@ impl SystemSe {
             Self::Mouseover => "mouseover",
             Self::Check => "check",
             Self::Error => "error",
+            Self::Page => "page",
         }
     }
 }

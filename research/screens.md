@@ -1141,7 +1141,29 @@ Evidence: `~/.cache/marie/evidence/files-8/exe.dis`; strings and jump tables rea
 | A second press | `0x581410(id)`: when a test is on (`0x84a258`, the button's id) and still plays (`0x582aa0`: the movie's player for `playmovie_chk`, else `0x5358f0` on the sound's handle `0x84a25c`), it stops it with `0x581ab0`: the sound fades over 300 ms (`0x64a9f0(handle, 0x12c)`) and is released, the movie is stopped, and the button goes off (`0x637910(id, 0)`). The handler then ends when the press was on that same button: **a second press stops the test**. A press on another button stops the first and starts its own, the button set on (`0x637910(id, 1)`). The dialog's tick (`0x57fa5e` calls `0x581580`) turns the button off once its test ended; Config's close stops it (`0x582276`). The system SE test leaves no handle, so its button never shows on | `0x581410`-`0x58143a`, `0x581ab0`-`0x581b26`, `0x582aa0`-`0x582ad3`, `0x581580`-`0x5815a1`, `0x58006e`-`0x58007c`, `0x580151`-`0x580173` |
 | The sound page's ids | sliders `voice_vol` 0x138d (cfg 2), `master_vol` 0x1390 (cfg 8), `bgm_vol` 0x138b (cfg 0), `se_vol` 0x138f (cfg 1), `systemse_vol` 0x13bb (cfg 3), `movie_vol` 0x13db (cfg 5), `env_vol` 0x13dc (cfg 7), `bgv_vol` 0x13de (cfg 6) | `0x58033c`-`0x5803d5`, bind `0x581c7e`-`0x581e04` |
 
-Still unread: the test's volume beyond its lane (the voice test plays at play volume 100 under key 2: voice slider times master, no character), the Config sliders' style bits (a key steps a line or a page), the mouseover sound in Config, and whether a slider's move plays a sound (no `0x6262a0` call sits in `0x679b10`; the owner's handling of notify 9 is not traced).
+Still unread: the test's volume beyond its lane (the voice test plays at play volume 100 under key 2: voice slider times master, no character), the Config sliders' style bits (a key steps a line or a page), and whether a slider's move plays a sound (no `0x6262a0` call sits in `0x679b10`; the owner's handling of notify 9 is not traced).
+
+**Config's hover (reader-13 `hover` run, `evidence/reader-13/hover-table.txt`, `scripts/mkhover.py`, `hovtab.py`).** Wine,
+LABEL `r_1_1_e`, Config from the menu; one move onto each kind, then off onto empty space, 0.6-0.9 s apart.
+`mouseover.ogg` 5-50 ms after the arrival on: each tab (the lit game tab too, and again on a second arrival), `close_btn`,
+the game page's four options (`screen_window` on, `screen_full`, `aspect_16_9` on, `aspect_4_3`), the system SE and
+movie speakers, `fadebgm_no`, the voice page's box 02 (box 01 too, but 1 s late, at the next click's move). None on the
+voice and env speakers (reader-12's inert pair). The SE speaker gave none this time 4 s after the sound tab's click
+(reader-12's run had one). The text page's three `skip` options and a slider's track end gave none in the 6 s after its
+tab's click: not explained (each page's first seconds after a tab click took no hover in this run; the voice page woke
+only after 4 s). A tab click that turns the page played `page.ogg` 11-77 ms after it (4 of 4), then `mouseover.ogg`
+80-400 ms later with the pointer still on the tab; a click on the lit tab played nothing. So the static read "a switch
+is silent" above is wrong: the `page` sound comes from outside `0x57f34b`.
+
+| Screen | PC on a button's hover | Source | Ours |
+|---|---|---|---|
+| Config | `mouseover` per arrival, as above; sliders on the knob only | this run; row 54 | the same (reader-13); the late `mouseover` after a tab click not built |
+| Menu | none | screens-4, 29341.6 | none |
+| Save, Load | none on a slot | screens-9, 57358.7 | none |
+| Extra | `mouseover` on a button | extra-3 | the same |
+| Yes/no box | `mouseover` | 23194.9 | the same |
+| Comment box | `mouseover` on a button, also at open when the pointer already lies on one | screens-8 | on a hover; at open not built |
+| Backlog | `mouseover` on the close button and the knob | backlog-10 | the same |
 
 ## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
 

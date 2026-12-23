@@ -53,6 +53,9 @@ const NOTICE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(
     </g></svg>";
 
 const CONFIG_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <ui:button id='tab_game_opt' x='51' y='0' width='286' height='68'/>
+    <ui:button id='tab_text_opt' x='348' y='0' width='286' height='68'/>
+    <ui:button id='tab_sound_opt' x='645' y='0' width='286' height='68'/>
     <ui:button id='close_btn' x='944' y='673' width='284' height='47'/>
     </g></svg>";
 
@@ -1173,6 +1176,72 @@ fn the_voice_speaker_takes_no_pointer_and_the_system_se_one_plays_ok() {
     assert!(!screen.checked(&saves::system::System::default(), "playvoice_chk"));
 
     assert_eq!(input(&mut engine, at(1130.0, 410.0)), system(SystemSe::Ok));
+}
+
+/// Config's buttons play `mouseover` on each arrival of the pointer, as the PC's (reader-13 `hover` run): a tab, the lit
+/// one too, again after the pointer left it, and a speaker that takes the pointer; the inert voice speaker stays
+/// silent. A tab's click that turns the page plays `page`, the lit tab's nothing.
+#[test]
+fn configs_buttons_play_mouseover_on_each_arrival_and_a_page_turn_plays_page() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    engine.config = Some(engine::config_screen::ConfigScreen::new(
+        engine::config_screen::Page::Sound,
+    ));
+    steps(&mut engine, 2);
+    let hover = |x: f32, y: f32| {
+        let [x, y] = engine::dialog::to_display([x * 0.8, y * 0.8]);
+        Input::Hover { x, y }
+    };
+    let mouseover = system(SystemSe::Mouseover);
+
+    assert_eq!(
+        input(&mut engine, hover(225.0, 40.0)),
+        mouseover,
+        "game tab"
+    );
+    assert_eq!(
+        input(&mut engine, hover(230.0, 40.0)),
+        vec![],
+        "still on it"
+    );
+    assert_eq!(
+        input(&mut engine, hover(640.0, 150.0)),
+        vec![],
+        "nothing there"
+    );
+    assert_eq!(
+        input(&mut engine, hover(225.0, 40.0)),
+        mouseover,
+        "back on it"
+    );
+    assert_eq!(
+        input(&mut engine, hover(805.0, 40.0)),
+        mouseover,
+        "the lit sound tab"
+    );
+    assert_eq!(
+        input(&mut engine, hover(530.0, 530.0)),
+        vec![],
+        "voice speaker"
+    );
+    assert_eq!(
+        input(&mut engine, hover(142.0, 386.0)),
+        vec![],
+        "bgm track's left end"
+    );
+    assert_eq!(
+        input(&mut engine, hover(1150.0, 295.0)),
+        mouseover,
+        "SE speaker"
+    );
+
+    assert_eq!(
+        input(&mut engine, at(805.0, 40.0)),
+        vec![],
+        "the lit tab's click"
+    );
+    assert_eq!(input(&mut engine, at(520.0, 40.0)), system(SystemSe::Page));
 }
 
 /// The SE speaker (reader-10 and 11 on the PC): each press plays `SeTest`'s effect once, over one still sounding, with no
