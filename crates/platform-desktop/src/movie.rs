@@ -301,7 +301,7 @@ fn taps(pixel: usize, chroma_len: usize) -> [usize; 2] {
 }
 
 /// `yuv.fx`'s matrix: BT.709 coefficients on the samples as stored, with no 16-235 range expansion, chroma centred
-/// at 0.5 (127.5 of 255). Chroma `blue` (U) and `red` (V) come in 1/16 of a level (the bilinear weights' unit). Fixed point in 1/2^20 of a
+/// at 0.5 (127.5 of 255). Chroma `blue` (U) and `red` (V) come in 1/16 of a level, the bilinear weights' unit. Fixed point in 1/2^20 of a
 /// level, with chroma doubled so 127.5 stays whole; the render target rounds to the nearest level.
 fn yuv_to_rgb(y: u8, blue: i32, red: i32) -> [u8; 3] {
     const RED_V: i32 = 51_603; // 1.57481 * 32,768
