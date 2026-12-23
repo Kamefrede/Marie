@@ -1500,6 +1500,47 @@ mod tests {
         assert!(cursor.is_some_and(|quad| (quad.alpha - 1.0).abs() < 1e-6));
     }
 
+    /// `82_d`, `89_f` and `30_d`, which `cg.csv` omits, join their groups' rows: each shows in its tile's viewer once
+    /// seen and is absent before (scoreboard A3).
+    #[test]
+    fn the_omitted_variants_show_in_their_rows_viewer_once_seen() {
+        let gallery = Gallery::new(
+            "other,82_a,82_b,82_c,\nother,30_a,30_b,30_c,,,,,,\nother,89_a,89_b,89_c,89_d,89_e,,,,,\n",
+            "",
+        );
+        assert_eq!(
+            gallery.cgs,
+            [
+                ["82_a", "82_b", "82_c", "82_d"].as_slice(),
+                &["30_a", "30_b", "30_c", "30_d"],
+                &["89_a", "89_b", "89_c", "89_d", "89_e", "89_f"],
+            ]
+        );
+        for (row, (first, omitted)) in [("82_a", "82_d"), ("30_a", "30_d"), ("89_a", "89_f")]
+            .into_iter()
+            .enumerate()
+        {
+            for seen in [false, true] {
+                let mut system = System::default();
+                system.seen.push(first.to_owned());
+                if seen {
+                    system.seen.push(omitted.to_owned());
+                }
+                let mut screen = ExtraScreen::new(PULSE_HALF, &gallery, &system);
+                assert_eq!(
+                    screen.input(0, tile(row)),
+                    (Some(SystemSe::Ok), Some(Command::View))
+                );
+                let variants = screen.viewer.as_ref().map(|viewer| viewer.variants.clone());
+                assert_eq!(
+                    variants.is_some_and(|variants| variants.iter().any(|cg| cg == omitted)),
+                    seen,
+                    "{omitted}"
+                );
+            }
+        }
+    }
+
     /// An unlocked CG tile opens the viewer on its row's first seen variant with `ok`; a click inside the 0.5 s mask
     /// is dropped; a click after it steps with `ok`; a click after the last seen variant closes with `cancel`, as
     /// Circle and the right click do; the cursor stays on its tile (extra-3 unlocked-1 and unlocked-2).

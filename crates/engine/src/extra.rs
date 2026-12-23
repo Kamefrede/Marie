@@ -15,6 +15,9 @@ pub const TITLE_MOVIE: &str = "mv_101";
 /// The second opening, in `data1` but not in `movie.csv`: listed after the CSV's rows and marked at the title once
 /// `g_pro` is set, as the opening beside it (scoreboard A2, the old port's 0e60a001).
 pub const PROLOGUE_MOVIE: &str = "mv_301";
+/// Group variants the 18+ script draws but `cg.csv` omits, each added after its group's row (scoreboard A3,
+/// research/gallery-variants.md Q5).
+pub const OMITTED_VARIANTS: [&str; 3] = ["82_d", "89_f", "30_d"];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Gallery {
@@ -58,13 +61,23 @@ pub fn scene_open(system: &System, label: &str) -> bool {
 }
 
 impl Gallery {
-    /// The gallery from the text of `cg.csv` and `movie.csv`, [`PROLOGUE_MOVIE`] after the movies.
+    /// The gallery from the text of `cg.csv` and `movie.csv`, [`OMITTED_VARIANTS`] after their groups' variants and
+    /// [`PROLOGUE_MOVIE`] after the movies.
     #[must_use]
     pub fn new(cg_csv: &str, movie_csv: &str) -> Self {
-        let cgs = rows(cg_csv)
+        let mut cgs: Vec<Vec<String>> = rows(cg_csv)
             .filter_map(|row| row.split_first().map(|(_, variants)| variants.to_vec()))
             .filter(|variants| !variants.is_empty())
             .collect();
+        for variant in OMITTED_VARIANTS {
+            let group = variant.rsplit_once('_').map(|(group, _)| group);
+            let in_group = |cg: &String| cg.rsplit_once('_').map(|(group, _)| group) == group;
+            if let Some(row) = cgs.iter_mut().find(|row| row.iter().any(in_group))
+                && !row.iter().any(|cg| cg == variant)
+            {
+                row.push(variant.to_owned());
+            }
+        }
         let mut movies: Vec<String> = rows(movie_csv)
             .filter_map(|row| row.into_iter().next())
             .collect();
