@@ -49,7 +49,9 @@ const PATCH_SOURCE: &str =
 enum Archive {
     /// Steam's `data1`-`data3`, numbered.
     Steam(u8),
-    /// Steam's `data4.cn.dat`, or any other archive the Steam key opens.
+    /// Steam's `data4.cn.dat`, its Chinese text.
+    SteamChinese,
+    /// An archive the Steam key opens with a record count no known build has.
     SteamOther,
     /// The 18+ patch's `data4.dat`.
     Patch,
@@ -59,6 +61,9 @@ enum Archive {
 /// Index records per Steam archive. `data3` has two known builds: 6,798 records (58,967,040 B) and 7,525
 /// (84,934,656 B) (`research/pc-data.md`).
 const STEAM_RECORDS: [(u32, u8); 4] = [(82_346, 1), (20_467, 2), (6_798, 3), (7_525, 3)];
+
+/// Index records of Steam's `data4.cn.dat` (102,170,624 B).
+const STEAM_CHINESE_RECORDS: u32 = 2_377;
 
 fn identify(file: &File) -> Archive {
     let mut block = [0; Header::LEN];
@@ -76,6 +81,9 @@ fn identify(file: &File) -> Archive {
     let Some(steam) = records(RotateKey::AMANTES_AMENTES) else {
         return Archive::Unknown;
     };
+    if steam == STEAM_CHINESE_RECORDS {
+        return Archive::SteamChinese;
+    }
     STEAM_RECORDS
         .iter()
         .find(|&&(count, _)| count == steam)
@@ -109,9 +117,9 @@ fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
                     path.display()
                 ));
             }
-            Archive::SteamOther | Archive::Unknown => {
+            Archive::SteamChinese | Archive::SteamOther | Archive::Unknown => {
                 return Err(format!(
-                    "{} is not Steam's {name}, or it is damaged. {STEAM_SOURCE}",
+                    "{} is not a {name} this installer knows, or it is damaged. {STEAM_SOURCE}",
                     path.display()
                 ));
             }
@@ -122,7 +130,7 @@ fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
         .map_err(|error| format!("{} is missing ({error}). {PATCH_SOURCE}", data4.display()))?;
     match identify(&file) {
         Archive::Patch => {}
-        Archive::SteamOther => {
+        Archive::SteamChinese => {
             return Err(format!(
                 "{} is Steam's data4.cn.dat, not the 18+ patch's data4.dat. {PATCH_SOURCE}",
                 data4.display()
@@ -134,7 +142,7 @@ fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
                 data4.display()
             ));
         }
-        Archive::Unknown => {
+        Archive::SteamOther | Archive::Unknown => {
             return Err(format!(
                 "{} is not the 18+ patch's data4.dat, or it is damaged. {PATCH_SOURCE}",
                 data4.display()
@@ -577,9 +585,13 @@ mod tests {
     #[test]
     fn steams_data4_cn_given_as_data4_is_named() {
         let mut archives = whole(6_798);
-        archives[3] = ("data4.dat", STEAM, 12_345);
+        archives[3] = ("data4.dat", STEAM, 2_377);
         let error = inputs("cn-data4", &archives).unwrap_err();
         assert!(error.contains("is Steam's data4.cn.dat"), "{error}");
+        archives[3] = ("data4.dat", STEAM, 12_345);
+        let error = inputs("other-data4", &archives).unwrap_err();
+        assert!(!error.contains("data4.cn.dat"), "{error}");
+        assert!(error.contains("English 18+ patch"), "{error}");
     }
 
     /// An archive is told by its index, not its file name: `data1` copied over `data2` is caught.
