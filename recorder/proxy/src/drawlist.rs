@@ -46,6 +46,13 @@ const GET_RENDER_STATE_SLOT: usize = 58;
 const GET_TEXTURE_SLOT: usize = 64;
 const GET_TEXTURE_STAGE_STATE_SLOT: usize = 66;
 const GET_SAMPLER_STATE_SLOT: usize = 68;
+const RESOURCE_GET_TYPE_SLOT: usize = 10;
+const D3DRTYPE_TEXTURE: u32 = 3;
+/// `IDirect3DTexture9::GetLevelDesc`.
+const TEXTURE_GET_LEVEL_DESC_SLOT: usize = 17;
+/// `D3DRS_ALPHATESTENABLE`, `D3DRS_COLORWRITEENABLE`.
+const ALPHA_TEST_ENABLE: u32 = 15;
+const COLOR_WRITE_ENABLE: u32 = 168;
 const DRAW_PRIMITIVE_SLOT: usize = 81;
 const DRAW_INDEXED_PRIMITIVE_SLOT: usize = 82;
 const DRAW_PRIMITIVE_UP_SLOT: usize = 83;
@@ -117,6 +124,8 @@ type GetRenderTarget = extern "system" fn(*mut c_void, u32, *mut *mut c_void) ->
 type GetContainer = extern "system" fn(*mut c_void, *const [u8; 16], *mut *mut c_void) -> i32;
 /// `D3DSURFACE_DESC`: format, type, usage, pool, multisample type and quality, width, height.
 type GetDesc = extern "system" fn(*mut c_void, *mut [u32; 8]) -> i32;
+type GetType = extern "system" fn(*mut c_void) -> u32;
+type GetLevelDesc = extern "system" fn(*mut c_void, u32, *mut [u32; 8]) -> i32;
 type GetRenderState = extern "system" fn(*mut c_void, u32, *mut u32) -> i32;
 type GetTransform = extern "system" fn(*mut c_void, u32, *mut [f32; 16]) -> i32;
 type GetTextureStageState = extern "system" fn(*mut c_void, u32, u32, *mut u32) -> i32;
@@ -579,7 +588,80 @@ fn page_picture(device: *mut c_void, data: *const u8, stride: u32, count: u32) {
         render_state(device, BLEND_STATES[1]),
         render_state(device, BLEND_STATES[2]),
     ];
-    page::picture(texture, &corners, &matrices, colour, factor, blend);
+    let mut uv = diffuse + if fvf & FVF_DIFFUSE == 0 { 0 } else { 4 };
+    uv += if fvf & FVF_SPECULAR == 0 { 0 } else { 4 };
+    let uvs = if fvf & FVF_TEXCOUNT_MASK == 0 {
+        Vec::new()
+    } else {
+        (0..shown)
+            .map(|index| {
+                let vertex = data.wrapping_add(index * stride + uv);
+                // SAFETY: as above; texture set 0's two floats follow the colours.
+                core::array::from_fn(|axis| unsafe {
+                    vertex.add(axis * 4).cast::<f32>().read_unaligned()
+                })
+            })
+            .collect()
+    };
+    let size = (texture != 0).then(|| texture_size(device)).flatten();
+    // SAFETY: slot 68 is `GetSamplerState(this, sampler, type, DWORD*)`.
+    let get_sampler = unsafe { method::<GetSamplerState>(device, GET_SAMPLER_STATE_SLOT) };
+    let sampling = SAMPLER_STATES.map(|state| {
+        let mut value = u32::MAX;
+        get_sampler(device, 0, state, &raw mut value);
+        value
+    });
+    let states = [BLEND_STATES[3], ALPHA_TEST_ENABLE, COLOR_WRITE_ENABLE]
+        .map(|state| render_state(device, state));
+    let look = page::Look {
+        target: target_texture(device),
+        uvs,
+        size,
+        sampling,
+        states,
+    };
+    page::picture(texture, &corners, &matrices, colour, factor, blend, &look);
+}
+
+/// The texture render target 0 is a level of, 0 for the back buffer.
+fn target_texture(device: *mut c_void) -> usize {
+    // SAFETY: slot 38 is `GetRenderTarget(this, index, IDirect3DSurface9**)`.
+    let get = unsafe { method::<GetRenderTarget>(device, GET_RENDER_TARGET_SLOT) };
+    let mut target = core::ptr::null_mut();
+    if get(device, 0, &raw mut target) < 0 || target.is_null() {
+        return 0;
+    }
+    // SAFETY: a live `IDirect3DSurface9`; slot 11 is `GetContainer(this, REFIID, void**)`.
+    let get_container = unsafe { method::<GetContainer>(target, SURFACE_GET_CONTAINER_SLOT) };
+    let texture = interface_address(|out| get_container(target, &raw const IID_TEXTURE, out));
+    // SAFETY: GetRenderTarget's own reference; Release is slot 2.
+    let release = unsafe { method::<Release>(target, RELEASE_SLOT) };
+    release(target);
+    texture
+}
+
+/// Stage 0's texture's level 0 width and height.
+fn texture_size(device: *mut c_void) -> Option<[u32; 2]> {
+    // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
+    let get_texture = unsafe { method::<GetTexture>(device, GET_TEXTURE_SLOT) };
+    let mut texture = core::ptr::null_mut();
+    if get_texture(device, 0, &raw mut texture) < 0 || texture.is_null() {
+        return None;
+    }
+    let mut desc = [0; 8];
+    // SAFETY: slot 10 of every `IDirect3DResource9` is `GetType(this)`.
+    let get_type = unsafe { method::<GetType>(texture, RESOURCE_GET_TYPE_SLOT) };
+    let described = get_type(texture) == D3DRTYPE_TEXTURE && {
+        // SAFETY: an `IDirect3DTexture9`; slot 17 is `GetLevelDesc(this, level, D3DSURFACE_DESC*)`.
+        let get_level_desc =
+            unsafe { method::<GetLevelDesc>(texture, TEXTURE_GET_LEVEL_DESC_SLOT) };
+        get_level_desc(texture, 0, &raw mut desc) >= 0
+    };
+    // SAFETY: `GetTexture`'s own reference; every COM vtable has Release at slot 2.
+    let release = unsafe { method::<Release>(texture, RELEASE_SLOT) };
+    release(texture);
+    let [.., width, height] = desc;
+    described.then_some([width, height])
 }
 
 /// Logs one draw call `kind` with its call site and the device state it draws with.

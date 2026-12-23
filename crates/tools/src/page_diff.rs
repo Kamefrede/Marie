@@ -42,7 +42,16 @@ struct Picture {
     blend: [i64; 2],
     /// The vertex RGB, `rrggbb`; `None` in records before moving-9.
     tint: Option<String>,
+    /// From moving-10 on, `None` before and where a side does not know it: the texture part shown in texels to
+    /// 1/256, the turn and mirror (0 upright), stage 0's sampling and the blend op, alpha test and colour write.
+    uv: Option<[i64; 4]>,
+    turn: Option<i64>,
+    sampling: Option<[i64; 3]>,
+    states: Option<[i64; 3]>,
 }
+
+/// One line of glyphs: its rects' hash, its box and its glyph count.
+type GlyphLine = (String, [f64; 4], i64);
 
 #[derive(Debug, Clone, PartialEq)]
 struct Page {
@@ -59,6 +68,11 @@ struct Page {
     glyph_colours: Option<BTreeMap<String, i64>>,
     /// The display clear's ARGB; `None` in records before moving-9 and where no clear ran.
     clear: Option<String>,
+    /// `None` in records before moving-10.
+    glyph_lines: Option<Vec<GlyphLine>>,
+    /// Each capture target drawn into: its draw count and their box. Ours counts tiles where the PC draws one quad
+    /// per picture, so only the targets and their boxes compare. `None` before moving-10.
+    captures: Option<Vec<[i64; 5]>>,
     /// The PC's record marks the frame after it folded differently: a fade or pan was running under the page.
     moving: bool,
 }
@@ -103,7 +117,34 @@ fn picture(value: &Value) -> Option<Picture> {
         factor: number(6)?,
         blend: [number(7)?, number(8)?],
         tint: list.get(9).and_then(Value::as_str).map(str::to_owned),
+        uv: numbers(list.get(10)),
+        turn: list.get(11).and_then(Value::as_i64),
+        sampling: numbers(list.get(12)),
+        states: numbers(list.get(13)),
     })
+}
+
+fn numbers<const N: usize>(value: Option<&Value>) -> Option<[i64; N]> {
+    let list: Vec<i64> = value?
+        .as_array()?
+        .iter()
+        .map(Value::as_i64)
+        .collect::<Option<_>>()?;
+    list.try_into().ok()
+}
+
+fn glyph_line(value: &Value) -> Option<GlyphLine> {
+    let list = value.as_array()?;
+    let edges: Vec<f64> = list
+        .get(1..5)?
+        .iter()
+        .map(Value::as_f64)
+        .collect::<Option<_>>()?;
+    Some((
+        list.first()?.as_str()?.to_owned(),
+        edges.try_into().ok()?,
+        list.get(5)?.as_i64()?,
+    ))
 }
 
 fn page(event: &Value, ordinal: usize) -> Option<Page> {
@@ -138,6 +179,12 @@ fn page(event: &Value, ordinal: usize) -> Option<Page> {
                 .collect()
         }),
         clear: event["clear"].as_str().map(str::to_owned),
+        captures: event["captures"]
+            .as_array()
+            .and_then(|targets| targets.iter().map(|target| numbers(Some(target))).collect()),
+        glyph_lines: event["glyph_lines"]
+            .as_array()
+            .and_then(|lines| lines.iter().map(glyph_line).collect()),
         moving: event["moving"] == true,
     })
 }
@@ -188,6 +235,22 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
             if a.tint.is_some() && b.tint.is_some() && a.tint != b.tint {
                 found("picture tint");
             }
+            let uv_apart = match (a.uv, b.uv) {
+                (Some(a), Some(b)) => a.iter().zip(&b).any(|(x, y)| (x - y).abs() > PIXEL),
+                _ => false,
+            };
+            if uv_apart {
+                found("picture texture part");
+            }
+            if a.turn.is_some() && b.turn.is_some() && a.turn != b.turn {
+                found("picture turn");
+            }
+            if a.sampling.is_some() && b.sampling.is_some() && a.sampling != b.sampling {
+                found("picture sampling");
+            }
+            if a.states.is_some() && b.states.is_some() && a.states != b.states {
+                found("picture states");
+            }
         }
     }
     if reordered(pc, ours) {
@@ -195,6 +258,18 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
     }
     if pc.clear.is_some() && ours.clear.is_some() && pc.clear != ours.clear {
         found("clear colour");
+    }
+    if let (Some(a), Some(b)) = (&pc.captures, &ours.captures) {
+        if a.len() != b.len() {
+            found("capture count");
+        } else if a.iter().zip(b).any(|(a, b)| {
+            a[1..]
+                .iter()
+                .zip(&b[1..])
+                .any(|(x, y)| (x - y).abs() > PIXEL)
+        }) {
+            found("capture place");
+        }
     }
     if pc.glyphs.is_none() || ours.glyphs.is_none() {
         return;
@@ -212,12 +287,27 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
     if pc.glyphs == ours.glyphs && !boxes_apart && pc.glyph_hash != ours.glyph_hash {
         found("glyph rects");
     }
+    if let (Some(a), Some(b)) = (&pc.glyph_lines, &ours.glyph_lines)
+        && pc.glyphs == ours.glyphs
+        && !boxes_apart
+        && lines_apart(a, b)
+    {
+        found("glyph line");
+    }
     if pc.glyph_colours.is_some()
         && ours.glyph_colours.is_some()
         && pc.glyph_colours != ours.glyph_colours
     {
         found("glyph colours");
     }
+}
+
+/// Lines of the same count whose rects differ, or whose boxes sit over a pixel apart; or a different count of lines.
+fn lines_apart(pc: &[GlyphLine], ours: &[GlyphLine]) -> bool {
+    pc.len() != ours.len()
+        || pc.iter().zip(ours).any(|(a, b)| {
+            a.0 != b.0 || a.2 != b.2 || a.1.iter().zip(&b.1).any(|(x, y)| (x - y).abs() > 1.0)
+        })
 }
 
 /// Two pictures both pages draw, overlapping, in the other order. A picture is keyed by its file, its top-left to
@@ -491,5 +581,44 @@ mod tests {
         assert!(report(&pc, &ours).contains("pages with a finding: 0"));
         let short = parse(&black("0,0,327680,100000"));
         assert!(report(&pc, &short).contains("picture place or size\t1"));
+    }
+
+    #[test]
+    fn texture_part_turn_sampling_states_glyph_lines_and_captures_are_judged() {
+        let new = PAGE
+            .replace(
+                "255,5,6]",
+                r#"255,5,6,"ffffff",[0,0,2560,1280],0,[2,2,0],[1,0,15]]"#,
+            )
+            .replace(
+                r#""glyph_hash":"0""#,
+                r#""glyph_hash":"0","glyph_lines":[["a",10,20,50,41,2]],"captures":[[1,0,0,512,512]]"#,
+            );
+        let pc = parse(&new);
+        assert!(report(&pc, &parse(&new)).contains("pages with a finding: 0"));
+        assert!(report(&pc, &parse(PAGE)).contains("pages with a finding: 0"));
+        let unknown = new
+            .replace("[2,2,0]", "null")
+            .replace("[0,0,2560,1280]", "null");
+        assert!(report(&pc, &parse(&unknown)).contains("pages with a finding: 0"));
+        let ours = new
+            .replace("[0,0,2560,1280],0,", "[0,0,2560,768],2,")
+            .replace("[2,2,0]", "[1,1,0]")
+            .replace("[1,0,15]", "[1,1,15]")
+            .replace(r#"["a",10"#, r#"["b",10"#)
+            .replace("[[1,0,0,512,512]]", "[[4,0,0,1024,512]]");
+        let found = report(&pc, &parse(&ours));
+        let more = new.replace("[[1,0,0,512,512]]", "[[1,0,0,512,512],[1,0,0,1,1]]");
+        assert!(report(&pc, &parse(&more)).contains("capture count\t1"));
+        for kind in [
+            "picture texture part",
+            "picture turn",
+            "picture sampling",
+            "picture states",
+            "glyph line",
+            "capture place",
+        ] {
+            assert!(found.contains(&format!("{kind}\t1")), "{kind}: {found}");
+        }
     }
 }

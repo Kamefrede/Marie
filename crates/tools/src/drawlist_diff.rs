@@ -114,6 +114,8 @@ struct Quad {
     corners: Option<[[f64; 2]; 4]>,
     /// A marie picture tile's place in its picture.
     cell: Option<Cell>,
+    /// The picture's part shown, left, top, right, bottom in its texels: a tile's cell, a joined picture's whole.
+    texels: Option<[f64; 4]>,
     /// A masked scene change's draw: its mask and sweep.
     mask: Option<MaskSweep>,
 }
@@ -1323,6 +1325,7 @@ fn pc_quad<'a>(
             filter: None,
             corners: None,
             cell: None,
+            texels: None,
             mask: None,
         });
     }
@@ -1345,6 +1348,7 @@ fn pc_quad<'a>(
             filter: None,
             corners: placed.and_then(|(_, corners)| corners),
             cell: None,
+            texels: None,
             mask: None,
         });
     }
@@ -1368,6 +1372,7 @@ fn pc_quad<'a>(
         filter: None,
         corners: vertices.and_then(|vertices| vertices.corners),
         cell: None,
+        texels: None,
         mask: None,
     })
 }
@@ -1437,6 +1442,7 @@ fn crossfade(
                 filter: None,
                 corners: None,
                 cell: None,
+                texels: None,
                 mask: None,
             })
         }
@@ -1488,6 +1494,7 @@ fn marie_frames(events: impl IntoIterator<Item = Value>) -> Vec<Frame> {
                 filter: None,
                 corners: None,
                 cell: None,
+                texels: None,
                 mask: None,
             }),
             Some("dl_frame") => {
@@ -1561,6 +1568,7 @@ fn marie_frames(events: impl IntoIterator<Item = Value>) -> Vec<Frame> {
                         filter: marie_filter(&quad["program"]),
                         corners,
                         cell: marie_cell(quad),
+                        texels: marie_cell(quad).map(|cell| cell.texels.map(f64::from)),
                         mask,
                     });
                 }
@@ -1641,6 +1649,10 @@ pub struct PagePicture {
     pub fill: u32,
     /// Enable, source, destination, operation, as D3D9 render states.
     pub blend: [i64; 4],
+    /// The texture part shown in the picture's texels, where marie's list names the picture's grid.
+    pub texels: Option<[f64; 4]>,
+    /// The texture's top-left, bottom-left, top-right and bottom-right corners on screen.
+    pub corners: Option<[[f64; 2]; 4]>,
 }
 
 /// The quads of the last frame in `events`, one frame's `dl_clear`, `dl_quad` and `dl_frame` lines.
@@ -1673,6 +1685,8 @@ pub fn page_quads(events: Vec<Value>) -> PageQuads {
                     dest,
                     fill: quad.fill.unwrap_or(u32::MAX),
                     blend: quad.blend.unwrap_or_default(),
+                    texels: quad.texels,
+                    corners: quad.corners,
                 });
             }
             // The PC draws a colour as a quad with no texture, which its record names `colour:rrggbb`.
@@ -1683,6 +1697,8 @@ pub fn page_quads(events: Vec<Value>) -> PageQuads {
                     dest,
                     fill,
                     blend: quad.blend.unwrap_or_default(),
+                    texels: None,
+                    corners: None,
                 });
             }
             kind => *page.left_out.entry(kind_name(kind)).or_default() += 1,
@@ -1707,6 +1723,7 @@ fn marie_quad(quad: &Value) -> Quad {
         filter: marie_filter(&quad["program"]),
         corners,
         cell: marie_cell(quad),
+        texels: marie_cell(quad).map(|cell| cell.texels.map(f64::from)),
         mask: None,
     }
 }
@@ -2053,11 +2070,16 @@ fn merge_tiles(frame: &mut Frame) {
             if !missing.is_empty() && !frame.missing.iter().any(|(known, _)| *known == file) {
                 frame.missing.push((file.clone(), missing));
             }
+            let whole = run[0]
+                .cell
+                .as_ref()
+                .map(|cell| [0.0, 0.0, f64::from(cell.size[0]), f64::from(cell.size[1])]);
             out.push(Quad {
                 dest: Some(bounds(corners)),
                 texture: Some(file),
                 corners: Some(corners),
                 cell: None,
+                texels: whole,
                 mask: None,
                 ..run.swap_remove(0)
             });
@@ -5553,6 +5575,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            texels: None,
             mask: None,
         };
         assert_eq!(
@@ -5576,6 +5599,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            texels: None,
             mask: None,
         };
         let pc = quad(-8.906_25);
@@ -5603,6 +5627,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            texels: None,
             mask: None,
         };
         let pc = quad([0.0, -120.0, 1280.0, 840.0]);
@@ -5949,6 +5974,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            texels: None,
             mask: None,
         }
     }
@@ -6128,6 +6154,7 @@ mod tests {
             filter: None,
             corners: None,
             cell: None,
+            texels: None,
             mask: None,
         }
     }

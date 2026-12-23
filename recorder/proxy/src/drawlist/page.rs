@@ -2,7 +2,9 @@
 //! that a whole route's 30,000 pages fit in a few MB. Each picture quad (`Sprite3D` textured draw outside the glyph
 //! path) is its file's FNV-1a hash ([`name_hash`]), its projected rect in 1280x720 px to 1/256 px, its vertex alpha, its
 //! blend and its vertex RGB; the glyphs are a count, their box (window units, as `dl_quad.dest`), a hash of every
-//! glyph's rect and a count per fill and edge ARGB pair; `clear` is the frame clear's ARGB (moving-9).
+//! glyph's rect and a count per fill and edge ARGB pair; `clear` is the frame clear's ARGB (moving-9). From moving-10
+//! each picture adds its texture part, turn, sampling and states, the page its glyph lines and its captures
+//! (research/drawlist.md section 8).
 //!
 //! A page is `moving` when the frame after it folds differently: a `<layer>` pan or an animated picture that skip does
 //! not end at once. A second page call before that frame leaves `moving` null; a page call followed by another before
@@ -37,6 +39,58 @@ pub struct Picture {
     pub blend: [u32; 2],
     /// The first vertex's diffuse RGB, white without one.
     pub tint: u32,
+    /// The texture part shown, left, top, right, bottom in its level 0's texels to 1/256; `None` without a texture.
+    pub uv: Option<[i64; 4]>,
+    /// The picture's turn and mirror ([`turn`]).
+    pub turn: u8,
+    /// Stage 0's `D3DSAMP_MAGFILTER`, `MINFILTER`, `MIPFILTER`.
+    pub sampling: [u32; 3],
+    /// `D3DRS_BLENDOP`, `D3DRS_ALPHATESTENABLE`, `D3DRS_COLORWRITEENABLE`.
+    pub states: [u32; 3],
+}
+
+/// One line of glyphs: a new line starts at a glyph wholly below or above the line so far.
+#[derive(Clone, PartialEq)]
+pub struct GlyphLine {
+    pub hash: u64,
+    pub rect: [f32; 4],
+    pub glyphs: u32,
+}
+
+/// How a picture sits on screen from its vertices' places and UVs: 4 when the texture's `u` runs up or down the
+/// screen (a quarter turn), plus 2 when the screen's `x` runs against the texture, plus 1 when its `y` does. Upright
+/// is 0, a horizontal mirror 2, a half turn 3. A quad with fewer than four distinct UV corners is 0.
+#[must_use]
+pub fn turn(placed: &[([f64; 2], [f64; 2])]) -> u8 {
+    let middle = [0, 1].map(|axis| {
+        let (low, high) = placed
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(low, high), (_, uv)| {
+                (low.min(uv[axis]), high.max(uv[axis]))
+            });
+        f64::midpoint(low, high)
+    });
+    let corner = |right: bool, bottom: bool| {
+        placed.iter().find_map(|(at, uv)| {
+            (((uv[0] > middle[0]) == right) && ((uv[1] > middle[1]) == bottom)).then_some(*at)
+        })
+    };
+    let (Some(top_left), Some(bottom_left), Some(top_right)) = (
+        corner(false, false),
+        corner(false, true),
+        corner(true, false),
+    ) else {
+        return 0;
+    };
+    let across = [top_right[0] - top_left[0], top_right[1] - top_left[1]];
+    let down = [bottom_left[0] - top_left[0], bottom_left[1] - top_left[1]];
+    let quarter = across[0].abs() < across[1].abs();
+    let (x_against, y_against) = if quarter {
+        (down[0] < 0.0, across[1] < 0.0)
+    } else {
+        (across[0] < 0.0, down[1] < 0.0)
+    };
+    u8::from(quarter) * 4 + u8::from(x_against) * 2 + u8::from(y_against)
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -46,13 +100,34 @@ pub struct Fold {
     /// Left, top, right, bottom of every glyph rect.
     pub glyph_box: Option<[f32; 4]>,
     pub glyph_hash: u64,
+    pub glyph_lines: Vec<GlyphLine>,
     /// Each glyph's fill and edge ARGB pair, with its count.
     pub glyph_colours: BTreeMap<(u32, u32), u32>,
     /// The frame clear's (`0x517106`) ARGB.
     pub clear: Option<u32>,
+    /// Each render-target texture drawn into (a capture), in first-draw order: its draw count and their box.
+    pub captures: Vec<(usize, u32, [i64; 4])>,
 }
 
 impl Fold {
+    fn capture(&mut self, target: usize, rect: [i64; 4]) {
+        let Some((_, draws, held)) = self
+            .captures
+            .iter_mut()
+            .find(|(known, ..)| *known == target)
+        else {
+            self.captures.push((target, 1, rect));
+            return;
+        };
+        *draws += 1;
+        *held = [
+            held[0].min(rect[0]),
+            held[1].min(rect[1]),
+            held[2].max(rect[2]),
+            held[3].max(rect[3]),
+        ];
+    }
+
     /// A glyph quad with no width is left out: the PC draws a 0x1 px quad for each blank glyph, and nothing shows.
     pub fn glyph(&mut self, dest: [f32; 4], fill: u32, edge: u32) {
         if dest[2] <= dest[0] {
@@ -70,6 +145,27 @@ impl Fold {
         }));
         let bytes: Vec<u8> = dest.iter().flat_map(|value| value.to_le_bytes()).collect();
         self.glyph_hash = fnv(self.glyph_hash ^ FNV_OFFSET, &bytes);
+        let same_line = self
+            .glyph_lines
+            .last()
+            .is_some_and(|line| dest[1] < line.rect[3] && dest[3] > line.rect[1]);
+        if !same_line {
+            self.glyph_lines.push(GlyphLine {
+                hash: 0,
+                rect: dest,
+                glyphs: 0,
+            });
+        }
+        if let Some(line) = self.glyph_lines.last_mut() {
+            line.hash = fnv(line.hash ^ FNV_OFFSET, &bytes);
+            line.rect = [
+                line.rect[0].min(dest[0]),
+                line.rect[1].min(dest[1]),
+                line.rect[2].max(dest[2]),
+                line.rect[3].max(dest[3]),
+            ];
+            line.glyphs += 1;
+        }
     }
 
     pub fn json(&self) -> String {
@@ -78,14 +174,21 @@ impl Fold {
             .iter()
             .map(|picture| {
                 let [left, top, right, bottom] = picture.rect;
+                let uv = picture.uv.map_or_else(
+                    || "null".to_owned(),
+                    |[left, top, right, bottom]| format!("[{left},{top},{right},{bottom}]"),
+                );
+                let [mag, min, mip] = picture.sampling;
+                let [op, test, write] = picture.states;
                 format!(
-                    "[\"{:016x}\",{left},{top},{right},{bottom},{},{},{},{},\"{:06x}\"]",
+                    "[\"{:016x}\",{left},{top},{right},{bottom},{},{},{},{},\"{:06x}\",{uv},{},[{mag},{min},{mip}],[{op},{test},{write}]]",
                     picture.file,
                     picture.alpha,
                     picture.factor,
                     picture.blend[0],
                     picture.blend[1],
-                    picture.tint
+                    picture.tint,
+                    picture.turn
                 )
             })
             .collect();
@@ -101,16 +204,37 @@ impl Fold {
         let clear = self
             .clear
             .map_or_else(|| "null".to_owned(), |colour| format!("\"{colour:08x}\""));
+        let glyph_lines: Vec<String> = self
+            .glyph_lines
+            .iter()
+            .map(|line| {
+                let [left, top, right, bottom] = line.rect;
+                format!(
+                    "[\"{:016x}\",{left},{top},{right},{bottom},{}]",
+                    line.hash, line.glyphs
+                )
+            })
+            .collect();
+        let captures: Vec<String> = self
+            .captures
+            .iter()
+            .map(|(_, draws, [left, top, right, bottom])| {
+                format!("[{draws},{left},{top},{right},{bottom}]")
+            })
+            .collect();
         format!(
-            "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{:016x}\",\"glyph_colours\":{{{}}},\"clear\":{clear}",
+            "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{:016x}\",\"glyph_colours\":{{{}}},\"clear\":{clear},\"glyph_lines\":[{}],\"captures\":[{}]",
             pictures.join(","),
             self.glyphs,
             self.glyph_hash,
             glyph_colours.join(","),
+            glyph_lines.join(","),
+            captures.join(","),
         )
     }
 
-    /// `moving` weighs what moved before moving-9 added the colours and the clear, so a glyph's reveal fade under a
+    /// `moving` weighs what moved before moving-9 added the colours and the clear (and moving-10 the texture part, turn,
+    /// sampling and states), so a glyph's reveal fade under a
     /// still page leaves it still, as the records before it.
     fn moved(&self, after: &Self) -> bool {
         let tintless = |fold: &Self| -> Vec<Picture> {
@@ -118,6 +242,10 @@ impl Fold {
                 .iter()
                 .map(|picture| Picture {
                     tint: 0,
+                    uv: None,
+                    turn: 0,
+                    sampling: [0; 3],
+                    states: [0; 3],
                     ..picture.clone()
                 })
                 .collect()
@@ -226,11 +354,17 @@ pub fn picture(
     colour: u32,
     factor: u8,
     blend: [u32; 2],
+    look: &Look,
 ) {
     let [alpha, ..] = colour.to_be_bytes();
     let mut rect = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
-    for &[x, y, z] in corners {
+    let mut placed = Vec::with_capacity(corners.len());
+    for (index, &[x, y, z]) in corners.iter().enumerate() {
         let (x, y) = project(matrices, x, y, z);
+        if let Some(&[u, v]) = look.uvs.get(index) {
+            #[allow(clippy::cast_precision_loss, reason = "subpixels of a 1280x720 screen")]
+            placed.push(([x as f64, y as f64], [f64::from(u), f64::from(v)]));
+        }
         rect = [
             rect[0].min(x),
             rect[1].min(y),
@@ -239,6 +373,10 @@ pub fn picture(
         ];
     }
     with_state(|state| {
+        if look.target != 0 {
+            state.frame.capture(look.target, rect);
+            return;
+        }
         let file = if texture == 0 {
             name_hash(&format!("colour:{:06x}", colour & 0x00ff_ffff))
         } else {
@@ -251,8 +389,43 @@ pub fn picture(
             factor,
             blend,
             tint: colour & 0x00ff_ffff,
+            uv: texel_box(&look.uvs, look.size),
+            turn: turn(&placed),
+            sampling: look.sampling,
+            states: look.states,
         });
     });
+}
+
+/// What a picture draw shows of its texture and how, beside its place.
+pub struct Look {
+    /// The texture the draw renders into, 0 for the back buffer.
+    pub target: usize,
+    /// Each corner's UV, in `corners`' order; empty without texture coordinates.
+    pub uvs: Vec<[f32; 2]>,
+    /// Stage 0's texture level 0 width and height; `None` without a texture.
+    pub size: Option<[u32; 2]>,
+    pub sampling: [u32; 3],
+    pub states: [u32; 3],
+}
+
+fn texel_box(uvs: &[[f32; 2]], size: Option<[u32; 2]>) -> Option<[i64; 4]> {
+    let size = size?;
+    if uvs.is_empty() {
+        return None;
+    }
+    let edge = |axis: usize, pick: fn(f64, f64) -> f64, start: f64| {
+        let uv = uvs.iter().map(|uv| f64::from(uv[axis])).fold(start, pick);
+        #[allow(clippy::cast_possible_truncation, reason = "texels times 256")]
+        let snapped = (uv * f64::from(size[axis]) * SUBPIXEL).round() as i64;
+        snapped
+    };
+    Some([
+        edge(0, f64::min, f64::MAX),
+        edge(1, f64::min, f64::MAX),
+        edge(0, f64::max, f64::MIN),
+        edge(1, f64::max, f64::MIN),
+    ])
 }
 
 /// An engine log line: a label's start names the pages after it.
@@ -390,12 +563,87 @@ mod tests {
         after.glyph([10.0, 20.0, 30.0, 40.0], 0xff00_0000, 0xffff_ffff);
         after.clear = Some(0xff00_0000);
         assert!(!shown.moved(&after));
-        assert!(
-            after
-                .json()
-                .ends_with("\"glyph_colours\":{\"ff000000/ffffffff\":1},\"clear\":\"ff000000\"")
-        );
+        assert!(after.json().ends_with(&format!(
+            "\"glyph_colours\":{{\"ff000000/ffffffff\":1}},\"clear\":\"ff000000\",\"glyph_lines\":[[\"{:016x}\",10,20,30,40,1]],\"captures\":[]",
+            after.glyph_hash
+        )));
         after.glyph([30.0, 20.0, 50.0, 41.0], 0xff00_0000, 0xffff_ffff);
         assert!(shown.moved(&after));
+    }
+
+    #[test]
+    fn a_picture_keeps_its_texture_part_turn_sampling_and_states() {
+        let upright = [
+            ([0.0, 0.0], [0.0, 0.0]),
+            ([0.0, 10.0], [0.0, 1.0]),
+            ([20.0, 0.0], [1.0, 0.0]),
+            ([20.0, 10.0], [1.0, 1.0]),
+        ];
+        assert_eq!(turn(&upright), 0);
+        let mirrored = upright.map(|([x, y], uv)| ([20.0 - x, y], uv));
+        assert_eq!(turn(&mirrored), 2);
+        let half = upright.map(|([x, y], uv)| ([20.0 - x, 10.0 - y], uv));
+        assert_eq!(turn(&half), 3);
+        let quarter = upright.map(|([x, y], uv)| ([10.0 - y, x], uv));
+        assert_eq!(turn(&quarter), 4 + 2);
+        assert_eq!(
+            texel_box(&[[0.0, 0.0], [0.5, 0.25]], Some([64, 32])),
+            Some([0, 0, 32 * 256, 8 * 256])
+        );
+        assert_eq!(texel_box(&[[0.0, 0.0]], None), None);
+        let picture = Picture {
+            file: 1,
+            rect: [0, 0, 2, 2],
+            alpha: 255,
+            factor: 255,
+            blend: [5, 6],
+            tint: 0xff_ffff,
+            uv: Some([0, 0, 512, 256]),
+            turn: 2,
+            sampling: [2, 2, 0],
+            states: [1, 0, 15],
+        };
+        let mut fold = Fold::default();
+        fold.pictures.push(picture);
+        assert!(fold.json().contains(
+            "[\"0000000000000001\",0,0,2,2,255,255,5,6,\"ffffff\",[0,0,512,256],2,[2,2,0],[1,0,15]]"
+        ));
+        let mut turned = fold.clone();
+        turned.pictures[0].turn = 0;
+        assert!(
+            !fold.moved(&turned),
+            "moving weighs the fields before moving-9"
+        );
+    }
+
+    #[test]
+    fn glyphs_fold_into_lines_with_a_hash_and_a_box_each() {
+        let mut fold = Fold::default();
+        fold.glyph([10.0, 20.0, 30.0, 40.0], 0xff00_0000, 0);
+        fold.glyph([30.0, 21.0, 50.0, 41.0], 0xff00_0000, 0);
+        fold.glyph([10.0, 45.0, 30.0, 65.0], 0xff00_0000, 0);
+        assert_eq!(fold.glyph_lines.len(), 2);
+        assert_eq!(fold.glyph_lines[0].rect, [10.0, 20.0, 50.0, 41.0]);
+        assert_eq!(fold.glyph_lines[0].glyphs, 2);
+        let mut alone = Fold::default();
+        alone.glyph([10.0, 45.0, 30.0, 65.0], 0xff00_0000, 0);
+        assert_eq!(fold.glyph_lines[1].hash, alone.glyph_lines[0].hash);
+        assert!(fold.json().ends_with(&format!(
+            "\"glyph_lines\":[[\"{:016x}\",10,20,50,41,2],[\"{:016x}\",10,45,30,65,1]],\"captures\":[]",
+            fold.glyph_lines[0].hash, alone.glyph_lines[0].hash
+        )));
+    }
+
+    #[test]
+    fn draws_into_a_capture_count_apart_from_the_pictures() {
+        let mut fold = Fold::default();
+        fold.capture(7, [0, 0, 10, 10]);
+        fold.capture(9, [5, 5, 6, 6]);
+        fold.capture(7, [20, 0, 30, 5]);
+        assert!(fold.pictures.is_empty());
+        assert!(
+            fold.json()
+                .ends_with("\"captures\":[[2,0,0,30,10],[1,5,5,6,6]]")
+        );
     }
 }

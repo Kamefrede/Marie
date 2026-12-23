@@ -371,7 +371,7 @@ Lines the diff prints that are true differences, kept in the diff on purpose:
   An f32 emulation of `scene::text::reveal_alpha`'s end clamp never leaves the last record below 1.0 at progress 1,
   so the PC's cause is still open (its alpha path `0x62e2cd`-`0x62e35e`).
 
-### 8. What a page record does not hold (moving-9)
+### 8. What a page record holds and does not (moving-9, moving-10)
 
 A `page` record (recorder `drawlist/page.rs`, ours `tools page-fold`) holds per picture its file, box, vertex alpha,
 texture factor and blend, and per page the glyph count, box and an order-sensitive hash of the glyph rects. Not held:
@@ -386,3 +386,13 @@ texture factor and blend, and per page the glyph count, box and an order-sensiti
 - Glyph fill, edge colour and edge width, glyph alpha: no record holds them. A text colour or a half-faded page passes.
 - Clear colour: the PC's `Clear` is not in the record; ours counts clear quads in `left_out` only.
 - Order across kinds: glyphs are counted apart from the picture list, so a picture drawn over the text passes.
+
+Added since (moving-9, moving-10; `tools page-diff` judges each where both sides hold it, older records still read):
+the vertex RGB (field 10), glyph fill and edge counts, the clear; and from moving-10 per picture the texture part in
+the picture's texels to 1/256 (field 11; ours only where its list names the picture grid, a DZI picture), the turn
+(field 12: 4 a quarter turn, +2 screen `x` against the texture, +1 `y`), stage 0's mag, min and mip filter (field 13,
+the PC only: ours' sampling is the backend's, not in the list) and the blend op, alpha test and colour write (field
+14; ours 0 and 15 by construction); per page `glyph_lines` (per line, a new one at a glyph wholly above or below the
+line so far: its rects' hash, box and count) and `captures` (per render-target texture drawn into, in first-draw
+order: draw count and box; the PC's draws there no longer count as page pictures). Draw counts differ by unit (ours
+tiles), so only the targets and boxes compare. Still not held: the scissor, the glyph face, the order across kinds.
