@@ -36,6 +36,15 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
   fills are layout templates in `<defs>` that no `<use>` draws. The 2 rects with no `fill` are `clipPath` shapes.
   The 6 `yellow`/`blue` ones (ours reads neither) are list highlights at opacity 0.5 in a group at 0.5, on
   `config/file` and `extra/movie`, screens ours does not build yet.
+- A story SVG's clock on the PC falls behind wall time when its frames run long (moving-3, l-061 run, `r_3_3_u`
+  4529.0-4532.0). The `<layer>` at 58,813 ms of wall time shows a story SVG that fades in 8 `<use>`s, 33.3 ms
+  apart, over 0.267 s (`begin='0'`). The PC's records show use 3 (`00ab84`) first at 59,104 ms, use 5 (`5c391c`) at
+  59,278 ms without use 6 (`941762`), and uses 6 and 7 at 59,518 ms. Wall time from one start cannot give these:
+  use 3 needs a start before 59,037 ms, and uses 5 and 6 need one after 59,111 ms. Its frames there ran 46-110 ms;
+  a clock that moves at most about one frame's time per frame fits. The exe's rule is unread. Ours steps its clock
+  33.3 ms a frame at a steady 30 fps, so it shows the uses 33-267 ms before the PC's slow frames do. That is 14 of
+  moving-2's 16 early findings (`r_2_2_i` 2501.0 and 2831.0 carry the same SVG's hashes). The PC's lag is a slow
+  frame on the Wine host, not a rule ours misses, so ours is unchanged.
 
 ## What Marie does (slice 3)
 
