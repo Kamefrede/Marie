@@ -48,6 +48,9 @@ pub struct MessageWindow {
     fade: Fade,
     /// The frame art's opacity once shown, Config's `MessageOpacity` over 100.
     opacity: f32,
+    /// Config's `EnableShowAnimation`: off, a show or hide lands at once, as under skip (`0x661df0` and its hide take
+    /// the same branch for `0x629650` 0 as for `0x5096f0` set).
+    pub animated: bool,
     /// The close button, over or not since when.
     close: Buttons<()>,
 }
@@ -62,6 +65,7 @@ impl Default for MessageWindow {
             faded: Vec::new(),
             fade: Fade::default(),
             opacity: OPACITY,
+            animated: true,
             close: Buttons::new([()], None, 0),
         }
     }
@@ -135,7 +139,7 @@ impl MessageWindow {
         if self.fade.shown == shown {
             return time;
         }
-        let length = if skip { 0 } else { FADE };
+        let length = if skip || !self.animated { 0 } else { FADE };
         self.fade = Fade {
             start: time,
             length,

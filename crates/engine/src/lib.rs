@@ -3258,6 +3258,7 @@ impl<'a> Engine<'a> {
     fn draw_window(&mut self, prev: Micros, prevprev: Micros, pictures: &mut impl Pictures) {
         self.message_window
             .set_opacity(config::int(&self.run.system, "MessageOpacity"));
+        self.message_window.animated = config::flag(&self.run.system, "EnableShowAnimation");
         let framed = self.message_window.draw(
             self.frame,
             prev,

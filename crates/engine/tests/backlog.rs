@@ -950,6 +950,34 @@ fn autovoice_off_under_auto_keeps_a_voiced_pages_window_down() {
     assert!(engine.message_window.shown(), "set back on mid-scene");
 }
 
+/// Config's `EnableShowAnimation` off: the window's hide and its next show land at once, as under skip (`0x661df0`);
+/// on, each fades. Each fade reads the item as it starts, so a change made mid-scene holds from the next one.
+#[test]
+fn show_animation_off_hides_and_shows_the_window_at_once() {
+    let exec = exec(4);
+    let mut engine = at_second_wait(&exec);
+    let just_after = |engine: &Engine| {
+        let start = engine.message_window.fade_start() + 1;
+        engine.message_window.text_alpha(start, start)
+    };
+    input(&mut engine, engine::Input::Hide);
+    assert!(just_after(&engine) > 0.9, "on: the hide fades");
+    input(&mut engine, engine::Input::Hide);
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+
+    engine.set_config("EnableShowAnimation", "FALSE".to_owned());
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    input(&mut engine, engine::Input::Hide);
+    assert!(just_after(&engine) < f32::EPSILON, "off: hidden at once");
+    input(&mut engine, engine::Input::Hide);
+    assert!(
+        just_after(&engine) > 1.0 - f32::EPSILON,
+        "off: shown at once"
+    );
+}
+
 /// The Vita's pad at a page wait follows research/controls.md's table: Circle stops auto, else hides the window; Start
 /// turns auto on; Left opens the menu, L the backlog, Right starts skip and Down turns the page. Without the Vita's
 /// map Cancel opens the menu, as Escape does on the PC, and Left does nothing.
