@@ -2609,6 +2609,17 @@ mod vita {
         Ok(engine)
     }
 
+    /// Waits at boot for the default window frame's SVG, which the engine's first command holds for: the desktop reads
+    /// it on frame 0, and a load still in flight there opened the title dialog a frame late (main-24: in the emulator
+    /// `setFocus` ran on frame 1, on the desktop on 0).
+    fn ready_window_frame(loader: &mut Loader) -> Result<(), String> {
+        let path = engine::message_window::svg_path(engine::message_window::DEFAULT_FRAME);
+        while loader.screen(&path)?.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
     /// The frame `save.txt` holds, from which the run saves at the first key wait or choice.
     fn save_at() -> Result<Option<u64>, String> {
         let Some(path) = control("save.txt") else {
@@ -2723,6 +2734,7 @@ mod vita {
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, loader)?;
+        ready_window_frame(loader)?;
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
         let mut copy_dump = CopyDump::asked();
         site(c"sound");
