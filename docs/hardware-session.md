@@ -18,6 +18,9 @@ The Vita's earlier sessions: hw1 (2026-12-18/19, `art-bench`), the prototype and
 | Opening a screen | 5, 42, 51 | `frames.csv` from the button press | its 21-44 picture files are in before its fade starts; Load/Save (2.69 MB, 38 files) is the largest, predicted at 254 ms of reading plus the opens |
 | Mixer | 46, 77 | `underruns.csv` | 0 underruns, with a track fading under a new one, a voice and four effects at once |
 | Movies | 60, 98 | `movies.csv`, `frame-pace-14/scripts/movie_frames.py` and `loop.py` | file time leads the clock by 0-34 ms after the first second; a movie played once holds its last packet; `mv_11` loops every 6,033 ms, one frame either way; a second take waits on the GPU a handful of times a movie, not once a frame |
+| First draw of new pictures | 55 | `frames.csv` `submit_gpu_wait_us` on the frame after a load and after Save's open | under 33.3 ms; Vita3K waits 78 ms and 89 ms there (vita-checks-5 v2, frames 355 and 418), likely its host's first use of the textures |
+| The system keyboard | 51 | the comment field's keyboard over our frame, `frames.csv` under it, the slot after Confirm | our frame shows under it, no frame passes 33.3 ms, the slot shows the text; Vita3K draws none of ours (`sceCommonDialogUpdate` unimplemented) |
+| A missing save folder | 51 | `tty.txt` on a first boot | no `saves` error: Vita3K answers ENOTDIR, which ours reads as no slots since 0b8e88eb |
 | Suspend | 98 | `frames.csv`, `tty.txt` | below |
 
 Scripts are in `~/.cache/marie/evidence/`.
