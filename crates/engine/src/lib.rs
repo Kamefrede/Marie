@@ -4656,6 +4656,21 @@ impl<'a> Engine<'a> {
         self.skip.auto_out = segment;
     }
 
+    /// Whether auto with Config's `autovoice` off (`IsAutoMSG` `FALSE`) leaves the segment's window down, so only its
+    /// voice plays: `0x522620` and `0x650810` give hidden when auto is on, `0x61e0e0` is 0, and the page's voice is
+    /// one whose character's box is on (`0x627170`, `0x6293c0`). gaps-1 `av-off`: of 18 voiced pages, none revealed a
+    /// glyph and the window faded to alpha 0; unvoiced pages showed as with it on.
+    fn voice_only(&self) -> bool {
+        self.auto.on
+            && !config::flag(&self.run.system, "IsAutoMSG")
+            && self.voice_slot.as_ref().is_some_and(|name| {
+                !config::muted(
+                    &self.run.system,
+                    config::character(&self.run.characters, name),
+                )
+            })
+    }
+
     /// `_ms_out` at `time`: the next segment, up to the next click pause or the page's end, starts its reveal once
     /// the window has shown.
     fn next_segment(&mut self, time: Micros, sink: &mut impl Sink) {
@@ -4670,7 +4685,9 @@ impl<'a> Engine<'a> {
         // blocks the script until its fade ends (`0x662650`), and the reveal starts then (recorder-wine-11 to 16: 54
         // shows, the first `text_range` 0-4 ms after the show returns).
         self.window.hidden = false;
-        let shown = self.message_window.show(true, time, self.skip.on);
+        let shown = self
+            .message_window
+            .show(!self.voice_only(), time, self.skip.on);
         self.reveal_from = from;
         self.reveal_to = to;
         self.reveal_start = shown;

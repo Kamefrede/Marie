@@ -906,6 +906,50 @@ fn a_hide_during_a_reveal_hides_the_window_and_auto_turns_no_page_while_hidden()
     assert!(entries(&engine).len() > filed, "shown, auto turns the page");
 }
 
+/// gaps-1 `av-off`: with `autovoice` off, auto leaves a voiced page's window down and turns it as before; set back on
+/// mid-scene, the next segment shows. Off with auto off, or with the character's box off, the window shows.
+#[test]
+fn autovoice_off_under_auto_keeps_a_voiced_pages_window_down() {
+    let exec = exec(8);
+    let mut engine = at_second_wait(&exec);
+    engine.run.characters = vec!["others".into()];
+    engine.set_config("IsAutoMSG", "FALSE".to_owned());
+    let next_segment = |engine: &mut Engine| {
+        let filed = entries(engine).len();
+        while entries(engine).len() == filed {
+            assert!(engine.frame < 4000, "auto turned no page");
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+        for _ in 0..30 {
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+    };
+
+    engine.input(engine::Input::Confirm, &mut Ignore).unwrap();
+    next_segment(&mut engine);
+    assert!(engine.message_window.shown(), "auto off: the window shows");
+
+    engine.input(engine::Input::Auto, &mut Ignore).unwrap();
+    next_segment(&mut engine);
+    assert!(!engine.message_window.shown(), "auto on: only the voice");
+    next_segment(&mut engine);
+    assert!(!engine.message_window.shown(), "and auto still turns pages");
+
+    engine.set_config("Voice/CHARA01", "FALSE".to_owned());
+    next_segment(&mut engine);
+    assert!(
+        engine.message_window.shown(),
+        "a muted voice shows its text"
+    );
+    engine.set_config("Voice/CHARA01", "TRUE".to_owned());
+    next_segment(&mut engine);
+    assert!(!engine.message_window.shown());
+
+    engine.set_config("IsAutoMSG", "TRUE".to_owned());
+    next_segment(&mut engine);
+    assert!(engine.message_window.shown(), "set back on mid-scene");
+}
+
 /// The Vita's pad at a page wait follows research/controls.md's table: Circle stops auto, else hides the window; Start
 /// turns auto on; Left opens the menu, L the backlog, Right starts skip and Down turns the page. Without the Vita's
 /// map Cancel opens the menu, as Escape does on the PC, and Left does nothing.
