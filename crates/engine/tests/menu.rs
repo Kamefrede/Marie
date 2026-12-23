@@ -596,8 +596,14 @@ fn title_in_a_replay_asks_with_the_replays_prompt() {
         input(&mut engine, Input::Menu);
         steps(&mut engine, 1);
         input(&mut engine, Input::Tap { x: 800.0, y: 30.0 });
-        steps(&mut engine, CLOSE_FRAMES);
+        let played = steps(&mut engine, CLOSE_FRAMES);
         assert!(engine.yes_no.is_some(), "{replaying:?}: Title asks");
+        let ok_at_the_box = if replaying.is_some() {
+            system(SystemSe::Ok)
+        } else {
+            Vec::new()
+        };
+        assert_eq!(played, ok_at_the_box, "{replaying:?}: the box's sound");
         assert!(
             engine
                 .run

@@ -3126,7 +3126,9 @@ impl<'a> Engine<'a> {
         match command {
             None => {}
             Some(menu::Command::Title) => {
+                // In a replay `0x61f4df` plays system sound 0, `SYSTEMSE`'s `OK`, before the box (vita-checks-7).
                 let key = if self.replaying.is_some() {
+                    self.play(Audio::System(SystemSe::Ok), sink);
                     REPLAY_TITLE_PROMPT
                 } else {
                     TITLE_PROMPT
