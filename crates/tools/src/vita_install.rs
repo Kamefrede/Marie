@@ -62,6 +62,17 @@ impl Options {
     }
 }
 
+/// Rewrites one line on standard error: done of total and the time left.
+fn show(progress: install::Progress) {
+    let left = progress
+        .left
+        .map_or_else(|| "-".to_owned(), |left| format!("{} s", left.as_secs()));
+    eprint!("\r{} of {}, {left} left   ", progress.done, progress.total);
+    if progress.done == progress.total {
+        eprintln!();
+    }
+}
+
 pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
     let vfs = install::mount(steam_dir, data4)?;
@@ -89,9 +100,9 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
     );
     let started = Instant::now();
     let summary = if options.check {
-        install::check(&vfs, &jobs, out, threads)
+        install::check(&vfs, &jobs, out, threads, show)
     } else {
-        install::convert(&vfs, &jobs, out, threads)?
+        install::convert(&vfs, &jobs, out, threads, show)?
     };
     println!(
         "{}: {} packs ({} tiles), {} skipped as present, {} failed, {:.1} s",
@@ -111,6 +122,7 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
         &vfs,
         &movie::movie_paths(&vfs, &options.pictures)?,
         out,
+        show,
     )?;
     for failure in &summary.failed {
         eprintln!("{failure}");

@@ -15,6 +15,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
@@ -252,8 +253,9 @@ pub fn convert(
     jobs: &[Job],
     out: &Path,
     threads: usize,
+    progress: impl Fn(Progress) + Sync,
 ) -> Result<Summary, String> {
-    let summary = for_each_job(jobs, threads, |job| {
+    let summary = for_each_job(jobs, threads, progress, |job| {
         let path = job.pack_path(out);
         if path.is_file() {
             return Ok(None);
@@ -273,8 +275,14 @@ pub fn convert(
 /// Decodes each job's pack and compares every slot, byte for byte, with the source picture's tile encoded and decoded
 /// without a pack ([`level::reference`]).
 #[must_use]
-pub fn check(vfs: &Vfs<impl Storage>, jobs: &[Job], out: &Path, threads: usize) -> Summary {
-    for_each_job(jobs, threads, |job| {
+pub fn check(
+    vfs: &Vfs<impl Storage>,
+    jobs: &[Job],
+    out: &Path,
+    threads: usize,
+    progress: impl Fn(Progress) + Sync,
+) -> Summary {
+    for_each_job(jobs, threads, progress, |job| {
         let path = job.pack_path(out);
         let file = fs::read(&path).map_err(|error| crate::io_error(&path, &error))?;
         let slots = level::decode(&file)?;
@@ -297,12 +305,41 @@ pub fn check(vfs: &Vfs<impl Storage>, jobs: &[Job], out: &Path, threads: usize) 
     })
 }
 
-/// Runs `work` over the jobs on `threads` workers. `work` returns the tiles it handled, or `None` for a skipped job.
+/// How far a run is, for the caller to draw: items finished of `total`, and the time left at the pace so far (`None`
+/// before the first item finishes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+    pub left: Option<Duration>,
+}
+
+impl Progress {
+    /// `done` of `total` items, `elapsed` since the first began.
+    #[must_use]
+    pub fn at(done: usize, total: usize, elapsed: Duration) -> Self {
+        let left = u32::try_from(done)
+            .ok()
+            .filter(|&done| done > 0)
+            .and_then(|done| {
+                let remaining =
+                    u32::try_from(total.saturating_sub(usize::try_from(done).ok()?)).ok()?;
+                Some(elapsed / done * remaining)
+            });
+        Self { done, total, left }
+    }
+}
+
+/// Runs `work` over the jobs on `threads` workers, calling `progress` after each job. `work` returns the tiles it
+/// handled, or `None` for a skipped job.
 fn for_each_job(
     jobs: &[Job],
     threads: usize,
+    progress: impl Fn(Progress) + Sync,
     work: impl Fn(&Job) -> Result<Option<usize>, String> + Sync,
 ) -> Summary {
+    let started = Instant::now();
+    let finished = AtomicUsize::new(0);
     let next = AtomicUsize::new(0);
     let summary = Mutex::new(Summary::default());
     std::thread::scope(|scope| {
@@ -324,6 +361,8 @@ fn for_each_job(
                             .push(format!("{} level {}: {error}", job.dzi, job.level)),
                     }
                     drop(summary);
+                    let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
+                    progress(Progress::at(done, jobs.len(), started.elapsed()));
                 }
             });
         }
@@ -484,6 +523,21 @@ mod tests {
             ("data3.dat", STEAM, data3),
             ("data4.dat", PATCH, 69_293),
         ]
+    }
+
+    #[test]
+    fn time_left_follows_the_pace_so_far() {
+        use std::time::Duration;
+        let at = super::Progress::at;
+        assert_eq!(at(0, 10, Duration::from_secs(5)).left, None);
+        assert_eq!(
+            at(2, 10, Duration::from_secs(4)).left,
+            Some(Duration::from_secs(16))
+        );
+        assert_eq!(
+            at(10, 10, Duration::from_secs(9)).left,
+            Some(Duration::ZERO)
+        );
     }
 
     #[test]

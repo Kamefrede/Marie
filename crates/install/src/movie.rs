@@ -163,11 +163,13 @@ pub fn movies(
     vfs: &Vfs<impl Storage>,
     paths: &[String],
     out: &Path,
+    progress: impl Fn(crate::Progress),
 ) -> Result<String, String> {
     let started = Instant::now();
     let (mut converted, mut skipped, mut bytes) = (0, 0, 0);
     let mut short = Vec::new();
-    for path in paths {
+    for (done, path) in paths.iter().enumerate() {
+        progress(crate::Progress::at(done, paths.len(), started.elapsed()));
         let mp4 = out.join(path).with_extension("mp4");
         let frames_path = out.join(path).with_extension("frames");
         let ogg = out.join(path).with_extension("ogg");
@@ -216,6 +218,11 @@ pub fn movies(
             .len();
         converted += 1;
     }
+    progress(crate::Progress::at(
+        paths.len(),
+        paths.len(),
+        started.elapsed(),
+    ));
     short.push(format!(
         "movies: {converted} converted ({bytes} bytes), {} of them short as frames, {skipped} skipped as present, {:.1} s",
         short.len(),
