@@ -45,7 +45,22 @@ enum Act {
     SaveLoad,
     /// A tap at the centre of one of the open screen's places ([`Engine::tap_targets`]), picked by this number.
     Aim(u32),
+    /// The presses after this one wait, at most [`AWAIT`] frames, until the story reaches the moment, Confirm and
+    /// Forward driving it there, so they land on a choice's fade in, its pick and the auto save the pick leaves.
+    Await(Moment),
 }
+
+/// A moment of the story the presses aim at.
+#[derive(Clone, Copy, Debug)]
+enum Moment {
+    /// A choice is shown: its options load and fade in.
+    Choice,
+    /// A choice was shown and is gone: its pick was taken and its auto save may still be pending.
+    Picked,
+}
+
+/// Frames an [`Act::Await`] holds the presses after it back at most.
+const AWAIT: u64 = 1_500;
 
 struct Rng(u64);
 
@@ -262,10 +277,19 @@ fn play_acts(
     let mut last_state = String::new();
     let end = FRAMES + RECOVER;
     let mut events_at_end = None;
+    // Frames the acts' own frames lag the engine's by, as awaits held them back.
+    let mut held_back = 0;
+    let mut awaiting = Awaiting::default();
     while engine.frame < end && engine.end.is_none() {
         *frame = engine.frame;
         while let Some(&&(frame, act)) = next.peek() {
-            if frame > engine.frame {
+            if frame + held_back > engine.frame {
+                break;
+            }
+            if let Act::Await(moment) = act
+                && !awaiting.ended(&mut engine, moment, &mut log, pressed.as_deref_mut())?
+            {
+                held_back += 1;
                 break;
             }
             next.next();
@@ -289,6 +313,7 @@ fn play_acts(
                     }
                 }
                 Act::Aim(pick) => aim(&mut engine, pick, &mut log, pressed.as_deref_mut())?,
+                Act::Await(_) => {}
             }
         }
         if engine.frame >= FRAMES {
@@ -343,6 +368,52 @@ fn play_acts(
         Some(events) if log.events == events && engine.end.is_none() => Some(Find::Stall),
         _ => None,
     })
+}
+
+/// One [`Act::Await`]'s wait: its frames so far, and whether a choice showed during it.
+#[derive(Default)]
+struct Awaiting {
+    frames: u64,
+    choice_seen: bool,
+}
+
+impl Awaiting {
+    /// Whether the wait ended, as `moment` holds or the wait ran out, counting which in `pressed`: then the next await
+    /// starts afresh. Otherwise this frame's drive toward it: Confirm through pages, Forward and Confirm on a choice.
+    fn ended(
+        &mut self,
+        engine: &mut Engine,
+        moment: Moment,
+        log: &mut Log,
+        pressed: Option<&mut Pressed>,
+    ) -> Result<bool, String> {
+        let choice = engine.choice().is_some();
+        self.choice_seen |= choice;
+        let holds = match moment {
+            Moment::Choice => choice,
+            Moment::Picked => self.choice_seen && !choice,
+        };
+        if holds || self.frames >= AWAIT {
+            *self = Self::default();
+            if let Some(pressed) = pressed {
+                let outcome = if holds { "reached" } else { "timed out" };
+                *pressed
+                    .entry(("await", format!("{moment:?} {outcome}")))
+                    .or_default() += 1;
+            }
+            return Ok(true);
+        }
+        self.frames += 1;
+        if self.frames % 10 == 0 {
+            let input = if choice && self.frames % 20 == 0 {
+                Input::Forward
+            } else {
+                Input::Confirm
+            };
+            engine.input(input, log)?;
+        }
+        Ok(false)
+    }
 }
 
 /// The platform's part, as vita-app plays it without a font: a line a voice in each entry (one with none), so a tap
@@ -431,10 +502,16 @@ struct Found {
 }
 
 /// Run `run` of `seed`: its find, cut down and replayed, if any.
+/// Where runs start: every named label, and those that reach a choice ([`reaching_a_choice`]).
+struct Starts<'a> {
+    labels: Vec<&'a str>,
+    choice: Vec<&'a str>,
+}
+
 fn one_run(
     exec: &Exec,
     archives: &Archives,
-    labels: &[&str],
+    starts: &Starts<'_>,
     seed: u64,
     run: u64,
     debug: bool,
@@ -444,15 +521,34 @@ fn one_run(
         Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)
             ^ (run + 1).wrapping_mul(0xff51_afd7_ed55_8ccd));
     rng.next();
-    let label = (rng.below(4) != 0).then(|| {
-        let index = usize::try_from(rng.below(labels.len() as u64)).unwrap_or(0);
-        labels[index]
+    // Half the runs start where a choice comes and hold their presses at one moment of it, in their first third.
+    let moment = (rng.below(2) == 0 && !starts.choice.is_empty()).then(|| {
+        if rng.below(2) == 0 {
+            Moment::Choice
+        } else {
+            Moment::Picked
+        }
     });
+    let label = if moment.is_some() {
+        let index = usize::try_from(rng.below(starts.choice.len() as u64)).unwrap_or(0);
+        Some(starts.choice[index])
+    } else {
+        (rng.below(4) != 0).then(|| {
+            let index = usize::try_from(rng.below(starts.labels.len() as u64)).unwrap_or(0);
+            starts.labels[index]
+        })
+    };
     let mut acts = Vec::new();
     let mut frame = rng.below(GAP);
     while frame < FRAMES {
         acts.push((frame, rng.act()));
         frame += 1 + rng.below(GAP);
+    }
+    if let Some(moment) = moment
+        && !acts.is_empty()
+    {
+        let at = usize::try_from(rng.below(acts.len() as u64 / 3 + 1)).unwrap_or(0);
+        acts.insert(at, (acts[at].0, Act::Await(moment)));
     }
     let (Some(find), at) = play(exec, archives, label, &acts, false, Some(pressed)) else {
         return None;
@@ -481,6 +577,46 @@ fn one_run(
         replayed,
         acts,
     })
+}
+
+/// The labels whose story, Confirm driving it, shows a choice within [`AWAIT`] frames.
+fn reaching_a_choice<'a>(
+    exec: &Exec,
+    archives: &Archives,
+    labels: &[&'a str],
+    workers: usize,
+) -> Vec<&'a str> {
+    let next = AtomicUsize::new(0);
+    let reached = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(&label) = labels.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut pressed = Pressed::new();
+                    let acts = [(0, Act::Await(Moment::Choice))];
+                    play(
+                        exec,
+                        archives,
+                        Some(label),
+                        &acts,
+                        false,
+                        Some(&mut pressed),
+                    );
+                    if pressed.contains_key(&("await", "Choice reached".to_owned())) {
+                        reached
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(label);
+                    }
+                }
+            });
+        }
+    });
+    let mut reached = reached
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reached.sort_unstable();
+    reached
 }
 
 fn merge(all: &Mutex<Pressed>, mine: Pressed) {
@@ -522,10 +658,12 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
         Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
     let labels = crate::script_sweep::named_labels(&exec);
     panic::set_hook(Box::new(|_| {}));
+    let workers = thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let choice = reaching_a_choice(&exec, &archives, &labels, workers);
+    let starts = Starts { labels, choice };
     let next = AtomicUsize::new(0);
     let found = Mutex::new(Vec::new());
     let pressed = Mutex::new(Pressed::new());
-    let workers = thread::available_parallelism().map_or(4, std::num::NonZero::get);
     // `PRESSES_DEBUG=<run>` prints that run's screens frame by frame on the first replay of its cut-down list.
     let debug: Option<u64> = std::env::var("PRESSES_DEBUG")
         .ok()
@@ -543,7 +681,7 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
                     let Some(one) = one_run(
                         &exec,
                         &archives,
-                        &labels,
+                        &starts,
                         seed,
                         run,
                         debug == Some(run),
@@ -565,9 +703,10 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     found.sort_by(|a, b| (&a.find, a.run).cmp(&(&b.find, b.run)));
     let mut report = format!(
-        "engine-sweep --presses seed {seed}: {runs} runs of {FRAMES} frames, {} finds, {} s\n",
+        "engine-sweep --presses seed {seed}: {runs} runs of {FRAMES} frames, {} finds, {} s; {} labels reach a choice\n",
         found.len(),
-        started.elapsed().as_secs()
+        started.elapsed().as_secs(),
+        starts.choice.len()
     );
     let pressed = pressed
         .into_inner()
