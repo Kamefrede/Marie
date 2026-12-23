@@ -195,6 +195,14 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     animated rects. Every red key (9 labels) is a white key too (11 labels), each at message N's segments and
     N+1's first, with alphas that swing page to page (`ka_10_10_z` 20819: 6 to 24 to 7). Ours' trace at that key plays
     the SVG's `dead` sounds. Both sides sample its animation at different times, as item 3 of moving-3 found for
-    the fading SVG. Which clock the SVG's animation reads is unread.
+    the fading SVG.
+  - The SVG's clock is wall time, under skip too (moving-5). `0x62f3f0` hands a story SVG `0x6492d0()` =
+    `[0x88f6a0]`, which `0x649370` copies from `[0x88f6b4]`. `0x517d06` fills that each frame with `timeGetTime()`
+    less the time `0x649310` held it (around loads), plus 66 ms under skip while `[0x88c01c]` or `[0x88f9a0]` is
+    set. Hook `svg_time` (PC run `s001`, l-001 from `ka_10_10_z`, `dead` page 20819 in reach, 75 SVGs, 8,379 sets):
+    over 2,046 skip frames the clock moved 136,689 ms against the recorder's 136,781, over 1,581 other frames
+    18,834 against 18,832. The hold and the lead stayed 0. Each SVG's seconds are that clock less one fixed start.
+    So skip's x2 and a skipped wait's jump never reach an SVG. Ours plays it on frame time, the same rule; the
+    white and red keys differ by when each side's page samples it (ours' skip pages are slower), not by the clock.
 - A bare `<layer time>` is seconds on the PC (trace of `re_10_10_l`, frame 967: `time='60'` moves the layer on a
   straight line at 0.2959 of its path after 18.32 s, a 60 s tween). These animators never reach `tween_build`.
