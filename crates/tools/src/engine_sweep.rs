@@ -61,21 +61,25 @@ const SCREEN: [u32; 2] = [1280, 720];
 
 /// Pictures found and measured from their headers, each a texture whose id is its key's hash, so two engines that load
 /// the same pictures in another order draw the same lists.
-struct Measure<'a> {
+pub struct Measure<'a> {
     archives: &'a Archives,
     bytes: HashMap<TextureId, usize>,
+    /// Each texture's key, for a find's report.
+    pub keys: HashMap<TextureId, String>,
 }
 
 impl<'a> Measure<'a> {
-    fn new(archives: &'a Archives) -> Self {
+    pub fn new(archives: &'a Archives) -> Self {
         Self {
             archives,
             bytes: HashMap::new(),
+            keys: HashMap::new(),
         }
     }
 
     fn texture(&mut self, key: &str, [width, height]: [u32; 2]) -> TextureId {
         let id = TextureId(fold(trace::fnv1a64(key.as_bytes())));
+        self.keys.insert(id, key.to_owned());
         let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
         let bytes = usize::try_from(texels * 4).unwrap_or(usize::MAX);
         self.bytes.insert(id, bytes.next_multiple_of(4096));
@@ -247,20 +251,33 @@ impl Pictures for Measure<'_> {
 
 /// What one run's script did, from its events.
 #[derive(Default)]
-struct Log {
-    target: String,
-    entered: bool,
+pub struct Log {
+    pub target: String,
+    pub entered: bool,
     crossed: Option<String>,
-    events: u64,
+    pub events: u64,
     last_msg: Option<u32>,
     last: &'static str,
     unknown: BTreeMap<(String, String), u64>,
     missing: BTreeMap<(String, String), u64>,
+    /// Prints each tag's name and attribute names, and each wait, to stderr: labels and names only.
+    pub debug: bool,
 }
 
 impl Sink for Log {
     fn event(&mut self, event: &Event<'_>) {
         self.events += 1;
+        if self.debug {
+            match event {
+                Event::Tag { name, attrs } => {
+                    let names: Vec<_> = attrs.iter().map(|(name, _)| *name).collect();
+                    eprintln!("  tag {name} {names:?}");
+                }
+                Event::Wait { begin, kind, .. } => eprintln!("  wait {kind:?} begin {begin}"),
+                Event::Label { name } => eprintln!("  label {name}"),
+                _ => {}
+            }
+        }
         self.last = match event {
             Event::Label { name } => {
                 if *name == self.target {
@@ -356,7 +373,7 @@ struct Outcome {
 }
 
 /// The engine as `marie --play --label <label>` starts it, with `g_ex` 1 and the skip's settings.
-fn start<'a>(
+pub fn start<'a>(
     exec: &'a Exec,
     archives: &Archives,
     label: &str,

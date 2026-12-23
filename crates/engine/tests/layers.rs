@@ -515,3 +515,34 @@ fn a_char_src_stands_the_character_at_its_position() {
     shown = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(textures(&shown), [(FROWN, 10.0, 1.0)]);
 }
+
+/// engine-sweep `--presses` seed 1 run 39: a `<cg>` over a character's running crossfade captures the old screen with
+/// that crossfade in it, and the old expression stays among [`Engine::textures`] while the capture draws it (the step's
+/// debug check panics on a drawn texture the set misses).
+#[test]
+fn a_cg_over_a_running_character_crossfade_keeps_the_old_expression() {
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='c' tm='100'>",
+        "<wait time='0.2'>",
+        "<char na='a' dr='' ex='frown' pl='' tm='1000'>",
+        "<wait time='0.2'>",
+        "<cg src='p' time='500'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut captured_smile = false;
+    for _ in 0..60 {
+        let list = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+        let kept: Vec<_> = engine.textures().collect();
+        for pass in &list.passes {
+            for (texture, ..) in pass_textures(pass) {
+                assert!(
+                    texture == WHITE || kept.contains(&texture),
+                    "{texture:?} drawn but not kept"
+                );
+                // The cg's frame adds its own capture pass to the crossfade's and the display's.
+                captured_smile |= texture == SMILE && list.passes.len() == 3;
+            }
+        }
+    }
+    assert!(captured_smile, "the cg's capture drew the old expression");
+}

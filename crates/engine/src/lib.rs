@@ -4400,10 +4400,12 @@ impl<'a> Engine<'a> {
             .iter()
             .flat_map(|chara| chara.leaving.iter().chain([&chara.shown]))
             .chain(self.exits.iter().map(|exit| &exit.old));
-        let old = self.scene.overlap.iter().flat_map(|overlap| {
-            let window = overlap.window.iter().flatten();
-            overlap.old.iter().chain(window)
-        });
+        // The old screen a running `<cg>` captured holds the stage as it was, crossfades and all.
+        let mut old = Vec::new();
+        if let Some(overlap) = &self.scene.overlap {
+            nested_textures(&overlap.old, &mut old);
+            nested_textures(overlap.window.iter().flatten(), &mut old);
+        }
         let page = self
             .message_window
             .layers
@@ -4458,13 +4460,12 @@ impl<'a> Engine<'a> {
             .flat_map(Back::pictures)
             .chain(stories)
             .chain(charas)
-            .chain(old)
             .chain(page)
             .chain(title)
             .chain(logo)
             .flat_map(Layer::tiles)
             .map(|tile| tile.texture);
-        tiles.chain(mask)
+        tiles.chain(mask).chain(old)
     }
 
     /// Runs a copy of the script [`LOOKAHEAD_MESSAGES`] message waits ahead with choices answered from `picks`, adding the scene
@@ -6009,6 +6010,19 @@ fn clear() -> [Command; 3] {
 )]
 const fn to_f32(value: u64) -> f32 {
     value as f32
+}
+
+/// The textures `layers` draw from, a crossfade's old and new layers and its rule picture too.
+fn nested_textures<'a>(layers: impl IntoIterator<Item = &'a Layer>, textures: &mut Vec<TextureId>) {
+    for layer in layers {
+        let Content::Crossfade(crossfade) = &layer.content else {
+            textures.extend(layer.tiles().iter().map(|tile| tile.texture));
+            continue;
+        };
+        nested_textures(&crossfade.old, textures);
+        nested_textures(&crossfade.new, textures);
+        textures.extend(crossfade.rule.iter().map(|rule| rule.mask.texture));
+    }
 }
 
 fn micros(duration: Duration) -> u64 {
