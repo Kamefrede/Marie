@@ -2529,7 +2529,7 @@ impl<'a> Engine<'a> {
                 look_ahead = matches!(stop, Stop::Wait(Wait::Key | Wait::Dialog(TITLE_DIALOG)))
                     && !waits_for_title;
             }
-            if self.skip_passes_wait(page, time) {
+            if self.skip_passes_wait(page, time) || self.block_passes_wait(page) {
                 resumed = None;
                 lap = Instant::now();
                 continue;
@@ -2996,6 +2996,16 @@ impl<'a> Engine<'a> {
         }
         self.skip_read(time);
         self.resume_at == Some(self.frame)
+    }
+
+    /// Whether a `<cg>` inside an `<imgblk>` lets the script run on within this frame: under the block flag
+    /// (`0x61e9d0`) the PC's `<cg>` handler skips both its transition (`0x64e650`) and its wait (`0x64e970`, the
+    /// `0x51b890` a `<cg>` waits through), at `0x64c4c4`.
+    fn block_passes_wait(&self, page: u32) -> bool {
+        page < SKIP_HIGH_PAGES
+            && self.in_block()
+            && self.rest == Some(Wait::Transition)
+            && self.resume_at == Some(self.frame)
     }
 
     /// Whether the label's read mark covers the message the shown segment ends in.

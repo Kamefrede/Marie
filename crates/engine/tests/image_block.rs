@@ -191,11 +191,11 @@ fn a_picture_and_a_character_in_a_block_change_as_one() {
     assert_eq!(tags.0, ["imgblk", "cg", "char", "/imgblk"]);
     assert_eq!(
         frames.len(),
-        32,
-        "the cg's own 2 s gives way to the block's 1 s; its wait still takes a frame (unread on the PC)"
+        31,
+        "the cg's own 2 s gives way to the block's 1 s, and it does not wait: the PC's handler skips its wait under \
+         the block flag (0x64c4c4)"
     );
-    assert_eq!(frames[0], (vec![BACK], Some(1.0)));
-    assert_eq!(frames[1], (vec![BACK, FIRST], Some(1.0)));
+    assert_eq!(frames[0], (vec![BACK, FIRST], Some(1.0)));
     assert_eq!(frames.last().unwrap(), &(vec![BACK, FIRST], None));
 }
 
