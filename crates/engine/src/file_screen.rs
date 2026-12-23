@@ -33,6 +33,8 @@ pub const LOAD_BLACK: Micros = 500_000;
 const PULSE_HALF: Micros = 1_000_000;
 /// The hover cursor's `expo` in, 300 ms (screens-9, `tween_ease` 57409).
 const HOVER: Micros = 300_000;
+/// The cursor's ease to 1 under a box: `0x63f860` over 1,000 ms (leftovers-18 i2, tween 0x1d52068).
+const AWAY: Micros = 1_000_000;
 /// A page turn's slide: the new page enters from a whole screen's width beside, `expo` out over 500 ms (files-15 run 1,
 /// next arrow: 64 and 6 px of 1280 at 215 and 376 ms).
 const SLIDE: Micros = 500_000;
@@ -106,8 +108,9 @@ pub struct FileScreen {
     buttons: Buttons<Target>,
     /// The focused slot and when it took the focus: the pulse runs from there, the pointer's entering it aside.
     focused: (u32, Micros),
-    /// When a box over the screen took the focus off the slots: the pulse ends its half, then holds (leftovers-17).
-    away: Option<Micros>,
+    /// When a box over the screen took the focus off the slots, and the cursor's alpha then: it eases to 1 from
+    /// there and holds (leftovers-19).
+    away: Option<(Micros, f32)>,
     dialog: Option<Dialog>,
     /// The page's thumbnails as uploaded, by slot index; freed when the page changes or the screen closes.
     thumbnails: Vec<(u32, TextureId)>,
@@ -452,15 +455,25 @@ impl FileScreen {
     }
 
     /// The focus cursor's alpha at `time`: `0.75 - 0.25 cos(pi t / 1 s)` from the focus's start; the pointer entering
-    /// the focused slot runs the hover over it and leaves the pulse running (screens-9, frames 2713-2721).
+    /// the focused slot runs the hover over it and leaves the pulse running (screens-9, frames 2713-2721). Under a
+    /// box it eases from where it stood to 1 and holds.
     #[must_use]
     pub fn pulse(&self, time: Micros) -> f32 {
-        if let Some(left) = self.away {
-            let half = self.pulse_half(left);
-            if time >= self.focused.1 + (half + 1) * PULSE_HALF {
-                return if half % 2 == 0 { 1.0 } else { 0.5 };
-            }
+        let Some((left, from)) = self.away else {
+            return self.pulsing(time);
+        };
+        Tween {
+            start: left,
+            duration: AWAY,
+            from,
+            to: 1.0,
+            ease: Ease::OutExpo,
         }
+        .at(time)
+        .min(1.0)
+    }
+
+    fn pulsing(&self, time: Micros) -> f32 {
         let since = time.saturating_sub(self.focused.1) % (2 * PULSE_HALF);
         #[expect(
             clippy::cast_precision_loss,
@@ -470,33 +483,24 @@ impl FileScreen {
         0.25f32.mul_add(-(std::f32::consts::PI * phase).cos(), 0.75)
     }
 
-    /// The half of the pulse running at `time`: even ones rise to 1, odd ones fall to 0.5.
-    const fn pulse_half(&self, time: Micros) -> Micros {
-        time.saturating_sub(self.focused.1) / PULSE_HALF
+    /// A box over the screen takes the focus off the slots at `time`, as the overwrite box's `setFocus 3 SVGButton`
+    /// or the comment box's `setFocus 6 SVGUITEXTEDIT`: the PC builds a 1,000 ms `0x63f860` tween on the pulse's
+    /// target from its alpha then, so the cursor eases to 1 from a falling half as from a rising one (leftovers-18 i2,
+    /// tween 0x1d52068 at 57705.6 ms; leftovers-19).
+    pub fn leave(&mut self, time: Micros) {
+        if self.away.is_none() {
+            self.away = Some((time, self.pulsing(time)));
+        }
     }
 
-    /// A box over the screen takes the focus off the slots at `time`, as the comment box's `setFocus 6
-    /// SVGUITEXTEDIT`: the pulse's running half plays to its end and the cursor holds there (leftovers-14 w6, frames 2971-3108).
-    pub const fn leave(&mut self, time: Micros) {
-        self.away = Some(time);
-    }
-
-    /// The focus comes back to the slots at `time` (`setFocus 0 FILELIST`): the pulse's next half starts there,
-    /// as the PC's falls from 1 at once after the comment box (w6 frames 3109-3119).
+    /// The focus comes back to the slots at `time` (`setFocus 0 FILELIST`): the pulse's falling half starts there,
+    /// as the PC's falls from 1 at once after the comment box (w6 frames 3109-3119) and builds a 1,000 ms `0x63f190`
+    /// tween (leftovers-18 i2, 60433.7 ms).
     pub const fn come_back(&mut self, time: Micros) {
-        let Some(left) = self.away.take() else {
-            return;
-        };
-        let half = self.pulse_half(left);
-        if time < self.focused.1 + (half + 1) * PULSE_HALF {
+        if self.away.take().is_none() {
             return;
         }
-        let rising_next = half % 2 == 1;
-        self.focused.1 = if rising_next {
-            time
-        } else {
-            time.saturating_sub(PULSE_HALF)
-        };
+        self.focused.1 = time.saturating_sub(PULSE_HALF);
     }
 
     /// The hover cursor's alpha on `target` at `time`: `expo` in over 300 ms from entering it.
@@ -1451,18 +1455,29 @@ mod tests {
         assert_eq!(date(1_766_403_000), "12/22/2025 11:30");
     }
 
-    /// Under the comment box the pulse plays its rising half to 1 and holds; back on the slots it falls from 1 at
-    /// once, as the PC's (leftovers-14 w6: 250 at 31 ms past the box's focus, 255 to its close 9 s on, 158 at 675 ms after it).
+    /// Under a box the cursor eases from where it stood to 1 over 1,000 ms `expo` and holds, from a falling half as
+    /// from a rising one; back on the slots it falls from 1 at once, as the PC's (leftovers-18 i2: 136 when the
+    /// overwrite box opened, 212 at +112 ms, 255 held; leftovers-14 w6: 158 at 675 ms after the comment box).
     #[test]
-    fn a_box_over_the_slots_holds_the_pulse_at_its_halfs_end() {
-        let mut file = screen(Mode::Save);
+    fn a_box_over_the_slots_eases_the_cursor_to_1_and_holds() {
         let pulse = |file: &FileScreen, time| (file.pulse(time) * 255.0).round();
-        file.leave(2_800_000);
-        assert_eq!(pulse(&file, 2_831_000), 246.0, "the rising half plays on");
-        assert_eq!(pulse(&file, 3_500_000), 255.0);
-        assert_eq!(pulse(&file, 10_900_000), 255.0, "held, no fall");
-        file.come_back(10_927_000);
-        assert_eq!(pulse(&file, 11_602_000), 158.0);
+        let mut falling = screen(Mode::Save);
+        assert_eq!(pulse(&falling, 1_833_500), 136.0);
+        falling.leave(1_833_500);
+        assert_eq!(
+            pulse(&falling, 1_980_500),
+            212.0,
+            "it rises in a falling half"
+        );
+        assert_eq!(pulse(&falling, 2_900_000), 255.0);
+        assert_eq!(pulse(&falling, 9_000_000), 255.0, "held, no fall");
+        falling.come_back(10_927_000);
+        assert_eq!(pulse(&falling, 11_602_000), 158.0);
+
+        let mut rising = screen(Mode::Save);
+        rising.leave(2_800_000);
+        assert_eq!(pulse(&rising, 2_831_000), 245.0, "the rise goes on");
+        assert_eq!(pulse(&rising, 10_900_000), 255.0);
     }
 
     /// The hover's expo in, with no sound: the PC plays none on entering a slot (screens-9, 57358.7).
