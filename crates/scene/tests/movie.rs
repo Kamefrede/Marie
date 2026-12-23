@@ -205,3 +205,29 @@ fn an_empty_second_take_is_tried_again_only_one_packet_further_behind() {
     assert!(waits <= 3, "{waits} waits");
     assert_eq!(play(1, true, 150), (0, 1));
 }
+
+/// A short looping movie's frame at each 30 fps engine frame across its loop's seam: packet times of the installed
+/// `mv_54` (a 67 ms first step, then 33 ms in whole ms; 49 packets, 1,666 ms long). The frame after the last is frame
+/// 0 of the next loop, and the frames file has one frame per packet, so no frame repeats or vanishes at the seam
+/// beyond the PC's own rule within a loop.
+#[test]
+fn a_short_movies_frame_wraps_to_frame_0_at_the_loops_seam() {
+    let mut times = vec![0];
+    times.extend((2..50u64).map(|n| (n * 100_000 / 3 + 500) / 1000 * 1000));
+    assert_eq!(times[..5], [0, 67_000, 100_000, 133_000, 167_000]);
+    let length = 1_666_000;
+    let frame_at = |elapsed| scene::movie_packet_index(&times, length, elapsed, false);
+    assert_eq!(frame_at(0), 1);
+    assert_eq!(frame_at(length - 1), 0);
+    assert_eq!(frame_at(length), 1);
+    assert_eq!(frame_at(length + 67_000), 2);
+    let shown: Vec<usize> = (45..55u64)
+        .map(|frame| frame_at(frame * 1_000_000 / 30))
+        .collect();
+    // 46 twice and no 47 are the PC's rule on whole-ms times against a 33,333 us frame, within the loop.
+    assert_eq!(shown, [45, 46, 46, 48, 0, 1, 1, 2, 3, 4]);
+    assert_eq!(
+        scene::movie_packet_index(&times, length, 10 * length, true),
+        48
+    );
+}

@@ -744,6 +744,53 @@ impl Renderer {
         set_levels(&mut entry.texture, levels)
     }
 
+    /// Re-points swizzled texture `id`, made by [`Renderer::upload_in`], at another `width` x `height` texture of
+    /// `format` at `offset` in the same memory: a short movie's frames share one block, and its one texture shows
+    /// each frame in turn. The GPU may still read the frame shown before; the block outlives both.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] for an unknown texture, one of its own memory, a frame that overruns the block or is not
+    /// 16-byte aligned, or the failing SCE call.
+    pub fn point_in_block(
+        &mut self,
+        id: TextureId,
+        offset: usize,
+        width: u32,
+        height: u32,
+        format: TexelFormat,
+    ) -> Result<(), Error> {
+        let (width, height) = format.stored_size(width, height);
+        let state = self.draw_list_state()?;
+        let entry = usize::try_from(id.0)
+            .ok()
+            .and_then(|index| state.textures.get_mut(index + 1))
+            .and_then(Option::as_mut)
+            .ok_or(Error::Invalid("unknown texture"))?;
+        let Backing::Shared(block) = entry.backing else {
+            return Err(Error::Invalid("not a texture in shared memory"));
+        };
+        let (memory, _) = state
+            .shared
+            .get(block)
+            .and_then(Option::as_ref)
+            .ok_or(Error::Invalid("a freed block"))?;
+        if offset
+            .checked_add(format.bytes(width, height))
+            .is_none_or(|end| end > memory.size())
+        {
+            return Err(Error::Invalid("texture overruns its memory"));
+        }
+        if !offset.is_multiple_of(16) || !format.is_swizzled() {
+            return Err(Error::Invalid("texture misaligned or not swizzled"));
+        }
+        // SAFETY: `offset` + the texture's bytes lie within the block, checked above.
+        let texels = unsafe { memory.base().cast::<u8>().add(offset) }.cast();
+        let mut texture = swizzled_texture(texels, format, width, height)?;
+        set_sampler(&mut texture, Filter::Linear)?;
+        entry.texture = texture;
+        Ok(())
+    }
+
     /// Makes a texture over decoder frame `frame` ([`Renderer::movie_texture`]'s sampling, at the frame's padded size),
     /// or with `texture` re-points that movie texture at it. The frame must stay valid while a submitted draw list
     /// may sample it.

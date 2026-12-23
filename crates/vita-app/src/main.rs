@@ -84,6 +84,8 @@ mod vita {
     /// Bytes of a movie read first for its box headers. A faststart MP4 puts `moov` first; a longer one is read on to
     /// its end (`mv_11`'s `moov` ends at 2,311, `mv_01e`'s at 278,420).
     const MOVIE_HEAD: u64 = 64 * 1024;
+    /// The first read of a short movie's frames file: its header, up to 508 frames' times.
+    const FRAMES_HEAD: usize = 4096;
 
     #[global_allocator]
     static ALLOC: platform_vita::LoggingAlloc = platform_vita::LoggingAlloc;
@@ -137,6 +139,11 @@ mod vita {
         Story(Option<(String, String)>),
         /// A movie, its visible size, its length and its video packet times in microseconds.
         Movie(Movie, (u32, u32), u64, Vec<u64>),
+        /// A short movie's frames file (`format::frames`) read whole into texture memory.
+        Frames {
+            memory: TextureMemory,
+            frames: format::frames::Frames,
+        },
         /// A `size` mask decoded into texture memory and padded by [`scene::pad_mask`], one texel wider and taller.
         Mask {
             memory: TextureMemory,
@@ -286,6 +293,8 @@ mod vita {
         drawn: Option<u64>,
         /// The resident movie by the texture it draws into; `SceAvPlayer` plays one at a time.
         movies: HashMap<TextureId, Playing>,
+        /// The resident short movies by the texture that shows their frames in turn ([`Loader::make`]).
+        frames: HashMap<TextureId, format::frames::Frames>,
         /// Movies waiting for their first frame, by key, with the time they opened: the frame thread polls them so
         /// the decode worker never waits on one.
         opening: HashMap<String, Opening>,
@@ -415,6 +424,7 @@ mod vita {
                     .free(texture)
                     .map_err(|error| error.to_string())?;
                 self.movies.remove(&texture);
+                self.frames.remove(&texture);
             }
             let (done, drawing) = std::mem::take(&mut self.freed)
                 .into_iter()
@@ -444,6 +454,27 @@ mod vita {
             self.receive_movies();
             self.open_movies();
             for (texture, clock, once) in scene.movie_clocks(engine::frame_time(frame)) {
+                if let Some(frames) = self.frames.get(&texture) {
+                    let count = scene::movie_packet(&frames.times, frames.length, clock, once);
+                    let shown =
+                        scene::movie_packet_index(&frames.times, frames.length, clock, once);
+                    self.renderer
+                        .point_in_block(
+                            texture,
+                            frames.data_offset() + shown * frames.frame_bytes as usize,
+                            u32::from(frames.width),
+                            u32::from(frames.height),
+                            TexelFormat::Bc1,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    writeln!(
+                        movies,
+                        "{frame},{},{clock},{count},{shown},,,,0,0",
+                        process_time_us()
+                    )
+                    .map_err(|error| error.to_string())?;
+                    continue;
+                }
                 let Some(playing) = self.movies.get_mut(&texture) else {
                     continue;
                 };
@@ -611,24 +642,50 @@ mod vita {
             ))
         }
 
+        /// Makes short movie `frames`, read whole into `memory`, one texture that [`Loader::play_movies`] points at the
+        /// frame its clock names.
+        fn make_frames(
+            &mut self,
+            mut memory: TextureMemory,
+            frames: format::frames::Frames,
+        ) -> Result<(usize, Slot), String> {
+            let bytes = memory.bytes().len();
+            let (width, height) = (u32::from(frames.width), u32::from(frames.height));
+            let layout = (frames.data_offset(), width, height, TexelFormat::Bc1);
+            let texture = self
+                .renderer
+                .upload_in(memory, &[layout])
+                .map_err(|error| error.to_string())?[0];
+            let (stored_width, stored_height) = TexelFormat::Bc1.stored_size(width, height);
+            let tile = Tile {
+                texture,
+                x: 0,
+                y: 0,
+                width: stored_width,
+                height: stored_height,
+                shown: [width, height],
+                border: 0,
+            };
+            let length = frames.length;
+            let (scale, offset) = engine::place_movie(to_f32(width), to_f32(height));
+            self.frames.insert(texture, frames);
+            let content = Content::Movie {
+                tile,
+                start: 0,
+                length,
+                once: false,
+            };
+            Ok((bytes, layer_slot(content, scale, offset)))
+        }
+
         /// The textures of `decoded` as a slot, with the bytes of texture memory they take.
         fn make(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
-            let layer = |content, scale, offset| {
-                Slot::Layer(Layer {
-                    content,
-                    scale,
-                    turn: 0.0,
-                    offset,
-                    opacity: Tween::constant(1.0),
-                    blend: gfx::Blend::Alpha,
-                    filter: None,
-                })
-            };
             match decoded {
                 Decoded::Text(text) => Ok((0, Slot::Text(text))),
                 Decoded::Story(found) => Ok((0, Slot::Story(found))),
-                Decoded::Fill(fill) => Ok((0, layer(Content::fill(fill), [1.0; 2], [0.0; 2]))),
+                Decoded::Fill(fill) => Ok((0, layer_slot(Content::fill(fill), [1.0; 2], [0.0; 2]))),
                 Decoded::Movie(..) => Err("a movie is made by open_movies".to_owned()),
+                Decoded::Frames { memory, frames } => self.make_frames(memory, frames),
                 Decoded::Mask { mut memory, size } => {
                     let bytes = memory.bytes().len();
                     let layout = (0, size[0] + 1, size[1] + 1, TexelFormat::A8B8G8R8);
@@ -660,7 +717,10 @@ mod vita {
                         shown: [width, height],
                         border: 0,
                     };
-                    Ok((bytes, layer(Content::Picture(vec![tile]), scale, offset)))
+                    Ok((
+                        bytes,
+                        layer_slot(Content::Picture(vec![tile]), scale, offset),
+                    ))
                 }
                 Decoded::Picture {
                     mut memory,
@@ -700,7 +760,7 @@ mod vita {
                             border: codec::tiles::BORDER,
                         });
                     }
-                    Ok((bytes, layer(Content::Picture(tiles), scale, offset)))
+                    Ok((bytes, layer_slot(Content::Picture(tiles), scale, offset)))
                 }
             }
         }
@@ -1154,6 +1214,10 @@ mod vita {
     /// Opens the H.264 MP4 `tools vita-install` made of movie `path`, playing once. The frame thread waits for its first
     /// frame (`Loader::open_movies`), so this worker never blocks on the decoder.
     fn movie(path: &str) -> Result<Decoded, String> {
+        let frames = format!("{DIR}/install/{}.frames", path.trim_end_matches(".webm"));
+        if fs::exists(&frames).unwrap_or(false) {
+            return short_movie(&frames);
+        }
         let mp4 = format!("{DIR}/install/{}.mp4", path.trim_end_matches(".webm"));
         let len = fs::metadata(&mp4)
             .map_err(|error| format!("{mp4}: {error}"))?
@@ -1187,6 +1251,39 @@ mod vita {
         )
         .map_err(|error| error.to_string())?;
         Ok(Decoded::Movie(movie, size, length, packets))
+    }
+
+    /// Reads short movie `path`'s frames file in one pass: the header, then every frame straight into texture memory.
+    fn short_movie(path: &str) -> Result<Decoded, String> {
+        let len = fs::metadata(path)
+            .map_err(|error| format!("{path}: {error}"))?
+            .len();
+        let len = usize::try_from(len).map_err(|error| error.to_string())?;
+        let mut file = File::open(path).map_err(|error| format!("{path}: {error}"))?;
+        let mut head = vec![0; FRAMES_HEAD.min(len)];
+        file.read_exact(&mut head)
+            .map_err(|error| format!("{path}: {error}"))?;
+        let frames = format::frames::Frames::parse(&head, len)
+            .map_err(|error| format!("{path}: {error}"))?;
+        let mut memory = TextureMemory::new(len.max(16)).map_err(|error| error.to_string())?;
+        let bytes = memory.bytes();
+        bytes[..head.len()].copy_from_slice(&head);
+        file.read_exact(&mut bytes[head.len()..len])
+            .map_err(|error| format!("{path}: {error}"))?;
+        Ok(Decoded::Frames { memory, frames })
+    }
+
+    /// A picture's slot: `content` whole and unfiltered, placed by `scale` and `offset`.
+    const fn layer_slot(content: Content, scale: [f32; 2], offset: [f32; 2]) -> Slot {
+        Slot::Layer(Layer {
+            content,
+            scale,
+            turn: 0.0,
+            offset,
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+            filter: None,
+        })
     }
 
     fn placed(
@@ -1429,6 +1526,7 @@ mod vita {
             frame: 0,
             drawn: None,
             movies: HashMap::new(),
+            frames: HashMap::new(),
             opening: HashMap::new(),
             freed: Vec::new(),
         };

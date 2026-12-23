@@ -217,6 +217,21 @@ pub fn movie_packet(packets: &[Micros], length: Micros, elapsed: Micros, once: b
     }
 }
 
+/// The packet of `packets` a movie shows `elapsed` after it starts: [`movie_packet`]'s count within the file.
+///
+/// A short movie's frames (`format::frames`) are one per packet, so a looping one starts over at frame 0 with no seam.
+#[must_use]
+pub fn movie_packet_index(
+    packets: &[Micros],
+    length: Micros,
+    elapsed: Micros,
+    once: bool,
+) -> usize {
+    let count = movie_packet(packets, length, elapsed, once);
+    let index = count % (packets.len().max(1) as u64);
+    usize::try_from(index).unwrap_or(0)
+}
+
 /// The shown count after a frame stamped `since` past the first packet.
 ///
 /// That is the packet nearest `since`, in the loop of count `shown` ([`movie_packet`]'s count), or in the next loop when
