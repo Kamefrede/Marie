@@ -992,29 +992,37 @@ The saver: `i saveConfig` at `0x766928`, **unread**.
 
 **Game page (`game.svg`)**, eight two-value options, each a pair of `ui:button`s 238×55:
 
-| Item (ids `<item>_<value>_opt`) | Values, x | y | Global | Key | New player | Vita |
+| Item (ids `<item>_<value>_opt`) | Values, x | y | Global | Key | New player | Ours (test); PC run |
 |---|---|---|---|---|---|---|
 | `screen` | `window` 101, `full` 352 | 221 | `0x506b70` (setter) | `FullScreen` bool | 0 (window); forced 1 when `0x53eab0` is true (unread) | makes no sense: one screen size |
-| `cheffect` | `normal` 101, `high` 352 | 341 | `0x88bf58` | `CharaEffectSkip` bool | 0 | built: no; which value is 1: **unread** |
-| `cgeffect` | `normal` 101, `high` 352 | 461 | `0x88bf5c` | `CGEffectSkip` bool | 0 | built: no; value map **unread** |
-| `mweffect` | `normal` 101, `high` 352 | 581 | `0x88bfe8` | `EnableShowAnimation` bool | 1 | built: no |
+| `cheffect` | `normal` 101, `high` 352 | 341 | `0x88bf58` | `CharaEffectSkip` bool | 0 | `<char>`'s and `<charclear>`'s times go to 0 (image_block.rs `effect_skip_takes_the_time_from_its_kind_of_change`, `chara_effect_skip_takes_a_charclears_time`); on in config-2 `skip`, whose timed `<char>`s (350 ms) `tags.py` does not measure: not compared |
+| `cgeffect` | `normal` 101, `high` 352 | 461 | `0x88bf5c` | `CGEffectSkip` bool | 0 | `<cg>`, `<layer>`, `<layerclear>` and a block's crossfade at once (image_block.rs `cg_effect_skip_runs_a_timed_picture_change_at_once`); config-2 `def`, `skip`: 972, 457, 977, 493 ms to 0. `<ef>` (`0x64c920`) and `<shake>` (`0x64d070`) keep their times: neither handler asks for it (config-3), ours alike |
+| `mweffect` | `normal` 101, `high` 352 | 581 | `0x88bfe8` | `EnableShowAnimation` bool | 1 | the window shows and hides at once when off (backlog.rs `show_animation_off_hides_and_shows_the_window_at_once`); config-2: fades of 231-355 ms to 0 |
 | `aspect` | `16_9` 696, `4_3` 947 | 221 | read at `0x517450` | `AspectRatio` string, `16:9` (`0x71d474`) or `4:3`; the page binds `game#aspect_16_9_opt` and `_4_3_opt` at `0x57c9ac`, `0x57c9c1` | `16:9` most likely (the string beside the read; not traced) | the owner chose 16:9 for the Vita (2026-12-18) |
-| `voicecut` | `yes` 696, `no` 947 | 341 | `0x88bf50` | `VoiceCut` bool | 1 (yes) | built: no |
-| `savecomment` | `yes` 696, `no` 947 | 461 | `0x88bf54` | `InputComment` bool | 1 (yes) | built: the comment box (saves-3) |
-| `autosave` | `yes` 696, `no` 947 | 581 | `0x5095b0`/`0x509cd0` | `AutoSave` bool | 1 (yes) | built: no |
+| `voicecut` | `yes` 696, `no` 947 | 341 | `0x88bf50` | `VoiceCut` bool | 1 (yes) | a click fades the voice over 300 ms, or with it off leaves it (audio.rs `with_voice_cut_off_the_click_leaves_the_voice_playing`); config-3 `read` (on): 3 clicked voices fade over 300 ms; `rest` (off), same clicks: none fades |
+| `savecomment` | `yes` 696, `no` 947 | 461 | `0x88bf54` | `InputComment` bool | 1 (yes) | the comment box (saves-3; menu.rs `the_comment_box_saves_its_text_and_escape_keeps_the_slots_own`); config-3 `rest` (off): a click on slot 1 saves with no box |
+| `autosave` | `yes` 696, `no` 947 | 581 | `0x5095b0`/`0x509cd0` | `AutoSave` bool | 1 (yes) | a save at each shown choice, none when off (save.rs `a_shown_choice_takes_one_auto_save_into_the_next_auto_slot`); on: leftovers-6 runs; off: config-3 `choice`: message 117 shown 7 s, no auto save file |
 
 **Text page (`text.svg`)**: three sliders (`ui:scrollbar` 493×36, knob `bar` 29) and five options:
 
-| Item | Kind, place | Range, step (`page`) | Global | Key | New player | Built |
+| Item | Kind, place | Range, step (`page`) | Global | Key | New player | Ours (test); PC run |
 |---|---|---|---|---|---|---|
-| `textspeed_vol` | slider 100,229 | 1-9, 1 | `0x88bfc8` | `MessageSpeed` int | 5 | speed read in marie (row 95); slider no |
-| `autospeed_vol` | slider 100,349 | 0-100, 10 | `0x88bfcc` | `AutoSpeed` int | 50 | no |
-| `window_vol` | slider 100,469 | 0-100, 10 | `0x88bfd0` | `MessageOpacity` int | `malie.ini` `MessageOpacity` (70 as shipped), else 80 | built (dialog-21): the message window's frame art (plate, name plate, frame) takes it over 100 at the next draw by `0x6201c0` (getter `0x629550`); the page text and the choice's options do not (choice-opacity: options at alpha 1) |
-| `openface` | option `yes` 101, `no` 352, y 581 | | `0x88bfe4` | `OpenFace` bool | `malie.ini` `OpenFace` (`TRUE`) gives 1 | no |
-| `autovoice` | option `yes` 696, `no` 947, y 221 | | `0x88c010` | `IsAutoMSG` bool | 1 | no |
-| `skip` | option `readonly` 696, `all` 862, `auto` 1027, y 341, 158 wide | | `0x88bfec` | `SkipMode` string: `all` 1, `auto` 2, else 0 | 0 (`readonly`) | `all` built (dialog-21): skip passes unread text; `0x629720` returns `SkipMode != 1`, read at `0x506782` for a menu check; what `auto` does (dialog-23): at each `_ms_out` (`0x61f0d0` calls `0x620130`), when `SkipMode` is 2 and the text has just turned from unread to read (`0x61ec30` true now, false at the last call, kept in `0x875830`), it posts `WM_COMMAND 40041`, the jump to the next choice: reaching read text skips on to the next choice by itself. Ours stops as `readonly` (not built) |
-| `skspeed` | option `normal` 696, `high` 947, y 461 | | `0x88c01c` | `SkipSpeedHigh` bool | 0 (normal) | no. Getter `0x629700`, read by the frame loop at `0x53e2a0` and `0x53e2e7`: when it is 0 the loop calls `0x53eaa0` (unread; most likely the frame's present or its wait), when 1 it skips that call, so high skip runs frames without it. Its effect on a skip's pace: **unmeasured** |
-| `readcolor` | option `yes` 696, `no` 947, y 581 | | `0x88bfd4` | `EnableReadColor` bool | 0 (no) | no |
+| `textspeed_vol` | slider 100,229 | 1-9, 1 | `0x88bfc8` | `MessageSpeed` int | 5 | the reveal's step (scene `a_segment_lasts_the_pcs_truncated_slots_at_each_speed`); gaps-1 at 1, 5 and 8 equal (rows 95, 130) |
+| `autospeed_vol` | slider 100,349 | 0-100, 10 | `0x88bfcc` | `AutoSpeed` int | 50 | auto's page wait (menu.rs `auto_turns_the_page_once_its_wait_from_the_page_wait_has_run`); gaps-1 at 0, 50, 100: 1,600-1,617 ms between them against 1,500 by the formula (row 130) |
+| `window_vol` | slider 100,469 | 0-100, 10 | `0x88bfd0` | `MessageOpacity` int | `malie.ini` `MessageOpacity` (70 as shipped), else 80 | built (dialog-21): the message window's frame art (plate, name plate, frame) takes it over 100 at the next draw by `0x6201c0` (getter `0x629550`); the page text and the choice's options do not (choice-opacity: options at alpha 1); config-3 `rest` at 30: the art rests at 0.3 |
+| `openface` | option `yes` 101, `no` 352, y 581 | | `0x88bfe4` | `OpenFace` bool | `malie.ini` `OpenFace` (`TRUE`) gives 1 | the black edge of the window's text (below); read_marks.rs `open_face_off_takes_the_edge`, scene `a_picture_takes_the_message_colour`; config-3 `read` |
+| `autovoice` | option `yes` 696, `no` 947, y 221 | | `0x88c010` | `IsAutoMSG` bool | 1 | off, auto leaves a voiced page's window down (backlog.rs `autovoice_off_under_auto_keeps_a_voiced_pages_window_down`); gaps-1 `av-on`, `av-off` (row 128) |
+| `skip` | option `readonly` 696, `all` 862, `auto` 1027, y 341, 158 wide | | `0x88bfec` | `SkipMode` string: `all` 1, `auto` 2, else 0 | 0 (`readonly`) | `all` built (dialog-21): skip passes unread text; `0x629720` returns `SkipMode != 1`, read at `0x506782` for a menu check; what `auto` does (dialog-23): at each `_ms_out` (`0x61f0d0` calls `0x620130`), when `SkipMode` is 2 and the text has just turned from unread to read (`0x61ec30` true now, false at the last call, kept in `0x875830`), it posts `WM_COMMAND 40041`, the jump to the next choice: reaching read text skips on to the next choice. Built, with its question (read_marks.rs `skip_mode_*`); PC runs: `auto` reader-8, reader-11, `all` dialog-26 |
+| `skspeed` | option `normal` 696, `high` 947, y 461 | | `0x88c01c` | `SkipSpeedHigh` bool | 0 (normal) | getter `0x629700`, read by the frame loop at `0x53e2a0` and `0x53e2e7`: when it is 0 the loop calls `0x53eaa0` (unread; most likely the frame's present or its wait), when 1 it skips that call, so high skip runs frames without it. Built (skip_high.rs `high_skip_turns_eight_pages_a_frame_and_normal_one`); PC: 239 pages in 78 s off, 7.6 s on (dialog-23) |
+| `readcolor` | option `yes` 696, `no` 947, y 581 | | `0x88bfd4` | `EnableReadColor` bool | 0 (no) | read text in `#ae1dac` (below); read_marks.rs `read_text_takes_configs_read_colour`; config-3 `read` |
+
+**Read colour and open face (config-3).** "Open face" is outlined type, not a character's face. `0x6513b0` sets the message window's text:
+fill `0x65fc60` (`[0x891298]` when `EnableReadColor` is on and `0x61ec30`, the segment is read, else the script's colour) by `0x62e950`,
+edge (text `+0x9c`) by `0x62e6b0`: `0xff000000`, or 0 with `OpenFace` off. `[0x891298]` is `malie.ini [SYSTEM] ReadColor`, `red` when
+missing (`0x61de7f`); data4's and Steam's files both say `#ae1dac`. The readers of both flags that build text are all message windows
+(`0x6513b0`, `0x522cd0`, `0x523910`, `0x572a60`, `0x5741b0`). PC run `read` (both changed, `r_1_1_e`; quick save at page 3, quick load at 8):
+the pages' glyphs are `ffffff` at first and `ae1dac` from the load on, edge 0 throughout, the speaker's name alike; the notices and the
+backlog stay `ffffff` with edge `ff000000`. A choice's options: `ffffff` with edge `ff000000` under both (run `choice`, `r_1_1_b`, message 117).
 
 **Sound page (`sound.svg`)**: seven sliders 0-100, step 10, knob `bar` 36, five test buttons and one option. Each channel is a key in the
 store's `Sound` section (`0x676e40` enumerates it with `0x676f70`), a value `<volume>,<flag>` split at the comma, the flag true when it
@@ -1032,7 +1040,10 @@ equals `True`; the flag's meaning: **unread**. Defaults: data4's `malie.ini [SOU
 | `movie_vol` | 693,469 | `Movie=80` | `playmovie_chk` 1123,518; preview `ui:custom moviepreview` 851,331 192×109 |
 | `fadebgm` | option `no` 697, `yes` 948, y 581, 236×52 | `FadeBGM` bool, 0 (no); global `0x88c008` | |
 
-Marie plays the fresh-install volumes (row 47) but has no slider. The rendered levels against these sliders: row 47.
+Built: the sliders set the mixer's lanes (`engine::config::volumes`; menu.rs `a_volume_slider_changes_what_plays_now_and_stands_after_a_restart`,
+`the_movie_slider_sets_the_gain_a_movie_opens_at`), the test buttons (row 54). The PC's levels are compared at the defaults only (row 47,
+main-12). `fadebgm`: the music dips by half under a voice (backlog.rs `fade_bgm_dips_the_music_under_a_voice`; config-2 `skip`: 45 to 22-23).
+The option `SystemVoice` has no file to play (leftovers-20). The voice boxes on the PC: reader-12 `mute`.
 
 **Voice page (`voice.svg`)**: 27 checkboxes `chara01_chk`-`chara27_chk`, 121×151, three rows of nine at y 171, 333, 495, x 50 + about
 132.3 per column. data4's `malie.ini [CONFIG]` names 22 characters, `CHARA01`-`CHARA22`, the last the others, so five boxes have no
