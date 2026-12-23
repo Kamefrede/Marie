@@ -2,7 +2,7 @@
 # Drives a hardware session on the owner's Vita through vita-agent, from WSL.
 #
 #   tools/hw-session.sh check                  serve up, server status, console snapshot, ux0 free space, existing bench
-#                                              folder and data*.dat files (read-only)
+#                                              folder and data*.dat and game.dat files (read-only)
 #   tools/hw-session.sh push DATA_DIR          copies DATA_DIR's files into ux0:data/marie-bench/, skipping files the
 #                                              Vita already holds with the same size and SHA-256, and adds the empty
 #                                              file `bench` that makes vita-app a benchmark run (job)
@@ -10,7 +10,7 @@
 #                                              ux0:data/marie-bench/ into prev/STAMP/, then pushes RUN_DIR's files (job)
 #   tools/hw-session.sh install VPK            uploads VPK to ux0:data/marie-bench-pkg/ and installs it (job)
 #   tools/hw-session.sh run TITLE_ID TIMEOUT_S launches TITLE_ID (art-bench ARTB*, needing plan.txt, or vita-app LCHK*,
-#                                              needing data4.dat), waits for ux0:data/marie-bench/out/done.txt or
+#                                              needing game.dat), waits for ux0:data/marie-bench/out/done.txt or
 #                                              TIMEOUT_S, records performance samples and events, then pulls the out/
 #                                              folder (job)
 #   tools/hw-session.sh status [JOB_DIR]       the newest (or given) job's state and log tail
@@ -399,7 +399,7 @@ cmd_run() {
     require_no_app
     case "$title" in
     ARTB*) needed=plan.txt ;;
-    LCHK*) needed=data4.dat ;;
+    LCHK*) needed=game.dat ;;
     *) die "$title is neither art-bench (ARTB*) nor vita-app (LCHK*)" ;;
     esac
     vita_exists "$bench/$needed" || die "$bench/$needed is missing; push the inputs first"
@@ -425,10 +425,10 @@ cmd_check() {
     else
         echo "$bench does not exist"
     fi
-    echo "data*.dat on ux0 (ux0:, ux0:data and its subfolders, one level):"
+    echo "data*.dat and game.dat on ux0 (ux0:, ux0:data and its subfolders, one level):"
     for dir in ux0: ux0:data $(vita_entries ux0:data | awk -F '\t' '$1 == "directory" { print "ux0:data/" $2 }'); do
         while IFS=$'\t' read -r kind name bytes modified; do
-            [[ "$kind" != directory && "${name,,}" == data*.dat ]] && printf '  %s/%s %s B %s\n' "${dir%/}" "$name" "$bytes" "$modified"
+            [[ "$kind" != directory && ("${name,,}" == data*.dat || "${name,,}" == game.dat) ]] && printf '  %s/%s %s B %s\n' "${dir%/}" "$name" "$bytes" "$modified"
         done < <(vita_entries "$dir")
     done | tee "$out/data-dat.txt"
     echo "saved to $out"
