@@ -527,7 +527,13 @@ impl Feeder {
 
     /// Fades `channel` to silence over `frames` output frames, then ends it: it takes only the frames the fade
     /// still needs beyond its queue. Frames already queued past the fade play at volume 0.
+    ///
+    /// A channel already fading out keeps its fade: the PC's stop (`0x627850`) drops the channel's handle, so a second
+    /// one finds nothing to fade (main-13 run `end`: a 3 s fade ran on to 2,999 ms through the scenario's end).
     pub fn fade_out(&mut self, channel: Channel, frames: u32) {
+        if self.fading_out[self.shared.index(channel)].is_some() {
+            return;
+        }
         self.fade(channel, 0.0, frames);
         let fade = usize::try_from(frames).unwrap_or(usize::MAX);
         let left = fade.saturating_sub(self.queued(channel));
@@ -1642,6 +1648,28 @@ mod tests {
         assert_eq!(off, 0);
         assert!(feeder.sounds(Channel::Voice));
         assert_eq!(feeder.underruns(), 0);
+    }
+
+    #[test]
+    fn a_second_stop_leaves_a_running_fade_alone() {
+        for channel in [Channel::Bgm, Channel::Se, Channel::Voice] {
+            let rest = |second: Option<u32>| {
+                let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+                feeder.start(channel);
+                feeder.push(channel, MONO, &[10_000; 20]).unwrap();
+                feeder.play(channel);
+                feeder.fade_out(channel, 10);
+                mix(&mut mixer, 5);
+                if let Some(frames) = second {
+                    feeder.fade_out(channel, frames);
+                }
+                mix(&mut mixer, 6)
+            };
+            let alone = rest(None);
+            assert!(alone[0] > 0 && alone[8] == 0, "{channel:?} {alone:?}");
+            assert_eq!(rest(Some(0)), alone, "{channel:?}");
+            assert_eq!(rest(Some(2)), alone, "{channel:?}");
+        }
     }
 
     #[test]

@@ -529,7 +529,7 @@ impl Decoder {
             .iter_mut()
             .find(|stream| stream.channel == channel && stream.playing)
         else {
-            self.feeder.fade(channel, 0.0, frames);
+            self.feeder.fade_out(channel, frames);
             return;
         };
         if stream.fill == Fill::Empty {
