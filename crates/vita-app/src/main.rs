@@ -29,7 +29,8 @@
 //! engine frame it was mixed in, to `out/grains.bin` (`sound`), to compare with the desktop's `audio.wav`.
 //! `global.dat`, when present, is a PC global save: its records fill the script's global variables before `main`, as
 //! on the PC, so with `g_pro` set the title waits for a press instead of playing the prologue. The pad and the front panel answer the title, key waits and choices;
-//! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended. `shots.txt`,
+//! `inputs.txt`, when present, adds scripted input as `marie --inputs` reads it, so runs stay unattended, plus the R
+//! button's hold: `<frame> r down` presses and holds it as the pad's does, `<frame> r up` lets it go. `shots.txt`,
 //! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does, or holds `waits`: each key wait's
 //! or choice's first frame, the Nth as `wait-<N>.ppm`. `skips.txt`, when present, holds N:
 //! every Nth frame goes undrawn, as when the clock has passed it, unless a capture, a shot or `compare.txt` needs it.
@@ -40,6 +41,8 @@
 //! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
 //! back and writes `change-N.ppm`; a normal run skips both.
 
+#[cfg(any(target_os = "vita", test))]
+mod r_hold;
 #[cfg(any(target_os = "vita", test))]
 mod repeat;
 #[cfg(target_os = "vita")]
@@ -2486,6 +2489,10 @@ mod vita {
         controls: Option<Controls>,
         last: Sample,
         script: Vec<(u64, Input)>,
+        /// The script's R presses (true) and releases (false), by frame.
+        script_r: Vec<(u64, bool)>,
+        /// Whether the script holds R down.
+        scripted_r: bool,
         /// The held D-pad button's repeat, timed from `started`.
         repeat: crate::repeat::Repeat,
         started: std::time::Instant,
@@ -2498,20 +2505,27 @@ mod vita {
     impl Player {
         /// Whether R, the skip button, is down at the last sample.
         const fn skip_held(&self) -> bool {
-            self.last.buttons.has(Buttons::R)
+            self.last.buttons.has(Buttons::R) || self.scripted_r
         }
     }
 
     impl Player {
         fn start() -> Result<Self, String> {
-            let script = match control("inputs.txt").map(|path| (fs::read_to_string(&path), path)) {
-                None => Vec::new(),
-                Some((Ok(text), path)) => {
-                    Input::parse_script(&text).map_err(|error| format!("{path}: {error}"))?
-                }
-                Some((Err(error), _)) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                Some((Err(error), path)) => return Err(format!("{path}: {error}")),
-            };
+            let (script, script_r) =
+                match control("inputs.txt").map(|path| (fs::read_to_string(&path), path)) {
+                    None => (Vec::new(), Vec::new()),
+                    Some((Ok(text), path)) => {
+                        let (rest, holds) = crate::r_hold::split(&text)
+                            .map_err(|error| format!("{path}: {error}"))?;
+                        let inputs = Input::parse_script(&rest)
+                            .map_err(|error| format!("{path}: {error}"))?;
+                        (inputs, holds)
+                    }
+                    Some((Err(error), _)) if error.kind() == std::io::ErrorKind::NotFound => {
+                        (Vec::new(), Vec::new())
+                    }
+                    Some((Err(error), path)) => return Err(format!("{path}: {error}")),
+                };
             let controls = Controls::start()
                 .inspect_err(|error| report(&format!("no pad or touch: {error}")))
                 .ok();
@@ -2522,6 +2536,8 @@ mod vita {
                 controls,
                 last: Sample::default(),
                 script,
+                script_r,
+                scripted_r: false,
                 repeat: crate::repeat::Repeat::default(),
                 started: std::time::Instant::now(),
                 circle_confirms,
@@ -2540,6 +2556,14 @@ mod vita {
                 .filter(|(at, _)| *at == frame)
                 .map(|(_, input)| *input)
                 .collect();
+            let held_before = self.skip_held();
+            for &(_, down) in self.script_r.iter().filter(|(at, _)| *at == frame) {
+                self.scripted_r = down;
+            }
+            if !held_before && self.scripted_r {
+                inputs.push(Input::Skip);
+                inputs.push(Input::PageNext);
+            }
             let Some(controls) = &self.controls else {
                 return inputs;
             };
