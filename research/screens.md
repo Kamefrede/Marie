@@ -974,6 +974,18 @@ All four are within two Wine frames (300 ms). Measured from the reveal's end ins
 clock starts at the page wait, not at the reveal's end. The -150 says the trace's `_ms_pause` line lags the arm by a frame or so
 under Wine; a Windows run would tighten this. The Config slider `autospeed_vol` (0-100, page 10) is the speed.
 
+On the clock the exe reads (main-42, `bin/auto.py`): `0x61e130` stores `[0x88f6a0]` at the page wait and `0x61e060` compares it once a
+frame, and the recorder's `dl_frame` carries it as `clock`. All 28 unvoiced waits of gaps-1's runs at speeds 0, 50 and 100 last the
+formula or longer, never shorter. 23 turn on the first frame past it and the other 5 one frame later.
+
+| Speed | Waits | Past the formula, ms | Same 7 pages against speed 50 | Formula |
+|---|---|---|---|---|
+| 0 | 8 | 13-166 | +1,566 | +1,500 |
+| 50 | 10 | 2-66 | | |
+| 100 | 10 | 5-122 | -1,479 | -1,500 |
+
+gaps-1's 1,600-1,617 ms counted from the last glyph, so it held the frames between the reveal's end and the page wait too.
+
 ## Config's items, keys and defaults (screens-13, static read of `malie_fabula.exe` and the `data4` SVGs)
 
 Evidence: `~/.cache/marie/evidence/screens-13/` (`load.dis` = `0x62ace0`-`0x62b1b0`, the loader; `getitem.dis` = `0x629c00`-`0x62a000`,
@@ -1008,7 +1020,7 @@ The saver: `i saveConfig` at `0x766928`, **unread**.
 | Item | Kind, place | Range, step (`page`) | Global | Key | New player | Ours (test); PC run |
 |---|---|---|---|---|---|---|
 | `textspeed_vol` | slider 100,229 | 1-9, 1 | `0x88bfc8` | `MessageSpeed` int | 5 | the reveal's step (scene `a_segment_lasts_the_pcs_truncated_slots_at_each_speed`); gaps-1 at 1, 5 and 8 equal (rows 95, 130) |
-| `autospeed_vol` | slider 100,349 | 0-100, 10 | `0x88bfcc` | `AutoSpeed` int | 50 | auto's page wait (menu.rs `auto_turns_the_page_once_its_wait_from_the_page_wait_has_run`); gaps-1 at 0, 50, 100: 1,600-1,617 ms between them against 1,500 by the formula (row 130) |
+| `autospeed_vol` | slider 100,349 | 0-100, 10 | `0x88bfcc` | `AutoSpeed` int | 50 | auto's page wait (menu.rs `auto_turns_the_page_once_its_wait_from_the_page_wait_has_run`); gaps-1 at 0, 50, 100: every wait the formula's, to the frame ("Auto's wait", main-42) |
 | `window_vol` | slider 100,469 | 0-100, 10 | `0x88bfd0` | `MessageOpacity` int | `malie.ini` `MessageOpacity` (70 as shipped), else 80 | built (dialog-21): the message window's frame art (plate, name plate, frame) takes it over 100 at the next draw by `0x6201c0` (getter `0x629550`); the page text and the choice's options do not (choice-opacity: options at alpha 1); config-3 `rest` at 30: the art rests at 0.3 |
 | `openface` | option `yes` 101, `no` 352, y 581 | | `0x88bfe4` | `OpenFace` bool | `malie.ini` `OpenFace` (`TRUE`) gives 1 | the black edge of the window's text (below); read_marks.rs `open_face_off_takes_the_edge`, scene `a_picture_takes_the_message_colour`; config-3 `read` |
 | `autovoice` | option `yes` 696, `no` 947, y 221 | | `0x88c010` | `IsAutoMSG` bool | 1 | off, auto leaves a voiced page's window down (backlog.rs `autovoice_off_under_auto_keeps_a_voiced_pages_window_down`); gaps-1 `av-on`, `av-off` (row 128) |
@@ -1025,8 +1037,9 @@ the pages' glyphs are `ffffff` at first and `ae1dac` from the load on, edge 0 th
 backlog stay `ffffff` with edge `ff000000`. A choice's options: `ffffff` with edge `ff000000` under both (run `choice`, `r_1_1_b`, message 117).
 
 **Sound page (`sound.svg`)**: seven sliders 0-100, step 10, knob `bar` 36, five test buttons and one option. Each channel is a key in the
-store's `Sound` section (`0x676e40` enumerates it with `0x676f70`), a value `<volume>,<flag>` split at the comma, the flag true when it
-equals `True`; the flag's meaning: **unread**. Defaults: data4's `malie.ini [SOUNDDEFAULTVOLUME]`, the values row 47 measured on the running exe
+store's `Sound` section (`0x676e40` enumerates it with `0x676f70`), a value `<mute>,<volume>` (`%s,%d`, main-42): `0x676f70` takes the number after the
+comma as the volume and the text before it, `True` or `False`, as the mute flag. The value names are `0x7bd69c`'s: `BGM`, `SE`, `Voice`,
+`SystemSE`, `MusicRoom`, `Movie`, `BGV`, `Env`. Defaults: data4's `malie.ini [SOUNDDEFAULTVOLUME]`, the values row 47 measured on the running exe
 (data3's file, the other game's, differs).
 
 | Item | Place | New player (`malie.ini`) | Test button |
