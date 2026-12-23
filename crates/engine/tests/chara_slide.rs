@@ -511,3 +511,31 @@ fn a_layer_made_without_a_picture_keeps_the_screens_centre() {
     assert_eq!(tags.0.len(), 7);
     assert_eq!(again, [(A, edge(400.0))]);
 }
+
+/// A character's first `<char>` with a dress and no place stands at half the screen, 512, while its layer centres on
+/// its SVG's 400: the picture draws 112 page units right of the centre slot. Its later `<char>`s keep that place until
+/// one names a slot (pages-12, PC run of `r_1_1_i`: the first `<char>` made its layer at position 512, centre 400).
+#[test]
+fn a_first_character_without_a_place_stands_at_the_screens_centre() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' dr='d' ex='e' tm='0'>"),
+        Step::Tag("<wait time='0.1'>"),
+        Step::Tag("<char na='a' ex='f' tm='0'>"),
+        Step::Tag("<wait time='0.1'>"),
+        Step::Tag("<char na='a' dr='d' ex='e' pl='c' tm='0'>"),
+        Step::Tag("<wait time='0.1'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let first = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(drawn(&first), [(A, edge(512.0))]);
+
+    let mut seen = Vec::new();
+    while engine.frame < 120 {
+        let now = drawn(&engine.step(&mut tags, &mut Fixed).unwrap());
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    assert_eq!(seen, [vec![(A, edge(512.0))], vec![(A, edge(400.0))]]);
+}

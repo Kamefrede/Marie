@@ -109,10 +109,13 @@ pub fn place_movie(width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
 }
 /// The page x a character's picture SVG centres it on.
 const CHARA_CENTRE: f32 = 400.0;
-/// A character layer's centre when it is made by a `<char>` whose picture the PC finds no file for: the PC centres a
-/// new layer on half its picture's size, or on half the screen's (`0x65daf1` -> `0x517320`) when `0x65c500` finds none,
-/// 512 against an SVG's 400, and the layer keeps it for every later picture (pages-11, PC run of `ma_11_11_g`).
-const UNFOUND_CHARA_CENTRE: f32 = 512.0;
+/// Half the PC's screen width, in page x. A new character's record stands there until a `<char pl>` places it
+/// (`0x65bbde`: x = screen width x 0.5; pages-12, PC run of `r_1_1_i`: a first `<char>` without `pl` makes its layer at
+/// position 512). A character layer made by a `<char>` whose picture the PC finds no file for is centred there too:
+/// the PC centres a new layer on half its picture's size, or on half the screen's (`0x65daf1` -> `0x517320`) when
+/// `0x65c500` finds none, 512 against an SVG's 400, and the layer keeps it for every later picture (pages-11, PC run of
+/// `ma_11_11_g`).
+const SCREEN_CENTRE: f32 = 512.0;
 /// Message 162 moves the slot's other character out with `<layer time='0.35'>` (`0x65ddcb`).
 const SLOT_LEAVE_MS: u32 = 350;
 /// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
@@ -5172,10 +5175,10 @@ impl<'a> Engine<'a> {
                     self.charas.push(Chara {
                         name: name.clone(),
                         dress: dress.clone().unwrap_or_default(),
-                        x: place.unwrap_or(CHARA_CENTRE),
+                        x: place.unwrap_or(SCREEN_CENTRE),
                         slide: Tween::constant(0.0),
                         depth: Tween::constant(
-                            natives::slot_depth(place.unwrap_or(CHARA_CENTRE)).unwrap_or_default(),
+                            natives::slot_depth(place.unwrap_or(SCREEN_CENTRE)).unwrap_or_default(),
                         ),
                         shown: Layer {
                             content: Content::Picture(Vec::new()),
@@ -5187,7 +5190,7 @@ impl<'a> Engine<'a> {
                             filter: None,
                         },
                         leaving: None,
-                        centre: UNFOUND_CHARA_CENTRE,
+                        centre: SCREEN_CENTRE,
                     });
                 }
                 return true;
@@ -5206,7 +5209,7 @@ impl<'a> Engine<'a> {
         shown.filter = self.chara_filter;
         let x = place
             .or_else(|| at.map(|at| self.charas[at].x))
-            .unwrap_or(CHARA_CENTRE);
+            .unwrap_or(SCREEN_CENTRE);
         // A `<char pl>` sets the slot's position at once (`0x65ec2d`); without a place it stands where the slide has it.
         let (slide, depth) = at.filter(|_| place.is_none()).map_or_else(
             || {
