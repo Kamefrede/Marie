@@ -86,7 +86,7 @@ fn run_quietly(program: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new(program)
         .args(args)
         .output()
-        .map_err(|error| format!("{}: {error}", program.display()))?;
+        .map_err(|error| crate::io_error(program, &error))?;
     if !output.status.success() {
         return Err(format!(
             "{} {}: {}",
@@ -182,11 +182,11 @@ pub fn movies(
         let len = usize::try_from(entry.read_len()).map_err(|_| format!("{path}: too large"))?;
         let webm = mp4.with_extension("webm.part");
         if let Some(dir) = mp4.parent() {
-            fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            fs::create_dir_all(dir).map_err(|error| crate::io_error(dir, &error))?;
         }
         let mut bytes_read = vfs.read(entry, 0, len)?;
         bytes_read.truncate(entry.size as usize);
-        fs::write(&webm, bytes_read).map_err(|error| format!("{}: {error}", webm.display()))?;
+        fs::write(&webm, bytes_read).map_err(|error| crate::io_error(&webm, &error))?;
         let result = probe(encoder, &webm).and_then(|probe| {
             if preview {
                 let line = short_movie(
@@ -209,10 +209,10 @@ pub fn movies(
                 encode(encoder, &webm, &mp4, probe.audio).map(|()| mp4.clone())
             }
         });
-        fs::remove_file(&webm).map_err(|error| format!("{}: {error}", webm.display()))?;
+        fs::remove_file(&webm).map_err(|error| crate::io_error(&webm, &error))?;
         let written = result?;
         bytes += fs::metadata(&written)
-            .map_err(|error| format!("{}: {error}", written.display()))?
+            .map_err(|error| crate::io_error(&written, &error))?
             .len();
         converted += 1;
     }
@@ -234,7 +234,7 @@ pub fn list_movies(
     paths: &[String],
     out: &Path,
 ) -> Result<(), String> {
-    fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
+    fs::create_dir_all(out).map_err(|error| crate::io_error(out, &error))?;
     let webm = out.join("list.webm.part");
     for path in paths {
         let entry = vfs
@@ -243,7 +243,7 @@ pub fn list_movies(
         let len = usize::try_from(entry.read_len()).map_err(|_| format!("{path}: too large"))?;
         let mut bytes = vfs.read(entry, 0, len)?;
         bytes.truncate(entry.size as usize);
-        fs::write(&webm, bytes).map_err(|error| format!("{}: {error}", webm.display()))?;
+        fs::write(&webm, bytes).map_err(|error| crate::io_error(&webm, &error))?;
         let probe = probe(encoder, &webm)?;
         println!(
             "{path} {} B, {} us, {} frames {}x{}, sound {}",
@@ -255,7 +255,7 @@ pub fn list_movies(
             if probe.audio { "yes" } else { "no" }
         );
     }
-    fs::remove_file(&webm).map_err(|error| format!("{}: {error}", webm.display()))
+    fs::remove_file(&webm).map_err(|error| crate::io_error(&webm, &error))
 }
 
 /// What [`movies`] needs of a `WebM` before it picks frames or an encode.
@@ -514,7 +514,7 @@ fn short_movie(
         bc1.add(&level.rgba, &shown.rgba);
         file.extend(tiles::swizzle_blocks(&linear, 8, columns, rows));
     }
-    fs::write(out, &file).map_err(|error| format!("{}: {error}", out.display()))?;
+    fs::write(out, &file).map_err(|error| crate::io_error(out, &error))?;
     Ok(format!(
         "{} frames {width}x{kept} kept of {}x{}, length {} us, {} B, frame {frame_bytes} B, BC1 error {}",
         probe.times.len(),
@@ -541,11 +541,11 @@ fn copy_sound(encoder: &Encoder, webm: &Path, ogg: &Path) -> Result<(), String> 
         "ogg",
         utf8(&partial)?,
     ])?;
-    let remuxed = fs::read(&partial).map_err(|error| format!("{}: {error}", partial.display()))?;
+    let remuxed = fs::read(&partial).map_err(|error| crate::io_error(&partial, &error))?;
     let counted =
         count_granules(&remuxed).map_err(|error| format!("{}: {error}", webm.display()))?;
-    fs::write(&partial, counted).map_err(|error| format!("{}: {error}", partial.display()))?;
-    fs::rename(&partial, ogg).map_err(|error| format!("{}: {error}", ogg.display()))
+    fs::write(&partial, counted).map_err(|error| crate::io_error(&partial, &error))?;
+    fs::rename(&partial, ogg).map_err(|error| crate::io_error(ogg, &error))
 }
 
 fn encode(encoder: &Encoder, webm: &Path, mp4: &Path, has_audio: bool) -> Result<(), String> {
@@ -561,7 +561,7 @@ fn encode(encoder: &Encoder, webm: &Path, mp4: &Path, has_audio: bool) -> Result
     }
     args.extend(["-movflags", "+faststart", "-f", "mp4", utf8(&partial)?]);
     encoder.ffmpeg(&args)?;
-    fs::rename(&partial, mp4).map_err(|error| format!("{}: {error}", mp4.display()))
+    fs::rename(&partial, mp4).map_err(|error| crate::io_error(mp4, &error))
 }
 
 fn utf8(path: &Path) -> Result<&str, String> {

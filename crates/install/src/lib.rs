@@ -260,10 +260,10 @@ pub fn convert(
         }
         let (pack, stored) = level::encode(&source_picture(vfs, job)?, job.is_exact())?;
         let dir = path.parent().ok_or("pack path has no parent")?;
-        fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+        fs::create_dir_all(dir).map_err(|error| crate::io_error(dir, &error))?;
         let partial = path.with_extension("mpk.partial");
-        fs::write(&partial, &pack).map_err(|error| format!("{}: {error}", partial.display()))?;
-        fs::rename(&partial, &path).map_err(|error| format!("{}: {error}", path.display()))?;
+        fs::write(&partial, &pack).map_err(|error| crate::io_error(&partial, &error))?;
+        fs::rename(&partial, &path).map_err(|error| crate::io_error(&path, &error))?;
         Ok(Some(stored))
     });
     write_manifest(jobs, out)?;
@@ -276,7 +276,7 @@ pub fn convert(
 pub fn check(vfs: &Vfs<impl Storage>, jobs: &[Job], out: &Path, threads: usize) -> Summary {
     for_each_job(jobs, threads, |job| {
         let path = job.pack_path(out);
-        let file = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let file = fs::read(&path).map_err(|error| crate::io_error(&path, &error))?;
         let slots = level::decode(&file)?;
         let cut = tiles::cut(&source_picture(vfs, job)?);
         if slots.len() != cut.len() {
@@ -404,6 +404,17 @@ fn read(vfs: &Vfs<impl Storage>, entry: Entry) -> Result<Vec<u8>, String> {
     vfs.read(entry, 0, len)
 }
 
+/// `path` and the error, or, when the disk is full, a message that says so and that a rerun resumes.
+fn io_error(path: &Path, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return format!(
+            "The disk holding {} is full. Free some space and run the install again: it keeps every file it finished.",
+            path.display()
+        );
+    }
+    format!("{}: {error}", path.display())
+}
+
 const EXEC: &str = "data/system/exec.dat";
 
 fn exec(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
@@ -429,10 +440,10 @@ fn write_manifest(jobs: &[Job], out: &Path) -> Result<(), String> {
         lines.push(line);
     }
     lines.sort_by(|a, b| a[66..].cmp(&b[66..]));
-    fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
+    fs::create_dir_all(out).map_err(|error| crate::io_error(out, &error))?;
     let manifest = out.join(MANIFEST);
     fs::write(&manifest, lines.join("\n") + "\n")
-        .map_err(|error| format!("{}: {error}", manifest.display()))
+        .map_err(|error| crate::io_error(&manifest, &error))
 }
 
 #[cfg(test)]
@@ -473,6 +484,16 @@ mod tests {
             ("data3.dat", STEAM, data3),
             ("data4.dat", PATCH, 69_293),
         ]
+    }
+
+    #[test]
+    fn a_full_disk_says_so() {
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let message = super::io_error(Path::new("out/a.mpk"), &full);
+        assert!(
+            message.starts_with("The disk holding out/a.mpk is full."),
+            "{message}"
+        );
     }
 
     #[test]
