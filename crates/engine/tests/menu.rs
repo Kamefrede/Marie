@@ -1244,6 +1244,35 @@ fn configs_buttons_play_mouseover_on_each_arrival_and_a_page_turn_plays_page() {
     assert_eq!(input(&mut engine, at(520.0, 40.0)), system(SystemSe::Page));
 }
 
+/// reader-13 `hover` run: a tab's click plays `page`, then `mouseover` once the new page draws, the pointer still on
+/// the tab. A touch's tap leaves nothing under the pointer: `page` alone.
+#[test]
+fn a_tab_switch_plays_mouseover_once_its_page_draws_with_the_pointer_still_on_the_tab() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    engine.config = Some(engine::config_screen::ConfigScreen::new(
+        engine::config_screen::Page::Sound,
+    ));
+    steps(&mut engine, 2);
+    let [x, y] = engine::dialog::to_display([520.0 * 0.8, 40.0 * 0.8]);
+    let mouseover = system(SystemSe::Mouseover);
+
+    assert_eq!(input(&mut engine, Input::Hover { x, y }), mouseover);
+    assert_eq!(
+        input(&mut engine, Input::Tap { x, y }),
+        system(SystemSe::Page)
+    );
+    assert_eq!(steps(&mut engine, 4), mouseover, "once, as the page draws");
+    assert_eq!(steps(&mut engine, 20), vec![]);
+
+    assert_eq!(input(&mut engine, at(225.0, 40.0)), system(SystemSe::Page));
+    assert_eq!(
+        steps(&mut engine, 24),
+        vec![],
+        "a tap: nothing under the pointer"
+    );
+}
+
 /// The SE speaker (reader-10 and 11 on the PC): each press plays `SeTest`'s effect once, over one still sounding, with no
 /// click sound of its own; its button never shows on, and Config's close leaves it to its end.
 #[test]

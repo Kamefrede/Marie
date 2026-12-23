@@ -1913,6 +1913,17 @@ impl<'a> Engine<'a> {
         self.config_knob(sink);
     }
 
+    /// Config's `mouseover` once a tab switch's new page has drawn, the pointer still on its button.
+    fn config_page_arrival(&mut self, time: Micros, sink: &mut impl Sink) {
+        let arrived = self
+            .config
+            .as_mut()
+            .and_then(|screen| screen.page_arrival(time));
+        if let Some(sound) = arrived {
+            self.play(Audio::System(sound), sink);
+        }
+    }
+
     /// Config's knob under the pointer, the input's and the held track's values in: `mouseover` on its arrival.
     fn config_knob(&mut self, sink: &mut impl Sink) {
         let time = frame_time(self.frame);
@@ -2621,6 +2632,7 @@ impl<'a> Engine<'a> {
         }
         let dialogs = Instant::now();
         self.draw_dialogs(time, sink, pictures);
+        self.config_page_arrival(time, sink);
         self.prepare(time, pictures);
         self.times.dialogs_us = micros(dialogs.elapsed());
         self.scene.effect = self.effect_at(time, prevprev);

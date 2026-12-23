@@ -204,6 +204,8 @@ pub struct ConfigScreen {
     pub switched: Option<(Page, Micros)>,
     /// The switch waits for the new page's first whole frame: its crossfade starts there.
     fade_waits: bool,
+    /// The switch's new page has just drawn its first whole frame: the button under the pointer arrives again.
+    page_live: bool,
     frame: Option<Dialog>,
     /// Each page as it loads, kept while the screen is open.
     pages: Vec<(Page, Dialog)>,
@@ -239,6 +241,7 @@ impl ConfigScreen {
             page,
             switched: None,
             fade_waits: false,
+            page_live: false,
             frame: None,
             pages: Vec::new(),
             ids: Vec::new(),
@@ -458,6 +461,22 @@ impl ConfigScreen {
         self.press(time, &id)
     }
 
+    /// `mouseover` once a tab switch's new page draws its first whole frame, when the pointer stands on a button but
+    /// a slider. reader-13 `hover` run: each switch's `page`, then `mouseover` 1 to 3 frames later (82 to 371 ms, so
+    /// not the 300 ms crossfade's end) with the pointer still on the tab. A touch leaves no button under the pointer.
+    pub fn page_arrival(&mut self, time: Micros) -> Option<SystemSe> {
+        if !std::mem::take(&mut self.page_live) {
+            return None;
+        }
+        let over = self.buttons.over()?;
+        let [x, y] = self.pointer?;
+        let id = self.hit(x, y).filter(|id| slider(id).is_none())?;
+        let key = self.key(&id)?;
+        self.buttons.set(time, self.buttons.focus(), None);
+        let enters = self.buttons.hover(time, Some(key));
+        (enters && over == key).then_some(SystemSe::Mouseover)
+    }
+
     /// Whether the pointer now stands on a slider's knob at its value in `system`, the input and the held track's
     /// steps applied: `mouseover` when it just arrived, by the pointer, a track click or a drag.
     pub fn knob(&mut self, time: Micros, system: &System) -> Option<SystemSe> {
@@ -610,7 +629,7 @@ impl ConfigScreen {
         if loading && !self.drawn.is_empty() {
             return self.drawn.clone();
         }
-        self.fade_waits = false;
+        self.page_live = std::mem::take(&mut self.fade_waits);
         self.drawn.clone_from(&layers);
         layers
     }
