@@ -419,7 +419,9 @@ fn play_music(feeder: &mut audio::Feeder, commands: &[Audio], frames: usize) {
                 rise_ms,
                 looping: true,
             } => {
-                feeder.set_music_aside();
+                if let Some(src) = src {
+                    feeder.set_music_aside(src);
+                }
                 match volume {
                     Some(volume) if *rise_ms > 0 => {
                         feeder.rise(music, *volume, audio::millis_frames(*rise_ms, rate));

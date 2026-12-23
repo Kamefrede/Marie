@@ -389,7 +389,9 @@ impl Decoder {
             }
         };
         let set_aside = match channel {
-            Channel::Bgm => path.is_some() && self.feeder.set_music_aside(),
+            Channel::Bgm => path
+                .as_deref()
+                .is_some_and(|path| self.feeder.set_music_aside(path)),
             Channel::Voice if path.is_some() => self.feeder.set_voice_aside(voice_volumes),
             Channel::Voice => {
                 if let Some(volumes) = voice_volumes {

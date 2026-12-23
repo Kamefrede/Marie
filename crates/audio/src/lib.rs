@@ -75,6 +75,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// How long a steady track fades out under the next one: the PC's play call's `0x627850(ch, 0x12c)` (`0x6277e3`).
+pub const MUSIC_CUT_MS: u32 = 300;
+
 /// Converts a duration in milliseconds to output frames.
 #[must_use]
 pub fn millis_frames(ms: u32, rate: u32) -> u32 {
@@ -399,6 +402,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             shared,
             fading_out: [None; LANES],
             volumes,
+            music_track: None,
         },
         mixer,
     )
@@ -413,6 +417,8 @@ pub struct Feeder {
     /// The kind volumes last set: a voice set aside takes [`Volumes::fading_voice`], the voice after it
     /// [`Volumes::voice`].
     volumes: Volumes,
+    /// The track [`Self::set_music_aside`] last started: naming it again restarts it.
+    music_track: Option<Box<str>>,
 }
 
 impl Feeder {
@@ -528,15 +534,40 @@ impl Feeder {
         }
     }
 
-    /// When the music is fading out and still sounds, as after message 141, sets it aside as [`Channel::FadingBgm`],
-    /// where its fade runs on to its end, and points [`Channel::Bgm`] at the other lane, cutting what still faded
-    /// there: two tracks sound at most, the oldest gives way. Returns whether it did. Call it before the new track's
-    /// volume and [`Self::start`].
+    /// Makes way for music track `track`: call it before the new track's volume and [`Self::start`]. Returns whether
+    /// the playing track went aside as [`Channel::FadingBgm`], where it sounds on under the new one, with
+    /// [`Channel::Bgm`] pointed at the other lane and what still faded there cut: two tracks sound at most.
     ///
-    /// The PC keeps every fading track in its play list (`0x64aa60`, a growing array) until its fade ends; message
-    /// 141 drops the channel's handle (`0x627850`), so the next start fades nothing (sound-volume-6, overlap-2.txt).
-    pub fn set_music_aside(&mut self) -> bool {
-        self.set_fading_aside(Channel::Bgm, Channel::FadingBgm)
+    /// - A track fading out that still sounds, as after message 141, goes aside with its own fade.
+    /// - Another steady track goes aside fading out over [`MUSIC_CUT_MS`]; the new track takes its play volume.
+    /// - The same steady track, or none, stays: the start cuts and restarts it.
+    ///
+    /// The PC's play call (`0x6277d0`) fades the channel's handle out over 300 ms (`0x627850(ch, 0x12c)`) before
+    /// every start, and keeps every fading track in its play list (`0x64aa60`) until its fade ends (main-4 run
+    /// `track`: 297 ms). The same file opens the same cached buffer (`0x535cb0`), which the play call stops and
+    /// restarts (main-2 run `track`). Message 141 drops the handle (`0x627850`), so the next start fades nothing
+    /// (sound-volume-6, overlap-2.txt).
+    pub fn set_music_aside(&mut self, track: &str) -> bool {
+        let same = self.music_track.as_deref() == Some(track);
+        self.music_track = Some(track.into());
+        if self.set_fading_aside(Channel::Bgm, Channel::FadingBgm) {
+            return true;
+        }
+        let playing = self.shared.index(Channel::Bgm);
+        if same || !self.shared.lanes[playing].sounds() {
+            return false;
+        }
+        let volume = f32::from_bits(self.shared.lanes[playing].target.load(Ordering::Relaxed));
+        let other = self.shared.index(Channel::FadingBgm);
+        self.fading_out[other] = None;
+        self.shared.lanes[other].restart(false);
+        self.shared.music.store(other, Ordering::Relaxed);
+        self.fade_out(
+            Channel::FadingBgm,
+            millis_frames(MUSIC_CUT_MS, self.shared.rate),
+        );
+        self.fade(Channel::Bgm, volume, 0);
+        true
     }
 
     /// When the voice is fading out after a cut and still sounds, sets it aside as [`Channel::FadingVoice`], where
@@ -1528,7 +1559,7 @@ mod tests {
         feeder.push(Channel::Bgm, MONO, &[1_000; 2]).unwrap();
         feeder.play(Channel::Bgm);
         feeder.fade_out(Channel::Bgm, 4);
-        assert!(feeder.set_music_aside());
+        assert!(feeder.set_music_aside("b"));
         feeder.fade(Channel::Bgm, 1.0, 0);
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[10; 6]).unwrap();
@@ -1591,20 +1622,20 @@ mod tests {
     }
 
     #[test]
-    fn a_steady_or_silent_track_is_not_set_aside_and_a_third_cuts_the_oldest() {
+    fn a_silent_or_restarted_track_is_not_set_aside_and_a_third_cuts_the_oldest() {
         let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
-        assert!(!feeder.set_music_aside(), "nothing plays");
+        assert!(!feeder.set_music_aside("a"), "nothing plays");
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[1; 8]).unwrap();
         feeder.play(Channel::Bgm);
-        assert!(!feeder.set_music_aside(), "a steady track is no fade-out");
+        assert!(!feeder.set_music_aside("a"), "the same track restarts");
         feeder.fade_out(Channel::Bgm, 8);
-        assert!(feeder.set_music_aside());
+        assert!(feeder.set_music_aside("b"));
         feeder.start(Channel::Bgm);
         feeder.push(Channel::Bgm, MONO, &[100; 8]).unwrap();
         feeder.play(Channel::Bgm);
         feeder.fade_out(Channel::Bgm, 8);
-        assert!(feeder.set_music_aside());
+        assert!(feeder.set_music_aside("c"));
         assert_eq!(
             feeder.queued(Channel::FadingBgm),
             8,
@@ -1617,6 +1648,92 @@ mod tests {
         let left: Vec<i16> = mix(&mut mixer, 1).into_iter().step_by(2).collect();
         // The first track gave way: 10,000 + 100 at play volume 87.5 (-0.63 dB).
         assert_eq!(left, [10_093]);
+    }
+
+    /// main-4 run `track`: the old buffer steps from 45 to 0 over 297 ms after the new start, the new one starts at
+    /// -1210 (45) with no rise.
+    #[test]
+    fn a_new_track_fades_a_steady_one_out_over_300_ms_on_the_pcs_curve() {
+        let cut = usize::try_from(millis_frames(MUSIC_CUT_MS, RATE)).unwrap();
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+        assert!(!feeder.set_music_aside("a"), "nothing plays");
+        feeder.fade(Channel::Bgm, 0.45, 0);
+        feeder.start(Channel::Bgm);
+        feeder
+            .push(Channel::Bgm, MONO, &vec![10_000; cut + 200])
+            .unwrap();
+        feeder.play(Channel::Bgm);
+        mix(&mut mixer, 10);
+
+        assert!(feeder.set_music_aside("b"));
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &vec![0; 2 * cut]).unwrap();
+        feeder.play(Channel::Bgm);
+
+        assert!(
+            feeder.closed(Channel::FadingBgm),
+            "the queue covers the fade"
+        );
+        // The Vita's grains: the mixer puts the gain on the curve at each grain's end and at the fade's.
+        let grain = 512;
+        let mut left = Vec::new();
+        while left.len() < cut + 100 {
+            left.extend(mix(&mut mixer, grain).into_iter().step_by(2));
+        }
+        #[expect(clippy::cast_precision_loss, reason = "frame counts far under 2^24")]
+        let curve = |frame: usize| scale(10_000, pc_gain(45.0 * (1.0 - frame as f32 / cut as f32)));
+        for end in (grain..cut).step_by(grain) {
+            let heard = i32::from(left[end - 1]);
+            assert!(
+                (curve(end) - 1..=curve(end - 1) + 1).contains(&heard),
+                "grain end {end}: {heard} off the curve's {}",
+                curve(end)
+            );
+        }
+        assert!(
+            left[..cut].windows(2).all(|pair| pair[1] <= pair[0]),
+            "a fall"
+        );
+        assert!(
+            left[cut..].iter().all(|&heard| heard == 0),
+            "silent after the fade"
+        );
+        assert_eq!(feeder.underruns(), 0);
+    }
+
+    #[test]
+    fn a_new_track_takes_the_steady_ones_play_volume_and_a_restart_cuts() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+        assert!(!feeder.set_music_aside("a"), "nothing plays");
+        feeder.fade(Channel::Bgm, 0.45, 0);
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[0; 100]).unwrap();
+        feeder.play(Channel::Bgm);
+        mix(&mut mixer, 10);
+
+        assert!(!feeder.set_music_aside("a"), "the same track restarts");
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[10_000; 100]).unwrap();
+        feeder.play(Channel::Bgm);
+        assert!(
+            !feeder.sounds(Channel::FadingBgm),
+            "nothing fades under a restart"
+        );
+        let restarted: Vec<i16> = mix(&mut mixer, 1).into_iter().step_by(2).collect();
+
+        assert!(feeder.set_music_aside("b"));
+        feeder.start(Channel::Bgm);
+        feeder.push(Channel::Bgm, MONO, &[10_000; 100]).unwrap();
+        feeder.play(Channel::Bgm);
+        let fresh: Vec<i16> = mix(&mut mixer, 1).into_iter().step_by(2).collect();
+        let at_45 = i16::try_from(scale(10_000, pc_gain(45.0))).unwrap();
+        assert_eq!(restarted[0], at_45);
+        // The new track's 10,000 at 45 over the steady one's first fade frame, a step under 45.
+        assert!(
+            (2 * at_45 - 2..=2 * at_45).contains(&fresh[0]),
+            "{}",
+            fresh[0]
+        );
     }
 
     /// Message 143 over a playing effect: the new one starts at once at full volume while the old fades to silence on
@@ -1662,7 +1779,7 @@ mod tests {
         feeder.push(Channel::Bgm, MONO, &[1; 2]).unwrap();
         feeder.fade_out(Channel::Bgm, 2);
         mix(&mut mixer, 4);
-        assert!(!feeder.set_music_aside());
+        assert!(!feeder.set_music_aside("b"));
     }
 
     #[test]

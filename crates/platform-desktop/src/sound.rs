@@ -319,7 +319,10 @@ impl Sound {
                 },
             ),
         };
-        if channel == Channel::Bgm && path.is_some() && self.feeder.set_music_aside() {
+        if channel == Channel::Bgm
+            && let Some(path) = &path
+            && self.feeder.set_music_aside(path)
+        {
             self.fading = self.bgm.take();
         }
         if let Some(volume) = volume {

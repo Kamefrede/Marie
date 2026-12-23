@@ -94,7 +94,7 @@ impl<'a> Grains<'a> {
         grains.open(Channel::Bgm)?;
         if load == Load::Full {
             grains.feeder.fade_out(Channel::Bgm, ASIDE_FADE);
-            if !grains.feeder.set_music_aside() {
+            if !grains.feeder.set_music_aside("aside") {
                 return Err("the first track was not set aside".to_owned());
             }
             grains.lanes[0].channel = Channel::FadingBgm;
