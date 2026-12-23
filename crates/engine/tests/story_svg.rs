@@ -149,7 +149,7 @@ fn story_opacity(list: &gfx::DrawList) -> f32 {
 }
 
 #[test]
-fn a_story_svg_layer_animates_from_when_it_shows_and_restarts_on_a_load() {
+fn a_story_svg_layer_animates_from_when_it_shows_and_runs_on_through_a_load() {
     let exec = exec(false);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut log = Log::default();
@@ -180,7 +180,8 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_restarts_on_a_load() {
         opacities.last() > Some(&0.0),
         "the picture draws once it fades in"
     );
-    for _ in 0..30 {
+    let after_save = story_opacity(&engine.step(&mut log, &mut Fixed).unwrap());
+    for _ in 0..29 {
         engine.step(&mut log, &mut Fixed).unwrap();
     }
     let shown = engine.step(&mut log, &mut Fixed).unwrap();
@@ -197,16 +198,8 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_restarts_on_a_load() {
     assert_eq!(loaded.run.missing, []);
     assert_eq!(
         story_opacity(&restored),
-        0.0,
-        "the layer is re-issued by name and its clock restarts at the load"
-    );
-    for _ in 0..14 {
-        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
-    }
-    let halfway = story_opacity(&loaded.step(&mut Log::default(), &mut Fixed).unwrap());
-    assert!(
-        halfway > 0.0 && halfway < 1.0,
-        "the restored layer fades in again: {halfway}"
+        after_save,
+        "the layer is re-issued by name and its clock runs on from when it showed"
     );
 }
 

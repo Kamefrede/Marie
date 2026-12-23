@@ -997,10 +997,12 @@ pub struct Engine<'a> {
     hidden_at: Micros,
     /// The start and direction of the last window show or hide traced: none at first, the window starting hidden.
     traced_fade: (Micros, bool),
-    /// The commands that rebuild the screen and the music, for a save.
-    standing: Vec<Command>,
+    /// The commands that rebuild the screen and the music, for a save, each with the time it started.
+    standing: Vec<(Command, Micros)>,
     /// How many of the first held commands come from a loaded save: applied without trace events or lateness.
     restoring: usize,
+    /// The times the restoring commands started at before the save, in order.
+    restore_starts: VecDeque<Micros>,
     /// How the VM last stopped, acted on once every command it issued is applied.
     stopped: Option<Stop<Wait>>,
     /// The wait the script rests at once every command it issued is applied; none from the VM's next run.
@@ -1642,6 +1644,7 @@ impl<'a> Engine<'a> {
             hidden_at: 0,
             traced_fade: (0, false),
             standing: Vec::new(),
+            restore_starts: VecDeque::new(),
             restoring: 0,
             stopped: None,
             rest: None,
@@ -5478,9 +5481,20 @@ impl<'a> Engine<'a> {
     /// Applies the held commands, starting what they start at `time`; captures still happen on this frame.
     fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         while self.restoring > 0 {
-            if !self.apply_one(time, &mut Silent, pictures) {
+            // A `<layer>` runs on from where it started, so a pan running at the save goes on after the load as on
+            // the PC (coverage-2: `ka_13_13_m`'s PC load moves on at the unbroken run's rate, not at its end). A
+            // story SVG's clock runs on with it: that its animation does on the PC too is not checked.
+            let start = match self.held.front() {
+                Some(Command::Layer { .. }) => self
+                    .restore_starts
+                    .front()
+                    .map_or(time, |&start| start.min(time)),
+                _ => time,
+            };
+            if !self.apply_one(start, &mut Silent, pictures) {
                 return;
             }
+            self.restore_starts.pop_front();
             self.restoring -= 1;
             if self.restoring == 0 {
                 self.show_restored(time);
@@ -5629,7 +5643,7 @@ impl<'a> Engine<'a> {
         if self.restoring == 0 {
             self.mark_seen(&command);
         }
-        save::stand(&mut self.standing, &command);
+        save::stand(&mut self.standing, &command, time);
         self.trace_missing(counts, sink);
         self.held.pop_front();
         let Some(since) = self.held_since.take() else {

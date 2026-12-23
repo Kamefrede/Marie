@@ -1,8 +1,12 @@
 //! Saving and loading the engine: one place, so the save follows the engine's wait state as it changes.
 
+use std::collections::VecDeque;
+
 use natives::{Command, Wait};
 use saves::Save;
 use saves::slot::{self, Head, Slot, Store};
+
+use scene::Micros;
 
 use crate::{Audio, Engine, GLOBAL, Mode, Pictures, ReaderWait, frame_time};
 
@@ -19,11 +23,11 @@ const EFFECT_CUT_MS: u32 = 300;
 /// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
 /// is restored to fade. A looping effect stands until the next effect or `<sestop>`; the load plays it again rising
 /// over [`LOAD_RISE_MS`], as the PC's load restarts the `<se>` channel's looping effect by number (`0x627070`).
-pub fn stand(standing: &mut Vec<Command>, command: &Command) {
+pub fn stand(standing: &mut Vec<(Command, Micros)>, command: &Command, time: Micros) {
     let snapped = match command {
         Command::Cg { src, .. } | Command::Movie { src } => {
             let camera_reset = matches!(command, Command::Cg { .. });
-            standing.retain(|kept| match kept {
+            standing.retain(|(kept, _)| match kept {
                 // The engine keeps the story layers over a new picture: only the characters leave with it.
                 Command::Cg { .. } | Command::Char { .. } => false,
                 Command::Camera { .. } => !camera_reset,
@@ -42,14 +46,14 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             id: cleared,
             ..
         } => {
-            standing.retain(|kept| {
+            standing.retain(|(kept, _)| {
                 !matches!(kept, Command::Layer { parent, id, .. }
                     if parent == cleared_parent && cleared.as_ref().is_none_or(|cleared| cleared == id))
             });
             return;
         }
         Command::CharClear { name: cleared, .. } => {
-            standing.retain(|kept| {
+            standing.retain(|(kept, _)| {
                 let Command::Char { name, .. } = kept else {
                     return true;
                 };
@@ -80,7 +84,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             None => return,
         },
         Command::MusicStop { .. } => {
-            standing.retain(|kept| !matches!(kept, Command::Sound { .. }));
+            standing.retain(|(kept, _)| !matches!(kept, Command::Sound { .. }));
             return;
         }
         Command::MessageAlign { .. }
@@ -88,14 +92,14 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::TextSpeed { .. }
         | Command::FontSize { .. } => {
             let kind = std::mem::discriminant(command);
-            standing.retain(|kept| std::mem::discriminant(kept) != kind);
+            standing.retain(|(kept, _)| std::mem::discriminant(kept) != kind);
             command.clone()
         }
         Command::MessageFrame { src, visible } => fold_frames(standing, src.clone(), *visible),
         // `_ms_out` sets the window's shown flag again (`0x650bbd` -> `0x65fed0(1)`), a field the PC's save holds.
         Command::MessageOut => fold_frames(standing, None, Some(true)),
         Command::Filter { character, .. } => {
-            standing.retain(|kept| !matches!(kept, Command::Filter { character: other, .. } if other == character));
+            standing.retain(|(kept, _)| !matches!(kept, Command::Filter { character: other, .. } if other == character));
             command.clone()
         }
         Command::Message(_)
@@ -109,13 +113,17 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::Effect { .. }
         | Command::ImageBlock(_) => return,
     };
-    standing.push(snapped);
+    standing.push((snapped, time));
 }
 
 /// One `<msgframe>` from `standing`'s and the new `src` and `visible`, the new ones first; the old ones leave `standing`.
-fn fold_frames(standing: &mut Vec<Command>, src: Option<String>, visible: Option<bool>) -> Command {
+fn fold_frames(
+    standing: &mut Vec<(Command, Micros)>,
+    src: Option<String>,
+    visible: Option<bool>,
+) -> Command {
     let mut folded = (src, visible);
-    standing.retain(|kept| {
+    standing.retain(|(kept, _)| {
         let Command::MessageFrame { src, visible } = kept else {
             return true;
         };
@@ -132,10 +140,10 @@ fn fold_frames(standing: &mut Vec<Command>, src: Option<String>, visible: Option
 /// Returns the `<layer>` to stand with no time, or folds a character's move into its standing `<char>`: a
 /// `<layer parent='chara'>` naming a standing character places it at the layer's x, and message 162's leave drops the
 /// other character standing at its x, as the engine applies both. A load places the character there at once.
-fn fold_layer(standing: &mut Vec<Command>, command: &Command) -> Option<Command> {
+fn fold_layer(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Option<Command> {
     match command {
         Command::SlotLeave { name, x } => {
-            standing.retain(|kept| {
+            standing.retain(|(kept, _)| {
                 !matches!(kept, Command::Char { name: other, place, .. }
                     if other != name && (place.unwrap_or(crate::CHARA_CENTRE) - x).abs() < 0.5)
             });
@@ -150,9 +158,9 @@ fn fold_layer(standing: &mut Vec<Command>, command: &Command) -> Option<Command>
         } if parent.as_deref() == Some("chara")
             && standing
                 .iter()
-                .any(|kept| matches!(kept, Command::Char { name, .. } if name == id)) =>
+                .any(|(kept, _)| matches!(kept, Command::Char { name, .. } if name == id)) =>
         {
-            for kept in standing.iter_mut() {
+            for (kept, _) in standing.iter_mut() {
                 if let (Command::Char { name, place, .. }, Some([x, _])) = (kept, position)
                     && name == id
                 {
@@ -163,7 +171,10 @@ fn fold_layer(standing: &mut Vec<Command>, command: &Command) -> Option<Command>
         }
         _ => {
             let mut snapped = command.clone();
-            if let Command::Layer { ms, .. } = &mut snapped {
+            if let Command::Layer {
+                src: Some(_), ms, ..
+            } = &mut snapped
+            {
                 *ms = 0;
             }
             Some(snapped)
@@ -173,8 +184,8 @@ fn fold_layer(standing: &mut Vec<Command>, command: &Command) -> Option<Command>
 
 /// Drops the standing effect and returns `command` to stand in its place when it is a looping effect, as the load
 /// plays it.
-fn fold_effect(standing: &mut Vec<Command>, command: &Command) -> Option<Command> {
-    standing.retain(|kept| !matches!(kept, Command::Se { .. }));
+fn fold_effect(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Option<Command> {
+    standing.retain(|(kept, _)| !matches!(kept, Command::Se { .. }));
     let Command::Se {
         src,
         volume,
@@ -195,9 +206,9 @@ fn fold_effect(standing: &mut Vec<Command>, command: &Command) -> Option<Command
 
 /// Drops the standing `<sound>` and returns one with track `src`, or, when that is unset, the dropped one's. No play
 /// volume: the PC's load plays the track at 100 whatever the save holds (`0x6268f0` hands `0x6277d0` a constant 1.0).
-fn fold_sound(standing: &mut Vec<Command>, src: Option<&String>) -> Command {
+fn fold_sound(standing: &mut Vec<(Command, Micros)>, src: Option<&String>) -> Command {
     let mut src = src.cloned();
-    standing.retain(|kept| {
+    standing.retain(|(kept, _)| {
         let Command::Sound { src: kept_src, .. } = kept else {
             return true;
         };
@@ -214,13 +225,13 @@ fn fold_sound(standing: &mut Vec<Command>, src: Option<&String>) -> Command {
 /// Drops the standing `<layercamera>` and returns one at `position`, `zoom` and `rotate`, or, where those are unset,
 /// the targets the dropped one had, with no time.
 fn fold_camera(
-    standing: &mut Vec<Command>,
+    standing: &mut Vec<(Command, Micros)>,
     position: Option<[f32; 2]>,
     zoom: Option<f32>,
     rotate: Option<f32>,
 ) -> Command {
     let mut folded = (position, zoom, rotate);
-    standing.retain(|kept| {
+    standing.retain(|(kept, _)| {
         let Command::Camera {
             position,
             zoom,
@@ -250,7 +261,7 @@ fn fold_camera(
 /// Drops character `name`'s standing `<char>` and returns one showing `expression`, wearing `dress` and standing at
 /// `place`, or, where those are unset, the dress and place the dropped one set.
 fn fold_char(
-    standing: &mut Vec<Command>,
+    standing: &mut Vec<(Command, Micros)>,
     name: &str,
     dress: Option<&str>,
     expression: &str,
@@ -258,7 +269,7 @@ fn fold_char(
 ) -> Command {
     let mut dress = dress.map(str::to_owned);
     let mut place = place;
-    standing.retain(|kept| {
+    standing.retain(|(kept, _)| {
         let Command::Char {
             name: kept_name,
             dress: kept_dress,
@@ -436,17 +447,18 @@ impl Engine<'_> {
         if !save
             .scene
             .iter()
-            .any(|kept| matches!(kept, Command::Se { .. }))
+            .any(|(kept, _)| matches!(kept, Command::Se { .. }))
         {
             self.audio.push(Audio::SeStop { ms: 0 });
         }
         let mut scene = save.scene;
         // The PC's load restarts the saved track at play volume 100, rising from silence (`0x627070`).
-        scene.retain(|kept| {
+        let now = frame_time(self.frame);
+        scene.retain(|(kept, _)| {
             let Command::Sound { src, .. } = kept else {
                 return true;
             };
-            stand(&mut self.standing, kept);
+            stand(&mut self.standing, kept, now);
             if let Some(src) = src {
                 self.audio.push(Audio::Music {
                     src: Some(src.clone()),
@@ -459,7 +471,9 @@ impl Engine<'_> {
             false
         });
         self.restoring = scene.len();
-        self.held = scene.into();
+        let (held, starts): (VecDeque<_>, VecDeque<_>) = scene.into_iter().unzip();
+        self.held = held;
+        self.restore_starts = starts;
         if self.restoring == 0 {
             self.show_restored(frame_time(self.frame));
         }
@@ -484,10 +498,10 @@ mod tests {
         }
     }
 
-    fn names(standing: &[Command]) -> Vec<&str> {
+    fn names(standing: &[(Command, u64)]) -> Vec<&str> {
         standing
             .iter()
-            .filter_map(|command| match command {
+            .filter_map(|(command, _)| match command {
                 Command::Char { name, .. } => Some(name.as_str()),
                 _ => None,
             })
@@ -513,7 +527,7 @@ mod tests {
         };
         let mut standing = Vec::new();
         for command in [chara("a"), layer] {
-            stand(&mut standing, &command);
+            stand(&mut standing, &command, 0);
         }
         stand(
             &mut standing,
@@ -524,11 +538,12 @@ mod tests {
                 hide: true,
                 shade: false,
             },
+            0,
         );
         assert_eq!(names(&standing), Vec::<&str>::new());
         let layers: Vec<_> = standing
             .iter()
-            .filter_map(|command| match command {
+            .filter_map(|(command, _)| match command {
                 Command::Layer { id, ms, .. } => Some((id.as_str(), *ms)),
                 _ => None,
             })
@@ -541,13 +556,13 @@ mod tests {
     fn a_named_charclear_drops_only_that_characters_char() {
         let mut standing = Vec::new();
         for command in [chara("a"), chara("b")] {
-            stand(&mut standing, &command);
+            stand(&mut standing, &command, 0);
         }
         let named = Command::CharClear {
             name: Some("a".to_owned()),
             ms: 500,
         };
-        stand(&mut standing, &named);
+        stand(&mut standing, &named, 0);
         assert_eq!(names(&standing), ["b"]);
         stand(
             &mut standing,
@@ -555,6 +570,7 @@ mod tests {
                 name: None,
                 ms: 500,
             },
+            0,
         );
         assert_eq!(names(&standing), Vec::<&str>::new());
     }
@@ -569,7 +585,7 @@ mod tests {
             *place = Some(200.0);
         }
         for command in [left, chara("b")] {
-            stand(&mut standing, &command);
+            stand(&mut standing, &command, 0);
         }
         let leave = Command::SlotLeave {
             name: "a".to_owned(),
@@ -588,11 +604,11 @@ mod tests {
             accel: -1,
             mask: None,
         };
-        stand(&mut standing, &leave);
-        stand(&mut standing, &slide);
+        stand(&mut standing, &leave, 0);
+        stand(&mut standing, &slide, 0);
         assert_eq!(standing.len(), 1);
         assert!(
-            matches!(&standing[0], Command::Char { name, place: Some(400.0), .. } if name == "a")
+            matches!(&standing[0].0, Command::Char { name, place: Some(400.0), .. } if name == "a")
         );
     }
 }

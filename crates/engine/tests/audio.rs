@@ -282,7 +282,7 @@ fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
         saved_again
             .scene
             .iter()
-            .any(|kept| matches!(kept, Command::Sound { src: Some(src), .. } if src == "b1")),
+            .any(|(kept, _)| matches!(kept, Command::Sound { src: Some(src), .. } if src == "b1")),
         "a save after a load keeps the music: {:?}",
         saved_again.scene
     );

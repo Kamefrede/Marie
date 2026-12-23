@@ -47,8 +47,9 @@ pub struct Save {
     /// The backlog's entries, oldest first: the PC's save holds its log and a load gives it back (backlog-11).
     pub log: Vec<LogEntry>,
     /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, messages 104, 105 and 173, `<msgframe>` and `<message color>` commands that rebuild the
-    /// screen, the music, the text block's place and the window's look, in order, with their durations at 0.
-    pub scene: Vec<Command>,
+    /// screen, the music, the text block's place and the window's look, in order, each with the engine time in µs it
+    /// started at; their durations are 0 but a `<layer>` move's, which a load runs on from that start.
+    pub scene: Vec<(Command, u64)>,
 }
 
 impl Save {
@@ -90,8 +91,9 @@ impl Save {
             }
         }
         out.len(self.scene.len());
-        for command in &self.scene {
+        for (command, start) in &self.scene {
             out.command(command)?;
+            out.u64(*start);
         }
         Ok(out.0)
     }
@@ -149,8 +151,8 @@ impl Save {
         let log = input.log()?;
         let count = input.u32()?;
         let scene = (0..count)
-            .map(|_| input.command())
-            .collect::<Result<_, _>>()?;
+            .map(|_| Ok((input.command()?, input.u64()?)))
+            .collect::<Result<_, String>>()?;
         if !input.0.is_empty() {
             return Err(format!("{} bytes after the save", input.0.len()));
         }

@@ -535,7 +535,7 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
     };
     let at = engine.frame;
     if std::env::var("SWEEP_DEBUG").as_deref() == Ok(label) {
-        for command in &save.scene {
+        for (command, _) in &save.scene {
             if matches!(
                 command,
                 natives::Command::Layer { .. }

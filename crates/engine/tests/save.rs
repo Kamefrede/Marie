@@ -1038,3 +1038,45 @@ fn a_looping_shake_runs_on_through_a_cg_and_a_skip() {
     }
     assert_eq!(engine.shake.map(|shake| shake.looping), Some(true));
 }
+
+/// A `<layer>` move still running at the save runs on after the load from where it stood, as the PC's load of a save
+/// under a pan does (coverage-2: `ka_13_13_m`), not jumping to its end.
+#[test]
+fn a_move_running_at_the_save_runs_on_after_the_load() {
+    let exec = script(&[
+        "<msgframe src='novel'>",
+        "<layer id='1' src='p' position='0,0'>",
+        "<layer id='1' position='-400,0' time='60'>",
+        "<char na='a' dr='d' ex='smile' pl='l' tm='0'>",
+    ]);
+    let offset = |engine: &Engine<'_>| -> Vec<f32> {
+        engine
+            .scene
+            .layers
+            .iter()
+            .filter(|layer| matches!(&layer.content, Content::Picture(tiles) if tiles[0].texture == STORY))
+            .map(|layer| layer.offset[0])
+            .collect()
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut log = Log::default();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut log, &mut Fixed).unwrap();
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let bytes = save.to_bytes().unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Fixed)
+        .unwrap();
+    let mut moving = Vec::new();
+    for _ in 0..LOAD_FADE_FRAMES + 30 {
+        engine.step(&mut log, &mut Fixed).unwrap();
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+        moving.push(offset(&engine));
+    }
+    assert_eq!(offset(&loaded), offset(&engine));
+    assert_ne!(moving.first(), moving.last(), "the move still runs");
+}
