@@ -32,7 +32,7 @@ use super::{
     UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture, resource_index,
     set_levels, set_sampler, swizzled_texture, to_words, wait_display,
 };
-use crate::memory::{GpuBlock, Kind, Mapping};
+use crate::memory::{CDRAM_BLOCK, GpuBlock, Kind, Mapping};
 use crate::movie::VideoFrame;
 use crate::{Error, check};
 use gfx::{Blend, CaptureSlot, DrawList, Program, Quad, Source, Target, TextureId};
@@ -133,6 +133,9 @@ pub(super) struct DrawListState {
     baked: HashMap<(TextureId, gfx::Filter), TextureId>,
     /// The levels [`gfx::Renderer::bake_ahead`] made, drawn before the next submit's own.
     ahead: Vec<BakeLevel>,
+    /// The filtered pictures drawn unfiltered since [`Renderer::take_unbaked`] last ran, for want of their copy's
+    /// memory, with the bake's error.
+    unbaked: Vec<(TextureId, gfx::Filter, Error)>,
     /// One render target per baked level size, kept for the next bake.
     bake_targets: HashMap<(u32, u32), *mut SceGxmRenderTarget>,
     /// Draw lists submitted so far. `submit` waits for the GPU before it draws, so only the latest may still run.
@@ -214,6 +217,7 @@ impl Renderer {
             textures: Vec::new(),
             baked: HashMap::new(),
             ahead: Vec::new(),
+            unbaked: Vec::new(),
             bake_targets: HashMap::new(),
             submits: 0,
             shared: Vec::new(),
@@ -556,8 +560,14 @@ impl Renderer {
         } else {
             // Without CDRAM for the copy the picture still shows, unfiltered, and the next frame tries again: the
             // per-frame filter program this replaces cost a 111 MHz GPU every frame the filter showed.
-            let Ok(copy) = self.bake(picture, filter, bakes) else {
-                return Ok(Quad { program, ..*quad });
+            let copy = match self.bake(picture, filter, bakes) {
+                Ok(copy) => copy,
+                Err(error) => {
+                    self.draw_list_state()?
+                        .unbaked
+                        .push((picture, filter, error));
+                    return Ok(Quad { program, ..*quad });
+                }
             };
             self.draw_list_state()?
                 .baked
@@ -569,6 +579,14 @@ impl Renderer {
             program,
             ..*quad
         })
+    }
+
+    /// The filtered pictures the submits since the last call drew unfiltered, as no copy could be baked, with why.
+    ///
+    /// # Errors
+    /// When the draw-list state cannot be made.
+    pub fn take_unbaked(&mut self) -> Result<Vec<(TextureId, gfx::Filter, Error)>, Error> {
+        Ok(std::mem::take(&mut self.draw_list_state()?.unbaked))
     }
 
     /// The bytes `picture`'s baked copy takes ([`Renderer::bake`]); None for a picture that cannot be baked.
@@ -1581,11 +1599,12 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
     }
 }
 
-/// The bytes of an A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels, laid out as the
-/// picture's: a linear copy's rows are a multiple of 8 texels.
+/// The CDRAM an A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels takes, laid out as the
+/// picture's: a linear copy's rows are a multiple of 8 texels, and its block a multiple of [`CDRAM_BLOCK`] (a 256
+/// tile's 320 KiB copy takes 512 KiB).
 fn copy_bytes(format: TexelFormat, levels: u32, width: u32, height: u32) -> usize {
     let swizzled = format.is_swizzled();
-    (0..levels)
+    let bytes: usize = (0..levels)
         .map(|level| {
             let (width, height) = ((width >> level).max(1), (height >> level).max(1));
             let rows = if swizzled {
@@ -1595,5 +1614,6 @@ fn copy_bytes(format: TexelFormat, levels: u32, width: u32, height: u32) -> usiz
             };
             TexelFormat::A8B8G8R8.bytes(rows, height)
         })
-        .sum()
+        .sum();
+    bytes.next_multiple_of(CDRAM_BLOCK)
 }

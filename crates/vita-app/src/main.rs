@@ -2403,6 +2403,19 @@ mod vita {
                     loader.bake_ahead(texture, filter)?;
                 }
                 loader.submit(frame, &list)?;
+                let unbaked = loader
+                    .renderer
+                    .take_unbaked()
+                    .map_err(|error| error.to_string())?;
+                for (picture, filter, error) in unbaked {
+                    engine.run.missing.push((
+                        frame,
+                        format!(
+                            "texture {} drawn without its {filter:?} copy: {error}",
+                            picture.0
+                        ),
+                    ));
+                }
             }
             let submitted = process_time_us();
             let step_us = stepped - started - loader.load_us;

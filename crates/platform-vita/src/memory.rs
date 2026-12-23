@@ -115,10 +115,13 @@ pub struct GpuBlock {
 // SAFETY: the block is kernel memory owned by this value alone; mapping and freeing it are valid from any thread.
 unsafe impl Send for GpuBlock {}
 
+/// The size a CDRAM block is a multiple of: a block of fewer bytes takes this many all the same.
+pub const CDRAM_BLOCK: usize = 256 * 1024;
+
 impl GpuBlock {
     pub fn new(kind: Kind, size: usize, mapping: Mapping) -> Result<Self, Error> {
         let (memblock_type, align) = match kind {
-            Kind::Cdram => (SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 256 * 1024),
+            Kind::Cdram => (SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, CDRAM_BLOCK),
             Kind::Uncached => (SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * 1024),
             Kind::Phycont => (
                 SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
