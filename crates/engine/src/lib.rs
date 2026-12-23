@@ -1871,10 +1871,15 @@ impl<'a> Engine<'a> {
     }
 
     /// A speaker button's press (`0x580040`): a test still playing stops with a 300 ms fade and its button goes off
-    /// (`0x581410`, `0x581ab0`); a press on that same button ends there. Otherwise the button's test starts and the
+    /// (`0x581410`, `0x581ab0`); a press on that same button ends there, but for the SE speaker's, which plays again
+    /// over the one sounding. Otherwise the button's test starts and the
     /// button shows on while it plays. The voice, the SE and the system SE have a lane here.
     fn test_speaker(&mut self, speaker: config_screen::Speaker, sink: &mut impl Sink) {
-        let stopped = self.stop_test(sink);
+        // reader-11 (`spk` run): a second press 800 ms into the SE test's 1.9 s opened a second buffer at the same
+        // volume while the first sounded on to its end, unstopped and unfaded.
+        let replayed = speaker == config_screen::Speaker::Se
+            && self.config.as_ref().and_then(|screen| screen.testing) == Some(speaker);
+        let stopped = if replayed { None } else { self.stop_test(sink) };
         if stopped == Some(speaker) {
             return;
         }

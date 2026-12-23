@@ -1225,7 +1225,8 @@ fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
 /// The SE speaker (reader-10, `snd` run on the PC): `SeTest`'s effect plays once beside the story's own effect,
 /// no click sound of its own; its button is on while it plays and off once it ends, so a press after the end plays it
 /// again (the PC's second press 4 s after the first, past the effect's 1.9 s, played it again). A press while it plays
-/// stops it with the 300 ms fade, and so does Config's close.
+/// plays it again over it, nothing stopped (reader-11 `spk`: a second buffer 800 ms in, the first sounding on). Config's
+/// close stops it with the 300 ms fade (assumed, unread).
 #[test]
 fn the_se_speaker_plays_se_test_once_while_its_button_is_on() {
     let exec = exec();
@@ -1260,10 +1261,10 @@ fn the_se_speaker_plays_se_test_once_while_its_button_is_on() {
     steps(&mut engine, 1);
     assert_eq!(
         input(&mut engine, se),
-        vec![Audio::SeTestStop { ms: 300 }],
-        "a press while it plays stops it"
+        vec![Audio::SeTest { src: "189".into() }],
+        "a press while it plays plays it again over it"
     );
-    assert!(!on(&engine));
+    assert!(on(&engine));
 
     input(&mut engine, se);
     steps(&mut engine, 1);
