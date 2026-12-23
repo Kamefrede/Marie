@@ -1150,76 +1150,30 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
     assert_eq!(engine.page, [7, 8], "the next advance turns it");
 }
 
-/// The sound page's speaker buttons (`0x580040`): the voice speaker plays `VoiceTest` under the voice's volume with no
-/// character, its button on while it plays and off once it ends (`0x581580`); a second press stops it with a 300 ms
-/// fade (`0x581ab0`), and a slider moved while it plays reaches it at once. The system SE speaker plays `ok`, its button
-/// never on. Close stops a test still playing.
+/// The sound page's voice speaker takes no pointer, as on the PC (reader-12 `box` run: no `mouseover`, no sound at
+/// its centre): a hover and a press play nothing and its button stays off. The system SE speaker beside it plays `ok`.
 #[test]
-fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
+fn the_voice_speaker_takes_no_pointer_and_the_system_se_one_plays_ok() {
     let exec = exec();
     let mut engine = at_page_wait(&exec);
-    engine.run.characters = vec!["aa".into(), "others".into()];
     engine.run.voice_test = Some("v_aa_test".into());
-    engine.set_config("Voice/CHARA01", "FALSE".to_owned());
     engine.config = Some(engine::config_screen::ConfigScreen::new(
         engine::config_screen::Page::Sound,
     ));
     steps(&mut engine, 2);
-    let on = |engine: &Engine<'_>| {
-        let screen = engine.config.as_ref().unwrap();
-        screen.checked(&saves::system::System::default(), "playvoice_chk")
-    };
     let voice = at(530.0, 530.0);
 
-    let played = input(&mut engine, voice);
-    assert_eq!(
-        played,
-        vec![Audio::Voice {
-            name: "v_aa_test".into(),
-            volumes: Some(audio::Volumes::PC),
-        }],
-        "no click sound; the test is no character's, so the box off leaves its volume alone"
-    );
-    assert!(on(&engine));
-    engine.sounding.voice = true;
-    steps(&mut engine, 3);
-    assert!(on(&engine), "on while it plays");
-
-    engine.set_config("Sound/Voice", "50".to_owned());
-    let [Audio::Volumes(volumes)] = engine.audio[..] else {
-        panic!("one volumes command: {:?}", engine.audio);
-    };
-    assert_eq!(volumes.voice, 40.0, "the slider reaches the test at once");
-    engine.audio.clear();
-
+    let [x, y] = engine::dialog::to_display([530.0 * 0.8, 530.0 * 0.8]);
+    assert_eq!(input(&mut engine, Input::Hover { x, y }), vec![]);
     assert_eq!(
         input(&mut engine, voice),
-        vec![Audio::VoiceStop { ms: 300 }],
-        "a second press stops it"
+        vec![],
+        "no test and no click sound"
     );
-    assert!(!on(&engine));
-
-    input(&mut engine, voice);
-    assert!(on(&engine));
-    engine.sounding.voice = false;
-    steps(&mut engine, 1);
-    assert!(!on(&engine), "off once the test ended");
+    let screen = engine.config.as_ref().unwrap();
+    assert!(!screen.checked(&saves::system::System::default(), "playvoice_chk"));
 
     assert_eq!(input(&mut engine, at(1130.0, 410.0)), system(SystemSe::Ok));
-    let screen = engine.config.as_ref().unwrap();
-    assert!(!screen.checked(&saves::system::System::default(), "playsystemse_chk"));
-
-    input(&mut engine, voice);
-    engine.sounding.voice = true;
-    steps(&mut engine, 1);
-    assert_eq!(
-        input(&mut engine, at(1000.0, 690.0)),
-        vec![
-            Audio::System(SystemSe::Cancel),
-            Audio::VoiceStop { ms: 300 }
-        ],
-        "close stops the test"
-    );
 }
 
 /// The SE speaker (reader-10 and 11 on the PC): each press plays `SeTest`'s effect once, over one still sounding, with no

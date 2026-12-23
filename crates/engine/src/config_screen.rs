@@ -108,6 +108,13 @@ fn chara(id: &str) -> Option<&'static str> {
     config::CHARAS.get(number.checked_sub(1)?).copied()
 }
 
+/// Whether `id` is a sound page speaker the PC leaves inert: reader-12's `box` run hovered and clicked the voice and env
+/// speakers at their centres and got no `mouseover` and no sound, while the movie speaker beside them took both. The
+/// exe binds both ids (`0x581d27`) and their test files exist; why they take no pointer is unread.
+fn inert(id: &str) -> bool {
+    matches!(id, "playvoice_chk" | "playenv_chk")
+}
+
 /// Whether `id` is a voice page box with no character: the PC does not draw it.
 fn no_character(id: &str) -> bool {
     id.starts_with("chara") && id.ends_with("_chk") && chara(id).is_none()
@@ -372,7 +379,7 @@ impl ConfigScreen {
         frame
             .hits(ORIGIN, x, y)
             .chain(page.into_iter().flat_map(|page| page.hits(ORIGIN, x, y)))
-            .next()
+            .find(|&id| !inert(id))
             .map(str::to_owned)
     }
 
