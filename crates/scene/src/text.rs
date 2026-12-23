@@ -1445,6 +1445,18 @@ pub struct Label {
     /// Whether the line is centred in its box, as a richtext's is; otherwise its pen stands at the box's top-left, as
     /// the file screen's slot texts do (files-9: the PC's glyph boxes 0 px from ours both ways).
     pub centred: bool,
+    /// A text field's caret, drawn this frame: the caller blinks it.
+    pub caret: Option<Caret>,
+}
+
+/// A white bar at a label's pen end, as the PC's `ui:textedit` draws its caret: `scrollbar.png` stretched to 2x41 at the
+/// field's top, its left at the text's pen end (saves-4 `pc/caret.txt`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caret {
+    /// The bar's top in display pixels, before the label's shift.
+    pub top: f32,
+    /// Its width and height in display pixels.
+    pub size: [f32; 2],
 }
 
 /// The open screen's richtexts, typeset at their sizes into their own atlas.
@@ -1455,7 +1467,17 @@ pub struct Labels {
     placed: Vec<(String, u32, [f32; 4], bool)>,
     /// Each placed label's glyph quads, before colour and edge.
     glyphs: Vec<Vec<Quad>>,
+    /// Each placed label's pen end, where its caret stands, in display pixels.
+    ends: Vec<f32>,
+    /// The uv of [`WHITE`]'s centre texel, which a caret samples.
+    white: [f32; 2],
 }
+
+/// The atlas key of the white cell [`Labels`] packs for carets: no glyph has this code.
+const WHITE: glyph::Key = glyph::Key {
+    code: u32::MAX,
+    ppem: 0,
+};
 
 impl Labels {
     /// # Errors
@@ -1474,6 +1496,8 @@ impl Labels {
             texture,
             placed: Vec::new(),
             glyphs: Vec::new(),
+            ends: Vec::new(),
+            white: [0.0; 2],
         })
     }
 
@@ -1532,11 +1556,11 @@ impl Labels {
         if !same {
             return None;
         }
-        let mut glyph_runs = self.glyphs.iter();
+        let mut glyph_runs = self.glyphs.iter().zip(&self.ends);
         let mut drawn = Vec::with_capacity(groups.len());
         for group in groups {
             let mut display = Vec::new();
-            for (label, glyphs) in group.iter().zip(glyph_runs.by_ref()) {
+            for (label, (glyphs, &end)) in group.iter().zip(glyph_runs.by_ref()) {
                 let [red, green, blue, alpha] = label.colour;
                 let Some((mut fill, edge)) = colours([red, green, blue], label.opacity) else {
                     continue;
@@ -1552,10 +1576,29 @@ impl Labels {
                     })
                     .collect();
                 display.extend(edged(&moved, fill, edge, DISPLAY_SCALE));
+                if let Some(caret) = label.caret {
+                    display.push(self.caret(caret, end, label.shift, fill));
+                }
             }
             drawn.push(display);
         }
         Some(drawn)
+    }
+
+    /// `caret`'s bar at pen end `end`, moved by `shift`, in `colour`.
+    fn caret(&self, caret: Caret, end: f32, shift: [f32; 2], colour: [f32; 4]) -> Quad {
+        let [width, height] = caret.size;
+        let [left, top] = [end + shift[0], caret.top + shift[1]];
+        let [u, v] = self.white;
+        Quad {
+            source: Source::Texture(self.texture),
+            uv: [u, v, u, v],
+            corners: crate::rect(left, top, left + width, top + height),
+            colour,
+            program: Program::Texture,
+            blend: Blend::Alpha,
+            pc_texels: None,
+        }
     }
 
     /// Lays each label out on one line, its pen boxes where [`label_pen`] puts them in its box when centred.
@@ -1563,6 +1606,7 @@ impl Labels {
         // A screen's labels share the atlas, so a later label must not evict an earlier one's glyphs.
         self.typesetter.atlas.clear();
         self.glyphs.clear();
+        self.ends.clear();
         for (text, size, [left, top, right, bottom], centred) in placed {
             let frame = Frame {
                 left: 0,
@@ -1596,7 +1640,24 @@ impl Labels {
                 .quads(&records, self.texture, DISPLAY_SCALE, offset)
                 .map_err(|error| format!("label {text:?}: {error:?}"))?;
             self.glyphs.push(glyphs);
+            self.ends
+                .push(to_f32_signed(width.unwrap_or(0)).mul_add(DISPLAY_SCALE, offset[0]));
         }
+        // Packed last, so no label's overflow clears it. Three texels a side: the centre one's samples are all white.
+        let cell = glyph::raster::Bitmap {
+            left: 0,
+            top: 0,
+            width: 3,
+            rows: 3,
+            buffer: vec![255; 9],
+        };
+        let slot = self
+            .typesetter
+            .atlas
+            .insert(WHITE, &cell)
+            .ok_or_else(|| "labels: no room for the caret's cell".to_owned())?;
+        let size = to_f32(self.typesetter.atlas.size());
+        self.white = [slot.x, slot.y].map(|texel| (to_f32(texel) + 1.5) / size);
         Ok(())
     }
 }

@@ -6,7 +6,7 @@
 //! `0x53d7c0` box does: its timer handler `0x53dc20` answers 6 once 2500 ms have run from the box's build.
 
 use scene::screen::Paint;
-use scene::text::{DISPLAY_SCALE, Label};
+use scene::text::{Caret, DISPLAY_SCALE, Label};
 use scene::{Ease, Layer, Micros, Tween};
 
 use crate::dialog::{Buttons, Dialog, SCALE, to_display};
@@ -27,6 +27,11 @@ const FADE: Micros = 500_000;
 const SLIDE: f32 = 10.0;
 /// The box sits at the page's origin, as the title does.
 const ORIGIN: [f32; 2] = [0.0, 0.0];
+/// The field's caret in page units: the PC's 2x41 px (saves-4 `pc/caret.txt`), its page 0.8 of the PC's pixels.
+const CARET: [f32; 2] = [2.0 * 0.8, 41.0 * 0.8];
+/// The caret's blink: on this long, then off as long, from the open fade's start (saves-4 `pc/caret.txt`: on 248-252,
+/// off 253-260, on 261-269, off 270-277, on 278-283, about 0.5 s each).
+const BLINK: Micros = 500_000;
 /// How long a timed notice stands before it closes itself: `0x53dc20`'s `cmp $0x9c4` (files-8).
 const TIMEOUT: Micros = 2_500_000;
 
@@ -388,7 +393,8 @@ impl YesNo {
         self.resident = resident;
         let alpha = self.alpha(time);
         let slide = SLIDE * (1.0 - alpha);
-        self.labels = self.labels_of(&placed, alpha, slide);
+        let caret = time.saturating_sub(self.opened.unwrap_or(time)) / BLINK % 2 == 0;
+        self.labels = self.labels_of(&placed, alpha, slide, caret);
         placed
             .iter()
             .filter_map(|placed| {
@@ -419,12 +425,14 @@ impl YesNo {
             .collect()
     }
 
-    /// The prompt and the field's text over their richtexts, at the box's `alpha` and `slide`.
+    /// The prompt and the field's text over their richtexts, at the box's `alpha` and `slide`, the field's caret when
+    /// `caret`.
     fn labels_of(
         &self,
         placed: &[scene::screen::Placed<'_>],
         alpha: f32,
         slide: f32,
+        caret: bool,
     ) -> Vec<Label> {
         placed
             .iter()
@@ -445,6 +453,10 @@ impl YesNo {
                 // A `ui:textedit`'s first line stands at the field's top: no ruby room above it, which a label's
                 // layout leaves (saves-4: the PC's glyphs from 234 in a field from 231).
                 let [left, top] = to_display([ORIGIN[0] + left, ORIGIN[1] + top]);
+                let caret = (edit && caret).then(|| Caret {
+                    top,
+                    size: CARET.map(|side| side * SCALE),
+                });
                 let ruby = if edit { size / 2 } else { 0 };
                 let top = f32::from(u16::try_from(ruby).unwrap_or(0)).mul_add(-DISPLAY_SCALE, top);
                 let [right, bottom] = to_display([ORIGIN[0] + right, ORIGIN[1] + bottom]);
@@ -456,6 +468,7 @@ impl YesNo {
                     colour,
                     opacity: placed.opacity * alpha,
                     centred: !edit,
+                    caret,
                 })
             })
             .collect()
@@ -584,6 +597,7 @@ mod tests {
                 colour: [1.0; 4],
                 opacity: yes_no.alpha(time),
                 centred: true,
+                caret: None,
             }]
         );
     }
@@ -685,6 +699,37 @@ mod tests {
         assert_eq!(field.rect[0], to_display([330.0 * 0.8, 0.0])[0]);
         assert_eq!(comment.input(4, Input::Confirm), Some(SystemSe::Ok));
         assert_eq!(comment.saved_comment(), Some("abcd"));
+    }
+
+    /// The field's caret blinks half a second on, half off, from the open fade's start (saves-4 `pc/caret.txt`), a
+    /// 2x41 bar at the field's top; the prompt has none.
+    #[test]
+    fn the_fields_caret_blinks_each_half_second() {
+        let mut comment = YesNo::comment("prompt".to_owned(), String::new(), 4);
+        let shown = |comment: &mut YesNo, time: Micros| {
+            comment.draw(1, time, &mut CommentSvg, &mut Vec::new());
+            assert!(
+                comment
+                    .labels
+                    .iter()
+                    .filter(|label| label.centred)
+                    .all(|label| label.caret.is_none())
+            );
+            comment
+                .labels
+                .iter()
+                .find(|label| !label.centred)
+                .unwrap()
+                .caret
+        };
+        let caret = shown(&mut comment, 0).expect("on as the box opens");
+        assert_eq!(caret.size, [2.0 * 0.8 * SCALE, 41.0 * 0.8 * SCALE]);
+        assert_eq!(caret.top, to_display([0.0, 231.0 * 0.8])[1]);
+        let on: Vec<bool> = [BLINK - 1, BLINK, 2 * BLINK - 1, 2 * BLINK, 3 * BLINK]
+            .into_iter()
+            .map(|time| shown(&mut comment, time).is_some())
+            .collect();
+        assert_eq!(on, [true, false, false, true, false]);
     }
 
     /// The fits to the PC's alphas (screens-6): `1 - (1 - t/500)^3` in, `2^(-10 t/500)` out, at every 30 fps frame,

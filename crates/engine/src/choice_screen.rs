@@ -147,6 +147,7 @@ impl ChoiceScreen {
                     colour,
                     opacity,
                     centred: true,
+                    caret: None,
                 });
             }
         }

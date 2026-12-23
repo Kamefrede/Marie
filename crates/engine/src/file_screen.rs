@@ -745,6 +745,7 @@ impl FileScreen {
                 colour: [1.0; 4],
                 opacity: 1.0,
                 centred: false,
+                caret: None,
             })
         };
         (0..PER_PAGE)
@@ -1490,6 +1491,48 @@ mod glyph_boxes {
         assert!((0..2).all(|unit| (boxes[unit + 1][0] - pc[unit]).abs() <= 1.0));
     }
 
+    /// The comment field's caret, a 2x41 bar at the field's top: at its left on an empty field, past the text after
+    /// `ab12`, as the PC's (saves-4 `pc/caret.txt`: x 330 and 423, y 231), within 1 px. Needs `MARIE_GLYPH_FONT`.
+    #[test]
+    fn the_comment_fields_caret_stands_at_the_texts_pen_end() {
+        let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
+            eprintln!("skipped: set MARIE_GLYPH_FONT to compare the caret with the PC's");
+            return;
+        };
+        let font: std::sync::Arc<[u8]> = std::fs::read(font).expect("the font reads").into();
+        let mut labels = scene::text::Labels::new(font, &mut NoRenderer).expect("the font opens");
+        let scale = scene::text::DISPLAY_SCALE;
+        let field = |text: &str| Label {
+            text: text.to_owned(),
+            size: 39,
+            rect: [330.0, 231.0 - 19.0, 952.0, 273.0].map(|side| side * scale),
+            shift: [0.0; 2],
+            colour: [1.0; 4],
+            opacity: 1.0,
+            centred: false,
+            caret: Some(scene::text::Caret {
+                top: 231.0 * scale,
+                size: [2.0 * scale, 41.0 * scale],
+            }),
+        };
+        for (text, pc) in [("", 330.0), ("ab12", 423.0)] {
+            let quads = labels
+                .draw(&[&[field(text)]], &mut NoRenderer)
+                .expect("the labels lay out");
+            let caret = quads[0].last().expect("the caret draws");
+            let [top_left, _, _, bottom_right] =
+                caret.corners.map(|corner| corner.map(|side| side / scale));
+            let [left, top, right, bottom] =
+                [top_left[0], top_left[1], bottom_right[0], bottom_right[1]];
+            assert!(
+                (left - pc).abs() <= 1.0,
+                "{text:?}: caret at {left}, the PC's at {pc}"
+            );
+            assert!((top - 231.0).abs() <= 1.0, "{text:?}: top {top}");
+            assert!((right - left - 2.0).abs() < 0.01 && (bottom - top - 41.0).abs() < 0.01);
+        }
+    }
+
     /// The inked glyph boxes of `texts` (text, size, the slot's box as left, top, width, height) in the PC's px,
     /// laid out with `MARIE_GLYPH_FONT`; none when the font is not set.
     fn glyph_boxes(texts: &[(&str, u32, [f32; 4])]) -> Option<Vec<[f32; 4]>> {
@@ -1512,6 +1555,7 @@ mod glyph_boxes {
                 colour: [1.0; 4],
                 opacity: 1.0,
                 centred: false,
+                caret: None,
             })
             .collect();
         let quads = labels
