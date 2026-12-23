@@ -69,6 +69,8 @@ impl Command {
 
 pub struct Menu {
     dialog: Option<Dialog>,
+    /// The dialog [`Ahead`] loaded, taken on the first draw.
+    ready: Option<Dialog>,
     buttons: Buttons<Command>,
     /// The first frame every picture of the menu was loaded: it shows whole from there, no fade.
     opened: Option<Micros>,
@@ -84,13 +86,15 @@ pub struct Menu {
 /// The menu opens on pictures already in (851,968 bytes, vita-checks-9). Once every one is in it asks no more.
 #[derive(Default)]
 pub struct Ahead {
+    dialog: Option<Dialog>,
     held: Vec<(String, Layer)>,
     /// Every picture is in, or one failed: asked no more.
     done: bool,
 }
 
 impl Ahead {
-    /// Asks for the pictures any of the menu's buttons shows in any state. Failures join `missing` once.
+    /// Asks for the pictures the menu's open shows: its first tab stop focused, the rest at rest. Failures join
+    /// `missing`.
     pub fn ask(
         &mut self,
         frame: u64,
@@ -100,25 +104,39 @@ impl Ahead {
         if self.done {
             return;
         }
-        let dialog = match Dialog::load(pictures, SVG) {
-            Ok(Some(dialog)) => dialog,
-            Ok(None) => return,
-            Err(error) => {
-                missing.push((frame, format!("menu ahead: {error}")));
-                self.done = true;
-                return;
-            }
-        };
-        let mut paths: Vec<String> = Vec::new();
-        for state in ["off", "off_focus", "off_over", "off_focusover"] {
-            for placed in dialog.resolve(|_| (state, 0.0)) {
-                let Paint::Picture(href) = placed.paint else {
-                    continue;
-                };
-                let path = dialog.picture(href);
-                if !paths.contains(&path) {
-                    paths.push(path);
+        if self.dialog.is_none() {
+            match Dialog::load(pictures, SVG) {
+                Ok(Some(dialog)) => self.dialog = Some(dialog),
+                Ok(None) => return,
+                Err(error) => {
+                    missing.push((frame, format!("menu ahead: {error}")));
+                    self.done = true;
+                    return;
                 }
+            }
+        }
+        let Some(dialog) = &self.dialog else {
+            return;
+        };
+        let first = dialog.tab_stops().next();
+        let mut paths: Vec<String> = Vec::new();
+        let opening = |id: &str| {
+            (
+                if Some(id) == first {
+                    "off_focus"
+                } else {
+                    "off"
+                },
+                0.0,
+            )
+        };
+        for placed in dialog.resolve(opening) {
+            let Paint::Picture(href) = placed.paint else {
+                continue;
+            };
+            let path = dialog.picture(href);
+            if !paths.contains(&path) {
+                paths.push(path);
             }
         }
         let mut waiting = false;
@@ -139,12 +157,22 @@ impl Ahead {
     pub fn layers(&self) -> impl Iterator<Item = &Layer> {
         self.held.iter().map(|(_, layer)| layer)
     }
+
+    /// A menu to open on the dialog `ahead` already loaded, or one that loads its own.
+    #[must_use]
+    pub fn open(ahead: Option<&Self>) -> Menu {
+        Menu {
+            ready: ahead.and_then(|ahead| ahead.dialog.clone()),
+            ..Menu::default()
+        }
+    }
 }
 
 impl Default for Menu {
     fn default() -> Self {
         Self {
             dialog: None,
+            ready: None,
             buttons: Buttons::new([], None, 0),
             opened: None,
             closed: None,
@@ -277,7 +305,11 @@ impl Menu {
             }
         };
         if self.dialog.is_none() {
-            match Dialog::load(pictures, SVG) {
+            let loaded = self
+                .ready
+                .take()
+                .map_or_else(|| Dialog::load(pictures, SVG), |dialog| Ok(Some(dialog)));
+            match loaded {
                 Ok(Some(dialog)) => {
                     let stops: Vec<Command> = dialog.tab_stops().filter_map(Command::of).collect();
                     self.buttons =
@@ -391,8 +423,8 @@ mod tests {
         }
     }
 
-    /// From the first page wait the menu asks for every picture its buttons show in any state, holds each as it comes,
-    /// and asks no more once all are in: they stay held for `Engine::textures`.
+    /// From the first page wait the menu asks for what its open shows, its first tab stop focused, holds each picture
+    /// as it comes, and asks no more once all are in: they stay held for `Engine::textures`.
     #[test]
     fn the_menu_asked_ahead_holds_its_pictures_and_stops_asking() {
         let mut pictures = Slow::default();
@@ -400,13 +432,16 @@ mod tests {
         let mut missing = Vec::new();
         ahead.ask(0, &mut pictures, &mut missing);
         assert_eq!(ahead.layers().count(), 0);
-        assert_eq!(pictures.asks.len(), 3, "{:?}", pictures.asks);
+        assert_eq!(
+            pictures.asks,
+            ["screen/menu/bar.dzi", "screen/menu/save_f.dzi"]
+        );
         ahead.ask(1, &mut pictures, &mut missing);
-        assert_eq!(ahead.layers().count(), 3);
+        assert_eq!(ahead.layers().count(), 2);
         let asked = pictures.asks.len();
         ahead.ask(2, &mut pictures, &mut missing);
         assert_eq!(pictures.asks.len(), asked);
-        assert_eq!(ahead.layers().count(), 3);
+        assert_eq!(ahead.layers().count(), 2);
         assert!(missing.is_empty(), "{missing:?}");
     }
 }

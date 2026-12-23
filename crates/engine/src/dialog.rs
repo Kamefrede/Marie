@@ -21,6 +21,7 @@ pub fn to_display([x, y]: [f32; 2]) -> [f32; 2] {
     [x * SCALE, y.mul_add(SCALE, TOP)]
 }
 
+#[derive(Clone)]
 pub struct Dialog {
     screen: &'static Screen,
     /// What the last [`Self::resolve`] gave: a frame at rest walks no button again.

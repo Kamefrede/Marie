@@ -91,6 +91,7 @@ pub fn resolve_sliders(
 /// [`Kept::resolve`] walks again only the buttons and sliders whose state, seconds or value changed: a focus pulse
 /// re-places its own button's pictures and nothing else. Seconds past the end of every animate in a button's states
 /// draw the same, so a settled button walks no more.
+#[derive(Clone)]
 pub struct Kept<'a> {
     screen: &'a Screen,
     states: Vec<&'a str>,
@@ -101,6 +102,7 @@ pub struct Kept<'a> {
 }
 
 /// A button or slider as the walk met it, with what it drew.
+#[derive(Clone)]
 struct Slot<'a> {
     node: &'a Node,
     at: Transform,

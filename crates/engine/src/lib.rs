@@ -2084,7 +2084,7 @@ impl<'a> Engine<'a> {
         if opens_menu {
             if self.at_page_wait() {
                 self.play(Audio::System(SystemSe::Check), sink);
-                self.menu = Some(Menu::default());
+                self.menu = Some(menu::Ahead::open(self.menu_ahead.as_ref()));
                 self.wants_thumbnail = true;
             }
             return Ok(());
