@@ -10,17 +10,13 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
-use format::cfi::RotateKey;
 use format::libp::{Entry, Header};
 use res::{Source, Storage, Vfs};
 use sha2::{Digest, Sha256};
 
 use crate::Progress;
 
-pub const GAME: &str = "game.dat";
-
-/// `game.dat`'s key. The format is ours; this is one of the keys `format` already knows.
-pub const KEY: RotateKey = RotateKey::ACTA_EST_FABULA;
+pub use res::{GAME, GAME_KEY as KEY};
 
 /// The file inside `game.dat` holding the SHA-256 of the merged index it was written from.
 const SOURCE: &str = "marie-source";

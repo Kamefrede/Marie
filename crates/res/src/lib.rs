@@ -13,6 +13,10 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use format::cfi::{BLOCK, RotateKey};
 use format::libp::{Entry, Header, IndexBuilder, MergedIndex};
 
+/// The one archive the Vita reads, which the converter writes (`install::game`), and its key.
+pub const GAME: &str = "game.dat";
+pub const GAME_KEY: RotateKey = RotateKey::ACTA_EST_FABULA;
+
 /// Positioned reads from the mounted archives, one handle per archive.
 pub trait Storage: Sync {
     /// Fills `buf` from `offset` in archive `archive` (mount order).

@@ -8,22 +8,21 @@
 //! A benchmark run is one whose `ux0:data/marie-bench/` holds a file `bench`: it reads that folder instead, with the
 //! control files below, ends after 3,000 frames unless `frames.txt` says otherwise, and writes its logs to `out/`.
 //!
-//! Before the engine starts, the folder is checked: all four archives, `install/manifest.sha256` and, once per new
-//! manifest or archive size, every file it lists (its size). A missing archive or manifest shows the system's message
-//! box, naming it and where it comes from; a short or missing converted file says the converted files are incomplete,
-//! its path going to the error log. The run ends when the player closes the box.
+//! The folder is the converter's output, copied whole: `game.dat`, the one archive, `install/` and `manifest.sha256`.
+//! Before the engine starts, it is checked: `game.dat`, the manifest and, once per new manifest or `game.dat` size,
+//! every file it lists (its size). A missing `game.dat` or manifest shows the system's message box, naming it and
+//! saying to rerun the converter; a short or missing listed file says the converted files are incomplete, its path
+//! going to the error log. The run ends when the player closes the box.
 //!
 //! Errors a player would report (a panic, the error that ended the run, no sound, no pad) go to
 //! `ux0:data/marie/log.txt`, one line each with the app's version; a clean run writes nothing there. Past 64 KiB the
 //! next line starts the file over. A fatal error after boot shows a message box pointing at that file; a panic only
 //! writes its line.
 //!
-//! It reads `data4.dat` (exec.dat, the SVGs, DZIs, PNG pictures and the masks, with the PC
-//! copy's `data1.dat`-`data3.dat` under it), and the picture packs
-//! `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
+//! It reads `game.dat` (exec.dat, the SVGs, DZIs, PNG pictures, the masks and the sound), and the picture packs and
+//! movies `tools vita-install` wrote under `install/`. It writes into `out/`: the trace (`trace.jsonl`), the frame each
 //! picture change ends on (`change-N.ppm`, with `compare.txt`), the frame times (`frames.csv`) and `done.txt` last. `frames.txt`, when
-//! present, holds the frame limit. Sound plays from `data4.dat`, or from the PC copy's `data1.dat` and `data2.dat` with
-//! it when both are there; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
+//! present, holds the frame limit. Sound plays from `game.dat`; `frames.csv` counts the mixer's underrun frames so far, and `underruns.csv` gives each
 //! frame and channel that starved; `movies.csv` gives, per frame and playing movie, the packet count its clock asks for,
 //! the frames taken, the taken frame's timestamp, the timestamp of the sound last handed to its port, the takes and the
 //! microseconds a second take waited for the GPU. `grains.txt`, when present, has the mixer write every grain it outputs, with the
@@ -60,7 +59,6 @@ mod vita {
 
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
     use engine::{Engine, Found, Input, MaskError, Pictures};
-    use format::cfi::RotateKey;
     use format::dzi::Dzi;
     use format::exec::Exec;
     use format::libp::Entry;
@@ -82,7 +80,7 @@ mod vita {
 
     use crate::spool::{Spool, Spooled};
 
-    /// The player's folder: the archives and `install/`.
+    /// The player's folder: the converter's output.
     const PLAYER_DIR: &str = "ux0:data/marie";
     /// The benchmark's folder, used in place of [`PLAYER_DIR`] when it holds [`BENCH_MARKER`].
     const BENCH_DIR: &str = "ux0:data/marie-bench";
@@ -128,7 +126,7 @@ mod vita {
         *BENCH.get_or_init(|| fs::exists(BENCH_MARKER).unwrap_or(false))
     }
 
-    /// The folder holding the archives and `install/`.
+    /// The folder holding the converter's output: `game.dat` and `install/`.
     fn dir() -> &'static str {
         if bench() { BENCH_DIR } else { PLAYER_DIR }
     }
@@ -1048,7 +1046,7 @@ mod vita {
         }
     }
 
-    /// The decode worker's state: data4 for DZIs and masks, and the queue it requests packs on.
+    /// The decode worker's state: `game.dat` for DZIs and masks, and the queue it requests packs on.
     struct Worker {
         vfs: Arc<Vfs<Archives>>,
         queue: Arc<Queue>,
@@ -1671,25 +1669,17 @@ mod vita {
         }
     }
 
-    const STEAM: &str = "Copy it again from the game's folder in Steam.";
-    const PATCH: &str = "Copy it again from the English 18+ patch.";
     const CONVERTER: &str = "Run the converter again and copy its output.";
 
-    /// The archives the game needs, in mount order, each with its key and where a player gets it.
-    const ARCHIVES: [(&str, RotateKey, &str); 4] = [
-        ("data1.dat", RotateKey::AMANTES_AMENTES, STEAM),
-        ("data2.dat", RotateKey::AMANTES_AMENTES, STEAM),
-        ("data3.dat", RotateKey::AMANTES_AMENTES, STEAM),
-        ("data4.dat", RotateKey::ACTA_EST_FABULA, PATCH),
-    ];
-    /// The converter's list of what it wrote under `install/`, a `<sha256>  <bytes>  <path>` line per file, written
-    /// last, so its presence means the conversion finished.
-    const INSTALL_MANIFEST: &str = "install/manifest.sha256";
-    /// What the last full check of `install/` passed: a hash of the manifest and the archives' sizes.
+    /// The converter's list of what it wrote, a `<sha256>  <bytes>  <path>` line per file, `game.dat` included,
+    /// written last, so its presence means the conversion finished.
+    const MANIFEST: &str = "manifest.sha256";
+    /// What the last full check passed: a hash of the manifest and `game.dat`'s size.
     const CHECK_STAMP: &str = "install-checked.txt";
-    /// The box for a short or missing file under `install/`. It names no path: one under `install/` means nothing
+    /// The box for a short or missing file the manifest lists. It names no path: one under `install/` means nothing
     /// to a player and a long one overflows the box; the path goes to [`ERROR_LOG`].
-    const INCOMPLETE: &str = "The converted files in install are incomplete.\nRun the converter again and copy all of its output.";
+    const INCOMPLETE: &str =
+        "The converted files are incomplete.\nRun the converter again and copy all of its output.";
     /// Shown while a first check runs past [`CHECKING_AFTER_US`].
     const CHECKING: &str = "Checking the converted files. This runs once after each copy.";
     const CHECKING_AFTER_US: u64 = 1_000_000;
@@ -1717,10 +1707,9 @@ mod vita {
         }
     }
 
-    /// Checks the folder before the engine starts: every archive, the install's manifest and every file it lists,
-    /// its size included.
+    /// Checks the folder before the engine starts: `game.dat`, the manifest and every file it lists, its size included.
     ///
-    /// The per-file check runs when [`CHECK_STAMP`] does not match the manifest and the archives' sizes, and writes it
+    /// The per-file check runs when [`CHECK_STAMP`] does not match the manifest and `game.dat`'s size, and writes it
     /// when every file passes; a failed check leaves no stamp. A check that runs past [`CHECKING_AFTER_US`] shows
     /// [`CHECKING`] until it ends.
     fn check_folder(renderer: &mut Renderer) -> Result<(), Unfit> {
@@ -1729,15 +1718,12 @@ mod vita {
             let message = format!("{file} is missing from {dir}.\n{from}");
             (message.clone(), message)
         };
-        let mut sizes = Vec::new();
-        for (file, _, from) in ARCHIVES {
-            let meta = fs::metadata(format!("{dir}/{file}")).map_err(|_| missing(file, from))?;
-            sizes.push(meta.len().to_string());
-        }
+        let game = fs::metadata(format!("{dir}/{}", res::GAME))
+            .map_err(|_| missing(res::GAME, CONVERTER))?;
         let started = process_time_us();
-        let manifest = fs::read(format!("{dir}/{INSTALL_MANIFEST}"))
-            .map_err(|_| missing(INSTALL_MANIFEST, CONVERTER))?;
-        let stamp = format!("{:016x} {}\n", fnv(&manifest), sizes.join(" "));
+        let manifest =
+            fs::read(format!("{dir}/{MANIFEST}")).map_err(|_| missing(MANIFEST, CONVERTER))?;
+        let stamp = format!("{:016x} {}\n", fnv(&manifest), game.len());
         let stamp_path = format!("{dir}/{CHECK_STAMP}");
         if fs::read(&stamp_path).is_ok_and(|old| old == stamp.as_bytes()) {
             log(&format!(
@@ -1756,18 +1742,16 @@ mod vita {
                 .split_once("  ")
                 .and_then(|(_, rest)| rest.split_once("  "))
                 .and_then(|(size, path)| Some((size.parse::<u64>().ok()?, path)))
-                .ok_or_else(|| {
-                    incomplete(format!("{INSTALL_MANIFEST}: line {} unreadable", files + 1))
-                })?;
-            match fs::metadata(format!("{dir}/install/{path}")) {
+                .ok_or_else(|| incomplete(format!("{MANIFEST}: line {} unreadable", files + 1)))?;
+            match fs::metadata(format!("{dir}/{path}")) {
                 Ok(meta) if meta.len() == size => {}
                 Ok(meta) => {
                     return Err(incomplete(format!(
-                        "install/{path}: {} B, the manifest lists {size} B",
+                        "{path}: {} B, the manifest lists {size} B",
                         meta.len()
                     )));
                 }
-                Err(error) => return Err(incomplete(format!("install/{path}: {error}"))),
+                Err(error) => return Err(incomplete(format!("{path}: {error}"))),
             }
             files += 1;
             let now = process_time_us();
@@ -1802,20 +1786,19 @@ mod vita {
         Ok(())
     }
 
-    /// The four archives, merged as the PC merges them (a later archive's file overrides an earlier one). Pictures and
-    /// sound share the one index: some story pictures (`blood/N`) sit only in `data1`-`data3`, and sound only there; a
-    /// second index of `data1` and `data2` for sound alone did not fit the 48 MiB heap.
+    /// `game.dat`, which holds every archive file the Vita reads, sound and story pictures included, in the copy the
+    /// PC's merge makes win.
     fn mount_archives() -> Result<Vfs<Archives>, String> {
         let dir = dir();
-        let paths = ARCHIVES.map(|(file, _, _)| format!("{dir}/{file}"));
-        let keys = ARCHIVES.map(|(_, key, _)| key).to_vec();
         let unreadable = |error: &dyn std::fmt::Display| {
             format!(
-                "The archives in {dir} cannot be read ({error}).\nCopy data1.dat-data4.dat again."
+                "{} in {dir} cannot be read ({error}).\n{CONVERTER}",
+                res::GAME
             )
         };
-        let archives = Archives::open(&paths).map_err(|error| unreadable(&error))?;
-        Vfs::mount(archives, keys).map_err(|error| unreadable(&error))
+        let archives = Archives::open(&[format!("{dir}/{}", res::GAME)])
+            .map_err(|error| unreadable(&error))?;
+        Vfs::mount(archives, vec![res::GAME_KEY]).map_err(|error| unreadable(&error))
     }
 
     /// Shows `text` in the system's message box over a black frame until the player closes it.
@@ -1844,7 +1827,7 @@ mod vita {
     }
 
     /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
-    /// frame thread's loader, the white texture and data4.
+    /// frame thread's loader, the white texture and `game.dat`.
     fn new_loader(
         mut renderer: Renderer,
         vfs: Vfs<Archives>,
@@ -2013,7 +1996,7 @@ mod vita {
                 ("mode", "compare"),
                 ("title", "dies-irae"),
                 ("edition", "data4"),
-                ("archives", "data4.dat"),
+                ("archives", res::GAME),
                 ("vm_data_len", &data_len),
                 ("start", "label:main"),
             ],

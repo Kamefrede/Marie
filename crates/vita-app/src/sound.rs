@@ -49,17 +49,13 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Starts the decode and mixer threads on `vfs`, the run's archives. Sound reads the PC copy's `data1.dat` (BGM,
-    /// SE) and `data2.dat` (voices) under `dir`; `data4.dat` holds no sound file, so without them there is no sound.
+    /// Starts the decode and mixer threads on `vfs`, the run's `game.dat`; the preview's sound comes from `install/`
+    /// under `dir`.
     pub fn start(
         dir: &str,
         vfs: Arc<Vfs<Archives>>,
         mut grains: Option<impl Write + Send + 'static>,
     ) -> Result<Self, String> {
-        for path in [format!("{dir}/data1.dat"), format!("{dir}/data2.dat")] {
-            std::fs::metadata(&path).map_err(|error| format!("{path}: {error}"))?;
-        }
-
         let keys = SystemSe::ALL.map(SystemSe::key);
         let (clips, problems) = audio::system_se::load(&keys, RATE, |path| {
             let entry = vfs
