@@ -201,6 +201,18 @@ fn messages_140_and_141_start_and_fade_out_music_tracks() {
         ]
     );
     assert!(engine.natives.unknown.is_empty());
+
+    let mut skipped = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    skipped.set_config("SkipMode", "all".to_owned());
+    skipped.skip.on = true;
+    skipped
+        .step(&mut Sounds::default(), &mut NoPictures)
+        .unwrap();
+    assert!(
+        skipped.audio.contains(&Audio::MusicStop { fade: 0.0 }),
+        "under skip the PC stops the music at once (main-1 run 1, `0x64d8e0`): {:?}",
+        skipped.audio
+    );
 }
 
 /// `<sound fade-time>` reads as `<wait time>` does: `2s`, `2000ms` and `2` are the same 2 seconds (8 of the script's 27

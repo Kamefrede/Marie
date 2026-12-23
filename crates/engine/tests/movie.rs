@@ -185,3 +185,22 @@ fn the_menu_and_its_saves_refuse_while_a_movie_plays() {
         assert!(engine.menu.is_none(), "no menu under the movie");
     }
 }
+
+/// The PC's movie wait `0x65b830` holds while the movie plays and the skip check `0x5096f0` fails
+/// (research/pc-reference-hooks.md): a skip running, at either speed, ends the movie on the frame it meets it.
+#[test]
+fn a_running_skip_ends_the_movie_at_once_at_either_speed() {
+    for high in ["low", "high"] {
+        let exec = exec();
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.set_config("SkipMode", "all".to_owned());
+        engine.set_config("SkipSpeedHigh", high.to_owned());
+        engine.skip.on = true;
+        let mut tags = Tags::default();
+        while engine.end.is_none() {
+            assert!(engine.frame < 100, "the movie wait never ends");
+            engine.step(&mut tags, &mut OneMovie).unwrap();
+        }
+        assert!(engine.frame <= 2, "{high}: ended on frame {}", engine.frame);
+    }
+}

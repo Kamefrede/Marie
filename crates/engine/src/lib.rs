@@ -3134,7 +3134,8 @@ impl<'a> Engine<'a> {
     /// Skip's step: a read segment shows whole at once and its page wait turns, one turn a frame. Page waits come only
     /// once every command the script issued is applied, so a skipped page never shows half-loaded. A timed wait ends at
     /// once at both speeds: the PC's three `MALIE_WAIT`s from New Game to the first choice take 20 ms at normal and
-    /// 10 ms at high (dialog-26 `align.txt`). Assumed, as the PC's skip over them is unread: a movie ends at once.
+    /// 10 ms at high (dialog-26 `align.txt`). A movie ends at once at both speeds: the PC's movie wait `0x65b830` holds
+    /// only while the skip check `0x5096f0` fails (research/pc-reference-hooks.md).
     fn skip_read(&mut self, time: Micros) {
         let pressed = self.skip.held && !self.skip.was_held;
         let released = !self.skip.held && self.skip.was_held;
@@ -5436,7 +5437,11 @@ impl<'a> Engine<'a> {
                 rise_ms: 0,
                 looping: true,
             },
-            Command::MusicStop { fade } => Audio::MusicStop { fade },
+            // Message 141's handler `0x64d8e0` passes fade 0 while the skip check `0x5096f0` holds: the PC stopped the
+            // music at once under skip, no volume steps (main-1 run 1).
+            Command::MusicStop { fade } => Audio::MusicStop {
+                fade: if self.passing() { 0.0 } else { fade },
+            },
             Command::Voice { name } => Audio::Voice {
                 name,
                 volumes: None,
