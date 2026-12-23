@@ -93,9 +93,9 @@ impl Sound {
         })
     }
 
-    /// Applies `commands`, then mixes one frame of output into the WAV. Returns whether the voice channel still sounds,
-    /// for the next step: the mixer runs one frame per engine frame, so the answer is the same on every run.
-    pub fn frame(&mut self, frame: u64, commands: Vec<Audio>) -> Result<bool, String> {
+    /// Applies `commands`, then mixes one frame of output into the WAV. Returns which channels still sound, for the
+    /// next step: the mixer runs one frame per engine frame, so the answer is the same on every run.
+    pub fn frame(&mut self, frame: u64, commands: Vec<Audio>) -> Result<engine::Sounding, String> {
         for command in commands {
             if let Audio::Volumes(volumes) = command {
                 self.feeder.set_volumes(volumes);
@@ -129,13 +129,11 @@ impl Sound {
             .write_all(&bytes)
             .map_err(|error| error.to_string())?;
         self.frames += FRAMES_PER_FRAME as u64;
-        Ok(self.feeder.sounds(Channel::Voice))
-    }
-
-    /// Whether the music channel sounds: the mixer runs one frame per engine frame, so a started track is open by the
-    /// next step.
-    pub fn music(&self) -> bool {
-        self.feeder.sounds(Channel::Bgm)
+        Ok(engine::Sounding {
+            voice: self.feeder.sounds(Channel::Voice),
+            music: self.feeder.sounds(Channel::Bgm),
+            effect: self.feeder.sounds(Channel::Se),
+        })
     }
 
     /// Hands the mixer a new voice's `volumes`, setting the cut voice aside first when a file `starts`.

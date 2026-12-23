@@ -154,6 +154,22 @@ pub fn character(codes: &[String], name: &str) -> Option<usize> {
 /// `malie.ini [CONFIG] VoiceTest`, the voice the sound page's voice speaker plays.
 #[must_use]
 pub fn voice_test(ini: &str) -> Option<String> {
+    config_value(ini, "VoiceTest").map(str::to_owned)
+}
+
+/// `malie.ini [CONFIG] SeTest`, the effect the sound page's SE speaker plays, as its file name.
+///
+/// The PC's `0x627320` writes the number `%02d` below 100, else `%d` (data4: 189); a missing key reads 1 (`0x5801c7`).
+#[must_use]
+pub fn se_test(ini: &str) -> String {
+    let number = config_value(ini, "SeTest")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(1);
+    format!("{number:02}")
+}
+
+/// `key`'s value in `malie.ini`'s `[CONFIG]` section, when not empty.
+fn config_value<'i>(ini: &'i str, key: &str) -> Option<&'i str> {
     let mut in_section = false;
     for line in ini.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -163,8 +179,8 @@ pub fn voice_test(ini: &str) -> Option<String> {
         let Some((name, value)) = line.split_once('=') else {
             continue;
         };
-        if in_section && name.trim().eq_ignore_ascii_case("VoiceTest") && !value.trim().is_empty() {
-            return Some(value.trim().to_owned());
+        if in_section && name.trim().eq_ignore_ascii_case(key) && !value.trim().is_empty() {
+            return Some(value.trim());
         }
     }
     None

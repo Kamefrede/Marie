@@ -43,6 +43,8 @@ pub struct Sound {
     voices_to_open: Arc<AtomicU32>,
     /// Tracks sent to the decoder and not yet started on the music channel.
     tracks_to_open: Arc<AtomicU32>,
+    /// Effects sent to the decoder and not yet started on the effect channel.
+    effects_to_open: Arc<AtomicU32>,
     /// Per mixer lane, the starved frames already written to the underrun log.
     logged: [u64; audio::CHANNELS.len()],
 }
@@ -79,6 +81,7 @@ impl Sound {
         let grains_out = Arc::new(AtomicU32::new(0));
         let voices_to_open = Arc::new(AtomicU32::new(0));
         let tracks_to_open = Arc::new(AtomicU32::new(0));
+        let effects_to_open = Arc::new(AtomicU32::new(0));
         let mut decoder = Decoder {
             vfs,
             feeder,
@@ -86,6 +89,7 @@ impl Sound {
             grains_out: Arc::clone(&grains_out),
             voices_to_open: Arc::clone(&voices_to_open),
             tracks_to_open: Arc::clone(&tracks_to_open),
+            effects_to_open: Arc::clone(&effects_to_open),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
@@ -125,6 +129,7 @@ impl Sound {
             meter,
             voices_to_open,
             tracks_to_open,
+            effects_to_open,
             logged: [0; audio::CHANNELS.len()],
         })
     }
@@ -138,6 +143,9 @@ impl Sound {
             if is_track(&command) {
                 self.tracks_to_open.fetch_add(1, Ordering::Relaxed);
             }
+            if matches!(command, Audio::Se { .. }) {
+                self.effects_to_open.fetch_add(1, Ordering::Relaxed);
+            }
             drop(self.commands.send(command));
         }
     }
@@ -150,6 +158,11 @@ impl Sound {
     /// Whether the music channel sounds, a track still to open counted as sounding.
     pub fn music(&self) -> bool {
         self.tracks_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Bgm)
+    }
+
+    /// Whether the effect channel sounds, an effect still to open counted as sounding.
+    pub fn effect(&self) -> bool {
+        self.effects_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Se)
     }
 
     /// Output frames where an open channel had no samples ready.
@@ -231,6 +244,8 @@ struct Decoder {
     voices_to_open: Arc<AtomicU32>,
     /// Tracks received and not yet started, shared with [`Sound::music`].
     tracks_to_open: Arc<AtomicU32>,
+    /// Effects received and not yet started, shared with [`Sound::effect`].
+    effects_to_open: Arc<AtomicU32>,
 }
 
 /// Whether `command` starts a music file.
@@ -243,10 +258,12 @@ impl Decoder {
         loop {
             let mut voice = false;
             let mut track = false;
+            let mut effect = false;
             match commands.recv_timeout(Duration::from_millis(10)) {
                 Ok(command) => {
                     voice = matches!(command, Audio::Voice { .. });
                     track = is_track(&command);
+                    effect = matches!(command, Audio::Se { .. });
                     if let Err(error) = self.apply(command) {
                         log(&format!("marie: sound: {error}"));
                     }
@@ -279,6 +296,9 @@ impl Decoder {
             }
             if track {
                 self.tracks_to_open.fetch_sub(1, Ordering::Release);
+            }
+            if effect {
+                self.effects_to_open.fetch_sub(1, Ordering::Release);
             }
         }
     }

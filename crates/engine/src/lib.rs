@@ -1111,6 +1111,9 @@ pub struct Run {
     /// `malie.ini [CONFIG] VoiceTest`, the voice the sound page's voice speaker plays: set by the platform with
     /// [`Self::characters`]. None: the speaker plays nothing.
     pub voice_test: Option<String>,
+    /// [`config::se_test`], the effect the sound page's SE speaker plays: set by the platform with
+    /// [`Self::characters`]. None: the speaker plays nothing.
+    pub se_test: Option<String>,
     /// The character of the voice last started, whose box sets the voice lane's volume.
     pub(crate) voice_character: Option<usize>,
     /// The character of the voice before it, which may still fade out under it: its own box sets its volume.
@@ -1139,6 +1142,8 @@ pub struct Sounding {
     pub voice: bool,
     /// Whether the music channel sounds. A track sent and not yet open counts as sounding.
     pub music: bool,
+    /// Whether the effect channel sounds. An effect sent and not yet open counts as sounding.
+    pub effect: bool,
 }
 
 /// The two stages of the title's open after a scenario's end.
@@ -1850,7 +1855,7 @@ impl<'a> Engine<'a> {
 
     /// A speaker button's press (`0x580040`): a test still playing stops with a 300 ms fade and its button goes off
     /// (`0x581410`, `0x581ab0`); a press on that same button ends there. Otherwise the button's test starts and the
-    /// button shows on while it plays. Only the voice and the system SE have a lane here.
+    /// button shows on while it plays. The voice, the SE and the system SE have a lane here.
     fn test_speaker(&mut self, speaker: config_screen::Speaker, sink: &mut impl Sink) {
         let stopped = self.stop_test(sink);
         if stopped == Some(speaker) {
@@ -1872,25 +1877,51 @@ impl<'a> Engine<'a> {
                     sink,
                 );
             }
+            // reader-10 (`snd` run): `SeTest`'s file plays once on a buffer of its own at the effect lane's
+            // volume (SetVolume -360 at a fresh install's 70, as a story effect at play volume 100).
+            config_screen::Speaker::Se => {
+                let Some(src) = self.run.se_test.clone() else {
+                    return;
+                };
+                if let Some(screen) = &mut self.config {
+                    screen.testing = Some(speaker);
+                }
+                self.play(
+                    Audio::Se {
+                        src,
+                        volume: 1.0,
+                        looping: false,
+                        cut_ms: 0,
+                        rise_ms: 0,
+                    },
+                    sink,
+                );
+            }
             // Sound 0 by `0x6262a0` leaves no handle, so the button never shows on (`0x5801f0`).
             config_screen::Speaker::SystemSe => self.play(Audio::System(SystemSe::Ok), sink),
-            config_screen::Speaker::Se
-            | config_screen::Speaker::Env
-            | config_screen::Speaker::Movie => {}
+            config_screen::Speaker::Env | config_screen::Speaker::Movie => {}
         }
     }
 
     /// Turns the speaker button off once its test ended (`0x581580`, the dialog's tick). A voice still waiting in
     /// [`Self::audio`] has not reached the platform, so it has not ended.
     fn end_test(&mut self) {
-        let sent = !self
-            .audio
-            .iter()
-            .any(|audio| matches!(audio, Audio::Voice { .. }));
         let Some(screen) = &mut self.config else {
             return;
         };
-        if screen.testing == Some(config_screen::Speaker::Voice) && sent && !self.sounding.voice {
+        let sounds = match screen.testing {
+            Some(config_screen::Speaker::Voice) => self.sounding.voice,
+            Some(config_screen::Speaker::Se) => self.sounding.effect,
+            _ => return,
+        };
+        let waiting = self.audio.iter().any(|audio| {
+            matches!(
+                (audio, screen.testing),
+                (Audio::Voice { .. }, Some(config_screen::Speaker::Voice))
+                    | (Audio::Se { .. }, Some(config_screen::Speaker::Se))
+            )
+        });
+        if !waiting && !sounds {
             screen.testing = None;
         }
     }
@@ -1946,8 +1977,10 @@ impl<'a> Engine<'a> {
 
     fn stop_test(&mut self, sink: &mut impl Sink) -> Option<config_screen::Speaker> {
         let speaker = self.config.as_mut()?.testing.take()?;
-        if speaker == config_screen::Speaker::Voice {
-            self.play(Audio::VoiceStop { ms: TEST_FADE_MS }, sink);
+        match speaker {
+            config_screen::Speaker::Voice => self.play(Audio::VoiceStop { ms: TEST_FADE_MS }, sink),
+            config_screen::Speaker::Se => self.play(Audio::SeStop { ms: TEST_FADE_MS }, sink),
+            _ => {}
         }
         Some(speaker)
     }

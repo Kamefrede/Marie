@@ -63,6 +63,7 @@ const GAME_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
 const SOUND_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <ui:button id='playvoice_chk' x='500' y='500' width='60' height='60'/>
     <ui:button id='playsystemse_chk' x='1100' y='380' width='60' height='60'/>
+    <ui:button id='playse_chk' x='1123' y='278' width='65' height='41'/>
     </g></svg>";
 
 struct Menu;
@@ -1217,6 +1218,64 @@ fn a_speaker_button_plays_its_test_while_on_and_a_second_press_stops_it() {
             Audio::System(SystemSe::Cancel),
             Audio::VoiceStop { ms: 300 }
         ],
+        "close stops the test"
+    );
+}
+
+/// The SE speaker (reader-10, `snd` run on the PC): `SeTest`'s effect plays once on the effect lane at play volume 100,
+/// no click sound of its own; its button is on while it plays and off once it ends, so a press after the end plays it
+/// again (the PC's second press 4 s after the first, past the effect's 1.9 s, played it again). A press while it plays
+/// stops it with the 300 ms fade, and so does Config's close.
+#[test]
+fn the_se_speaker_plays_se_test_once_while_its_button_is_on() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    engine.run.se_test = Some("189".into());
+    engine.config = Some(engine::config_screen::ConfigScreen::new(
+        engine::config_screen::Page::Sound,
+    ));
+    steps(&mut engine, 2);
+    let on = |engine: &Engine<'_>| {
+        let screen = engine.config.as_ref().unwrap();
+        screen.checked(&saves::system::System::default(), "playse_chk")
+    };
+    let se = at(1150.0, 295.0);
+    let effect = Audio::Se {
+        src: "189".into(),
+        volume: 1.0,
+        looping: false,
+        cut_ms: 0,
+        rise_ms: 0,
+    };
+
+    assert_eq!(input(&mut engine, se), vec![effect.clone()]);
+    assert!(on(&engine));
+    engine.sounding.effect = true;
+    steps(&mut engine, 3);
+    assert!(on(&engine), "on while it plays");
+    engine.sounding.effect = false;
+    steps(&mut engine, 1);
+    assert!(!on(&engine), "off once it ended");
+
+    assert_eq!(
+        input(&mut engine, se),
+        vec![effect],
+        "a press after the end plays it again"
+    );
+    engine.sounding.effect = true;
+    steps(&mut engine, 1);
+    assert_eq!(
+        input(&mut engine, se),
+        vec![Audio::SeStop { ms: 300 }],
+        "a press while it plays stops it"
+    );
+    assert!(!on(&engine));
+
+    input(&mut engine, se);
+    steps(&mut engine, 1);
+    assert_eq!(
+        input(&mut engine, at(1000.0, 690.0)),
+        vec![Audio::System(SystemSe::Cancel), Audio::SeStop { ms: 300 }],
         "close stops the test"
     );
 }
