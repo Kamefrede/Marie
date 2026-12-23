@@ -267,8 +267,9 @@ so its page is whole at the slide's start: kept, a load is not a rule.
 - The page arrows (52.80, 69.82) play no sound and log nothing; their look is in the draw list, not read yet.
 - A track's end (row 21 from 72.93): no loop. At its end the focus moves to the next row (`cursor : 21 / 0`, `focus.ogg`)
   and row 22 starts at once, then row 23 after row 22. Tracks play with the sound call's last argument 0, the title's
-  track with 1 (191.86): that argument is the loop. Under Wine's silent sound device a track ends about 3.6 times
-  early (18.8 s of 67.2 s, 37.0 of 133.7): a run's clock cannot time an end.
+  track with 1 (191.86): that argument is the loop. Under Wine's `type null` sound device a track ended about 3.6 times
+  early (18.8 s of 67.2 s, 37.0 of 133.7). Runs from leftovers-21 play at real time (pc-reference-hooks.md); a track's
+  end under the music room is not measured again.
 - Another tab (150.83) leaves the track playing; a CG's open (156.84, the `ok` click) stops it at once, no fade, and
   the CG's close does not start it again. A movie's close (181.90) starts the last played track again from its place
   (`a3` 82562 ms) with a 300 ms rise (`a5`); whether that is the movie player's own rule is **unread**.
@@ -954,7 +955,7 @@ item names (`0x629dd6`, `0x629d64`: name to getter; `0x62a5b1`, `0x62a633`: name
 | Wait with a voice | when sound slot 9 is playing at the arm (slot 9 is every voice: `0x629350` returns `(character << 16) | 9`), the wait is 0: the page turns on the first tick the voice slot is silent, **no extra delay** | `0x61e139`, `0x61e097`, `0x626bb0` |
 | Wait without a voice | **`15 * letters + 10 * (3 * (100 - speed) + 100)` ms** from the arm; at speed 50 that is `15 * letters + 2500`. `letters` is the current segment's length: the text buffer `0x88fa68`'s length up to segment `0x88fa04` minus its length up to the one before (`0x69abe0`) | `0x6291d0`, `0x652670` |
 | The turn | each tick, `0x61e060`: elapsed >= wait, or wait 0 and slot 9 silent -> `0x61f330` (the page's advance, also the click's); skip on (`0x5096f0`) turns at once | `0x61e060`, `0x65fd30` |
-| Tick rate | once a frame: the frame update `0x53e06c` calls `0x6206e0` -> `0x65fd00` -> `0x61e060`; no timer. "Silent" is slot 9's sound object reporting not playing (`0x626bb0` -> `0x5358f0` -> `0x6969a0`), so auto turns on the first frame after that object stops, with no wait of its own. main-13 `auto` saw the turn 69-94 ms after the voice's DirectSound buffer stopped, under Wine's starved streams: the player's own end detection, not a script wait (main-14) | `0x53e06c`, `0x6206e0`, `0x626bb0` |
+| Tick rate | once a frame: the frame update `0x53e06c` calls `0x6206e0` -> `0x65fd00` -> `0x61e060`; no timer. "Silent" is slot 9's sound object reporting not playing (`0x626bb0` -> `0x5358f0` -> `0x6969a0`), so auto turns on the first frame after that object stops, with no wait of its own. main-13 `auto` saw the turn 69-94 ms after the voice's DirectSound buffer stopped (main-14). That run's device played 3.7 times fast, so its voices stopped before their file's length and before their text was whole; the turn's lag after a real-time end is measured again in leftovers-21 | `0x53e06c`, `0x6206e0`, `0x626bb0` |
 | Turned off by | `0x61e100`, 15 callers: the text screen's `0x3f2` (Escape, sound 6) and the Load, Save and Config commands (screens-3), `APP` at `0x4ffc93`, and `0x61e3d3`, `0x628693`, `0x64d866`: **unread** | callers of `0x61e100` |
 
 Against screens-11's four segments without a voice (speed 50, measured from `_ms_pause` to the next `_ms_out`):
@@ -1432,7 +1433,7 @@ Pointer places are `ImageWnd` points on the 1024x600 screen (window units: x 1.2
 | Click item 8 (run1 50,827; run2 19,391) | `hit = 8`, its voice (`v_ka` id 0118) opens and plays at once; pink moves to item 8 | the voice | ev1, ev2 |
 | Second click while it plays (run2 20,089) | the same voice stops (`ds_stop`) and starts again from its start, same buffer | the voice | ev2 |
 | A click after it ended (22,349) | plays it again, a new buffer | the voice | ev2 |
-| Right click while it plays (22,993) | the backlog closes (`App_EndModal 1`); the replayed voice stops 1,128 ms after the close's sound (not by the close: 1,800 ms after its own start, the recording's stream starved, leftovers-2) | kind 3, volume 40 | ev2 |
+| Right click while it plays (22,993) | the backlog closes (`App_EndModal 1`); the replayed voice is not stopped by the close. Its stop 1,128 ms after the close's sound, 1,800 ms after its own start, was the 3.7-times-fast device of runs before leftovers-21, not the PC's; when a replay ends is not measured again | kind 3, volume 40 | ev2 |
 | Reopen without a load (run2 focus 30,531), click 500,516 | the last entry's mark at y 511 and 548; `hit = 11`, its voice (`v_rn` id 2118) plays | the voice | ev2, marks2 |
 | `WM_COMMAND` 74 (0x4a) and 111 (0x6f) to `ImageWnd` (37,536 and 45,535) | nothing: no yes or no box | none | ev2 |
 
