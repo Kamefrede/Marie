@@ -53,9 +53,6 @@ pub enum Kind {
     Group {
         transform: Transform,
         opacity: f32,
-        /// `m:plugin='cellanimation'`'s `m:fps`: the clock inside steps at this rate (**assumed**; the PC plugin was
-        /// not read).
-        fps: Option<f32>,
         children: Vec<Node>,
     },
     /// A `<rect>` filled with one colour.
@@ -395,16 +392,14 @@ fn bare(kind: Kind) -> Node {
     }
 }
 
+/// A `<g>`. Its `m:plugin`, `m:fps` and `m:frame` are not read: neither the PC exe nor `exec.dat` holds the strings
+/// `plugin`, `cellanimation` or `fps` (leftovers-28), so the PC plays a cell group's `<animate>`s on its own clock.
+/// The game's two cell files carry the same timing in them: `dur` is the cells over `m:fps`, and the
+/// `keyTimes` step one cell a `1/m:fps`, in the `m:frame` order.
 fn group(body: &str, children: Vec<Node>) -> Result<Kind, String> {
-    let fps = if attribute(body, "m:plugin") == Some("cellanimation") {
-        Some(number_or(body, "m:fps", 0.0)?).filter(|fps| *fps > 0.0)
-    } else {
-        None
-    };
     Ok(Kind::Group {
         transform: transform(body)?,
         opacity: number_or(body, "opacity", 1.0)?,
-        fps,
         children,
     })
 }

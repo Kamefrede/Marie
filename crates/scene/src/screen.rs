@@ -553,10 +553,8 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             Kind::Group {
                 transform,
                 opacity: own,
-                fps,
                 children,
             } => {
-                let clock = fps.map_or(clock, |fps| (clock * fps).floor() / fps);
                 let (inner, own) = animated(children, *transform, *own, clock);
                 self.nodes(children, then(at, inner), opacity * own, clock);
             }
@@ -925,6 +923,25 @@ mod tests {
         </g>
         <a:audio xlink:href='./s.wav'/>
         </svg>";
+
+    /// A cell group's `m:fps` steps nothing: the PC reads no `m:plugin` or `m:fps` (format `group`), so a linear
+    /// `<animate>` inside runs between its keys.
+    #[test]
+    fn a_cell_group_runs_its_animates_on_the_screen_clock() {
+        let screen = format::screen::parse(
+            "<svg width='800' height='600'>
+            <defs><rect id='r' x='0' y='0' width='10' height='10' fill='white'/></defs>
+            <g m:plugin='cellanimation' m:fps='2' m:frame='#1,1'>
+              <use xlink:href='#r' opacity='0'>
+                <animate attributeName='opacity' begin='0' dur='1s' keyTimes='0;1' values='0;1' fill='freeze'/>
+              </use>
+            </g>
+            </svg>",
+        )
+        .unwrap();
+        let opacity = play(&screen, 0.25)[0].opacity;
+        assert!((opacity - 0.25).abs() < 0.01, "{opacity}");
+    }
 
     #[test]
     fn a_use_keeps_its_own_opacity_until_its_animate_begins() {
