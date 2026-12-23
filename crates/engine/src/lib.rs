@@ -3177,6 +3177,9 @@ impl<'a> Engine<'a> {
         let answer = yes_no.answer();
         let comment = yes_no.saved_comment().map(str::to_owned);
         self.yes_no = None;
+        if let Some((file, _)) = &mut self.file {
+            file.come_back(time);
+        }
         if let (Ask::Comment(slot), Some(comment)) = (self.asking, comment) {
             if let Some((file, _)) = &mut self.file {
                 file.picked = Some((file_screen::Command::Save(slot), time));
@@ -3803,6 +3806,7 @@ impl<'a> Engine<'a> {
         match file.picked {
             Some((file_screen::Command::Save(slot), _)) if ask_comment => {
                 file.picked = None;
+                file.leave(time);
                 self.ask_comment(store, slot);
             }
             Some((file_screen::Command::Save(_), _)) if thumbnail_due => {}
@@ -3812,6 +3816,7 @@ impl<'a> Engine<'a> {
             }
             Some((file_screen::Command::AskOverwrite(slot), _)) => {
                 file.picked = None;
+                file.leave(time);
                 let prompt = self
                     .prompt(translation::OVERWRITE)
                     .replace(translation::SLOT_NUMBER, &slot.number.to_string());
