@@ -66,13 +66,19 @@ struct EffectClock {
     se_stop_ends_at: Option<u64>,
     /// Whether the `<cg>` picture's filter and the characters' are set (messages 190, 191).
     filters: [bool; 2],
+    /// Whether a track plays, a looping effect plays, and a voice line started since the last key wait.
+    music: bool,
+    se_loop: bool,
+    voice: bool,
 }
 
 /// The save kinds a key wait can stand in (scoreboard rows 50 and 113), in [`EffectClock::wait`]'s order.
-const SAVE_WAITS: [&str; 3] = [
+const SAVE_WAITS: [&str; 5] = [
     "reader wait while a char crossfade runs",
     "reader wait while a picture filter is set",
     "reader wait while a sestop fade runs",
+    "reader wait with music, a looping effect and a voice",
+    "reader wait with music, a looping effect and a filter",
 ];
 
 /// A `<sound>` start over a playing track, as the PC takes it (`0x6277d0` fades a steady old track over 300 ms).
@@ -95,10 +101,16 @@ impl EffectClock {
             }
             natives::Command::SeStop { ms } if *ms > 0 => {
                 self.se_stop_ends_at = Some(self.strict + u64::from(*ms));
+                self.se_loop = false;
             }
+            natives::Command::SeStop { .. } => self.se_loop = false,
             natives::Command::Filter { character, text } => {
                 self.filters[usize::from(*character)] = !text.is_empty();
             }
+            natives::Command::Sound { src: Some(_), .. } => self.music = true,
+            natives::Command::MusicStop { .. } => self.music = false,
+            natives::Command::Se { looping, .. } => self.se_loop = *looping,
+            natives::Command::Voice { .. } => self.voice = true,
             _ => {}
         }
     }
@@ -111,7 +123,12 @@ impl EffectClock {
             key && running(self.char_ends_at),
             key && self.filters.contains(&true),
             key && running(self.se_stop_ends_at),
+            key && self.music && self.se_loop && self.voice,
+            key && self.music && self.se_loop && self.filters.contains(&true),
         ];
+        if key {
+            self.voice = false;
+        }
         match *wait {
             Wait::Time(ms) => {
                 self.loose += u64::from(ms);
@@ -962,12 +979,13 @@ fn render(
     for (name, by_label) in &all.save_waits {
         let firsts: Vec<String> = by_label
             .iter()
+            .filter(|(label, _)| !label.contains("_h"))
             .take(12)
             .map(|(label, waits)| format!("{label}@{waits}"))
             .collect();
         let _ = writeln!(
             text,
-            "{name}: the first such key wait, counted from the label's start (first 12 labels): {}",
+            "{name}: the first such key wait, counted from the label's start (first 12 labels, no h label): {}",
             firsts.join(",")
         );
     }
@@ -1045,13 +1063,44 @@ mod tests {
         clock.stand_change(&filter("mono"));
         clock.stand_change(&Command::SeStop { ms: 1_000 });
         clock.wait(&Wait::Time(600));
-        assert_eq!(clock.wait(&Wait::Key), [false, true, true], "both stand");
+        assert_eq!(
+            clock.wait(&Wait::Key)[..3],
+            [false, true, true],
+            "both stand"
+        );
         clock.stand_change(&filter(""));
         assert_eq!(
             clock.wait(&Wait::Key),
-            [false; 3],
+            [false; super::SAVE_WAITS.len()],
             "the filter cleared, the reader's wait ended the fade"
         );
+    }
+
+    #[test]
+    fn a_key_wait_with_music_a_loop_and_a_voice_is_told_until_the_voice_page_ends() {
+        let mut clock = EffectClock::default();
+        clock.stand_change(&Command::Sound {
+            src: Some("track".to_owned()),
+            volume: None,
+            fade: 0.0,
+        });
+        clock.stand_change(&Command::Se {
+            src: "loop".to_owned(),
+            volume: 1.0,
+            looping: true,
+            cut_ms: 0,
+            rise_ms: 0,
+        });
+        clock.stand_change(&Command::Voice {
+            name: "line".to_owned(),
+        });
+        assert!(clock.wait(&Wait::Key)[3], "music, loop and voice");
+        assert!(!clock.wait(&Wait::Key)[3], "the next page has no voice");
+        clock.stand_change(&Command::Voice {
+            name: "line".to_owned(),
+        });
+        clock.stand_change(&Command::SeStop { ms: 0 });
+        assert!(!clock.wait(&Wait::Key)[3], "the loop stopped");
     }
 
     #[test]
