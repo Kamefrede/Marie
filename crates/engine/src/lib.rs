@@ -2587,7 +2587,7 @@ impl<'a> Engine<'a> {
             let reached = self.reader_wait;
             if page == SKIP_HIGH_PAGES
                 || !self.skip.on
-                || !config::flag(&self.run.system, "SkipSpeedHigh")
+                || !self.skips_high()
                 || self.rest != Some(Wait::Key)
                 || reached != ReaderWait::Advance
             {
@@ -3031,7 +3031,7 @@ impl<'a> Engine<'a> {
         if !self.at_page_wait() {
             return;
         }
-        if !config::flag(&self.run.system, "SkipSpeedHigh") {
+        if !self.skips_high() {
             if time < self.skip.due {
                 return;
             }
@@ -3089,11 +3089,19 @@ impl<'a> Engine<'a> {
     }
 
     /// The PC's gate `0x61ebf0`: whether the reader may pass the shown segment's text unseen, as it is read or Config's
-    /// `SkipMode` is `all` (`[0x88bfec]` 1, tested by `0x629720`). Its scene skip (`[0x88f9a8]`) is a script's, not built.
+    /// `SkipMode` is `all` (`[0x88bfec]` 1, tested by `0x629720`), or the jump to the next choice runs (its scene skip,
+    /// `[0x88f9a8]`, set by the Yes that starts it).
     fn may_pass_segment(&self) -> bool {
         self.segment_read()
             || config::get(&self.run.system, "SkipMode") == "all"
             || (self.skip.on && self.skip.reach == Reach::Choice)
+    }
+
+    /// Whether the skip runs several pages a frame: under Config's `SkipSpeedHigh`, and on the jump to the next choice
+    /// whatever it says, as the PC's frame loop steps the script on every pass while `0x64f560` holds (reader-8 run 3:
+    /// 167 pages in 0.85 s with `SkipSpeedHigh` off).
+    fn skips_high(&self) -> bool {
+        config::flag(&self.run.system, "SkipSpeedHigh") || self.skip.reach == Reach::Choice
     }
 
     /// Whether the skip passes the page the held commands lead to: its first message, still held, is read, or `SkipMode`

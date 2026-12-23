@@ -404,8 +404,13 @@ const ENABLED: u32 = 0x1_0000;
 /// `main` shows messages 7 and 8, each its own page with its `_ms_out`, then with `choice` a two-option choice, then
 /// message 9's page.
 fn exec_out(choice: bool) -> Exec {
+    exec_pages(9, choice)
+}
+
+/// [`exec_out`] with its pages from message 7 up to message `last`.
+fn exec_pages(last: u32, choice: bool) -> Exec {
     let mut code = Vec::new();
-    for message in [7, 8, 9] {
+    for message in 7..=last {
         call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
         call(&mut code, SEND_MESSAGE, &[0, 223]);
         call(&mut code, SEND_MESSAGE, &[0, 221]);
@@ -523,10 +528,26 @@ fn skip_mode_autos_jump_runs_to_the_scenarios_end() {
     assert!(engine.end.is_some(), "the script ended inside the jump");
 }
 
+/// The jump turns several pages a frame at `SkipSpeedHigh`'s default, off (run auto-3: 167 pages in 0.85 s).
+#[test]
+fn skip_mode_autos_jump_turns_several_pages_a_frame() {
+    let exec = exec_pages(106, false);
+    let mut store = read_pages(&exec, 1, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    answer(&mut engine, Input::Confirm);
+    let mut frames = 0;
+    while engine.end.is_none() {
+        steps(&mut engine, 1);
+        frames += 1;
+        assert!(frames < 200, "the jump never ended");
+    }
+    assert!(frames <= 20, "100 pages in {frames} frames after the box");
+}
+
 /// A press during the jump stops it, as it stops a skip, and the next skip passes only read text again.
 #[test]
 fn a_press_stops_skip_mode_autos_jump() {
-    let exec = exec_out(false);
+    let exec = exec_pages(1000, false);
     let mut store = read_pages(&exec, 1, "auto");
     let mut engine = boot_unchecked(&exec, &mut store);
     answer(&mut engine, Input::Confirm);
