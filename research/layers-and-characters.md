@@ -190,7 +190,7 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     clock 89,668 to 94,738) with no jump. `ma_8_8_c` reads no animator: `36b731` shows its slide's end on 15009,
     4 frames after the tag. Ours with both rules matches `ka_13_13_l` and `ma_8_8_c` page for page; on `r_3_3_u`
     ours' zoom leads by up to 260 px (4581: 1,280 against 1,540 px wide), its skip spending 111 ms of wall time
-    a page against the PC's 86 under Wine. The fix waits in moving-4's `item1-skip-clock.patch`.
+    a page against the PC's 86 under Wine. Both lie on one linear zoom on the x2 clock, so ours runs by these rules.
   - White `4cc02a` (`colour:ffffff`) and red `372f24` (`colour:ff0000`) are one cause: the `dead` story SVG's
     animated rects. Every red key (9 labels) is a white key too (11 labels), each at message N's segments and
     N+1's first, with alphas that swing page to page (`ka_10_10_z` 20819: 6 to 24 to 7). Ours' trace at that key plays

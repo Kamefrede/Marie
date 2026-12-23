@@ -14,8 +14,8 @@ use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
 use crate::{
-    drawlist, engine_log, glyph, iat, input, label, layout, mask, message_color, msgframe, place,
-    reveal, sestop, shake, speed, startup, text, trace, tween, volume, wait,
+    animator, drawlist, engine_log, glyph, iat, input, label, layout, mask, message_color,
+    msgframe, place, reveal, sestop, shake, speed, startup, text, trace, tween, volume, wait,
 };
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
@@ -332,6 +332,10 @@ pub fn install() -> Result<(), detour::Error> {
     if layout::enabled() {
         // SAFETY: as above.
         unsafe { layout::enable(at, &mut transaction) }?;
+    }
+    if animator::enabled() {
+        // SAFETY: as above.
+        unsafe { animator::enable(at, &mut transaction) }?;
     }
     // SAFETY: as above.
     unsafe { label::enable(at, &mut transaction) }?;

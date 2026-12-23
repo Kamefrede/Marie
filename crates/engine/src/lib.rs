@@ -2915,7 +2915,7 @@ impl<'a> Engine<'a> {
             None,
             "a drawn texture the platform may free"
         );
-        self.frame += 1;
+        self.next_frame();
         Ok(list)
     }
 
@@ -3288,7 +3288,14 @@ impl<'a> Engine<'a> {
         }
         match self.rest {
             // The PC's skip passes `<layerwait>` at once too (leftovers-3: 25 in 0.72 s of its frames).
-            Some(Wait::Time(_) | Wait::Layers | Wait::Layer { .. }) => {
+            // The skip also sets the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`): `ka_13_13_l`'s
+            // 300 ms zoom ends when a skipped wait after it moves that clock 508 ms in one frame (moving-4).
+            Some(Wait::Time(_)) => {
+                let end = self.resume_at.map_or(self.frame, |end| end.max(self.frame));
+                self.camera.hurry(frame_time(end) - frame_time(self.frame));
+                self.resume_at = Some(self.frame);
+            }
+            Some(Wait::Layers | Wait::Layer { .. }) => {
                 self.resume_at = Some(self.frame);
             }
             // The effect's update (`0x5420d0`) ends it once its done flag is set or the skip check `0x5096f0` holds.
@@ -4815,21 +4822,41 @@ impl<'a> Engine<'a> {
         stories.chain(charas).chain(exits).max().unwrap_or(0)
     }
 
+    /// Moves on to the next frame, the camera's clock with it: the PC's frame loop moves its animators' clock first
+    /// in each frame (`0x53e200` -> `0x50ef10`) by the time passed, twice that under the skip, four times under
+    /// `SkipSpeedHigh` (moving-2).
+    fn next_frame(&mut self) {
+        let passed = frame_time(self.frame + 1) - frame_time(self.frame);
+        self.frame += 1;
+        if !self.skip.on {
+            return;
+        }
+        let rate = if config::flag(&self.run.system, "SkipSpeedHigh") {
+            4
+        } else {
+            2
+        };
+        self.camera.hurry((rate - 1) * passed);
+    }
+
     /// Drops the characters' leaving pictures and the `<shake>` whose time ended by `time`, and the `<ef>` whose tail
     /// frames ended.
     fn end_finished(&mut self, time: Micros) {
         // A character's `OL3D` change clamps p to its end once the skip check `0x5096f0` holds (`0x51eeb0`,
         // `0x51eef1`): under skip its entrance, change and leave show their end on the frame they start.
         if self.skip.on {
+            // A `<layer parent='chara'>` slide shows its end on the PC's next page record under skip too (moving-4,
+            // `ma_8_8_c` 15009: `36b731` at its end, 4 frames after the tag).
             for chara in &mut self.charas {
                 chara.shown.opacity = Tween::constant(1.0);
+                chara.slide = Tween::constant(chara.slide.to);
+                chara.depth = Tween::constant(chara.depth.to);
             }
             self.exits.clear();
             self.stories.values_mut().for_each(Story::end_tweens);
             // The PC's page records under skip hold the stage at rest 1 to 3 of its passes into a 0.2 s shake
             // (pages-9, `ka_13_13_l` 31231.0 to 31249.0). A looping shake under skip is unmeasured.
             self.shake.take_if(|shake| !shake.looping);
-            self.camera.end_tweens();
         }
         for chara in &mut self.charas {
             if chara.faded(time) {
@@ -6016,7 +6043,11 @@ impl<'a> Engine<'a> {
             self.mark_seen(&command);
         }
         self.skip_owes_picture(&command);
-        save::stand(&mut self.standing, &command, time);
+        let started = match command {
+            Command::Camera { .. } => time + self.camera.ahead,
+            _ => time,
+        };
+        save::stand(&mut self.standing, &command, started);
         self.trace_missing(counts, sink);
         self.held.pop_front();
         let Some(since) = self.held_since.take() else {

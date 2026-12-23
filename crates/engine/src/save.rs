@@ -395,8 +395,20 @@ impl Engine<'_> {
             log: self.run.backlog.entries().cloned().collect(),
             voices: self.run.backlog.page_voices().to_vec(),
             voice: self.voice_slot.clone(),
-            scene: self.standing.clone(),
+            scene: self.standing_on_the_frame_clock(),
         })
+    }
+
+    /// The standing commands, each `<layercamera>`'s start moved from the camera's clock to the frame clock, so a load,
+    /// whose camera starts with no lead, runs its tween on from where it stood.
+    fn standing_on_the_frame_clock(&self) -> Vec<(Command, Micros)> {
+        let mut standing = self.standing.clone();
+        for (command, start) in &mut standing {
+            if matches!(command, Command::Camera { .. }) {
+                *start = start.saturating_sub(self.camera.ahead);
+            }
+        }
+        standing
     }
 
     /// Continues from `save` as a fresh engine would, in [`Engine::mode`] as set: the script where it was, the

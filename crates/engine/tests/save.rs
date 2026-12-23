@@ -1204,44 +1204,51 @@ fn a_move_running_at_the_save_runs_on_after_the_load() {
 
 /// A `<layercamera>` pan still running at the save runs on after the load from where it stood, by the `<layer>`'s rule,
 /// not jumping to its end, as on the PC (saves-6: `ma_13_13_r2`'s pan saved 1.77 s into its 5 s ends 3.97 s after the
-/// load).
+/// load). A pan the skip ran ahead stands as far on after the load.
 #[test]
 fn a_camera_pan_running_at_the_save_runs_on_after_the_load() {
     let exec = script(&[
         "<msgframe src='novel'>",
         "<cg src='p' time='0'>",
+        "<wait time='3'>",
         "<layercamera zoom='2' time='0'>",
         "<layercamera position='200,300' time='60'>",
         "<char na='a' dr='d' ex='smile' pl='l' tm='0'>",
     ]);
     let view = |engine: &Engine<'_>| {
-        let now = engine::frame_time(engine.frame);
+        let now = engine::frame_time(engine.frame) + engine.camera.ahead;
         (
             engine.camera.position.map(|pan| pan.at(now)),
             engine.camera.zoom.at(now),
         )
     };
-    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
-    let mut log = Log::default();
-    let save = loop {
-        if let Ok(save) = engine.save() {
-            break save;
+    const SKIPPED: std::ops::Range<u64> = 95..115;
+    for skipped in [false, true] {
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        let mut log = Log::default();
+        let save = loop {
+            if let Ok(save) = engine.save() {
+                break save;
+            }
+            engine.skip.on = skipped && SKIPPED.contains(&engine.frame);
+            engine.step(&mut log, &mut Fixed).unwrap();
+        };
+        assert_eq!(engine.camera.ahead > 0, skipped);
+        engine.skip.on = false;
+        let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        let bytes = save.to_bytes().unwrap();
+        loaded
+            .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Fixed)
+            .unwrap();
+        let mut moving = Vec::new();
+        for _ in 0..LOAD_FADE_FRAMES + 30 {
+            engine.step(&mut log, &mut Fixed).unwrap();
+            loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+            moving.push(view(&engine));
         }
-        engine.step(&mut log, &mut Fixed).unwrap();
-    };
-    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
-    let bytes = save.to_bytes().unwrap();
-    loaded
-        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Fixed)
-        .unwrap();
-    let mut moving = Vec::new();
-    for _ in 0..LOAD_FADE_FRAMES + 30 {
-        engine.step(&mut log, &mut Fixed).unwrap();
-        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
-        moving.push(view(&engine));
+        assert_eq!(view(&loaded), view(&engine));
+        assert_ne!(moving.first(), moving.last(), "the pan still runs");
     }
-    assert_eq!(view(&loaded), view(&engine));
-    assert_ne!(moving.first(), moving.last(), "the pan still runs");
 }
 
 /// A skip held into a choice shows its options whole on their first frame, no fade in, and the choice's auto save

@@ -394,30 +394,72 @@ fn skip_shows_no_shake() {
     assert!(furthest(true) < 0.01, "skipped, it does not");
 }
 
-/// Under skip a `<layercamera>` tween shows its end on the frame it starts: the PC's page record of `ka_13_13_l`
-/// 31177.0, taken as a 300 ms zoom from 5 to 1 starts, and 31178.0 two of its passes on, show file `bb0283` at zoom
-/// 1, where ours drew 31178.0 267 ms into the zoom (pages-9).
+/// The frames from the one a `<layercamera zoom='1' time='{ms}ms'>` after a jump to zoom 5 first shows to the first
+/// at zoom 1, with the zoom that first frame shows, played or skipped at `SkipSpeedHigh` `high`.
+fn zoom_frames(ms: u32, skip: bool, high: &str) -> (u64, f32) {
+    let zoom = format!("<layercamera zoom='1' time='{ms}ms'>");
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<layercamera zoom='5' time='0'>",
+        &zoom,
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.set_config("SkipSpeedHigh", high.to_owned());
+    let mut first = None;
+    for _ in 0..600 {
+        engine.skip.on = skip;
+        let drawn = frame_time(engine.frame) + engine.camera.ahead;
+        engine.step(&mut Quiet, &mut Fixed).unwrap();
+        let shown = engine.camera.zoom.at(drawn);
+        if engine.camera.zoom.duration == 0 {
+            continue;
+        }
+        let (start, at_start) = *first.get_or_insert((engine.frame, shown));
+        if (shown - 1.0).abs() < f32::EPSILON {
+            return (engine.frame - start, at_start);
+        }
+    }
+    panic!("the zoom of {ms} ms ends");
+}
+
+/// Under skip a `<layercamera>` tween runs on the PC's skip clock, twice the wall time a frame (`0x50ef10`), four
+/// times under `SkipSpeedHigh`, from its start on its first frame (moving-2). Row 118: `r_3_3_u`'s 5000 ms zoom still
+/// ran on the PC's page records 2,985 ms after its tag, where ours had ended it at once; `ka_13_13_l`'s 300 ms zoom
+/// ends within 150 ms.
 #[test]
-fn skip_ends_a_camera_tween_at_once() {
+fn skip_runs_a_camera_tween_on_the_skip_clock() {
+    assert_eq!(zoom_frames(300, false, "FALSE"), (9, 5.0), "played");
+    assert_eq!(zoom_frames(300, true, "FALSE"), (5, 5.0), "skipped: 150 ms");
+    assert_eq!(zoom_frames(300, true, "TRUE"), (3, 5.0), "high: 75 ms");
+    assert_eq!(
+        zoom_frames(5000, true, "FALSE"),
+        (75, 5.0),
+        "skipped: 2500 ms"
+    );
+}
+
+/// A skipped `<wait>` moves the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`): on the PC,
+/// `ka_13_13_l`'s 300 ms zoom ends when a skipped wait after it moves that clock 508 ms within one frame, where
+/// `r_3_3_u`'s 5 s zoom, with no long wait in its way, runs 2,241 ms of wall time on the x2 clock (moving-4).
+#[test]
+fn a_skipped_wait_ends_a_camera_tween() {
     let exec = exec(&[
         "<cg src='p' time='0'>",
         "<layercamera zoom='5' time='0'>",
         "<layercamera zoom='1' time='300ms'>",
+        "<wait time='0.5'>",
     ]);
-    let point = display([200.0, 150.0]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.skip.on = true;
-    for _ in 0..12 {
+    let mut shown = Vec::new();
+    for _ in 0..10 {
+        engine.skip.on = true;
         engine.step(&mut Quiet, &mut Fixed).unwrap();
-        let time = frame_time(engine.frame);
-        if !engine.scene_at(time, time, time).layers.is_empty() {
-            close(
-                shown(&engine, time, point),
-                point,
-                &format!("frame {}", engine.frame),
-            );
+        let drawn = frame_time(engine.frame) + engine.camera.ahead;
+        if engine.camera.zoom.duration > 0 {
+            shown.push(engine.camera.zoom.at(drawn));
         }
     }
+    assert_eq!(shown.first(), Some(&1.0), "the next frame shows its end");
 }
 
 /// A `<cg>` of black is the whole 800x600 page, as the PC's (moving-2: 1280x960 display px at zoom 1, 3200x2400 at

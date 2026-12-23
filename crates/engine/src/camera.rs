@@ -15,6 +15,8 @@ pub struct Camera {
     pub position: [Tween; 2],
     pub zoom: Tween,
     pub rotate: Tween,
+    /// How far the camera's clock runs ahead of the frame clock: the skip's extra time ([`Camera::hurry`]).
+    pub ahead: Micros,
 }
 
 impl Default for Camera {
@@ -24,6 +26,7 @@ impl Default for Camera {
             position: PAGE_CENTRE.map(Tween::constant),
             zoom: Tween::constant(1.0),
             rotate: Tween::constant(0.0),
+            ahead: 0,
         }
     }
 }
@@ -47,7 +50,7 @@ impl Camera {
             Curve::InOutSine => Ease::InOutSine,
         };
         let retarget = |tween: &Tween, to: f32| Tween {
-            start: time,
+            start: time + self.ahead,
             duration: Micros::from(ms) * 1000,
             from: if ms == 0 { to } else { tween.to },
             to,
@@ -64,15 +67,12 @@ impl Camera {
         }
     }
 
-    /// Puts each tween at its target, as the PC's skip shows a `<layercamera>` (pages-9, `ka_13_13_l` 31177.0).
-    pub fn end_tweens(&mut self) {
-        for tween in self
-            .position
-            .iter_mut()
-            .chain([&mut self.zoom, &mut self.rotate])
-        {
-            *tween = Tween::constant(tween.to);
-        }
+    /// Moves the camera's clock `extra` further than the frame clock: the PC's animators (`0x6568d0`) read the clock
+    /// `0x7e56fc`, which its frame loop (`0x53e200` -> `0x50ef10`) moves by the wall time passed, doubled while the
+    /// skip check `0x5096f0` holds and doubled again under `SkipSpeedHigh` (`0x629700`). A tween's first frame still
+    /// shows its start, as the PC's starts on its first evaluation.
+    pub const fn hurry(&mut self, extra: Micros) {
+        self.ahead += extra;
     }
 
     /// The view at `time` with the page moved by `shake`. The ortho view (`0x656f2b`) shows an 800/z x 450/z window of
@@ -82,6 +82,7 @@ impl Camera {
     /// about the display's centre. A zoom running with a pan corrects the centre to `from + (p - from) * zE / z`, zE
     /// the zoom at the pan's end, so the pan runs straight on the display.
     fn view(&self, time: Micros, shake: [f32; 2]) -> View {
+        let time = time + self.ahead;
         let zoom = self.zoom.at(time);
         let centre = self.position.map(|pan| {
             let end_zoom = self.zoom.at(pan.start + pan.duration);

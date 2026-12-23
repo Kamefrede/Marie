@@ -1,6 +1,7 @@
 //! The reference recorder's proxy `version.dll`. On load it identifies the host exe by hash, scales its clock through
 //! the import table, installs inline hooks from a thread of its own, and writes `trace.jsonl` next to the exe.
 
+mod animator;
 mod clock;
 mod direct3d;
 mod display;
