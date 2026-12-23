@@ -21,6 +21,8 @@ use detour::{Transaction, TypedDetour};
 
 use crate::{clock, reveal, trace};
 
+/// A voice's kind, its low half; the high half is the character (script-fixes-34 `voice.py`).
+const VOICE_KIND: i32 = 9;
 const PLAY: usize = 0x0064_a970;
 const TICK: usize = 0x0064_a7d0;
 const SET: usize = 0x0053_5a40;
@@ -103,6 +105,9 @@ extern "C" fn play_hook(res: usize, kind: i32, a3: i32, volume: i32, a5: i32, a6
         "\"ev\":\"sound_play\",{},\"res\":\"{res:#x}\",\"kind\":{kind},\"a3\":{a3},\"volume\":{volume},\"a5\":{a5},\"a6\":{a6},\"entry\":\"{entry:#x}\"",
         stamp()
     ));
+    if kind & 0xffff == VOICE_KIND {
+        crate::input::on_hook("voice_play");
+    }
     entry
 }
 
