@@ -67,9 +67,7 @@ struct EffectClock {
     /// Whether the `<cg>` picture's filter and the characters' are set (messages 190, 191).
     filters: [bool; 2],
     /// Whether a track plays, a looping effect plays, and a voice line started since the last key wait.
-    music: bool,
-    se_loop: bool,
-    voice: bool,
+    sounds: [bool; 3],
 }
 
 /// The save kinds a key wait can stand in (scoreboard rows 50 and 113), in [`EffectClock::wait`]'s order.
@@ -101,16 +99,16 @@ impl EffectClock {
             }
             natives::Command::SeStop { ms } if *ms > 0 => {
                 self.se_stop_ends_at = Some(self.strict + u64::from(*ms));
-                self.se_loop = false;
+                self.sounds[1] = false;
             }
-            natives::Command::SeStop { .. } => self.se_loop = false,
+            natives::Command::SeStop { .. } => self.sounds[1] = false,
             natives::Command::Filter { character, text } => {
                 self.filters[usize::from(*character)] = !text.is_empty();
             }
-            natives::Command::Sound { src: Some(_), .. } => self.music = true,
-            natives::Command::MusicStop { .. } => self.music = false,
-            natives::Command::Se { looping, .. } => self.se_loop = *looping,
-            natives::Command::Voice { .. } => self.voice = true,
+            natives::Command::Sound { src: Some(_), .. } => self.sounds[0] = true,
+            natives::Command::MusicStop { .. } => self.sounds[0] = false,
+            natives::Command::Se { looping, .. } => self.sounds[1] = *looping,
+            natives::Command::Voice { .. } => self.sounds[2] = true,
             _ => {}
         }
     }
@@ -123,11 +121,11 @@ impl EffectClock {
             key && running(self.char_ends_at),
             key && self.filters.contains(&true),
             key && running(self.se_stop_ends_at),
-            key && self.music && self.se_loop && self.voice,
-            key && self.music && self.se_loop && self.filters.contains(&true),
+            key && self.sounds == [true; 3],
+            key && self.sounds[..2] == [true; 2] && self.filters.contains(&true),
         ];
         if key {
-            self.voice = false;
+            self.sounds[2] = false;
         }
         match *wait {
             Wait::Time(ms) => {
