@@ -567,13 +567,13 @@ fn fade_out() -> Audio {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gfx::Blend;
     use scene::Content;
 
     /// Three rows in the first column, the four buttons, `play_chk` drawing `c` while on.
-    struct Svg;
+    pub struct Svg;
 
     impl Pictures for Svg {
         fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {

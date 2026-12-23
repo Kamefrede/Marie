@@ -1609,6 +1609,67 @@ mod tests {
         assert_eq!(screen.tick(6_000_000), Some(Command::Unplay));
     }
 
+    /// The music tab's track fades out and holds while a movie plays; the movie's close, by a click or its end, plays
+    /// it on from the fade's start with a 300 ms rise (extra-13, 170.87 and 182.24 s).
+    #[test]
+    fn a_movies_close_plays_the_music_tabs_track_on_with_a_rise() {
+        let mut screen = screen();
+        screen.music = Music::new(vec!["01".to_owned(), "02".to_owned()]);
+        screen.tab = Tab::Music;
+        assert!(
+            screen
+                .music
+                .load(&mut crate::extra_music::tests::Svg)
+                .unwrap()
+        );
+        let (_, [left, top, right, bottom]) = screen.tap_targets()[..]
+            .iter()
+            .find(|(id, _)| id == "row0")
+            .cloned()
+            .unwrap();
+        let row = Input::Tap {
+            x: f32::midpoint(left, right),
+            y: f32::midpoint(top, bottom),
+        };
+        screen.input(0, row);
+        assert!(screen.music.sounds());
+        screen.audio(0);
+
+        screen.tab = Tab::Movie;
+        screen.grids[1].cursor = 1;
+        for close in [true, false] {
+            assert_eq!(
+                screen.input(1_000_000, Input::Confirm),
+                (Some(SystemSe::Ok), Some(Command::Play))
+            );
+            let held = screen.audio(1_000_000);
+            assert_eq!(held.first(), Some(&Audio::MusicMark), "{held:?}");
+            assert_eq!(screen.audio(2_000_000), [Audio::MusicHold { held: true }]);
+            let closed = if close {
+                screen.input(3_000_000, Input::Tap { x: 9.0, y: 9.0 }).1
+            } else {
+                if let Some(playing) = &mut screen.playing {
+                    playing.end = Some(3_000_000);
+                }
+                screen.tick(3_000_000)
+            };
+            assert_eq!(closed, Some(Command::Unplay));
+            assert_eq!(
+                screen.audio(3_000_000),
+                [
+                    Audio::MusicHold { held: false },
+                    Audio::Music {
+                        src: None,
+                        volume: Some(1.0),
+                        fade: 0.0,
+                        rise_ms: 300,
+                        looping: true,
+                    },
+                ]
+            );
+        }
+    }
+
     struct Failing;
 
     impl Pictures for Failing {
