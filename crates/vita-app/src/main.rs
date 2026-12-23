@@ -57,7 +57,7 @@ mod vita {
     use std::ffi::CStr;
     use std::fs::{self, File};
     use std::io::{BufWriter, Read as _, Write as _};
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
     use engine::residency::{PICTURE_BUDGET, PICTURE_ESTIMATE, Residency};
@@ -109,6 +109,9 @@ mod vita {
     const SPOOL_PRIORITY: i32 = 180;
     /// Below every other thread, the mixer and the BC decode worker included: an exact copy only ever waits.
     const EXACT_PRIORITY: i32 = 190;
+    /// The cores an exact copy is decoded on, a thread each: one alone takes a background 715 ms (exact-7), past a load's
+    /// black.
+    const EXACT_CORES: [i32; 3] = [CORE_2, CORE_1, CORE_0];
     /// The DZI grid's cell pitch in texels.
     const DZI_PITCH: u32 = 256;
     const CHUNK: u32 = 256 * 1024;
@@ -292,6 +295,8 @@ mod vita {
         blur: Option<f32>,
         /// The texture bytes the copy takes, as its BC pack's tiles say.
         bytes: usize,
+        /// For each cell of the pack's grid, whether the pack holds a tile there.
+        kept: Arc<Vec<bool>>,
     }
 
     /// Where a BC picture's exact copy comes from, and the BC textures it replaces, slot for slot.
@@ -301,6 +306,8 @@ mod vita {
         textures: Vec<TextureId>,
         /// The texture bytes the exact copy will take.
         bytes: usize,
+        /// For each cell of the pack's grid, whether the pack holds a tile there.
+        kept: Arc<Vec<bool>>,
     }
 
     enum Slot {
@@ -449,6 +456,8 @@ mod vita {
         exact_sources: HashMap<String, ExactSource>,
         /// The exact textures each key holds, swapped with its BC textures: the BC ids draw the exact texels.
         exact_shown: HashMap<String, Vec<TextureId>>,
+        /// The exact textures of the keys whose swap waits for the next picture change ([`Residency::swap_unseen`]).
+        exact_held: HashMap<String, Vec<TextureId>>,
         /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
         /// kept it waiting: the log names which held a copy back.
         exact_waits: HashMap<String, ExactWait>,
@@ -552,6 +561,7 @@ mod vita {
                 self.slots.remove(&key);
                 self.exact_sources.remove(&key);
                 self.exact_shown.remove(&key);
+                self.exact_held.remove(&key);
             }
             self.frame = frame + 1;
             self.free_fenced()
@@ -767,17 +777,19 @@ mod vita {
                 Decoded::Picture {
                     source: Some(source),
                     layouts,
+                    grid,
                     ..
                 } if layouts
                     .iter()
                     .all(|layout| layout.3 != TexelFormat::A8B8G8R8Swizzled) =>
                 {
-                    Some((source.clone(), exact_bytes(layouts)))
+                    let kept = grid.iter().map(|&slot| slot != EMPTY).collect();
+                    Some((source.clone(), exact_bytes(layouts), Arc::new(kept)))
                 }
                 _ => None,
             };
             let (bytes, slot) = self.make(decoded)?;
-            if let Some(((dzi, blur), exact_bytes)) = source {
+            if let Some(((dzi, blur), exact_bytes, kept)) = source {
                 // A pack's slots are its non-empty cells in order, so the layer's tiles are its textures slot for slot.
                 let textures = slot.textures();
                 let source = ExactSource {
@@ -785,6 +797,7 @@ mod vita {
                     blur,
                     textures,
                     bytes: exact_bytes,
+                    kept,
                 };
                 self.exact_sources.insert(key.to_owned(), source);
             }
@@ -795,8 +808,9 @@ mod vita {
 
         /// Runs the exact copies after the frame's residency settled: drops the cancelled and evicted ones, swaps in
         /// the decoded ones, and starts the next one the residency wants, only while no BC load waits, so the exact
-        /// worker never holds a picture back. `skipping` cancels them all ([`Residency::set_skipping`]).
-        fn exact(&mut self, skipping: bool) -> Result<(), String> {
+        /// worker never holds a picture back. `skipping` cancels them all ([`Residency::set_skipping`]). `covered`: a
+        /// load's black hides the scene, so every swap is unseen.
+        fn exact(&mut self, skipping: bool, covered: bool) -> Result<(), String> {
             // A lookahead's decodes otherwise wait in `finished` for the change that polls them, so a still page
             // holds them as loading and no exact copy of them can start before the change (exact-4: 7 loads at
             // 1100 to 1343 of scene 12). Off, the uploads stay where they were.
@@ -805,6 +819,7 @@ mod vita {
             }
             self.residency.set_skipping(skipping);
             for key in self.residency.take_exact_dropped() {
+                self.exact_held.remove(&key);
                 if let Some(exact) = self.exact_shown.remove(&key) {
                     self.swap(&key, &exact)?;
                 }
@@ -812,6 +827,19 @@ mod vita {
             while let Ok((key, decoded)) = self.exact_done.try_recv() {
                 self.exact_busy = None;
                 self.exact_arrived(key, decoded)?;
+            }
+            let unseen: Vec<String> = self
+                .exact_held
+                .keys()
+                .filter(|key| covered || self.residency.swap_unseen(key))
+                .cloned()
+                .collect();
+            for key in unseen {
+                if let Some(textures) = self.exact_held.remove(&key) {
+                    self.swap(&key, &textures)?;
+                    log(&format!("marie: exact swap {key} at frame {}", self.frame));
+                    self.exact_shown.insert(key, textures);
+                }
             }
             let wanted: Vec<String> = self
                 .residency
@@ -856,6 +884,7 @@ mod vita {
                     dzi: source.dzi.clone(),
                     blur: source.blur,
                     bytes: source.bytes,
+                    kept: Arc::clone(&source.kept),
                 };
                 if self.exact_jobs.send(job).is_err() {
                     self.residency.exact_failed(&key);
@@ -872,7 +901,7 @@ mod vita {
             Ok(())
         }
 
-        /// Makes textures of `key`'s exact copy and swaps them in whole before the next frame, or frees them when the
+        /// Makes textures of `key`'s exact copy, held until their swap is unseen, or frees them when the
         /// key no longer waits for them.
         fn exact_arrived(
             &mut self,
@@ -918,9 +947,8 @@ mod vita {
                     .sample_levels(texture, PackTile::LEVELS)
                     .map_err(|error| error.to_string())?;
             }
-            self.swap(&key, &textures)?;
-            log(&format!("marie: exact swap {key} at frame {}", self.frame));
-            self.exact_shown.insert(key, textures);
+            log(&format!("marie: exact ready {key} at frame {}", self.frame));
+            self.exact_held.insert(key, textures);
             Ok(())
         }
 
@@ -1705,20 +1733,17 @@ mod vita {
 
     /// The DZI at `dzi`'s full-size tiles from `game.dat`, joined, blurred when `blur` asks, and cut as its BC pack is
     /// cut, into texture memory: slot for slot the texels the installer would write for an exact pack.
-    fn exact_picture(
-        vfs: &Vfs<Archives>,
-        dzi: &str,
-        blur: Option<f32>,
-        bytes: usize,
-    ) -> Result<Exact, String> {
+    fn exact_picture(vfs: &Vfs<Archives>, job: &ExactJob) -> Result<Exact, String> {
+        let dzi = job.dzi.as_str();
         let text = read(vfs, dzi)?;
         let parsed = Dzi::parse(&text).map_err(|error| format!("{dzi}: {error}"))?;
         let level = parsed
             .levels
             .first()
             .ok_or_else(|| format!("{dzi} has no levels"))?;
-        let mut memory = TextureMemory::new(bytes.max(16)).map_err(|error| error.to_string())?;
-        let tiles = if let Some(amount) = blur {
+        let mut memory =
+            TextureMemory::new(job.bytes.max(16)).map_err(|error| error.to_string())?;
+        let tiles = if let Some(amount) = job.blur {
             // The blur reads across tile edges, so a blurred picture is joined whole first.
             let mut picture = codec::tiles::Level {
                 width: parsed.width,
@@ -1747,7 +1772,8 @@ mod vita {
                 .copy_from_slice(&texels);
             tiles
         } else {
-            let mut heap_peak = 0;
+            let started = process_time_us();
+            let heap_peak = AtomicUsize::new(0);
             let cell = |n: usize| -> Result<Option<codec::tiles::Level>, String> {
                 let Some(Some(name)) = level.tiles.get(n) else {
                     return Ok(None);
@@ -1755,24 +1781,48 @@ mod vita {
                 let stem = format::dzi::tile_stem(dzi, name);
                 let mut rgba = Vec::new();
                 let [width, height] = decode_tile(vfs, &stem, &mut rgba)?;
-                heap_peak = heap_peak.max(heap_used());
+                heap_peak.fetch_max(heap_used(), Ordering::Relaxed);
                 Ok(Some(codec::tiles::Level {
                     width,
                     height,
                     rgba,
                 }))
             };
-            let (tiles, held) = codec::tiles::exact_tiles_into(
-                parsed.width,
-                parsed.height,
+            let (cut, tiles) = codec::tiles::ExactCut::new(
+                [parsed.width, parsed.height],
                 level.cols,
-                cell,
+                &job.kept,
                 memory.bytes(),
             )?;
+            std::thread::scope(|scope| {
+                let helpers: Vec<_> = EXACT_CORES[1..]
+                    .iter()
+                    .map(|&core| {
+                        let (cut, cell) = (&cut, &cell);
+                        scope.spawn(move || {
+                            if let Err(error) = place_current_thread(core, EXACT_PRIORITY) {
+                                log(&format!("marie: exact helper placement: {error}"));
+                            }
+                            cut.run(cell)
+                        })
+                    })
+                    .collect();
+                let own = cut.run(cell);
+                helpers.into_iter().try_fold(own, |done, helper| {
+                    let helped = helper
+                        .join()
+                        .map_err(|_| format!("{dzi}: an exact helper panicked"))?;
+                    Ok::<_, String>(done.and(helped))
+                })?
+            })?;
             log(&format!(
-                "marie: exact {dzi}: {} tiles, {held} source tiles held at most, heap peak {heap_peak} B",
-                tiles.len()
+                "marie: exact {dzi}: {} tiles, {} source tiles held at most, {} us, heap peak {} B",
+                tiles.len(),
+                cut.most_held(),
+                process_time_us() - started,
+                heap_peak.load(Ordering::Relaxed)
             ));
+            drop(cut);
             tiles
         };
         let layouts = tiles
@@ -2249,12 +2299,12 @@ mod vita {
         {
             let vfs = Arc::clone(&vfs);
             std::thread::spawn(move || {
-                if let Err(error) = place_current_thread(CORE_2, EXACT_PRIORITY) {
+                if let Err(error) = place_current_thread(EXACT_CORES[0], EXACT_PRIORITY) {
                     log(&format!("marie: exact worker placement: {error}"));
                 }
                 while let Ok(job) = exact_receiver.recv() {
                     site(c"decode exact picture");
-                    let decoded = exact_picture(&vfs, &job.dzi, job.blur, job.bytes);
+                    let decoded = exact_picture(&vfs, &job);
                     if exact_finished.send((job.key, decoded)).is_err() {
                         return;
                     }
@@ -2266,6 +2316,12 @@ mod vita {
             .and_then(|path| fs::read_to_string(path).ok())
             .and_then(|bytes| bytes.trim().parse().ok())
             .unwrap_or(PICTURE_BUDGET);
+        // A test run's exact copies turned on or off, so one build measures both.
+        let exact = control("exact.txt")
+            .and_then(|path| fs::read_to_string(path).ok())
+            .map_or(engine::residency::EXACT_PICTURES, |text| {
+                text.trim() == "on"
+            });
         let loader = Loader {
             renderer,
             vfs: Arc::clone(&vfs),
@@ -2274,7 +2330,7 @@ mod vita {
             done,
             finished: Vec::new(),
             load_us: 0,
-            residency: Residency::new(budget),
+            residency: Residency::new(budget).with_exact(exact),
             ahead: false,
             frame: 0,
             drawn: None,
@@ -2287,6 +2343,7 @@ mod vita {
             exact_busy: None,
             exact_sources: HashMap::new(),
             exact_shown: HashMap::new(),
+            exact_held: HashMap::new(),
             exact_waits: HashMap::new(),
         };
         Ok((loader, white, vfs))
@@ -3171,7 +3228,10 @@ mod vita {
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
             loader.end_frame(frame, engine.textures())?;
-            loader.exact(engine.skip.on)?;
+            loader.exact(
+                engine.skip.on,
+                engine.load_covers(engine::frame_time(frame)),
+            )?;
             loader.play_movies(&engine.scene, frame, &mut movies)?;
             let stepped = process_time_us();
             worked = stepped - started;

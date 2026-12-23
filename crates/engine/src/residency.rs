@@ -69,6 +69,9 @@ pub struct Residency {
     exact: bool,
     /// The slots the last frame drew or asked for, so on screen now.
     on_screen: Vec<usize>,
+    /// The slots the last frame drew, and whether one of them is a picture the frame before did not draw.
+    shown: BTreeSet<usize>,
+    appeared: bool,
     /// Keys whose exact decode was cancelled or whose exact copy was evicted, since the last
     /// [`Residency::take_exact_dropped`].
     exact_dropped: Vec<String>,
@@ -91,6 +94,8 @@ impl Residency {
             skipping: false,
             exact: EXACT_PICTURES,
             on_screen: Vec::new(),
+            shown: BTreeSet::new(),
+            appeared: false,
             exact_dropped: Vec::new(),
         }
     }
@@ -385,7 +390,19 @@ impl Residency {
         }
     }
 
-    /// Whether `key` shows its exact copy.
+    /// Whether swapping `key`'s exact copy in at the last ended frame goes unseen as a picture sharpening on a still
+    /// page: the frame does not draw the key, or it is the first of a picture change. A copy that lands on a still page
+    /// waits for one of the two.
+    #[must_use]
+    pub fn swap_unseen(&self, key: &str) -> bool {
+        self.appeared
+            || self
+                .slots
+                .get(key)
+                .is_none_or(|slot| !self.shown.contains(slot))
+    }
+
+    /// Whether `key` holds its exact copy.
     #[must_use]
     pub fn is_exact(&self, key: &str) -> bool {
         self.slots.get(key).is_some_and(|&slot| {
@@ -423,6 +440,9 @@ impl Residency {
                 self.on_screen.push(slot);
             }
         }
+        let shown: BTreeSet<usize> = self.on_screen.iter().copied().collect();
+        self.appeared = !shown.is_subset(&self.shown);
+        self.shown = shown;
         for key in self.asked.iter().chain(&self.ahead) {
             if let Some(&slot) = self.slots.get(key)
                 && let Some(Some(entry)) = self.entries.get_mut(slot)
@@ -511,6 +531,7 @@ impl Residency {
     fn remove(&mut self, slot: usize, fence: Option<u64>) -> Option<String> {
         let entry = self.entries.get_mut(slot)?.take()?;
         self.on_screen.retain(|&shown| shown != slot);
+        self.shown.remove(&slot);
         self.slots.remove(&entry.key);
         self.resident -= entry.bytes;
         for texture in &entry.textures {

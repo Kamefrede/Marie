@@ -210,3 +210,25 @@ fn a_shown_or_asked_picture_is_missing_its_exact_copy_until_it_is_swapped_in() {
     make_exact(&mut residency, "b");
     assert_eq!(residency.exact_missing_on_screen(), [] as [&str; 0]);
 }
+
+/// A copy that lands on a still page would show the picture sharpen, so it waits for the first frame of the next picture
+/// change; a picture no frame draws takes its copy at once.
+#[test]
+fn a_copy_landing_on_a_still_page_waits_for_the_next_picture_change() {
+    let mut residency = Residency::new(10_000).with_exact(true);
+    load(&mut residency, "a", BC, 0);
+    load(&mut residency, "b", BC, 0);
+    residency.end_frame(0, [bc("a")]);
+    assert!(residency.swap_unseen("a"), "its own first frame");
+    residency.end_frame(1, [bc("a")]);
+    assert!(!residency.swap_unseen("a"), "the still page");
+    assert!(residency.swap_unseen("b"), "not drawn");
+    residency.end_frame(2, [bc("a"), bc("b")]);
+    assert!(residency.swap_unseen("a"), "b appears");
+    residency.end_frame(3, [bc("a"), bc("b")]);
+    residency.end_frame(4, [bc("a")]);
+    assert!(
+        !residency.swap_unseen("a"),
+        "b leaving ends a change, on a page still again"
+    );
+}

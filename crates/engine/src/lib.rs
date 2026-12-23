@@ -4411,6 +4411,12 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Whether a load's black hides the whole scene at `time`, its fade in not begun: what changes under it is unseen.
+    #[must_use]
+    pub fn load_covers(&self, time: Micros) -> bool {
+        self.load_black.is_some_and(|start| time <= start)
+    }
+
     /// The black over everything at `time`: when it starts, how long it fades and from which opacity to the other end.
     /// End's yes and a quick load fade to black; a load's fade in from black ends it.
     fn black(

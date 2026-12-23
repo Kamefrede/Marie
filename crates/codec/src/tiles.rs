@@ -7,6 +7,9 @@
 //! level 1, so a 2-texel border makes every tile sample as the whole picture does. [`CONTENT`] is even, so each
 //! tile's level 1 lines up with the whole picture's.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
 /// Texels per tile side, border included.
 pub const TILE: u32 = 256;
 /// Texels of the neighbours on each side of a tile.
@@ -199,116 +202,202 @@ pub fn exact_tiles(picture: &Level) -> (Vec<u8>, Vec<ExactTile>) {
 /// A DZI source cell's side and pitch in texels.
 pub const SOURCE: u32 = 256;
 
-/// [`exact_tiles`] of a `width` x `height` picture straight from its DZI source cells, written into `out`, without
-/// joining the whole picture.
+/// A decoded source cell and how many tiles still read it.
+struct Cell {
+    readers: usize,
+    level: Option<Arc<Level>>,
+    decoded: bool,
+}
+
+/// A tile left to cut: its picture texel origin and the bytes it goes to.
+type ToCut<'a> = ((u32, u32), &'a mut [u8]);
+
+/// [`exact_tiles`] of a picture straight from its DZI source cells, cut by as many threads as call [`ExactCut::run`],
+/// without joining the whole picture.
 ///
-/// `cell(n)` decodes source cell `n` (row-major, `cols` per row, [`SOURCE`] texels apart; `None` is a cell with no
-/// file, which is transparent). Each cell is decoded once, when the first tile that reads it is cut, and dropped once
-/// the last one is: about a row of cells and two more are held at once. Returns each tile's offset in `out` and level-0 size, and
-/// the most cells held at once.
-///
-/// # Errors
-/// When a cell fails to decode, or the tiles do not fit `out`.
-pub fn exact_tiles_into(
-    width: u32,
-    height: u32,
+/// Each source cell (row-major, `cols` per row, [`SOURCE`] texels apart) is decoded once, when the first tile that
+/// reads it is cut, and dropped once the last one is: about a row of cells and two more per thread are held at once.
+pub struct ExactCut<'a> {
+    size: [u32; 2],
     cols: u32,
-    mut cell: impl FnMut(usize) -> Result<Option<Level>, String>,
-    out: &mut [u8],
-) -> Result<(Vec<ExactTile>, usize), String> {
-    let rows = height.div_ceil(SOURCE);
-    let tile_side = |content: u32| (content + 2 * BORDER).next_power_of_two().max(8);
-    // The source cells a tile reads, on one axis: its level 0's texels, clamped into the picture. Level 1's box reads
-    // the same texels.
-    let reads = |at: u32, side: u32| {
-        let size = tile_side((side - at).min(CONTENT));
-        let first = at.saturating_sub(BORDER) / SOURCE;
-        let last = (at + size - BORDER - 1).min(side - 1) / SOURCE;
-        first..=last
-    };
-    let origins: Vec<(u32, u32)> = (0..height)
-        .step_by(CONTENT as usize)
-        .flat_map(|y| (0..width).step_by(CONTENT as usize).map(move |x| (x, y)))
-        .collect();
-    let needs = |(x, y): (u32, u32)| {
-        reads(y, height)
-            .flat_map(move |row| reads(x, width).map(move |column| (row * cols + column) as usize))
-    };
-    let mut readers = vec![0_usize; (cols * rows) as usize];
-    for &origin in &origins {
-        for n in needs(origin) {
-            readers[n] += 1;
+    cells: Vec<Mutex<Cell>>,
+    left: Mutex<std::vec::IntoIter<ToCut<'a>>>,
+    held: AtomicUsize,
+    most_held: AtomicUsize,
+}
+
+impl<'a> ExactCut<'a> {
+    /// The cut of a `width` x `height` picture into `out`. `kept` says for each tile of [`cut`], in order, whether the
+    /// picture's BC pack holds it: one with no visible texel has no slot. Returns the cut and each kept tile's offset in
+    /// `out` and level-0 size.
+    ///
+    /// # Errors
+    /// When `kept` is not one per tile, or the tiles do not fit `out`.
+    pub fn new(
+        [width, height]: [u32; 2],
+        cols: u32,
+        kept: &[bool],
+        mut out: &'a mut [u8],
+    ) -> Result<(Self, Vec<ExactTile>), String> {
+        let origins: Vec<(u32, u32)> = (0..height)
+            .step_by(CONTENT as usize)
+            .flat_map(|y| (0..width).step_by(CONTENT as usize).map(move |x| (x, y)))
+            .collect();
+        if origins.len() != kept.len() {
+            return Err("the exact tiles differ from the pack's grid".to_owned());
         }
-    }
-    let mut cells: Vec<Option<Level>> = vec![None; (cols * rows) as usize];
-    let mut decoded = vec![false; cells.len()];
-    let mut most_held = 0;
-    let mut layouts = Vec::new();
-    let mut at = 0;
-    for &(x, y) in &origins {
-        for n in needs((x, y)) {
-            if !decoded[n] {
-                decoded[n] = true;
-                cells[n] = cell(n)?;
+        let mut readers = vec![0_usize; (cols * height.div_ceil(SOURCE)) as usize];
+        let (mut left, mut layouts, mut at) = (Vec::new(), Vec::new(), 0);
+        for (&origin, _) in origins.iter().zip(kept).filter(|(_, kept)| **kept) {
+            for n in needs(origin, [width, height], cols) {
+                readers[n] += 1;
             }
+            let [columns, rows] = level0_size(origin, [width, height]);
+            let texels = columns as usize * rows as usize;
+            let bytes = (texels * 4 + texels).next_multiple_of(16);
+            let (tile, rest) = out
+                .split_at_mut_checked(bytes)
+                .ok_or("the exact tiles do not fit their texture memory")?;
+            out = rest;
+            left.push((origin, tile));
+            layouts.push((at, columns, rows));
+            at += bytes;
         }
-        most_held = most_held.max(cells.iter().flatten().count());
-        let texel = |x: i64, y: i64| source_texel(&cells, cols, [width, height], x, y);
-        let boxed = [(width / 2).max(1), (height / 2).max(1)];
-        let box_texel = |x: i64, y: i64| -> [u8; 4] {
-            let (x, y) = (
-                x.clamp(0, i64::from(boxed[0]) - 1),
-                y.clamp(0, i64::from(boxed[1]) - 1),
-            );
-            let corners = [
-                texel(2 * x, 2 * y),
-                texel(2 * x + 1, 2 * y),
-                texel(2 * x, 2 * y + 1),
-                texel(2 * x + 1, 2 * y + 1),
-            ];
-            std::array::from_fn(|channel| {
-                let sum: u32 = corners
-                    .iter()
-                    .map(|corner| u32::from(corner[channel]))
-                    .sum();
-                u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX)
+        let cells = readers
+            .into_iter()
+            .map(|readers| {
+                Mutex::new(Cell {
+                    readers,
+                    level: None,
+                    decoded: false,
+                })
             })
+            .collect();
+        let cut = Self {
+            size: [width, height],
+            cols,
+            cells,
+            left: Mutex::new(left.into_iter()),
+            held: AtomicUsize::new(0),
+            most_held: AtomicUsize::new(0),
         };
-        let size = [
-            tile_side((width - x).min(CONTENT)),
-            tile_side((height - y).min(CONTENT)),
-        ];
-        let origin = [
-            i64::from(x) - i64::from(BORDER),
-            i64::from(y) - i64::from(BORDER),
-        ];
-        let level0 = sampled(size, origin, &texel);
-        let half = size.map(|side| side / 2);
-        let level1 = sampled(half, origin.map(|at| at / 2), &box_texel);
-        for n in needs((x, y)) {
-            readers[n] -= 1;
-            if readers[n] == 0 {
-                cells[n] = None;
+        Ok((cut, layouts))
+    }
+
+    /// Cuts tiles until none is left; any number of threads may run it at once. `cell(n)` decodes source cell `n`;
+    /// `None` is a cell with no file, which is transparent.
+    ///
+    /// # Errors
+    /// When a cell fails to decode.
+    pub fn run(
+        &self,
+        mut cell: impl FnMut(usize) -> Result<Option<Level>, String>,
+    ) -> Result<(), String> {
+        while let Some((origin, out)) = next(&self.left)? {
+            let mut cells = vec![None; self.cells.len()];
+            for n in needs(origin, self.size, self.cols) {
+                let mut held = self.cells[n].lock().map_err(|error| error.to_string())?;
+                if !held.decoded {
+                    held.level = cell(n)?.map(Arc::new);
+                    held.decoded = true;
+                    if held.level.is_some() {
+                        let now = self.held.fetch_add(1, Ordering::Relaxed) + 1;
+                        self.most_held.fetch_max(now, Ordering::Relaxed);
+                    }
+                }
+                cells[n].clone_from(&held.level);
+            }
+            cut_exact(&cells, self.cols, self.size, origin, out);
+            drop(cells);
+            for n in needs(origin, self.size, self.cols) {
+                let mut held = self.cells[n].lock().map_err(|error| error.to_string())?;
+                held.readers -= 1;
+                if held.readers == 0 && held.level.take().is_some() {
+                    self.held.fetch_sub(1, Ordering::Relaxed);
+                }
             }
         }
-        if level0.iter().skip(3).step_by(4).all(|&alpha| alpha == 0) {
-            continue;
-        }
-        layouts.push((at, size[0], size[1]));
-        for (rgba, [columns, rows]) in [(level0, size), (level1, half)] {
-            let swizzled = swizzle_blocks(&rgba, 4, columns as usize, rows as usize);
-            out.get_mut(at..at + swizzled.len())
-                .ok_or("the exact tiles do not fit their texture memory")?
-                .copy_from_slice(&swizzled);
-            at += swizzled.len();
-        }
-        at = at.next_multiple_of(16);
+        Ok(())
     }
-    Ok((layouts, most_held))
+
+    /// The most source cells held at once.
+    #[must_use]
+    pub fn most_held(&self) -> usize {
+        self.most_held.load(Ordering::Relaxed)
+    }
+}
+
+fn next<'a>(left: &Mutex<std::vec::IntoIter<ToCut<'a>>>) -> Result<Option<ToCut<'a>>, String> {
+    Ok(left.lock().map_err(|error| error.to_string())?.next())
+}
+
+/// The level-0 size of the tile whose content starts at picture texel `origin`.
+fn level0_size((x, y): (u32, u32), [width, height]: [u32; 2]) -> [u32; 2] {
+    [width - x, height - y].map(|left| (left.min(CONTENT) + 2 * BORDER).next_power_of_two().max(8))
+}
+
+/// The source cells the tile at `origin` reads: its level 0's texels, clamped into the picture. Level 1's box reads the
+/// same texels.
+fn needs(origin: (u32, u32), size: [u32; 2], cols: u32) -> impl Iterator<Item = usize> {
+    let [columns, rows] = level0_size(origin, size);
+    let reads = |at: u32, tile: u32, side: u32| {
+        at.saturating_sub(BORDER) / SOURCE..=(at + tile - BORDER - 1).min(side - 1) / SOURCE
+    };
+    let across = reads(origin.0, columns, size[0]);
+    reads(origin.1, rows, size[1]).flat_map(move |row| {
+        across
+            .clone()
+            .map(move |column| (row * cols + column) as usize)
+    })
+}
+
+/// Cuts the tile at `origin` from `cells` into `out`: both levels as swizzled A8B8G8R8.
+fn cut_exact(
+    cells: &[Option<Arc<Level>>],
+    cols: u32,
+    picture: [u32; 2],
+    (x, y): (u32, u32),
+    out: &mut [u8],
+) {
+    let texel = |x: i64, y: i64| source_texel(cells, cols, picture, x, y);
+    let boxed = picture.map(|side| i64::from((side / 2).max(1)));
+    let box_texel = |x: i64, y: i64| -> [u8; 4] {
+        let (x, y) = (x.clamp(0, boxed[0] - 1), y.clamp(0, boxed[1] - 1));
+        let corners = [
+            texel(2 * x, 2 * y),
+            texel(2 * x + 1, 2 * y),
+            texel(2 * x, 2 * y + 1),
+            texel(2 * x + 1, 2 * y + 1),
+        ];
+        std::array::from_fn(|channel| {
+            let sum: u32 = corners
+                .iter()
+                .map(|corner| u32::from(corner[channel]))
+                .sum();
+            u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX)
+        })
+    };
+    let size = level0_size((x, y), picture);
+    let origin = [x, y].map(|at| i64::from(at) - i64::from(BORDER));
+    let half = size.map(|side| side / 2);
+    let level0 = sampled(size, origin, texel);
+    let level1 = sampled(half, origin.map(|at| at / 2), box_texel);
+    let mut at = 0;
+    for (rgba, [columns, rows]) in [(level0, size), (level1, half)] {
+        let swizzled = swizzle_blocks(&rgba, 4, columns as usize, rows as usize);
+        out[at..at + swizzled.len()].copy_from_slice(&swizzled);
+        at += swizzled.len();
+    }
 }
 
 /// Picture texel (`x`, `y`) from its decoded source `cells`, each coordinate clamped into the `size` picture.
-fn source_texel(cells: &[Option<Level>], cols: u32, size: [u32; 2], x: i64, y: i64) -> [u8; 4] {
+fn source_texel(
+    cells: &[Option<Arc<Level>>],
+    cols: u32,
+    size: [u32; 2],
+    x: i64,
+    y: i64,
+) -> [u8; 4] {
     let clamp = |at: i64, side: u32| u32::try_from(at.clamp(0, i64::from(side) - 1)).unwrap_or(0);
     let (x, y) = (clamp(x, size[0]), clamp(y, size[1]));
     let Some(Some(source)) = cells.get((y / SOURCE * cols + x / SOURCE) as usize) else {
@@ -328,7 +417,7 @@ fn source_texel(cells: &[Option<Level>], cols: u32, size: [u32; 2], x: i64, y: i
 }
 
 /// The `size` texels `sample` gives from `origin`, rows packed.
-fn sampled(size: [u32; 2], origin: [i64; 2], sample: &dyn Fn(i64, i64) -> [u8; 4]) -> Vec<u8> {
+fn sampled(size: [u32; 2], origin: [i64; 2], sample: impl Fn(i64, i64) -> [u8; 4]) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
     for row in 0..size[1] {
         for column in 0..size[0] {
@@ -394,7 +483,11 @@ const fn swizzled_index(x: usize, y: usize, columns: usize, rows: usize) -> usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{Level, SOURCE, exact_tiles, exact_tiles_into, swizzle_blocks, unswizzle_blocks};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{
+        ExactCut, Level, SOURCE, cut, exact_tiles, is_empty, swizzle_blocks, unswizzle_blocks,
+    };
 
     #[test]
     fn exact_tiles_from_source_cells_equal_the_joined_picture_s() {
@@ -422,9 +515,9 @@ mod tests {
             let (expected, expected_layouts) = exact_tiles(&picture);
 
             let cols = width.div_ceil(SOURCE);
-            let mut decoded = 0;
+            let decoded = AtomicUsize::new(0);
             let cell = |n: usize| -> Result<Option<Level>, String> {
-                decoded += 1;
+                decoded.fetch_add(1, Ordering::Relaxed);
                 let n = u32::try_from(n).unwrap();
                 let (column, row) = (n % cols, n / cols);
                 let (x0, y0) = (column * SOURCE, row * SOURCE);
@@ -441,20 +534,33 @@ mod tests {
                     rgba,
                 }))
             };
-            let mut out = vec![0; expected.len()];
-            let (layouts, most_held) =
-                exact_tiles_into(width, height, cols, cell, &mut out).unwrap();
-            assert_eq!(layouts, expected_layouts, "{width}x{height}");
-            assert!(out == expected, "{width}x{height}: the texels differ");
-            assert!(
-                most_held <= 2 * cols as usize,
-                "{width}x{height}: {most_held} cells held"
-            );
-            assert_eq!(
-                decoded,
-                (cols * height.div_ceil(SOURCE)) as usize,
-                "each cell decodes once"
-            );
+            let kept: Vec<bool> = cut(&picture)
+                .iter()
+                .map(|tile| !is_empty(&tile.levels[0]))
+                .collect();
+            for threads in [1, 3] {
+                decoded.store(0, Ordering::Relaxed);
+                let mut out = vec![0; expected.len()];
+                let (exact, layouts) =
+                    ExactCut::new([width, height], cols, &kept, &mut out).unwrap();
+                std::thread::scope(|scope| {
+                    for _ in 0..threads {
+                        scope.spawn(|| exact.run(cell).unwrap());
+                    }
+                });
+                let most_held = exact.most_held();
+                drop(exact);
+                assert_eq!(layouts, expected_layouts, "{width}x{height}");
+                assert!(out == expected, "{width}x{height}: the texels differ");
+                assert!(
+                    most_held <= 2 * (cols as usize + threads),
+                    "{width}x{height}: {most_held} cells held by {threads} threads"
+                );
+                assert!(
+                    decoded.load(Ordering::Relaxed) <= (cols * height.div_ceil(SOURCE)) as usize,
+                    "each cell decodes once"
+                );
+            }
         }
     }
 
