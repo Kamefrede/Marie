@@ -525,9 +525,9 @@ const SPACE_CHECK: &str = "space-check.partial";
 /// Checks that the disk holding `out` has `bytes` free before the first write, by sizing a scratch file to it and
 /// removing it.
 ///
-/// On Windows, std's `File::set_len` is `SetFileInformationByHandle(FileEndOfFileInfo)`; NTFS, exFAT and FAT32
-/// allocate the clusters and fail with `ERROR_DISK_FULL` when the disk is too small. On Linux and macOS it makes a sparse file
-/// and checks nothing; the full-disk message of the write that meets the end stands there.
+/// On Windows, `File::set_len` sets the file's end, for which Microsoft's MS-FSA (`FileEndOfFileInformation`) reserves
+/// the clusters and requires `STATUS_DISK_FULL` when it cannot. On Linux and macOS it makes a sparse file and checks
+/// nothing; the full-disk message of the write that meets the end stands there.
 ///
 /// # Errors
 /// When the disk is too small (in words a player acts on) or the folder cannot be written.
