@@ -358,7 +358,8 @@ fn break_at(
 /// Lays `items` into `frame`, the block of lines placed by `align`.
 ///
 /// `width` is a character's pen width in layout pixels, given whether it is a ruby reading's: the PC rounds each
-/// advance up. A line's ruby readings follow its base characters.
+/// advance up. A ruby reading follows its base characters on each line, as the PC's records do (moving-6: `r_4_4_m`
+/// 6909's `text_page` holds each reading after its base, and its click pause counts records in that order).
 #[must_use]
 pub fn layout(
     items: &[Item],
@@ -411,6 +412,8 @@ pub fn layout(
         // Per line, its base characters' places and, per group on it, the base's left and right.
         let mut line_places: Vec<Vec<Placed>> = Vec::new();
         let mut spans: Vec<Vec<(usize, i32, i32)>> = vec![Vec::new(); readings.len()];
+        // Per group, per line it stands on, the place in that line's glyphs just past its last base character.
+        let mut ends: Vec<Vec<usize>> = vec![Vec::new(); readings.len()];
         for (number, line) in lines.iter().enumerate() {
             let line_tokens = &tokens[line.clone()];
             let trailing: i32 = line_tokens
@@ -436,8 +439,16 @@ pub fn layout(
                     });
                     if let Some(group) = groups[index] {
                         match spans[group].last_mut() {
-                            Some(span) if span.0 == number => span.2 = right,
-                            _ => spans[group].push((number, x, right)),
+                            Some(span) if span.0 == number => {
+                                span.2 = right;
+                                if let Some(end) = ends[group].last_mut() {
+                                    *end = line_glyphs.len();
+                                }
+                            }
+                            _ => {
+                                spans[group].push((number, x, right));
+                                ends[group].push(line_glyphs.len());
+                            }
                         }
                     }
                     x = right;
@@ -447,16 +458,7 @@ pub fn layout(
             line_places.push(line_glyphs);
             top += frame.pitch();
         }
-        for (reading, spans) in readings.iter().zip(&spans) {
-            for (line, mut placed_reading) in place_reading(reading, spans, &width) {
-                let line_top = line_places[line][0].pen[1] - frame.line_height / 2;
-                for place in &mut placed_reading {
-                    place.pen[1] = line_top;
-                    place.pen[3] = line_top + frame.line_height / 2;
-                }
-                line_places[line].extend(placed_reading);
-            }
-        }
+        place_readings(&readings, &spans, &ends, frame, &width, &mut line_places);
         placed.extend(line_places.into_iter().flatten());
     }
     let shift = align.block_top(frame, top) + frame.line_height / 2;
@@ -465,6 +467,35 @@ pub fn layout(
         place.pen[3] += shift;
     }
     placed
+}
+
+/// Places each ruby reading over its base's `spans` and puts its records just past its base on each line, at the
+/// places `ends`.
+fn place_readings(
+    readings: &[Vec<(u32, bool)>],
+    spans: &[Vec<(usize, i32, i32)>],
+    ends: &[Vec<usize>],
+    frame: Frame,
+    width: impl Fn(u32, bool) -> i32,
+    line_places: &mut [Vec<Placed>],
+) {
+    let mut inserts: Vec<(usize, usize, Vec<Placed>)> = Vec::new();
+    for ((reading, spans), ends) in readings.iter().zip(spans).zip(ends) {
+        for (line, mut placed_reading) in place_reading(reading, spans, &width) {
+            let line_top = line_places[line][0].pen[1] - frame.line_height / 2;
+            for place in &mut placed_reading {
+                place.pen[1] = line_top;
+                place.pen[3] = line_top + frame.line_height / 2;
+            }
+            let on_line = spans.iter().position(|span| span.0 == line).unwrap_or(0);
+            inserts.push((line, ends[on_line], placed_reading));
+        }
+    }
+    // From the last place back, so each insert leaves the places before it where they were.
+    inserts.sort_by_key(|&(line, at, _)| core::cmp::Reverse((line, at)));
+    for (line, at, placed_reading) in inserts {
+        line_places[line].splice(at..at, placed_reading);
+    }
 }
 
 /// A paragraph's base characters with their italic flags and ruby groups, and each group's reading.
@@ -2406,7 +2437,8 @@ mod tests {
         assert_eq!(items(&units), (expected, 0));
     }
 
-    /// One reading token is centred over its base, at the line's top, after the line's base characters; no line moves.
+    /// One reading token is centred over its base, at the line's top, right after its base as the PC's records hold it
+    /// (moving-6, `r_4_4_m` 6909); no line moves.
     #[test]
     fn a_reading_sits_centred_in_the_room_above_its_base_and_moves_no_line() {
         let mut with_ruby = chars("x ");
@@ -2423,7 +2455,11 @@ mod tests {
         assert_eq!(bases, plain);
         // Base "ab" spans 20..40: a gap of 16, half of it before the reading. The line's top is 10 above the pen top.
         assert_eq!(readings(&placed), [('r', [28, 0, 32, 10])]);
-        assert!(placed[6].ruby && placed[7].code == u32::from('z'));
+        let order: String = placed
+            .iter()
+            .map(|place| char::from_u32(place.code).unwrap_or('?'))
+            .collect();
+        assert_eq!(order, "x abr yz");
     }
 
     /// Reading tokens spread over the base with a gap between them and half a gap at each end, each start truncated;
