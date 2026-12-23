@@ -555,6 +555,33 @@ fn step(
     }
 }
 
+/// In a scene's replay the menu's Save, Load, quick save and quick load each close the menu and do nothing: no
+/// screen, no box, no slot written (`0x64ec00`, `0x620280` and `0x64f370` refuse while the replay's flag is up).
+#[test]
+fn a_replay_refuses_save_load_and_the_quick_ones() {
+    let exec = exec();
+    // Save, Load, quick save and quick load's middles on the display.
+    for x in [153.0, 208.0, 281.0, 480.0] {
+        let mut engine = at_page_wait(&exec);
+        engine.replaying = Some(0);
+        let mut pictures = WithFile::default();
+        let mut store = saves::slot::Memory::default();
+        input(&mut engine, Input::Menu);
+        step(&mut engine, &mut store, &mut pictures, 1);
+        input(&mut engine, Input::Tap { x, y: 30.0 });
+        step(
+            &mut engine,
+            &mut store,
+            &mut pictures,
+            u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+        );
+        assert!(engine.menu.is_none(), "{x}: the menu closes");
+        assert!(engine.file.is_none() && engine.yes_no.is_none(), "{x}");
+        assert_eq!(slots(&store), 0, "{x}");
+        assert_eq!(engine.page, [7]);
+    }
+}
+
 /// The screen's 0.5 s mask sweep, in 30 fps frames, to the PC step after the one that draws its end: input waits for it.
 const MASK_FRAMES: u64 = 17;
 

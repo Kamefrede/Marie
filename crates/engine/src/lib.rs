@@ -3015,6 +3015,21 @@ impl<'a> Engine<'a> {
             return;
         };
         self.menu = None;
+        // A scene's replay saves and loads nothing: `0x6486f0`, the replay's flag, fails Save's gate `0x64ec00` (at
+        // `0x61ebb9`), the quick save's `0x620280` (at `0x6202a6`) and Load's and the quick load's `0x64f370` (at
+        // `0x64f379`), and the command handler then does nothing (extra-14, vita-checks-5).
+        let saves_or_loads = matches!(
+            command,
+            Some(
+                menu::Command::Save
+                    | menu::Command::Load
+                    | menu::Command::QSave
+                    | menu::Command::QLoad
+            )
+        );
+        if saves_or_loads && self.replaying.is_some() {
+            return;
+        }
         if matches!(
             command,
             Some(menu::Command::Save | menu::Command::Load | menu::Command::Config)
