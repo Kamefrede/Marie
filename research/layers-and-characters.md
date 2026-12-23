@@ -174,5 +174,14 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     `0x657860` calls no skip check (`0x624210`, `0x655dd0`, `0x655960`, `0x65e150`, `0x656af0`, `0x656aa0`,
     `0x6630f0`). The script tween's `end` is `time` x 1000 x 1000 (300 ms gives 300,000), so outside skip it runs
     1,000 times the tag's length. Open: what the script tween's target writes into the camera.
+  - The moving pages' `place` faults (moving-1's `class.jsonl`), read from ours' traces
+    (`moving-1/o/<entry>/out/trace.jsonl.gz`). With no frame of ours in reach (d 1e9, 18 findings): `3cb18c` (8,
+    `ma_13_13_r2` 34076-34077, `re_13_13_p` 35626) under a 5 s `<layercamera>` pan; `6db0bc` and `f2a017`
+    (`r_2_2_i` 2882) after 200, 300 and 500 ms ones; `bdd530`, `1ae543` and `36b731` (5, `ma_8_8_c` 15009-15017)
+    after 0.5 s `<layer parent='chara'>` moves; white `4cc02a` (3, 3 labels) unread. Near ones: `47b692`
+    (`ma_8_8_b` 14932-14933) after a 300 ms camera tween; `0f0991` and `3f4494` (`r_2_2_i2` 2992) after a 200 ms
+    zoom and a 200 ms `<layer>` scale. Ours ends each tween at once (pages-9); the PC's records hold the pictures
+    between. So the layers' tweens likely share the camera's skip clock. Unchecked on a PC frame: the one with a
+    layer move alone (`ma_8_8_c`) settles it.
 - A bare `<layer time>` is seconds on the PC (trace of `re_10_10_l`, frame 967: `time='60'` moves the layer on a
   straight line at 0.2959 of its path after 18.32 s, a 60 s tween). These animators never reach `tween_build`.
