@@ -84,3 +84,55 @@ fn a_lookahead_stops_before_the_budget() {
     residency.end_frame(0, [TextureId(1)]);
     assert!(residency.is_resident("shown"));
 }
+
+const INV: gfx::Filter = gfx::Filter::Inv { weight: 255 };
+
+#[test]
+fn a_baked_copy_counts_with_its_picture_and_goes_with_it() {
+    let mut residency = Residency::new(BUDGET);
+    residency.insert("old", PICTURE, vec![TextureId(1)], 0);
+    residency.end_frame(0, [TextureId(1)]);
+    residency.insert("shown", PICTURE, vec![TextureId(2)], 1);
+    residency.ask("shown");
+    residency.copy(TextureId(2), INV, 2 * PICTURE);
+    residency.copy(TextureId(2), INV, 2 * PICTURE);
+    assert_eq!(residency.resident(), 4 * PICTURE, "a copy counts once");
+    residency.end_frame(1, [TextureId(2)]);
+    assert!(
+        !residency.is_resident("old"),
+        "the copy's bytes push the unpinned picture out"
+    );
+    assert_eq!(residency.resident(), 3 * PICTURE);
+    residency.insert("next", PICTURE, vec![TextureId(3)], 2);
+    residency.ask("next");
+    residency.copy(TextureId(3), INV, 2 * PICTURE);
+    residency.end_frame(2, [TextureId(3)]);
+    assert!(!residency.is_resident("shown"));
+    assert_eq!(
+        residency.resident(),
+        3 * PICTURE,
+        "the left picture's copy went with it"
+    );
+}
+
+#[test]
+fn a_bake_ahead_stops_before_the_budget() {
+    let mut residency = Residency::new(BUDGET);
+    residency.insert("shown", PICTURE, vec![TextureId(1)], 0);
+    residency.ask("shown");
+    assert!(
+        !residency.admit_copy(TextureId(1), INV, 2 * PICTURE),
+        "the copy would push the shown picture past the budget"
+    );
+    assert!(
+        !residency.admit_copy(TextureId(9), INV, 1),
+        "no resident picture holds texture 9"
+    );
+    assert!(residency.admit_copy(TextureId(1), INV, PICTURE));
+    assert_eq!(residency.resident(), 2 * PICTURE);
+    assert!(
+        residency.admit_copy(TextureId(1), INV, PICTURE),
+        "counted already"
+    );
+    assert_eq!(residency.resident(), 2 * PICTURE);
+}

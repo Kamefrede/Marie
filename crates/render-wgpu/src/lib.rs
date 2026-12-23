@@ -232,6 +232,24 @@ impl Renderer {
         Ok(TextureId(index))
     }
 
+    /// The bytes `picture`'s baked copy takes in the Vita's memory, there RGBA8 at the picture's size and levels.
+    /// None for an unknown texture.
+    #[must_use]
+    pub fn copy_bytes(&self, picture: TextureId) -> Option<usize> {
+        let texture = self
+            .textures
+            .get(usize::try_from(picture.0).ok()?)?
+            .as_ref()?;
+        let bytes = (0..texture.mip_level_count())
+            .map(|level| {
+                let width = (texture.width() >> level).max(1) as usize;
+                let height = (texture.height() >> level).max(1) as usize;
+                width * height * 4
+            })
+            .sum();
+        Some(bytes)
+    }
+
     /// Frees texture `id` and its baked copies; a later draw list naming it fails.
     pub fn free(&mut self, id: TextureId) {
         let baked: Vec<TextureId> = self

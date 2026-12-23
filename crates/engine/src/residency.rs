@@ -3,7 +3,7 @@
 //! Each loaded key holds its textures and their bytes in the Vita's texture memory. A key is pinned while the engine's layers reference one of its textures, while the
 //! frame asked for it, or while the last lookahead named it. Past the byte budget, unpinned keys go least recently
 //! used first. Their textures are retired, not freed: the platform frees them once the GPU finished the last frame
-//! that could have drawn them.
+//! that could have drawn them. A filtered picture's baked copy counts with the key holding the picture, and goes with it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -19,6 +19,8 @@ struct Entry {
     key: String,
     bytes: usize,
     textures: Vec<TextureId>,
+    /// The baked copies counted in `bytes`, by picture and filter.
+    copies: Vec<(TextureId, gfx::Filter)>,
     /// The last frame the key was pinned on, so the last frame that could have drawn its textures.
     used: u64,
 }
@@ -142,8 +144,55 @@ impl Residency {
             key: key.to_owned(),
             bytes,
             textures,
+            copies: Vec::new(),
             used: frame,
         });
+    }
+
+    /// Counts `bytes` for `texture`'s copy through `filter` with the key holding `texture`, once per pair. The draw
+    /// that bakes a shown picture counts its copy this way; the next [`Residency::end_frame`] evicts unpinned keys
+    /// to make room.
+    pub fn copy(&mut self, texture: TextureId, filter: gfx::Filter, bytes: usize) {
+        let Some(&Some(slot)) = self.owners.get(owner_index(texture)) else {
+            return;
+        };
+        let Some(Some(entry)) = self.entries.get_mut(slot) else {
+            return;
+        };
+        if entry.copies.contains(&(texture, filter)) {
+            return;
+        }
+        entry.copies.push((texture, filter));
+        entry.bytes += bytes;
+        self.resident += bytes;
+    }
+
+    /// Whether `texture`'s copy through `filter`, taking `bytes`, may be baked ahead of the frame that draws it: the
+    /// pinned and loading bytes plus `bytes` stay within the budget, so the copy pushes out no shown picture. Counts
+    /// the copy when it may ([`Residency::copy`]).
+    pub fn admit_copy(&mut self, texture: TextureId, filter: gfx::Filter, bytes: usize) -> bool {
+        let Some(&Some(slot)) = self.owners.get(owner_index(texture)) else {
+            return false;
+        };
+        if self.entries[slot]
+            .as_ref()
+            .is_some_and(|entry| entry.copies.contains(&(texture, filter)))
+        {
+            return true;
+        }
+        let pinned: usize = self
+            .entries
+            .iter()
+            .flatten()
+            .filter(|entry| self.pinned(entry))
+            .map(|entry| entry.bytes)
+            .sum();
+        let loading: usize = self.loading.values().sum();
+        if pinned + loading + bytes > self.budget {
+            return false;
+        }
+        self.copy(texture, filter, bytes);
+        true
     }
 
     /// Ends `frame`: keys holding a texture in `referenced` are marked used, and unpinned keys are evicted least
@@ -215,6 +264,7 @@ impl Residency {
             }
         }
         let fence = fence.unwrap_or(entry.used);
+        // The platform frees a picture's copies with the picture.
         self.retired.push((fence, entry.textures));
         Some(entry.key)
     }

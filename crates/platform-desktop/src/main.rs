@@ -266,6 +266,33 @@ impl Loader {
         self.frame = frame + 1;
     }
 
+    /// Bakes `texture`'s copy through `filter` ahead of the frame that draws it, when the copy fits beside the pinned
+    /// pictures ([`Residency::admit_copy`]). A copy not baked ahead is baked by the draw that names it.
+    fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) {
+        let Some(bytes) = self.renderer.copy_bytes(texture) else {
+            return;
+        };
+        if self.residency.admit_copy(texture, filter, bytes) {
+            // A failed bake ahead leaves the copy to the draw.
+            let _ = self.renderer.bake_ahead(texture, filter);
+        }
+    }
+
+    /// Draws `list`, counting each filtered picture's copy with the picture ([`Residency::copy`]).
+    fn submit(&mut self, list: &DrawList) -> Result<(), String> {
+        for quad in list.passes.iter().flat_map(|pass| &pass.quads) {
+            let (gfx::Program::Filtered { filter, .. }, gfx::Source::Texture(picture)) =
+                (quad.program, quad.source)
+            else {
+                continue;
+            };
+            if let Some(bytes) = self.renderer.copy_bytes(picture) {
+                self.residency.copy(picture, filter, bytes);
+            }
+        }
+        self.renderer.submit(list)
+    }
+
     /// Frees the evicted textures the GPU finished drawing by frame `completed`.
     fn free(&mut self, completed: u64) {
         for texture in self.residency.fenced(completed) {
@@ -1124,8 +1151,7 @@ fn run(
         };
         let mut list = engine.step(&mut sink, &mut loader)?;
         if let Some((texture, filter)) = engine.bake_ahead() {
-            // A tile evicted before its turn is baked, if shown again, by the draw that names it.
-            let _ = loader.renderer.bake_ahead(texture, filter);
+            loader.bake_ahead(texture, filter);
         }
         engine.file_io(&mut store, &mut loader)?;
         loader.end_frame(frame, engine.textures());
@@ -1233,7 +1259,7 @@ fn draw_or_record(
                 name_quad(quad, white, &loader.names, &glyphs)
             })?;
         }
-        None => loader.renderer.submit(list)?,
+        None => loader.submit(list)?,
     }
     if let Some(completed) = frame.checked_sub(1) {
         loader.free(completed);

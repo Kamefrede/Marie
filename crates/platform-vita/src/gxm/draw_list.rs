@@ -546,25 +546,55 @@ impl Renderer {
             .baked
             .get(&(picture, filter))
             .copied();
-        let copy = if let Some(copy) = known {
-            copy
-        } else {
-            let copy = self.bake(picture, filter, bakes)?;
-            self.draw_list_state()?
-                .baked
-                .insert((picture, filter), copy);
-            copy
-        };
         let program = if premultiply {
             Program::Premultiplied
         } else {
             Program::Texture
+        };
+        let copy = if let Some(copy) = known {
+            copy
+        } else {
+            // Without CDRAM for the copy the picture still shows, unfiltered, and the next frame tries again: the
+            // per-frame filter program this replaces cost a 111 MHz GPU every frame the filter showed.
+            let Ok(copy) = self.bake(picture, filter, bakes) else {
+                return Ok(Quad { program, ..*quad });
+            };
+            self.draw_list_state()?
+                .baked
+                .insert((picture, filter), copy);
+            copy
         };
         Ok(Quad {
             source: Source::Texture(copy),
             program,
             ..*quad
         })
+    }
+
+    /// The bytes `picture`'s baked copy takes ([`Renderer::bake`]); None for a picture that cannot be baked.
+    ///
+    /// # Errors
+    /// When the draw-list state cannot be made.
+    pub fn copy_bytes(&mut self, picture: TextureId) -> Result<Option<usize>, Error> {
+        let state = self.draw_list_state()?;
+        let Some(entry) = usize::try_from(picture.0)
+            .ok()
+            .and_then(|index| state.textures.get(index + 1))
+            .and_then(Option::as_ref)
+        else {
+            return Ok(None);
+        };
+        let Some((format, levels)) = entry.layout else {
+            return Ok(None);
+        };
+        // SAFETY: `entry.texture` is a live texture this renderer initialised.
+        let (width, height) = unsafe {
+            (
+                sceGxmTextureGetWidth(&raw const entry.texture),
+                sceGxmTextureGetHeight(&raw const entry.texture),
+            )
+        };
+        Ok(Some(copy_bytes(format, levels, width, height)))
     }
 
     /// Makes `picture`'s copy through `filter`: A8B8G8R8 at the picture's stored size and levels, laid out as the
@@ -614,10 +644,7 @@ impl Renderer {
         let sizes: Vec<(u32, u32)> = (0..levels)
             .map(|level| ((width >> level).max(1), (height >> level).max(1)))
             .collect();
-        let bytes: usize = sizes
-            .iter()
-            .map(|&(width, height)| copy_format.bytes(rows(width), height))
-            .sum();
+        let bytes = copy_bytes(format, levels, width, height);
         let memory = GpuBlock::new(Kind::Cdram, bytes, Mapping::ReadWrite)?;
         let (mut from, mut to) = (0, 0);
         for &(width, height) in &sizes {
@@ -1552,4 +1579,21 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
         ),
         Write::Opaque | Write::Blend(Blend::Opaque) => replace(vitasdk_sys::SCE_GXM_COLOR_MASK_ALL),
     }
+}
+
+/// The bytes of an A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels, laid out as the
+/// picture's: a linear copy's rows are a multiple of 8 texels.
+fn copy_bytes(format: TexelFormat, levels: u32, width: u32, height: u32) -> usize {
+    let swizzled = format.is_swizzled();
+    (0..levels)
+        .map(|level| {
+            let (width, height) = ((width >> level).max(1), (height >> level).max(1));
+            let rows = if swizzled {
+                width
+            } else {
+                width.next_multiple_of(8)
+            };
+            TexelFormat::A8B8G8R8.bytes(rows, height)
+        })
+        .sum()
 }

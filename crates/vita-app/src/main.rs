@@ -413,12 +413,43 @@ mod vita {
             self.free_fenced()
         }
 
-        /// Draws `frame`.
+        /// Draws `frame`, counting each filtered picture's copy with the picture ([`Residency::copy`]).
         fn submit(&mut self, frame: u64, list: &gfx::DrawList) -> Result<(), String> {
+            for quad in list.passes.iter().flat_map(|pass| &pass.quads) {
+                let (gfx::Program::Filtered { filter, .. }, gfx::Source::Texture(picture)) =
+                    (quad.program, quad.source)
+                else {
+                    continue;
+                };
+                if let Some(bytes) = self
+                    .renderer
+                    .copy_bytes(picture)
+                    .map_err(|error| error.to_string())?
+                {
+                    self.residency.copy(picture, filter, bytes);
+                }
+            }
             self.renderer
                 .submit(list)
                 .map_err(|error| error.to_string())?;
             self.drawn = Some(frame);
+            Ok(())
+        }
+
+        /// Bakes `texture`'s copy through `filter` ahead of the frame that draws it, when the copy fits beside the
+        /// pinned pictures ([`Residency::admit_copy`]). A copy not baked ahead is baked by the draw that names it.
+        fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) -> Result<(), String> {
+            let Some(bytes) = self
+                .renderer
+                .copy_bytes(texture)
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(());
+            };
+            if self.residency.admit_copy(texture, filter, bytes) {
+                // A failed bake ahead leaves the copy to the draw.
+                let _ = self.renderer.bake_ahead(texture, filter);
+            }
             Ok(())
         }
 
@@ -2369,8 +2400,7 @@ mod vita {
             let texted = process_time_us();
             if draw {
                 if let Some((texture, filter)) = engine.bake_ahead() {
-                    // A tile evicted before its turn is baked, if shown again, by the draw that names it.
-                    let _ = loader.renderer.bake_ahead(texture, filter);
+                    loader.bake_ahead(texture, filter)?;
                 }
                 loader.submit(frame, &list)?;
             }
