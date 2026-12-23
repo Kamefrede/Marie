@@ -23,7 +23,7 @@ pub fn run(data_dir: impl AsRef<Path>, out: impl AsRef<Path>) -> Result<(), Stri
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         let units = exec.message_utf16(index).unwrap_or_default();
         let records = typesetter
-            .page(&items(&units).0, MESSAGE, Align::Top)
+            .page(&items(&units).0, MESSAGE, Align::TOP)
             .map_err(|error| format!("message {index}: {error:?}"))?;
         let base: Vec<_> = records
             .iter()

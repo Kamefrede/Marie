@@ -226,7 +226,7 @@ fn round_trip(nth: usize, at_choice: bool) {
         run(&mut unbroken, &mut log, next);
     }
     assert!(revealing > 0, "the text reveals over several frames");
-    assert_eq!(unbroken.align, Align::Middle);
+    assert_eq!(unbroken.align, Align::from_flags(0x10));
     let (save, events, ahead, reveal) = saves.swap_remove(nth);
     assert_eq!(save.natives.unanswered.is_some(), at_choice);
     assert!(at_choice || !ahead.is_empty());
@@ -256,7 +256,7 @@ fn round_trip(nth: usize, at_choice: bool) {
     assert_eq!(loaded.end, unbroken.end);
     assert_eq!(
         loaded.align,
-        Align::Middle,
+        Align::from_flags(0x10),
         "the text block keeps its place"
     );
     assert_eq!(

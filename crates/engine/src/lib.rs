@@ -1700,7 +1700,7 @@ impl<'a> Engine<'a> {
             rest: None,
             run_changes: 0,
             page: Vec::new(),
-            align: scene::text::Align::Top,
+            align: scene::text::Align::TOP,
             page_records: 0,
             page_ends: Vec::new(),
             page_pauses: Vec::new(),

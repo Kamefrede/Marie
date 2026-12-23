@@ -97,7 +97,7 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
             line_height: LAYOUT_PPEM.cast_signed(),
         };
         let records = typesetter
-            .page(&chars, frame, scene::text::Align::Top)
+            .page(&chars, frame, scene::text::Align::TOP)
             .map_err(|error| format!("page: {error:?}"))?;
         match typesetter.quads(&records, gfx::TextureId(0), 1.0, [0.0; 2]) {
             Ok(_) => {

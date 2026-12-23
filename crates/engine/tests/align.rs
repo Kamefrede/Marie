@@ -79,11 +79,11 @@ fn message_173_places_the_pages_after_it_until_the_next_one() {
 
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
     assert_eq!(engine.page, [0]);
-    assert_eq!(engine.align, Align::Middle);
+    assert_eq!(engine.align, Align::from_flags(0x10));
 
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
-    assert_eq!(engine.pages, [(vec![0], Align::Middle, NOVEL)]);
+    assert_eq!(engine.pages, [(vec![0], Align::from_flags(0x10), NOVEL)]);
     assert_eq!(engine.page, [0]);
-    assert_eq!(engine.align, Align::Top);
+    assert_eq!(engine.align, Align::TOP);
     assert!(engine.natives.unknown.is_empty());
 }

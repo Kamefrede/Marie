@@ -132,7 +132,7 @@ fn a_page_reveals_up_to_each_click_pause_and_a_click_completes_the_segment() {
 
     // Unclicked, the second segment's 175 ms reveal ends at 575 ms, shown whole on frame 18; the advance comes on 19.
     assert_eq!(frame_cleared(&mut engine), 19);
-    assert_eq!(engine.pages, [(vec![0], Align::Top, NOVEL)]);
+    assert_eq!(engine.pages, [(vec![0], Align::TOP, NOVEL)]);
     assert!(engine.natives.unknown.is_empty());
 }
 
@@ -186,7 +186,7 @@ fn in_play_mode_a_click_during_a_reveal_completes_it_and_the_next_one_advances()
         .input(Input::Tap { x: 0.0, y: 0.0 }, &mut Ignore)
         .unwrap();
     engine.step(&mut Ignore, &mut NoPictures).unwrap();
-    assert_eq!(engine.pages, [(vec![0], Align::Top, NOVEL)]);
+    assert_eq!(engine.pages, [(vec![0], Align::TOP, NOVEL)]);
 }
 
 /// Measured under Wine (click-in-fade, 10 of 10): a click during the window's 0.3 s show fade neither cuts the fade

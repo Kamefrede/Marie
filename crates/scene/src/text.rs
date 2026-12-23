@@ -161,34 +161,51 @@ pub struct Boxes {
 /// `text_place`), wrap 866, 25 px lines 37 apart. It holds text before a frame SVG is read.
 pub const MESSAGE: Frame = Frame::from_box([203, 58, 868, 609]);
 
-/// Where the text block sits in its container's height.
+/// Where the text block sits in its container, message 173's flags byte as `0x650fb0` stores it.
 ///
-/// It is the high nibble of message 173's flags, which `0x650fb0` stores and the line placer `0x672430` passes to
-/// `0x670be0`. The placer forces the low nibble, so the block never moves sideways.
+/// The high nibble places the block in the container's height: the line placer `0x672430` passes it to `0x670be0`
+/// with the low nibble forced to 0xf, so the block itself never moves sideways. The whole byte is the default line
+/// mode `0x670ed0` takes (`0x892798`): its low nibble places each line across the wrap width (`0x6725a3`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Align {
-    #[default]
-    Top,
-    Middle,
-    Bottom,
-}
+pub struct Align(u8);
 
 impl Align {
+    pub const TOP: Self = Self(0x00);
+
     #[must_use]
     pub const fn from_flags(flags: u8) -> Self {
-        match flags >> 4 {
-            1 => Self::Middle,
-            2 => Self::Bottom,
-            _ => Self::Top,
-        }
+        Self(flags)
     }
 
     /// The top of a block `height` high in `frame`, as `0x670be0` places it: the centring halves with C's truncation.
     const fn block_top(self, frame: Frame, height: i32) -> i32 {
-        match self {
-            Self::Top => frame.top,
-            Self::Middle => frame.top + (frame.height - height) / 2,
-            Self::Bottom => frame.top + frame.height - height,
+        match self.0 >> 4 {
+            1 => frame.top + (frame.height - height) / 2,
+            2 => frame.top + frame.height - height,
+            _ => frame.top,
+        }
+    }
+
+    /// A line's mode: a wrapped line that is not its paragraph's last is justified when the whole byte is 0 or 2
+    /// (`0x671a8e`), so a right-aligned paragraph (2) justifies but a centred block's lines (0x11) do not.
+    const fn line_mode(self, last: bool) -> u8 {
+        if !last && (self.0 == 0 || self.0 == 2) {
+            3
+        } else {
+            self.0 & 0xf
+        }
+    }
+
+    /// A line's indent and its gap between tokens, given its `slack` in the wrap width and its `tokens`.
+    fn line_spacing(self, last: bool, slack: i32, tokens: usize) -> (i32, i32) {
+        match self.line_mode(last) {
+            1 => (slack / 2, 0),
+            2 => (slack, 0),
+            3 if tokens > 1 => {
+                let gaps = i32::try_from(tokens - 1).unwrap_or(i32::MAX);
+                (0, (slack / gaps).max(0))
+            }
+            _ => (0, 0),
         }
     }
 }
@@ -384,21 +401,17 @@ pub fn layout(
         let mut spans: Vec<Vec<(usize, i32, i32)>> = vec![Vec::new(); readings.len()];
         for (number, line) in lines.iter().enumerate() {
             let line_tokens = &tokens[line.clone()];
-            let gap = if number < last && line_tokens.len() > 1 {
-                let trailing: i32 = line_tokens
-                    .iter()
-                    .rev()
-                    .take_while(|token| is_space(token))
-                    .map(token_width)
-                    .sum();
-                let natural: i32 = line_tokens.iter().map(token_width).sum::<i32>() - trailing;
-                let gaps = i32::try_from(line_tokens.len() - 1).unwrap_or(i32::MAX);
-                ((frame.wrap - natural) / gaps).max(0)
-            } else {
-                0
-            };
+            let trailing: i32 = line_tokens
+                .iter()
+                .rev()
+                .take_while(|token| is_space(token))
+                .map(token_width)
+                .sum();
+            let natural: i32 = line_tokens.iter().map(token_width).sum::<i32>() - trailing;
+            let (indent, gap) =
+                align.line_spacing(number == last, frame.wrap - natural, line_tokens.len());
             let mut line_glyphs = Vec::new();
-            let mut x = frame.left;
+            let mut x = frame.left + indent;
             for token in line_tokens {
                 for index in token.clone() {
                     let code = codes[index];
@@ -1007,7 +1020,7 @@ impl Window {
             prepared: Vec::new(),
             offset,
             shown: Vec::new(),
-            shown_align: Align::Top,
+            shown_align: Align::TOP,
             shown_frame: MESSAGE,
             records: Vec::new(),
             quads: Vec::new(),
@@ -1066,7 +1079,7 @@ impl Window {
         let items: Vec<Item> = name.chars().map(|c| Item::Char(u32::from(c))).collect();
         let mut records = self
             .typesetter
-            .page_at(&items, frame, Align::Top, PLATE)
+            .page_at(&items, frame, Align::TOP, PLATE)
             .map_err(|error| format!("name plate: {error:?}"))?;
         let right = records.iter().map(|record| record.pen[2]).max();
         let width = right.map_or(0, |right| right - frame.left);
@@ -1623,7 +1636,7 @@ impl Labels {
                 .collect();
             let records = self
                 .typesetter
-                .page_at(&items, frame, Align::Top, label_sizes(*size))
+                .page_at(&items, frame, Align::TOP, label_sizes(*size))
                 .map_err(|error| format!("label {text:?}: {error:?}"))?;
             let width = records.iter().map(|record| record.pen[2]).max();
             let widget = [right - left, bottom - top].map(|side| side / DISPLAY_SCALE);
@@ -1979,7 +1992,7 @@ impl Backlog {
             };
             let message = self
                 .typesetter
-                .page(&entry.items, column(BACKLOG_MESSAGE), Align::Top)
+                .page(&entry.items, column(BACKLOG_MESSAGE), Align::TOP)
                 .map_err(|error| format!("backlog entry {index}: {error:?}"))?;
             let mut lines: Vec<[i32; 4]> = Vec::new();
             let mut line_of = Vec::with_capacity(message.len());
@@ -2026,7 +2039,7 @@ impl Backlog {
                 .page_at(
                     &name,
                     column(BACKLOG_NAME),
-                    Align::Top,
+                    Align::TOP,
                     label_sizes(BACKLOG_NAME_PPEM),
                 )
                 .map_err(|error| format!("backlog entry {index} name: {error:?}"))?;
@@ -2151,7 +2164,7 @@ mod tests {
         two_lines.extend(chars("a"));
         let lines = |typesetter: &mut Typesetter| {
             let records = typesetter
-                .page(&two_lines, MESSAGE, Align::Top)
+                .page(&two_lines, MESSAGE, Align::TOP)
                 .expect("a page");
             let (first, last) = (records[0].pen, records[records.len() - 1].pen);
             (
@@ -2211,7 +2224,7 @@ mod tests {
         };
         let page = window
             .typesetter
-            .page(&chars("ab"), MESSAGE, Align::Top)
+            .page(&chars("ab"), MESSAGE, Align::TOP)
             .expect("a page");
         let plate = window
             .name_records("ab", Frame::from_box([203, 444, 290, 27]))
@@ -2361,11 +2374,11 @@ mod tests {
         with_ruby.extend(chars(" y"));
         with_ruby.push(Item::Newline);
         with_ruby.extend(chars("z"));
-        let placed = layout(&with_ruby, RUBY_FRAME, Align::Top, ruby_width);
+        let placed = layout(&with_ruby, RUBY_FRAME, Align::TOP, ruby_width);
         let mut plain = chars("x ab y");
         plain.push(Item::Newline);
         plain.extend(chars("z"));
-        let plain = layout(&plain, RUBY_FRAME, Align::Top, ruby_width);
+        let plain = layout(&plain, RUBY_FRAME, Align::TOP, ruby_width);
         let bases: Vec<Placed> = placed.iter().copied().filter(|place| !place.ruby).collect();
         assert_eq!(bases, plain);
         // Base "ab" spans 20..40: a gap of 16, half of it before the reading. The line's top is 10 above the pen top.
@@ -2379,7 +2392,7 @@ mod tests {
     fn reading_tokens_spread_over_their_base_or_run_past_it() {
         let mut spread = chars("x ");
         spread.extend(ruby("ab", "r s"));
-        let lefts: Vec<i32> = readings(&layout(&spread, RUBY_FRAME, Align::Top, ruby_width))
+        let lefts: Vec<i32> = readings(&layout(&spread, RUBY_FRAME, Align::TOP, ruby_width))
             .iter()
             .map(|(_, pen)| pen[0])
             .collect();
@@ -2387,7 +2400,7 @@ mod tests {
         assert_eq!(lefts, [21, 28, 34]);
         let mut wide = chars("x ");
         wide.extend(ruby("a", "rstu"));
-        let pens: Vec<[i32; 4]> = readings(&layout(&wide, RUBY_FRAME, Align::Top, ruby_width))
+        let pens: Vec<[i32; 4]> = readings(&layout(&wide, RUBY_FRAME, Align::TOP, ruby_width))
             .iter()
             .map(|(_, pen)| pen[0..2].try_into().unwrap_or([0; 2]))
             .map(|[left, top]| [left, top, 0, 0])
@@ -2406,7 +2419,7 @@ mod tests {
             wrap: 25,
             ..RUBY_FRAME
         };
-        let placed = layout(&ruby("aa bb", "rr ss"), frame, Align::Top, ruby_width);
+        let placed = layout(&ruby("aa bb", "rr ss"), frame, Align::TOP, ruby_width);
         // Line 1 "aa " spans 0..35 (slack 5 after "aa"), line 2 "bb" 0..20: shares 35/55 and 20/55. "rr" and " "
         // (12 of 20) stay on line 1, spread by 11.5; "ss" goes to line 2, spread by 12.
         assert_eq!(
@@ -2432,7 +2445,7 @@ mod tests {
         let mut typesetter = Typesetter::new(font.into(), LAYOUT_PPEM, DRAW_PPEM, ATLAS_SIZE)
             .expect("the font opens");
         let records = typesetter
-            .page(&ruby("ab", "r"), MESSAGE, Align::Top)
+            .page(&ruby("ab", "r"), MESSAGE, Align::TOP)
             .expect("a page");
         let ruby = typesetter.ruby_sizes(typesetter.sizes);
         assert_eq!(ruby.layout_ppem, FONT_SIZE / 2 * 5 / 4);
@@ -2466,7 +2479,7 @@ mod tests {
         };
         let mut lines: Vec<String> = Vec::new();
         let mut top = None;
-        for placed in layout(&chars(text), frame, Align::Top, |_, _| 4) {
+        for placed in layout(&chars(text), frame, Align::TOP, |_, _| 4) {
             if top != Some(placed.pen[1]) {
                 lines.push(String::new());
                 top = Some(placed.pen[1]);
@@ -2504,7 +2517,7 @@ mod tests {
             wrap: 25,
             line_height: 2,
         };
-        let placed = layout(&chars("aa bb cc"), frame, Align::Top, |_, _| 4);
+        let placed = layout(&chars("aa bb cc"), frame, Align::TOP, |_, _| 4);
         let lefts: Vec<[i32; 2]> = placed.iter().map(|p| [p.pen[0], p.pen[1]]).collect();
         // Line 1 "aa bb " natural 20 (trailing space aside): slack 5 over 3 gaps = 1 each.
         assert_eq!(
@@ -2533,7 +2546,7 @@ mod tests {
             wrap: BACKLOG_MESSAGE[1],
             line_height: 25,
         };
-        let placed = layout(&chars("a a a a"), frame, Align::Top, |code, _| {
+        let placed = layout(&chars("a a a a"), frame, Align::TOP, |code, _| {
             if code == u32::from(' ') { 8 } else { 281 }
         });
         let lefts: Vec<i32> = placed.iter().map(|p| p.pen[0]).collect();
@@ -2551,8 +2564,8 @@ mod tests {
         };
         let units: Vec<u16> = "aa \u{7}\u{f}bb cc\u{7}\u{10} dd".encode_utf16().collect();
         let (with_codes, _) = items(&units);
-        let italic = layout(&with_codes, frame, Align::Top, |_, _| 4);
-        let upright = layout(&chars("aa bb cc dd"), frame, Align::Top, |_, _| 4);
+        let italic = layout(&with_codes, frame, Align::TOP, |_, _| 4);
+        let upright = layout(&chars("aa bb cc dd"), frame, Align::TOP, |_, _| 4);
         let pens = |placed: &[Placed]| placed.iter().map(|p| p.pen).collect::<Vec<_>>();
         assert_eq!(pens(&italic), pens(&upright));
         let leaning: String = italic
@@ -2607,7 +2620,7 @@ mod tests {
         items.extend([Item::Newline, Item::Newline]);
         items.extend(chars("b"));
         items.push(Item::Newline);
-        let tops: Vec<i32> = layout(&items, frame, Align::Top, |_, _| 4)
+        let tops: Vec<i32> = layout(&items, frame, Align::TOP, |_, _| 4)
             .iter()
             .map(|p| p.pen[1])
             .collect();
@@ -2624,7 +2637,7 @@ mod tests {
             line_height: 2,
         };
         let starts = |text: &str| -> Vec<usize> {
-            let placed = layout(&chars(text), frame, Align::Top, |_, _| 4);
+            let placed = layout(&chars(text), frame, Align::TOP, |_, _| 4);
             (0..placed.len())
                 .filter(|&i| i == 0 || placed[i].pen[1] != placed[i - 1].pen[1])
                 .collect()
@@ -2681,12 +2694,45 @@ mod tests {
                 .collect()
         };
         // recorder-wine-6 page 2: block 74 high placed at 58 + (607 - 74) / 2 = 324, its first glyph 12 lower.
-        assert_eq!(tops(Align::from_flags(0x1f)), [336, 373]);
-        assert_eq!(tops(Align::from_flags(0x0f)), [70, 107]);
+        assert_eq!(tops(Align::from_flags(0x11)), [336, 373]);
+        assert_eq!(tops(Align::TOP), [70, 107]);
         assert_eq!(
-            tops(Align::Bottom),
+            tops(Align::from_flags(0x22)),
             [58 + 607 - 74 + 12, 58 + 607 - 37 + 12]
         );
+    }
+
+    /// pages-6: `MALIE_FONTPOSITION(4)` sends message 173 with 4, flags 0x11; the PC's `text_place` then got a single
+    /// line's block at x 71 of an 866 px wrap, 724 wide (`r_1_1b_c` 479.1). Each line of a wrapped paragraph is centred
+    /// on its own, none justified (`0x671a8e`, `0x6725b2`).
+    #[test]
+    fn message_173s_centre_places_each_line_across_and_justifies_none() {
+        let frame = Frame {
+            left: 0,
+            top: 0,
+            height: 100,
+            wrap: 25,
+            line_height: 2,
+        };
+        let lefts = |align| -> Vec<i32> {
+            layout(&chars("aa bb cc"), frame, align, |_, _| 4)
+                .iter()
+                .map(|p| p.pen[0])
+                .collect()
+        };
+        // Line 1 "aa bb " natural 20, slack 5: centred at 2 with its spaces as they are; line 2 "cc", slack 17, at 8.
+        assert_eq!(
+            lefts(Align::from_flags(0x11)),
+            [2, 6, 10, 14, 18, 22, 8, 12]
+        );
+        assert_eq!(lefts(Align::TOP), [0, 4, 9, 14, 18, 23, 0, 4]);
+        assert_eq!(
+            lefts(Align::from_flags(0x10)),
+            [0, 4, 8, 12, 16, 20, 0, 4],
+            "the block centred down only: its lines start at the left and are not justified"
+        );
+        let single = layout(&chars("x"), MESSAGE, Align::from_flags(0x11), |_, _| 724);
+        assert_eq!(single[0].pen[0], MESSAGE.left + 71);
     }
 
     /// A made-up 3x2 picture: each texel's green ten times its index, red 7, blue 9, alpha 255.
@@ -2714,14 +2760,14 @@ mod tests {
         items.extend(chars("cd"));
         let width = |code: u32, _| if code >= PICTURE { 18 } else { 10 };
         let wrap = |wrap| Frame { wrap, ..MESSAGE };
-        let placed = layout(&items, wrap(1000), Align::Top, width);
+        let placed = layout(&items, wrap(1000), Align::TOP, width);
         let lefts: Vec<i32> = placed
             .iter()
             .map(|place| place.pen[0] - MESSAGE.left)
             .collect();
         assert_eq!(lefts, [0, 10, 20, 38, 48]);
         // "ab" and the picture fill 38; "cd" no longer fits and moves alone, though it follows the picture unbroken.
-        let placed = layout(&items, wrap(40), Align::Top, width);
+        let placed = layout(&items, wrap(40), Align::TOP, width);
         let tops: Vec<i32> = placed.iter().map(|place| place.pen[1]).collect();
         assert_eq!(tops[..3], [tops[0]; 3]);
         assert!(tops[3] > tops[0] && tops[3] == tops[4]);
@@ -2743,7 +2789,7 @@ mod tests {
         let mut line = chars("a");
         line.push(Item::Picture(5));
         line.extend(chars("a"));
-        let records = typesetter.page(&line, MESSAGE, Align::Top).expect("a page");
+        let records = typesetter.page(&line, MESSAGE, Align::TOP).expect("a page");
         let picture = records[1];
         assert!(is_picture(&picture));
         // Its advance is its width, its box its own size from the pen box's top.
