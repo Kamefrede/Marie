@@ -26,6 +26,14 @@ The Vita's earlier sessions: hw1 (2026-12-18/19, `art-bench`), the prototype and
 
 Scripts are in `~/.cache/marie/evidence/`.
 
+| The PS button in a movie and in the story | 60, 98 | press it, wait 10 s, come back; `frames.csv`, `tty.txt` | the movie or the page goes on where it stood, its sound with it, no error; nothing has ever run this, Vita3K included |
+| A system overlay | 98 | the volume bar, a notification or the battery warning over a page with a running fade | the game goes on under it, no frame passes 33.3 ms, no input leaks through |
+| The first check of a new copy | R10 | the message past 1 s, `log.txt` | the busy message shows and closes, the title follows |
+| The copy to the card | R8 | a clock | the time of 4.6 GB, for the README |
+
+A player's run writes no `out/` files. For the numbers above the run needs the file `bench` in `ux0:data/marie-bench/`, which also moves the data folder there
+(`vita-app`'s header): play the first chapter that way, the rest as a player does.
+
 ## The one step only the owner can do: a suspend
 
 vita-agent cannot suspend a Vita. On a text page with music: press the power button, wait about a minute, press it again, play on.
@@ -37,7 +45,7 @@ vita-agent cannot suspend a Vita. On a text page with music: press the power but
 
 ## Before the session
 
-- Everything on the Vita is out of date but `data1-4.dat`: the install folder, the saves and both VPKs. The release installs itself
+- Everything on the Vita is out of date: the archives (one `game.dat` replaces `data1-4.dat`), the install folder, the saves and both VPKs. The release installs itself
   from the player's own files, and that install is the first thing the session tests.
 - `tools/hw-session.sh check` lists what is on the Vita. `stage`, `install` and `run` each start a job and return at once: wait until
   `status` says it ended before the next.
