@@ -614,3 +614,44 @@ fn skip_mode_auto_set_while_reading_asks_at_the_next_segment() {
         "the next read segment jumped to the choice"
     );
 }
+
+/// A press inside the jump does not stop it (reader-12 `press`: a click 0.36 s after Yes, on page 85 of the 95 read,
+/// and the jump still ran to page 95).
+#[test]
+fn a_press_inside_skip_mode_autos_jump_does_not_stop_it() {
+    let exec = exec_out(true);
+    let mut store = read_pages(&exec, 2, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    let mut frames = 0;
+    while engine.yes_no.is_none() {
+        steps(&mut engine, 1);
+        frames += 1;
+        assert!(frames < 30, "auto asked to jump");
+    }
+    steps(&mut engine, 16);
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    let mut frames = 0;
+    while !engine.skip.on {
+        steps(&mut engine, 1);
+        frames += 1;
+        assert!(frames < 30, "the jump started");
+    }
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    steps(&mut engine, 30);
+    assert!(engine.choice().is_some(), "the jump ran on to the choice");
+}
+
+/// Under `SkipMode` `auto`, after No, a held skip turns the read pages and stands on the first unread one however long
+/// it is held (reader-12 `skip`: the menu's Skip, then Ctrl, ran a tree read to page 95 up to 95 and no further; Ctrl
+/// held 15 s on 95 turned no page).
+#[test]
+fn skip_mode_autos_held_skip_after_no_stops_at_the_first_unread_page() {
+    let exec = exec_out(true);
+    let mut store = read_pages(&exec, 1, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    answer(&mut engine, Input::Cancel);
+    engine.skip.held = true;
+    steps(&mut engine, 60);
+    assert_eq!(engine.page, [8], "the unread page stands");
+    assert!(engine.choice().is_none());
+}
