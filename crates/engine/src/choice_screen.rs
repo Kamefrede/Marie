@@ -178,6 +178,13 @@ impl ChoiceScreen {
         &self.layers
     }
 
+    /// Whether the options drawn on `frame` stand at the end of their fade in.
+    #[must_use]
+    pub fn faded_in(&self, frame: u64) -> bool {
+        self.shown
+            .is_some_and(|shown| frame >= shown && fade_in(to_f32(frame + 1 - shown) / FPS) >= 1.0)
+    }
+
     /// Whether `select.svg` is still loading, so no option has shown: the PC's choice takes no key or click before
     /// its first frame with them. A screen that failed to load leaves the cursor keys working.
     #[must_use]

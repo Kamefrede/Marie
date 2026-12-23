@@ -35,6 +35,12 @@ fn picture(texture: TextureId) -> Layer {
 
 struct Fixed;
 
+/// A made-up option template, one tab-stop button with a text box, so a choice's options draw.
+const SELECT: &str = "<svg width='749px' height='58px'><defs>\
+    <ui:richtext id='plain' x='2' y='10' width='931' height='69' fontsize='24' color='white'>a</ui:richtext></defs>\
+    <g id='off'><use xlink:href='#plain'/></g>\
+    <ui:button tabstop='true' id='button' x='2' y='10' width='931' height='69' off='#off'/></svg>";
+
 impl Pictures for Fixed {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
         assert_eq!(name, "p");
@@ -60,10 +66,11 @@ impl Pictures for Fixed {
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
-        if path != "screen/messageframe/novel.svg" {
-            return Err(format!("no screen {path}"));
+        match path {
+            "screen/messageframe/novel.svg" => Ok(Some(FRAME.to_owned())),
+            "screen/select/select.svg" => Ok(Some(SELECT.to_owned())),
+            _ => Err(format!("no screen {path}")),
         }
-        Ok(Some(FRAME.to_owned()))
     }
 }
 
@@ -895,9 +902,11 @@ fn a_shown_choice_takes_one_auto_save_into_the_next_auto_slot() {
     assert_eq!(auto_slots(&quiet), Vec::<u32>::new(), "AutoSave off");
 }
 
-/// The choice's auto save takes its thumbnail 418 ms after message 117, its options whole by then, as the PC writes
-/// it (files-18 run 4: the file 418 ms on, its thumbnail the choice with its options). A load of that save shows the
-/// choice again and takes no second auto save, neither at the load nor at the pick (files-18 run 4, 89805 ms).
+/// The choice's auto save takes its thumbnail right after the first frame that draws its options at the end of their
+/// fade in, as the PC starts it in the main loop's pass after that frame (saves-8 run c, nothing held: options first
+/// drawn at alpha 0.210, the save's draw right after the frame at 1.000, its thumbnail byte-equal to one under a held
+/// skip, which draws them whole at once). A load of that save shows the choice again and takes no second auto save,
+/// neither at the load nor at the pick (files-18 run 4, 89805 ms).
 #[test]
 fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
     let exec = exec();
@@ -932,12 +941,9 @@ fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
         }
     }
     let (shown, asked) = (shown.unwrap(), asked.unwrap());
-    // `shown` is the frame after message 117's; `asked` the one after the frame captured: 13 frames, 433 ms on.
-    assert_eq!(
-        asked - shown,
-        13,
-        "the first frame 418 ms after message 117"
-    );
+    // `shown` is the frame after the one that stopped at message 117 and drew the options, their fade one frame in;
+    // the ask comes before the next step, so the frame captured is the 15th with the options, 0.5 s into the fade.
+    assert_eq!(asked - shown, 14, "the first frame with the options whole");
     assert_eq!(auto_slots(&store), [1], "saved once captured");
     let slot = saves::slot::Slot {
         kind: saves::slot::Kind::Auto,

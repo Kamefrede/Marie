@@ -927,10 +927,9 @@ enum Quick {
     /// The question's Yes, and when its black started: the slot loads once the black is whole, as the Load screen's
     /// pick does (files-8: `begin fade out 500` on the frame after the box's close, linear, then `loadgame`).
     Load(saves::slot::Slot, Micros),
-    /// A shown choice's auto save: from when its thumbnail is due, the first [`Engine::file_io`] asks for the frame,
-    /// and the next one, once the platform captured it, saves.
+    /// A shown choice's auto save: from the first frame that draws its options, the first [`Engine::file_io`] asks
+    /// for that frame, and the next one, once the platform captured it, saves.
     Auto {
-        due: Micros,
         asked: bool,
         /// The choice still open, as a pick made before the save was written left it: the PC's save holds it so
         /// (leftovers-7 run g2: Return 264 ms after message 117, the file about 330 ms on, its boot shows the options
@@ -938,11 +937,6 @@ enum Quick {
         picked: Option<Box<saves::Save>>,
     },
 }
-
-/// How long after message 117 the PC writes the choice's auto save, its options whole by then (files-18 run 4: the
-/// file 418 ms on, its thumbnail the choice with its options, `files-18/keep/frame-2087.ppm`). The options' 500 ms
-/// `expo` fade in stands at 0.997 there.
-const AUTO_SAVE_DELAY: Micros = 418_000;
 
 /// The script variable a replay sets to 1 while it plays (`0x6486c0`).
 const SCENE_FLAG: &str = "s_scene";
@@ -3461,26 +3455,28 @@ impl<'a> Engine<'a> {
     fn auto_io(
         &mut self,
         store: &mut impl saves::slot::Store,
-        due: Micros,
         asked: bool,
         picked: Option<Box<saves::Save>>,
     ) {
         if self.choice().is_none() && picked.is_none() {
             return;
         }
-        // The display holds the frame the last step drew, one before `self.frame`.
+        // The display holds the frame the last step drew. The PC starts the save in the main loop's pass right after
+        // the first frame that draws the options at the end of their fade in (saves-8 run c, Ctrl let go 11.5 s
+        // before: options first drawn at alpha 0.210, then 0.847 to 0.999, the save's draw right after the frame at
+        // 1.000, 632 ms after the first), so the thumbnail shows them whole.
         if !asked {
-            let asks = frame_time(self.frame.saturating_sub(1)) >= due;
+            let shown = self.choice_screen.faded_in(self.frame.saturating_sub(1));
+            let asks = shown || picked.is_some();
             self.wants_thumbnail |= asks;
             self.quick = Some(Quick::Auto {
-                due,
                 asked: asks,
                 picked,
             });
             return;
         }
         if self.wants_thumbnail || store.thumbnail_due() {
-            self.quick = Some(Quick::Auto { due, asked, picked });
+            self.quick = Some(Quick::Auto { asked, picked });
             return;
         }
         self.auto_save(store, picked.as_deref());
@@ -3688,7 +3684,7 @@ impl<'a> Engine<'a> {
                 return self.quick_load(store, slot, pictures);
             }
             black @ Some(Quick::Load(..)) => self.quick = black,
-            Some(Quick::Auto { due, asked, picked }) => self.auto_io(store, due, asked, picked),
+            Some(Quick::Auto { asked, picked }) => self.auto_io(store, asked, picked),
             None => {}
         }
         let time = frame_time(self.frame);
@@ -3971,7 +3967,6 @@ impl<'a> Engine<'a> {
                     && self.replaying.is_none() =>
             {
                 self.quick = Some(Quick::Auto {
-                    due: frame_time(self.frame) + AUTO_SAVE_DELAY,
                     asked: false,
                     picked: None,
                 });
