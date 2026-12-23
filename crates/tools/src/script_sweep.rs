@@ -71,12 +71,13 @@ struct EffectClock {
 }
 
 /// The save kinds a key wait can stand in (scoreboard rows 50 and 113), in [`EffectClock::wait`]'s order.
-const SAVE_WAITS: [&str; 5] = [
+const SAVE_WAITS: [&str; 6] = [
     "reader wait while a char crossfade runs",
     "reader wait while a picture filter is set",
     "reader wait while a sestop fade runs",
     "reader wait with music, a looping effect and a voice",
     "reader wait with music, a looping effect and a filter",
+    "reader wait with no music and no looping effect",
 ];
 
 /// A `<sound>` start over a playing track, as the PC takes it (`0x6277d0` fades a steady old track over 300 ms).
@@ -123,6 +124,7 @@ impl EffectClock {
             key && running(self.se_stop_ends_at),
             key && self.sounds == [true; 3],
             key && self.sounds[..2] == [true; 2] && self.filters.contains(&true),
+            key && self.sounds[..2] == [false; 2],
         ];
         if key {
             self.sounds[2] = false;
@@ -1068,10 +1070,31 @@ mod tests {
         );
         clock.stand_change(&filter(""));
         assert_eq!(
-            clock.wait(&Wait::Key),
-            [false; super::SAVE_WAITS.len()],
+            clock.wait(&Wait::Key)[..5],
+            [false; 5],
             "the filter cleared, the reader's wait ended the fade"
         );
+    }
+
+    #[test]
+    fn a_key_wait_with_no_music_and_no_loop_is_told_from_one_with_either() {
+        let mut clock = EffectClock::default();
+        assert!(clock.wait(&Wait::Key)[5], "nothing plays");
+        clock.stand_change(&Command::Se {
+            src: "loop".to_owned(),
+            volume: 1.0,
+            looping: true,
+            cut_ms: 0,
+            rise_ms: 0,
+        });
+        assert!(!clock.wait(&Wait::Key)[5], "a loop plays");
+        clock.stand_change(&Command::SeStop { ms: 0 });
+        clock.stand_change(&Command::Sound {
+            src: Some("track".to_owned()),
+            volume: None,
+            fade: 0.0,
+        });
+        assert!(!clock.wait(&Wait::Key)[5], "a track plays");
     }
 
     #[test]
