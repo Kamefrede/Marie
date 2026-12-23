@@ -1,4 +1,5 @@
-//! The message frame's `close_btn` (both `screen/messageframe` SVGs: 1016,679, 70x41 in their `scale(0.8)` group). A
+//! The message frame's `close_btn` (both `screen/messageframe` SVGs: 1016,679, 70x41 in their `scale(0.8)` group, its
+//! `close_o` image at 1024,692, 56x28, as the `.dzi` is). A
 //! move onto it plays `mouseover` and fades `close_o` in; a click on it at the page wait turns the page and hides the
 //! window at the next `_ms_out` with `check` (reader-4 `hide4`).
 
@@ -36,7 +37,7 @@ impl Pictures for Frame {
             <ui:custom id='message' x='203' y='485' width='868' height='160'/>
             <defs>
             <image id='close_n' x='1016' y='679' width='70' height='41' xlink:href='./close_n.png'/>
-            <image id='close_o' x='1016' y='679' width='70' height='41' xlink:href='./close_o.png'/>
+            <image id='close_o' x='1024' y='692' width='56' height='28' xlink:href='./close_o.png'/>
             <g id='close_normal'><use xlink:href='#close_n'/></g>
             <g id='close_over'><use xlink:href='#close_n'/><use xlink:href='#close_o'>
             <animate attributeName='opacity' begin='0' dur='0.2' keyTimes='0;1' values='0;1' fill='freeze'/>
@@ -60,12 +61,12 @@ impl Pictures for Frame {
                 texture: TextureId(texture),
                 x: 0,
                 y: 0,
-                width: 64,
-                height: 64,
-                shown: [64, 64],
+                width: 56,
+                height: 28,
+                shown: [56, 28],
                 border: 0,
             }]),
-            scale: [1.0 / 64.0; 2],
+            scale: [1.0 / 56.0; 2],
             turn: 0.0,
             offset: [0.0, 0.0],
             opacity: Tween::constant(1.0),
@@ -128,6 +129,23 @@ fn close_o(engine: &Engine<'_>) -> Option<f32> {
             Content::Picture(tiles) if tiles[0].texture == TextureId(CLOSE_O) => {
                 Some(layer.opacity.to)
             }
+            _ => None,
+        })
+}
+
+/// `close_o`'s drawn rect in display px: left, top, width, height.
+fn close_o_rect(engine: &Engine<'_>) -> Option<[f32; 4]> {
+    engine
+        .scene
+        .window
+        .iter()
+        .find_map(|layer| match &layer.content {
+            Content::Picture(tiles) if tiles[0].texture == TextureId(CLOSE_O) => Some([
+                layer.offset[0],
+                layer.offset[1],
+                layer.scale[0] * 56.0,
+                layer.scale[1] * 28.0,
+            ]),
             _ => None,
         })
 }
@@ -208,4 +226,28 @@ fn a_click_on_the_close_button_under_skip_only_stops_the_skip() {
     assert!(!engine.skip.on);
     steps(&mut engine, 40);
     assert!(engine.message_window.shown(), "no hide was held");
+}
+
+/// `close_o` draws where the PC's draw list has it (reader-4 `hide4`, frame 4138: the quad 1024,692 to 1080,720 on the
+/// 1280x720 back buffer), at 0.75 to the display and 2 px down: 0 px apart.
+#[test]
+fn close_o_draws_at_the_pcs_place() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let Input::Tap { x, y } = ON_CLOSE else {
+        unreachable!()
+    };
+    engine.input(Input::Hover { x, y }, &mut Ignore).unwrap();
+    steps(&mut engine, 12);
+    let pc: [f32; 4] = [1024.0, 692.0, 56.0, 28.0];
+    let expected = [
+        pc[0] * 0.75,
+        pc[1].mul_add(0.75, 2.0),
+        pc[2] * 0.75,
+        pc[3] * 0.75,
+    ];
+    let drawn = close_o_rect(&engine).expect("close_o drawn once over");
+    for (ours, pc) in drawn.iter().zip(expected) {
+        assert!((ours - pc).abs() < 0.01, "{drawn:?} against {expected:?}");
+    }
 }
