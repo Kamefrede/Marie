@@ -621,7 +621,7 @@ impl ConfigScreen {
             .then_some(SystemSe::Focus)
     }
 
-    /// The focused slider one `page` step up or down from its value in `system`; `None` when no slider has the focus.
+    /// The focused slider one line up or down from its value in `system`; `None` when no slider has the focus.
     fn nudge(&self, system: &System, up: bool) -> Option<Command> {
         let id = self.ids.get(self.buttons.focus()?)?;
         let key = slider(id)?;
@@ -630,7 +630,7 @@ impl ConfigScreen {
             reason = "a slider's value is at most 100"
         )]
         let value = config::int(system, key) as f32;
-        let value = self.dialog(self.page)?.slider_step(id, value, up)?;
+        let value = self.dialog(self.page)?.slider_line(id, value, up)?;
         Some(Command::Slide {
             key,
             value: value.to_string(),
@@ -1226,7 +1226,7 @@ mod tests {
     }
 
     /// The pad steps the focus over the tabs, the page's stops and close in file order; Left and Right move a focused
-    /// slider by its `page` step and step the focus elsewhere; L and R turn the tabs.
+    /// slider by a line and step the focus elsewhere; L and R turn the tabs.
     #[test]
     fn the_pad_steps_the_focus_moves_a_focused_slider_and_turns_the_tabs() {
         let system = System::default();
@@ -1258,11 +1258,11 @@ mod tests {
         };
         assert_eq!(
             screen.input(3, Input::Right, &system),
-            (None, slide((value + 10).min(100)))
+            (None, slide((value + 1).min(100)))
         );
         assert_eq!(
             screen.input(4, Input::Left, &system),
-            (None, slide(value.saturating_sub(10)))
+            (None, slide(value.saturating_sub(1)))
         );
         screen.input(5, Input::Forward, &system);
         assert_eq!(

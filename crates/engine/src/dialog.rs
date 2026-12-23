@@ -113,6 +113,19 @@ impl Dialog {
         Some((value + step).clamp(min, max))
     }
 
+    /// The value slider `id` takes one line (1) up (or down) from `value`, held in its range: the PC's Left and Right
+    /// on a focused Config slider move its knob 4 px a press, a line and not a `page` (leftovers-14 w4; dialog-23: the
+    /// bar's key handler steps a line unless its style has bit 0x8). `None` when `id` is no slider.
+    #[must_use]
+    pub fn slider_line(&self, id: &str, value: f32, up: bool) -> Option<f32> {
+        let node = screen::find(&self.screen.nodes, id)?;
+        let screen::Kind::Scrollbar { min, max, .. } = node.kind else {
+            return None;
+        };
+        let step = if up { 1.0 } else { -1.0 };
+        Some((value + step).clamp(min, max))
+    }
+
     /// Button `index`'s hit box in document order, the dialog placed at page point `origin`, in display pixels.
     #[must_use]
     pub fn button_box(&self, [x, y]: [f32; 2], index: usize) -> Option<[f32; 4]> {
