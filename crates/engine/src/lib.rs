@@ -936,6 +936,8 @@ pub struct Engine<'a> {
     pub config: Option<config_screen::ConfigScreen>,
     /// The screen the closing menu leads to, readied over its close fade so that its open frame only draws.
     prepared: Option<Prepared>,
+    /// The menu's pictures, asked for from the first page wait on.
+    menu_ahead: Option<menu::Ahead>,
     /// The Extra screen, over the title.
     pub extra: Option<extra_screen::ExtraScreen>,
     /// The scene tab's row a replay plays, while it plays: the PC's flag `0x88f3f4`, read by `0x6486f0`.
@@ -1594,6 +1596,7 @@ impl<'a> Engine<'a> {
             file_page: 0,
             config: None,
             prepared: None,
+            menu_ahead: None,
             extra: None,
             replaying: None,
             asking: Ask::Quit,
@@ -3408,6 +3411,12 @@ impl<'a> Engine<'a> {
     /// Readies the screen the closing menu leads to, one part a frame, so that its open frame only draws. A command
     /// that opens nothing, as a replay's Save and Load, readies nothing.
     fn prepare(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        if self.menu_ahead.is_none() && self.at_page_wait() {
+            self.menu_ahead = Some(menu::Ahead::default());
+        }
+        if let Some(ahead) = &mut self.menu_ahead {
+            ahead.ask(self.frame, pictures, &mut self.run.missing);
+        }
         let command = self.menu.as_ref().and_then(Menu::leads_to);
         let mode = match command {
             Some(menu::Command::Save) => file_screen::Mode::Save,
@@ -4335,6 +4344,7 @@ impl<'a> Engine<'a> {
             .flat_map(|title| &title.layers)
             .chain(self.yes_no.iter().flat_map(YesNo::layers))
             .chain(self.menu.iter().flat_map(Menu::layers))
+            .chain(self.menu_ahead.iter().flat_map(menu::Ahead::layers))
             .chain(
                 self.file
                     .iter()

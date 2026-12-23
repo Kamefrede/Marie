@@ -79,6 +79,68 @@ pub struct Menu {
     reported: Vec<String>,
 }
 
+/// The menu's pictures, asked for from the story's first page wait on and held resident from then.
+///
+/// The menu opens on pictures already in (851,968 bytes, vita-checks-9). Once every one is in it asks no more.
+#[derive(Default)]
+pub struct Ahead {
+    held: Vec<(String, Layer)>,
+    /// Every picture is in, or one failed: asked no more.
+    done: bool,
+}
+
+impl Ahead {
+    /// Asks for the pictures any of the menu's buttons shows in any state. Failures join `missing` once.
+    pub fn ask(
+        &mut self,
+        frame: u64,
+        pictures: &mut impl Pictures,
+        missing: &mut Vec<(u64, String)>,
+    ) {
+        if self.done {
+            return;
+        }
+        let dialog = match Dialog::load(pictures, SVG) {
+            Ok(Some(dialog)) => dialog,
+            Ok(None) => return,
+            Err(error) => {
+                missing.push((frame, format!("menu ahead: {error}")));
+                self.done = true;
+                return;
+            }
+        };
+        let mut paths: Vec<String> = Vec::new();
+        for state in ["off", "off_focus", "off_over", "off_focusover"] {
+            for placed in dialog.resolve(|_| (state, 0.0)) {
+                let Paint::Picture(href) = placed.paint else {
+                    continue;
+                };
+                let path = dialog.picture(href);
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        let mut waiting = false;
+        for path in paths {
+            if self.held.iter().any(|(each, _)| *each == path) {
+                continue;
+            }
+            match pictures.screen_picture(&path) {
+                Ok(Some(picture)) => self.held.push((path, picture)),
+                Ok(None) => waiting = true,
+                Err(error) => missing.push((frame, format!("menu ahead: {error}"))),
+            }
+        }
+        self.done = !waiting;
+    }
+
+    /// The pictures held resident.
+    pub fn layers(&self) -> impl Iterator<Item = &Layer> {
+        self.held.iter().map(|(_, layer)| layer)
+    }
+}
+
 impl Default for Menu {
     fn default() -> Self {
         Self {
@@ -281,5 +343,70 @@ impl Menu {
                 ))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ahead, SVG};
+    use crate::Pictures;
+    use scene::{Content, Layer};
+
+    /// Gives the menu's SVG and each picture on its second ask, counting the asks.
+    #[derive(Default)]
+    struct Slow {
+        asks: Vec<String>,
+    }
+
+    impl Pictures for Slow {
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            Err(name.to_owned())
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
+            Err(crate::MaskError::Failed(name.to_owned()))
+        }
+
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            assert_eq!(path, SVG);
+            Ok(Some(
+                "<svg width='1024px' height='576px'>
+                <image x='0' y='0' width='1024' height='60' xlink:href='./bar.png'/>
+                <defs><image id='s_n' x='0' y='0' width='10' height='10' xlink:href='./save_n.png'/>
+                <image id='s_f' x='0' y='0' width='10' height='10' xlink:href='./save_f.png'/></defs>
+                <g id='s_normal'><use xlink:href='#s_n'/></g>
+                <g id='s_focus'><use xlink:href='#s_f'/></g>
+                <ui:button id='save_btn' tabstop='true' x='0' y='0' width='10' height='10' off='#s_normal'
+                  off_focus='#s_focus'/>
+                </svg>"
+                    .to_owned(),
+            ))
+        }
+
+        fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+            let before = self.asks.iter().filter(|each| *each == path).count();
+            self.asks.push(path.to_owned());
+            let layer = crate::text_layer(Content::fill([0, 0, 0, 255]));
+            Ok((before > 0).then_some(layer))
+        }
+    }
+
+    /// From the first page wait the menu asks for every picture its buttons show in any state, holds each as it comes,
+    /// and asks no more once all are in: they stay held for `Engine::textures`.
+    #[test]
+    fn the_menu_asked_ahead_holds_its_pictures_and_stops_asking() {
+        let mut pictures = Slow::default();
+        let mut ahead = Ahead::default();
+        let mut missing = Vec::new();
+        ahead.ask(0, &mut pictures, &mut missing);
+        assert_eq!(ahead.layers().count(), 0);
+        assert_eq!(pictures.asks.len(), 3, "{:?}", pictures.asks);
+        ahead.ask(1, &mut pictures, &mut missing);
+        assert_eq!(ahead.layers().count(), 3);
+        let asked = pictures.asks.len();
+        ahead.ask(2, &mut pictures, &mut missing);
+        assert_eq!(pictures.asks.len(), asked);
+        assert_eq!(ahead.layers().count(), 3);
+        assert!(missing.is_empty(), "{missing:?}");
     }
 }
