@@ -134,11 +134,11 @@ static CREATE_TEXTURE: OnceLock<TypedDetour<CreateTexture>> = OnceLock::new();
 static CLEAR: OnceLock<TypedDetour<Clear>> = OnceLock::new();
 static STRETCH_RECT: OnceLock<TypedDetour<StretchRect>> = OnceLock::new();
 static ENABLED: OnceLock<bool> = OnceLock::new();
-/// The return address and caller `ebp` the naked entry saw last. Drawing runs on one thread: a draw from a second
-/// thread between an entry and its hook would mix two calls' sites.
 /// The return address of the PC's frame clear, the back buffer's (`tools drawlist-diff`'s `FRAME_CLEAR`).
 const FRAME_CLEAR_RETURN: usize = 0x0051_7106;
 
+/// The return address and caller `ebp` the naked entry saw last. Drawing runs on one thread: a draw from a second
+/// thread between an entry and its hook would mix two calls' sites.
 static RETURN: AtomicUsize = AtomicUsize::new(0);
 static CALLER_EBP: AtomicUsize = AtomicUsize::new(0);
 static ENTRY_ESP: AtomicUsize = AtomicUsize::new(0);
