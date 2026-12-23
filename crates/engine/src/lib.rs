@@ -4718,6 +4718,7 @@ impl<'a> Engine<'a> {
             // The PC's page records under skip hold the stage at rest 1 to 3 of its passes into a 0.2 s shake
             // (pages-9, `ka_13_13_l` 31231.0 to 31249.0). A looping shake under skip is unmeasured.
             self.shake.take_if(|shake| !shake.looping);
+            self.camera.end_tweens();
         }
         for chara in &mut self.charas {
             if chara.faded(time) {

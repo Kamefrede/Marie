@@ -64,6 +64,17 @@ impl Camera {
         }
     }
 
+    /// Puts each tween at its target, as the PC's skip shows a `<layercamera>` (pages-9, `ka_13_13_l` 31177.0).
+    pub fn end_tweens(&mut self) {
+        for tween in self
+            .position
+            .iter_mut()
+            .chain([&mut self.zoom, &mut self.rotate])
+        {
+            *tween = Tween::constant(tween.to);
+        }
+    }
+
     /// The view at `time` with the page moved by `shake`. The ortho view (`0x656f2b`) shows an 800/z x 450/z window of
     /// the page centred on the position (the PC's projection at frames 3548-3549 of layer-camera's run: 2/800 and 2/450
     /// at zoom 1, three times both at zoom 3), the same uniform scale as the display's page fit, turned by the camera's

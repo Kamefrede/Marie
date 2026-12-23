@@ -393,3 +393,29 @@ fn skip_shows_no_shake() {
     assert!(furthest(false) > 20.0, "played, the shake moves the stage");
     assert!(furthest(true) < 0.01, "skipped, it does not");
 }
+
+/// Under skip a `<layercamera>` tween shows its end on the frame it starts: the PC's page record of `ka_13_13_l`
+/// 31177.0, taken as a 300 ms zoom from 5 to 1 starts, and 31178.0 two of its passes on, show file `bb0283` at zoom
+/// 1, where ours drew 31178.0 267 ms into the zoom (pages-9).
+#[test]
+fn skip_ends_a_camera_tween_at_once() {
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<layercamera zoom='5' time='0'>",
+        "<layercamera zoom='1' time='300ms'>",
+    ]);
+    let point = display([200.0, 150.0]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.skip.on = true;
+    for _ in 0..12 {
+        engine.step(&mut Quiet, &mut Fixed).unwrap();
+        let time = frame_time(engine.frame);
+        if !engine.scene_at(time, time, time).layers.is_empty() {
+            close(
+                shown(&engine, time, point),
+                point,
+                &format!("frame {}", engine.frame),
+            );
+        }
+    }
+}
