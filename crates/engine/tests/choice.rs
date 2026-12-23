@@ -285,6 +285,38 @@ fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     assert_eq!(sounds(&mut engine), [], "a restored pick");
 }
 
+/// gaps-3's PC run at `r_1_1_b` with `g_ex` only (4 options, 1 and 3 enabled): the PC built two `select` buttons, the
+/// locked options neither drawn nor focusable. Down, Down, Down, Up each played `focus` (Down wraps from the last
+/// shown option to the first) and Return played `ok` and took the second shown option.
+#[test]
+fn a_locked_option_is_skipped_by_the_keys_and_down_wraps_over_the_shown_ones() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..3 + 15 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+    }
+    assert_eq!(
+        engine.choice(),
+        Some(&[1, 2][..]),
+        "the locked option 0 is not offered"
+    );
+    for input in [Input::Forward, Input::Forward, Input::Forward, Input::Back] {
+        engine.input(input, &mut Log::default()).unwrap();
+        assert_eq!(
+            std::mem::take(&mut engine.audio),
+            [Audio::System(SystemSe::Focus)],
+            "{input:?}"
+        );
+    }
+    let mut log = Log::default();
+    engine.input(Input::Confirm, &mut log).unwrap();
+    assert_eq!(
+        std::mem::take(&mut engine.audio),
+        [Audio::System(SystemSe::Ok)]
+    );
+    assert_eq!(log.0, ["choice 2 of 3"]);
+}
+
 /// reader-5 `hide7`: H at a choice hid the window with `check` (`PSP_HIDE`), H brought it back with `check`, and a
 /// click while hidden brought it back with `check` and picked nothing (no script call followed).
 #[test]
