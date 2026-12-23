@@ -102,6 +102,12 @@ impl Residency {
         self
     }
 
+    /// Whether keys get exact copies ([`EXACT_PICTURES`], [`Residency::with_exact`]).
+    #[must_use]
+    pub const fn exact(&self) -> bool {
+        self.exact
+    }
+
     /// The bytes every resident key takes.
     #[must_use]
     pub const fn resident(&self) -> usize {

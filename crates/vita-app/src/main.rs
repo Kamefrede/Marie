@@ -788,6 +788,12 @@ mod vita {
         /// the decoded ones, and starts the next one the residency wants, only while no BC load waits, so the exact
         /// worker never holds a picture back. `skipping` cancels them all ([`Residency::set_skipping`]).
         fn exact(&mut self, skipping: bool) -> Result<(), String> {
+            // A lookahead's decodes otherwise wait in `finished` for the change that polls them, so a still page
+            // holds them as loading and no exact copy of them can start before the change (exact-4: 7 loads at
+            // 1100 to 1343 of scene 12). Off, the uploads stay where they were.
+            if self.residency.exact() {
+                self.receive();
+            }
             self.residency.set_skipping(skipping);
             for key in self.residency.take_exact_dropped() {
                 if let Some(exact) = self.exact_shown.remove(&key) {
