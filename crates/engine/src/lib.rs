@@ -3214,6 +3214,7 @@ impl<'a> Engine<'a> {
         self.dialog_sweep = None;
         if self.back_to_title == Some(BackToTitle::Wiping) {
             self.back_to_title = Some(BackToTitle::Opening);
+            self.empty_page();
             self.held.push_back(clear_frame());
             self.resume_at = Some(first_frame_at(end + RETURN_HOLD));
         }
@@ -4468,6 +4469,16 @@ impl<'a> Engine<'a> {
             self.speaker.as_deref(),
             self.align.flags(),
         );
+        let page = self.empty_page();
+        if !page.is_empty() {
+            let boxes = self.text_boxes();
+            self.pages.push((page, self.align, boxes));
+        }
+    }
+
+    /// Empties the page, its speaker and its reveal, as the PC's `clear` (`0x61f090`) empties the window's page text
+    /// (`0x6509d0`) with no backlog entry; returns the page it held.
+    fn empty_page(&mut self) -> Vec<u32> {
         self.speaker = None;
         self.voice_slot = None;
         self.page_records = 0;
@@ -4477,11 +4488,7 @@ impl<'a> Engine<'a> {
         self.reveal_to = 0;
         self.reveal_pauses = 0;
         self.reveal_cut = None;
-        if !self.page.is_empty() {
-            let boxes = self.text_boxes();
-            self.pages
-                .push((std::mem::take(&mut self.page), self.align, boxes));
-        }
+        std::mem::take(&mut self.page)
     }
 
     /// Applies a command that names something: the page's speaker or the label the script enters.

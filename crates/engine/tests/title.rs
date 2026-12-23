@@ -1192,7 +1192,7 @@ fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
     for _ in 0..=CLOSE_FRAMES {
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
-    assert!(engine.page.contains(&8), "New Game runs the story");
+    assert_eq!(engine.page, [8], "New Game runs the story on an empty page");
     assert_eq!(engine.replaying, None);
     assert_eq!(engine.script_variable("s_scene"), Some(0));
     // [`Title`] serves no story picture: the open tile's thumbnail is all that is missing.
@@ -1357,6 +1357,12 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         "the clear's <soundstop> forgets the track"
     );
 
+    assert_eq!(
+        engine.page,
+        Vec::<u32>::new(),
+        "the return's clear empties the window's page text (0x61f090 -> 0x6509d0)"
+    );
+
     let opened = engine.frame;
     while !engine
         .title
@@ -1377,7 +1383,7 @@ fn the_prologue_returns_to_the_title_and_new_game_runs_the_story() {
         engine.step(&mut Ignore, &mut Title).unwrap();
         played.append(&mut engine.audio);
     }
-    assert!(engine.page.contains(&8), "New Game runs the story");
+    assert_eq!(engine.page, [8], "New Game runs the story on an empty page");
     assert_eq!(
         played,
         [
