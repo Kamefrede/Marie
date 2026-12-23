@@ -433,6 +433,27 @@ fn a_character_whose_picture_has_no_file_draws_nobody_until_its_next_char() {
     assert_eq!(shown, [(A, edge(600.0))]);
 }
 
+/// A `<char>` without `dr` whose record holds no dress draws nobody: the PC builds `char-src` from the record's empty
+/// dress (`0x65dc9d`), looks for the picture with no dress folder and finds no file (main-4 run `dress`, `re_8_8_q`
+/// page 20 pause 79: 13 failed opens, no picture loaded). A later `<char>` with `dr` shows the character.
+#[test]
+fn a_character_whose_record_holds_no_dress_draws_nobody() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' ex='e' pl='r' tm='350'>"),
+        Step::Tag("<wait time='1'>"),
+        Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<wait time='1'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let undressed = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(drawn(&undressed), []);
+    let mut shown = Vec::new();
+    while engine.frame < 90 && shown.is_empty() {
+        shown = drawn(&engine.step(&mut Tags::default(), &mut Fixed).unwrap());
+    }
+    assert_eq!(shown, [(A, edge(600.0))]);
+}
+
 /// A save keeps each character's dress, as the PC's saves keep the character records (`0x65d570`).
 #[test]
 fn a_save_keeps_each_characters_dress() {
