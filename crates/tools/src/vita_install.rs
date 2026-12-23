@@ -312,7 +312,7 @@ fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Strin
     Ok(paths.into_iter().collect())
 }
 
-/// Converts each listed `.webm` for the Vita. A movie of [`frames::SHORT_US`] or less becomes its frames at
+/// Converts each listed `.webm` for the Vita. A silent movie of [`frames::SHORT_US`] or less becomes its frames at
 /// `<out>/<archive path>.frames` ([`short_movie`]), which the Vita shows as a picture; every other one becomes H.264 MP4
 /// at `<out>/<archive path>.mp4`, which `SceAvPlayer` plays: the encode `tools bench-prep` measured on hardware
 /// (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent movie stays video only. Returns the
@@ -340,7 +340,7 @@ fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<Strin
         bytes_read.truncate(entry.size as usize);
         fs::write(&webm, bytes_read).map_err(|error| format!("{}: {error}", webm.display()))?;
         let result = probe(&webm).and_then(|probe| {
-            if probe.length <= frames::SHORT_US {
+            if probe.is_short() {
                 let line = short_movie(&webm, &probe, &frames_path)?;
                 short.push(format!("{path}: {line}"));
                 Ok(frames_path.clone())
@@ -399,6 +399,13 @@ struct Probe {
     /// The video packets' times in microseconds, in file order.
     times: Vec<u64>,
     audio: bool,
+}
+
+impl Probe {
+    /// Whether the movie becomes frames. One with sound keeps the player: the frames carry none.
+    const fn is_short(&self) -> bool {
+        self.length <= frames::SHORT_US && !self.audio
+    }
 }
 
 fn probe(webm: &Path) -> Result<Probe, String> {
@@ -489,7 +496,7 @@ fn kept_rows(width: usize, height: usize) -> usize {
 /// Writes the short movie `webm` as [`frames::Frames`]: each frame ffmpeg decodes, through `yuv.fx`'s matrix
 /// ([`codec::yuv`], as the desktop draws it), its [`kept_rows`] in swizzled BC1 blocks. An 800x600 movie keeps 456
 /// rows: 1024x512 stored, 256 KiB a frame, where the whole frame pads to 1024x1024. Returns the line [`movies`] reports for it: the
-/// frame count, the file's bytes, whether it has sound, and BC1's mean and worst channel error over all frames.
+/// frame count, the file's bytes, and BC1's mean and worst channel error over all frames.
 fn short_movie(webm: &Path, probe: &Probe, out: &Path) -> Result<String, String> {
     let (width, height) = (usize::from(probe.width), usize::from(probe.height));
     let planes_len = width * height + 2 * width.div_ceil(2) * height.div_ceil(2);
@@ -574,7 +581,7 @@ fn short_movie(webm: &Path, probe: &Probe, out: &Path) -> Result<String, String>
     #[allow(clippy::cast_precision_loss)]
     let mean = error_sum as f64 / channels.max(1) as f64;
     Ok(format!(
-        "{} frames {}x{} kept of {}x{}, length {} us, {} B, sound {}, BC1 error mean {mean:.3} worst {worst}",
+        "{} frames {}x{} kept of {}x{}, length {} us, {} B, BC1 error mean {mean:.3} worst {worst}",
         probe.times.len(),
         probe.width,
         kept,
@@ -582,7 +589,6 @@ fn short_movie(webm: &Path, probe: &Probe, out: &Path) -> Result<String, String>
         probe.height,
         probe.length,
         file.len(),
-        if probe.audio { "yes" } else { "no" },
     ))
 }
 
@@ -698,7 +704,14 @@ mod tests {
         .unwrap();
         let probe = probe(&webm).unwrap();
         assert_eq!(probe.times.len(), 12);
-        assert!(!probe.audio);
+        assert!(probe.is_short());
+        assert!(
+            !super::Probe {
+                audio: true,
+                ..super::probe(&webm).unwrap()
+            }
+            .is_short()
+        );
         let out = dir.join("short.frames");
         short_movie(&webm, &probe, &out).unwrap();
         let file = std::fs::read(&out).unwrap();
