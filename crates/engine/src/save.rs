@@ -1,6 +1,6 @@
 //! Saving and loading the engine: one place, so the save follows the engine's wait state as it changes.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use natives::{Command, Wait};
 use saves::Save;
@@ -144,9 +144,16 @@ fn fold_frames(
 fn fold_layer(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Option<Command> {
     match command {
         Command::SlotLeave { name, x } => {
+            // A character's last `<char>` holds where it stands; its dressless one may hold an earlier place.
+            let mut last = HashMap::new();
+            for (kept, _) in standing.iter() {
+                if let Command::Char { name, place, .. } = kept {
+                    last.insert(name.clone(), place.unwrap_or(crate::SCREEN_CENTRE));
+                }
+            }
             standing.retain(|(kept, _)| {
-                !matches!(kept, Command::Char { name: other, place, .. }
-                    if other != name && (place.unwrap_or(crate::CHARA_CENTRE) - x).abs() < 0.5)
+                !matches!(kept, Command::Char { name: other, .. }
+                    if other != name && last.get(other).is_some_and(|place| (place - x).abs() < 0.5))
             });
             None
         }
@@ -574,6 +581,37 @@ mod tests {
             })
             .collect();
         assert_eq!(layers, [("l", 0)]);
+    }
+
+    /// Message 162's leave goes by where a character stands now: it takes both `<char>`s of one made without a picture,
+    /// or neither, and one never placed stands at the screen's centre, 512, as in the engine.
+    #[test]
+    fn a_slot_leave_goes_by_the_characters_last_place() {
+        let char = |name: &str, dress: Option<&str>, place| Command::Char {
+            name: name.to_owned(),
+            dress: dress.map(str::to_owned),
+            expression: "e".to_owned(),
+            place,
+            ms: 0,
+        };
+        let left = |x| {
+            let mut standing = Vec::new();
+            for command in [
+                char("a", None, Some(400.0)),
+                char("a", Some("d"), Some(200.0)),
+                char("b", Some("d"), None),
+                Command::SlotLeave {
+                    name: "c".to_owned(),
+                    x,
+                },
+            ] {
+                stand(&mut standing, &command, 0);
+            }
+            names(&standing).join(" ")
+        };
+        assert_eq!(left(400.0), "a a b");
+        assert_eq!(left(200.0), "b");
+        assert_eq!(left(512.0), "a a");
     }
 
     /// `<charclear na='a'>` takes character a off and keeps the others for a load; a bare `<charclear>` takes all.
