@@ -232,6 +232,13 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     a measure's fault: it timed the step by the page record's `drawn_at.t_us`, which the recorder takes up to a
     frame after the pass that stepped the clock, and a frame there lasts 100 to 1,800 ms. On the same run that measure
     reads 0.83 to 3.69. So a clocked PC record must be timed by the animators' clock itself, never by `t_us`.
+  - `re_13_13_e`'s pan (main-37, PC run `r13g`, the same run with `tag` events kept): the pan picture `dbe602`'s top
+    edge on all 30 PC pages is -276,480 + 1.6384 x (A - A_tag) in 1/256 px, to 1 unit, where A is the page's
+    `drawn_at.animators` and A_tag the animators' clock of the frame before the pan's tag (400 page units over
+    100,000 ms). Ours (main-36 `r13e`, 397 frames) draws the same line: every frame's top gives an animators' step of
+    exactly 1x (37 frames) or 2x (360) its frame time from the same -276,480. So at one animators' time since the
+    tag both draw one place; the 27 picture-place findings on that run are where each side's page falls on that
+    clock, not the pan. Settled by proof.
 - `<layerwait>` (moving-6): `0x659170` sends it to `0x65a160`. With `type='movie'` it waits for a movie. Otherwise,
   with an `id`, it waits for that layer's end (`0x65b920`); without one, for the latest of every layer's end and the
   camera's (`0x657340`: the latest start + duration of the camera's animators). It waits that end less the clock through
