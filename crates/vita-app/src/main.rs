@@ -8,9 +8,10 @@
 //! A benchmark run is one whose `ux0:data/marie-bench/` holds a file `bench`: it reads that folder instead, with the
 //! control files below, ends after 3,000 frames unless `frames.txt` says otherwise, and writes its logs to `out/`.
 //!
-//! Before the engine starts, the folder is checked: all four archives, `install/manifest.sha256` and every file it lists
-//! (an existence check each). A missing file shows the system's message box, naming it and where it comes from, and
-//! the run ends when the player closes it.
+//! Before the engine starts, the folder is checked: all four archives, `install/manifest.sha256` and, once per new
+//! manifest or archive size, every file it lists (its size). A missing archive or manifest shows the system's message
+//! box, naming it and where it comes from; a short or missing converted file says the converted files are incomplete,
+//! its path going to the error log. The run ends when the player closes the box.
 //!
 //! Errors a player would report (a panic, the error that ended the run, no sound, no pad) go to
 //! `ux0:data/marie/log.txt`, one line each with the app's version; a clean run writes nothing there. Past 64 KiB the
@@ -153,6 +154,21 @@ mod vita {
             .and_then(|mut file| writeln!(file, "marie {VERSION}: {}", line.replace('\n', " ")));
         if let Err(error) = written {
             log(&format!("marie: {ERROR_LOG}: {error}"));
+        }
+    }
+
+    /// The pictures and movies whose load failure [`report_load`] has written.
+    static REPORTED_LOADS: Mutex<std::collections::BTreeSet<String>> =
+        Mutex::new(std::collections::BTreeSet::new());
+
+    /// Reports that `key` failed to load, once per key a run: the engine asks again each frame it is drawn.
+    fn report_load(key: &str, error: &str) {
+        let first = REPORTED_LOADS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned());
+        if first {
+            report(&format!("load {key}: {error}"));
         }
     }
 
@@ -425,6 +441,7 @@ mod vita {
                 let slot = match decoded.and_then(|decoded| self.upload(&key, decoded)) {
                     Ok(slot) => slot,
                     Err(error) => {
+                        report_load(&key, &error);
                         self.residency.failed(&key);
                         Slot::Failed(error)
                     }
@@ -661,6 +678,7 @@ mod vita {
                     if opening.movie.is_active() && opening.awake_us <= FIRST_FRAME_US {
                         self.opening.insert(key, opening);
                     } else {
+                        report_load(&key, "no first frame");
                         self.residency.failed(&key);
                         self.slots
                             .insert(key, Slot::Failed("no first frame".to_owned()));
@@ -686,6 +704,7 @@ mod vita {
                         slot
                     })
                     .unwrap_or_else(|error| {
+                        report_load(&key, &error);
                         self.residency.failed(&key);
                         Slot::Failed(error)
                     });
@@ -1663,34 +1682,109 @@ mod vita {
         ("data3.dat", RotateKey::AMANTES_AMENTES, STEAM),
         ("data4.dat", RotateKey::ACTA_EST_FABULA, PATCH),
     ];
-    /// The converter's list of what it wrote under `install/`, a `sha256sum` line per file.
+    /// The converter's list of what it wrote under `install/`, a `<sha256>  <bytes>  <path>` line per file, written
+    /// last, so its presence means the conversion finished.
     const INSTALL_MANIFEST: &str = "install/manifest.sha256";
+    /// What the last full check of `install/` passed: a hash of the manifest and the archives' sizes.
+    const CHECK_STAMP: &str = "install-checked.txt";
+    /// The box for a short or missing file under `install/`. It names no path: one under `install/` means nothing
+    /// to a player and a long one overflows the box; the path goes to [`ERROR_LOG`].
+    const INCOMPLETE: &str = "The converted files in install are incomplete.\nRun the converter again and copy all of its output.";
+    /// Shown while a first check runs past [`CHECKING_AFTER_US`].
+    const CHECKING: &str = "Checking the converted files. This runs once after each copy.";
+    const CHECKING_AFTER_US: u64 = 1_000_000;
 
-    /// Checks the folder before the engine starts: every archive, the install's manifest and every file it lists.
-    /// The error is a message for the player: which file, where, and where it comes from.
-    fn check_folder() -> Result<(), String> {
+    /// A folder problem: the line for [`ERROR_LOG`] and the message box's text.
+    type Unfit = (String, String);
+
+    /// FNV-1a, 64-bit: names the manifest in [`CHECK_STAMP`].
+    fn fnv(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    fn black() -> gfx::DrawList {
+        gfx::DrawList {
+            passes: vec![gfx::Pass {
+                target: Target::Display,
+                clear: [0, 0, 0, 255],
+                quads: Vec::new(),
+            }],
+        }
+    }
+
+    /// Checks the folder before the engine starts: every archive, the install's manifest and every file it lists,
+    /// its size included.
+    ///
+    /// The per-file check runs when [`CHECK_STAMP`] does not match the manifest and the archives' sizes, and writes it
+    /// when every file passes; a failed check leaves no stamp. A check that runs past [`CHECKING_AFTER_US`] shows
+    /// [`CHECKING`] until it ends.
+    fn check_folder(renderer: &mut Renderer) -> Result<(), Unfit> {
         let dir = dir();
-        let missing = |file: &str, from: &str| format!("{file} is missing from {dir}.\n{from}");
+        let missing = |file: &str, from: &str| {
+            let message = format!("{file} is missing from {dir}.\n{from}");
+            (message.clone(), message)
+        };
+        let mut sizes = Vec::new();
         for (file, _, from) in ARCHIVES {
-            if fs::metadata(format!("{dir}/{file}")).is_err() {
-                return Err(missing(file, from));
-            }
+            let meta = fs::metadata(format!("{dir}/{file}")).map_err(|_| missing(file, from))?;
+            sizes.push(meta.len().to_string());
         }
         let started = process_time_us();
-        let manifest = fs::read_to_string(format!("{dir}/{INSTALL_MANIFEST}"))
+        let manifest = fs::read(format!("{dir}/{INSTALL_MANIFEST}"))
             .map_err(|_| missing(INSTALL_MANIFEST, CONVERTER))?;
-        let listed = manifest
-            .lines()
-            .filter_map(|line| line.split_once("  "))
-            .map(|(_, path)| path);
+        let stamp = format!("{:016x} {}\n", fnv(&manifest), sizes.join(" "));
+        let stamp_path = format!("{dir}/{CHECK_STAMP}");
+        if fs::read(&stamp_path).is_ok_and(|old| old == stamp.as_bytes()) {
+            log(&format!(
+                "marie: install check: stamp matches, {} us",
+                process_time_us() - started
+            ));
+            return Ok(());
+        }
+        drop(fs::remove_file(&stamp_path));
+        let incomplete = |problem: String| (problem, INCOMPLETE.to_owned());
+        let mut busy = None;
         let mut files = 0_usize;
-        for path in listed {
-            if fs::metadata(format!("{dir}/install/{path}")).is_err() {
-                return Err(format!(
-                    "{dir}/install is incomplete.\n{CONVERTER}\nMissing: {path}"
-                ));
+        for line in String::from_utf8_lossy(&manifest).lines() {
+            let (size, path) = line
+                .split_once("  ")
+                .and_then(|(_, rest)| rest.split_once("  "))
+                .and_then(|(size, path)| Some((size.parse::<u64>().ok()?, path)))
+                .ok_or_else(|| {
+                    incomplete(format!("{INSTALL_MANIFEST}: line {} unreadable", files + 1))
+                })?;
+            match fs::metadata(format!("{dir}/install/{path}")) {
+                Ok(meta) if meta.len() == size => {}
+                Ok(meta) => {
+                    return Err(incomplete(format!(
+                        "install/{path}: {} B, the manifest lists {size} B",
+                        meta.len()
+                    )));
+                }
+                Err(error) => return Err(incomplete(format!("install/{path}: {error}"))),
             }
             files += 1;
+            if files % 32 != 0 || process_time_us() - started < CHECKING_AFTER_US {
+                continue;
+            }
+            if busy.is_none() {
+                busy = Some(
+                    Message::busy(CHECKING)
+                        .map_err(|error| incomplete(format!("message box: {error:?}")))?,
+                );
+                renderer.set_dialog(true);
+            }
+            renderer
+                .submit(&black())
+                .map_err(|error| incomplete(format!("check frame: {error:?}")))?;
+        }
+        if busy.take().is_some() {
+            renderer.set_dialog(false);
+        }
+        if let Err(error) = fs::write(&stamp_path, stamp) {
+            report(&format!("{stamp_path}: {error}"));
         }
         log(&format!(
             "marie: install check: {files} files in {} us",
@@ -1717,13 +1811,7 @@ mod vita {
 
     /// Shows `text` in the system's message box over a black frame until the player closes it.
     fn tell(renderer: &mut Renderer, text: &str) {
-        let black = gfx::DrawList {
-            passes: vec![gfx::Pass {
-                target: Target::Display,
-                clear: [0, 0, 0, 255],
-                quads: Vec::new(),
-            }],
-        };
+        let black = black();
         let shown = Message::open(text)
             .map_err(|error| format!("{error:?}"))
             .and_then(|mut message| {
@@ -2598,9 +2686,11 @@ mod vita {
         site(c"renderer");
         let mut renderer = Renderer::new().map_err(|error| error.to_string())?;
         site(c"archive index");
-        let vfs = match check_folder().and_then(|()| mount_archives()) {
+        let vfs = match check_folder(&mut renderer)
+            .and_then(|()| mount_archives().map_err(|problem| (problem.clone(), problem)))
+        {
             Ok(vfs) => vfs,
-            Err(problem) => return Err(end_shown(&mut renderer, &problem, &problem)),
+            Err((problem, message)) => return Err(end_shown(&mut renderer, &problem, &message)),
         };
         let (mut loader, white, vfs) = new_loader(renderer, vfs)?;
         play(spool, memory, &mut loader, white, &vfs)
