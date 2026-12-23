@@ -868,6 +868,7 @@ const QUICK_SLOT: saves::slot::Slot = saves::slot::Slot {
 enum Prepared {
     File(FileScreen),
     Config(config_screen::ConfigScreen),
+    Backlog(Option<dialog::Dialog>),
 }
 
 /// What the menu's quick buttons and a shown choice leave for the next [`Engine::file_io`].
@@ -2709,9 +2710,14 @@ impl<'a> Engine<'a> {
         lines: &[Vec<[f32; 4]>],
         items: &[Vec<scene::text::BacklogItem>],
     ) {
-        self.backlog_screen = Some(backlog_screen::Open::Shown(Box::new(
-            backlog_screen::BacklogScreen::new(heights, lines, items, self.backlog_opening),
-        )));
+        let dialog = match self.prepared.take() {
+            Some(Prepared::Backlog(dialog)) => dialog,
+            _ => None,
+        };
+        let screen =
+            backlog_screen::BacklogScreen::new(heights, lines, items, self.backlog_opening)
+                .with_dialog(dialog);
+        self.backlog_screen = Some(backlog_screen::Open::Shown(Box::new(screen)));
         self.backlog_opening = backlog_screen::Opening::Later;
     }
 
@@ -3369,6 +3375,13 @@ impl<'a> Engine<'a> {
                 });
                 if let Prepared::Config(screen) = prepared {
                     let _ = screen.load(pictures);
+                }
+                return;
+            }
+            Some(menu::Command::Backlog) => {
+                let prepared = self.prepared.get_or_insert(Prepared::Backlog(None));
+                if let Prepared::Backlog(dialog) = prepared {
+                    backlog_screen::BacklogScreen::prepare(dialog, pictures);
                 }
                 return;
             }

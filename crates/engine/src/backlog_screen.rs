@@ -415,6 +415,23 @@ impl BacklogScreen {
         &self.drawn
     }
 
+    /// Readies the screen before it opens, one part a call: its SVG read and parsed into `dialog`, then its frame
+    /// asked for. Failures wait for [`BacklogScreen::draw`], which reports them.
+    pub fn prepare(dialog: &mut Option<Dialog>, pictures: &mut impl Pictures) {
+        if dialog.is_none() {
+            *dialog = Dialog::load(pictures, SVG).ok().flatten();
+            return;
+        }
+        let _ = pictures.screen_picture(FRAME);
+    }
+
+    /// Opens with the `dialog` [`BacklogScreen::prepare`] read.
+    #[must_use]
+    pub fn with_dialog(mut self, dialog: Option<Dialog>) -> Self {
+        self.dialog = dialog;
+        self
+    }
+
     /// The screen at `time`, in the PC's order (screens-15, f2505): black under all, Config's frame, the SVG's black
     /// sheet, panel, track, caption and close, the entries in view, then the knob; whole, as the open's and the close's
     /// crossfades are the engine's sweep. Nothing shows until every picture is in. Failures join `missing` once.
