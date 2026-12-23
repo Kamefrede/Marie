@@ -281,6 +281,8 @@ mod vita {
         key: String,
         dzi: String,
         blur: Option<f32>,
+        /// The texture bytes the copy takes, as its BC pack's tiles say.
+        bytes: usize,
     }
 
     /// Where a BC picture's exact copy comes from, and the BC textures it replaces, slot for slot.
@@ -816,6 +818,7 @@ mod vita {
                     key: key.clone(),
                     dzi: source.dzi.clone(),
                     blur: source.blur,
+                    bytes: source.bytes,
                 };
                 if self.exact_jobs.send(job).is_err() {
                     self.residency.exact_failed(&key);
@@ -874,6 +877,7 @@ mod vita {
                     .map_err(|error| error.to_string())?;
             }
             self.swap(&key, &textures)?;
+            log(&format!("marie: exact swap {key} at frame {}", self.frame));
             self.exact_shown.insert(key, textures);
             Ok(())
         }
@@ -1646,39 +1650,85 @@ mod vita {
 
     /// The DZI at `dzi`'s full-size tiles from `game.dat`, joined, blurred when `blur` asks, and cut as its BC pack is
     /// cut, into texture memory: slot for slot the texels the installer would write for an exact pack.
-    fn exact_picture(vfs: &Vfs<Archives>, dzi: &str, blur: Option<f32>) -> Result<Exact, String> {
+    fn exact_picture(
+        vfs: &Vfs<Archives>,
+        dzi: &str,
+        blur: Option<f32>,
+        bytes: usize,
+    ) -> Result<Exact, String> {
         let text = read(vfs, dzi)?;
         let parsed = Dzi::parse(&text).map_err(|error| format!("{dzi}: {error}"))?;
         let level = parsed
             .levels
             .first()
             .ok_or_else(|| format!("{dzi} has no levels"))?;
-        let mut picture = codec::tiles::Level {
-            width: parsed.width,
-            height: parsed.height,
-            rgba: vec![0; parsed.width as usize * parsed.height as usize * 4],
-        };
-        let mut tile = Vec::new();
-        for (cell, name) in (0..).zip(&level.tiles) {
-            let Some(name) = name else { continue };
-            let stem = format::dzi::tile_stem(dzi, name);
-            let size = decode_tile(vfs, &stem, &mut tile)?;
-            let at = [cell % level.cols, cell / level.cols].map(|at| at * DZI_PITCH);
-            blit(&mut picture, at, &tile, size);
-        }
-        if let Some(amount) = blur {
+        let mut memory = TextureMemory::new(bytes.max(16)).map_err(|error| error.to_string())?;
+        let tiles = if let Some(amount) = blur {
+            // The blur reads across tile edges, so a blurred picture is joined whole first.
+            let mut picture = codec::tiles::Level {
+                width: parsed.width,
+                height: parsed.height,
+                rgba: vec![0; parsed.width as usize * parsed.height as usize * 4],
+            };
+            let mut tile = Vec::new();
+            for (cell, name) in (0..).zip(&level.tiles) {
+                let Some(name) = name else { continue };
+                let stem = format::dzi::tile_stem(dzi, name);
+                let size = decode_tile(vfs, &stem, &mut tile)?;
+                let at = [cell % level.cols, cell / level.cols].map(|at| at * DZI_PITCH);
+                blit(&mut picture, at, &tile, size);
+            }
             codec::blur(&mut picture.rgba, picture.width as usize, amount);
-        }
-        let (texels, tiles) = codec::tiles::exact_tiles(&picture);
-        drop(picture);
-        let mut memory =
-            TextureMemory::new(texels.len().max(16)).map_err(|error| error.to_string())?;
-        memory.bytes()[..texels.len()].copy_from_slice(&texels);
+            let (texels, tiles) = codec::tiles::exact_tiles(&picture);
+            log(&format!(
+                "marie: exact {dzi}: blurred, joined, heap peak {} B",
+                heap_used()
+            ));
+            drop(picture);
+            memory
+                .bytes()
+                .get_mut(..texels.len())
+                .ok_or("the exact tiles do not fit their texture memory")?
+                .copy_from_slice(&texels);
+            tiles
+        } else {
+            let mut heap_peak = 0;
+            let cell = |n: usize| -> Result<Option<codec::tiles::Level>, String> {
+                let Some(Some(name)) = level.tiles.get(n) else {
+                    return Ok(None);
+                };
+                let stem = format::dzi::tile_stem(dzi, name);
+                let mut rgba = Vec::new();
+                let [width, height] = decode_tile(vfs, &stem, &mut rgba)?;
+                heap_peak = heap_peak.max(heap_used());
+                Ok(Some(codec::tiles::Level {
+                    width,
+                    height,
+                    rgba,
+                }))
+            };
+            let (tiles, held) = codec::tiles::exact_tiles_into(
+                parsed.width,
+                parsed.height,
+                level.cols,
+                cell,
+                memory.bytes(),
+            )?;
+            log(&format!(
+                "marie: exact {dzi}: {} tiles, {held} source tiles held at most, heap peak {heap_peak} B",
+                tiles.len()
+            ));
+            tiles
+        };
         let layouts = tiles
             .into_iter()
             .map(|(offset, width, height)| (offset, width, height, TexelFormat::A8B8G8R8Swizzled))
             .collect();
         Ok((memory, layouts))
+    }
+
+    fn heap_used() -> usize {
+        free_memory().map_or(0, |free| free.heap_used)
     }
 
     /// The tile file at `stem`, WebP or PNG, decoded into `rgba`. Returns its width and height.
@@ -2149,7 +2199,7 @@ mod vita {
                 }
                 while let Ok(job) = exact_receiver.recv() {
                     site(c"decode exact picture");
-                    let decoded = exact_picture(&vfs, &job.dzi, job.blur);
+                    let decoded = exact_picture(&vfs, &job.dzi, job.blur, job.bytes);
                     if exact_finished.send((job.key, decoded)).is_err() {
                         return;
                     }

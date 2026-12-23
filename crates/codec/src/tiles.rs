@@ -166,12 +166,15 @@ pub fn is_empty(level: &Level) -> bool {
         .all(|&alpha| alpha == 0)
 }
 
+/// An exact tile's offset in its texture memory and its level 0's width and height.
+pub type ExactTile = (usize, u32, u32);
+
 /// `picture`'s exact tiles as GXM samples them, one per slot of the picture's BC pack.
 ///
 /// Each tile of [`cut`] that is not [`is_empty`], in order: both levels as swizzled A8B8G8R8, each tile 16-byte
 /// aligned. Returns the bytes and each tile's offset and level-0 width and height.
 #[must_use]
-pub fn exact_tiles(picture: &Level) -> (Vec<u8>, Vec<(usize, u32, u32)>) {
+pub fn exact_tiles(picture: &Level) -> (Vec<u8>, Vec<ExactTile>) {
     let mut bytes = Vec::new();
     let mut layouts = Vec::new();
     for tile in cut(picture)
@@ -191,6 +194,128 @@ pub fn exact_tiles(picture: &Level) -> (Vec<u8>, Vec<(usize, u32, u32)>) {
         bytes.resize(bytes.len().next_multiple_of(16), 0);
     }
     (bytes, layouts)
+}
+
+/// A DZI source cell's side and pitch in texels.
+pub const SOURCE: u32 = 256;
+
+/// [`exact_tiles`] of a `width` x `height` picture straight from its DZI source cells, written into `out`, without
+/// joining the whole picture.
+///
+/// `cell(n)` decodes source cell `n` (row-major, `cols` per row, [`SOURCE`] texels apart; `None` is a cell with no
+/// file, which is transparent). Cells are decoded a row at a time as the tiles reach them and dropped once no later
+/// tile reads them, so at most two rows of cells are held. Returns each tile's offset in `out` and level-0 size, and
+/// the most cells held at once.
+///
+/// # Errors
+/// When a cell fails to decode, or the tiles do not fit `out`.
+pub fn exact_tiles_into(
+    width: u32,
+    height: u32,
+    cols: u32,
+    mut cell: impl FnMut(usize) -> Result<Option<Level>, String>,
+    out: &mut [u8],
+) -> Result<(Vec<ExactTile>, usize), String> {
+    let rows = height.div_ceil(SOURCE);
+    let mut cells: Vec<Option<Level>> = vec![None; (cols * rows) as usize];
+    let mut loaded_rows = 0..0;
+    let mut most_held = 0;
+    let mut layouts = Vec::new();
+    let mut at = 0;
+    for y in (0..height).step_by(CONTENT as usize) {
+        let first = y.saturating_sub(BORDER) / SOURCE;
+        let last = (y + TILE).min(height - 1) / SOURCE;
+        for row in loaded_rows.start..first.min(loaded_rows.end) {
+            for column in 0..cols {
+                cells[(row * cols + column) as usize] = None;
+            }
+        }
+        for row in first.max(loaded_rows.end)..=last {
+            for column in 0..cols {
+                let n = (row * cols + column) as usize;
+                cells[n] = cell(n)?;
+            }
+        }
+        loaded_rows = first..last + 1;
+        most_held = most_held.max(cells.iter().flatten().count());
+        let texel = |x: i64, y: i64| -> [u8; 4] {
+            let clamp =
+                |at: i64, side: u32| u32::try_from(at.clamp(0, i64::from(side) - 1)).unwrap_or(0);
+            let (x, y) = (clamp(x, width), clamp(y, height));
+            let Some(Some(source)) = cells.get((y / SOURCE * cols + x / SOURCE) as usize) else {
+                return [0; 4];
+            };
+            let (u, v) = (x % SOURCE, y % SOURCE);
+            if u >= source.width || v >= source.height {
+                return [0; 4];
+            }
+            let at = (v * source.width + u) as usize * 4;
+            [
+                source.rgba[at],
+                source.rgba[at + 1],
+                source.rgba[at + 2],
+                source.rgba[at + 3],
+            ]
+        };
+        let boxed = [(width / 2).max(1), (height / 2).max(1)];
+        let box_texel = |x: i64, y: i64| -> [u8; 4] {
+            let (x, y) = (
+                x.clamp(0, i64::from(boxed[0]) - 1),
+                y.clamp(0, i64::from(boxed[1]) - 1),
+            );
+            let corners = [
+                texel(2 * x, 2 * y),
+                texel(2 * x + 1, 2 * y),
+                texel(2 * x, 2 * y + 1),
+                texel(2 * x + 1, 2 * y + 1),
+            ];
+            std::array::from_fn(|channel| {
+                let sum: u32 = corners
+                    .iter()
+                    .map(|corner| u32::from(corner[channel]))
+                    .sum();
+                u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX)
+            })
+        };
+        for x in (0..width).step_by(CONTENT as usize) {
+            let shown = [(width - x).min(CONTENT), (height - y).min(CONTENT)];
+            let [tile_width, tile_height] =
+                shown.map(|side| (side + 2 * BORDER).next_power_of_two().max(8));
+            let origin = [
+                i64::from(x) - i64::from(BORDER),
+                i64::from(y) - i64::from(BORDER),
+            ];
+            let window =
+                |size: [u32; 2], origin: [i64; 2], sample: &dyn Fn(i64, i64) -> [u8; 4]| {
+                    let mut rgba = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
+                    for row in 0..size[1] {
+                        for column in 0..size[0] {
+                            rgba.extend(sample(
+                                origin[0] + i64::from(column),
+                                origin[1] + i64::from(row),
+                            ));
+                        }
+                    }
+                    rgba
+                };
+            let level0 = window([tile_width, tile_height], origin, &texel);
+            if level0.iter().skip(3).step_by(4).all(|&alpha| alpha == 0) {
+                continue;
+            }
+            let half = [tile_width / 2, tile_height / 2];
+            let level1 = window(half, origin.map(|at| at / 2), &box_texel);
+            layouts.push((at, tile_width, tile_height));
+            for (rgba, [columns, rows]) in [(level0, [tile_width, tile_height]), (level1, half)] {
+                let swizzled = swizzle_blocks(&rgba, 4, columns as usize, rows as usize);
+                out.get_mut(at..at + swizzled.len())
+                    .ok_or("the exact tiles do not fit their texture memory")?
+                    .copy_from_slice(&swizzled);
+                at += swizzled.len();
+            }
+            at = at.next_multiple_of(16);
+        }
+    }
+    Ok((layouts, most_held))
 }
 
 /// Lays out `columns` x `rows` blocks (or RGBA8 texels) of `block_bytes`, rows packed, swizzled as GXM reads them.
@@ -246,7 +371,69 @@ const fn swizzled_index(x: usize, y: usize, columns: usize, rows: usize) -> usiz
 
 #[cfg(test)]
 mod tests {
-    use super::{swizzle_blocks, unswizzle_blocks};
+    use super::{Level, SOURCE, exact_tiles, exact_tiles_into, swizzle_blocks, unswizzle_blocks};
+
+    #[test]
+    fn exact_tiles_from_source_cells_equal_the_joined_picture_s() {
+        for (width, height) in [(1280, 720), (517, 1031), (9, 3), (256, 512)] {
+            let texel = |x: u32, y: u32| -> [u8; 4] {
+                if x < SOURCE && y < SOURCE && width > 300 {
+                    return [0; 4];
+                }
+                let alpha = if x < 300 && y < 260 {
+                    0
+                } else {
+                    u8::try_from((x * 7 + y) % 256).unwrap_or(0)
+                };
+                let byte = |value: u32| u8::try_from(value % 256).unwrap_or(0);
+                [byte(x), byte(y), byte(x ^ y), alpha]
+            };
+            let rgba = (0..height)
+                .flat_map(|y| (0..width).flat_map(move |x| texel(x, y)))
+                .collect();
+            let picture = Level {
+                width,
+                height,
+                rgba,
+            };
+            let (expected, expected_layouts) = exact_tiles(&picture);
+
+            let cols = width.div_ceil(SOURCE);
+            let mut decoded = 0;
+            let cell = |n: usize| -> Result<Option<Level>, String> {
+                decoded += 1;
+                let n = u32::try_from(n).unwrap();
+                let (column, row) = (n % cols, n / cols);
+                let (x0, y0) = (column * SOURCE, row * SOURCE);
+                if (x0, y0) == (0, 0) && width > 300 {
+                    return Ok(None);
+                }
+                let size = [(width - x0).min(SOURCE), (height - y0).min(SOURCE)];
+                let rgba = (y0..y0 + size[1])
+                    .flat_map(|y| (x0..x0 + size[0]).flat_map(move |x| texel(x, y)))
+                    .collect();
+                Ok(Some(Level {
+                    width: size[0],
+                    height: size[1],
+                    rgba,
+                }))
+            };
+            let mut out = vec![0; expected.len()];
+            let (layouts, most_held) =
+                exact_tiles_into(width, height, cols, cell, &mut out).unwrap();
+            assert_eq!(layouts, expected_layouts, "{width}x{height}");
+            assert!(out == expected, "{width}x{height}: the texels differ");
+            assert!(
+                most_held <= 2 * cols as usize,
+                "{width}x{height}: {most_held} cells held"
+            );
+            assert_eq!(
+                decoded,
+                (cols * height.div_ceil(SOURCE)) as usize,
+                "each cell decodes once"
+            );
+        }
+    }
 
     #[test]
     fn swizzled_blocks_round_trip() {
