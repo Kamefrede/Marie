@@ -572,3 +572,25 @@ fn skip_ends_a_character_change_and_leave_at_once() {
     assert_eq!(cleared.passes.len(), 1, "no leave slot");
     assert_eq!(textures(&cleared), []);
 }
+
+/// Under skip a `<layer>` tween shows its end on the frame it starts, as the PC's page records do: pages-5's route,
+/// a 25 s fade at its end on the PC's next page (`r_1_1_d` 565.0), where ours ran it in time.
+#[test]
+fn skip_ends_a_layer_tween_at_once() {
+    let exec = exec(&[
+        "<layer id='1' src='p' position='50,0' opacity='0'>",
+        "<layer id='1' opacity='1' position='100,0' time='25000ms'>",
+    ]);
+    let mut played = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut ended = None;
+    for _ in 0..760 {
+        ended = Some(played.step(&mut Tags::default(), &mut Fixed).unwrap());
+    }
+    let ended = textures(&ended.unwrap());
+
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.skip.on = true;
+    let skipped = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(textures(&skipped), ended);
+    assert_eq!(ended[0].2, 1.0, "the fade's end");
+}

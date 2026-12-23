@@ -447,6 +447,22 @@ struct StoryChange {
 }
 
 impl Story {
+    /// Puts each of the layer's tweens, its leave and its picture change at their ends, as the PC's skip shows them:
+    /// pages-5's route, a 25 s `<layer opacity>` fade at its end on the PC's next page record (`r_1_1_d` 565.0, 0.3 s
+    /// after the tag) and a pan and fade the same (572.0), where ours ran them in time.
+    fn end_tweens(&mut self) {
+        let end = |tween: &mut Tween| *tween = Tween::constant(tween.to);
+        self.center
+            .iter_mut()
+            .chain(&mut self.position)
+            .chain([&mut self.scale, &mut self.rotate, &mut self.opacity])
+            .for_each(end);
+        self.leave.iter_mut().for_each(end);
+        if let Some(change) = &mut self.change {
+            end(&mut change.progress);
+        }
+    }
+
     /// A layer drawn as placed on the page, its centre and position both at page point `centre`.
     fn at(centre: [f32; 2]) -> Self {
         Self {
@@ -4652,6 +4668,7 @@ impl<'a> Engine<'a> {
                 chara.shown.opacity = Tween::constant(1.0);
             }
             self.exits.clear();
+            self.stories.values_mut().for_each(Story::end_tweens);
         }
         for chara in &mut self.charas {
             if chara.faded(time) {
