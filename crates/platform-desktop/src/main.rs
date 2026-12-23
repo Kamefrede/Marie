@@ -8,7 +8,8 @@
 //! `audio.wav` is the run's sound mix, one frame's 1/30 s per frame, and `audio.csv` where each sound starts in it.
 //! Pictures and sound read `data4` alone, or with `--pc <PC game dir>` that copy's `data1`-`data3` merged under it.
 //! A choice stops the run unless `--choices` answers it through [`Engine::answer`], as the player's pick does: `first`
-//! takes the first enabled option, a picks file its option indices in order. With `--choices`, a title waiting for a
+//! takes the first enabled option, a picks file the n-th enabled option of each choice in order, as the PC's cursor
+//! counts: it moves over the enabled options alone. With `--choices`, a title waiting for a
 //! press gets the player's confirm on New Game, so a sweep from first boot runs on past the prologue's title return.
 //! `--global <save>` loads a PC global save (`tools global-save`, or the PC's own) into the script's global variables;
 //! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
@@ -1771,12 +1772,14 @@ fn summarise(engine: &Engine<'_>, end: &str) {
 enum Choices {
     /// The first enabled option.
     First,
-    /// Option indices in order, from a picks file; past the last, a choice stops the run.
+    /// The n-th enabled option of each choice in order, from a picks file; past the last, a choice stops the run.
+    /// The PC's choice keeps only the enabled options in its cursor's list (`0x64ada0` drops a word with no enabled
+    /// bit), so Down n+1 times from no focus lands on the n-th enabled one (`0x652090`).
     Listed(std::vec::IntoIter<u32>),
 }
 
 impl Choices {
-    /// `first`, or a file of option indices separated by whitespace.
+    /// `first`, or a file of enabled-option counts separated by whitespace.
     fn parse(arg: &str) -> Result<Self, String> {
         if arg == "first" {
             return Ok(Self::First);
@@ -1792,10 +1795,22 @@ impl Choices {
         Ok(Self::Listed(picks.into_iter()))
     }
 
-    fn pick(&mut self, enabled: &[u32]) -> Option<u32> {
-        match self {
-            Self::First => enabled.first().copied(),
-            Self::Listed(picks) => picks.next(),
+    /// The option to answer the choice of `enabled` options with; an error when the pick is past the last of them.
+    fn pick(&mut self, enabled: &[u32]) -> Result<Option<u32>, String> {
+        let nth = match self {
+            Self::First => 0,
+            Self::Listed(picks) => match picks.next() {
+                Some(nth) => nth,
+                None => return Ok(None),
+            },
+        };
+        let option = usize::try_from(nth).ok().and_then(|nth| enabled.get(nth));
+        match option {
+            Some(&option) => Ok(Some(option)),
+            None => Err(format!(
+                "pick {nth}: the choice has {} enabled options",
+                enabled.len()
+            )),
         }
     }
 }
@@ -1848,7 +1863,11 @@ fn take_input(
         engine.input(Input::Confirm, writer)?;
     }
     if let Some(enabled) = engine.choice() {
-        match choices.and_then(|choices| choices.pick(enabled)) {
+        let picked = match choices {
+            Some(choices) => choices.pick(enabled)?,
+            None => None,
+        };
+        match picked {
             Some(picked) => engine.answer(picked, writer)?,
             None if options.play => {}
             None => return Ok(false),
@@ -2087,6 +2106,17 @@ fn cli(mut args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pick_counts_the_enabled_options_as_the_pcs_cursor_does() {
+        let enabled = [1, 3];
+        let mut picks = Choices::Listed(vec![1, 0, 2].into_iter());
+        assert_eq!(picks.pick(&enabled), Ok(Some(3)));
+        assert_eq!(picks.pick(&enabled), Ok(Some(1)));
+        assert!(picks.pick(&enabled).is_err());
+        assert_eq!(picks.pick(&enabled), Ok(None));
+        assert_eq!(Choices::First.pick(&enabled), Ok(Some(1)));
+    }
 
     #[test]
     fn a_text_line_gives_its_words_and_a_bare_one_none() {
