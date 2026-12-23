@@ -308,21 +308,30 @@ impl Pages {
 
     /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next: a
     /// page is recorded on the frame after its call, as the PC's record takes the next presented frame.
+    ///
+    /// A call made while the page still types waits for the frame that shows it `revealed`: the PC's script reaches
+    /// `_ms_page` and `_ms_pause` only once the reveal ends (all 111 first pages of game-1 job-2, typed without skip,
+    /// show every glyph, the last at alpha 0xfe or 0xff; main-35), where ours' script calls them at once.
     pub fn frame(
         &mut self,
         frame: u64,
         list: &DrawList,
+        revealed: bool,
         name: impl FnMut(&Quad) -> Option<trace::drawlist::Named>,
     ) -> Result<(), String> {
-        if let Some((_, key)) = self.calls.last() {
+        let called = if revealed {
+            std::mem::take(&mut self.calls)
+        } else {
+            Vec::new()
+        };
+        if let Some((_, key)) = called.last() {
             let hold = self.holds.get(key).copied().unwrap_or_default();
             let recorded = engine::frame_time(frame + 2);
             self.turn_at = Some((engine::frame_time(frame) + hold).max(recorded));
         }
-        if self.first_page.is_none() && self.calls.iter().any(|(call, _)| *call == "_ms_page") {
+        if self.first_page.is_none() && called.iter().any(|(call, _)| *call == "_ms_page") {
             self.first_page = Some(frame);
         }
-        let called = std::mem::take(&mut self.calls);
         let shown = std::mem::replace(&mut self.shown, called);
         if shown.is_empty() && !self.every_frame {
             return Ok(());
@@ -381,7 +390,9 @@ mod tests {
             if page {
                 pages.calls.push(("_ms_page", Key::default()));
             }
-            pages.frame(frame, &DrawList::default(), |_| None).unwrap();
+            pages
+                .frame(frame, &DrawList::default(), true, |_| None)
+                .unwrap();
             pages.steer(&mut skip, frame + 1);
             skip.held
         };
@@ -389,6 +400,36 @@ mod tests {
         assert!(!held_at(&mut pages, 30, true), "the first page");
         assert!(!held_at(&mut pages, 37, false), "267 ms after it");
         assert!(held_at(&mut pages, 38, false), "300 ms after it");
+        drop(pages);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// The PC's script calls `_ms_page` once the page has typed out: ours' call made while it types is recorded, and
+    /// starts the skip's clock, from the first frame that shows the whole page.
+    #[test]
+    fn a_page_called_while_it_types_is_recorded_once_it_shows_whole() {
+        let path = std::env::temp_dir().join(format!("marie-typing-{}.jsonl", std::process::id()));
+        let mut pages = Pages::new(&path, HashMap::new(), false, Some(300)).unwrap();
+        let mut skip = engine::Skip::default();
+        pages.calls.push(("_ms_page", Key::default()));
+        for frame in 30..38 {
+            pages
+                .frame(frame, &DrawList::default(), false, |_| None)
+                .unwrap();
+        }
+        assert_eq!(pages.count, 0, "not while it types");
+        pages
+            .frame(38, &DrawList::default(), true, |_| None)
+            .unwrap();
+        assert_eq!(pages.count, 0, "recorded on the frame after");
+        pages
+            .frame(39, &DrawList::default(), true, |_| None)
+            .unwrap();
+        assert_eq!(pages.count, 1);
+        pages.steer(&mut skip, 46);
+        assert!(!skip.held, "267 ms after the whole page");
+        pages.steer(&mut skip, 47);
+        assert!(skip.held, "300 ms after it");
         drop(pages);
         let _ = std::fs::remove_file(path);
     }
@@ -413,7 +454,9 @@ mod tests {
             for event in events {
                 trace::Sink::event(&mut sink, event);
             }
-            pages.frame(frame, &DrawList::default(), |_| None).unwrap();
+            pages
+                .frame(frame, &DrawList::default(), true, |_| None)
+                .unwrap();
         };
         let page = trace::Event::Call {
             name: "_ms_page",

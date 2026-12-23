@@ -1160,7 +1160,7 @@ fn run(
             None => Vec::new(),
         };
         text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
-        draw_or_record(pages.as_mut(), frame, &list, &text, &mut loader, white)?;
+        draw_or_record(pages.as_mut(), &engine, &list, &text, &mut loader, white)?;
         write_times(
             &mut frames,
             frame,
@@ -1229,20 +1229,22 @@ fn record_at(
     })
 }
 
-/// Writes the frame's list when it made a page call, under `--at-pages`, which draws nothing; draws it otherwise. Then
-/// frees what the frame before it held.
+/// Writes the list of the frame `engine` last drew when it made a page call (once it shows the page whole), under
+/// `--at-pages`, which draws nothing; draws it otherwise. Then frees what the frame before it held.
 fn draw_or_record(
     pages: Option<&mut drawlist::Pages>,
-    frame: u64,
+    engine: &Engine,
     list: &DrawList,
     text: &TextLog,
     loader: &mut Loader,
     white: TextureId,
 ) -> Result<(), String> {
+    let frame = engine.frame - 1;
     match pages {
         Some(pages) => {
             let glyphs = text.glyph_codes();
-            pages.frame(frame, list, |quad| {
+            let revealed = engine.reveal().progress >= 1.0;
+            pages.frame(frame, list, revealed, |quad| {
                 name_quad(quad, white, &loader.names, &glyphs)
             })?;
         }
