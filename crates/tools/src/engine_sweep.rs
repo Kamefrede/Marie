@@ -374,6 +374,8 @@ struct Outcome {
     peak_quads: usize,
     peak_layers: usize,
     longest_page: usize,
+    /// Text pages shown before the run ended: how long a PC run of the label takes.
+    pages: usize,
 }
 
 /// The engine as `marie --play --label <label>` starts it, with `g_ex` 1 and the skip's settings.
@@ -473,6 +475,7 @@ fn run_label(exec: &Exec, archives: &Archives, label: &str, picks: &[u32]) -> Ou
         late_layers: 0,
         peak_bytes: 0,
         peak_quads: 0,
+        pages: 0,
         peak_layers: 0,
         longest_page: 0,
     };
@@ -550,6 +553,7 @@ fn step_label(
         engine.file_io(&mut store, &mut pictures)?;
         engine.audio.clear();
         for (page, _, _) in engine.pages.drain(..) {
+            outcome.pages += 1;
             let units: usize = page
                 .iter()
                 .filter_map(|&index| exec.message_utf16(index))
@@ -974,15 +978,16 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
     let done = done
         .into_inner()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut runs = String::from("label\tpicks\tending\tframes\tcrossed into\n");
+    let mut runs = String::from("label\tpicks\tending\tframes\tcrossed into\tpages\n");
     for (name, label) in done.values() {
         for (picks, outcome) in &label.runs {
             let _ = writeln!(
                 runs,
-                "{name}\t{picks:?}\t{}\t{}\t{}",
+                "{name}\t{picks:?}\t{}\t{}\t{}\t{}",
                 outcome.ending.kind(),
                 outcome.frames,
-                outcome.crossed.as_deref().unwrap_or("-")
+                outcome.crossed.as_deref().unwrap_or("-"),
+                outcome.pages
             );
         }
     }
