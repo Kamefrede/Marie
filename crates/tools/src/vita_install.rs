@@ -77,9 +77,12 @@ fn show(progress: install::Progress) {
     }
 }
 
-pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Result<(), String> {
+/// Writes into `folder` the folder the player copies to the Vita: `game.dat`, and the packs and movies under `install/`.
+pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
     let vfs = install::mount(steam_dir, data4)?;
+    let out = &folder.join(install::INSTALL);
+    let game = install::game::Layout::of(vfs.index().iter())?;
     let encoder = Encoder {
         ffmpeg: "ffmpeg".into(),
         ffprobe: "ffprobe".into(),
@@ -106,16 +109,40 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
     if options.estimate {
         let packs = install::estimate(&vfs, &jobs, &[], out)?;
         let movies = install::estimate(&vfs, &[], &movie_paths, out)?;
-        println!("estimate: packs {packs} B, movies {movies} B");
+        let game_bytes = if game.is_written(folder) {
+            0
+        } else {
+            game.bytes()
+        };
+        println!(
+            "estimate: {} {game_bytes} B, packs {packs} B, movies {movies} B",
+            install::game::GAME
+        );
         return Ok(());
     }
     let started = Instant::now();
     let summary = if options.check {
         install::check(&vfs, &jobs, out, threads, show)
     } else {
-        install::begin(out)?;
-        let bytes = install::estimate(&vfs, &jobs, &movie_paths, out)?;
-        install::reserve(out, bytes)?;
+        install::begin(folder)?;
+        let game_bytes = if game.is_written(folder) {
+            0
+        } else {
+            game.bytes()
+        };
+        let bytes = install::estimate(&vfs, &jobs, &movie_paths, out)? + game_bytes;
+        install::reserve(folder, bytes)?;
+        let written = game.write(&vfs, folder, show)?;
+        println!(
+            "{}: {} B, {}",
+            install::game::GAME,
+            game.bytes(),
+            if written {
+                "written"
+            } else {
+                "kept as present"
+            }
+        );
         install::convert(&vfs, &jobs, out, threads, show)
     };
     println!(
@@ -143,7 +170,8 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
     }
     println!("{movies}");
     if !options.check {
-        install::write_manifest(&jobs, &movie_paths, out)?;
+        install::write_manifest(&jobs, &movie_paths, folder)?;
+        println!("{}", install::card_needs(folder)?);
     }
     Ok(())
 }
