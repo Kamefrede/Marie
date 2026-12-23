@@ -3,7 +3,8 @@
 //! It answers yes or no, and what an answer does is the caller's (research/screens.md, "The yes/no box from the
 //! title's End"). Its one-button kin, `mb_yes.svg`, is a notice: any click, Return or Escape closes it (research/screens.md,
 //! "The menu, drawn": the quick save's). Escape is assumed. The quick save's notice also closes itself, as the PC's
-//! `0x53d7c0` box does: its timer handler `0x53dc20` answers 6 once 2500 ms have run from the box's build.
+//! `0x53d7c0` box does: its timer handler `0x53dc20` answers 6 once 2500 ms have run from the quick save's command, not
+//! from the box's build (leftovers-15: run w3b's close lands 2500 ms after the command, 2054 ms after the box's svg).
 
 use scene::screen::Paint;
 use scene::text::{Caret, DISPLAY_SCALE, Label};
@@ -76,8 +77,8 @@ pub struct YesNo {
     notice: bool,
     /// `mb_input.svg`'s field, for the comment box.
     field: Option<Field>,
-    /// Whether the notice answers itself [`TIMEOUT`] after it opened.
-    timed: bool,
+    /// When the notice's timer started, for one that answers itself [`TIMEOUT`] later.
+    timed: Option<Micros>,
     /// The caller's question, drawn in the file's `message` richtext.
     prompt: String,
     dialog: Option<Dialog>,
@@ -116,11 +117,11 @@ impl YesNo {
         Self::of(prompt, true)
     }
 
-    /// A notice that also closes itself, silently, [`TIMEOUT`] after it opened.
+    /// A notice that also closes itself, silently, [`TIMEOUT`] after `from`, however long its pictures took.
     #[must_use]
-    pub fn timed_notice(prompt: String) -> Self {
+    pub fn timed_notice(prompt: String, from: Micros) -> Self {
         Self {
-            timed: true,
+            timed: Some(from),
             ..Self::of(prompt, true)
         }
     }
@@ -143,7 +144,7 @@ impl YesNo {
         Self {
             notice,
             field: None,
-            timed: false,
+            timed: None,
             prompt,
             labels: Vec::new(),
             dialog: None,
@@ -200,11 +201,11 @@ impl YesNo {
     }
 
     /// Answers a timed notice once its time has run; the PC's timer close plays no sound.
-    pub fn tick(&mut self, time: Micros) {
-        let Some(opened) = self.opened.filter(|_| self.timed) else {
+    pub const fn tick(&mut self, time: Micros) {
+        let Some(from) = self.timed else {
             return;
         };
-        if self.answer.is_none() && time >= opened + TIMEOUT {
+        if self.opened.is_some() && self.answer.is_none() && time >= from + TIMEOUT {
             self.answer = Some((Answer::Yes, time));
         }
     }
@@ -574,13 +575,17 @@ mod tests {
         }
     }
 
-    /// The quick save's notice answers itself 2500 ms after it opened, silently; a plain notice waits for a press.
+    /// The quick save's notice answers itself 2500 ms after the command, silently, though its pictures came later (run
+    /// w3b: the PC's close came 2054 ms after its svg); a plain notice waits for a press.
     #[test]
-    fn a_timed_notice_closes_itself_after_2500_ms() {
-        let mut timed = YesNo::timed_notice("prompt".to_owned());
+    fn a_timed_notice_closes_itself_2500_ms_after_the_command() {
+        let late = 400_000;
+        let mut timed = YesNo::timed_notice("prompt".to_owned(), 0);
         let mut plain = YesNo::notice("prompt".to_owned());
         for notice in [&mut timed, &mut plain] {
-            notice.draw(0, 0, &mut NoticeSvg, &mut Vec::new());
+            notice.tick(TIMEOUT);
+            assert_eq!(notice.answer(), None, "not before it is drawn");
+            notice.draw(0, late, &mut NoticeSvg, &mut Vec::new());
             notice.tick(TIMEOUT - 1);
             assert_eq!(notice.answer(), None);
             notice.tick(TIMEOUT);

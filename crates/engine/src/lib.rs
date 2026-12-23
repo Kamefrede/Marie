@@ -959,7 +959,8 @@ enum Prepared {
 /// What the menu's quick buttons and a shown choice leave for the next [`Engine::file_io`].
 #[derive(Debug)]
 enum Quick {
-    Save,
+    /// The menu's button, and when it was pressed: the notice's timer runs from it.
+    Save(Micros),
     /// The menu's button: ask before loading.
     Ask,
     /// The question's Yes, and when its black started: the slot loads once the black is whole, as the Load screen's
@@ -3514,7 +3515,7 @@ impl<'a> Engine<'a> {
             Some(menu::Command::Backlog) => {
                 self.backlog_screen = Some(backlog_screen::Open::Wanted);
             }
-            Some(menu::Command::QSave) => self.quick = Some(Quick::Save),
+            Some(menu::Command::QSave) => self.quick = Some(Quick::Save(time)),
             Some(menu::Command::QLoad) => self.quick = Some(Quick::Ask),
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
             // is assumed, as `0x662600` is unread.
@@ -3540,7 +3541,7 @@ impl<'a> Engine<'a> {
 
     /// The menu's quick save: the slot, the system file, then a notice with one button, as the PC's run 1 did
     /// (research/screens.md, "The menu, drawn"). A failed write joins `missing` and opens no notice.
-    fn quick_save(&mut self, store: &mut impl saves::slot::Store) {
+    fn quick_save(&mut self, store: &mut impl saves::slot::Store, pressed: Micros) {
         if let Err(error) = self.save_slot(store, QUICK_SLOT, String::new()) {
             self.run
                 .missing
@@ -3553,7 +3554,7 @@ impl<'a> Engine<'a> {
                 .push((self.frame, format!("system file: {error}")));
         }
         let prompt = self.prompt(translation::QUICK_SAVED);
-        self.yes_no = Some(YesNo::timed_notice(prompt));
+        self.yes_no = Some(YesNo::timed_notice(prompt, pressed));
         self.asking = Ask::Notice;
     }
 
@@ -3782,8 +3783,8 @@ impl<'a> Engine<'a> {
         // A save waits for the thumbnail the platform is still making rather than store an older one.
         let thumbnail_due = store.thumbnail_due();
         match self.quick.take() {
-            Some(Quick::Save) if thumbnail_due => self.quick = Some(Quick::Save),
-            Some(Quick::Save) => self.quick_save(store),
+            save @ Some(Quick::Save(_)) if thumbnail_due => self.quick = save,
+            Some(Quick::Save(pressed)) => self.quick_save(store, pressed),
             Some(Quick::Ask) => self.ask_quick_load(store),
             Some(Quick::Load(slot, at))
                 if frame_time(self.frame) >= at + file_screen::LOAD_BLACK =>
