@@ -132,5 +132,21 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
   `position='400,300' zoom='1'` is the identity view.
 - The `<cg>` macro resets the camera with `<layercamera zoom='1' rotate='0' position='400 300 -300'>` (21 times in
   one trace of `re_10_10_l`).
+- Under skip (moving-2, static, read twice; two PC runs, open). Two clocks meet a `<layercamera>`:
+  - The animators' clock `0x7e56fc` (`0x50ee10`, read by `0x6568d0` through `0x657330`). The frame loop `0x53e200`
+    calls `0x50ef10` once a pass: clock += wall ms since the last pass times 1, times 2 while the skip check `0x5096f0`
+    holds, times 4 when `SkipSpeedHigh` (`0x629700`, `[0x88c01c]`) is on too; nothing moves it while `[0x7e56f8]` is set.
+    The animator itself holds no skip check.
+  - The script tween system. A `<layercamera>` with `time` also builds a tween (`tween_build`, easeOutExpo, the tag's
+    length) on one target per run (`0x412b3b0` in l-005, `0x412e130` in l-061). The update `0x642150` sets its now to
+    the tween's end while `0x5096f0` holds, so every script tween ends at once under skip.
+  - PC runs: `ka_13_13_l` 31177.0 (l-005): the zoom 5 -> 1 tags of 300 ms log on frame 3159; the page's record is frame
+    3160, about 16 ms on, and shows zoom 1. `r_3_3_u` 4549.0 (l-061): the 5000 ms zoom's tags log 3,434 ms after the
+    page; the picture `8cd230` then narrows 3200 -> 3069 (406 ms), 2744 (748), 2328 (2,040), 1550 (2,096), 1310 (2,728)
+    and 1280 px (2,985 ms, wall time of the records). Pages turn 2 to 3 PC frames apart in both, frames 16 ms to 3 s long.
+  - So the 300 ms zoom ends within a frame and the 5000 ms one runs about 2.5 to 3 s of wall time, both under the
+    skip's page pace. Neither clock above gives both: the animator at x2 needs 150 ms for the first, the tween's skip
+    end gives 0 ms for the second. Unread: what the tween's target is, which value the camera draws, and whether
+    `0x5096f0` held on l-061's frames 2465-2481 (the proxy's `watch` event logs its inputs).
 - A bare `<layer time>` is seconds on the PC (trace of `re_10_10_l`, frame 967: `time='60'` moves the layer on a
   straight line at 0.2959 of its path after 18.32 s, a 60 s tween). These animators never reach `tween_build`.
