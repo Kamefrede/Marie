@@ -416,18 +416,19 @@ pub fn layout(
         let mut ends: Vec<Vec<usize>> = vec![Vec::new(); readings.len()];
         for (number, line) in lines.iter().enumerate() {
             let line_tokens = &tokens[line.clone()];
-            let trailing: i32 = line_tokens
-                .iter()
-                .rev()
-                .take_while(|token| is_space(token))
-                .map(token_width)
-                .sum();
-            let natural: i32 = line_tokens.iter().map(token_width).sum::<i32>() - trailing;
+            let trailing_from = line_tokens.len()
+                - line_tokens
+                    .iter()
+                    .rev()
+                    .take_while(|token| is_space(token))
+                    .count();
+            let natural: i32 = line_tokens[..trailing_from].iter().map(token_width).sum();
             let (indent, gap) =
                 align.line_spacing(number == last, frame.wrap - natural, line_tokens.len());
             let mut line_glyphs = Vec::new();
             let mut x = frame.left + indent;
-            for token in line_tokens {
+            for (token_number, token) in line_tokens.iter().enumerate() {
+                let in_trailing = token_number >= trailing_from;
                 for index in token.clone() {
                     let code = codes[index];
                     let right = x + width(code, false);
@@ -440,7 +441,9 @@ pub fn layout(
                     if let Some(group) = groups[index] {
                         match spans[group].last_mut() {
                             Some(span) if span.0 == number => {
-                                span.2 = right;
+                                if !in_trailing {
+                                    span.2 = right;
+                                }
                                 if let Some(end) = ends[group].last_mut() {
                                     *end = line_glyphs.len();
                                 }
@@ -2500,18 +2503,33 @@ mod tests {
             ..RUBY_FRAME
         };
         let placed = layout(&ruby("aa bb", "rr ss"), frame, Align::TOP, ruby_width);
-        // Line 1 "aa " spans 0..35 (slack 5 after "aa"), line 2 "bb" 0..20: shares 35/55 and 20/55. "rr" and " "
-        // (12 of 20) stay on line 1, spread by 11.5 (" " at trunc(13 + 11.5)); "ss" goes to line 2, spread by 12.
+        // Line 1 "aa " spans 0..20 (its trailing space adds nothing), line 2 "bb" 0..20: shares 20/40 each. "rr" (8 of
+        // 20) stays on line 1, spread by 12; " " and "ss" go to line 2, spread by 4 (" " at trunc(0 + 2)).
         assert_eq!(
             readings(&placed),
             [
-                ('r', [5, 0, 9, 10]),
-                ('r', [9, 0, 13, 10]),
-                (' ', [24, 0, 28, 10]),
-                ('s', [6, 30, 10, 40]),
+                ('r', [6, 0, 10, 10]),
+                ('r', [10, 0, 14, 10]),
+                (' ', [2, 30, 6, 40]),
                 ('s', [10, 30, 14, 40]),
+                ('s', [14, 30, 18, 40]),
             ]
         );
+    }
+
+    /// A base whose last character is the space a line breaks at spreads its reading over the base without that space,
+    /// as the PC drew `ma_12_13_f` 29374 (leftovers-24 r1: its 23 reading glyphs equal ours only so).
+    #[test]
+    fn a_line_ends_trailing_space_adds_no_room_to_a_reading() {
+        let frame = Frame {
+            wrap: 25,
+            ..RUBY_FRAME
+        };
+        let mut items = ruby("aa ", "r");
+        items.extend(chars("bb"));
+        let placed = layout(&items, frame, Align::TOP, ruby_width);
+        // Base "aa" 0..20: a gap of 16, half of it before the reading.
+        assert_eq!(readings(&placed), [('r', [8, 0, 12, 10])]);
     }
 
     /// A reading is measured and drawn at half the page's text size; the base keeps the page's.
