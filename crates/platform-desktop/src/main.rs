@@ -1156,7 +1156,8 @@ fn run(
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
         let movie = loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
-        engine.sounding = sound.frame(frame, movie, std::mem::take(&mut engine.audio))?;
+        let audio = std::mem::take(&mut engine.audio);
+        engine.sounding = sound.frame(frame, movie, audio, sound::WAV_FRAME)?;
         text.pages(&exec, &mut engine.pages)?;
         let texts = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         let at_lists = match &mut recorder {
@@ -1957,8 +1958,6 @@ const USAGE: &str = "usage: marie --window [--saves <dir>] [--packs <install dir
 
 #[derive(Default)]
 struct Options {
-    /// `--window`: play in a window.
-    window: bool,
     /// `--saves`: the folder the window's saves go to.
     saves: Option<PathBuf>,
     global: Option<PathBuf>,
@@ -2146,10 +2145,11 @@ fn cli(all: &[String]) -> Result<(), String> {
     let mut pc = None;
     let mut choices = None;
     let mut options = Options::default();
+    let mut window = false;
     loop {
         match args {
             [flag, rest @ ..] if flag == "--window" => {
-                options.window = true;
+                window = true;
                 args = rest;
             }
             [flag, dir, rest @ ..] if flag == "--saves" => {
@@ -2243,7 +2243,7 @@ fn cli(all: &[String]) -> Result<(), String> {
             _ => break,
         }
     }
-    if options.window {
+    if window {
         refuse_headless(&all[..all.len() - args.len()])?;
         let [game] = args else {
             return Err(USAGE.to_owned());

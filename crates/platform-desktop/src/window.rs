@@ -1,8 +1,10 @@
 //! `marie --window <game dir>`: the game in a window, played with the PC's keys, mouse and wheel (research/controls.md).
 //! A frame goes as the Vita's does: the engine's clock paces it on real time, what the player did since the last goes to
-//! [`Engine::input`], and a late frame steps without being drawn. The mix has no output yet: nothing sounds.
+//! [`Engine::input`], and a late frame steps without being drawn. The mix sounds
+//! through [`Output`].
 
 mod keys;
+mod output;
 mod saves_dir;
 
 use std::path::{Path, PathBuf};
@@ -20,6 +22,8 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::pump_events::{EventLoopExtPumpEvents as _, PumpStatus};
 use winit::window::{Window, WindowId};
+
+use output::Output;
 
 use crate::{
     GLYPHS_AHEAD, Loader, Options, TextLog, archives, capture_and_file_io, load_system, read,
@@ -64,6 +68,17 @@ impl trace::Sink for Silent {
     fn event(&mut self, _: &trace::Event<'_>) {}
 }
 
+fn open_window() -> Result<(EventLoop<()>, Host, Arc<Window>), String> {
+    let mut event_loop = EventLoop::new().map_err(|error| format!("no display: {error}"))?;
+    let mut host = Host::default();
+    loop {
+        event_loop.pump_app_events(Some(Duration::from_millis(10)), &mut host);
+        if let Some(window) = host.window.clone() {
+            return Ok((event_loop, host, window?));
+        }
+    }
+}
+
 /// Plays the game in `game`, the folder with its `data1.dat` to `data4.dat`, until it ends or the window closes.
 pub fn run(
     game: &Path,
@@ -76,14 +91,7 @@ pub fn run(
     let exec =
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
 
-    let mut event_loop = EventLoop::new().map_err(|error| format!("no display: {error}"))?;
-    let mut host = Host::default();
-    let window = loop {
-        event_loop.pump_app_events(Some(Duration::from_millis(10)), &mut host);
-        if let Some(window) = host.window.clone() {
-            break window?;
-        }
-    };
+    let (mut event_loop, mut host, window) = open_window()?;
     let size: [u32; 2] = window.inner_size().into();
     let (mut renderer, mut surface) = render_wgpu::Renderer::windowed(
         Grid::Display,
@@ -96,7 +104,12 @@ pub fn run(
     let mut text = TextLog::new(&vfs, Box::new(std::io::sink()), &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
     loader.waits = false;
-    let mut sound = sound::Sound::start(std::io::sink(), std::io::sink(), Arc::clone(&vfs))?;
+    let mut sound = sound::Sound::start(
+        output::RATE,
+        std::io::sink(),
+        std::io::sink(),
+        Arc::clone(&vfs),
+    )?;
     println!("saves in {}", saves.display());
     let mut store = saves::dir::Dir::new(saves);
     let mut engine = start(&exec, white, options, &mut loader)?;
@@ -106,6 +119,7 @@ pub fn run(
         std::thread::sleep(Duration::from_millis(1));
     }
 
+    let mut output = Output::open();
     let mut player = Player::default();
     let launched = Instant::now();
     let now = || u64::try_from(launched.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -152,7 +166,9 @@ pub fn run(
         engine.file_io(&mut store, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let movie = loader.play_movies(engine.scene.movie_clocks(time))?;
-        engine.sounding = sound.frame(frame, movie, std::mem::take(&mut engine.audio))?;
+        let audio = std::mem::take(&mut engine.audio);
+        engine.sounding = sound.frame(frame, movie, audio, output.wants())?;
+        output.push(sound.mix());
         text.pages(&exec, &mut engine.pages)?;
         text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
@@ -280,15 +296,17 @@ impl Player {
             MouseScrollDelta::PixelDelta(travel) => travel.y / NOTCH_PIXELS,
         };
         let mut inputs = Vec::new();
-        while self.notches.abs() >= 1.0 {
-            inputs.push(if self.notches > 0.0 {
-                Input::ScrollUp
+        loop {
+            if self.notches >= 1.0 {
+                inputs.push(Input::ScrollUp);
+                self.notches -= 1.0;
+            } else if self.notches <= -1.0 {
+                inputs.push(Input::ScrollDown);
+                self.notches += 1.0;
             } else {
-                Input::ScrollDown
-            });
-            self.notches -= self.notches.signum();
+                return inputs;
+            }
         }
-        inputs
     }
 
     /// Ctrl skips while it is held, and Shift with it passes unread text and ends a movie. The engine leaves a skip on

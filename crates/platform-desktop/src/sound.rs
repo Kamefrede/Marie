@@ -16,9 +16,10 @@ use res::{Source as _, Vfs};
 
 use crate::archives::Archives;
 
-/// The mix rate. All SE files and all but 17 BGM and voice files are 44.1 kHz; the rest are resampled to it.
-const RATE: u32 = 44_100;
-const FRAMES_PER_FRAME: usize = RATE as usize / 30;
+/// `audio.wav`'s rate. All SE files and all but 17 BGM and voice files are 44.1 kHz; the rest are resampled to it.
+const WAV_RATE: u32 = 44_100;
+/// One engine frame's sample frames in `audio.wav`.
+pub const WAV_FRAME: usize = WAV_RATE as usize / 30;
 /// BGM is read in chunks of this size, a new one whenever its decoder runs out of whole pages.
 const BGM_CHUNK: u64 = 64 * 1024;
 
@@ -46,6 +47,8 @@ struct Pending {
 }
 
 pub struct Sound<W> {
+    /// The mix rate, which every file is resampled to.
+    rate: u32,
     vfs: Arc<Vfs<Archives>>,
     feeder: Feeder,
     mixer: Mixer,
@@ -76,7 +79,7 @@ impl Sound<BufWriter<File>> {
         let events = BufWriter::new(
             File::create(&csv_path).map_err(|error| format!("{}: {error}", csv_path.display()))?,
         );
-        Self::start(wav, events, vfs)
+        Self::start(WAV_RATE, wav, events, vfs)
     }
 
     /// Finishes the WAV header and prints the run's sound summary.
@@ -94,7 +97,7 @@ impl Sound<BufWriter<File>> {
             println!("sound missing: {path}");
         }
         println!(
-            "audio.wav: {} frames at {RATE} Hz, {} underrun frames, {} sound files missing",
+            "audio.wav: {} frames at {WAV_RATE} Hz, {} underrun frames, {} sound files missing",
             self.frames,
             self.feeder.underruns(),
             self.missing.len()
@@ -104,22 +107,28 @@ impl Sound<BufWriter<File>> {
 }
 
 impl<W: std::io::Write> Sound<W> {
-    /// Sound mixed into `wav`, its header written already, with `audio.csv`'s lines in `events`.
-    pub fn start(wav: W, mut events: W, vfs: Arc<Vfs<Archives>>) -> Result<Self, String> {
+    /// Sound mixed at `rate` into `wav`, its header written already, with `audio.csv`'s lines in `events`.
+    pub fn start(
+        rate: u32,
+        wav: W,
+        mut events: W,
+        vfs: Arc<Vfs<Archives>>,
+    ) -> Result<Self, String> {
         writeln!(
             events,
             "frame,wav_frame,channel,path,volume,fade_frames,decoded_frames"
         )
         .map_err(|error| error.to_string())?;
         let keys = SystemSe::ALL.map(SystemSe::key);
-        let (clips, missing) = audio::system_se::load(&keys, RATE, |path| {
+        let (clips, missing) = audio::system_se::load(&keys, rate, |path| {
             let entry = vfs
                 .lookup(path)
                 .ok_or_else(|| format!("{path} is not mounted"))?;
             whole(&vfs, entry)
         });
-        let (feeder, mixer) = audio::mixer(RATE, clips, audio::Volumes::PC);
+        let (feeder, mixer) = audio::mixer(rate, clips, audio::Volumes::PC);
         Ok(Self {
+            rate,
             vfs,
             feeder,
             mixer,
@@ -129,21 +138,22 @@ impl<W: std::io::Write> Sound<W> {
             wav,
             events,
             frames: 0,
-            grain: vec![0; FRAMES_PER_FRAME * 2],
+            grain: Vec::new(),
             missing,
             movie: None,
             preview: None,
         })
     }
 
-    /// Applies `commands` and sounds `movie`, the movie shown ([`Self::movie`]), then mixes one frame of output into
-    /// the WAV. Returns which channels still sound, for the next step: the mixer runs one frame per engine frame, so
-    /// the answer is the same on every run.
+    /// Applies `commands` and sounds `movie`, the movie shown ([`Self::movie`]), then mixes `mixed` sample frames into
+    /// the WAV. Returns which channels still sound, for the next step: with [`WAV_FRAME`] every frame, the answer is the
+    /// same on every run.
     pub fn frame(
         &mut self,
         frame: u64,
         movie: Option<(String, u64)>,
         commands: Vec<Audio>,
+        mixed: usize,
     ) -> Result<engine::Sounding, String> {
         self.movie(frame, movie)?;
         for command in commands {
@@ -161,9 +171,10 @@ impl<W: std::io::Write> Sound<W> {
             }
             self.apply(frame, command)?;
         }
-        feed_music(&self.vfs, &mut self.feeder, &mut self.bgm)?;
-        feed_music(&self.vfs, &mut self.feeder, &mut self.fading)?;
+        feed_music(self.rate, &self.vfs, &mut self.feeder, &mut self.bgm)?;
+        feed_music(self.rate, &self.vfs, &mut self.feeder, &mut self.fading)?;
         self.feed_pending()?;
+        self.grain.resize(mixed * 2, 0);
         self.mixer.mix(&mut self.grain);
         let bytes: Vec<u8> = self
             .grain
@@ -173,11 +184,16 @@ impl<W: std::io::Write> Sound<W> {
         self.wav
             .write_all(&bytes)
             .map_err(|error| error.to_string())?;
-        self.frames += FRAMES_PER_FRAME as u64;
+        self.frames += mixed as u64;
         Ok(engine::Sounding {
             voice: self.feeder.sounds(Channel::Voice),
             music: self.feeder.sounds(Channel::Bgm),
         })
+    }
+
+    /// The last [`Self::frame`]'s mix, interleaved stereo.
+    pub fn mix(&self) -> &[i16] {
+        &self.grain
     }
 
     /// Sounds `shown` (a movie's file and its clock this frame) on the movie lane: the movie's own Vorbis track from
@@ -218,7 +234,7 @@ impl<W: std::io::Write> Sound<W> {
         };
         let file = whole(&self.vfs, entry)?;
         let mut pcm = Vec::new();
-        let format = match codec::decode_vorbis(&file, RATE, |samples| {
+        let format = match codec::decode_vorbis(&file, self.rate, |samples| {
             pcm.extend_from_slice(samples);
         }) {
             Ok(format) => format,
@@ -226,7 +242,7 @@ impl<W: std::io::Write> Sound<W> {
             Err(error) => return Err(format!("{path}: {error}")),
         };
         let width = usize::from(format.channels);
-        let skipped = usize::try_from(clock * u64::from(RATE) / 1_000_000)
+        let skipped = usize::try_from(clock * u64::from(self.rate) / 1_000_000)
             .map_err(|error| error.to_string())?
             * width;
         if skipped >= pcm.len() {
@@ -275,7 +291,7 @@ impl<W: std::io::Write> Sound<W> {
         if command == Audio::PreviewStop {
             self.preview = None;
         }
-        if let Some((channel, fade)) = command.stop(RATE) {
+        if let Some((channel, fade)) = command.stop(self.rate) {
             return self.stop(frame, channel, fade);
         }
         let (looping, rises) = (command.loops(), command.rises());
@@ -326,7 +342,7 @@ impl<W: std::io::Write> Sound<W> {
                 Channel::Se,
                 Some(format!("data/se/{src}.ogg")),
                 Some(volume),
-                audio::millis_frames(rise_ms, RATE),
+                audio::millis_frames(rise_ms, self.rate),
             ),
             // A voice plays at full volume after a key wait's cut faded the channel to 0.
             Audio::Voice { name, volumes } => {
@@ -345,9 +361,9 @@ impl<W: std::io::Write> Sound<W> {
                 src.map(|src| format!("data/bgm/{src}.ogg")),
                 volume,
                 if rise_ms > 0 {
-                    audio::millis_frames(rise_ms, RATE)
+                    audio::millis_frames(rise_ms, self.rate)
                 } else {
-                    audio::fade_frames(fade, RATE)
+                    audio::fade_frames(fade, self.rate)
                 },
             ),
         };
@@ -413,14 +429,15 @@ impl<W: std::io::Write> Sound<W> {
             self.feeder.start(Channel::Bgm);
             self.bgm = Some(Bgm {
                 entry,
-                track: Streamed::new(Channel::Bgm, u64::from(entry.size), looping, RATE),
+                track: Streamed::new(Channel::Bgm, u64::from(entry.size), looping, self.rate),
             });
             return Ok(0);
         }
         let file = whole(&self.vfs, entry)?;
         let mut pcm = Vec::new();
-        let format = codec::decode_vorbis(&file, RATE, |samples| pcm.extend_from_slice(samples))
-            .map_err(|error| format!("{path}: {error}"))?;
+        let format =
+            codec::decode_vorbis(&file, self.rate, |samples| pcm.extend_from_slice(samples))
+                .map_err(|error| format!("{path}: {error}"))?;
         self.feeder.start(channel);
         let decoded = pcm.len() / usize::from(format.channels);
         self.pending.retain(|pending| pending.channel != channel);
@@ -440,7 +457,7 @@ impl<W: std::io::Write> Sound<W> {
         let set_aside = cut_ms > 0
             && self
                 .feeder
-                .set_effect_aside(audio::millis_frames(cut_ms, RATE));
+                .set_effect_aside(audio::millis_frames(cut_ms, self.rate));
         if set_aside {
             self.set_pending_aside(Channel::Se, Channel::FadingSe);
         }
@@ -487,6 +504,7 @@ fn feed(feeder: &mut Feeder, pending: &mut Pending) -> Result<(), String> {
 /// Keeps the track in `slot` a second ahead of the mixer, a [`BGM_CHUNK`] read whenever its decoder runs out of whole
 /// pages; the slot empties when the track ends.
 fn feed_music(
+    rate: u32,
     vfs: &Vfs<Archives>,
     feeder: &mut Feeder,
     slot: &mut Option<Bgm>,
@@ -495,7 +513,7 @@ fn feed_music(
         return Ok(());
     };
     let entry = bgm.entry;
-    let fed = bgm.track.feed(feeder, RATE as usize, |offset| {
+    let fed = bgm.track.feed(feeder, rate as usize, |offset| {
         let len = BGM_CHUNK.min(entry.read_len() - offset);
         let chunk = vfs.read(
             entry,
@@ -528,7 +546,7 @@ fn whole(vfs: &Vfs<Archives>, entry: Entry) -> Result<Vec<u8>, String> {
     Ok(file)
 }
 
-/// A 44-byte WAV header for 16-bit stereo PCM at [`RATE`].
+/// A 44-byte WAV header for 16-bit stereo PCM at [`WAV_RATE`].
 fn wav_header(data_bytes: u32) -> [u8; 44] {
     let mut header = [0; 44];
     header[0..4].copy_from_slice(b"RIFF");
@@ -537,8 +555,8 @@ fn wav_header(data_bytes: u32) -> [u8; 44] {
     header[16..20].copy_from_slice(&16_u32.to_le_bytes());
     header[20..22].copy_from_slice(&1_u16.to_le_bytes());
     header[22..24].copy_from_slice(&2_u16.to_le_bytes());
-    header[24..28].copy_from_slice(&RATE.to_le_bytes());
-    header[28..32].copy_from_slice(&(RATE * 4).to_le_bytes());
+    header[24..28].copy_from_slice(&WAV_RATE.to_le_bytes());
+    header[28..32].copy_from_slice(&(WAV_RATE * 4).to_le_bytes());
     header[32..34].copy_from_slice(&4_u16.to_le_bytes());
     header[34..36].copy_from_slice(&16_u16.to_le_bytes());
     header[36..40].copy_from_slice(b"data");
