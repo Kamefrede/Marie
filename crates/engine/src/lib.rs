@@ -1114,7 +1114,7 @@ pub struct Engine<'a> {
     reader_hidden: bool,
     /// Which pad map the reader follows, set by the platform.
     pub pad: Pad,
-    /// The touch down at the reader under [`Pad::Vita`], for its gestures.
+    /// The touch down at the reader under [`Pad::Vita`], for its gestures; on any pad, a button held through a load.
     touch_down: Option<Touch>,
     /// Where the pointer's last move left it; a touch never moves it.
     pointer: Option<(f32, f32)>,
@@ -2262,6 +2262,15 @@ impl<'a> Engine<'a> {
         } else {
             None
         };
+        // Off the Vita only a button held through a load leaves a touch: its lift is no click, and a new press ends it.
+        if self.pad != Pad::Vita {
+            if matches!(input, Input::Press { .. }) {
+                self.touch_down = None;
+            }
+            if matches!(touch, Some(Touch::Held)) {
+                return Ok(());
+            }
+        }
         let loading = matches!(self.quick, Some(Quick::Load(..)));
         if self.dialog_sweep.is_some() || self.quitting.is_some() || loading {
             return Ok(());

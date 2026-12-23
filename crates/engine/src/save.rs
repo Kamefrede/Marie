@@ -502,6 +502,11 @@ impl Engine<'_> {
         fresh.natives = self.natives.fresh();
         fresh.file_page = self.file_page;
         fresh.backlog_opening = self.backlog_opening;
+        // A button held through the load lifts with no click: the PC turned no page after a left button released 2.5 s
+        // past its load (leftovers-29 r2).
+        if matches!(self.pointer_rest, crate::PointerRest::Down) {
+            fresh.touch_down = Some(crate::Touch::Held);
+        }
         *self = fresh;
         self.natives.restore(save.natives);
         let at_choice = self.choice().is_some();

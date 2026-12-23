@@ -3,7 +3,7 @@
 
 mod common;
 
-use engine::{Engine, MaskError, Pictures};
+use engine::{Engine, Input, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::text::Align;
@@ -1337,4 +1337,47 @@ fn a_held_skip_into_a_choice_shows_its_options_whole_at_once() {
             "held {held}: the auto save's frame"
         );
     }
+}
+
+/// The page and its revealed records' end after a load, then after a lift, the button pressed before the load or not.
+fn page_after_a_lift(pressed: bool) -> ((Vec<u32>, usize), (Vec<u32>, usize)) {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    for _ in 0..60 {
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    let save = engine.save().unwrap();
+    if pressed {
+        engine
+            .input(Input::Press { x: 480.0, y: 272.0 }, &mut Log::default())
+            .unwrap();
+    }
+    engine
+        .load(
+            saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),
+            &mut Fixed,
+        )
+        .unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    let loaded = (engine.page.clone(), engine.reveal().to);
+    engine
+        .input(Input::Tap { x: 480.0, y: 272.0 }, &mut Log::default())
+        .unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    (loaded, (engine.page.clone(), engine.reveal().to))
+}
+
+/// A left button pressed before a load and lifted after it turns no page, as the PC's (leftovers-29 r2: 0 script
+/// calls in the 14 s after the lift); a lift alone after the load is a click.
+#[test]
+fn a_button_held_through_a_load_lifts_with_no_click() {
+    let (saved, held) = page_after_a_lift(true);
+    assert_eq!(held, saved, "the held button's lift turns no page");
+    let (saved, clicked) = page_after_a_lift(false);
+    assert_ne!(clicked, saved, "a click after the load turns the page");
 }
