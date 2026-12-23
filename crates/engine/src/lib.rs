@@ -949,6 +949,8 @@ enum Quick {
 
 /// The script variable a replay sets to 1 while it plays (`0x6486c0`).
 const SCENE_FLAG: &str = "s_scene";
+/// Config's crossfade in over the title, in ms (leftovers-13 run w1, `mask_tick` time 0.3).
+const CONFIG_OVER_TITLE_MS: u32 = 300;
 /// A replay's way back to Extra: `<effect class='overlap' mask='center1' time='1.0'>` (`0x571f91`).
 const RESTORE_MASK: &str = "center1";
 const RESTORE_MS: u32 = 1_000;
@@ -2626,11 +2628,15 @@ impl<'a> Engine<'a> {
                     file.can_save = false;
                 }
             }
+            // Silent, and a plain 300 ms crossfade once the screen has loaded (leftovers-13 run w1: no sound from
+            // the press to the open, one `EFFECT$` of 0.3 s).
             title::Action::Config => {
-                // Assumed: `ok`, as the title's other buttons; Config's open over the title is unread, so it opens
-                // at once as it does from the menu, with no mask.
-                self.play(Audio::System(SystemSe::Ok), sink);
                 self.config = Some(config_screen::ConfigScreen::new(config_screen::Page::Game));
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: None,
+                    ms: CONFIG_OVER_TITLE_MS,
+                    at: None,
+                });
             }
             title::Action::Extra => {
                 // Silent, unlike Load and Config: extra-3's three runs play nothing at the press.

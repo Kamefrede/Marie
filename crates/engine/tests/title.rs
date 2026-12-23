@@ -260,7 +260,10 @@ impl Pictures for Title {
         if path == engine::menu::SVG {
             return Ok(Some(MENU_SVG.to_owned()));
         }
-        if path == engine::extra_screen::SVG || path == engine::extra_screen::GRID_SVG {
+        if path == engine::extra_screen::SVG
+            || path == engine::extra_screen::GRID_SVG
+            || path.starts_with("screen/config/")
+        {
             return Ok(Some("<svg width='640px' height='360px'></svg>".to_owned()));
         }
         assert_eq!(path, "screen/title/title.svg");
@@ -2251,6 +2254,26 @@ fn config_opens_over_the_title_and_its_close_gives_the_title_config_focused() {
         .unwrap();
     assert!(engine.config.is_some(), "Config is open");
     assert!(engine.title.is_some(), "over the title");
+    assert!(
+        !engine.audio.contains(&Audio::System(SystemSe::Ok)),
+        "silent, as the PC (leftovers-13 run w1): {:?}",
+        engine.audio
+    );
+    assert_eq!(
+        engine.dialog_sweep,
+        Some(Sweep::Due {
+            mask: None,
+            ms: 300,
+            at: None
+        }),
+        "a plain 0.3 s crossfade, as the PC's EFFECT$"
+    );
+    let mut frames = 0;
+    while engine.dialog_sweep.is_some() && frames < 30 {
+        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+        frames += 1;
+    }
+    assert!(engine.dialog_sweep.is_none(), "the crossfade ends");
     engine.input(Input::Cancel, &mut Ignore).unwrap();
     assert!(engine.config.is_none());
     assert_eq!(
