@@ -279,14 +279,16 @@ fn the_cg_macros_reset_string_is_taken() {
     assert_eq!(engine.camera, engine::Camera::default());
 }
 
+/// The 0.5 s tweens still run at the save: the load runs them on from their own starts (saves-5), so the loaded view
+/// matches the unbroken one frame by frame and both reach the targets.
 #[test]
-fn a_save_keeps_the_camera_at_its_targets() {
+fn a_save_keeps_the_camera_running_to_its_targets() {
     let exec = exec(&[
         "<cg src='p' time='0'>",
         "<layercamera position='450,150' zoom='3' time='0.5' accel='-1'>",
         "<layercamera rotate='20' time='0.5'>",
     ]);
-    let engine = rested(&exec);
+    let mut engine = rested(&exec);
     let save = engine.save().unwrap().to_bytes().unwrap();
 
     let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
@@ -294,22 +296,23 @@ fn a_save_keeps_the_camera_at_its_targets() {
         .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
         .unwrap();
     for _ in 0..3 {
+        engine.step(&mut Quiet, &mut Fixed).unwrap();
         loaded.step(&mut Quiet, &mut Fixed).unwrap();
     }
 
     let time = frame_time(loaded.frame);
-    assert_eq!(loaded.camera.zoom.at(time), 3.0);
-    assert_eq!(loaded.camera.rotate.at(time), 20.0);
-    assert_eq!(
-        loaded.camera.position.map(|pan| pan.at(time)),
-        [450.0, 150.0]
-    );
-    let later = frame_time(engine.frame) + 1_000_000;
     let point = display([450.0, 150.0]);
     close(
         shown(&loaded, time, point),
-        shown(&engine, later, point),
+        shown(&engine, time, point),
         "the same view",
+    );
+    let later = time + 1_000_000;
+    assert_eq!(loaded.camera.zoom.at(later), 3.0);
+    assert_eq!(loaded.camera.rotate.at(later), 20.0);
+    assert_eq!(
+        loaded.camera.position.map(|pan| pan.at(later)),
+        [450.0, 150.0]
     );
 }
 

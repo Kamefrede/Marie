@@ -19,7 +19,7 @@ const EFFECT_CUT_MS: u32 = 300;
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
 /// its last file, and the place its last message 173. A character keeps one `<char>` with its last expression and the dress and place
 /// it last set, so a load asks for its current picture alone, not every expression since the last clear. The window
-/// keeps one `<msgframe>` folding every frame name and visibility so far, `_ms_out` showing it, and its last `<message color>`. Each filter keeps its last setting. The camera keeps one `<layercamera>` at its last targets until a `<cg>` resets it. A `<shake>`
+/// keeps one `<msgframe>` folding every frame name and visibility so far, `_ms_out` showing it, and its last `<message color>`. Each filter keeps its last setting. The camera keeps the `<layercamera>`s that set its last targets and their start points, with their times, until a `<cg>` resets it. A `<shake>`
 /// or a `<sestop>` fade still running at the save is not kept: a load starts from a still screen, and no sound effect
 /// is restored to fade. A looping effect stands until the next effect or `<sestop>`; the load plays it again rising
 /// over [`LOAD_RISE_MS`], as the PC's load restarts the `<se>` channel's looping effect by number (`0x627070`).
@@ -72,12 +72,10 @@ pub fn stand(standing: &mut Vec<(Command, Micros)>, command: &Command, time: Mic
             Some(layer) => layer,
             None => return,
         },
-        Command::Camera {
-            position,
-            zoom,
-            rotate,
-            ..
-        } => fold_camera(standing, *position, *zoom, *rotate),
+        Command::Camera { .. } => {
+            keep_camera(standing, command, time);
+            return;
+        }
         Command::Sound { src, .. } => fold_sound(standing, src.as_ref()),
         Command::Se { .. } | Command::SeStop { .. } => match fold_effect(standing, command) {
             Some(effect) => effect,
@@ -222,16 +220,14 @@ fn fold_sound(standing: &mut Vec<(Command, Micros)>, src: Option<&String>) -> Co
     }
 }
 
-/// Drops the standing `<layercamera>` and returns one at `position`, `zoom` and `rotate`, or, where those are unset,
-/// the targets the dropped one had, with no time.
-fn fold_camera(
-    standing: &mut Vec<(Command, Micros)>,
-    position: Option<[f32; 2]>,
-    zoom: Option<f32>,
-    rotate: Option<f32>,
-) -> Command {
-    let mut folded = (position, zoom, rotate);
-    standing.retain(|(kept, _)| {
+/// Adds `<layercamera>` `command` started at `time` and drops each standing one whose every target two later ones set
+/// again. A load replays the rest each from its own start: the last setter of a target runs on from where it stood,
+/// and the one before it gives that tween's start point, as `Camera::set` runs a tween from its last target.
+fn keep_camera(standing: &mut Vec<(Command, Micros)>, command: &Command, time: Micros) {
+    standing.push((command.clone(), time));
+    let mut later = [0_u8; 3];
+    let mut keep = vec![true; standing.len()];
+    for (index, (kept, _)) in standing.iter().enumerate().rev() {
         let Command::Camera {
             position,
             zoom,
@@ -239,23 +235,19 @@ fn fold_camera(
             ..
         } = kept
         else {
-            return true;
+            continue;
         };
-        folded = (
-            folded.0.or(*position),
-            folded.1.or(*zoom),
-            folded.2.or(*rotate),
-        );
-        false
-    });
-    let (position, zoom, rotate) = folded;
-    Command::Camera {
-        position,
-        zoom,
-        rotate,
-        ms: 0,
-        curve: natives::Curve::Linear,
+        let sets = [position.is_some(), zoom.is_some(), rotate.is_some()];
+        keep[index] = sets
+            .iter()
+            .zip(&later)
+            .any(|(&set, &count)| set && count < 2);
+        for (count, set) in later.iter_mut().zip(sets) {
+            *count = count.saturating_add(u8::from(set));
+        }
     }
+    let mut kept = keep.into_iter();
+    standing.retain(|_| kept.next().unwrap_or(true));
 }
 
 /// Drops character `name`'s standing `<char>` and returns one showing `expression`, wearing `dress` and standing at

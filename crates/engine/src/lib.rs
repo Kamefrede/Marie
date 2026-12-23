@@ -5563,9 +5563,10 @@ impl<'a> Engine<'a> {
             // A `<layer>` runs on from where it started, so a pan running at the save goes on after the load as on
             // the PC (coverage-2: `ka_13_13_m`'s PC load moves on at the unbroken run's rate, not at its end). A
             // story SVG's clock runs on with it, a `<cg>`'s too (coverage-4: `re_12_12_e`'s SVG background drew
-            // mirrored after a load): that its animation does on the PC too is not checked.
+            // mirrored after a load): that its animation does on the PC too is not checked. A `<layercamera>` runs on
+            // the same way by the `<layer>`'s rule: no PC save under a running pan has been read (saves-5).
             let start = match self.held.front() {
-                Some(Command::Layer { .. } | Command::Cg { .. }) => self
+                Some(Command::Layer { .. } | Command::Cg { .. } | Command::Camera { .. }) => self
                     .restore_starts
                     .front()
                     .map_or(time, |&start| start.min(time)),

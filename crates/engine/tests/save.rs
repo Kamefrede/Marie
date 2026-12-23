@@ -1080,3 +1080,44 @@ fn a_move_running_at_the_save_runs_on_after_the_load() {
     assert_eq!(offset(&loaded), offset(&engine));
     assert_ne!(moving.first(), moving.last(), "the move still runs");
 }
+
+/// A `<layercamera>` pan still running at the save runs on after the load from where it stood, by the `<layer>`'s rule,
+/// not jumping to its end: no PC save under a running pan has been read (saves-5).
+#[test]
+fn a_camera_pan_running_at_the_save_runs_on_after_the_load() {
+    let exec = script(&[
+        "<msgframe src='novel'>",
+        "<cg src='p' time='0'>",
+        "<layercamera zoom='2' time='0'>",
+        "<layercamera position='200,300' time='60'>",
+        "<char na='a' dr='d' ex='smile' pl='l' tm='0'>",
+    ]);
+    let view = |engine: &Engine<'_>| {
+        let now = engine::frame_time(engine.frame);
+        (
+            engine.camera.position.map(|pan| pan.at(now)),
+            engine.camera.zoom.at(now),
+        )
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut log = Log::default();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut log, &mut Fixed).unwrap();
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let bytes = save.to_bytes().unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Fixed)
+        .unwrap();
+    let mut moving = Vec::new();
+    for _ in 0..LOAD_FADE_FRAMES + 30 {
+        engine.step(&mut log, &mut Fixed).unwrap();
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+        moving.push(view(&engine));
+    }
+    assert_eq!(view(&loaded), view(&engine));
+    assert_ne!(moving.first(), moving.last(), "the pan still runs");
+}
