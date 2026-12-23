@@ -139,8 +139,8 @@ struct Viewer {
     since: Micros,
     /// How far the picture is moved up, in 1280x720 frame units: [`PAN_REST`] at the open, 0 to [`PAN_MAX`].
     pan: f32,
-    /// A press's display y and the pan then, while the button is down; whether the pointer has moved since.
-    drag: Option<(f32, f32, bool)>,
+    /// A press's display x and y and the pan then, while the button is down.
+    drag: Option<(f32, f32, f32)>,
 }
 
 /// The viewer's 4:3 picture, 1280x960 in the 1280x720 frame, drawn from y -76.8 at the open (extra-3 unlocked-2,
@@ -152,6 +152,9 @@ const PAN_MAX: f32 = 960.0 - 720.0;
 const PAN_STEP: f32 = PAN_MAX / 4.0;
 /// Display pixels to 1280x720 frame units.
 const TO_FRAME: f32 = 1280.0 / 960.0;
+/// A lift steps when it lands this close to its press, squared, in 1280x720 frame units: `0x66f9c8` posts code 11 while
+/// the squared travel is below the float 16.0 at `0x7a325c`; a drag of 4 units or more pans only.
+const STEP_TRAVEL_SQUARED: f32 = 16.0;
 
 /// A page turn: its start, the page it left, and whether it went to the next.
 #[derive(Clone, Copy)]
@@ -539,22 +542,25 @@ impl ExtraScreen {
         };
         let running = time < viewer.since + Micros::from(MASK_MS) * 1_000;
         let dragged = match input {
-            Input::Tap { .. } => viewer.drag.take().is_some_and(|(.., moved)| moved),
+            Input::Tap { x, y } => viewer.drag.take().is_some_and(|(from_x, from_y, _)| {
+                let across = (x - from_x) * TO_FRAME;
+                let down = (y - from_y) * TO_FRAME;
+                across.mul_add(across, down * down) >= STEP_TRAVEL_SQUARED
+            }),
             _ => false,
         };
         match input {
-            Input::Press { y, .. } => {
-                viewer.drag = Some((y, viewer.pan, false));
+            Input::Press { x, y } => {
+                viewer.drag = Some((x, y, viewer.pan));
                 (None, None)
             }
             Input::Hover { y, .. } => {
-                if let Some((from, pan, moved)) = &mut viewer.drag {
-                    *moved |= (y - *from).abs() > 0.0;
-                    viewer.pan = (*from - y).mul_add(TO_FRAME, *pan).clamp(0.0, PAN_MAX);
+                if let Some((_, from, pan)) = viewer.drag {
+                    viewer.pan = (from - y).mul_add(TO_FRAME, pan).clamp(0.0, PAN_MAX);
                 }
                 (None, None)
             }
-            // A drag's lift is no step (`0x66fec0` and `0x66ff20` take the drag apart from the click's code 11).
+            // A drag's lift is no step (`0x66fec0` keeps the press, `0x66f9c8` measures the lift against it).
             Input::Tap { .. } if dragged => (None, None),
             Input::Back | Input::Forward => {
                 let step = if input == Input::Back {
@@ -1724,7 +1730,8 @@ mod tests {
     }
 
     /// A drag pans the 4:3 picture from its rest at -76.8, clamped to 0 .. 240, and its lift is no step; a lift with
-    /// no move steps; Up and Down pan a quarter of the range; a step puts the next variant at rest.
+    /// under 4 frame units of travel steps, as the PC's (`0x7a325c`); Up and Down pan a quarter of the range; a step puts
+    /// the next variant at rest.
     #[test]
     fn a_drag_pans_the_viewer_and_its_lift_is_no_step() {
         let gallery = Gallery {
@@ -1758,9 +1765,11 @@ mod tests {
         screen.input(later, Input::Back);
         assert_eq!(pan(&screen), Some(0.0));
         screen.input(later, Input::Press { x: 400.0, y: 500.0 });
+        screen.input(later, Input::Hover { x: 402.0, y: 501.0 });
         assert_eq!(
-            screen.input(later, Input::Tap { x: 400.0, y: 500.0 }),
-            (Some(SystemSe::Ok), Some(Command::Stepped))
+            screen.input(later, Input::Tap { x: 402.0, y: 501.0 }),
+            (Some(SystemSe::Ok), Some(Command::Stepped)),
+            "2.98 frame units of travel still step"
         );
         assert_eq!(pan(&screen), Some(PAN_REST));
     }
