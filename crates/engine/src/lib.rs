@@ -2323,7 +2323,9 @@ impl<'a> Engine<'a> {
             || (input == Input::Cancel && self.pad == Pad::Pc)
             || (input == Input::Left && self.pad == Pad::Vita);
         if opens_menu {
-            if self.at_page_wait() {
+            // PC main-14 `cescape`: Escape at an open choice played `check` and opened the menu, as at a page wait.
+            let at_choice = self.choice().is_some() && input != Input::Left;
+            if self.at_page_wait() || at_choice {
                 self.play(Audio::System(SystemSe::Check), sink);
                 self.menu = Some(menu::Ahead::open(self.menu_ahead.as_ref()));
                 self.wants_thumbnail = true;

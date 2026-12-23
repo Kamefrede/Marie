@@ -483,3 +483,40 @@ fn a_still_pointer_ends_the_over_after_two_seconds_and_a_move_brings_it_back() {
         "a 1 px move brings it back"
     );
 }
+
+/// PC main-14 runs at `r_3_3_f` (5 options, none focused): Up and Left as the first key each focused layer 204, and
+/// Return then gave result 4, the last option; Down as the first key gave result 0, the first. Ours the same, among the
+/// enabled options.
+#[test]
+fn a_first_key_up_or_left_focuses_the_last_option_and_down_or_right_the_first() {
+    let exec = exec();
+    for (first, picked) in [
+        (Input::Back, 2),
+        (Input::Left, 2),
+        (Input::Forward, 1),
+        (Input::Right, 1),
+    ] {
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        for _ in 0..3 + 15 {
+            engine.step(&mut Log::default(), &mut None_).unwrap();
+        }
+        let mut log = Log::default();
+        engine.input(first, &mut log).unwrap();
+        engine.input(Input::Confirm, &mut log).unwrap();
+        assert_eq!(log.0, [format!("choice {picked} of 3")], "{first:?}");
+    }
+}
+
+/// PC main-14 `cescape` (`r_3_3_f`): Escape as an open choice's first key played `check` and opened the menu.
+#[test]
+fn escape_at_an_open_choice_opens_the_menu() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..3 + 15 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+    }
+    assert!(engine.choice().is_some());
+    engine.input(Input::Cancel, &mut Log::default()).unwrap();
+    assert!(engine.menu.is_some(), "the menu opened");
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Check)]);
+}
