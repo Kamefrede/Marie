@@ -86,6 +86,13 @@ draw state is the dispatcher's 0x54-byte entry copy: world matrix, then inherite
   then one per 33.3 ms. 24 uploads skip frames (drops), so `decoded - 1` equals the shown frame index on 463 draws only
   and trails it by up to 78 frames by the end. `decoded` is not a frame index; the drawlist-diff-3 mapping
   (marie +1/+2 against `decoded`) has to be redone against `shown_ns`.
+- A new player's first draw waits for its first upload (main-28, static read and two traces): `0x577480` loops
+  `Sleep(1)` (`call [0x7181d4]`, kernel32 `Sleep`) while `[player+0x398]` is 0 (`0x577487`-`0x5774a2`), so the change
+  frame's movie draw never shows an empty texture. `dl_movie` logs before that wait, so its `decoded` 0 on a change frame
+  is the hook's reading, not the draw's. `mv_54` (leftovers-19 i6, runs 1 and 2, `scripts/change_frame.py`): the draw
+  call is issued 51.0 and 6.8 ms after the hook, after the upload of packet 0; the change frame's Present comes 80 and
+  45 ms after its clock. The movie's clock zero (`[player+0x39c]`, the first upload) falls 41 and 8 ms after the hook,
+  74 and 22 ms after the engine's open log line: the file read and the first decode on the host, not a fixed wait.
 - `Clear` draws carry whatever texture stage 0 holds; they sample none. A clear is fully identified by its call site,
   colour and rect (decided after drawlist-4): the record carries `color`, `flags`, `rects`, `rect`, `z`, `stencil`.
 
