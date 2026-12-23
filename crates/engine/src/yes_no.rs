@@ -29,9 +29,9 @@ const SLIDE: f32 = 10.0;
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 /// The field's caret in page units: the PC's 2x41 px (saves-4 `pc/caret.txt`), its page 0.8 of the PC's pixels.
 const CARET: [f32; 2] = [2.0 * 0.8, 41.0 * 0.8];
-/// The caret's blink: on this long, then off as long, from the open fade's start (saves-4 `pc/caret.txt`: on 248-252,
-/// off 253-260, on 261-269, off 270-277, on 278-283, about 0.5 s each).
-const BLINK: Micros = 500_000;
+/// The caret's blink: on this long, then off as long, from the open fade's start. The PC asks Windows
+/// (`GetCaretBlinkTime`, `0x52cb30`), whose default this is. saves-4's run under Wine, about 0.5 s each, ran on Wine's.
+const BLINK: Micros = 530_000;
 /// How long a timed notice stands before it closes itself: `0x53dc20`'s `cmp $0x9c4` (files-8).
 const TIMEOUT: Micros = 2_500_000;
 
@@ -701,10 +701,10 @@ mod tests {
         assert_eq!(comment.saved_comment(), Some("abcd"));
     }
 
-    /// The field's caret blinks half a second on, half off, from the open fade's start (saves-4 `pc/caret.txt`), a
+    /// The field's caret blinks 530 ms on, 530 ms off, from the open fade's start (saves-4 `pc/caret.txt`), a
     /// 2x41 bar at the field's top; the prompt has none.
     #[test]
-    fn the_fields_caret_blinks_each_half_second() {
+    fn the_fields_caret_blinks_at_windows_default_rate() {
         let mut comment = YesNo::comment("prompt".to_owned(), String::new(), 4);
         let shown = |comment: &mut YesNo, time: Micros| {
             comment.draw(1, time, &mut CommentSvg, &mut Vec::new());
