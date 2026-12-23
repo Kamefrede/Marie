@@ -20,6 +20,7 @@ The Vita's earlier sessions: hw1 (2026-12-18/19, `art-bench`), the prototype and
 | Movies | 60, 98 | `movies.csv`, `frame-pace-14/scripts/movie_frames.py` and `loop.py` | file time leads the clock by 0-34 ms after the first second; a movie played once holds its last packet; `mv_11` loops every 6,033 ms, one frame either way; a second take waits on the GPU a handful of times a movie, not once a frame |
 | First draw of new pictures | 55 | `frames.csv` `submit_gpu_wait_us` on the frame after a load and after Save's open | under 33.3 ms; Vita3K waits 78 ms and 89 ms there (vita-checks-5 v2, frames 355 and 418), likely its host's first use of the textures |
 | The system keyboard | 51 | the comment field's keyboard over our frame, `frames.csv` under it, the slot after Confirm | our frame shows under it, no frame passes 33.3 ms, the slot shows the text; Vita3K draws none of ours (`sceCommonDialogUpdate` unimplemented) |
+| A first open against a second | 5, 51 | `frames.csv` at the title's Load, Config and Extra and the menu, each opened twice | both under 33.3 ms; Vita3K takes 32 to 96 ms on the title's first opens and 5 to 10 on the second, with neither the parse nor the pictures the cause (vita-checks-11), likely its translation of code run for the first time |
 | A missing save folder | 51 | `tty.txt` on a first boot | no `saves` error: Vita3K answers ENOTDIR, which ours reads as no slots since 0b8e88eb |
 | Suspend | 98 | `frames.csv`, `tty.txt` | below |
 
