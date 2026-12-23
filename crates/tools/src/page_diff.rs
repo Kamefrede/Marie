@@ -251,6 +251,8 @@ enum Probe {
 
 /// One finding: its kind, the page it was found on, and for a picture finding its probe and ours' page frame.
 type Finding = (&'static str, Page, Option<(Probe, Option<i64>)>);
+/// A page's label, message and segment.
+type Key = (String, i64, i64);
 
 /// A PC frame at 60 Hz and the PC's largest load (pages-12 item 3, 999 ms), in ms.
 const PC_FRAME_MS: f64 = 17.0;
@@ -598,21 +600,40 @@ fn reordered(pc: &Page, ours: &Page) -> bool {
     })
 }
 
+/// Ours' pages by key, each at its first visit, and how many pages lie past ours' run. The run ends at the first page
+/// that shows the PC's last one: a hub label that ours goes on to visit again (pages-last l-053: `r_3_3_f`'s choices
+/// came back to its page twice after the PC stopped) is past it. A key shown twice within the run is a finding.
+fn first_visits<'a>(
+    ours: &'a [Page],
+    last: Option<&Key>,
+    findings: &mut Vec<Finding>,
+) -> (BTreeMap<Option<Key>, &'a Page>, usize) {
+    let run_end = ours
+        .iter()
+        .position(|page| page.key.as_ref() == last)
+        .map_or(ours.len(), |end| end + 1);
+    let mut mine = BTreeMap::new();
+    for page in &ours[..run_end] {
+        if mine.contains_key(&page.key) {
+            findings.push(("key repeated in ours", page.clone(), None));
+        } else {
+            mine.insert(page.key.clone(), page);
+        }
+    }
+    (mine, ours.len() - run_end)
+}
+
 fn report(pc: &[Page], ours: &[Page], frames: &[Frame]) -> String {
     let mut findings = Vec::new();
     let keyed = pc.iter().chain(ours).all(|page| page.key.is_some());
     let mut paired = 0;
     let mut beyond = 0;
     if keyed {
-        let mut mine: BTreeMap<_, _> = BTreeMap::new();
-        for page in ours {
-            if mine.insert(page.key.clone(), page).is_some() {
-                findings.push(("key repeated in ours", page.clone(), None));
-            }
-        }
+        let last = pc.last().and_then(|page| page.key.clone());
+        let (mine, past) = first_visits(ours, last.as_ref(), &mut findings);
+        beyond += past;
         let theirs: BTreeSet<_> = pc.iter().map(|page| page.key.clone()).collect();
         let reached: BTreeSet<String> = pc.iter().map(Page::label).collect();
-        let last = pc.last().and_then(|page| page.key.clone());
         for page in pc {
             match mine.get(&page.key) {
                 Some(other) => {
@@ -765,21 +786,47 @@ mod tests {
             "\"page\":1,",
             "\"page\":1,\"label\":\"a\",\"message\":7,\"segment\":0,",
         );
-        let pc = parse(&keyed.replace(",255,255,5,6]", ",255,128,5,6]"));
+        let pc_page = keyed.replace(",255,255,5,6]", ",255,128,5,6]");
+        let pc_next = pc_page.replace("\"message\":7", "\"message\":8");
+        let pc = parse(&format!("{pc_page}\n{pc_next}\n"));
         let ours_page = keyed
             .replace(",255,255,5,6]", ",128,255,5,6]")
             .replace("\"glyphs\":2", "\"glyphs\":null");
+        let ours_next = ours_page.replace("\"message\":7", "\"message\":8");
         let elsewhere = ours_page.replace("\"label\":\"a\"", "\"label\":\"b\"");
         let found = report(
             &pc,
-            &parse(&format!("{ours_page}\n{ours_page}\n{elsewhere}\n")),
+            &parse(&format!(
+                "{ours_page}\n{ours_page}\n{ours_next}\n{elsewhere}\n"
+            )),
             &[],
         );
-        assert!(found.contains("paired 1 by label, message and segment"));
+        assert!(found.contains("paired 2 by label, message and segment"));
         assert!(found.contains("our pages past the PC's run: 1"));
         assert!(found.contains("key repeated in ours\t1"));
         assert!(!found.contains("picture alpha"));
         assert!(!found.contains("glyph"));
+    }
+
+    #[test]
+    fn a_hub_page_ours_shows_again_after_the_pcs_last_page_is_past_its_run() {
+        let page = |label: &str, message: u32| {
+            PAGE.replace(
+                "\"page\":1,",
+                &format!("\"page\":1,\"label\":\"{label}\",\"message\":{message},\"segment\":0,"),
+            )
+        };
+        let (hub, branch, other) = (page("f", 10), page("g", 11), page("l", 20));
+        let pc = parse(&format!("{}\n{hub}\n", page("e", 9)));
+        let ours = parse(&format!(
+            "{}\n{hub}\n{branch}\n{hub}\n{other}\n{hub}\n",
+            page("e", 9)
+        ));
+        let found = report(&pc, &ours, &[]);
+        assert!(found.contains("paired 2 by label, message and segment"));
+        assert!(found.contains("our pages past the PC's run: 4"));
+        assert!(!found.contains("key repeated in ours"));
+        assert!(found.contains("pages with a finding: 0"));
     }
 
     #[test]
