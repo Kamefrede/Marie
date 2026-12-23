@@ -96,10 +96,11 @@ impl<'a> Measure<'a> {
         }
     }
 
-    fn layer(&mut self, path: &str, kind: Kind) -> Result<Option<Layer>, String> {
+    /// The layer for picture `path`, placed by `place` from its size: on the page, or scaled into the unit square.
+    fn layer(&mut self, path: &str, kind: Kind, place: Place) -> Result<Option<Layer>, String> {
         let size = self.size(path, kind)?;
         let texture = self.texture(path, size);
-        let (scale, offset) = engine::place_picture(to_f32(size[0]));
+        let (scale, offset) = place(size);
         Ok(Some(Layer {
             content: Content::Picture(vec![Tile {
                 texture,
@@ -119,7 +120,7 @@ impl<'a> Measure<'a> {
         }))
     }
 
-    fn path_layer(&mut self, path: &str) -> Result<Option<Layer>, String> {
+    fn path_layer(&mut self, path: &str, place: Place) -> Result<Option<Layer>, String> {
         let kind = match path.rsplit_once('.').map(|(_, extension)| extension) {
             Some("png") => Kind::Png,
             Some("dzi") => Kind::Dzi,
@@ -128,8 +129,23 @@ impl<'a> Measure<'a> {
         if !self.archives.exists(path) {
             return Err(format!("{path} not found"));
         }
-        self.layer(path, kind)
+        self.layer(path, kind, place)
     }
+}
+
+/// Where a picture of a size goes, as `(scale, offset)`.
+type Place = fn([u32; 2]) -> ([f32; 2], [f32; 2]);
+
+fn on_page([width, _]: [u32; 2]) -> ([f32; 2], [f32; 2]) {
+    engine::place_picture(to_f32(width))
+}
+
+fn unit_wide([width, _]: [u32; 2]) -> ([f32; 2], [f32; 2]) {
+    ([1.0 / to_f32(width); 2], [0.0; 2])
+}
+
+fn unit_square([width, height]: [u32; 2]) -> ([f32; 2], [f32; 2]) {
+    ([1.0 / to_f32(width), 1.0 / to_f32(height)], [0.0; 2])
 }
 
 const fn fold(hash: u64) -> u32 {
@@ -152,7 +168,7 @@ impl Pictures for Measure<'_> {
         let (sharp, _) = scene::filter::unblurred(name);
         let (path, kind) = picture::find(sharp, |path| self.archives.exists(path))
             .ok_or_else(|| format!("picture {name} not found"))?;
-        self.layer(&path, kind)
+        self.layer(&path, kind, on_page)
     }
 
     fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
@@ -171,9 +187,10 @@ impl Pictures for Measure<'_> {
         dress: &str,
         expression: &str,
     ) -> Result<Option<Layer>, String> {
-        self.path_layer(&format!(
-            "data/picture/chara/{name}/{dress}/{expression}.svg"
-        ))
+        self.path_layer(
+            &format!("data/picture/chara/{name}/{dress}/{expression}.svg"),
+            on_page,
+        )
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
@@ -185,7 +202,7 @@ impl Pictures for Measure<'_> {
     }
 
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
-        self.path_layer(&format!("data/{path}"))
+        self.path_layer(&format!("data/{path}"), unit_wide)
     }
 
     fn story_svg(&mut self, name: &str) -> Result<Option<engine::Found>, String> {
@@ -214,7 +231,7 @@ impl Pictures for Measure<'_> {
             .map(|extension| format!("{stem}.{extension}"))
             .find(|candidate| self.archives.exists(candidate))
             .ok_or_else(|| format!("story picture {path} not found"))?;
-        self.path_layer(&found)
+        self.path_layer(&found, unit_square)
     }
 
     fn upload(&mut self, width: u32, height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
