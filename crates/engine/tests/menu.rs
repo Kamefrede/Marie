@@ -1455,8 +1455,8 @@ fn a_load_keeps_the_shown_pages_voice() {
     );
 }
 
-/// reader-8: a character's voice box off silences Select's replay (the `V` key's `0x41a`) and the menu's Voice button
-/// alike, as every voice takes its character's box.
+/// A character's voice box off leaves Select's replay (the `V` key's `0x41a`) and the menu's Voice button unplayed
+/// (reader-12 `mute`: neither opened the voice's file or started a buffer; with the box on, `ctl`, each played at -40).
 #[test]
 fn a_replay_obeys_the_characters_voice_box() {
     let exec = voiced_exec();
@@ -1464,9 +1464,9 @@ fn a_replay_obeys_the_characters_voice_box() {
     engine.run.characters = vec!["others".into()];
     engine.set_config("Voice/CHARA01", "FALSE".to_owned());
     let silent = |audio: Vec<Audio>| {
-        audio.into_iter().any(|audio| {
-            matches!(audio, Audio::Voice { volumes: Some(volumes), .. } if volumes.voice == 0.0)
-        })
+        !audio
+            .into_iter()
+            .any(|audio| matches!(audio, Audio::Voice { .. }))
     };
     assert!(silent(input(&mut engine, Input::Voice)), "Select's replay");
     assert!(silent(voice_button(&mut engine)), "the menu's Voice button");

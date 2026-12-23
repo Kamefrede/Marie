@@ -5362,6 +5362,16 @@ impl<'a> Engine<'a> {
     }
 
     fn play(&mut self, mut audio: Audio, sink: &mut impl Sink) {
+        // reader-12 `mute` run: with the speaker's box off (`Sound` entry `True,<volume>`), the page's voice, `V` and the
+        // menu's Voice opened no file and started no buffer, where the box on played each at -40.
+        if let Audio::Voice { name, .. } = &audio
+            && config::muted(
+                &self.run.system,
+                config::character(&self.run.characters, name),
+            )
+        {
+            return;
+        }
         let (channel, src, volume, fade) = match &audio {
             Audio::Se { src, volume, .. } => ("se", Some(src.as_str()), Some(*volume), None),
             Audio::SeTest => ("se test", None, None, None),

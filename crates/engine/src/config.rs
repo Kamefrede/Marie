@@ -71,12 +71,20 @@ pub const CHARAS: [&str; 22] = [
 /// measured fresh-install voice of 72 (row 47).
 pub const CHARACTER_VOLUME: f32 = 80.0;
 
+/// Whether `character`'s box on Config's voice page is off.
+#[must_use]
+pub fn muted(system: &System, character: Option<usize>) -> bool {
+    character
+        .and_then(|index| CHARAS.get(index))
+        .is_some_and(|key| !flag(system, key))
+}
+
 /// The mixer's kind volumes from the sound page, for a voice of `character` (an index into [`characters`]) under
 /// which a voice of `fading` fades out.
 ///
 /// The PC's kind volume (`0x626ac0`, the mixer's callback each tick, `0x64a7d0`) is the lane's slider times the
 /// master's over 100, linear; a voice's lane is its character's volume times the voice slider's over 100, and 0 while
-/// the character's box is off: the voice still plays, silent. The system voice takes the voice's, its character unread.
+/// the character's box is off (a new voice of that character does not start, reader-12 `mute`). The system voice takes the voice's, its character unread.
 #[must_use]
 pub fn volumes(system: &System, character: Option<usize>, fading: Option<usize>) -> audio::Volumes {
     #[expect(
@@ -88,10 +96,7 @@ pub fn volumes(system: &System, character: Option<usize>, fading: Option<usize>)
     };
     let voice = lane("Sound/Voice") * CHARACTER_VOLUME / 100.0;
     let character_voice = |character: Option<usize>| {
-        let muted = character
-            .and_then(|index| CHARAS.get(index))
-            .is_some_and(|key| !flag(system, key));
-        if muted { 0.0 } else { voice }
+        if muted(system, character) { 0.0 } else { voice }
     };
     audio::Volumes {
         bgm: lane("Sound/BGM"),

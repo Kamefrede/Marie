@@ -109,7 +109,7 @@ use windows_sys::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetClientRect, GetParent, GetWindowThreadProcessId, PostMessageW,
-    WM_CHAR, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
@@ -176,6 +176,8 @@ enum Action {
         hold: Duration,
     },
     Command(u16),
+    /// `WM_CLOSE`, the window's close box: the exe's own exit path.
+    Close,
     /// `WM_CHAR` for each character, as `TranslateMessage` makes them from typed letters.
     Chars(String),
 }
@@ -264,6 +266,7 @@ fn parse_line(line: &str) -> Result<Input, String> {
                 },
             )
         }
+        [time, "close", window] => (time, window, Action::Close),
         [time, "chars", window, text] => (time, window, Action::Chars((*text).to_owned())),
         [time, "command", window, id] => (
             time,
@@ -272,7 +275,7 @@ fn parse_line(line: &str) -> Result<Input, String> {
         ),
         _ => {
             return Err(
-                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> drag <class> <x0> <y0> <x1> <y1>`, `<ms> key <class> <key>[+<key>...] [hold ms]`, `<ms> chars <class> <text>` or `<ms> command <class> <id>`"
+                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> drag <class> <x0> <y0> <x1> <y1>`, `<ms> key <class> <key>[+<key>...] [hold ms]`, `<ms> chars <class> <text>` `<ms> command <class> <id>` or `<ms> close <class>`"
                     .to_owned(),
             );
         }
@@ -1112,6 +1115,10 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
             trace::event(&format!(
                 "{head},\"action\":\"command\",\"id\":{id},\"ok\":{ok}"
             ));
+        }
+        Action::Close => {
+            let ok = send(window, WM_CLOSE, 0, 0);
+            trace::event(&format!("{head},\"action\":\"close\",\"ok\":{ok}"));
         }
         Action::Chars(text) => {
             let ok = text
