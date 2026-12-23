@@ -11,6 +11,11 @@
 //! ours records more than once is its own finding. Findings are counted by kind; each kind lists its labels and its
 //! first three pages, the pages the PC marks still first: on a page the PC marks `moving` a fade or pan runs under it,
 //! so what stays there is a tween's phase within a PC frame or two.
+//!
+//! Pictures also compare by order: two that overlap and that both pages draw, in the other order, are a `picture
+//! order` finding ([`reordered`]). A glyph page whose count and box agree compares its rect hash (`glyph rects`). The
+//! fields moving-9 added, each picture's tint, the glyph fill and edge colours and the display clear, compare where
+//! both records carry them, so older records still read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -22,6 +27,11 @@ use serde_json::Value;
 const PIXEL: i64 = 256;
 const ALPHA_TOLERANCE: i64 = 1;
 const SHOWN: usize = 3;
+/// Pictures pair for their order by their top-left to 2 px (512 in 1/256 px).
+const ORDER_GRID: i64 = 512;
+
+/// A picture's file, its top-left on the order grid and its count there.
+type OrderKey = (String, i64, i64, usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Picture {
@@ -30,6 +40,8 @@ struct Picture {
     alpha: i64,
     factor: i64,
     blend: [i64; 2],
+    /// The vertex RGB, `rrggbb`; `None` in records before moving-9.
+    tint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +53,12 @@ struct Page {
     /// `None` where the record lays out no glyphs.
     glyphs: Option<i64>,
     glyph_box: Option<[f64; 4]>,
+    /// A hash of every glyph rect in draw order.
+    glyph_hash: Option<String>,
+    /// A count per glyph fill and edge ARGB pair; `None` in records before moving-9.
+    glyph_colours: Option<BTreeMap<String, i64>>,
+    /// The display clear's ARGB; `None` in records before moving-9 and where no clear ran.
+    clear: Option<String>,
     /// The PC's record marks the frame after it folded differently: a fade or pan was running under the page.
     moving: bool,
 }
@@ -60,15 +78,31 @@ impl Page {
     }
 }
 
+/// The recorder's names of an untextured quad, `colour:rrggbb` (FNV-1a 64): black, white and red. Ours draws one
+/// clipped to the display, the PC a page-size quad, so both clip before a place compares (pages-10's `causes.py`).
+const COLOURS: [&str; 3] = ["8ac7b3f360f0ee5d", "4cc02a2422b9b97d", "372f24a74887663d"];
+const DISPLAY: [i64; 2] = [1280 * PIXEL, 720 * PIXEL];
+
 fn picture(value: &Value) -> Option<Picture> {
     let list = value.as_array()?;
     let number = |at: usize| list.get(at).and_then(Value::as_i64);
+    let file = list.first()?.as_str()?.to_owned();
+    let mut rect = [number(1)?, number(2)?, number(3)?, number(4)?];
+    if COLOURS.contains(&file.as_str()) {
+        rect = [
+            rect[0].clamp(0, DISPLAY[0]),
+            rect[1].clamp(0, DISPLAY[1]),
+            rect[2].clamp(0, DISPLAY[0]),
+            rect[3].clamp(0, DISPLAY[1]),
+        ];
+    }
     Some(Picture {
-        file: list.first()?.as_str()?.to_owned(),
-        rect: [number(1)?, number(2)?, number(3)?, number(4)?],
+        file,
+        rect,
         alpha: number(5)?,
         factor: number(6)?,
         blend: [number(7)?, number(8)?],
+        tint: list.get(9).and_then(Value::as_str).map(str::to_owned),
     })
 }
 
@@ -96,6 +130,14 @@ fn page(event: &Value, ordinal: usize) -> Option<Page> {
         pictures,
         glyphs: event["glyphs"].as_i64(),
         glyph_box,
+        glyph_hash: event["glyph_hash"].as_str().map(str::to_owned),
+        glyph_colours: event["glyph_colours"].as_object().map(|counts| {
+            counts
+                .iter()
+                .map(|(colours, count)| (colours.clone(), count.as_i64().unwrap_or(0)))
+                .collect()
+        }),
+        clear: event["clear"].as_str().map(str::to_owned),
         moving: event["moving"] == true,
     })
 }
@@ -143,7 +185,16 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
             if a.blend != b.blend {
                 found("picture blend");
             }
+            if a.tint.is_some() && b.tint.is_some() && a.tint != b.tint {
+                found("picture tint");
+            }
         }
+    }
+    if reordered(pc, ours) {
+        found("picture order");
+    }
+    if pc.clear.is_some() && ours.clear.is_some() && pc.clear != ours.clear {
+        found("clear colour");
     }
     if pc.glyphs.is_none() || ours.glyphs.is_none() {
         return;
@@ -158,6 +209,54 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
     if boxes_apart {
         found("glyph box");
     }
+    if pc.glyphs == ours.glyphs && !boxes_apart && pc.glyph_hash != ours.glyph_hash {
+        found("glyph rects");
+    }
+    if pc.glyph_colours.is_some()
+        && ours.glyph_colours.is_some()
+        && pc.glyph_colours != ours.glyph_colours
+    {
+        found("glyph colours");
+    }
+}
+
+/// Two pictures both pages draw, overlapping, in the other order. A picture is keyed by its file, its top-left to
+/// 2 px and its count at that key, so a file drawn on more items on one side still pairs by place (moving-8's
+/// `order2.py`: keyed by file alone, 73 of 296 pages read as reordered).
+fn reordered(pc: &Page, ours: &Page) -> bool {
+    let keyed = |page: &Page| -> Vec<(OrderKey, [i64; 4])> {
+        let mut counts: BTreeMap<(String, i64, i64), usize> = BTreeMap::new();
+        page.pictures
+            .iter()
+            .map(|picture| {
+                let near = |edge: i64| (edge + ORDER_GRID / 2).div_euclid(ORDER_GRID);
+                let place = (
+                    picture.file.clone(),
+                    near(picture.rect[0]),
+                    near(picture.rect[1]),
+                );
+                let count = counts.entry(place.clone()).or_default();
+                *count += 1;
+                ((place.0, place.1, place.2, *count), picture.rect)
+            })
+            .collect()
+    };
+    let at: BTreeMap<_, usize> = keyed(ours)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (key, _))| (key, index))
+        .collect();
+    let shared: Vec<(usize, [i64; 4])> = keyed(pc)
+        .into_iter()
+        .filter_map(|(key, rect)| Some((*at.get(&key)?, rect)))
+        .collect();
+    let overlap =
+        |a: [i64; 4], b: [i64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    shared.iter().enumerate().any(|(index, &(first, a))| {
+        shared[index + 1..]
+            .iter()
+            .any(|&(later, b)| first > later && overlap(a, b))
+    })
 }
 
 fn report(pc: &[Page], ours: &[Page]) -> String {
@@ -324,5 +423,73 @@ mod tests {
         let still = found.find("still\tpicture alpha\t1\t").unwrap();
         let moved = found.find("moving\tpicture alpha\t1\t").unwrap();
         assert!(still < moved);
+    }
+
+    /// Two overlapping pictures drawn the other way round are found; apart, or with one file drawn twice on one side,
+    /// they are not (moving-8: 223 pages drew two pictures the wrong way round and no tool said so).
+    #[test]
+    fn overlapping_pictures_in_the_other_order_are_found() {
+        let back = r#"["00000000000000aa",0,0,327680,184320,255,255,5,6]"#;
+        let front = r#"["00000000000000bb",25600,25600,51200,51200,255,255,5,6]"#;
+        let apart = r#"["00000000000000cc",256000,25600,281600,51200,255,255,5,6]"#;
+        let with = |pictures: &[&str]| {
+            PAGE.replace(
+                &format!(
+                    "[{}]",
+                    r#"["00000000000000aa",0,0,327680,184320,255,255,5,6]"#
+                ),
+                &format!("[{}]", pictures.join(",")),
+            )
+        };
+        let pc = parse(&with(&[back, front, apart]));
+        let swapped = report(&pc, &parse(&with(&[front, back, apart])));
+        assert!(swapped.contains("picture order\t1"));
+        let apart_swapped = report(&pc, &parse(&with(&[back, apart, front])));
+        assert!(!apart_swapped.contains("picture order"));
+        let second_back = r#"["00000000000000aa",128000,0,327680,184320,255,255,5,6]"#;
+        let more = report(&pc, &parse(&with(&[second_back, back, front, apart])));
+        assert!(!more.contains("picture order"));
+    }
+
+    /// Fields moving-9 added: each is judged when both records carry it, and an older record without them is read.
+    #[test]
+    fn glyph_rects_and_colours_tint_and_the_clear_are_judged() {
+        let new = PAGE.replace("255,5,6]", r#"255,5,6,"ffffff"]"#).replace(
+            r#""glyph_hash":"0""#,
+            r#""glyph_hash":"0","glyph_colours":{"ff000000/ffffffff":2},"clear":"ff000000""#,
+        );
+        let pc = parse(&new);
+        assert!(report(&pc, &parse(&new)).contains("pages with a finding: 0"));
+        assert!(report(&pc, &parse(PAGE)).contains("pages with a finding: 0"));
+        let ours = new
+            .replace(r#""ffffff"]"#, r#""808080"]"#)
+            .replace(r#""glyph_hash":"0""#, r#""glyph_hash":"1""#)
+            .replace("ff000000/ffffffff", "ff000000/ff000000")
+            .replace(r#""clear":"ff000000""#, r#""clear":"ffffffff""#);
+        let found = report(&pc, &parse(&ours));
+        for kind in [
+            "picture tint",
+            "glyph rects",
+            "glyph colours",
+            "clear colour",
+        ] {
+            assert!(found.contains(&format!("{kind}\t1")), "{kind}: {found}");
+        }
+    }
+
+    /// A colour quad compares on the display only: the PC's page-size black quad and ours clipped to the display agree.
+    #[test]
+    fn a_colour_quad_compares_clipped_to_the_display() {
+        let black = |rect: &str| {
+            PAGE.replace(
+                r#""00000000000000aa",0,0,327680,184320"#,
+                &format!(r#""8ac7b3f360f0ee5d",{rect}"#),
+            )
+        };
+        let pc = parse(&black("-399360,-61440,419840,552960"));
+        let ours = parse(&black("0,0,327680,184320"));
+        assert!(report(&pc, &ours).contains("pages with a finding: 0"));
+        let short = parse(&black("0,0,327680,100000"));
+        assert!(report(&pc, &short).contains("picture place or size\t1"));
     }
 }
