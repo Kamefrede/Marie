@@ -672,14 +672,21 @@ fn decode_svg_in(
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
     let (tiles, vita_bytes, width, height) =
         decode_dzi_blurred(vfs, packs, dzis, &image, blur, rgba)?;
-    let (scale, offset) = place(canvas, placement.0, placement.1);
-    let stretch = engine::image_box_scale(size, [width, height]);
+    // In the unit square the image's own box fills it, not the SVG's canvas: dead/02_1.svg's 753x63 texels at
+    // scale 0.5 on a 376x31 canvas fill the story SVG's 377x34 <image> on the PC (leftovers-26, r_2_2_l 3316).
+    let (scale, offset) = if unit {
+        ([1.0 / to_f32(width), 1.0 / to_f32(height)], [0.0; 2])
+    } else {
+        let (scale, offset) = place(canvas, placement.0, placement.1);
+        let stretch = engine::image_box_scale(size, [width, height]);
+        ([scale[0] * stretch[0], scale[1] * stretch[1]], offset)
+    };
     Ok(Decoded {
         fill: None,
         movie: None,
         vita_bytes,
         tiles,
-        scale: [scale[0] * stretch[0], scale[1] * stretch[1]],
+        scale,
         offset,
     })
 }
@@ -2163,6 +2170,20 @@ fn cli(mut args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row 57: a story SVG's image that is itself an SVG fills its `<image>` box with its image's own texels, as on
+    /// the PC (leftovers-26: `dead/02_1`'s 753x63 texels over 377x34 SVG px), not its smaller canvas. Needs the PC
+    /// game folder: `MARIE_PC=<folder with data1-4.dat> cargo test -p platform-desktop -- --ignored unit_square`.
+    #[test]
+    #[ignore = "needs the game files"]
+    fn an_svg_story_image_fills_the_unit_square_with_its_texels() {
+        let pc = PathBuf::from(std::env::var_os("MARIE_PC").expect("set MARIE_PC"));
+        let vfs = archives::mount(&pc.join("data4.dat"), Some(&pc)).unwrap();
+        let path = "data/picture/event/dead/02_1.png";
+        let decoded = decode_unit(&vfs, None, &Mutex::default(), path, &mut Vec::new()).unwrap();
+        assert_eq!(decoded.scale, [1.0 / 753.0, 1.0 / 63.0]);
+        assert_eq!(decoded.offset, [0.0; 2]);
+    }
 
     #[test]
     fn a_pick_counts_the_enabled_options_as_the_pcs_cursor_does() {

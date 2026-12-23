@@ -1142,13 +1142,16 @@ mod vita {
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
             let (inflated, width, height) = self.dzi_level(&image, pack)?;
-            let (scale, offset) = place(canvas, placement.0, placement.1);
-            let stretch = engine::image_box_scale(size, [width, height]);
-            Ok(placed(
-                inflated,
-                [width, height],
-                ([scale[0] * stretch[0], scale[1] * stretch[1]], offset),
-            ))
+            // In the unit square the image's own box fills it, not the SVG's canvas: dead/02_1.svg's 753x63 texels at
+            // scale 0.5 on a 376x31 canvas fill the story SVG's 377x34 <image> on the PC (leftovers-26, r_2_2_l 3316).
+            let (scale, offset) = if unit {
+                ([1.0 / to_f32(width), 1.0 / to_f32(height)], [0.0; 2])
+            } else {
+                let (scale, offset) = place(canvas, placement.0, placement.1);
+                let stretch = engine::image_box_scale(size, [width, height]);
+                ([scale[0] * stretch[0], scale[1] * stretch[1]], offset)
+            };
+            Ok(placed(inflated, [width, height], (scale, offset)))
         }
 
         /// A story SVG's image `path` in the unit square: its stem through `.svg`, `.png` then `.dzi`, as the
