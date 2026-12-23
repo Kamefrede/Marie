@@ -203,7 +203,11 @@ pub struct Pages {
     /// `--at-frames`: every frame's list is written, not only a page's.
     every_frame: bool,
     /// When the page last called turns: once it is recorded, and no sooner than the PC turned it.
-    pub turn_at: Option<Micros>,
+    turn_at: Option<Micros>,
+    /// The frame of the first `_ms_page` call.
+    first_page: Option<u64>,
+    /// `--skip-after-page`: how long after the first `_ms_page` call the skip button is held.
+    skip_after_page: Option<u64>,
 }
 
 /// Each PC `page` record's key and the `t_us` from it to the record after it.
@@ -270,6 +274,7 @@ impl Pages {
         path: &Path,
         holds: HashMap<Key, Micros>,
         every_frame: bool,
+        skip_after_page: Option<u64>,
     ) -> Result<Self, String> {
         let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
@@ -282,11 +287,27 @@ impl Pages {
             holds,
             every_frame,
             turn_at: None,
+            first_page: None,
+            skip_after_page,
         })
     }
 
     /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next: a
     /// page is recorded on the frame after its call, as the PC's record takes the next presented frame.
+    /// Puts `skip`'s next page turn off until the PC turned the page, and, under `--skip-after-page`, holds its button
+    /// from that long after the first page on.
+    pub fn steer(&self, skip: &mut engine::Skip, frame: u64) {
+        if let Some(due) = self.turn_at {
+            skip.turn_at(due);
+        }
+        if let Some(after) = self.skip_after_page {
+            let from = self
+                .first_page
+                .map(|first| engine::frame_time(first) + after * 1000);
+            skip.held = from.is_some_and(|from| engine::frame_time(frame) >= from);
+        }
+    }
+
     pub fn frame(
         &mut self,
         frame: u64,
@@ -297,6 +318,9 @@ impl Pages {
             let hold = self.holds.get(key).copied().unwrap_or_default();
             let recorded = engine::frame_time(frame + 2);
             self.turn_at = Some((engine::frame_time(frame) + hold).max(recorded));
+        }
+        if self.first_page.is_none() && self.calls.iter().any(|(call, _)| *call == "_ms_page") {
+            self.first_page = Some(frame);
         }
         let called = std::mem::take(&mut self.calls);
         let shown = std::mem::replace(&mut self.shown, called);
@@ -347,6 +371,28 @@ mod tests {
         fn event(&mut self, _: &trace::Event<'_>) {}
     }
 
+    /// The PC recordings' plans hold Ctrl from 300 ms after the first `_ms_page` (main-34): ours' skip starts there too.
+    #[test]
+    fn skip_after_page_holds_the_skip_from_that_long_after_the_first_page() {
+        let path = std::env::temp_dir().join(format!("marie-skip-{}.jsonl", std::process::id()));
+        let mut pages = Pages::new(&path, HashMap::new(), true, Some(300)).unwrap();
+        let mut skip = engine::Skip::default();
+        let mut held_at = |pages: &mut Pages, frame: u64, page: bool| {
+            if page {
+                pages.calls.push(("_ms_page", Key::default()));
+            }
+            pages.frame(frame, &DrawList::default(), |_| None).unwrap();
+            pages.steer(&mut skip, frame + 1);
+            skip.held
+        };
+        assert!(!held_at(&mut pages, 10, false), "no page yet");
+        assert!(!held_at(&mut pages, 30, true), "the first page");
+        assert!(!held_at(&mut pages, 37, false), "267 ms after it");
+        assert!(held_at(&mut pages, 38, false), "300 ms after it");
+        drop(pages);
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn a_page_turns_when_the_pc_turned_it_and_no_sooner_than_it_is_recorded() {
         let records = concat!(
@@ -357,7 +403,7 @@ mod tests {
             r#"{"t_us":9000000,"ev":"page","label":"a","message":8,"segment":0,"frame":3}"#,
         );
         let path = std::env::temp_dir().join(format!("marie-pages-{}.jsonl", std::process::id()));
-        let mut pages = Pages::new(&path, page_holds(records), false).unwrap();
+        let mut pages = Pages::new(&path, page_holds(records), false, None).unwrap();
         let mut quiet = Quiet;
         let mut call = |pages: &mut Pages, events: &[trace::Event<'_>], frame: u64| {
             let mut sink = PageSink {
