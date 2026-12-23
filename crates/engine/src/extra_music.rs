@@ -381,8 +381,9 @@ impl Music {
         None
     }
 
-    /// Fades the track out and holds it where it then stands.
+    /// Fades the track out and holds it at the place the fade started.
     fn fade_and_hold(&mut self, time: Micros) {
+        self.audio.push(Audio::MusicMark);
         self.audio.push(fade_out());
         self.due = Some((time + OUT, Audio::MusicHold { held: true }));
     }
@@ -712,7 +713,7 @@ mod tests {
             music.input(1_000_000, button(2)),
             Some(Some(SystemSe::Check))
         );
-        assert_eq!(music.audio(1_000_000), [fade_out()]);
+        assert_eq!(music.audio(1_000_000), [Audio::MusicMark, fade_out()]);
         assert!(!music.sounds());
         assert_eq!(music.audio(1_289_999), []);
         assert_eq!(music.audio(1_290_000), [Audio::MusicHold { held: true }]);
@@ -766,7 +767,7 @@ mod tests {
         music.audio(0);
         music.tick(true);
         music.hold_for_movie(0);
-        assert_eq!(music.audio(0), [fade_out()]);
+        assert_eq!(music.audio(0), [Audio::MusicMark, fade_out()]);
         assert_eq!(music.audio(OUT), [Audio::MusicHold { held: true }]);
         assert_eq!(music.tick(false), None, "held, not ended");
         music.after_movie();

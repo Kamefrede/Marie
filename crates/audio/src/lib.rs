@@ -226,6 +226,9 @@ struct Lane {
     open: AtomicBool,
     /// Set on start: the mixer neither plays nor counts the channel until the feeder has queued its first samples.
     held: AtomicBool,
+    /// A place the feeder noted, kept from being overwritten while `marked`: the next hold takes the mixer back to it.
+    mark: AtomicUsize,
+    marked: AtomicBool,
     /// A sequence lock over `target`, `fade_frames` and `rise`: odd while the feeder writes them.
     fade_sequence: AtomicU32,
     target: AtomicU32,
@@ -247,6 +250,8 @@ impl Lane {
             begin: AtomicUsize::new(0),
             open: AtomicBool::new(false),
             held: AtomicBool::new(false),
+            mark: AtomicUsize::new(0),
+            marked: AtomicBool::new(false),
             fade_sequence: AtomicU32::new(0),
             target: AtomicU32::new(1.0_f32.to_bits()),
             fade_frames: AtomicU32::new(0),
@@ -257,7 +262,12 @@ impl Lane {
     /// Frames between the mixer and the tail, stale ones included: the slots the feeder may not overwrite.
     fn used(&self) -> usize {
         let tail = self.tail.load(Ordering::Relaxed);
-        tail.wrapping_sub(self.head.load(Ordering::Acquire))
+        let from = if self.marked.load(Ordering::Acquire) {
+            self.mark.load(Ordering::Relaxed)
+        } else {
+            self.head.load(Ordering::Acquire)
+        };
+        tail.wrapping_sub(from)
     }
 
     /// Frames the channel will still play. Until the mixer takes up a start or stop, what lies before `begin` is
@@ -278,6 +288,7 @@ impl Lane {
             .store(self.tail.load(Ordering::Relaxed), Ordering::Relaxed);
         self.open.store(open, Ordering::Relaxed);
         self.held.store(open, Ordering::Relaxed);
+        self.marked.store(false, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Release);
     }
 }
@@ -404,7 +415,20 @@ impl Feeder {
     /// Holds `channel` silent where it is, its queue kept, or lets it play on from there: a paused track keeps its
     /// place. A fade runs on while it is held.
     pub fn hold(&mut self, channel: Channel, held: bool) {
-        self.lane(channel).held.store(held, Ordering::Release);
+        let lane = self.lane(channel);
+        if !held {
+            lane.marked.store(false, Ordering::Release);
+        }
+        lane.held.store(held, Ordering::Release);
+    }
+
+    /// Notes where `channel` now plays: its next [`Self::hold`] takes it back there, so it plays on from this place
+    /// and not from where a fade since then left it. The frames from the place on stay queued until then.
+    pub fn mark(&mut self, channel: Channel) {
+        let lane = self.lane(channel);
+        lane.mark
+            .store(lane.head.load(Ordering::Acquire), Ordering::Relaxed);
+        lane.marked.store(true, Ordering::Release);
     }
 
     /// Appends decoded PCM to `channel`. Mono is spread to both sides. During a fade-out, frames past its end are
@@ -942,6 +966,11 @@ fn mix_track(track: &mut Track, lane: &Lane, sums: &mut [[i32; 2]], starved: &mu
     track.sync_fade(lane);
     track.sync_kind(lane);
     if lane.held.load(Ordering::Acquire) {
+        if lane.marked.load(Ordering::Acquire) {
+            head = lane.mark.load(Ordering::Relaxed);
+            lane.head.store(head, Ordering::Release);
+            lane.marked.store(false, Ordering::Release);
+        }
         let mut done = 0;
         while done < sums.len() {
             let length = track.segment(sums.len() - done);
@@ -1029,6 +1058,26 @@ mod tests {
         assert_eq!(mix(&mut mixer, 4), [1, -1, 32_767, -32_768, 7, 9, 0, 0]);
         assert_eq!(mixer.position(Channel::Voice), 3);
         assert_eq!(feeder.underruns(), 0);
+    }
+
+    #[test]
+    fn a_hold_after_a_mark_plays_on_from_the_marked_place() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+        feeder.start(Channel::Bgm);
+        feeder
+            .push(Channel::Bgm, MONO, &[1, 2, 3, 4, 5, 6])
+            .unwrap();
+        feeder.play(Channel::Bgm);
+        assert_eq!(mix(&mut mixer, 1), [1, 1]);
+        feeder.mark(Channel::Bgm);
+        let free = feeder.free(Channel::Bgm);
+        assert_eq!(mix(&mut mixer, 2), [2, 2, 3, 3]);
+        assert_eq!(feeder.free(Channel::Bgm), free);
+        feeder.hold(Channel::Bgm, true);
+        assert_eq!(mix(&mut mixer, 1), [0, 0]);
+        feeder.hold(Channel::Bgm, false);
+        assert_eq!(mix(&mut mixer, 2), [2, 2, 3, 3]);
+        assert_eq!(feeder.free(Channel::Bgm), RING_FRAMES - 3);
     }
 
     #[test]

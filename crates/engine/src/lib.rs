@@ -1427,6 +1427,9 @@ pub enum Audio {
     MusicStop { fade: f32 },
     /// The music track holds silent where it is, `held`, or plays on from there: Extra's music tab's pause.
     MusicHold { held: bool },
+    /// The music track's place now: its next hold takes it back there, so it plays on from where a pause's fade
+    /// started (extra-13, 170.87 s `pasue_time`, 182.24 s `a3`).
+    MusicMark,
     /// The sound effect fades to silence over `ms`, then stops.
     SeStop { ms: u32 },
     /// Voice line `name` (`voice/`) plays at play volume 1. The engine sets `volumes`, the kind volumes with this
@@ -5138,6 +5141,7 @@ impl<'a> Engine<'a> {
             Audio::MusicStop { fade } => ("music", None, Some(0.0), Some(*fade)),
             Audio::MusicHold { held: true } => ("music hold", None, None, None),
             Audio::MusicHold { held: false } => ("music on", None, None, None),
+            Audio::MusicMark => ("music mark", None, None, None),
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "a script fade is far below 2^24 ms"

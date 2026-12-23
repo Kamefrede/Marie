@@ -105,6 +105,10 @@ impl Sound {
                 self.feeder.hold(Channel::Bgm, held);
                 continue;
             }
+            if command == Audio::MusicMark {
+                self.feeder.mark(Channel::Bgm);
+                continue;
+            }
             self.apply(frame, command)?;
         }
         feed_music(&self.vfs, &mut self.feeder, &mut self.bgm, Channel::Bgm)?;
@@ -157,7 +161,7 @@ impl Sound {
             self.make_way_for_effect(cut_ms);
         }
         let (channel, path, volume, fade) = match command {
-            Audio::Volumes(_) | Audio::MusicHold { .. } => return Ok(()),
+            Audio::Volumes(_) | Audio::MusicHold { .. } | Audio::MusicMark => return Ok(()),
             Audio::System(sound) => {
                 self.feeder
                     .one_shot(sound as usize)

@@ -298,6 +298,10 @@ impl Decoder {
                 self.feeder.hold(Channel::Bgm, held);
                 return Ok(());
             }
+            Audio::MusicMark => {
+                self.feeder.mark(Channel::Bgm);
+                return Ok(());
+            }
             Audio::System(sound) => {
                 return self
                     .feeder
