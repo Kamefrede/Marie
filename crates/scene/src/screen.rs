@@ -658,6 +658,10 @@ fn value(animate: &Animate, seconds: f32) -> Option<f32> {
     Some(between(animate, progress))
 }
 
+/// Half a unit of the sixth decimal the SVGs write keyTimes to: `0.666667` stands for 2/3, which a stepped clock
+/// reaches exactly (main-27: the `noise` SVG's third cell).
+const KEY_ROUNDING: f32 = 5e-7;
+
 /// `animate`'s value at `progress`, a fraction of its duration below 1.
 fn between(animate: &Animate, progress: f32) -> f32 {
     let last = animate.values.last().copied().unwrap_or(1.0);
@@ -666,7 +670,7 @@ fn between(animate: &Animate, progress: f32) -> f32 {
             .key_times
             .iter()
             .zip(&animate.values)
-            .take_while(|&(&key, _)| key <= progress)
+            .take_while(|&(&key, _)| key <= progress + KEY_ROUNDING)
             .last()
             .map_or(last, |(_, &value)| value);
     }
@@ -1062,5 +1066,55 @@ mod tests {
             "{:?}",
             end[1].rect
         );
+    }
+
+    /// main-27: a `cellanimation` group whose discrete keyTimes are written to six decimals (`0.666667`, a hair past
+    /// 2/3) shows each of its three cells for one step: the stepped clock lands on 2/3 exactly, below the written key,
+    /// so the `noise` SVG's third cell (mirror y) was never drawn and the second held two steps (pages-last: ours drew
+    /// turn 1 on 8 of 91 frames, the PC on 4 of 11 pages).
+    #[test]
+    fn a_discrete_key_written_to_six_decimals_switches_on_its_step() {
+        let cell = |id: &str, transform: &str| {
+            format!(
+                "<image x='0' y='0' width='800' height='600' xlink:href='./a.png' id='{id}' transform='{transform}'/>"
+            )
+        };
+        let animate = |key_times: &str, values: &str| {
+            format!(
+                "<animate attributeName='opacity' begin='0' dur='0.2' repeatCount='indefinite' calcMode='discrete' keyTimes='{key_times}' values='{values}'/>"
+            )
+        };
+        let svg = format!(
+            "<svg width='800' height='600' xmlns:a='' xmlns:m=''><defs>{}{}{}</defs>
+            <g m:plugin='cellanimation' m:fps='15'>
+            <use xlink:href='#1'>{}</use><use xlink:href='#2'>{}</use><use xlink:href='#3'>{}</use>
+            </g></svg>",
+            cell("1", "translate(0,0)"),
+            cell("2", "translate(800,0) scale(-1,1)"),
+            cell("3", "translate(0,600) scale(1,-1)"),
+            animate("0;0.333333", "1;0"),
+            animate("0;0.333333;0.666667", "0;1;0"),
+            animate("0;0.666667", "0;1"),
+        );
+        let screen = format::screen::parse(&svg).unwrap();
+        let shown = |seconds: f32| -> Vec<[f32; 4]> {
+            play(&screen, seconds)
+                .iter()
+                .filter(|placed| placed.opacity > 0.0)
+                .map(|placed| placed.rect)
+                .collect()
+        };
+        let upright = vec![[0.0, 0.0, 800.0, 600.0]];
+        let mirror_x = vec![[800.0, 0.0, 0.0, 600.0]];
+        let mirror_y = vec![[0.0, 600.0, 800.0, 0.0]];
+        for (seconds, cell) in [
+            (0.0, &upright),
+            (0.07, &mirror_x),
+            (0.14, &mirror_y),
+            (0.21, &upright),
+            (0.34, &mirror_y),
+        ] {
+            assert_eq!(&shown(seconds), cell, "at {seconds} s");
+        }
     }
 }
