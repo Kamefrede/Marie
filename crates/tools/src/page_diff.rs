@@ -99,6 +99,16 @@ impl Page {
 const COLOURS: [&str; 3] = ["8ac7b3f360f0ee5d", "4cc02a2422b9b97d", "372f24a74887663d"];
 const DISPLAY: [i64; 2] = [1280 * PIXEL, 720 * PIXEL];
 
+/// A picture wholly outside the display shows nothing: the PC draws some (moving-11: `r_6_6_h` 8423-8425 past the
+/// left edge, `ka_9_ka_09_d` 16799.1 past the right), ours culls them.
+fn on_display(picture: &Picture) -> bool {
+    let [left, top, right, bottom] = picture.rect;
+    left.min(right) < DISPLAY[0]
+        && left.max(right) > 0
+        && top.min(bottom) < DISPLAY[1]
+        && top.max(bottom) > 0
+}
+
 fn picture(value: &Value) -> Option<Picture> {
     let list = value.as_array()?;
     let number = |at: usize| list.get(at).and_then(Value::as_i64);
@@ -162,7 +172,10 @@ fn page(event: &Value, ordinal: usize) -> Option<Page> {
         .as_array()?
         .iter()
         .map(picture)
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .filter(on_display)
+        .collect();
     let glyph_box = event["glyph_box"].as_array().and_then(|list| {
         let numbers: Vec<f64> = list.iter().filter_map(Value::as_f64).collect();
         <[f64; 4]>::try_from(numbers).ok()
@@ -220,7 +233,10 @@ fn frames(text: &str) -> Vec<Frame> {
                     .as_array()?
                     .iter()
                     .map(picture)
-                    .collect::<Option<Vec<_>>>()?,
+                    .collect::<Option<Vec<_>>>()?
+                    .into_iter()
+                    .filter(on_display)
+                    .collect(),
             })
         })
         .collect()
@@ -941,5 +957,19 @@ mod tests {
             found.contains("the clock, still: picture alpha 1"),
             "{found}"
         );
+    }
+
+    #[test]
+    fn a_picture_wholly_off_the_display_is_not_compared() {
+        let with = |extra: &str| {
+            PAGE.replace(
+                "255,5,6]]",
+                &format!(r#"255,5,6],["00000000000000bb",{extra},255,255,5,6]]"#),
+            )
+        };
+        let pc = parse(&with("327680,-20480,655360,225280"));
+        assert!(report(&pc, &parse(PAGE), &[]).contains("pages with a finding: 0"));
+        let edge = parse(&with("327424,-20480,655360,225280"));
+        assert!(report(&edge, &parse(PAGE), &[]).contains("picture only on the PC\t1"));
     }
 }
