@@ -51,6 +51,13 @@ const SKIP_HIGH_PAGES: u32 = 8;
 /// `align-after.txt`, `pc-normal-frames.txt`). Ours turns a page when this much has passed since the last was due, so
 /// its pages alternate one frame and two at 30 fps.
 const SKIP_NORMAL_PAGE_US: Micros = 41_600;
+/// One script step of the PC's normal skip: its frame loop runs one step (`0x53eaa0`) a 60 Hz frame (dialog-24).
+const PC_STEP_US: Micros = 16_667;
+/// The steps a `<char>` or `<cg>` adds to the page it falls in under normal skip, and a `MALIE_WAIT`'s. Fitted on
+/// dialog-26's prologue (pages 2.5 steps, `<char>` 2.1, `<cg>` 2.3, `MALIE_WAIT` 4: 726 frames) and checked on
+/// main-1's `ma_11_11_d` run (476 pages, 73 `<char>`, 68 `<cg>`, 45 waits: 1,652 against the PC's 1,676 frames).
+const SKIP_PICTURE_STEPS: Micros = 2 * PC_STEP_US;
+const SKIP_WAIT_STEPS: Micros = 4 * PC_STEP_US;
 /// How far the lookahead runs the script ahead of a message wait, in instructions per branch.
 const LOOKAHEAD_BUDGET: u32 = 1_000_000;
 /// Messages the lookahead runs past (architecture §3.4: decode-ahead covers the next message or two).
@@ -1241,6 +1248,8 @@ pub struct Skip {
     pub on: bool,
     /// When normal skip's next page turn is due.
     due: Micros,
+    /// The steps the page's pictures and waits cost normal skip, added to its turn.
+    owed: Micros,
     /// What the last label or `_ms_out` under `SkipMode` `auto` showed: `auto` asks to jump on its rise to read
     /// (`0x620130`, which keeps the last value at `[0x875830]` only while the mode is `auto`).
     auto_out: Segment,
@@ -3150,6 +3159,7 @@ impl<'a> Engine<'a> {
         }
         if !self.skip.on {
             self.skip.reach = Reach::Unread;
+            self.skip.owed = 0;
         }
         if !self.skip.on || self.in_a_screen() {
             return;
@@ -3195,7 +3205,7 @@ impl<'a> Engine<'a> {
             } else {
                 self.skip.due
             };
-            self.skip.due = from + SKIP_NORMAL_PAGE_US;
+            self.skip.due = from + SKIP_NORMAL_PAGE_US + std::mem::take(&mut self.skip.owed);
         }
         self.advance();
     }
@@ -3213,8 +3223,27 @@ impl<'a> Engine<'a> {
         if !self.skip.on || page >= SKIP_HIGH_PAGES || !passable {
             return false;
         }
+        let timed = matches!(self.rest, Some(Wait::Time(_)));
         self.skip_read(time);
-        self.resume_at == Some(self.frame)
+        let passes = self.resume_at == Some(self.frame);
+        if passes && timed {
+            self.skip_owes(SKIP_WAIT_STEPS);
+        }
+        passes
+    }
+
+    /// Adds a `<char>`'s or `<cg>`'s steps to the page normal skip runs through.
+    fn skip_owes_picture(&mut self, command: &Command) {
+        if matches!(command, Command::Char { .. } | Command::Cg { .. }) {
+            self.skip_owes(SKIP_PICTURE_STEPS);
+        }
+    }
+
+    /// Adds `steps` to the page normal skip runs through, so the page turns as late as the PC's would.
+    fn skip_owes(&mut self, steps: Micros) {
+        if self.skip.on && !self.skips_high() {
+            self.skip.owed += steps;
+        }
     }
 
     /// Whether a `<cg>` inside an `<imgblk>` lets the script run on within this frame: under the block flag
@@ -5829,6 +5858,7 @@ impl<'a> Engine<'a> {
         if self.restoring == 0 {
             self.mark_seen(&command);
         }
+        self.skip_owes_picture(&command);
         save::stand(&mut self.standing, &command, time);
         self.trace_missing(counts, sink);
         self.held.pop_front();

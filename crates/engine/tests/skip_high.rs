@@ -116,6 +116,32 @@ fn voiced_exec() -> Exec {
     exec
 }
 
+/// [`exec`] with a timed `<wait>` before each message.
+fn waiting_exec() -> Exec {
+    let mut exec = exec();
+    let wait: Vec<u8> = "<wait time='0.01'>"
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut code = Vec::new();
+    for message in 0..PAGES {
+        // 0x09 pushes a data string.
+        code.extend([0x09, 0, 0x04, TAG, 1, 0x0E]);
+        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
+        call(&mut code, SEND_MESSAGE, &[0, 221]);
+    }
+    code.push(0x05);
+    exec.code = code;
+    exec.data = wait;
+    exec.functions.push(Function {
+        name: "tag".into(),
+        id: TAG.into(),
+        offset: 0,
+    });
+    exec
+}
+
 /// The voices and `<se>`s the engine started.
 fn sounds(engine: &Engine<'_>) -> usize {
     engine
@@ -183,6 +209,16 @@ fn normal_skip_turns_a_page_each_41_ms() {
     let turned = turns(&mut engine, 25);
     assert!(turned.iter().all(|&pages| pages <= 1));
     assert_eq!(turned.iter().sum::<usize>(), 20);
+}
+
+/// Under normal skip a page costs its script steps at one per PC frame (16.7 ms): a timed wait adds 4 to the page's
+/// 2.5, so 25 frames at 30 fps (833 ms) turn 8 or 9 of these pages, not 20 (main-3, `ma_11_11_d` and dialog-26).
+#[test]
+fn normal_skip_pays_a_timed_wait_four_pc_steps() {
+    let exec = waiting_exec();
+    let mut engine = boot(&exec, "FALSE", "all", None);
+    let turned: usize = turns(&mut engine, 25).iter().sum();
+    assert!((8..=9).contains(&turned), "{turned} pages in 25 frames");
 }
 
 /// The passed pages are marked read although none was drawn.
