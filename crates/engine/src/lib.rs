@@ -5589,12 +5589,17 @@ impl<'a> Engine<'a> {
             sink.event(&Event::Fallback { kind: "mask", name });
         }
     }
-    /// Stands every story layer's SVG at the cell it shows at `at`, as a load does, or runs them on again when `None`:
-    /// `tools engine-sweep` holds a loaded run against one that was never saved, whose SVGs still move.
+    /// Stands every story layer's SVG and the `<cg>`'s at the cell it shows at `at`, as a load does, or runs them on
+    /// again when `None`: `tools engine-sweep` holds a loaded run against one that was never saved, whose SVGs still move.
     pub fn stand_story_svgs(&mut self, at: Option<Micros>) {
+        let back = match &mut self.back {
+            Some(Back::Svg(story)) => Some(story.as_mut()),
+            _ => None,
+        };
         for svg in self
             .stories
             .values_mut()
+            .chain(back)
             .filter_map(|story| story.svg.as_mut())
         {
             svg.stands_at = at;
@@ -5607,8 +5612,9 @@ impl<'a> Engine<'a> {
             // A `<layer>` runs on from where it started, so a pan running at the save goes on after the load as on
             // the PC (coverage-2: `ka_13_13_m`'s PC load moves on at the unbroken run's rate, not at its end; saves-6:
             // `r_1_1_d`'s 25 s layer fade, saved 2.68 s in, reached full 23.3 s after `loadgame`). A story SVG on a
-            // layer then stands at the cell it showed (`StorySvg::stands_at`); a `<cg>`'s SVG clock runs on
-            // (coverage-4: `re_12_12_e`'s SVG background drew mirrored after a load; on the PC unmeasured). A `<layercamera>` runs on
+            // layer then stands at the cell it showed (`StorySvg::stands_at`), and so does a `<cg>`'s (leftovers-7:
+            // `re_12_12_e`'s `noise` `<cg>`, saved 3 s into its first `_ms_pause`, drew mirror y, the save run's last
+            // cell, in all 253 draws over 20 s after `loadgame`). A `<layercamera>` runs on
             // the same way, as on the PC (saves-6: `ma_13_13_r2`'s 5 s pan saved 1.77 s in ends 3.97 s after
             // `loadgame`, not restarted and not at its end on the first frame).
             let start = match self.held.front() {

@@ -44,10 +44,15 @@ impl Pictures for Fixed {
     }
 
     fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
-        assert_eq!(name, "anim", "the query is not part of the name");
+        // `slow`: the same picture fading in over 3 s, still fading at the first key wait.
+        let text = match name {
+            "anim" => SVG.to_owned(),
+            "slow" => SVG.replace("dur='1'", "dur='3'"),
+            _ => panic!("the query is not part of the name: {name}"),
+        };
         Ok(Some(Found::Svg {
             dir: "event".into(),
-            text: SVG.into(),
+            text,
         }))
     }
 
@@ -312,12 +317,13 @@ fn layerwait_holds_the_script_until_a_story_svg_s_animations_end() {
     );
 }
 
-/// `re_12_12_e`'s background is a story SVG shown by `<cg>`: after a load its animation stood a phase apart from the
-/// unbroken run's until the load ran the `<cg>`'s clock on from its start, as it does a `<layer>`'s (coverage-4).
+/// A story SVG shown by `<cg>` stands at the cell of the save after a load, as a layer's does: on the PC
+/// `re_12_12_e`'s `noise` `<cg>`, saved 3 s into its first `_ms_pause`, drew the save run's last cell (mirror y) in
+/// all 253 draws over the 20 s after `loadgame` (leftovers-7).
 #[test]
-fn a_story_svg_cg_runs_its_clock_on_through_a_load() {
+fn a_story_svg_cg_stands_at_its_saved_cell_after_a_load() {
     let mut exec = exec(false);
-    exec.data = "<cg src='anim?id=7' ms='0' msg-hide='false'>"
+    exec.data = "<cg src='slow?id=7' ms='0' msg-hide='false'>"
         .encode_utf16()
         .chain([0])
         .flat_map(u16::to_le_bytes)
@@ -332,7 +338,10 @@ fn a_story_svg_cg_runs_its_clock_on_through_a_load() {
         assert!(engine.frame < 60, "no key wait reached");
     };
     let after_save = story_opacity(&engine.step(&mut log, &mut Fixed).unwrap());
-    assert_eq!(after_save, 1.0, "the 1 s fade has ended by the key wait");
+    assert!(
+        after_save < 1.0,
+        "the 3 s fade still runs at the key wait: {after_save}"
+    );
 
     let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     loaded
@@ -346,6 +355,15 @@ fn a_story_svg_cg_runs_its_clock_on_through_a_load() {
     assert_eq!(
         story_opacity(&restored),
         after_save,
-        "the picture's clock runs on from when the <cg> showed it"
+        "the <cg> is shown again at the cell of the save"
+    );
+    for _ in 0..30 {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    let later = loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    assert_eq!(
+        story_opacity(&later),
+        after_save,
+        "the animation stands after the load"
     );
 }
