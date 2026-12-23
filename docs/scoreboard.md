@@ -108,10 +108,40 @@ leaves the table when its last open point is settled, by a test or a run it can 
 | 44.1 kHz mix, 48 kHz files resampled; Vorbis kept | one mixer rate; Vorbis 15.8x realtime on hardware | 2026-12-19 |
 | 192 MiB picture budget with eviction, 48 MiB heap, lookahead; a late picture delays its transition, old screen live | memory and the scene-change budget | 2026-12-17 (owner), 2026-12-18/19 |
 | R skips a full-screen movie, standing in for the PC's Shift+Ctrl hold (and pad button 7); Cross does not, as a click does not on the PC | no keyboard; R is the skip button in the Vita map (research/controls.md) | 2026-12-20 |
-| Western button map (Cross confirms, d-pad focus, touch hovers while held, taps on release); the Japanese swap still owed (row 40) | Vita controls | 2026-12-19 |
+| Western button map (Cross confirms, Circle cancels, Triangle menu, Square hide, Start auto, Select voice, L back, R skip; d-pad focus with the PC pad's repeat; touch hovers while held, taps on release); Cross and Circle swap where the system confirms on Circle (`vita-app` main.rs `circle_confirms`; hardware check in row 40) | Vita controls; research/controls.md | 2026-12-19, swap built since |
 | Saves in our own `MRSV` format; PC saves do not load | PC layout not researched | 2026-12-19 |
 | No route-clear gate or Steam check at start | not applicable on the Vita | 2026-12-19 |
 | Choice hover scales pictures 1.01x but not label glyphs (0.2 display px) | glyph atlas cost | 2026-12-19 |
+
+### Additions
+
+The old port's additions and the handheld adaptations, kept in scope by the owner (2026-12-19). Before Marie is called done, each
+row is built with evidence or dropped by the owner. Ids in build order; sources, data and sizes in additions-1's report.
+
+| Id | Addition | State | Next |
+|---|---|---|---|
+| A1 | Text face and size on the Vita: AnticCezanne 19 ppem (today) / AnticCezanne 28 px on the Android layout / TsukuGoPro 28 px | owner's choice | a comparison build, three pages each way, shot on hardware; the owner picks by eye |
+| A2 | `mv_301` in Extra's movie tab, after `mv_101` | ready | row and thumbnail from `data1`, unlock once `g_pro` is set, install converts it |
+| A3 | Gallery variants the 18+ script draws but `cg.csv` omits: `82_d`, `89_f`, `30_d` | ready | widen three rows; tiles stay locked until seen |
+| A4 | Running `data3`-only labels in Marie (splice at install or a second program) | needs research | pick the mechanism by experiment; A5 to A8 wait on it |
+| A5 | `re_13_13_e2`'s `data3` tail before the `re_13_13_f` credits | owner's choice | after A4 |
+| A6 | The five Amantes amentes extra stories and the title's Story button | owner's choice | after A4: unlock flags, Story dialog, `data3` title placement |
+| A7 | The `re_13_2` branch behind a Config switch | owner's choice | after A4: the gate (`data4` has no `makina`), a switch row with its own art |
+| A8 | The 25 Amantes amentes CG groups and 4 shared variants in Extra | ready | after A5-A7 draw them; `322`, `324` stay out |
+| A9 | Route selection on New Game within the 18+ locks | owner's choice | dialog from `screen/route`, Marie-side jumps at the 7 branch sites |
+| A10 | Title by routes cleared: `data4`'s until `g_ru`, then `data3`'s | owner's choice | with A6, as `data3`'s title carries Story |
+| A11 | Home-screen bubble art from the player's files | needs research | how Marie's install writes the VPK's `sce_sys` |
+| A12 | Choice memory: options picked before marked | owner's choice | no engine has it, no art state; drop proposed |
+| A13 | Openings after the route endings | owner's choice | three openings for five slots, no file pairs them; drop proposed |
+| A14 | Circle confirms on a Japanese Vita | built | hardware check in row 40 |
+| A15 | The Vita button map, the PC pad's d-pad repeat | built | owner reviews Triangle menu, Circle cancel; hardware check in row 40 |
+| A16 | Front touch: hover, tap on release, flicks, three-finger hide | built | hardware check in row 40 |
+| A17 | Config: L and R turn the tabs, focus on the new page's first stop | built | none |
+| A18 | `mv_101` unlocked in the movie tab | built | the PC marks it at the title (engine extra.rs `TITLE_MOVIE`) |
+| A19 | Quick save and load on the menu, auto save at each choice with its Load page | built | the PC's own (row 51) |
+| A20 | Uncensored 18+ CGs | dropped | no copy in the game files (research/feature-gaps.md 4) |
+| A21 | Confirm on the title's focused button as an adaptation | dropped | withdrawn at logo-fix-22 (plan log) |
+| A22 | A bundled italic face (Literata Italic) | dropped | Marie slants 15° as the PC (scene text.rs `SLANT`); reopen only if A1 picks TsukuGoPro |
 
 ## Dies irae ~Amantes amentes~
 
