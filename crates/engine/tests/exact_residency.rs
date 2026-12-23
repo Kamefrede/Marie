@@ -51,6 +51,22 @@ fn shown_pictures_decode_before_the_lookahead_and_the_larger_first() {
 }
 
 #[test]
+fn the_lookahead_s_pictures_decode_nearest_first() {
+    let mut residency = Residency::new(10_000).with_exact(true);
+    for key in ["y", "a", "m"] {
+        load(&mut residency, key, BC, 0);
+    }
+    load(&mut residency, "b", 3 * BC, 0);
+    residency.end_frame(0, [bc("b")]);
+    residency.begin_look_ahead();
+    for key in ["y", "a", "m", "y"] {
+        assert!(residency.admit_ahead(key, BC));
+    }
+
+    assert_eq!(residency.exact_wanted(), ["b", "y", "a", "m"]);
+}
+
+#[test]
 fn only_shown_or_next_pictures_get_an_exact_copy() {
     let mut residency = Residency::new(10_000).with_exact(true);
     load(&mut residency, "a", BC, 0);

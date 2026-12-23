@@ -56,8 +56,8 @@ pub struct Residency {
     resident: usize,
     /// Keys requested and not inserted yet, with the bytes each is expected to take.
     loading: BTreeMap<String, usize>,
-    /// Keys the last lookahead named.
-    ahead: BTreeSet<String>,
+    /// Keys the last lookahead named, nearest first.
+    ahead: Vec<String>,
     /// Keys asked for in the current frame.
     asked: BTreeSet<String>,
     /// Retired textures with the frame the GPU must have finished before they are freed.
@@ -84,7 +84,7 @@ impl Residency {
             owners: Vec::new(),
             resident: 0,
             loading: BTreeMap::new(),
-            ahead: BTreeSet::new(),
+            ahead: Vec::new(),
             asked: BTreeSet::new(),
             retired: Vec::new(),
             last: None,
@@ -133,7 +133,7 @@ impl Residency {
     /// stay within the budget. Pins `key` for the lookahead when it may.
     pub fn admit_ahead(&mut self, key: &str, bytes: usize) -> bool {
         if self.slots.contains_key(key) || self.loading.contains_key(key) {
-            self.ahead.insert(key.to_owned());
+            self.pin_ahead(key);
             return true;
         }
         let pinned: usize = self
@@ -147,8 +147,14 @@ impl Residency {
         if pinned + loading + bytes > self.budget {
             return false;
         }
-        self.ahead.insert(key.to_owned());
+        self.pin_ahead(key);
         true
+    }
+
+    fn pin_ahead(&mut self, key: &str) {
+        if !self.ahead.iter().any(|ahead| ahead == key) {
+            self.ahead.push(key.to_owned());
+        }
     }
 
     /// Records a request for `key`, expected to take `bytes`, until [`Residency::insert`] or
@@ -256,18 +262,20 @@ impl Residency {
         }
     }
 
-    /// The keys that want an exact copy, in the order to decode them: keys on screen before keys only the
-    /// lookahead names, then the larger picture first. None while skipping or with exact copies off ([`EXACT_PICTURES`]).
+    /// The keys that want an exact copy, in the order to decode them: keys on screen, the larger picture first, then
+    /// keys only the lookahead names, nearest first, so the next change's picture is not left behind a later one. None while skipping or with exact copies off ([`EXACT_PICTURES`]).
     #[must_use]
     pub fn exact_wanted(&self) -> Vec<&str> {
         if !self.exact || self.skipping {
             return Vec::new();
         }
-        let mut wanted: Vec<(bool, &Entry)> = (0..self.entries.len())
+        let mut wanted: Vec<(Option<usize>, &Entry)> = (0..self.entries.len())
             .filter_map(|slot| {
                 let entry = self.entries[slot].as_ref()?;
-                let only_ahead =
-                    !self.on_screen.contains(&slot) && !self.asked.contains(&entry.key);
+                let only_ahead = (!self.on_screen.contains(&slot)
+                    && !self.asked.contains(&entry.key))
+                .then(|| self.ahead.iter().position(|key| *key == entry.key))
+                .flatten();
                 (matches!(entry.exact, Exact::None) && self.pinned(entry))
                     .then_some((only_ahead, entry))
             })
