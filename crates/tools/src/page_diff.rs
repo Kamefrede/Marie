@@ -419,7 +419,7 @@ fn compare_pictures(pc: &Page, ours: &Page, found: &mut impl FnMut(&'static str,
             if a.sampling.is_some() && b.sampling.is_some() && a.sampling != b.sampling {
                 found("picture sampling", None);
             }
-            if a.states.is_some() && b.states.is_some() && a.states != b.states {
+            if a.states.is_some() && b.states.is_some() && drawn_states(a) != drawn_states(b) {
                 found("picture states", None);
             }
         }
@@ -472,12 +472,53 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
     {
         found("glyph line", None);
     }
-    if pc.glyph_colours.is_some()
-        && ours.glyph_colours.is_some()
-        && pc.glyph_colours != ours.glyph_colours
+    if let (Some(a), Some(b)) = (&pc.glyph_colours, &ours.glyph_colours)
+        && colours_apart(a, b)
     {
         found("glyph colours", None);
     }
+}
+
+/// Whether two pages' glyph colours (`fill/edge` ARGB to a count) differ past one alpha step a colour: the PC
+/// records some pages with the last glyph's fade at 0xfe where ours holds 0xff (pages-last: 76 of 76 glyph colour
+/// findings on g-078, g-079, g-083, `glyph-fe.py`), as pictures pass within `ALPHA_TOLERANCE`.
+fn colours_apart(pc: &BTreeMap<String, i64>, ours: &BTreeMap<String, i64>) -> bool {
+    let glyphs = |counts: &BTreeMap<String, i64>| -> Option<Vec<[u32; 2]>> {
+        let mut glyphs = Vec::new();
+        for (pair, &count) in counts {
+            let (fill, edge) = pair.split_once('/')?;
+            let glyph = [
+                u32::from_str_radix(fill, 16).ok()?,
+                u32::from_str_radix(edge, 16).ok()?,
+            ];
+            glyphs.extend(std::iter::repeat_n(glyph, usize::try_from(count).ok()?));
+        }
+        glyphs.sort_unstable();
+        Some(glyphs)
+    };
+    let (Some(a), Some(b)) = (glyphs(pc), glyphs(ours)) else {
+        return pc != ours;
+    };
+    let alpha = |colour: u32| i64::from(colour >> 24);
+    let apart = |p: u32, o: u32| {
+        p & 0x00ff_ffff != o & 0x00ff_ffff || (alpha(p) - alpha(o)).abs() > ALPHA_TOLERANCE
+    };
+    a.len() != b.len()
+        || a.iter()
+            .zip(&b)
+            .any(|(x, y)| apart(x[0], y[0]) || apart(x[1], y[1]))
+}
+
+/// A picture's states as they draw: under a source-alpha blend (D3D9 `SRCALPHA`, 5) a texel of alpha 0 adds nothing,
+/// so the PC's alpha test that drops only those (on, reference 1, `GREATEREQUAL` 7: moving-11 row 125) draws as no
+/// test (off, reference 0, `ALWAYS` 8), as ours draws (pages-last: every picture of g-083 on both sides).
+fn drawn_states(picture: &Picture) -> Option<[i64; 5]> {
+    let [op, test, write, reference, function] = picture.states?;
+    let drops_only_clear = test == 1 && reference == 1 && function == 7;
+    if picture.blend[0] == 5 && drops_only_clear {
+        return Some([op, 0, write, 0, 8]);
+    }
+    picture.states
 }
 
 /// A file's copies pair by place: the nearest pair of rects first, ties in draw order. Paired in draw order, one
@@ -857,6 +898,33 @@ mod tests {
         ] {
             assert!(found.contains(&format!("{kind}\t1")), "{kind}: {found}");
         }
+    }
+
+    #[test]
+    fn a_glyph_one_alpha_step_short_of_ours_is_no_colour_finding() {
+        let page = |colours: &str| {
+            PAGE.replace(
+                r#""glyph_hash":"0""#,
+                &format!(r#""glyph_hash":"0","glyph_colours":{colours}"#),
+            )
+        };
+        let ours = page(r#"{"ffffffff/ff000000":2}"#);
+        let pc = page(r#"{"feffffff/fe000000":1,"ffffffff/ff000000":1}"#);
+        assert!(report(&parse(&pc), &parse(&ours), &[]).contains("pages with a finding: 0"));
+        let fainter = page(r#"{"fdffffff/fd000000":1,"ffffffff/ff000000":1}"#);
+        assert!(report(&parse(&fainter), &parse(&ours), &[]).contains("glyph colours\t1"));
+        let other = page(r#"{"fffffffe/ff000000":1,"ffffffff/ff000000":1}"#);
+        assert!(report(&parse(&other), &parse(&ours), &[]).contains("glyph colours\t1"));
+    }
+
+    #[test]
+    fn an_alpha_test_that_drops_only_clear_texels_under_a_source_alpha_blend_is_no_test() {
+        let ours = PAGE.replace("255,5,6]", r#"255,5,6,"ffffff",null,0,null,[1,0,15,0,8]]"#);
+        let pc = ours.replace("[1,0,15,0,8]", "[1,1,15,1,7]");
+        assert!(report(&parse(&pc), &parse(&ours), &[]).contains("pages with a finding: 0"));
+        let added = pc.replace("255,5,6,", "255,2,2,");
+        let ours_added = ours.replace("255,5,6,", "255,2,2,");
+        assert!(report(&parse(&added), &parse(&ours_added), &[]).contains("picture states\t1"));
     }
 
     #[test]
