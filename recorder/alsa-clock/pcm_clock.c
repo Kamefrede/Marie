@@ -16,6 +16,10 @@ struct clock_pcm {
   uint64_t played;
   uint64_t last_ns;
   uint64_t rest; // frames * 1e9 not yet whole
+  // ioplug reads a pointer inside the buffer as progress modulo the buffer, so a whole buffer drained between two
+  // reads (a late writer) looked like none and froze the stream. With SND_PCM_IOPLUG_FLAG_BOUNDARY_WA the pointer runs
+  // to the boundary instead.
+  snd_pcm_uframes_t boundary;
 };
 
 static uint64_t now_ns(void) {
@@ -67,7 +71,7 @@ static int clock_stop(snd_pcm_ioplug_t *io) {
 static snd_pcm_sframes_t clock_pointer(snd_pcm_ioplug_t *io) {
   struct clock_pcm *c = io->private_data;
   advance(c);
-  return (snd_pcm_sframes_t)(c->played % io->buffer_size);
+  return (snd_pcm_sframes_t)(c->played % c->boundary);
 }
 
 static snd_pcm_sframes_t clock_transfer(snd_pcm_ioplug_t *io, const snd_pcm_channel_area_t *areas,
@@ -82,6 +86,11 @@ static snd_pcm_sframes_t clock_transfer(snd_pcm_ioplug_t *io, const snd_pcm_chan
 
 static int clock_prepare(snd_pcm_ioplug_t *io) {
   struct clock_pcm *c = io->private_data;
+  snd_pcm_sw_params_t *sw;
+  int err;
+  snd_pcm_sw_params_alloca(&sw);
+  if ((err = snd_pcm_sw_params_current(io->pcm, sw)) < 0) return err;
+  if ((err = snd_pcm_sw_params_get_boundary(sw, &c->boundary)) < 0) return err;
   c->written = c->played = c->rest = 0;
   c->running = 0;
   arm(c, 0);
@@ -149,7 +158,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(marie_clock) {
   c->io.private_data = c;
   c->io.poll_fd = c->timer;
   c->io.poll_events = POLLIN;
-  c->io.flags = SND_PCM_IOPLUG_FLAG_MONOTONIC;
+  c->io.flags = SND_PCM_IOPLUG_FLAG_MONOTONIC | SND_PCM_IOPLUG_FLAG_BOUNDARY_WA;
   if ((err = snd_pcm_ioplug_create(&c->io, name, stream, mode)) < 0) {
     close(c->timer);
     free(c);

@@ -99,16 +99,16 @@ if [[ "$wine" == 1 ]]; then
   # the loading process's architecture (i686 for the 32-bit winealsa, x86_64 for a 64-bit one), so both are built.
   clock_src="$here/alsa-clock/pcm_clock.c" clock_dir="$wine_root/alsa-clock"
   mkdir -p "$clock_dir"
-  if [[ ! -f "$clock_dir/i686.so" || "$clock_src" -nt "$clock_dir/i686.so" ]]; then
-    gcc -m32 -O2 -Wall -Wextra -Werror -DPIC -shared -fPIC "$clock_src" -o "$clock_dir/i686.so" -lasound || { echo "FAIL: alsa-clock i686"; exit 1; }
-    gcc -O2 -Wall -Wextra -Werror -DPIC -shared -fPIC "$clock_src" -o "$clock_dir/x86_64.so" /usr/lib/x86_64-linux-gnu/libasound.so.2 ||
-      { echo "FAIL: alsa-clock x86_64"; exit 1; }
-  fi
+  libasound64=/usr/lib/x86_64-linux-gnu/libasound.so.2
+  gcc -m32 -O2 -Wall -Wextra -Werror -DPIC -shared -fPIC "$clock_src" -o "$clock_dir/i686.so" -lasound &&
+    gcc -O2 -Wall -Wextra -Werror -DPIC -shared -fPIC "$clock_src" -o "$clock_dir/x86_64.so" "$libasound64" &&
+    gcc -O2 -Wall -Wextra -Werror "$here/alsa-clock/check.c" -o "$clock_dir/check" "$libasound64" || { echo "FAIL: alsa-clock build"; exit 1; }
   wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /d alsa /f > /dev/null
   printf '</usr/share/alsa/alsa.conf>\npcm_type.marie_clock { lib "%s/$PLATFORM.so" }\npcm.!default { type marie_clock }\nctl.!default { type hw card 0 }\n' \
     "$clock_dir" > "$dest/asound.conf"
   export ALSA_CONFIG_PATH="$dest/asound.conf"
   unset PULSE_SERVER
+  "$clock_dir/check" || exit 1
   acp=$(wine reg query 'HKLM\System\CurrentControlSet\Control\Nls\CodePage' /v ACP | tr -d '\r' | awk '$1 == "ACP" { print $3 }')
   mapfile -t fields < <(python3 -I - "$dest/malie.ini" "cp$acp" <<'PY'
 import codecs, configparser, sys
