@@ -273,6 +273,25 @@ mod tests {
         }
     }
 
+    /// The desktop window mixes at 48 kHz: the game's own files go up to it.
+    #[test]
+    fn a_44_1_khz_tone_keeps_its_length_and_level_at_48_khz() {
+        let from = Pcm {
+            rate: RATE,
+            channels: 1,
+        };
+        let input: Vec<f32> = tone(0.5).into_iter().take(44_100).collect();
+        let out = resample(&mut Resampler::new(48_000), from, &input, 1_000);
+        assert_eq!(out.len(), 48_000);
+        // `tone` read at 44.1 kHz sounds at 918.75 Hz.
+        for (n, &sample) in out.iter().enumerate().skip(100).take(40_000) {
+            #[expect(clippy::cast_precision_loss, reason = "small index")]
+            let phase = 2.0 * std::f64::consts::PI * 918.75 * n as f64 / 48_000.0;
+            let expected = phase.sin() * 16_384.0;
+            assert!((f64::from(sample) - expected).abs() <= 3.0, "frame {n}");
+        }
+    }
+
     /// A decode past full scale is filtered as it is and clipped once, after: below the clip level the output follows
     /// the unclipped tone, where filtering a clipped copy would have smeared the clipped peaks into it.
     #[test]
