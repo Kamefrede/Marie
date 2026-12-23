@@ -2,7 +2,7 @@
 //!
 //! It answers yes or no, and what an answer does is the caller's (research/screens.md, "The yes/no box from the
 //! title's End"). Its one-button kin, `mb_yes.svg`, is a notice: any click, Return or Escape closes it (research/screens.md,
-//! "The menu, drawn": the quick save's). Escape is assumed. The quick save's notice also closes itself, as the PC's
+//! "The menu, drawn": the quick save's). Escape answers 7 with `cancel.ogg` (leftovers-18 i2). The quick save's notice also closes itself, as the PC's
 //! `0x53d7c0` box does: its timer handler `0x53dc20` answers 6 once 2500 ms have run from the quick save's command, not
 //! from the box's build (leftovers-15: run w3b's close lands 2500 ms after the command, 2054 ms after the box's svg).
 
@@ -308,7 +308,7 @@ impl YesNo {
                 let moves = self.buttons.step(time, &stops, input.forward());
                 return moves.then_some(SystemSe::Focus);
             }
-            Input::Tap { .. } | Input::Confirm | Input::Cancel if self.notice => Answer::Yes,
+            Input::Tap { .. } | Input::Confirm if self.notice => Answer::Yes,
             Input::Tap { .. } => match tapped? {
                 Stop::Answer(answer) => answer,
                 Stop::Field => return None,
@@ -595,15 +595,20 @@ mod tests {
         assert_eq!(plain.answer(), None);
     }
 
-    /// The quick save's notice closes on a click anywhere, on Return and on Escape, each with `ok.ogg`.
+    /// The quick save's notice closes on a click anywhere and on Return with `ok.ogg`, and on Escape with `cancel.ogg`
+    /// and `App_EndModal 7` (leftovers-18 i2: the PC's Escape 98 ms after the notice opened).
     #[test]
     fn a_notice_closes_on_any_click_return_or_escape() {
-        let inputs = [Input::Tap { x: 1.0, y: 1.0 }, Input::Confirm, Input::Cancel];
-        for input in inputs {
+        let inputs = [
+            (Input::Tap { x: 1.0, y: 1.0 }, SystemSe::Ok, Answer::Yes),
+            (Input::Confirm, SystemSe::Ok, Answer::Yes),
+            (Input::Cancel, SystemSe::Cancel, Answer::No),
+        ];
+        for (input, sound, answer) in inputs {
             let mut notice = YesNo::notice("prompt".to_owned());
             notice.draw(0, 0, &mut NoticeSvg, &mut Vec::new());
-            assert_eq!(notice.input(1, input), Some(SystemSe::Ok));
-            assert_eq!(notice.answer(), Some(Answer::Yes));
+            assert_eq!(notice.input(1, input), Some(sound));
+            assert_eq!(notice.answer(), Some(answer));
         }
     }
 
