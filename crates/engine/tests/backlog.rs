@@ -1008,3 +1008,24 @@ fn the_skip_button_in_a_screen_starts_no_skip() {
     step(&mut engine, &mut pictures, 2);
     assert!(!engine.skip.on);
 }
+
+/// reader-8: a character's voice box off silences the backlog's replay of its voice too, as every voice takes its
+/// character's box (the PC's mixer callback keys a voice's volume by its file). `v` has no `v_` code: `others`.
+#[test]
+fn the_backlogs_replay_obeys_the_characters_voice_box() {
+    let exec = exec(13);
+    let (mut engine, _) = twelve_open(&exec);
+    engine.run.characters = vec!["others".into()];
+    engine.set_config("Voice/CHARA01", "FALSE".to_owned());
+    let replayed: Vec<_> = input(&mut engine, engine::Input::Confirm)
+        .into_iter()
+        .filter_map(|audio| match audio {
+            engine::Audio::Voice { volumes, .. } => Some(volumes),
+            _ => None,
+        })
+        .collect();
+    let [Some(volumes)] = replayed[..] else {
+        panic!("one voice with its volumes: {replayed:?}");
+    };
+    assert_eq!(volumes.voice, 0.0, "the box off plays the replay silent");
+}

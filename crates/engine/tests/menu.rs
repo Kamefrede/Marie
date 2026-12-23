@@ -1412,3 +1412,20 @@ fn save_is_readied_before_it_opens_and_uploads_only_a_changed_thumbnail() {
     );
     std::fs::remove_dir_all(&store.path).unwrap();
 }
+
+/// reader-8: a character's voice box off silences Select's replay (the `V` key's `0x41a`) and the menu's Voice button
+/// alike, as every voice takes its character's box.
+#[test]
+fn a_replay_obeys_the_characters_voice_box() {
+    let exec = voiced_exec();
+    let mut engine = at_page_wait(&exec);
+    engine.run.characters = vec!["others".into()];
+    engine.set_config("Voice/CHARA01", "FALSE".to_owned());
+    let silent = |audio: Vec<Audio>| {
+        audio.into_iter().any(|audio| {
+            matches!(audio, Audio::Voice { volumes: Some(volumes), .. } if volumes.voice == 0.0)
+        })
+    };
+    assert!(silent(input(&mut engine, Input::Voice)), "Select's replay");
+    assert!(silent(voice_button(&mut engine)), "the menu's Voice button");
+}
