@@ -1693,6 +1693,9 @@ mod vita {
     /// Shown while a first check runs past [`CHECKING_AFTER_US`].
     const CHECKING: &str = "Checking the converted files. This runs once after each copy.";
     const CHECKING_AFTER_US: u64 = 1_000_000;
+    /// How often the busy message gets a frame. Each submit waits for the display: one every 32 files made a
+    /// 0.26 s check take 3.9 s on Vita3K.
+    const CHECK_FRAME_US: u64 = 100_000;
 
     /// A folder problem: the line for [`ERROR_LOG`] and the message box's text.
     type Unfit = (String, String);
@@ -1746,6 +1749,7 @@ mod vita {
         drop(fs::remove_file(&stamp_path));
         let incomplete = |problem: String| (problem, INCOMPLETE.to_owned());
         let mut busy = None;
+        let mut drawn_us = 0;
         let mut files = 0_usize;
         for line in String::from_utf8_lossy(&manifest).lines() {
             let (size, path) = line
@@ -1766,9 +1770,14 @@ mod vita {
                 Err(error) => return Err(incomplete(format!("install/{path}: {error}"))),
             }
             files += 1;
-            if files % 32 != 0 || process_time_us() - started < CHECKING_AFTER_US {
+            let now = process_time_us();
+            if files % 32 != 0
+                || now - started < CHECKING_AFTER_US
+                || now - drawn_us < CHECK_FRAME_US
+            {
                 continue;
             }
+            drawn_us = now;
             if busy.is_none() {
                 busy = Some(
                     Message::busy(CHECKING)
