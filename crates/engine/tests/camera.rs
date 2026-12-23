@@ -350,6 +350,7 @@ fn a_shake_moves_the_camera_in_page_units() {
             duration: 200_000,
             amplitude: 20.0,
             vertical: true,
+            looping: false,
         });
 
         let peak = shown(&engine, start + 50_000, point);

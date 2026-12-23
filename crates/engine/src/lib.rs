@@ -1359,6 +1359,9 @@ pub struct Shake {
     pub duration: Micros,
     pub amplitude: f32,
     pub vertical: bool,
+    /// Runs period after period until stopped: the PC builds the same three tweens again on the first update past each
+    /// period's end (pictures-4, `r_6_6_i`: 0, 502 ms).
+    pub looping: bool,
 }
 
 impl Shake {
@@ -1370,11 +1373,16 @@ impl Shake {
     #[must_use]
     pub fn displacement(&self, elapsed: Micros) -> f32 {
         use std::f32::consts::{FRAC_PI_2, PI};
+        let elapsed = if self.looping {
+            elapsed % self.duration
+        } else {
+            elapsed.min(self.duration)
+        };
         #[expect(
             clippy::cast_precision_loss,
             reason = "a shake lasts far under 2^24 us"
         )]
-        let (t, total) = (elapsed.min(self.duration) as f32, self.duration as f32);
+        let (t, total) = (elapsed as f32, self.duration as f32);
         let quarter = total / 4.0;
         let amplitude = self.amplitude;
         if t < quarter {
@@ -3663,13 +3671,15 @@ impl<'a> Engine<'a> {
         // The PC's label start (`0x64ae50`, called at `0x64b596`) first runs the game reset (`0x61ea00`): both
         // picture filters back to none (messages 190 and 191's setters `0x61fd10`, `0x61fdd0` with the empty string
         // `0x71a570`), message 104's speed override off (`0x65fd80` zeroes `0x89129c` and `0x8912a0`, which `0x660090`
-        // sets) and the camera list rebuilt with one default camera (`0x6574a0`). New Game after an end or the menu's
+        // sets), the camera list rebuilt with one default camera (`0x6574a0`) and the running shake ended (`0x61eb3d`
+        // hands the shake's parser an empty source). New Game after an end or the menu's
         // Title so starts with none of them.
         self.cg_filter = None;
         self.cg_blur = None;
         self.chara_filter = None;
         self.text_speed = None;
         self.camera = Camera::default();
+        self.shake = None;
     }
 
     /// [`Input::Skip`] during a [`Wait::Movie`]: the movie stops on the frame it shows and the script resumes this
@@ -4038,6 +4048,7 @@ impl<'a> Engine<'a> {
                 | Command::MessageFrame { .. }
                 | Command::MessageColor { .. }
                 | Command::Shake { .. }
+                | Command::ShakeStop
                 | Command::Camera { .. }
                 | Command::Se { .. }
                 | Command::Sound { .. }
@@ -4282,7 +4293,7 @@ impl<'a> Engine<'a> {
                 .take_if(|change| time >= change.progress.start + change.progress.duration);
         }
         self.shake
-            .take_if(|shake| time.saturating_sub(shake.start) >= shake.duration);
+            .take_if(|shake| !shake.looping && time.saturating_sub(shake.start) >= shake.duration);
         let tail_start = frame_time(self.frame.saturating_sub(EFFECT_TAIL));
         self.effect
             .take_if(|effect| tail_start >= effect.start + EFFECT_LENGTH);
@@ -4980,7 +4991,7 @@ impl<'a> Engine<'a> {
             return [0.0; 2];
         };
         let elapsed = time.saturating_sub(shake.start);
-        if elapsed >= shake.duration {
+        if !shake.looping && elapsed >= shake.duration {
             return [0.0; 2];
         }
         let mut moved = [0.0; 2];
@@ -5092,14 +5103,17 @@ impl<'a> Engine<'a> {
                 amplitude,
                 ms,
                 vertical,
+                looping,
             } => {
                 self.shake = Some(Shake {
                     start: time,
                     duration: Micros::from(ms) * 1000,
                     amplitude,
                     vertical,
+                    looping,
                 });
             }
+            Command::ShakeStop => self.shake = None,
             _ => {}
         }
         true
@@ -5359,6 +5373,7 @@ impl<'a> Engine<'a> {
             Command::MessageFrame { .. }
             | Command::MessageColor { .. }
             | Command::Shake { .. }
+            | Command::ShakeStop
             | Command::Camera { .. }
             | Command::Filter { .. } => self.stage(&command, time),
         };
@@ -5462,6 +5477,7 @@ impl<'a> Engine<'a> {
             | Command::MessageFrame { .. }
             | Command::MessageColor { .. }
             | Command::Shake { .. }
+            | Command::ShakeStop
             | Command::Camera { .. }
             | Command::Effect { .. }
             | Command::Se { .. }

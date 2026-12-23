@@ -276,12 +276,17 @@ pub enum Command {
     /// `<message color=…>`: the window's text colour by name, until the next one.
     MessageColor { color: String },
     /// `<shake>`: the screen shakes by `amplitude` pixels for `ms`, on y for `shake?` and on x for `hshake?`
-    /// (`0x64d070` hands the `src` query to `0x61ffa0`; the effect parser `0x55cfd0` builds `0x5605c0`).
+    /// (`0x64d070` hands the `src` query to `0x61ffa0`; the effect parser `0x55cfd0` builds `0x5605c0`). A `looping`
+    /// one (`shakeloop?`, `hshakeloop?`) runs the same period again until a [`Command::ShakeStop`] or the next shake.
     Shake {
         amplitude: f32,
         ms: u32,
         vertical: bool,
+        looping: bool,
     },
+    /// `<shake src='stop'>`, or a `<shake>` that builds nothing: the running shake ends at once (`0x55d021` releases
+    /// the effect).
+    ShakeStop,
     /// `<layercamera>`: the camera over the stage tweens to `position` (the page point at the display's centre) and
     /// `zoom` over `ms` along `curve`, each from its last target (research/layers-and-characters.md, `0x656af0`).
     /// `rotate` turns the camera that many degrees; the picture turns counter-clockwise about the display's centre.
@@ -907,15 +912,22 @@ impl<'a> Natives<'a> {
 
     /// The shake effect as `0x55cfd0` parses it: each tag first ends the running shake (`0x55d021`), `stop` with it;
     /// no effect when `amp` is 0 or `time` is not positive, otherwise the shake, and for `shake` only a `<wait time>` of
-    /// its length (`0x55d249`), so the script blocks while it runs: `hshake` (`0x55d2fb`) does not wait. The looping
-    /// kinds (`shakeloop`, `hshakeloop`: `0x5605c0`'s fourth argument, a repeating chain) are counted, not taken.
+    /// its length (`0x55d249`), so the script blocks while it runs: `hshake` (`0x55d2fb`) does not wait, nor do the
+    /// looping kinds (`shakeloop`, `hshakeloop`: `0x5605c0`'s fourth argument).
     fn shake(&mut self, src: &str, sink: &mut impl Sink) -> Option<Wait> {
         let kind = src.split_once('?').map_or(src, |(kind, _)| kind);
-        let vertical = match kind {
-            "shake" => true,
-            "hshake" => false,
+        let (vertical, looping) = match kind {
+            "shake" => (true, false),
+            "hshake" => (false, false),
+            "shakeloop" => (true, true),
+            "hshakeloop" => (false, true),
+            "stop" => {
+                self.commands.push(Command::ShakeStop);
+                return None;
+            }
             _ => {
                 self.count(Unknown::Tag(format!("shake {kind}")), sink);
+                self.commands.push(Command::ShakeStop);
                 return None;
             }
         };
@@ -923,18 +935,21 @@ impl<'a> Natives<'a> {
         let Some(amplitude) = tag::attr(&query, "amp").and_then(|value| value.parse::<f32>().ok())
         else {
             self.count(Unknown::Tag("shake without amp".to_owned()), sink);
+            self.commands.push(Command::ShakeStop);
             return None;
         };
         let ms = tag::attr(&query, "time").map_or(0, tag::seconds);
         if amplitude == 0.0 || ms == 0 {
+            self.commands.push(Command::ShakeStop);
             return None;
         }
         self.commands.push(Command::Shake {
             amplitude,
             ms,
             vertical,
+            looping,
         });
-        vertical.then_some(Wait::Time(ms))
+        (vertical && !looping).then_some(Wait::Time(ms))
     }
 
     fn sound(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {

@@ -154,11 +154,17 @@ impl Tally {
             amplitude,
             ms,
             vertical,
+            looping,
         } = command
         else {
             return;
         };
-        let kind = if *vertical { "shake" } else { "hshake" };
+        let kind = match (*vertical, *looping) {
+            (true, false) => "shake",
+            (false, false) => "hshake",
+            (true, true) => "shakeloop",
+            (false, true) => "hshakeloop",
+        };
         *self
             .shakes
             .entry(format!("{kind} amp={amplitude} ms={ms}"))

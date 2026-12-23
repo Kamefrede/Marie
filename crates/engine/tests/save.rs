@@ -994,3 +994,47 @@ fn a_pick_before_the_auto_save_is_due_drops_it() {
         engine.run.missing
     );
 }
+
+#[test]
+fn a_load_inside_a_looping_shake_starts_still() {
+    let exec = script(&[
+        "<shake src='shakeloop?amp=5&time=0.5'>",
+        "<msgframe src='novel'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    assert_eq!(engine.shake.map(|shake| shake.looping), Some(true));
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded
+        .load(
+            saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),
+            &mut Fixed,
+        )
+        .unwrap();
+    loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    assert_eq!(loaded.shake, None);
+}
+
+/// `0x55cfd0`, which ends a shake, has five callers: the tag, a native, the scene's reset `0x657c50`, `0x6599d0` and
+/// the `shake-src` setter `0x65ad66`. Neither `<cg>` nor skip is one of them.
+#[test]
+fn a_looping_shake_runs_on_through_a_cg_and_a_skip() {
+    let exec = script(&[
+        "<shake src='shakeloop?amp=5&time=0.5'>",
+        "<cg src='p' time='0'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine
+        .input(engine::Input::Skip, &mut Log::default())
+        .unwrap();
+    for _ in 0..40 {
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_eq!(engine.shake.map(|shake| shake.looping), Some(true));
+}

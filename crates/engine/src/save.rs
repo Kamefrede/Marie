@@ -90,21 +90,7 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
             standing.retain(|kept| std::mem::discriminant(kept) != kind);
             command.clone()
         }
-        Command::MessageFrame { src, visible } => {
-            let mut folded = (src.clone(), *visible);
-            standing.retain(|kept| {
-                let Command::MessageFrame { src, visible } = kept else {
-                    return true;
-                };
-                folded = (
-                    folded.0.take().or_else(|| src.clone()),
-                    folded.1.or(*visible),
-                );
-                false
-            });
-            let (src, visible) = folded;
-            Command::MessageFrame { src, visible }
-        }
+        Command::MessageFrame { src, visible } => fold_frames(standing, src.clone(), *visible),
         Command::Filter { character, .. } => {
             standing.retain(|kept| !matches!(kept, Command::Filter { character: other, .. } if other == character));
             command.clone()
@@ -115,11 +101,29 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::Speaker { .. }
         | Command::Voice { .. }
         | Command::Shake { .. }
+        | Command::ShakeStop
         | Command::Scene { .. }
         | Command::Effect { .. }
         | Command::ImageBlock(_) => return,
     };
     standing.push(snapped);
+}
+
+/// One `<msgframe>` from `standing`'s and the new `src` and `visible`, the new ones first; the old ones leave `standing`.
+fn fold_frames(standing: &mut Vec<Command>, src: Option<String>, visible: Option<bool>) -> Command {
+    let mut folded = (src, visible);
+    standing.retain(|kept| {
+        let Command::MessageFrame { src, visible } = kept else {
+            return true;
+        };
+        folded = (
+            folded.0.take().or_else(|| src.clone()),
+            folded.1.or(*visible),
+        );
+        false
+    });
+    let (src, visible) = folded;
+    Command::MessageFrame { src, visible }
 }
 
 /// Returns the `<layer>` to stand with no time, or folds a character's move into its standing `<char>`: a

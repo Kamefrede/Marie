@@ -2147,6 +2147,31 @@ fn new_game_after_a_scenarios_end_types_at_the_players_speed() {
     assert_eq!(typing, BTreeMap::from([(8, 3)]), "page: part-typed frames");
 }
 
+/// A looping shake a story leaves running ends with it: New Game starts still.
+#[test]
+fn new_game_ends_a_looping_shake_the_last_story_left_running() {
+    let exec = scenario(false, true);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    while engine.page != [7] && engine.frame < SCENARIO_FRAME + 60 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert_eq!(engine.page, [7]);
+    engine.shake = Some(engine::Shake {
+        start: 0,
+        duration: 500_000,
+        amplitude: 5.0,
+        vertical: true,
+        looping: true,
+    });
+    while engine.frame < SCENARIO_FRAME + 1800 && !engine.page.ends_with(&[8]) {
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(engine.page.ends_with(&[8]), "New Game's first page");
+    assert_eq!(engine.shake, None);
+}
+
 /// Auto turns the prologue's page, and the scenario's end that follows returns to the title with auto off.
 #[test]
 fn auto_over_a_scenarios_end_returns_to_the_title_with_auto_off() {

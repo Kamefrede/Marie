@@ -4,7 +4,7 @@
 
 mod common;
 
-use engine::{Audio, Engine, MaskError, Pictures, Shake, frame_time};
+use engine::{Audio, Engine, Input, MaskError, Pictures, Shake, frame_time};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -167,6 +167,7 @@ fn message_colour_shake_and_a_centred_camera_are_taken() {
             duration: 200_000,
             amplitude: 20.0,
             vertical: true,
+            looping: false,
         })
     );
     assert!(engine.natives.unknown.is_empty());
@@ -238,6 +239,7 @@ fn the_shake_follows_the_pcs_three_sine_tweens() {
         duration: 200_000,
         amplitude: 20.0,
         vertical: true,
+        looping: false,
     };
     for (step, expected) in (0u64..).zip(CURVE_AMP20_TIME02) {
         let got = shake.displacement(step * 5_000);
@@ -246,6 +248,134 @@ fn the_shake_follows_the_pcs_three_sine_tweens() {
             "{} ms: {got} against {expected}",
             step * 5
         );
+    }
+}
+
+#[test]
+fn a_looping_shake_lets_the_script_go_on_and_outlives_the_page() {
+    let exec = exec(&["<shake src='shakeloop?amp=5&time=0.5'>", "<se src='after'>"]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    engine.step(&mut Quiet, &mut NoPictures).unwrap();
+    assert_eq!(engine.shake.map(|shake| shake.looping), Some(true));
+    assert!(
+        !engine.audio.is_empty(),
+        "the effect after it plays on the same frame"
+    );
+    for _ in 0..40 {
+        engine.step(&mut Quiet, &mut NoPictures).unwrap();
+    }
+    engine.input(Input::Confirm, &mut Quiet).unwrap();
+    for _ in 0..3 {
+        engine.step(&mut Quiet, &mut NoPictures).unwrap();
+    }
+    assert_eq!(
+        engine.shake.map(|shake| shake.looping),
+        Some(true),
+        "three periods and a page turn later the loop still runs"
+    );
+    assert!(engine.natives.unknown.is_empty());
+}
+
+#[test]
+fn a_stop_or_the_next_shake_ends_a_looping_one_at_once() {
+    let stopped = exec(&[
+        "<shake src='shakeloop?amp=5&time=0.5'>",
+        "<shake src='stop'>",
+    ]);
+    let mut engine = Engine::new(&stopped, Vec::new(), TextureId(0)).unwrap();
+    engine.step(&mut Quiet, &mut NoPictures).unwrap();
+    assert_eq!(engine.shake, None);
+    assert!(engine.natives.unknown.is_empty());
+
+    let replaced = exec(&[
+        "<shake src='shakeloop?amp=5&time=0.5'>",
+        "<shake src='hshake?amp=8&time=0.2'>",
+    ]);
+    let mut engine = Engine::new(&replaced, Vec::new(), TextureId(0)).unwrap();
+    engine.step(&mut Quiet, &mut NoPictures).unwrap();
+    assert_eq!(
+        engine.shake.map(|shake| (shake.looping, shake.vertical)),
+        Some((false, false))
+    );
+    for _ in 0..10 {
+        engine.step(&mut Quiet, &mut NoPictures).unwrap();
+    }
+    assert_eq!(
+        engine.shake, None,
+        "the one-shot that replaced the loop ends"
+    );
+
+    let blank = exec(&[
+        "<shake src='shakeloop?amp=5&time=0.5'>",
+        "<shake src='shake?amp=0&time=0.2'>",
+    ]);
+    let mut engine = Engine::new(&blank, Vec::new(), TextureId(0)).unwrap();
+    engine.step(&mut Quiet, &mut NoPictures).unwrap();
+    assert_eq!(
+        engine.shake, None,
+        "a shake that builds nothing still ends the loop"
+    );
+}
+
+#[test]
+fn a_looping_shake_runs_the_same_period_again() {
+    let looping = Shake {
+        start: 0,
+        duration: 200_000,
+        amplitude: 20.0,
+        vertical: true,
+        looping: true,
+    };
+    for period in 0u64..3 {
+        for (step, expected) in (0u64..40).zip(CURVE_AMP20_TIME02) {
+            let elapsed = period * 200_000 + step * 5_000;
+            let got = looping.displacement(elapsed);
+            assert!(
+                (got - expected).abs() < 0.001,
+                "{} ms: {got} against {expected}",
+                elapsed / 1000
+            );
+        }
+    }
+}
+
+/// `(tween clock ms, stage view y)` on the PC's frames over `shakeloop?amp=5&time=0.5`'s first two periods
+/// (pictures-4, `r_6_6_i`, `scripts/shake_y.py`): the PC builds the second period's three tweens at 502 ms.
+const PC_LOOP_AMP5_TIME05: [(u64, f32); 19] = [
+    (5, -0.314),
+    (91, -4.55),
+    (155, -4.649),
+    (221, -1.782),
+    (285, 2.129),
+    (355, 4.843),
+    (425, 4.045),
+    (495, 0.314),
+    (498, 0.126),
+    (502, 0.0),
+    (505, -0.188),
+    (508, -0.377),
+    (512, -0.627),
+    (560, -3.33),
+    (628, -5.0),
+    (694, -3.33),
+    (762, 0.627),
+    (839, 4.441),
+    (912, 4.524),
+];
+
+#[test]
+fn a_looping_shake_draws_as_the_pcs_within_a_fraction_of_a_pixel() {
+    let looping = Shake {
+        start: 0,
+        duration: 500_000,
+        amplitude: 5.0,
+        vertical: true,
+        looping: true,
+    };
+    for (ms, pc) in PC_LOOP_AMP5_TIME05 {
+        let got = looping.displacement(ms * 1000);
+        assert!((got - pc).abs() < 0.15, "{ms} ms: {got} against {pc}");
     }
 }
 
