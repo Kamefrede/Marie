@@ -233,6 +233,32 @@ mod tests {
         }
     }
 
+    /// On Windows a slot another program holds open without delete sharing (a virus scan, a backup) cannot be renamed:
+    /// the write fails, the old save stays whole, and a write after the other program lets go lands.
+    #[cfg(windows)]
+    #[test]
+    fn a_write_to_a_slot_held_open_elsewhere_keeps_the_old_save() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../target/slots-held-{}", std::process::id()));
+        let mut dir = Dir::new(path);
+        dir.write("save-05.msv", b"old").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.path.join("save-05.msv"))
+            .unwrap();
+        assert!(dir.write("save-05.msv", b"new").is_err());
+        assert_eq!(dir.read("save-05.msv", usize::MAX).unwrap(), b"old");
+        drop(held);
+        assert_eq!(dir.list().unwrap().len(), 1);
+        dir.write("save-05.msv", b"new").unwrap();
+        assert_eq!(dir.read("save-05.msv", usize::MAX).unwrap(), b"new");
+        fs::remove_dir_all(&dir.path).unwrap();
+    }
+
     /// A read before any list finds the save a crash set aside.
     #[test]
     fn a_read_before_a_list_restores_the_set_aside_save() {
