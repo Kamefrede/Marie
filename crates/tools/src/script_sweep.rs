@@ -11,6 +11,8 @@
 //! A `<char pl>` that, as the commands leave the screen, places a character where another stands counts as kind `screen`,
 //! as does a `<layer parent='chara'>` that moves a standing character to an x no slot stands at: marie draws a
 //! character by its slot's depth, which such a move leaves unknown.
+//! A reader's wait reached while a `<char>` crossfade still runs counts as kind `save` (the save's picture takes the
+//! displayed frame, scoreboard row 113): only timed waits count their ms, any other wait ends the crossfade.
 //! Last, every picture, mask, movie, sound and effect a command names that marie resolves to nothing
 //! ([`crate::script_assets`]), by id.
 
@@ -58,6 +60,8 @@ struct EffectClock {
     track_aside: Option<u64>,
     /// The playing track's source.
     track_src: Option<String>,
+    /// The strict reading at which the last `<char>` crossfade ends.
+    char_ends_at: Option<u64>,
 }
 
 /// A `<sound>` start over a playing track, as the PC takes it (`0x6277d0` fades a steady old track over 300 ms).
@@ -73,7 +77,18 @@ enum TrackStart {
 }
 
 impl EffectClock {
-    fn wait(&mut self, wait: &Wait) {
+    fn char_change(&mut self, command: &natives::Command) {
+        if let natives::Command::Char { ms, .. } = command
+            && *ms > 0
+        {
+            self.char_ends_at = Some(self.strict + u64::from(*ms));
+        }
+    }
+
+    /// Takes one wait; true when it is a key wait reached while a `<char>` crossfade runs.
+    fn wait(&mut self, wait: &Wait) -> bool {
+        let char_fading =
+            *wait == Wait::Key && self.char_ends_at.is_some_and(|end| end > self.strict);
         match *wait {
             Wait::Time(ms) => {
                 self.loose += u64::from(ms);
@@ -85,6 +100,7 @@ impl EffectClock {
             }
             _ => self.strict += BREAK_MS,
         }
+        char_fading
     }
 
     /// Takes one command. When it sets an effect aside, returns the ms since the set-aside before, `[loose,
@@ -214,8 +230,14 @@ impl Tally {
         }
     }
 
-    fn key_wait(&mut self) {
+    fn key_wait(&mut self, char_fading: bool) {
         self.waits += 1;
+        if char_fading {
+            self.event(&Event::Unknown {
+                kind: "save",
+                name: "reader wait while a char crossfade runs",
+            });
+        }
         if let Some(block) = &mut self.block {
             block.push("(key wait)".to_owned());
         }
@@ -374,6 +396,7 @@ fn step(
                 name: "chara layer moves a character to no slot",
             });
         }
+        clock.char_change(&command);
         natives.standing.take(&command);
         if let Some(start) = clock.track(&command) {
             tally.track(&start);
@@ -393,9 +416,9 @@ fn step(
         }
     }
     if let Ok(Stop::Wait(wait)) = &stop {
-        clock.wait(wait);
+        let char_fading = clock.wait(wait);
         match wait {
-            Wait::Key => tally.key_wait(),
+            Wait::Key => tally.key_wait(char_fading),
             Wait::Layers | Wait::Layer { .. } => tally.rare(0),
             _ => {}
         }
@@ -938,6 +961,25 @@ mod tests {
             volume: None,
             fade,
         }
+    }
+
+    #[test]
+    fn a_key_wait_inside_a_char_crossfade_is_told_from_one_after_it() {
+        let char_change = Command::Char {
+            name: "a".to_owned(),
+            dress: None,
+            expression: "b".to_owned(),
+            place: None,
+            ms: 500,
+        };
+        let mut clock = EffectClock::default();
+        clock.char_change(&char_change);
+        clock.wait(&Wait::Time(300));
+        assert!(clock.wait(&Wait::Key), "200 ms of the crossfade left");
+        assert!(!clock.wait(&Wait::Key), "the reader's wait ended it");
+        clock.char_change(&char_change);
+        clock.wait(&Wait::Transition);
+        assert!(!clock.wait(&Wait::Key), "an untimed wait ends it");
     }
 
     #[test]
