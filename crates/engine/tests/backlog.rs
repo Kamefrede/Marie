@@ -274,7 +274,8 @@ fn a_quick_load_gives_back_the_log_as_at_the_quick_save() {
     assert_eq!(entries(&engine).len(), 2);
     engine.load_slot(&store, quick, &mut NoPictures).unwrap();
     assert_eq!(entries(&engine), saved);
-    for _ in 0..20 {
+    // Past the load's fade in, before which it takes no input.
+    for _ in 0..30 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
     }
     assert_eq!(entries(&engine), saved, "the restore files nothing");
@@ -820,7 +821,8 @@ fn a_load_does_not_make_the_next_open_the_first_again() {
     step(&mut engine, &mut pictures, 14);
     let save = engine.save().unwrap();
     engine.load(save, &mut pictures).unwrap();
-    step(&mut engine, &mut pictures, 20);
+    // Past the load's fade in, before which it takes no input.
+    step(&mut engine, &mut pictures, 30);
 
     input(&mut engine, engine::Input::Back);
     lay_out_backlog(&mut engine, &exec);

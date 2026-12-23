@@ -744,8 +744,8 @@ fn a_save_under_the_menu_loads_as_the_page_without_it() {
     let save = engine.save().unwrap();
     engine.load(save, &mut Menu).unwrap();
     assert!(engine.menu.is_none(), "a load opens no menu");
-    // The window fades in over the load's first frames before the page takes an advance.
-    steps(&mut engine, 15);
+    // The scene fades in from black over the load's first 24 frames before the page takes an advance.
+    steps(&mut engine, 30);
     assert_eq!(engine.page, [7], "the page stands");
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
