@@ -20,6 +20,7 @@
 //! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does, or holds `waits`: each key wait's
 //! or choice's first frame, the Nth as `wait-<N>.ppm`. `skips.txt`, when present, holds N:
 //! every Nth frame goes undrawn, as when the clock has passed it, unless a capture, a shot or `compare.txt` needs it.
+//! `budget.txt`, when present, holds the picture budget in bytes in place of `PICTURE_BUDGET`.
 //! `dump-copies.txt`, when present, writes the first baked copy of each filter and its picture as `copy-<picture>.bin`.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
 //! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
@@ -1610,6 +1611,11 @@ mod vita {
                 }
             }
         });
+        // A test run's smaller picture budget, to see pictures and their copies evicted.
+        let budget = fs::read_to_string(format!("{DIR}/budget.txt"))
+            .ok()
+            .and_then(|bytes| bytes.trim().parse().ok())
+            .unwrap_or(PICTURE_BUDGET);
         let loader = Loader {
             renderer,
             vfs: Arc::clone(&vfs),
@@ -1618,7 +1624,7 @@ mod vita {
             done,
             finished: Vec::new(),
             load_us: 0,
-            residency: Residency::new(PICTURE_BUDGET),
+            residency: Residency::new(budget),
             ahead: false,
             frame: 0,
             drawn: None,
