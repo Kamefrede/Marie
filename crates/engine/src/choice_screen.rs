@@ -104,7 +104,9 @@ impl ChoiceScreen {
             for placed in dialog.resolve(|_| (state, seconds)) {
                 let href = match placed.paint {
                     scene::screen::Paint::Picture(href) => href,
-                    scene::screen::Paint::Text { colour: text, size } => {
+                    scene::screen::Paint::Text {
+                        colour: text, size, ..
+                    } => {
                         colour =
                             text.map(|text| (text.map(|value| f32::from(value) / 255.0), size));
                         continue;

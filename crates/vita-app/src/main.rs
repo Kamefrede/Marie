@@ -53,7 +53,7 @@ mod vita {
     use format::tf::Transform;
     use gfx::{HEIGHT, Renderer as _, Target, TextureId, WIDTH};
     use platform_vita::{
-        Archives, Buttons, Controls, Movie, Renderer, Sample, TexelFormat, TextureMemory,
+        Archives, Buttons, Controls, Keyboard, Movie, Renderer, Sample, TexelFormat, TextureMemory,
         VideoFrame, exit_process, free_memory, log, place_current_thread, process_time_us, site,
     };
     use res::pack::{PackLoad, Plain};
@@ -1591,6 +1591,46 @@ mod vita {
         Ok(())
     }
 
+    /// Opens the system keyboard when the engine asks for a text, and hands it the keyboard's answer once it closes:
+    /// the typed text on Enter, none on Circle or its close. While the keyboard is up, the pad's input is held back
+    /// from the engine, which steps on under it: `inputs` come back to be taken, none while it is up.
+    fn type_text(
+        inputs: Vec<Input>,
+        keyboard: &mut Option<Keyboard>,
+        engine: &mut Engine<'_>,
+        renderer: &mut Renderer,
+    ) -> Vec<Input> {
+        if let Some(open) = keyboard {
+            let answer = match open.poll() {
+                Ok(None) => return Vec::new(),
+                Ok(Some(answer)) => answer,
+                Err(error) => {
+                    log(&format!("marie: keyboard: {error:?}"));
+                    None
+                }
+            };
+            *keyboard = None;
+            renderer.set_dialog(false);
+            engine.give_text(answer);
+            return inputs;
+        }
+        let Some((start, limit)) = engine.text_wanted() else {
+            return inputs;
+        };
+        match Keyboard::open(start, limit) {
+            Ok(open) => {
+                *keyboard = Some(open);
+                renderer.set_dialog(true);
+                Vec::new()
+            }
+            Err(error) => {
+                log(&format!("marie: keyboard: {error:?}"));
+                engine.give_text(None);
+                inputs
+            }
+        }
+    }
+
     /// The player's input: the scripted lines of `inputs.txt`, then what the pad and the front panel newly report.
     struct Player {
         controls: Option<Controls>,
@@ -2142,7 +2182,7 @@ mod vita {
         site(c"frame loop");
         let (max_frames, mut ppms) = (max_frames(), compares()?.then_some(0));
         let mut clock = (engine::Clock::start(engine.frame, process_time_us()), skips);
-        let (mut worked, mut store) = (0, saves::dir::Dir::new(SAVES));
+        let (mut worked, mut store, mut keyboard) = (0, saves::dir::Dir::new(SAVES), None);
         let end = loop {
             if engine.frame >= max_frames {
                 break "frame limit".to_owned();
@@ -2157,7 +2197,8 @@ mod vita {
             let resting = shots.resting(&engine);
             sample_memory(&mut memory, frame, &loader)?;
             try_save(&engine, &mut save_at)?;
-            for input in player.inputs(frame) {
+            let inputs = player.inputs(frame);
+            for input in type_text(inputs, &mut keyboard, &mut engine, &mut loader.renderer) {
                 engine.input(input, &mut writer)?;
             }
             engine.skip.held = player.skip_held();

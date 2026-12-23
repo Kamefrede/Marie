@@ -13,7 +13,8 @@
 //! `--global <save>` loads a PC global save (`tools global-save`, or the PC's own) into the script's global variables;
 //! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
-//! `hover <x> <y>` or `tap <x> <y>` in display pixels. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on. `--play` runs in play mode: key waits hold until an input
+//! `hover <x> <y>` or `tap <x> <y>` in display pixels; `text <words>` answers the comment box's ask for a text as
+//! the Vita's keyboard does, and a bare `text` closes it with none. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
@@ -1747,6 +1748,9 @@ fn take_input(
     for (_, input) in options.inputs.iter().filter(|(at, _)| *at == frame) {
         engine.input(*input, writer)?;
     }
+    for (_, text) in options.texts.iter().filter(|(at, _)| *at == frame) {
+        engine.give_text(text.clone());
+    }
     Ok(true)
 }
 
@@ -1761,6 +1765,8 @@ struct Options {
     /// `--at-shots`: draw each `--at-ms` time's list and write the frame.
     at_shots: bool,
     inputs: Vec<(u64, Input)>,
+    /// The inputs file's `<frame> text [<words>]` lines: the text the platform hands the comment box, or none.
+    texts: Vec<(u64, Option<String>)>,
     play: bool,
     save_at: Option<(u64, PathBuf)>,
     load: Option<PathBuf>,
@@ -1803,9 +1809,31 @@ fn parse_count(value: &str, flag: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("{flag} takes a count above 0"))
 }
 
-fn parse_inputs(path: &str) -> Result<Vec<(u64, Input)>, String> {
+/// The inputs file's input lines and its `text` lines.
+type Script = (Vec<(u64, Input)>, Vec<(u64, Option<String>)>);
+
+fn parse_inputs(path: &str) -> Result<Script, String> {
     let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-    Input::parse_script(&text).map_err(|error| format!("{path}: {error}"))
+    parse_script(&text).map_err(|error| format!("{path}: {error}"))
+}
+
+fn parse_script(text: &str) -> Result<Script, String> {
+    let mut inputs = String::new();
+    let mut texts = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let (Some(frame), Some("text")) = (words.next(), words.next()) else {
+            inputs.push_str(line);
+            inputs.push('\n');
+            continue;
+        };
+        let frame = frame
+            .parse()
+            .map_err(|_| format!("not an input line: {line}"))?;
+        let words: Vec<&str> = words.collect();
+        texts.push((frame, (!words.is_empty()).then(|| words.join(" "))));
+    }
+    Ok((Input::parse_script(&inputs)?, texts))
 }
 
 fn main() -> ExitCode {
@@ -1843,7 +1871,7 @@ fn cli(mut args: &[String]) -> Result<(), String> {
                 args = rest;
             }
             [flag, path, rest @ ..] if flag == "--inputs" => {
-                options.inputs = parse_inputs(path)?;
+                (options.inputs, options.texts) = parse_inputs(path)?;
                 args = rest;
             }
             [flag, frame, path, rest @ ..] if flag == "--save-at" => {
@@ -1922,6 +1950,14 @@ fn cli(mut args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_line_gives_its_words_and_a_bare_one_none() {
+        let (inputs, texts) = parse_script("3 confirm\n4 text ab 12\n\n9 text\n").unwrap();
+        assert_eq!(inputs, [(3, Input::Confirm)]);
+        assert_eq!(texts, [(4, Some("ab 12".to_owned())), (9, None)]);
+        assert!(parse_script("x text ab").is_err());
+    }
 
     #[test]
     fn a_glyph_is_named_by_its_own_atlas_side() {

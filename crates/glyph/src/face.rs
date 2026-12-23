@@ -14,8 +14,6 @@ use crate::raster::{Outline, Vector};
 pub enum Error {
     /// A FreeType call returned a non-zero error code.
     FreeType { call: &'static str, code: i32 },
-    /// The face maps no glyph to this code point.
-    Missing(u32),
     /// The loaded glyph is a bitmap or another non-outline format.
     NotOutline(u32),
     /// A coordinate or advance of this code point's glyph does not fit 32 bits.
@@ -32,7 +30,6 @@ impl fmt::Display for Error {
             Self::FreeType { call, code } => {
                 write!(f, "{call} failed with FreeType error {code:#x}")
             }
-            Self::Missing(code_point) => write!(f, "no glyph for U+{code_point:04X}"),
             Self::NotOutline(code_point) => {
                 write!(f, "the glyph for U+{code_point:04X} is not an outline")
             }
@@ -196,15 +193,14 @@ impl Face {
     /// Loads the glyph for `code_point` unhinted (`FT_LOAD_NO_HINTING`) and copies out its outline.
     ///
     /// # Errors
-    /// When the face has no glyph for the code point, the load fails, or the glyph is not an outline.
+    /// When the load fails or the glyph is not an outline.
     #[allow(unsafe_code)]
     pub fn load(&mut self, code_point: u32) -> Result<Glyph, Error> {
+        // A code point the charmap lacks maps to index 0, the face's `.notdef` box, which the PC draws for it too
+        // (saves-4: a comment's lacking character as two 18x24 boxes, one per UTF-16 unit).
         // SAFETY: the face is live for as long as `self`.
         let index = unsafe { ft::FT_Get_Char_Index(self.handle, ulong(code_point)) };
-        if index == 0 {
-            return Err(Error::Missing(code_point));
-        }
-        // SAFETY: as above, and the index came from this face's charmap.
+        // SAFETY: as above, and the index came from this face's charmap or is `.notdef`.
         check("FT_Load_Glyph", unsafe {
             ft::FT_Load_Glyph(self.handle, index, ft::FT_LOAD_NO_HINTING)
         })?;

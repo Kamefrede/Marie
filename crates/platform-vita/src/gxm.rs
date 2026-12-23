@@ -16,16 +16,17 @@ use vitasdk_sys::{
     SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8,
     SCE_GXM_TEXTURE_FORMAT_UBC1_ABGR, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR,
     SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED,
-    SCE_GXM_TEXTURE_MIP_FILTER_ENABLED, SceDisplayFrameBuf, SceGxmBlendInfo, SceGxmColorSurface,
-    SceGxmContext, SceGxmContextParams, SceGxmDepthStencilSurface, SceGxmFragmentProgram,
-    SceGxmInitializeParams, SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams,
-    SceGxmShaderPatcher, SceGxmShaderPatcherId, SceGxmShaderPatcherParams, SceGxmSyncObject,
-    SceGxmTexture, SceGxmVertexAttribute, SceGxmVertexProgram, SceGxmVertexStream, SceUID,
-    sceDisplayGetVcount, sceDisplaySetFrameBuf, sceDisplayWaitVblankStart, sceGxmBeginScene,
-    sceGxmColorSurfaceInit, sceGxmCreateContext, sceGxmCreateRenderTarget,
-    sceGxmDepthStencilSurfaceInit, sceGxmDestroyContext, sceGxmDestroyRenderTarget,
-    sceGxmDisplayQueueAddEntry, sceGxmDisplayQueueFinish, sceGxmDraw, sceGxmEndScene, sceGxmFinish,
-    sceGxmInitialize, sceGxmProgramCheck, sceGxmProgramFindParameterByName, sceGxmProgramGetSize,
+    SCE_GXM_TEXTURE_MIP_FILTER_ENABLED, SceCommonDialogUpdateParam, SceDisplayFrameBuf,
+    SceGxmBlendInfo, SceGxmColorSurface, SceGxmContext, SceGxmContextParams,
+    SceGxmDepthStencilSurface, SceGxmFragmentProgram, SceGxmInitializeParams, SceGxmProgram,
+    SceGxmRenderTarget, SceGxmRenderTargetParams, SceGxmShaderPatcher, SceGxmShaderPatcherId,
+    SceGxmShaderPatcherParams, SceGxmSyncObject, SceGxmTexture, SceGxmVertexAttribute,
+    SceGxmVertexProgram, SceGxmVertexStream, SceUID, sceCommonDialogUpdate, sceDisplayGetVcount,
+    sceDisplaySetFrameBuf, sceDisplayWaitVblankStart, sceGxmBeginScene, sceGxmColorSurfaceInit,
+    sceGxmCreateContext, sceGxmCreateRenderTarget, sceGxmDepthStencilSurfaceInit,
+    sceGxmDestroyContext, sceGxmDestroyRenderTarget, sceGxmDisplayQueueAddEntry,
+    sceGxmDisplayQueueFinish, sceGxmDraw, sceGxmEndScene, sceGxmFinish, sceGxmInitialize,
+    sceGxmProgramCheck, sceGxmProgramFindParameterByName, sceGxmProgramGetSize,
     sceGxmProgramParameterGetResourceIndex, sceGxmSetCullMode, sceGxmSetFragmentProgram,
     sceGxmSetFragmentTexture, sceGxmSetFrontDepthFunc, sceGxmSetVertexProgram,
     sceGxmSetVertexStream, sceGxmSetViewport, sceGxmShaderPatcherCreate,
@@ -197,6 +198,8 @@ pub struct Renderer {
     vertices_used: usize,
     indices: *const c_void,
     depth_stencil: SceGxmDepthStencilSurface,
+    /// Whether a common dialog is open, drawn over each frame before it is queued.
+    dialog: bool,
     /// The buffer last queued for display; the next frame draws into the other one.
     front: usize,
     /// Context host memory, freed after the context.
@@ -290,6 +293,7 @@ impl Renderer {
             indices: core::ptr::null(),
             // SAFETY: SceGxmDepthStencilSurface is plain words; sceGxmDepthStencilSurfaceInit fills it before use.
             depth_stencil: unsafe { core::mem::zeroed() },
+            dialog: false,
             front: BUFFERS - 1,
             host_memory: vec![0; CONTEXT_HOST_MEM_SIZE / 8],
             blocks: Vec::new(),
@@ -782,6 +786,28 @@ impl Renderer {
         });
         scene_drawn?;
         scene_ended?;
+        self.queue(back)
+    }
+
+    /// Queues display buffer `back` for display. While a common dialog is open ([`Renderer::set_dialog`]), the dialog
+    /// first draws itself over the buffer, as the system asks of every frame it is up.
+    fn queue(&mut self, back: usize) -> Result<(), Error> {
+        if self.dialog {
+            // SAFETY: plain data; all zero is valid, and the reserved bytes must be zero.
+            let mut update: SceCommonDialogUpdateParam = unsafe { core::mem::zeroed() };
+            update.renderTarget.depthSurfaceData = self.depth_stencil.depthData;
+            update.renderTarget.colorSurfaceData = self.blocks[back].base();
+            update.renderTarget.surfaceType = SCE_GXM_COLOR_SURFACE_LINEAR;
+            update.renderTarget.colorFormat = SCE_GXM_COLOR_FORMAT_A8B8G8R8;
+            update.renderTarget.width = WIDTH;
+            update.renderTarget.height = HEIGHT;
+            update.renderTarget.strideInPixels = PITCH;
+            update.displaySyncObject = self.syncs[back];
+            // SAFETY: the surface and the sync object are the back buffer's, live for the renderer's life.
+            check("sceCommonDialogUpdate", unsafe {
+                sceCommonDialogUpdate(&raw const update)
+            })?;
+        }
         let data = DisplayData {
             base: self.blocks[back].base(),
         };
@@ -795,6 +821,11 @@ impl Renderer {
         })?;
         self.front = back;
         Ok(())
+    }
+
+    /// While `open`, each frame queued for display first takes a common dialog, such as [`crate::Keyboard`], over it.
+    pub const fn set_dialog(&mut self, open: bool) {
+        self.dialog = open;
     }
 
     /// Maps normalised device coordinates onto the whole display, with no culling and no depth test.

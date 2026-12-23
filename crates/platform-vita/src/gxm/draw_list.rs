@@ -17,18 +17,18 @@ use vitasdk_sys::{
     SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams, SceGxmShaderPatcherId,
     SceGxmSyncObject, SceGxmTexture, SceGxmVertexAttribute, SceGxmVertexProgram,
     SceGxmVertexStream, sceGxmBeginScene, sceGxmColorSurfaceInit, sceGxmCreateRenderTarget,
-    sceGxmDestroyRenderTarget, sceGxmDisplayQueueAddEntry, sceGxmDraw, sceGxmEndScene,
-    sceGxmSetFragmentProgram, sceGxmSetFragmentTexture, sceGxmSetVertexProgram,
-    sceGxmSetVertexStream, sceGxmShaderPatcherCreateFragmentProgram,
-    sceGxmShaderPatcherCreateVertexProgram, sceGxmShaderPatcherRegisterProgram,
-    sceGxmShaderPatcherReleaseFragmentProgram, sceGxmShaderPatcherReleaseVertexProgram,
-    sceGxmShaderPatcherUnregisterProgram, sceGxmTextureGetHeight, sceGxmTextureGetWidth,
+    sceGxmDestroyRenderTarget, sceGxmDraw, sceGxmEndScene, sceGxmSetFragmentProgram,
+    sceGxmSetFragmentTexture, sceGxmSetVertexProgram, sceGxmSetVertexStream,
+    sceGxmShaderPatcherCreateFragmentProgram, sceGxmShaderPatcherCreateVertexProgram,
+    sceGxmShaderPatcherRegisterProgram, sceGxmShaderPatcherReleaseFragmentProgram,
+    sceGxmShaderPatcherReleaseVertexProgram, sceGxmShaderPatcherUnregisterProgram,
+    sceGxmTextureGetHeight, sceGxmTextureGetWidth,
 };
 
 use super::{
-    BUFFERS, DisplayData, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, Submits, TexelFormat,
-    TextureMemory, UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture,
-    resource_index, set_levels, set_sampler, swizzled_texture, to_words, wait_display,
+    BUFFERS, FRAME_BYTES, Filter, HEIGHT, PITCH, Renderer, Submits, TexelFormat, TextureMemory,
+    UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture, resource_index,
+    set_levels, set_sampler, swizzled_texture, to_words, wait_display,
 };
 use crate::memory::{GpuBlock, Kind, Mapping};
 use crate::movie::VideoFrame;
@@ -383,19 +383,7 @@ impl Renderer {
         if target != Target::Display {
             return Ok(());
         }
-        let data = DisplayData {
-            base: self.blocks[back].base(),
-        };
-        // SAFETY: both sync objects are live; GXM copies `data` before returning.
-        check("sceGxmDisplayQueueAddEntry", unsafe {
-            sceGxmDisplayQueueAddEntry(
-                self.syncs[self.front],
-                self.syncs[back],
-                (&raw const data).cast(),
-            )
-        })?;
-        self.front = back;
-        Ok(())
+        self.queue(back)
     }
 
     /// Draws the clear quad (the pass's clear colour is in its vertices), then `quads`, whose vertices sit in the vertex

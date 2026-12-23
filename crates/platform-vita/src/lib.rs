@@ -6,6 +6,7 @@ mod audio_out;
 mod audiodec;
 mod clib;
 mod gxm;
+mod ime;
 mod input;
 mod jpeg;
 mod memory;
@@ -27,6 +28,7 @@ pub use gxm::{
     DrawProbe, Filter, ProgramsId, QuadId, Renderer, TexelFormat, TextureId, TextureMemory,
     flipped_at,
 };
+pub use ime::Keyboard;
 pub use input::{Buttons, Controls, Sample, circle_confirms};
 pub use jpeg::{Mjpeg, ProbeMemory, ProbeOutcome, probe as probe_jpeg};
 pub use memory::{Free, free_memory};

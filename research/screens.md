@@ -625,6 +625,32 @@ click and the Load click met no menu and turned the page.
 Slot files: `Save <n>.DFXSave` and `Quick Save <n>.DFXSave` (screens-8 run 1), both starting `RGMH` version 1. The thumbnail's
 stored size and format inside the file: **unread** (the capture is the full 1280×1024 back buffer copy).
 
+## The comment box, read whole (saves-3)
+
+Evidence: `~/.cache/marie/evidence/saves-3/` (`pc/run.sh`, `pc/plan6.txt`: save slot 1 with 4 typed letters and OK, then
+over it: the overwrite's Yes, 70 letters, Return; `pc/placed-box1.txt` from `extra-3/scripts/placed.py`), and files-8's
+`exe.dis`. Page units are the PC's 1280x720.
+
+- **Who opens it.** The Save pick `0x4efd90`: a filled slot asks `mb_yesno` first and stops on No (7); then `0x4ef9a0`.
+  `0x4ef9a0` copies the slot file's comment into its buffer `0x88c3ec` (`0x638860` reads the head's UTF-16 at byte 6184,
+  an empty slot giving none). With `InputComment` off (`0x6296d0`) it returns 6 at once: no box. Otherwise it reads
+  `[SYSTEM] SaveCommentLength` (default 20; data4's `malie.ini` has no such key), holds it to at most 20, and opens
+  `0x53d8c0(parent, "mb_input", prompt 0x719180, buffer, length + 1)`. The save runs on any answer but 0.
+- **The answer** (`0x53d8c0`). The field starts with the buffer's text: **a second save's box shows the slot's old
+  comment.** On 6 (OK, or Return in the field: run 1, 37.67 s) the field's length is read; at 21 or more it opens an `mb_yes`
+  notice (prompt `0x720800` formatted with 20) and runs the box again; under 21 it copies the field out. On 7 (No,
+  Escape) nothing is copied: **the save keeps the start text**, the slot's own comment.
+- **A long comment.** The field takes all 70 letters (no limit while typing); the limit bites at OK, as above.
+- **The field.** `ui:textedit` `edit` 330,231 622x42, `fontsize` 39, white with a black edge, over the `white` rect
+  325,226 632x52. Its glyphs (`WINDOW` draws) start at x 330; 4 letters end by x 419.
+- **The caret.** One `WINDOW` quad 2x41 at the field's top (y 231), 2 px right of the last glyph's box (x 330 empty, 423
+  after 4 letters), white. It blinks about 0.5 s on, 0.5 s off from the open (frames 2 to 18 per state at Wine's 10 to 20
+  fps, so within about 0.1 s); typing does not visibly restart it.
+- **The slide.** Open `0x63f590` 500 ms, close `0x63f860` 500 ms, the box and field sinking 12.5 px x (1 - alpha) (frames
+  240 to 245: 0.7, 6.0, 9.3, 11.1, 11.8 px at alphas 241, 132, 65, 29, 14), as the yes/no box.
+- **Sounds.** `mouseover.ogg` on a button's hover (also at open, when the pointer already lies on one), `ok.ogg` on OK and
+  on Return, `cancel.ogg` on Escape (screens-8). No sound of its own at open.
+
 ## Where a box's prompt comes from (screens-8, static read of `malie_fabula.exe`)
 
 Evidence: `~/.cache/marie/evidence/screens-8/exe.dis` (`objdump -d`; deleted at the end, remade by the command). Addresses are
@@ -948,7 +974,7 @@ The saver: `i saveConfig` at `0x766928`, **unread**.
 | `mweffect` | `normal` 101, `high` 352 | 581 | `0x88bfe8` | `EnableShowAnimation` bool | 1 | built: no |
 | `aspect` | `16_9` 696, `4_3` 947 | 221 | read at `0x517450` | `AspectRatio` string, `16:9` (`0x71d474`) or `4:3`; the page binds `game#aspect_16_9_opt` and `_4_3_opt` at `0x57c9ac`, `0x57c9c1` | `16:9` most likely (the string beside the read; not traced) | the owner chose 16:9 for the Vita (2026-12-18) |
 | `voicecut` | `yes` 696, `no` 947 | 341 | `0x88bf50` | `VoiceCut` bool | 1 (yes) | built: no |
-| `savecomment` | `yes` 696, `no` 947 | 461 | `0x88bf54` | `InputComment` bool | 1 (yes) | built: no; a typed comment needs the Vita's IME |
+| `savecomment` | `yes` 696, `no` 947 | 461 | `0x88bf54` | `InputComment` bool | 1 (yes) | built: the comment box (saves-3) |
 | `autosave` | `yes` 696, `no` 947 | 581 | `0x5095b0`/`0x509cd0` | `AutoSave` bool | 1 (yes) | built: no |
 
 **Text page (`text.svg`)**: three sliders (`ui:scrollbar` 493×36, knob `bar` 29) and five options:

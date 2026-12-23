@@ -41,6 +41,13 @@ const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(
     <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69'/>
     </g></svg>";
 
+/// `mb_input.svg`'s buttons and field.
+const COMMENT_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
+    <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69'/>
+    <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69'/>
+    <ui:textedit tabstop='true' id='edit' x='330' y='231' width='622' height='42' fontsize='39' color='white'/>
+    </g></svg>";
+
 const NOTICE_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <ui:button tabstop='true' id='ok_btn' x='486' y='295' width='310' height='69'/>
     </g></svg>";
@@ -74,6 +81,7 @@ impl Pictures for Menu {
             engine::menu::SVG => Ok(Some(MENU_SVG.to_owned())),
             engine::yes_no::SVG => Ok(Some(YES_NO_SVG.to_owned())),
             engine::yes_no::NOTICE_SVG => Ok(Some(NOTICE_SVG.to_owned())),
+            engine::yes_no::COMMENT_SVG => Ok(Some(COMMENT_SVG.to_owned())),
             engine::config_screen::SVG => Ok(Some(CONFIG_SVG.to_owned())),
             "screen/config/game.svg" => Ok(Some(GAME_SVG.to_owned())),
             "screen/config/sound.svg" => Ok(Some(SOUND_SVG.to_owned())),
@@ -360,6 +368,7 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/menu-saves-{}", std::process::id()));
     let mut store = saves::dir::Dir::new(path);
+    engine.set_config("InputComment", "FALSE".to_owned());
 
     input(&mut engine, Input::Menu);
     assert!(
@@ -437,6 +446,98 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
     engine.load_slot(&store, Slot::save(1), &mut Menu).unwrap();
     steps(&mut engine, 15);
     assert_eq!(engine.page, [7]);
+    std::fs::remove_dir_all(&store.path).unwrap();
+}
+
+/// With Config's comment item on, as at a fresh install: a pick of an empty slot opens the comment box, Confirm on its
+/// field asks the platform for a text, OK saves with it; over a filled slot the box opens after the overwrite's Yes,
+/// starts from the slot's comment, and Escape saves with that comment (`0x53d8c0` copies the field out only on OK).
+#[test]
+fn the_comment_box_saves_its_text_and_escape_keeps_the_slots_own() {
+    use saves::slot::{Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
+
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/menu-comments-{}", std::process::id()));
+    let mut store = saves::dir::Dir::new(path);
+    assert_eq!(engine.config("InputComment"), "TRUE");
+    let thumbnail = |byte| {
+        Thumbnail(vec![
+            byte;
+            usize::from(THUMB_WIDTH) * usize::from(THUMB_HEIGHT) * 4
+        ])
+    };
+
+    input(&mut engine, Input::Menu);
+    engine.wants_thumbnail = false;
+    store.frame = Some(thumbnail(7));
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Confirm);
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+    );
+
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 16);
+    assert!(
+        engine.yes_no.is_some(),
+        "the empty slot's pick opens the comment box"
+    );
+    assert_eq!(slots(&store), 0, "nothing is saved before the box answers");
+    input(&mut engine, Input::Confirm);
+    assert_eq!(
+        engine.text_wanted(),
+        Some(("", 20)),
+        "the field opens empty, 20 characters"
+    );
+    assert_eq!(
+        input(&mut engine, Input::Cancel),
+        NONE,
+        "input waits for the platform's text"
+    );
+    engine.give_text(Some("ab12".to_owned()));
+    assert_eq!(engine.text_wanted(), None);
+    assert_eq!(
+        input(&mut engine, Input::Confirm),
+        system(SystemSe::Ok),
+        "the focus is on OK"
+    );
+    step(&mut engine, &mut store, &mut pictures, 16);
+    assert!(engine.yes_no.is_none());
+    let (head, _) = saves::slot::load(&store, Slot::save(1)).unwrap();
+    assert_eq!(head.comment, "ab12");
+
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 16);
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 17);
+    assert!(
+        engine.yes_no.is_some(),
+        "the overwrite's Yes opens the comment box"
+    );
+    input(&mut engine, Input::Confirm);
+    assert_eq!(
+        engine.text_wanted(),
+        Some(("ab12", 20)),
+        "the box starts from the slot's comment"
+    );
+    engine.give_text(None);
+    assert_eq!(
+        engine.text_wanted(),
+        None,
+        "a closed keyboard leaves the box as it was"
+    );
+    store.frame = Some(thumbnail(9));
+    assert_eq!(input(&mut engine, Input::Cancel), system(SystemSe::Cancel));
+    step(&mut engine, &mut store, &mut pictures, 16);
+    let (head, _) = saves::slot::load(&store, Slot::save(1)).unwrap();
+    assert_eq!(head.thumbnail, thumbnail(9), "Escape saves all the same");
+    assert_eq!(head.comment, "ab12", "with the slot's own comment");
     std::fs::remove_dir_all(&store.path).unwrap();
 }
 

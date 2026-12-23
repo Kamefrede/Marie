@@ -1571,7 +1571,11 @@ impl Labels {
                 line_height: size.cast_signed(),
                 height: 0,
             };
-            let items: Vec<Item> = text.chars().map(|c| Item::Char(u32::from(c))).collect();
+            // The PC lays a label out a UTF-16 unit at a time: a character past the BMP is two `.notdef` boxes.
+            let items: Vec<Item> = text
+                .encode_utf16()
+                .map(|unit| Item::Char(u32::from(unit)))
+                .collect();
             let records = self
                 .typesetter
                 .page_at(&items, frame, Align::Top, label_sizes(*size))

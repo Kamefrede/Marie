@@ -6,15 +6,20 @@
 //! `0x53d7c0` box does: its timer handler `0x53dc20` answers 6 once 2500 ms have run from the box's build.
 
 use scene::screen::Paint;
-use scene::text::Label;
+use scene::text::{DISPLAY_SCALE, Label};
 use scene::{Ease, Layer, Micros, Tween};
 
 use crate::dialog::{Buttons, Dialog, SCALE, to_display};
+use crate::file_screen;
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
 pub const SVG: &str = "screen/messagebox/mb_yesno.svg";
 pub const NOTICE_SVG: &str = "screen/messagebox/mb_yes.svg";
+/// The save comment box: `mb_yesno`'s buttons over a `ui:textedit` field, `edit`.
+pub const COMMENT_SVG: &str = "screen/messagebox/mb_input.svg";
+/// The comment box's field.
+const FIELD: &str = "edit";
 /// Both fades, open and close (screens-6, frames 1726-1742 and 1946-1961).
 const FADE: Micros = 500_000;
 /// The page units the box rises as it fades in, and sinks again as it fades out: its place is `SLIDE * (1 - alpha)` below
@@ -33,6 +38,24 @@ pub enum Answer {
     No,
 }
 
+/// A place the focus reaches: an answer's button or the comment box's field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Answer(Answer),
+    Field,
+}
+
+/// The comment box's field: the text it shows and gives, as the PC's `0x4ef9a0` fills it.
+struct Field {
+    /// The slot's own comment, the field's text at open and the one the save keeps on No or Escape.
+    start: String,
+    text: String,
+    /// The most characters the field holds: `SaveCommentLength`, held to 20 by `0x4ef9a0`.
+    limit: usize,
+    /// Whether the platform is asked for a text.
+    wanted: bool,
+}
+
 impl Answer {
     fn of(id: &str) -> Option<Self> {
         match id {
@@ -46,13 +69,15 @@ impl Answer {
 pub struct YesNo {
     /// `mb_yes.svg`, one button, rather than `mb_yesno.svg`.
     notice: bool,
+    /// `mb_input.svg`'s field, for the comment box.
+    field: Option<Field>,
     /// Whether the notice answers itself [`TIMEOUT`] after it opened.
     timed: bool,
     /// The caller's question, drawn in the file's `message` richtext.
     prompt: String,
     dialog: Option<Dialog>,
-    /// The focus, from the file's load its first tab stop, and the pointer's button.
-    buttons: Buttons<Answer>,
+    /// The focus, from the file's load its first tab stop (the comment box's field), and the pointer's button.
+    buttons: Buttons<Stop>,
     /// When the open fade started: on the first frame every picture of the box was loaded.
     opened: Option<Micros>,
     /// The answer and when its close fade started.
@@ -85,9 +110,24 @@ impl YesNo {
         }
     }
 
+    /// The save comment box, its field holding `start`, the slot's comment, and taking up to `limit` characters.
+    #[must_use]
+    pub fn comment(prompt: String, start: String, limit: usize) -> Self {
+        Self {
+            field: Some(Field {
+                text: start.clone(),
+                start,
+                limit,
+                wanted: false,
+            }),
+            ..Self::of(prompt, false)
+        }
+    }
+
     fn of(prompt: String, notice: bool) -> Self {
         Self {
             notice,
+            field: None,
             timed: false,
             prompt,
             labels: Vec::new(),
@@ -104,6 +144,39 @@ impl YesNo {
     #[must_use]
     pub fn answer(&self) -> Option<Answer> {
         self.answer.map(|(answer, _)| answer)
+    }
+
+    /// The text the comment box saves once answered: the field's on Yes, the slot's own on No.
+    #[must_use]
+    pub fn saved_comment(&self) -> Option<&str> {
+        let field = self.field.as_ref()?;
+        match self.answer()? {
+            Answer::Yes => Some(&field.text),
+            Answer::No => Some(&field.start),
+        }
+    }
+
+    /// The text the platform is asked for, its start text and limit, until it answers by [`YesNo::give_text`].
+    #[must_use]
+    pub fn text_wanted(&self) -> Option<(&str, usize)> {
+        let field = self.field.as_ref().filter(|field| field.wanted)?;
+        Some((&field.text, field.limit))
+    }
+
+    /// The platform's answer to [`YesNo::text_wanted`]: a text fills the field, held to its limit, and the focus
+    /// moves to Yes, so the next Confirm saves; none leaves the box as it was.
+    pub fn give_text(&mut self, time: Micros, text: Option<String>) {
+        let Some(field) = self.field.as_mut().filter(|field| field.wanted) else {
+            return;
+        };
+        field.wanted = false;
+        let Some(text) = text else {
+            return;
+        };
+        field.text = text.chars().take(field.limit).collect();
+        let over = self.buttons.over();
+        self.buttons
+            .set(time, Some(Stop::Answer(Answer::Yes)), over);
     }
 
     /// The pictures the box holds resident.
@@ -148,6 +221,14 @@ impl YesNo {
         open_alpha(opened, time)
     }
 
+    /// The stop `id` names: the field, or an answer's button.
+    fn stop_of(&self, id: &str) -> Option<Stop> {
+        if id == FIELD && self.field.is_some() {
+            return Some(Stop::Field);
+        }
+        self.answer_of(id).map(Stop::Answer)
+    }
+
     /// The answer button `id` gives: a notice's every tab stop is its one button.
     fn answer_of(&self, id: &str) -> Option<Answer> {
         if self.notice {
@@ -164,30 +245,46 @@ impl YesNo {
     /// Takes one input at `time`; returns the sound it plays. Input before the file has loaded or after the answer
     /// is dropped.
     pub fn input(&mut self, time: Micros, input: Input) -> Option<SystemSe> {
-        if self.answer.is_some() {
+        if self.answer.is_some() || self.text_wanted().is_some() {
             return None;
         }
         let dialog = self.dialog.as_ref()?;
         let focus = self.buttons.focus()?;
+        let tapped = match input {
+            Input::Tap { x, y } => dialog.hits(ORIGIN, x, y).find_map(|id| self.stop_of(id)),
+            _ => None,
+        };
+        if matches!(input, Input::Confirm) && focus == Stop::Field || tapped == Some(Stop::Field) {
+            if let Some(field) = &mut self.field {
+                field.wanted = true;
+            }
+            return None;
+        }
         let answered = match input {
             Input::Hover { x, y } => {
-                let over = dialog.hits(ORIGIN, x, y).find_map(|id| self.answer_of(id));
+                let over = dialog.hits(ORIGIN, x, y).find_map(|id| self.stop_of(id));
                 return self
                     .buttons
                     .hover(time, over)
                     .then_some(SystemSe::Mouseover);
             }
             Input::Back | Input::Forward | Input::Left | Input::Right => {
-                let stops: Vec<Answer> = dialog
+                let stops: Vec<Stop> = dialog
                     .tab_stops()
-                    .filter_map(|id| self.answer_of(id))
+                    .filter_map(|id| self.stop_of(id))
                     .collect();
                 let moves = self.buttons.step(time, &stops, input.forward());
                 return moves.then_some(SystemSe::Focus);
             }
             Input::Tap { .. } | Input::Confirm | Input::Cancel if self.notice => Answer::Yes,
-            Input::Tap { x, y } => dialog.hits(ORIGIN, x, y).find_map(Answer::of)?,
-            Input::Confirm => focus,
+            Input::Tap { .. } => match tapped? {
+                Stop::Answer(answer) => answer,
+                Stop::Field => return None,
+            },
+            Input::Confirm => match focus {
+                Stop::Answer(answer) => answer,
+                Stop::Field => return None,
+            },
             Input::Cancel => Answer::No,
             Input::Skip
             | Input::Hide
@@ -209,10 +306,10 @@ impl YesNo {
 
     /// Button `id`'s state at `time`, with the seconds since it entered it.
     fn state(&self, id: &str, time: Micros) -> (&'static str, f32) {
-        let Some(answer) = self.answer_of(id) else {
+        let Some(stop) = self.stop_of(id) else {
             return ("off", 0.0);
         };
-        let (name, since) = self.buttons.state(answer, time, true);
+        let (name, since) = self.buttons.state(stop, time, true);
         #[expect(
             clippy::cast_precision_loss,
             reason = "an animate's seconds, far below 2^24 us"
@@ -237,17 +334,26 @@ impl YesNo {
             }
         };
         if self.dialog.is_none() {
-            let svg = if self.notice { NOTICE_SVG } else { SVG };
+            let svg = match (self.notice, self.field.is_some()) {
+                (true, _) => NOTICE_SVG,
+                (false, true) => COMMENT_SVG,
+                (false, false) => SVG,
+            };
             match Dialog::load(pictures, svg) {
                 Ok(Some(dialog)) => {
                     self.dialog = Some(dialog);
                     let dialog = self.dialog.as_ref().into_iter();
-                    let stops: Vec<Answer> = dialog
+                    let stops: Vec<Stop> = dialog
                         .flat_map(Dialog::tab_stops)
-                        .filter_map(|id| self.answer_of(id))
+                        .filter_map(|id| self.stop_of(id))
                         .collect();
-                    self.buttons =
-                        Buttons::new(stops.iter().copied(), stops.first().copied(), time);
+                    // The comment box's focus opens on its field (saves-2: `setFocus 6 SVGUITEXTEDIT`).
+                    let focus = stops
+                        .iter()
+                        .find(|stop| **stop == Stop::Field)
+                        .or_else(|| stops.first())
+                        .copied();
+                    self.buttons = Buttons::new(stops.iter().copied(), focus, time);
                 }
                 Ok(None) => return Vec::new(),
                 Err(error) => {
@@ -282,45 +388,75 @@ impl YesNo {
         self.resident = resident;
         let alpha = self.alpha(time);
         let slide = SLIDE * (1.0 - alpha);
-        self.labels = placed
-            .iter()
-            .filter_map(|placed| {
-                let Paint::Text { colour, size } = placed.paint else {
-                    return None;
-                };
-                // The file's `color=''`: the PC draws the prompt white (screens-6).
-                let colour = colour.map_or([1.0; 4], |colour| {
-                    colour.map(|value| f32::from(value) / 255.0)
-                });
-                let [left, top, right, bottom] = placed.rect;
-                let [left, top] = to_display([ORIGIN[0] + left, ORIGIN[1] + top]);
-                let [right, bottom] = to_display([ORIGIN[0] + right, ORIGIN[1] + bottom]);
-                Some(Label {
-                    text: self.prompt.clone(),
-                    size,
-                    rect: [left, top, right, bottom],
-                    shift: [0.0, slide * SCALE],
-                    colour,
-                    opacity: placed.opacity * alpha,
-                    centred: true,
-                })
-            })
-            .collect();
+        self.labels = self.labels_of(&placed, alpha, slide);
         placed
             .iter()
             .filter_map(|placed| {
-                let Paint::Picture(href) = placed.paint else {
-                    return None;
+                let [left, top, right, bottom] = placed.rect;
+                let href = match placed.paint {
+                    Paint::Picture(href) => href,
+                    // `mb_input`'s `white` behind its field.
+                    Paint::Fill(colour) => {
+                        let [left, top] = to_display([left, top + slide]);
+                        let [right, bottom] = to_display([right, bottom + slide]);
+                        return Some(file_screen::fill(
+                            [left, top, right, bottom],
+                            colour,
+                            placed.opacity * alpha,
+                        ));
+                    }
+                    Paint::Text { .. } => return None,
                 };
                 let path = dialog.picture(href);
                 let (_, picture) = self.resident.iter().find(|(loaded, _)| *loaded == path)?;
-                let [left, top, right, bottom] = placed.rect;
                 Some(layer(
                     placed,
                     [left, top + slide, right, bottom + slide],
                     Tween::constant(placed.opacity * alpha),
                     picture.clone(),
                 ))
+            })
+            .collect()
+    }
+
+    /// The prompt and the field's text over their richtexts, at the box's `alpha` and `slide`.
+    fn labels_of(
+        &self,
+        placed: &[scene::screen::Placed<'_>],
+        alpha: f32,
+        slide: f32,
+    ) -> Vec<Label> {
+        placed
+            .iter()
+            .filter_map(|placed| {
+                let Paint::Text { colour, size, edit } = placed.paint else {
+                    return None;
+                };
+                let text = if edit {
+                    self.field.as_ref()?.text.clone()
+                } else {
+                    self.prompt.clone()
+                };
+                // The file's `color=''`: the PC draws the prompt white (screens-6).
+                let colour = colour.map_or([1.0; 4], |colour| {
+                    colour.map(|value| f32::from(value) / 255.0)
+                });
+                let [left, top, right, bottom] = placed.rect;
+                // A `ui:textedit`'s first line stands at the field's top: no ruby room above it, which a label's
+                // layout leaves (saves-4: the PC's glyphs from 234 in a field from 231).
+                let [left, top] = to_display([ORIGIN[0] + left, ORIGIN[1] + top]);
+                let ruby = if edit { size / 2 } else { 0 };
+                let top = f32::from(u16::try_from(ruby).unwrap_or(0)).mul_add(-DISPLAY_SCALE, top);
+                let [right, bottom] = to_display([ORIGIN[0] + right, ORIGIN[1] + bottom]);
+                Some(Label {
+                    text,
+                    size,
+                    rect: [left, top, right, bottom],
+                    shift: [0.0, slide * SCALE],
+                    colour,
+                    opacity: placed.opacity * alpha,
+                    centred: !edit,
+                })
             })
             .collect()
     }
@@ -512,6 +648,43 @@ mod tests {
         assert_eq!(yes_no.answer(), Some(Answer::No));
         assert!(!yes_no.closed(1 + FADE - 1));
         assert!(yes_no.closed(1 + FADE));
+    }
+
+    struct CommentSvg;
+
+    impl Pictures for CommentSvg {
+        fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+            Err(format!("no picture {name}"))
+        }
+
+        fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, crate::MaskError> {
+            Err(crate::MaskError::Failed(format!("no mask {name}")))
+        }
+
+        fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+            assert_eq!(path, COMMENT_SVG);
+            Ok(Some(BUTTONS_SVG.replace(
+                "<ui:richtext",
+                "<ui:textedit tabstop='true' id='edit' x='330' y='231' width='622' height='42' fontsize='39' color='white'/><ui:richtext",
+            )))
+        }
+    }
+
+    /// A tap on the field asks for a text; a longer one is held to the limit, drawn from the field's left at its size.
+    #[test]
+    fn a_tap_on_the_field_asks_and_a_long_text_is_held_to_the_limit() {
+        let mut comment = YesNo::comment("prompt".to_owned(), "old".to_owned(), 4);
+        comment.draw(0, 0, &mut CommentSvg, &mut Vec::new());
+        let [x, y] = to_display([400.0 * 0.8, 250.0 * 0.8]);
+        assert_eq!(comment.input(1, Input::Tap { x, y }), None);
+        assert_eq!(comment.text_wanted(), Some(("old", 4)));
+        comment.give_text(2, Some("abcdef".to_owned()));
+        comment.draw(3, FADE, &mut CommentSvg, &mut Vec::new());
+        let field = comment.labels.iter().find(|label| !label.centred).unwrap();
+        assert_eq!((field.text.as_str(), field.size), ("abcd", 39));
+        assert_eq!(field.rect[0], to_display([330.0 * 0.8, 0.0])[0]);
+        assert_eq!(comment.input(4, Input::Confirm), Some(SystemSe::Ok));
+        assert_eq!(comment.saved_comment(), Some("abcd"));
     }
 
     /// The fits to the PC's alphas (screens-6): `1 - (1 - t/500)^3` in, `2^(-10 t/500)` out, at every 30 fps frame,

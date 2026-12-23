@@ -4,10 +4,11 @@ use vitasdk_sys::{
     SCE_CTRL_CIRCLE, SCE_CTRL_CROSS, SCE_CTRL_DOWN, SCE_CTRL_LEFT, SCE_CTRL_LTRIGGER,
     SCE_CTRL_MODE_DIGITAL, SCE_CTRL_RIGHT, SCE_CTRL_RTRIGGER, SCE_CTRL_SELECT, SCE_CTRL_SQUARE,
     SCE_CTRL_START, SCE_CTRL_TRIANGLE, SCE_CTRL_UP, SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE,
-    SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START,
-    SceAppUtilBootParam, SceAppUtilInitParam, SceCtrlData, SceTouchData, sceAppUtilInit,
-    sceAppUtilSystemParamGetInt, sceCtrlPeekBufferPositive, sceCtrlSetSamplingMode, sceTouchPeek,
-    sceTouchSetSamplingState,
+    SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, SCE_SYSTEM_PARAM_ID_LANG, SCE_TOUCH_PORT_FRONT,
+    SCE_TOUCH_SAMPLING_STATE_START, SceAppUtilBootParam, SceAppUtilInitParam,
+    SceCommonDialogConfigParam, SceCtrlData, SceTouchData, sceAppUtilInit,
+    sceAppUtilSystemParamGetInt, sceCommonDialogSetConfigParam, sceCtrlPeekBufferPositive,
+    sceCtrlSetSamplingMode, sceTouchPeek, sceTouchSetSamplingState,
 };
 
 use crate::{Error, check};
@@ -112,8 +113,11 @@ impl Controls {
 /// Whether the system confirms on Circle, as Japanese systems do (`SCE_SYSTEM_PARAM_ID_ENTER_BUTTON`): the port swaps
 /// Cross and Circle then (research/controls.md).
 ///
+/// It starts `AppUtil`, once for the app, and gives the common dialogs, such as [`crate::Keyboard`], the system's
+/// language and enter button.
+///
 /// # Errors
-/// When `AppUtil` cannot start or the parameter cannot be read.
+/// When `AppUtil` cannot start, a parameter cannot be read, or the dialogs refuse the config.
 pub fn circle_confirms() -> Result<bool, Error> {
     // SAFETY: both are plain data; all zero is a valid value.
     let mut init: SceAppUtilInitParam = unsafe { core::mem::zeroed() };
@@ -128,5 +132,22 @@ pub fn circle_confirms() -> Result<bool, Error> {
     check("sceAppUtilSystemParamGetInt", unsafe {
         sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &raw mut value)
     })?;
+    let mut language = 0;
+    // SAFETY: `language` is one writable int.
+    check("sceAppUtilSystemParamGetInt", unsafe {
+        sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &raw mut language)
+    })?;
+    // SAFETY: plain data; all zero is valid, and the reserved bytes must be zero.
+    let mut config: SceCommonDialogConfigParam = unsafe { core::mem::zeroed() };
+    config.sdkVersion = COMMON_DIALOG_SDK_VERSION;
+    config.language = language.cast_unsigned();
+    config.enterButtonAssign = value.cast_unsigned();
+    // SAFETY: `config` is one filled config.
+    check("sceCommonDialogSetConfigParam", unsafe {
+        sceCommonDialogSetConfigParam(&raw const config)
+    })?;
     Ok(u32::try_from(value) == Ok(SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE))
 }
+
+/// The SDK version `sceCommonDialogConfigParamInit` writes (vitasdk's `common_dialog.h`).
+const COMMON_DIALOG_SDK_VERSION: u32 = 0x0315_0021;

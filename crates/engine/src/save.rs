@@ -277,13 +277,18 @@ fn fold_char(
 }
 
 impl Engine<'_> {
-    /// Saves to `slot` of `store` with no comment, the head's thumbnail the platform's capture of the story's frame
+    /// Saves to `slot` of `store` with `comment`, the head's thumbnail the platform's capture of the story's frame
     /// and its label the script label the script stands in.
     ///
     /// # Errors
     /// When the engine cannot save here, the platform cannot capture, or the store cannot write; the slot's old file
     /// then stands.
-    pub fn save_slot(&self, store: &mut impl Store, slot: Slot) -> Result<(), String> {
+    pub fn save_slot(
+        &self,
+        store: &mut impl Store,
+        slot: Slot,
+        comment: String,
+    ) -> Result<(), String> {
         let save = self.save()?;
         let label = self
             .exec
@@ -294,7 +299,7 @@ impl Engine<'_> {
             .max_by_key(|(_, label)| label.offset)
             .map_or(0, |(index, _)| u32::try_from(index).unwrap_or(u32::MAX));
         let head = Head {
-            comment: String::new(),
+            comment,
             label,
             thumbnail: store.thumbnail()?,
         };

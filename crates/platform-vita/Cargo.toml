@@ -26,6 +26,7 @@ vitasdk-sys = { version = "0.3.3", features = [
     "SceAppUtil_stub",
     "SceAudio_stub",
     "SceAudiodec_stub",
+    "SceCommonDialog_stub",
     "SceAvPlayer_stub",
     "SceCtrl_stub",
     "SceDisplay_stub",

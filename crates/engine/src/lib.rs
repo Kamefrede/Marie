@@ -839,7 +839,13 @@ enum Ask {
     Notice,
     /// The menu's quick load: Yes loads the slot.
     QuickLoad(saves::slot::Slot),
+    /// The Save screen's comment box: either answer saves, with the comment the box gives.
+    Comment(saves::slot::Slot),
 }
+
+/// The most characters a save comment holds: `SaveCommentLength`, which data4's `malie.ini` leaves unset, so the
+/// PC's `0x4ef9a0` takes its default, 20, and holds any value to at most 20.
+const COMMENT_LIMIT: usize = 20;
 
 /// The menu's quick slot: the PC writes `Quick Save 1` (screens-8 run 1).
 const QUICK_SLOT: saves::slot::Slot = saves::slot::Slot {
@@ -910,6 +916,8 @@ pub struct Engine<'a> {
     pub replaying: Option<usize>,
     /// What the open yes/no box asks.
     asking: Ask,
+    /// The comment the comment box gave, for the Save screen's next save.
+    comment: Option<String>,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
     quick: Option<Quick>,
     /// Set by the input that opens the menu, while the display still holds the story's frame: the platform captures
@@ -1520,6 +1528,7 @@ impl<'a> Engine<'a> {
             extra: None,
             replaying: None,
             asking: Ask::Quit,
+            comment: None,
             quick: None,
             wants_thumbnail: false,
             backlog_screen: None,
@@ -2580,6 +2589,21 @@ impl<'a> Engine<'a> {
         self.backlog_screen.is_some()
     }
 
+    /// The text the open comment box asks the platform for: its start text and the most characters it takes. The
+    /// platform answers with [`Engine::give_text`].
+    #[must_use]
+    pub fn text_wanted(&self) -> Option<(&str, usize)> {
+        self.yes_no.as_ref()?.text_wanted()
+    }
+
+    /// The platform's answer to [`Engine::text_wanted`]: the player's text, or none when they closed the keyboard.
+    pub fn give_text(&mut self, text: Option<String>) {
+        let time = frame_time(self.frame);
+        if let Some(yes_no) = &mut self.yes_no {
+            yes_no.give_text(time, text);
+        }
+    }
+
     /// The backlog's entries, oldest first, while it stands open without their heights.
     #[must_use]
     pub fn backlog_wanted(&self) -> Option<impl ExactSizeIterator<Item = &backlog::Entry>> {
@@ -2757,7 +2781,15 @@ impl<'a> Engine<'a> {
             return Ok(());
         };
         let answer = yes_no.answer();
+        let comment = yes_no.saved_comment().map(str::to_owned);
         self.yes_no = None;
+        if let (Ask::Comment(slot), Some(comment)) = (self.asking, comment) {
+            if let Some((file, _)) = &mut self.file {
+                file.picked = Some((file_screen::Command::Save(slot), time));
+                self.comment = Some(comment);
+            }
+            return Ok(());
+        }
         if answer != Some(yes_no::Answer::Yes) {
             return Ok(());
         }
@@ -2781,7 +2813,7 @@ impl<'a> Engine<'a> {
                     file.picked = Some((file_screen::Command::Save(slot), time));
                 }
             }
-            Ask::Notice => {}
+            Ask::Notice | Ask::Comment(_) => {}
             Ask::QuickLoad(slot) => self.quick = Some(Quick::Load(slot, time)),
         }
         Ok(())
@@ -3016,7 +3048,7 @@ impl<'a> Engine<'a> {
     /// The menu's quick save: the slot, the system file, then a notice with one button, as the PC's run 1 did
     /// (research/screens.md, "The menu, drawn"). A failed write joins `missing` and opens no notice.
     fn quick_save(&mut self, store: &mut impl saves::slot::Store) {
-        if let Err(error) = self.save_slot(store, QUICK_SLOT) {
+        if let Err(error) = self.save_slot(store, QUICK_SLOT, String::new()) {
             self.run
                 .missing
                 .push((self.frame, format!("save store: {error}")));
@@ -3052,6 +3084,34 @@ impl<'a> Engine<'a> {
         self.auto_save(store);
     }
 
+    /// Saves the Save screen's pick into `slot` with the comment box's comment, then reads the page again.
+    fn save_picked(&mut self, store: &mut impl saves::slot::Store, slot: saves::slot::Slot) {
+        let comment = self.comment.take().unwrap_or_default();
+        if let Err(error) = self.save_slot(store, slot, comment) {
+            self.run
+                .missing
+                .push((self.frame, format!("save store: {error}")));
+        }
+        if let Err(error) = self.store_system(store) {
+            self.run
+                .missing
+                .push((self.frame, format!("system file: {error}")));
+        }
+        if let Some((file, page)) = &mut self.file {
+            *page = Some(file.page);
+        }
+    }
+
+    /// Opens the comment box for a save into `slot`, its field the slot's own comment, as `0x638860` reads it from
+    /// the file's head (files-8); an empty or unreadable slot starts empty.
+    fn ask_comment(&mut self, store: &impl saves::slot::Store, slot: saves::slot::Slot) {
+        let start =
+            saves::slot::load(store, slot).map_or_else(|_| String::new(), |(head, _)| head.comment);
+        let prompt = self.prompt(translation::COMMENT);
+        self.yes_no = Some(YesNo::comment(prompt, start, COMMENT_LIMIT));
+        self.asking = Ask::Comment(slot);
+    }
+
     /// Saves into the auto slot after the newest one, the six in a ring, as the PC's `0x627bc0` picks it (files-9),
     /// with no notice.
     fn auto_save(&mut self, store: &mut impl saves::slot::Store) {
@@ -3061,7 +3121,7 @@ impl<'a> Engine<'a> {
                 kind: saves::slot::Kind::Auto,
                 number,
             };
-            self.save_slot(store, slot)?;
+            self.save_slot(store, slot, String::new())?;
             self.store_system(store)
         });
         if let Err(error) = saved {
@@ -3177,26 +3237,19 @@ impl<'a> Engine<'a> {
             None => {}
         }
         let time = frame_time(self.frame);
+        let ask_comment = self.comment.is_none() && self.config("InputComment") == "TRUE";
         let Some((file, _)) = &mut self.file else {
             return Ok(());
         };
         match file.picked {
+            Some((file_screen::Command::Save(slot), _)) if ask_comment => {
+                file.picked = None;
+                self.ask_comment(store, slot);
+            }
             Some((file_screen::Command::Save(_), _)) if thumbnail_due => {}
             Some((file_screen::Command::Save(slot), _)) => {
                 file.picked = None;
-                if let Err(error) = self.save_slot(store, slot) {
-                    self.run
-                        .missing
-                        .push((self.frame, format!("save store: {error}")));
-                }
-                if let Err(error) = self.store_system(store) {
-                    self.run
-                        .missing
-                        .push((self.frame, format!("system file: {error}")));
-                }
-                if let Some((file, page)) = &mut self.file {
-                    *page = Some(file.page);
-                }
+                self.save_picked(store, slot);
             }
             Some((file_screen::Command::AskOverwrite(slot), _)) => {
                 file.picked = None;

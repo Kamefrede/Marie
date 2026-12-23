@@ -49,6 +49,8 @@ const FRAME: &str = "./frame.png";
 /// from the PC's (files-7 run 1's `slot-glyphs.txt`; files-9).
 const NUM_SIZE: u32 = 27;
 const DATE_SIZE: u32 = 18;
+/// A slot's comment, alone in its box, its pen at the box's top-left: no scene name beside it (saves-4).
+const COMMENT_SIZE: u32 = 20;
 /// The text a slot this build cannot load shows in its comment box: ours, the PC has no such state.
 const UNREADABLE: &str = "Unreadable";
 
@@ -747,18 +749,25 @@ impl FileScreen {
         };
         (0..PER_PAGE)
             .flat_map(|index| {
-                let second = match self.slots.get(index as usize) {
-                    Some(State::Filled { time, .. }) => {
-                        label("item_date", index, date(*time), DATE_SIZE)
-                    }
-                    Some(State::Unreadable | State::Newer(_)) => {
-                        label("item_comment", index, UNREADABLE.to_owned(), DATE_SIZE)
-                    }
-                    _ => None,
+                let (second, comment) = match self.slots.get(index as usize) {
+                    Some(State::Filled { time, head }) => (
+                        label("item_date", index, date(*time), DATE_SIZE),
+                        Some(&head.comment)
+                            .filter(|comment| !comment.is_empty())
+                            .and_then(|comment| {
+                                label("item_comment", index, comment.clone(), COMMENT_SIZE)
+                            }),
+                    ),
+                    Some(State::Unreadable | State::Newer(_)) => (
+                        label("item_comment", index, UNREADABLE.to_owned(), DATE_SIZE),
+                        None,
+                    ),
+                    _ => (None, None),
                 };
                 [
                     label("item_num", index, number_text(self.slot(index)), NUM_SIZE),
                     second,
+                    comment,
                 ]
             })
             .flatten()
@@ -823,7 +832,8 @@ const fn plain(rect: [f32; 4], add: bool) -> Placed<'static> {
 }
 
 /// A fill of `colour` over display rect `rect` at `alpha`.
-const fn fill(rect: [f32; 4], colour: [u8; 4], alpha: f32) -> Layer {
+#[must_use]
+pub const fn fill(rect: [f32; 4], colour: [u8; 4], alpha: f32) -> Layer {
     Layer {
         content: Content::Fill { colour, rect },
         scale: [1.0, 1.0],
@@ -1314,15 +1324,19 @@ mod tests {
         );
     }
 
-    /// Slot numbers on every slot, a date on the filled one, a mark on the unreadable one.
+    /// Slot numbers on every slot, a date and the comment on the filled one, a mark on the unreadable one.
     #[test]
     fn the_slots_say_their_number_and_date() {
-        let file = screen(Mode::Load);
-        let texts: Vec<String> = file.texts(0).into_iter().map(|label| label.text).collect();
-        assert_eq!(texts.len(), 8);
-        assert_eq!(texts[0], "No.1");
-        assert_eq!(texts[2], "01/01/1970 00:00");
-        assert_eq!(texts[4], UNREADABLE);
+        let mut file = screen(Mode::Load);
+        if let Some(State::Filled { head, .. }) = file.slots.get_mut(1) {
+            head.comment = "ab12".to_owned();
+        }
+        let texts = file.texts(0);
+        let said: Vec<&str> = texts.iter().map(|label| label.text.as_str()).collect();
+        assert_eq!(said.len(), 9);
+        assert_eq!(said[..4], ["No.1", "No.2", "01/01/1970 00:00", "ab12"]);
+        assert_eq!(said[5], UNREADABLE);
+        assert_eq!(texts[3].size, COMMENT_SIZE);
         assert_eq!(date(1_766_403_000), "12/22/2025 11:30");
     }
 
@@ -1457,6 +1471,23 @@ mod glyph_boxes {
                 [346.0, 30.0, 353.0, 51.0],
             ]
         );
+    }
+
+    /// A comment character the font lacks: the PC draws a `.notdef` box per UTF-16 unit, 18x24 at 367 and 388 of the
+    /// filled slot's page (saves-4 `pc/placed-missing.txt`); ours lays it out the same, with no error. Needs
+    /// `MARIE_GLYPH_FONT`, as above.
+    #[test]
+    fn a_comment_character_the_font_lacks_draws_a_box_per_utf16_unit() {
+        let Some(boxes) =
+            glyph_boxes(&[("a\u{1F600}b2", COMMENT_SIZE, [355.0, 243.0, 264.0, 63.0])])
+        else {
+            return;
+        };
+        assert_eq!(boxes.len(), 5);
+        let size = |[left, top, right, bottom]: [f32; 4]| [right - left, bottom - top];
+        assert_eq!(size(boxes[1]), size(boxes[2]));
+        let pc = [367.0, 388.0];
+        assert!((0..2).all(|unit| (boxes[unit + 1][0] - pc[unit]).abs() <= 1.0));
     }
 
     /// The inked glyph boxes of `texts` (text, size, the slot's box as left, top, width, height) in the PC's px,

@@ -776,7 +776,10 @@ fn a_slot_saved_in_the_story_loads_from_the_titles_load() {
         ])),
         ..Memory::default()
     };
-    while saving.save_slot(&mut store, Slot::save(1)).is_err() {
+    while saving
+        .save_slot(&mut store, Slot::save(1), String::new())
+        .is_err()
+    {
         assert!(saving.frame < 8 * SCENARIO_FRAME, "no key wait to save at");
         saving.step(&mut Ignore, &mut Title).unwrap();
     }

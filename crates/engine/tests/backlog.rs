@@ -267,7 +267,7 @@ fn a_quick_load_gives_back_the_log_as_at_the_quick_save() {
         kind: Kind::Quick,
         number: 1,
     };
-    engine.save_slot(&mut store, quick).unwrap();
+    engine.save_slot(&mut store, quick, String::new()).unwrap();
 
     past_waits(&mut engine, 3);
     assert_eq!(entries(&engine).len(), 2);
@@ -302,7 +302,7 @@ fn a_load_in_a_fresh_engine_shows_the_saved_log_from_every_slot_kind() {
         .chain((1..=10).map(Slot::save));
     let mut store = store();
     for slot in slots.clone() {
-        engine.save_slot(&mut store, slot).unwrap();
+        engine.save_slot(&mut store, slot, String::new()).unwrap();
     }
     for slot in slots {
         let mut fresh = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();

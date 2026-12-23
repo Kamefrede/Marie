@@ -30,6 +30,8 @@ pub enum Paint<'a> {
     Text {
         colour: Option<[u8; 4]>,
         size: u32,
+        /// A `ui:textedit`: the player's text.
+        edit: bool,
     },
 }
 
@@ -80,7 +82,7 @@ pub fn resolve_sliders(
     walk.placed
 }
 
-/// Each `ui:button` and `ui:scrollbar` of `screen` drawn in place, in document order.
+/// Each `ui:button`, `ui:scrollbar` and `ui:textedit` of `screen` drawn in place, in document order.
 ///
 /// Each comes with its id, its hit box (left, top, right, bottom in the root's units, through its groups' own
 /// transforms) and whether it is a tab stop.
@@ -102,6 +104,12 @@ pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
                 | Kind::Scrollbar {
                     rect: [x, y, width, height],
                     tabstop,
+                    ..
+                }
+                | Kind::Text {
+                    rect: [x, y, width, height],
+                    tabstop,
+                    edit: true,
                     ..
                 } => {
                     let [left, top] = apply(at, [*x, *y]);
@@ -323,8 +331,14 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
                 let (inner, own) = animated(children, *transform, *own, clock);
                 self.nodes(children, then(at, inner), opacity * own, clock);
             }
-            &Kind::Text { rect, colour, size } => {
-                self.text(at, rect, Paint::Text { colour, size }, opacity);
+            &Kind::Text {
+                rect,
+                colour,
+                size,
+                edit,
+                ..
+            } => {
+                self.text(at, rect, Paint::Text { colour, size, edit }, opacity);
             }
             Kind::Scale(_)
             | Kind::Opacity(_)

@@ -745,7 +745,11 @@ fn a_slot_saved_lists_and_loads_as_the_unbroken_run() {
     };
     let mut events = None;
     while unbroken.frame < FRAMES {
-        if events.is_none() && unbroken.save_slot(&mut store, Slot::save(7)).is_ok() {
+        if events.is_none()
+            && unbroken
+                .save_slot(&mut store, Slot::save(7), String::new())
+                .is_ok()
+        {
             events = Some(log.0.len());
         }
         let next = unbroken.frame + 1;

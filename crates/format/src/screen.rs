@@ -79,12 +79,17 @@ pub enum Kind {
         /// `tabstop='true'`: the pad's focus reaches it, in document order.
         tabstop: bool,
     },
-    /// `ui:richtext`: a text box the engine fills, in its `color`; `None` when the file writes `color=''`.
+    /// `ui:richtext`: a text box the engine fills, in its `color`; `None` when the file writes `color=''`. A
+    /// `ui:textedit` is one too, the player's text in it.
     Text {
         rect: [f32; 4],
         colour: Option<[u8; 4]>,
         /// `fontsize`, in the file's own units.
         size: u32,
+        /// A `ui:textedit`, such as the save comment box's `edit`.
+        edit: bool,
+        /// `tabstop='true'`: the pad's focus reaches it, as a button's does.
+        tabstop: bool,
     },
     /// `ui:scrollbar`: a slider's track, its range and step, and its knob `bar` units wide, with the knob's state
     /// attributes (`slider-normal`, `slider-focus`, `slider-over`) and the `#id` each shows.
@@ -253,8 +258,9 @@ pub fn parse(text: &str) -> Result<Screen, String> {
             "image" | "rect" | "ui:button" => push(&mut open, leaf(name, body)?),
             "ui:custom" => push(&mut open, Kind::Custom { rect: rect(body)? }),
             "ui:scrollbar" => push(&mut open, scrollbar(body)?),
+            "ui:textedit" if empty => push(&mut open, rich_text(body, true)?),
             "ui:richtext" => {
-                push(&mut open, rich_text(body)?);
+                push(&mut open, rich_text(body, false)?);
                 skipping = (!empty).then_some((name, 1));
             }
             "a:audio" => push(&mut open, audio(body)?),
@@ -328,7 +334,7 @@ fn use_animation(tag: &str) -> Result<Option<Kind>, String> {
     Ok(Some(kind))
 }
 
-fn rich_text(body: &str) -> Result<Kind, String> {
+fn rich_text(body: &str, edit: bool) -> Result<Kind, String> {
     let written = attribute(body, "color")
         .ok_or("a ui:richtext without a colour")?
         .trim();
@@ -346,6 +352,8 @@ fn rich_text(body: &str) -> Result<Kind, String> {
         rect: rect(body)?,
         colour: text_colour,
         size,
+        edit,
+        tabstop: attribute(body, "tabstop") == Some("true"),
     })
 }
 
@@ -706,6 +714,8 @@ mod tests {
                 rect: [1.0, 2.0, 3.0, 4.0],
                 colour: None,
                 size: 21,
+                edit: false,
+                tabstop: false,
             })
         );
         assert!(parse(&svg("not a colour")).is_err());
