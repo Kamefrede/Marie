@@ -2142,6 +2142,9 @@ fn cli(mut args: &[String]) -> Result<(), String> {
             _ => break,
         }
     }
+    if options.at_pages.is_some() && !options.play {
+        return Err("--at-pages and --at-frames need --play: without it every page record holds the segment before".to_owned());
+    }
     let [data4, out, frames] = args else {
         return Err(USAGE.to_owned());
     };
@@ -2170,6 +2173,23 @@ mod tests {
         assert!(picks.pick(&enabled).is_err());
         assert_eq!(picks.pick(&enabled), Ok(None));
         assert_eq!(Choices::First.pick(&enabled), Ok(Some(1)));
+    }
+
+    #[test]
+    fn at_pages_without_play_is_refused() {
+        let args = |words: &[&str]| {
+            words
+                .iter()
+                .map(|&word| word.to_owned())
+                .collect::<Vec<_>>()
+        };
+        for at in ["--at-pages", "--at-frames --page-times pc.jsonl"] {
+            let mut words = vec!["--drawlist", "dl"];
+            words.extend(at.split(' '));
+            words.extend(["data4.dat", "out", "1"]);
+            let error = cli(&args(&words)).unwrap_err();
+            assert!(error.contains("need --play"), "{at}: {error}");
+        }
     }
 
     #[test]
