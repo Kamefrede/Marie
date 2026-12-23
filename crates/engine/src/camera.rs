@@ -67,6 +67,24 @@ impl Camera {
         }
     }
 
+    /// When its last tween ends on the frame clock: `<layerwait>` waits for it with the layers' (`0x65a160` takes the
+    /// latest of the layers' ends and the camera's, `0x657340`).
+    #[must_use]
+    pub fn end(&self) -> Micros {
+        let tweens = [
+            &self.position[0],
+            &self.position[1],
+            &self.zoom,
+            &self.rotate,
+        ];
+        let end = tweens
+            .into_iter()
+            .map(|tween| tween.start + tween.duration)
+            .max()
+            .unwrap_or(0);
+        end.saturating_sub(self.ahead)
+    }
+
     /// Moves the camera's clock `extra` further than the frame clock: the PC's animators (`0x6568d0`) read the clock
     /// `0x7e56fc`, which its frame loop (`0x53e200` -> `0x50ef10`) moves by the wall time passed, doubled while the
     /// skip check `0x5096f0` holds and doubled again under `SkipSpeedHigh` (`0x629700`). A tween's first frame still

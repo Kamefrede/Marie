@@ -496,6 +496,30 @@ fn a_skipped_wait_ends_a_camera_tween() {
     assert_eq!(shown.first(), Some(&1.0), "the next frame shows its end");
 }
 
+/// A `<layerwait>` waits for the camera's tween with the layers' (`0x65a160` takes the latest of their ends and the
+/// camera's, `0x657340`) through the `<wait>` call (`0x50ed50`), so skipped it moves the animators' clock to the
+/// camera's end: `r_2_2_i` 2883's PC page shows the camera at its end after two `<layerwait>`s (moving-6).
+#[test]
+fn a_skipped_layerwait_ends_a_camera_tween() {
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<layercamera zoom='5' time='0'>",
+        "<layercamera zoom='1' time='500ms'>",
+        "<layerwait>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let mut shown = Vec::new();
+    for _ in 0..10 {
+        engine.skip.on = true;
+        engine.step(&mut Quiet, &mut Fixed).unwrap();
+        let drawn = frame_time(engine.frame) + engine.camera.ahead;
+        if engine.camera.zoom.duration > 0 {
+            shown.push(engine.camera.zoom.at(drawn));
+        }
+    }
+    assert_eq!(shown.first(), Some(&1.0), "the next frame shows its end");
+}
+
 /// A `<cg>` of black is the whole 800x600 page, as the PC's (moving-2: 1280x960 display px at zoom 1, 3200x2400 at
 /// zoom 2.5), so a zoom panned near the page's top shows no edge of it: `ma_13_13_r2` showed ours' top edge 53 px
 /// down the PC's black.

@@ -3300,13 +3300,12 @@ impl<'a> Engine<'a> {
         match self.rest {
             // The PC's skip passes `<layerwait>` at once too (leftovers-3: 25 in 0.72 s of its frames).
             // The skip also sets the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`): `ka_13_13_l`'s
-            // 300 ms zoom ends when a skipped wait after it moves that clock 508 ms in one frame (moving-4).
-            Some(Wait::Time(_)) => {
+            // 300 ms zoom ends when a skipped wait after it moves that clock 508 ms in one frame (moving-4). A
+            // `<layerwait>` waits through the same call (`0x65a3d1` -> `0x50ed50`), so its skip jumps the clock to
+            // the camera's end too (moving-6, `r_2_2_i` 2883).
+            Some(Wait::Time(_) | Wait::Layers | Wait::Layer { .. }) => {
                 let end = self.resume_at.map_or(self.frame, |end| end.max(self.frame));
                 self.camera.hurry(frame_time(end) - frame_time(self.frame));
-                self.resume_at = Some(self.frame);
-            }
-            Some(Wait::Layers | Wait::Layer { .. }) => {
                 self.resume_at = Some(self.frame);
             }
             // The effect's update (`0x5420d0`) ends it once its done flag is set or the skip check `0x5096f0` holds.
@@ -4034,7 +4033,7 @@ impl<'a> Engine<'a> {
                 self.resume_at = Some(end.map_or(self.frame + 1, first_frame_at));
             }
             Stop::Wait(Wait::Layers) => {
-                let end = self.layers_end();
+                let end = self.layers_end().max(self.camera.end());
                 self.resume_at = Some(first_frame_at(end).max(self.frame + 1));
             }
             // A src without a builder ends its wait at once, as the PC's done flag does.
