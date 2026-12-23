@@ -197,6 +197,9 @@ fn shows(engine: &Engine<'_>, texture: u32) -> bool {
 
 const NONE: Vec<Audio> = Vec::new();
 
+/// The file screen's cursor in [`WithFile`].
+const CURSOR_TEXTURE: TextureId = TextureId(60);
+
 /// The 300 ms close and the frame that acts on it.
 const CLOSE_FRAMES: u32 = 10;
 
@@ -344,7 +347,11 @@ impl Pictures for WithFile {
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
         if path == "screen/file/cursor.dzi" {
             self.asked += 1;
-            return Menu.screen_picture("screen/menu/title_o.dzi");
+            let mut cursor = Menu.screen_picture("screen/menu/title_o.dzi")?;
+            if let Some(Content::Picture(tiles)) = cursor.as_mut().map(|layer| &mut layer.content) {
+                tiles[0].texture = CURSOR_TEXTURE;
+            }
+            return Ok(cursor);
         }
         Menu.screen_picture(path)
     }
@@ -1366,13 +1373,16 @@ fn save_is_readied_before_it_opens_and_uploads_only_a_changed_thumbnail() {
     input(&mut engine, Input::Confirm);
     let mut frames = 0;
     let mut before = 0;
+    let mut held = false;
     while engine.file.is_none() {
         before = pictures.asked;
+        held = engine.textures().any(|texture| texture == CURSOR_TEXTURE);
         step(&mut engine, &mut store, &mut pictures, 1);
         frames += 1;
         assert!(frames <= CLOSE_FRAMES, "Save opens after the menu's fade");
     }
     assert!(before > 0, "the fade readies the screen");
+    assert!(held, "a readied picture is in use before anything draws it");
     assert_eq!(
         pictures.asked, before,
         "the open frame asks for nothing new"

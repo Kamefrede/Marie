@@ -4274,7 +4274,20 @@ impl<'a> Engine<'a> {
             .flat_map(|title| &title.layers)
             .chain(self.yes_no.iter().flat_map(YesNo::layers))
             .chain(self.menu.iter().flat_map(Menu::layers))
-            .chain(self.file.iter().flat_map(|(file, _)| file.drawn()))
+            .chain(
+                self.file
+                    .iter()
+                    .flat_map(|(file, _)| file.drawn().iter().chain(file.held())),
+            )
+            .chain(
+                self.prepared
+                    .iter()
+                    .filter_map(|prepared| match prepared {
+                        Prepared::File(file) => Some(file.held()),
+                        Prepared::Config(_) | Prepared::Backlog(_) => None,
+                    })
+                    .flatten(),
+            )
             .chain(
                 self.config
                     .iter()

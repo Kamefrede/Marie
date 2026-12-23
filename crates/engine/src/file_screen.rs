@@ -88,6 +88,9 @@ pub enum Target {
     Back,
 }
 
+/// The pictures [`FileScreen::prepare`] asks for a frame: Save's 19 are asked for within 4 of the menu's 10 fading frames.
+const READIED_A_FRAME: usize = 5;
+
 pub struct FileScreen {
     pub mode: Mode,
     /// Whether the Save tab takes a click: not over the title, which has no story to save.
@@ -112,6 +115,8 @@ pub struct FileScreen {
     drawn: Vec<Layer>,
     /// The pictures the last draw found, by href: [`FileScreen::layers_at`] builds a time inside the frame from them.
     resident: Vec<(String, Layer)>,
+    /// How many of its pictures [`FileScreen::prepare`] has asked for.
+    readied: usize,
     pub opened: Micros,
     /// The pick and when it was made: the close or the load's black runs from there.
     pub picked: Option<(Command, Micros)>,
@@ -137,6 +142,7 @@ impl FileScreen {
             reported: Vec::new(),
             drawn: Vec::new(),
             resident: Vec::new(),
+            readied: 0,
             opened,
             picked: None,
             turn: None,
@@ -175,18 +181,25 @@ impl FileScreen {
         Ok(true)
     }
 
-    /// Readies the screen before it opens, one part a call: its SVG read and parsed, then its pictures asked for.
-    /// Failures wait for [`FileScreen::draw`], which reports them.
+    /// Readies the screen before it opens, one part a call: its SVG read and parsed, then [`READIED_A_FRAME`] more of
+    /// its pictures asked for, so that they do not all arrive, and become textures, on one frame. Failures wait for [`FileScreen::draw`], which reports them.
     pub fn prepare(&mut self, time: Micros, pictures: &mut impl Pictures) {
         if self.dialog.is_none() {
             let _ = self.load(pictures);
             return;
         }
-        self.poll(time, pictures, &mut Vec::new());
+        self.readied += READIED_A_FRAME;
+        self.poll(time, self.readied, pictures, &mut Vec::new());
     }
 
-    /// Finds the pictures a draw at `time` shows, asking only for those not yet found.
-    fn poll(&mut self, time: Micros, pictures: &mut impl Pictures, failed: &mut Vec<String>) {
+    /// Finds the first `count` pictures a draw at `time` shows, asking only for those not yet found.
+    fn poll(
+        &mut self,
+        time: Micros,
+        count: usize,
+        pictures: &mut impl Pictures,
+        failed: &mut Vec<String>,
+    ) {
         let Some(dialog) = &self.dialog else {
             return;
         };
@@ -194,6 +207,7 @@ impl FileScreen {
         self.resident = self
             .hrefs(time)
             .into_iter()
+            .take(count)
             .filter_map(|href| {
                 if let Some(at) = found.iter().position(|(each, _)| *each == href) {
                     return Some(found.swap_remove(at));
@@ -538,7 +552,7 @@ impl FileScreen {
             }
         }
         self.upload_thumbnails(pictures, &mut failed);
-        self.poll(time, pictures, &mut failed);
+        self.poll(time, usize::MAX, pictures, &mut failed);
         let layers = self.page_at(time);
         for error in failed {
             if !self.reported.contains(&error) {
@@ -633,6 +647,11 @@ impl FileScreen {
     #[must_use]
     pub fn drawn(&self) -> &[Layer] {
         &self.drawn
+    }
+
+    /// The pictures the screen has found and asks for no more, drawn or not: they must stay resident.
+    pub fn held(&self) -> impl Iterator<Item = &Layer> {
+        self.resident.iter().map(|(_, layer)| layer)
     }
 
     fn upload_thumbnails(&mut self, pictures: &mut impl Pictures, failed: &mut Vec<String>) {
