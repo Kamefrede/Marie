@@ -504,8 +504,9 @@ fn second_segment_after_a_press_in_a_wait(read: bool, skip_mode: &str, press: In
 }
 
 /// The PC's cancel (Escape, `0x3f2`) ends a `<wait>` on read text or under `SkipMode` `all` (its gate `0x61ebf0`, at
-/// `0x53c5f0`), and on unread text the wait runs out. A click ends none: main-8 runs `waitu` and `waita`, clicks inside
-/// 200-300 ms waits under `SkipMode` readonly and all, and no caller of `0x50ed80` but cancel, a load and the held skip key.
+/// `0x53c5f0`), and on unread text the wait runs out. A click ends none: main-10 run `esc`,
+/// `ma_8_8_i`'s 2 s `<wait>` under `SkipMode` `all`: eight clicks 214 to 914 ms in ended nothing, an Escape ended it 4 ms
+/// on; no caller of `0x50ed80` but cancel, a load and the held skip key.
 #[test]
 fn a_cancel_ends_a_wait_on_read_text_or_when_skip_passes_all_and_a_click_never() {
     for (read, skip_mode, press, ends) in [
