@@ -355,6 +355,35 @@ fn break_at(
     if at == start { overflow } else { at }
 }
 
+/// The token ranges of each line `tokens` break into at `wrap` px, as the PC's breaker `0x671290` ends a line at the
+/// first token, space or not, that runs past the wrap (`0x671660`), then at [`break_at`].
+fn break_lines(
+    codes: &[u32],
+    tokens: &[std::ops::Range<usize>],
+    wrap: i32,
+    token_width: impl Fn(&std::ops::Range<usize>) -> i32,
+) -> Vec<std::ops::Range<usize>> {
+    let mut lines = Vec::new();
+    let mut first = 0;
+    let mut run_width = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        let token_px = token_width(token);
+        if index > first && run_width + token_px > wrap {
+            let at = break_at(codes, tokens, first, index);
+            lines.push(first..at);
+            first = at;
+            run_width = tokens[at.min(index)..index].iter().map(&token_width).sum();
+        }
+        if index >= first {
+            run_width += token_px;
+        }
+    }
+    if first < tokens.len() {
+        lines.push(first..tokens.len());
+    }
+    lines
+}
+
 /// Lays `items` into `frame`, the block of lines placed by `align`.
 ///
 /// `width` is a character's pen width in layout pixels, given whether it is a ruby reading's: the PC rounds each
@@ -390,24 +419,7 @@ pub fn layout(
                 .sum()
         };
         let is_space = |range: &std::ops::Range<usize>| codes[range.start] == u32::from(' ');
-        let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
-        let mut first = 0;
-        let mut run_width = 0;
-        for (index, token) in tokens.iter().enumerate() {
-            let token_px = token_width(token);
-            if index > first && run_width + token_px > frame.wrap {
-                let at = break_at(&codes, &tokens, first, index);
-                lines.push(first..at);
-                first = at;
-                run_width = tokens[at.min(index)..index].iter().map(token_width).sum();
-            }
-            if index >= first {
-                run_width += token_px;
-            }
-        }
-        if first < tokens.len() {
-            lines.push(first..tokens.len());
-        }
+        let lines = break_lines(&codes, &tokens, frame.wrap, token_width);
         let last = lines.len() - 1;
         // Per line, its base characters' places and, per group on it, the base's left and right.
         let mut line_places: Vec<Vec<Placed>> = Vec::new();
