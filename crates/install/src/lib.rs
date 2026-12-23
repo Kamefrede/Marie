@@ -173,7 +173,7 @@ pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage + use<>>
 
 /// The archive folder whose pictures pack exact: the screens' translucent UI art, which BC3 visibly damages
 /// (`research/screens.md`).
-const EXACT: &str = "data/screen/";
+pub(crate) const EXACT: &str = "data/screen/";
 
 /// One pack to write: a DZI level, or its copy blurred by `blur` (`MALIE_CGFILTER`'s `blur <n>`).
 pub struct Job {

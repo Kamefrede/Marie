@@ -29,6 +29,9 @@ const NAME: usize = 0x16;
 ///
 /// `install/` replaces two kinds: each DZI's tiles (under a `tex/` folder, read through its pack) and each `WebM` (its
 /// MP4 or frames file). A `WebM` keeps a zero-byte entry: `res::picture::find` tells a movie by its name in the index.
+///
+/// A DZI's full-size tiles stay whole (`tex/<picture>/0/<NN>`): the Vita decodes the exact texels from them in the
+/// background to replace a BC pack. Screens pack exact already, so their tiles go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept {
     Whole,
@@ -39,7 +42,11 @@ pub enum Kept {
 /// `path` is a folded index path (lower case, `/` separators), as `MergedIndex::iter` gives.
 #[must_use]
 pub fn kept(path: &str) -> Kept {
-    if path.split('/').rev().skip(1).any(|folder| folder == "tex") {
+    let mut folders = path.split('/').rev().skip(1);
+    let full_size_tile = folders.next() == Some("0") && folders.nth(1) == Some("tex");
+    if full_size_tile && !path.starts_with(crate::EXACT) {
+        Kept::Whole
+    } else if path.split('/').rev().skip(1).any(|folder| folder == "tex") {
         Kept::Dropped
     } else if path
         .rsplit_once('.')
@@ -284,8 +291,11 @@ mod tests {
     use super::{Kept, Layout, kept};
 
     #[test]
-    fn install_replaces_tiles_and_movies_and_keeps_the_movies_names() {
+    fn install_replaces_tiles_and_movies_and_keeps_full_size_tiles_and_the_movies_names() {
         assert_eq!(kept("data/picture/bg/a/tex/0/0_0.webp"), Kept::Dropped);
+        assert_eq!(kept("data/picture/bg/tex/bg_01/0/00.webp"), Kept::Whole);
+        assert_eq!(kept("data/picture/bg/tex/bg_01/1/00.webp"), Kept::Dropped);
+        assert_eq!(kept("data/screen/title/tex/logo/0/00.webp"), Kept::Dropped);
         assert_eq!(kept("data/picture/bg/a.webm"), Kept::Name);
         assert_eq!(kept("data/picture/bg/tex.svg"), Kept::Whole);
         assert_eq!(kept("data/picture/bg/a.dzi"), Kept::Whole);

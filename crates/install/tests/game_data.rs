@@ -97,3 +97,56 @@ fn every_path_the_vita_asks_for_resolves_in_game_dat_as_in_the_archives() {
     );
     assert_eq!(changed, 0);
 }
+
+/// The Vita decodes a picture's exact texels from its DZI's full-size tiles, so `game.dat` holds every one of them a BC
+/// pack stands for, and no tile of a smaller level.
+#[test]
+#[ignore = "needs the game's archives in MARIE_DATA_DIR"]
+fn game_dat_keeps_every_full_size_tile_a_bc_pack_stands_for() {
+    let data = dir("MARIE_DATA_DIR");
+    let archives = install::mount(&data, &data.join("data4.dat")).unwrap();
+    let mut full_size = BTreeSet::new();
+    let mut smaller = BTreeSet::new();
+    for (path, entry) in archives.index().iter() {
+        let is_dzi = path
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| extension == "dzi");
+        if !is_dzi || path.starts_with("data/screen/") {
+            continue;
+        }
+        let text = read(&archives, entry);
+        let dzi = format::dzi::Dzi::parse(&text).unwrap();
+        for (n, level) in dzi.levels.iter().enumerate() {
+            for name in level.tiles.iter().flatten() {
+                let stem = format::dzi::tile_stem(path, name).to_lowercase();
+                if n == 0 {
+                    full_size.insert(stem);
+                } else {
+                    smaller.insert(stem);
+                }
+            }
+        }
+    }
+    let [mut named, mut unnamed] = [(0_usize, 0_u64); 2];
+    for (n, (path, entry)) in archives.index().iter().enumerate() {
+        let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+        let kept = game::kept(path);
+        if full_size.contains(stem) {
+            assert_eq!(kept, Kept::Whole, "path {n}");
+            named.0 += 1;
+            named.1 += u64::from(entry.size);
+        } else if smaller.contains(stem) {
+            assert_eq!(kept, Kept::Dropped, "path {n}");
+        } else if kept == Kept::Whole && path.contains("/tex/") {
+            unnamed.0 += 1;
+            unnamed.1 += u64::from(entry.size);
+        }
+    }
+    println!("full-size tiles kept: {} files, {} B", named.0, named.1);
+    println!(
+        "kept by the rule, named by no DZI: {} files, {} B",
+        unnamed.0, unnamed.1
+    );
+    let layout = game::Layout::of(archives.index().iter()).unwrap();
+    println!("game.dat: {} B", layout.bytes());
+}
