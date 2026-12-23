@@ -440,6 +440,9 @@ mod vita {
         exact_sources: HashMap<String, ExactSource>,
         /// The exact textures each key holds, swapped with its BC textures: the BC ids draw the exact texels.
         exact_shown: HashMap<String, Vec<TextureId>>,
+        /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
+        /// kept it waiting: the log names which held a copy back.
+        exact_waits: HashMap<String, (u64, Option<(u64, &'static str)>)>,
     }
 
     impl Loader {
@@ -795,13 +798,6 @@ mod vita {
                 self.exact_busy = None;
                 self.exact_arrived(key, decoded)?;
             }
-            let loading = self
-                .slots
-                .values()
-                .any(|slot| matches!(slot, Slot::Loading));
-            if self.exact_busy.is_some() || loading {
-                return Ok(());
-            }
             let wanted: Vec<String> = self
                 .residency
                 .exact_wanted()
@@ -809,6 +805,29 @@ mod vita {
                 .filter(|key| self.exact_sources.contains_key(*key))
                 .map(str::to_owned)
                 .collect();
+            let frame = self.frame;
+            self.exact_waits
+                .retain(|key, _| wanted.contains(key) || self.exact_busy.as_ref() == Some(key));
+            for key in &wanted {
+                self.exact_waits.entry(key.clone()).or_insert((frame, None));
+            }
+            let loading = self
+                .slots
+                .values()
+                .any(|slot| matches!(slot, Slot::Loading));
+            let held = match (&self.exact_busy, loading) {
+                (Some(_), _) => Some("worker"),
+                (None, true) => Some("bc load"),
+                (None, false) => None,
+            };
+            if let Some(held) = held {
+                for key in &wanted {
+                    if let Some(wait) = self.exact_waits.get_mut(key) {
+                        wait.1 = Some((frame, held));
+                    }
+                }
+                return Ok(());
+            }
             for key in wanted {
                 let source = &self.exact_sources[&key];
                 if !self.residency.admit_exact(&key, source.bytes) {
@@ -823,6 +842,11 @@ mod vita {
                 if self.exact_jobs.send(job).is_err() {
                     self.residency.exact_failed(&key);
                     return Err("the exact worker has stopped".to_owned());
+                }
+                if let Some((since, held)) = self.exact_waits.get(&key) {
+                    log(&format!(
+                        "marie: exact start {key} at frame {frame}, wanted since {since}, last held {held:?}"
+                    ));
                 }
                 self.exact_busy = Some(key);
                 break;
@@ -2238,6 +2262,7 @@ mod vita {
             exact_busy: None,
             exact_sources: HashMap::new(),
             exact_shown: HashMap::new(),
+            exact_waits: HashMap::new(),
         };
         Ok((loader, white, vfs))
     }
