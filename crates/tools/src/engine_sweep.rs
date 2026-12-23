@@ -46,6 +46,8 @@ const SAVE_FRAMES: usize = 30;
 const SAVE_SETTLE: usize = 60;
 /// Frames the save check waits for the first page wait.
 const SAVE_WAIT_FRAMES: u64 = 6_000;
+/// The end of the engine's error for a character whose dress no command has set yet.
+const NO_DRESS: &str = ": no dress yet";
 /// The Vita's picture budget.
 const BUDGET: usize = 192 << 20;
 /// The display's own size, the size an SVG or movie is counted at.
@@ -186,8 +188,33 @@ impl Pictures for Measure<'_> {
         self.path_layer(&format!("data/{path}"))
     }
 
+    fn story_svg(&mut self, name: &str) -> Result<Option<engine::Found>, String> {
+        let Some((path, Kind::Svg)) = picture::find(name, |path| self.archives.exists(path)) else {
+            return Ok(Some(engine::Found::Flat));
+        };
+        let text = String::from_utf8(self.archives.read(&path)?)
+            .map_err(|error| format!("{path}: {error}"))?;
+        if !format::svg::story(&text) {
+            return Ok(Some(engine::Found::Flat));
+        }
+        let framing = picture::framing(
+            &path,
+            |path| self.archives.exists(path),
+            |path| self.archives.read(path),
+        )?;
+        let text = format::svg::framed(text, framing);
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+        Ok(Some(engine::Found::Svg { dir, text }))
+    }
+
     fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
-        self.path_layer(path)
+        let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+        let found = ["svg", "png", "dzi"]
+            .into_iter()
+            .map(|extension| format!("{stem}.{extension}"))
+            .find(|candidate| self.archives.exists(candidate))
+            .ok_or_else(|| format!("story picture {path} not found"))?;
+        self.path_layer(&found)
     }
 
     fn upload(&mut self, width: u32, height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
@@ -430,7 +457,12 @@ fn step_label(
         engine.file_io(&mut store, &mut pictures)?;
         engine.audio.clear();
         for (page, _, _) in engine.pages.drain(..) {
-            outcome.longest_page = outcome.longest_page.max(page.len());
+            let units: usize = page
+                .iter()
+                .filter_map(|&index| exec.message_utf16(index))
+                .map(|message| message.len())
+                .sum();
+            outcome.longest_page = outcome.longest_page.max(units);
         }
         outcome.peak_quads = outcome.peak_quads.max(quads(&list));
         outcome.peak_layers = outcome.peak_layers.max(engine.scene.layers.len());
@@ -613,6 +645,7 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
     let mut faults: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     let mut unknown: BTreeMap<(String, String), (u64, BTreeSet<&str>)> = BTreeMap::new();
     let mut missing: BTreeMap<(String, String), (u64, BTreeSet<&str>)> = BTreeMap::new();
+    let mut undressed: BTreeMap<(String, String), (u64, BTreeSet<&str>)> = BTreeMap::new();
     let mut crossed_into = BTreeSet::new();
     let mut over_budget = Vec::new();
     let mut late = Vec::new();
@@ -636,7 +669,12 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
                 entry.1.insert(name);
             }
             for (key, count) in &outcome.missing {
-                let entry = missing.entry(key.clone()).or_default();
+                let table = if key.1.ends_with(NO_DRESS) {
+                    &mut undressed
+                } else {
+                    &mut missing
+                };
+                let entry = table.entry(key.clone()).or_default();
                 entry.0 += count;
                 entry.1.insert(name);
             }
@@ -694,8 +732,9 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
     let _ = writeln!(text, "faults {}", faults.len());
     let _ = writeln!(
         text,
-        "missing kinds {}, unknown kinds {}",
+        "missing kinds {}, characters with no dress yet {}, unknown kinds {}",
         missing.len(),
+        undressed.len(),
         unknown.len()
     );
     let _ = writeln!(
@@ -705,7 +744,7 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
     );
     let _ = writeln!(
         text,
-        "peak referenced bytes {} ({}), quads {} ({}), layers {} ({}), page characters {} ({})",
+        "peak referenced bytes {} ({}), quads {} ({}), layers {} ({}), page UTF-16 units with codes {} ({})",
         peak.0, peak.1, peak.2, peak.3, peak.4, peak.5, peak.6, peak.7
     );
     let _ = writeln!(
@@ -727,6 +766,13 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
     }
     let _ = writeln!(text, "## missing (kind, error: count, labels)");
     for ((kind, error), (count, labels)) in &missing {
+        let _ = writeln!(text, "{kind} {error}: {count} {labels:?}");
+    }
+    let _ = writeln!(
+        text,
+        "## characters with no dress yet: an earlier label sets the dress, so a start at this label has none (count, labels)"
+    );
+    for ((kind, error), (count, labels)) in &undressed {
         let _ = writeln!(text, "{kind} {error}: {count} {labels:?}");
     }
     let _ = writeln!(text, "## not taken (kind, name: count, labels)");
