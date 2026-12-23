@@ -543,7 +543,7 @@ struct Late {
 }
 
 impl Late {
-    fn loading(&mut self) -> bool {
+    const fn loading(&mut self) -> bool {
         let loading = self.left > 0;
         self.left = self.left.saturating_sub(1);
         loading
@@ -624,7 +624,9 @@ fn no_input_or_skip_turns_a_loaded_page_before_it_is_seen() {
     loaded.set_config("SkipMode", "all".to_owned());
     loaded.skip.held = true;
     let page = loaded.page.clone();
-    while black(&loaded) > 0.0 {
+    // 300 ms of black and 500 ms of fade.
+    for _ in 0..24 {
+        assert!(black(&loaded) > 0.0);
         loaded.input(Input::Confirm, &mut Log::default()).unwrap();
         loaded.step(&mut Log::default(), &mut Fixed).unwrap();
         assert_eq!(loaded.page, page);
