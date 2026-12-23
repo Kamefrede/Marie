@@ -3684,10 +3684,11 @@ impl<'a> Engine<'a> {
 
     /// Whether a `<cg>` inside an `<imgblk>` lets the script run on within this frame: under the block flag
     /// (`0x61e9d0`) the PC's `<cg>` handler skips both its transition (`0x64e650`) and its wait (`0x64e970`, the
-    /// `0x51b890` a `<cg>` waits through), at `0x64c4c4`.
+    /// `0x51b890` a `<cg>` waits through), at `0x64c4c4`. Config's `CGEffectSkip` takes the same branch (`0x64c4cd`),
+    /// and gives `</imgblk>`'s effect no time (`0x5469d0`): its wait then ends at once too.
     fn block_passes_wait(&self, page: u32) -> bool {
         page < SKIP_HIGH_PAGES
-            && self.in_block()
+            && (self.in_block() || config::flag(&self.run.system, "CGEffectSkip"))
             && self.rest == Some(Wait::Transition)
             && self.resume_at == Some(self.frame)
     }
@@ -5988,8 +5989,12 @@ impl<'a> Engine<'a> {
         // first choice take 9 PC frames at normal (dialog-26 `align.txt`), and a masked one draws its overlap whole
         // then the new picture alone (script-fixes-33).
         // Inside an `<imgblk>` the block's held capture is the transition: the change shows at the block's end.
+        // Config's `cgeffect` at `high` runs it at once too: the handler raises the pictures' flag `0x876074` (`0x61e340`)
+        // and takes the skip's branch at `0x64c4cd` when `0x61e380` answers `CGEffectSkip` under it.
         let block = self.in_block();
-        let (start, duration) = if self.skip.on || block {
+        let effect_skip =
+            matches!(command, Command::Cg { .. }) && config::flag(&self.run.system, "CGEffectSkip");
+        let (start, duration) = if self.skip.on || block || effect_skip {
             (time, 0)
         } else {
             (start, Micros::from(ms) * 1000)
@@ -6054,7 +6059,9 @@ impl<'a> Engine<'a> {
         if !self.in_block() {
             return true;
         }
-        let duration = if self.skip.on {
+        // Config's `cgeffect` at `high` too: the overlap's builder (`0x5469d0`) zeroes the time of an effect whose
+        // `type` is not `system` under `CGEffectSkip`, and the block's effect has no type.
+        let duration = if self.skip.on || config::flag(&self.run.system, "CGEffectSkip") {
             0
         } else {
             Micros::from(ms) * 1000
@@ -6473,9 +6480,13 @@ impl<'a> Engine<'a> {
         // Config's `cheffect` and `cgeffect` at `high` take the time away too: the same reader gives a tag of
         // `type='char'` none under `CharaEffectSkip` (`0x6294e0`) and any other none under `CGEffectSkip` (`0x6294d0`).
         // Only `<char>`'s own `<layer>` carries that type (`0x65d980`'s format `0x76a948`; no tag of the exec's has it).
+        // `<charclear>`'s handler (`0x65ed50`) raises the characters' flag `0x876078` and asks `0x61e380`, which
+        // answers `CharaEffectSkip` under it.
         let effect_skip = match command {
-            Command::Char { .. } => config::flag(&self.run.system, "CharaEffectSkip"),
-            Command::CharClear { .. } | Command::Layer { .. } | Command::LayerClear { .. } => {
+            Command::Char { .. } | Command::CharClear { .. } => {
+                config::flag(&self.run.system, "CharaEffectSkip")
+            }
+            Command::Layer { .. } | Command::LayerClear { .. } => {
                 config::flag(&self.run.system, "CGEffectSkip")
             }
             _ => false,

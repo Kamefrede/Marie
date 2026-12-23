@@ -292,6 +292,52 @@ fn a_picture_with_time_zero_changes_at_once_and_does_not_wait() {
     assert_eq!(frames, [(vec![BACK], None)], "{frames:?}");
 }
 
+/// Config's `cgeffect` at `high`: the PC's `<cg>` handler raises the pictures' flag and takes the skip's branch at
+/// `0x64c4cd`, so a timed `<cg>`, masked or not, changes at once and does not wait, as one with time 0 does.
+#[test]
+fn cg_effect_skip_runs_a_timed_picture_change_at_once() {
+    let exec = exec(&[
+        "<cg src='back' time='300' msg-hide='false'>",
+        "<cg src='back' mask='rule' time='300' msg-hide='false'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.set_config("CGEffectSkip", "TRUE".to_owned());
+    let mut tags = Tags::default();
+
+    let frames = run(&mut engine, &mut tags);
+    assert_eq!(tags.0, ["cg", "cg"]);
+    assert_eq!(frames, [(vec![BACK], None)], "{frames:?}");
+}
+
+/// `<charclear>`'s handler (`0x65ed50`) asks under the characters' flag: `CharaEffectSkip` takes its time, and
+/// `CGEffectSkip` leaves it. The leaving character is drawn as its capture.
+#[test]
+fn chara_effect_skip_takes_a_charclears_time() {
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='e' pl='l' tm='0'>",
+        "<charclear na='a' tm='300'>",
+        "<wait time='1000'>",
+    ]);
+    let frames_shown = |chara: &str, cg: &str| {
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        engine.set_config("CharaEffectSkip", chara.to_owned());
+        engine.set_config("CGEffectSkip", cg.to_owned());
+        let mut tags = Tags::default();
+        (0..30)
+            .take_while(|_| {
+                let (textures, capture) = shown(&engine.step(&mut tags, &mut Fixed).unwrap());
+                textures.contains(&FIRST) || capture.is_some()
+            })
+            .count()
+    };
+    assert_eq!(frames_shown("TRUE", "FALSE"), 0, "gone at once");
+    assert!(frames_shown("FALSE", "FALSE") > 5, "it fades out");
+    assert_eq!(
+        frames_shown("FALSE", "TRUE"),
+        frames_shown("FALSE", "FALSE")
+    );
+}
+
 /// Config's `cheffect` and `cgeffect` at `high`: `0x65bac0` gives `<char>`'s own `<layer type='char'>` no time under
 /// `CharaEffectSkip`, and a `<layer>` none under `CGEffectSkip`; each leaves the other's fade alone. Each command reads
 /// the item as it applies, so a change made mid-scene holds from the next tag.
