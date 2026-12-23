@@ -209,6 +209,20 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     18,834 against 18,832. The hold and the lead stayed 0. Each SVG's seconds are that clock less one fixed start.
     So skip's x2 and a skipped wait's jump never reach an SVG. Ours plays it on frame time, the same rule; the
     white and red keys differ by when each side's page samples it (ours' skip pages are slower), not by the clock.
+  - What holds the SVG clock (main-36, every caller of `0x649310`): `0x649310(1)` counts a hold up and stores
+    `timeGetTime()` at the first; `0x649310(0)` counts it down and adds the held time to `[0x88f6ac]` at the last;
+    `0x649370` copies no new time while a hold stands. The holds bracket screen changes only: `0x5094b0`, the switch
+    to another screen (it returns before the hold when the screen is already shown; callers `0x53e917` at boot,
+    `0x61f72b`, `0x627a11` in the load, `0x64cfb0` a script native to screen `0x12c` or `0x1bd`), `0x61f710` (a
+    system `overlap` effect of 300 ms with a screen switch), `0x540770` (a window's message `0x464`) and `0x64aea0`
+    (a tag whose argument starts `http://`). No picture or sound load holds it. So within a story run, where no
+    screen changes, the SVG clock is wall time, as s001 measured, and ours needs no hold. A load holds it, and ours
+    stands a loaded SVG (`StorySvg::stands_at`).
+  - The animators' clock `0x7e56fc` (`0x50ef10`, each frame: wall time since the last frame, x2 under skip, x4 with
+    `SkipSpeedHigh`) stands while `[0x7e56f8]` is set. Only `0x4fde30` sets it (`0x50ee60`); `0x61eb4c` also clears
+    it (`0x50eea0`, in a function that resets the screens, unread). `0x4fde30` holds it around `0x4fdf80` on every 100th message (`[0x7c2f94]` mod 100 = 1; `0x64b56b`
+    -> `0x651f20` counts each message), which stores the backlog's jump snapshot (`QJI1`, `0x4fde70`). Ours' frame
+    clock never counts that time either, so the rule needs nothing in ours.
 - `<layerwait>` (moving-6): `0x659170` sends it to `0x65a160`. With `type='movie'` it waits for a movie. Otherwise,
   with an `id`, it waits for that layer's end (`0x65b920`); without one, for the latest of every layer's end and the
   camera's (`0x657340`: the latest start + duration of the camera's animators). It waits that end less the clock through
