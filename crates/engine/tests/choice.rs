@@ -520,3 +520,37 @@ fn escape_at_an_open_choice_opens_the_menu() {
     assert!(engine.menu.is_some(), "the menu opened");
     assert_eq!(engine.audio, [Audio::System(SystemSe::Check)]);
 }
+
+/// The menu over an open choice gives the choice back when it closes: the choice still takes a pick, before a save and
+/// after its load.
+#[test]
+fn a_choice_under_the_menu_takes_a_pick_after_the_close_and_after_a_load() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    let steps = |engine: &mut Engine<'_>, log: &mut Log, frames: u32| {
+        for _ in 0..frames {
+            engine.step(log, &mut None_).unwrap();
+        }
+    };
+    steps(&mut engine, &mut Log::default(), 3 + 15);
+    engine.input(Input::Cancel, &mut Log::default()).unwrap();
+    steps(&mut engine, &mut Log::default(), 40);
+    let saved = engine.save().unwrap().to_bytes().unwrap();
+    engine.input(Input::Cancel, &mut Log::default()).unwrap();
+    steps(&mut engine, &mut Log::default(), 40);
+    assert!(engine.menu.is_none(), "the menu closed");
+
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&saved).unwrap(), &mut None_)
+        .unwrap();
+    steps(&mut loaded, &mut Log::default(), 60);
+    for engine in [&mut engine, &mut loaded] {
+        assert!(engine.choice().is_some());
+        let mut log = Log::default();
+        engine.input(Input::Forward, &mut log).unwrap();
+        engine.input(Input::Confirm, &mut log).unwrap();
+        assert_eq!(log.0, ["choice 1 of 3"]);
+    }
+}
