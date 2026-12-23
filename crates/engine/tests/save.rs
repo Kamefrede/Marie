@@ -499,6 +499,44 @@ fn a_load_shows_the_page_whole_once_the_window_has_faded_in() {
     }
 }
 
+/// A load holds the screen black for the 300 ms the PC's script waits before it resumes, then fades the restored
+/// scene in from black over 500 ms, linear, over the window and the page text: the PC draws only its black from `end
+/// fade out` to `begin fade in 500`, then the scene under the black (leftovers-32 r1, 45,683 to 46,799 ms).
+#[test]
+fn a_load_holds_black_then_fades_the_scene_in_over_500_ms() {
+    let exec = exec();
+    let mut loaded = load_first_save(&exec, engine::Mode::Play);
+    let loaded_at = engine::frame_time(loaded.frame);
+    let mut blacks = Vec::new();
+    while engine::frame_time(loaded.frame) < loaded_at + 900_000 {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+        let time = engine::frame_time(loaded.frame);
+        let black = loaded
+            .scene
+            .layers
+            .last()
+            .and_then(|layer| match layer.content {
+                Content::Fill {
+                    colour: [0, 0, 0, 255],
+                    ..
+                } => Some(layer.opacity.at(time)),
+                _ => None,
+            });
+        blacks.push(((time - loaded_at) / 1000, black));
+    }
+    let at = |ms: u64| {
+        blacks
+            .iter()
+            .rev()
+            .find(|(after, _)| *after <= ms)
+            .and_then(|(_, black)| *black)
+    };
+    assert_eq!(at(33), Some(1.0), "{blacks:?}");
+    assert_eq!(at(299), Some(1.0), "{blacks:?}");
+    assert!((at(550).unwrap() - 0.5).abs() < 0.07, "{blacks:?}");
+    assert_eq!(at(834), None, "{blacks:?}");
+}
+
 /// The saved page's speaker shows with the page through the load's window fade, as the PC's name glyphs fade in with
 /// the window (choice-4 run 1 frames 1237-1244).
 #[test]

@@ -26,6 +26,11 @@ const LOAD_VOICE_OUT_MS: u32 = 500;
 /// ms after `loadgame`), then opens and decodes the track (176 ms, the host's load): leftovers-32 r1 starts them 441
 /// ms after `loadgame`, the old track silent from 290 ms. Ours keeps the rule and drops the host's decode.
 pub const LOAD_START_MS: u32 = 300;
+/// The screen stays black from the load until [`LOAD_START_MS`], then fades in from black over 500 ms, linear: the PC
+/// draws only its clear and black from `end fade out` to `begin fade in 500`, then the restored scene under the
+/// black (leftovers-32 r1, 45,683 to 46,799 ms). Its black also holds through the host's slot read, decode and picture
+/// loads (about 440 ms); ours keeps the rule and drops those.
+pub const LOAD_FADE_IN: Micros = 500_000;
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
@@ -538,6 +543,7 @@ impl Engine<'_> {
         self.natives.restore(save.natives);
         let at_choice = self.choice().is_some();
         self.frame = save.frame;
+        self.load_black = Some(frame_time(self.frame) + Micros::from(LOAD_START_MS) * 1000);
         self.reader_wait = if self.run.mode == Mode::Play && !at_choice {
             ReaderWait::Advance
         } else {

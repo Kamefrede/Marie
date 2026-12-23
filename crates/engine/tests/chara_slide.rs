@@ -390,7 +390,8 @@ fn a_save_keeps_each_characters_own_slot() {
         .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
         .unwrap();
     let mut last = None;
-    for _ in 0..20 {
+    // Past the load's black and its 500 ms fade in.
+    for _ in 0..30 {
         last = Some(loaded.step(&mut Tags::default(), &mut Fixed).unwrap());
     }
     assert_eq!(drawn(&last.unwrap()), [(A, edge(600.0))]);
@@ -477,7 +478,8 @@ fn a_save_keeps_each_characters_dress() {
         .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
         .unwrap();
     let mut last = None;
-    for _ in 0..20 {
+    // Past the load's black and its 500 ms fade in.
+    for _ in 0..30 {
         last = Some(loaded.step(&mut Tags::default(), &mut Fixed).unwrap());
     }
     assert_eq!(drawn(&last.unwrap()), [(A, edge(600.0))]);

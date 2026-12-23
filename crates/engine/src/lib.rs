@@ -1212,6 +1212,8 @@ pub struct Engine<'a> {
     pub audio: Vec<Audio>,
     /// A load's rising starts and when they play: see [`save::LOAD_START_MS`].
     load_rises: Option<(Micros, Vec<Audio>)>,
+    /// When a load's fade in from black starts: see [`save::LOAD_FADE_IN`].
+    load_black: Option<Micros>,
     /// A voice started since the last voice cut: a key wait's end has one to cut.
     voice_uncut: bool,
     /// The message window's look as `<msgframe>` and `<message>` last set it.
@@ -1865,6 +1867,7 @@ impl<'a> Engine<'a> {
             ahead: Vec::new(),
             audio: Vec::new(),
             load_rises: None,
+            load_black: None,
             voice_uncut: false,
             window: Window::default(),
             message_window: MessageWindow::default(),
@@ -4131,12 +4134,7 @@ impl<'a> Engine<'a> {
             let prompt = Content::Labels(yes_no.labels.clone());
             self.scene.layers.push(text_layer(prompt));
         }
-        let black = match (self.quitting, &self.quick) {
-            (Some(start), _) => Some((start, QUIT_FADE)),
-            (None, Some(Quick::Load(_, start))) => Some((*start, file_screen::LOAD_BLACK)),
-            _ => None,
-        };
-        if let Some((start, duration)) = black {
+        if let Some((start, duration, from)) = self.black(time) {
             self.scene.layers.push(Layer {
                 content: Content::fill([0, 0, 0, 255]),
                 scale: [1.0; 2],
@@ -4145,13 +4143,27 @@ impl<'a> Engine<'a> {
                 opacity: Tween {
                     start,
                     duration,
-                    from: 0.0,
-                    to: 1.0,
+                    from,
+                    to: 1.0 - from,
                     ease: Ease::Linear,
                 },
                 blend: gfx::Blend::Alpha,
                 filter: None,
             });
+        }
+    }
+
+    /// The black over everything at `time`: when it starts, how long it fades and from which opacity to the other end.
+    /// End's yes and a quick load fade to black; a load's fade in from black ends it.
+    fn black(&mut self, time: Micros) -> Option<(Micros, Micros, f32)> {
+        self.load_black = self
+            .load_black
+            .filter(|&start| time < start + save::LOAD_FADE_IN);
+        match (self.quitting, &self.quick, self.load_black) {
+            (Some(start), ..) => Some((start, QUIT_FADE, 0.0)),
+            (None, Some(Quick::Load(_, start)), _) => Some((*start, file_screen::LOAD_BLACK, 0.0)),
+            (None, _, Some(start)) => Some((start, save::LOAD_FADE_IN, 1.0)),
+            _ => None,
         }
     }
 
