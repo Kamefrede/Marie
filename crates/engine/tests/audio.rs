@@ -626,58 +626,6 @@ fn a_load_with_no_looping_effect_fades_the_effect_channel_over_the_pre_load() {
     );
 }
 
-/// The reader turns the loaded page before the saved track has risen: it starts first, as the PC starts it before the
-/// script goes on, so the script's own track replaces it and is not replaced by it.
-#[test]
-fn a_track_the_script_starts_right_after_a_load_comes_after_the_saved_one() {
-    let mut exec = exec_with("<se src='s1'>", "<sound src='b1'>");
-    let after_the_wait = u8::try_from(exec.data.len()).unwrap();
-    exec.data.extend(
-        "<sound src='b2'>"
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes),
-    );
-    assert_eq!(exec.code.pop(), Some(0x05));
-    exec.code
-        .extend([0x09, after_the_wait, 0x04, 0, 1, 0x0E, 0x05]);
-    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    let save = loop {
-        engine
-            .step(&mut Sounds::default(), &mut NoPictures)
-            .unwrap();
-        if let Ok(save) = engine.save() {
-            break save;
-        }
-        assert!(engine.frame < 60, "no key wait reached");
-    };
-    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    loaded.run.mode = Mode::Play;
-    loaded.load(save, &mut NoPictures).unwrap();
-    for _ in 0..5 {
-        loaded
-            .step(&mut Sounds::default(), &mut NoPictures)
-            .unwrap();
-        loaded
-            .input(Input::Confirm, &mut Sounds::default())
-            .unwrap();
-    }
-    for _ in 0..20 {
-        loaded
-            .step(&mut Sounds::default(), &mut NoPictures)
-            .unwrap();
-    }
-    let tracks: Vec<_> = loaded
-        .audio
-        .iter()
-        .filter_map(|command| match command {
-            Audio::Music { src, .. } => src.as_deref(),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(tracks, ["b1", "b2"]);
-}
-
 /// A save with no music fades the playing track out on a load and starts none: the PC's pre-load fades the music
 /// channel over 300 ms and clears its handle (`0x64e390` -> `0x627130` -> `0x6269d0(0x12c)`), and the slot restarts
 /// nothing when the saved started flag is clear (`0x627070`). The old voice fades over 500 ms (`0x64e5c0`).

@@ -537,6 +537,112 @@ fn a_load_holds_black_then_fades_the_scene_in_over_500_ms() {
     assert_eq!(at(834), None, "{blacks:?}");
 }
 
+/// [`Fixed`], its story pictures still loading for the first `left` asks, as from a slow card.
+struct Late {
+    left: usize,
+}
+
+impl Late {
+    fn loading(&mut self) -> bool {
+        let loading = self.left > 0;
+        self.left = self.left.saturating_sub(1);
+        loading
+    }
+}
+
+impl Pictures for Late {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        if self.loading() {
+            return Ok(None);
+        }
+        Fixed.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Fixed.mask(name)
+    }
+
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
+        if self.loading() {
+            return Ok(None);
+        }
+        Fixed.chara(name, dress, expression)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Fixed.screen(path)
+    }
+}
+
+/// How black the last frame `engine` drew is over its scene.
+fn black(engine: &Engine<'_>) -> f32 {
+    let time = engine::frame_time(engine.frame - 1);
+    engine
+        .scene
+        .layers
+        .last()
+        .filter(|layer| {
+            matches!(
+                layer.content,
+                Content::Fill {
+                    colour: [0, 0, 0, 255],
+                    ..
+                }
+            )
+        })
+        .map_or(0.0, |layer| layer.opacity.at(time))
+}
+
+/// A picture that takes longer to load than the black's 300 ms never shows late: the black holds until the scene is
+/// whole.
+#[test]
+fn a_loads_black_holds_until_its_pictures_have_loaded() {
+    let exec = exec();
+    let mut loaded = load_first_save(&exec, engine::Mode::Play);
+    let mut late = Late { left: 40 };
+    while late.left > 0 {
+        loaded.step(&mut Log::default(), &mut late).unwrap();
+        assert!((black(&loaded) - 1.0).abs() < f32::EPSILON);
+    }
+    for _ in 0..8 {
+        loaded.step(&mut Log::default(), &mut late).unwrap();
+    }
+    assert!((0.3..0.8).contains(&black(&loaded)), "{}", black(&loaded));
+}
+
+/// A click or a held skip under the load's black turns no page: the PC takes input again once its fade in has ended.
+#[test]
+fn no_input_or_skip_turns_a_loaded_page_before_it_is_seen() {
+    let exec = exec();
+    let mut loaded = load_first_save(&exec, engine::Mode::Play);
+    loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    loaded.set_config("SkipMode", "all".to_owned());
+    loaded.skip.held = true;
+    let page = loaded.page.clone();
+    while black(&loaded) > 0.0 {
+        loaded.input(Input::Confirm, &mut Log::default()).unwrap();
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+        assert_eq!(loaded.page, page);
+    }
+    loaded.skip.held = false;
+    loaded.skip.on = false;
+    let shown = (loaded.page.clone(), loaded.reveal().to);
+    loaded.input(Input::Confirm, &mut Log::default()).unwrap();
+    for _ in 0..30 {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_ne!(
+        (loaded.page.clone(), loaded.reveal().to),
+        shown,
+        "the reader is heard again"
+    );
+}
+
 /// The saved page's speaker shows with the page through the load's window fade, as the PC's name glyphs fade in with
 /// the window (choice-4 run 1 frames 1237-1244).
 #[test]

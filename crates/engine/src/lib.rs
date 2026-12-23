@@ -1725,19 +1725,6 @@ impl Audio {
         }
     }
 
-    /// Whether it changes what the music or the sound effect channel plays.
-    const fn drives_music_or_effect(&self) -> bool {
-        matches!(
-            self,
-            Self::Music { .. }
-                | Self::MusicStop { .. }
-                | Self::MusicHold { .. }
-                | Self::MusicMark
-                | Self::Se { .. }
-                | Self::SeStop { .. }
-        )
-    }
-
     /// Whether it rises from silence rather than fading from where its channel stands.
     #[must_use]
     pub const fn rises(&self) -> bool {
@@ -2302,7 +2289,8 @@ impl<'a> Engine<'a> {
                 return Ok(());
             }
         }
-        let loading = matches!(self.quick, Some(Quick::Load(..)));
+        // The PC takes no input from a load's start until its fade in has ended (`0x50a990` with 0, then with 1).
+        let loading = matches!(self.quick, Some(Quick::Load(..))) || self.load_black.is_some();
         if self.dialog_sweep.is_some() || self.quitting.is_some() || loading {
             return Ok(());
         }
@@ -3449,7 +3437,7 @@ impl<'a> Engine<'a> {
             self.skip.reach = Reach::Unread;
             self.skip.owed = 0;
         }
-        if !self.skip.on || self.in_a_screen() {
+        if !self.skip.on || self.in_a_screen() || self.load_black.is_some() {
             return;
         }
         // The PC's skip waits at a choice and runs on past its answer (saves-8 run d2: F8 once, the choice's options
@@ -4174,8 +4162,11 @@ impl<'a> Engine<'a> {
     /// The black over everything at `time`: when it starts, how long it fades and from which opacity to the other end.
     /// End's yes and a quick load fade to black; a load's fade in from black ends it.
     fn black(&mut self, time: Micros) -> Option<(Micros, Micros, f32)> {
+        // The fade in starts on a whole scene: a card slower than the hold keeps the black, as the PC's own loads do.
+        let earliest = if self.restoring > 0 { time } else { 0 };
         self.load_black = self
             .load_black
+            .map(|start| start.max(earliest))
             .filter(|&start| time < start + save::LOAD_FADE_IN);
         match (self.quitting, &self.quick, self.load_black) {
             (Some(start), ..) => Some((start, QUIT_FADE, 0.0)),
@@ -6036,32 +6027,25 @@ impl<'a> Engine<'a> {
             .as_ref()
             .is_some_and(|(due, _)| time >= *due)
         {
-            self.start_load_rises(sink);
+            // The saved page still waits: a load takes no input until later, so nothing the script plays comes first.
+            for audio in self
+                .load_rises
+                .take()
+                .into_iter()
+                .flat_map(|(_, rises)| rises)
+            {
+                self.play(audio, sink);
+            }
         }
         self.play_picture_sounds(time, sink);
     }
 
-    fn start_load_rises(&mut self, sink: &mut impl Sink) {
-        for audio in self
-            .load_rises
-            .take()
-            .into_iter()
-            .flat_map(|(_, rises)| rises)
-        {
-            self.play(audio, sink);
-        }
-    }
-
     fn play(&mut self, mut audio: Audio, sink: &mut impl Sink) {
-        if let Some((_, rises)) = &mut self.load_rises {
-            if audio.rises() {
-                rises.push(audio);
-                return;
-            }
-            // The PC starts them before the script goes on, so what the script does to their channels comes after.
-            if audio.drives_music_or_effect() {
-                self.start_load_rises(sink);
-            }
+        if audio.rises()
+            && let Some((_, rises)) = &mut self.load_rises
+        {
+            rises.push(audio);
+            return;
         }
         // reader-12 `mute` run: with the speaker's box off (`Sound` entry `True,<volume>`), the page's voice, `V` and the
         // menu's Voice opened no file and started no buffer, where the box on played each at -40.
