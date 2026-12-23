@@ -87,6 +87,23 @@ pub fn tracks(csv: &str) -> Vec<String> {
 }
 
 impl Music {
+    /// Every place a tap takes: an id and its hit box in display pixels.
+    #[must_use]
+    pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
+        let rows = self.shown().filter_map(|row| {
+            let [left, top, right, bottom] = self.item(row)?;
+            let [left, top] = to_display([left, top]);
+            let [right, bottom] = to_display([right, bottom]);
+            Some((format!("row{row}"), [left, top, right, bottom]))
+        });
+        let buttons = self
+            .dialog
+            .iter()
+            .flat_map(|dialog| dialog.boxes([0.0, 0.0]))
+            .map(|(id, rect)| (id.to_owned(), rect));
+        rows.chain(buttons).collect()
+    }
+
     #[must_use]
     pub const fn new(tracks: Vec<String>) -> Self {
         Self {

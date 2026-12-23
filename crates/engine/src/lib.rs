@@ -1945,6 +1945,37 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The screen a tap goes to and every place on it a tap takes, in the order [`Self::input`] asks the screens: an id
+    /// and its hit box in display pixels. The backlog's entries are the platform's layout and are not here.
+    #[must_use]
+    pub fn tap_targets(&self) -> (&'static str, Vec<(String, [f32; 4])>) {
+        if let Some(yes_no) = &self.yes_no {
+            return ("yes_no", yes_no.tap_targets());
+        }
+        if let Some(config) = &self.config {
+            return ("config", config.tap_targets());
+        }
+        if let Some(extra) = &self.extra {
+            return ("extra", extra.tap_targets());
+        }
+        if self.backlog_screen.is_some() {
+            return ("backlog", Vec::new());
+        }
+        if let Some((file, _)) = &self.file {
+            return ("file", file.tap_targets());
+        }
+        if let Some(menu) = &self.menu {
+            return ("menu", menu.tap_targets());
+        }
+        if let Some(title) = &self.title {
+            return ("title", title.tap_targets());
+        }
+        if let Some(options) = self.choice() {
+            return ("choice", self.choice_screen.tap_targets(options.len()));
+        }
+        ("reader", Vec::new())
+    }
+
     /// Takes one input before the next step: the title's buttons, the open choice's focus and pick, or the reader's
     /// advance at a key wait in play mode. Elsewhere input is ignored.
     ///

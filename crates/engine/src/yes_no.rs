@@ -95,6 +95,16 @@ pub struct YesNo {
 }
 
 impl YesNo {
+    /// Every place a tap takes: an id and its hit box in display pixels.
+    #[must_use]
+    pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
+        self.dialog
+            .iter()
+            .flat_map(|dialog| dialog.boxes(ORIGIN))
+            .map(|(id, rect)| (id.to_owned(), rect))
+            .collect()
+    }
+
     #[must_use]
     pub fn new(prompt: String) -> Self {
         Self::of(prompt, false)

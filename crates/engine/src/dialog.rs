@@ -122,6 +122,16 @@ impl Dialog {
         Some([left, top, right, bottom])
     }
 
+    /// Every button's id and hit box in document order, the dialog placed at page point `origin`, in display pixels.
+    pub fn boxes(&self, origin: [f32; 2]) -> impl Iterator<Item = (&str, [f32; 4])> {
+        self.buttons
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, (id, _, _))| {
+                Some((id.as_str(), self.button_box(origin, index)?))
+            })
+    }
+
     /// The value slider `id` takes for a touch at display x `x`, the dialog placed at page point `origin`: the knob's
     /// centre under the touch, snapped to the slider's `page` step and held in its range. `None` when `id` is no slider.
     #[must_use]

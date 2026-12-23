@@ -42,6 +42,8 @@ enum Act {
     Hold(bool),
     /// A save read back at once into the same engine, as a save and a load from the file screen.
     SaveLoad,
+    /// A tap at the centre of one of the open screen's places ([`Engine::tap_targets`]), picked by this number.
+    Aim(u32),
 }
 
 struct Rng(u64);
@@ -70,7 +72,8 @@ impl Rng {
     }
 
     fn act(&mut self) -> Act {
-        match self.below(24) {
+        match self.below(26) {
+            24 | 25 => Act::Aim(u32::try_from(self.below(1 << 16)).unwrap_or(0)),
             0..=3 => {
                 let [x, y] = self.point();
                 Act::Input(Input::Tap { x, y })
@@ -102,6 +105,12 @@ impl Rng {
         }
     }
 }
+
+/// Per screen and place, how often an aimed tap hit it: every place an aim saw, so a place never hit counts 0.
+type Pressed = std::collections::BTreeMap<(&'static str, String), u64>;
+
+/// The text the Vita's keyboard gives back when a screen asks for it: none, or a short name.
+const KEYBOARD: [Option<&str>; 2] = [None, Some("ab")];
 
 /// What a run found.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -145,10 +154,61 @@ fn start_at<'a>(
     label: Option<&str>,
 ) -> Result<Engine<'a>, String> {
     let mut engine = start(exec, archives, label.unwrap_or_default(), false)?;
-    if label.is_none() {
-        engine.run.jump = None;
+    let text = |path| {
+        archives
+            .read(path)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    engine.run.gallery = engine::extra::Gallery::new(
+        &text(engine::extra::CG_LIST)?,
+        &text(engine::extra::MOVIE_LIST)?,
+    );
+    engine.run.gallery.music = engine::extra_music::tracks(&text(engine::extra::MUSIC_LIST)?);
+    engine.run.gallery.scenes = engine::extra::scenes(&text(engine::extra::SCENE_LIST)?);
+    if label.is_some() {
+        return Ok(engine);
+    }
+    // The title's runs open on a system file with everything seen, so Extra's every tab, tile and viewer is there.
+    engine.run.jump = None;
+    engine.load_global(&crate::global_save::bytes(true))?;
+    let names: Vec<String> = engine
+        .run
+        .gallery
+        .cgs
+        .iter()
+        .flatten()
+        .chain(&engine.run.gallery.movies)
+        .cloned()
+        .collect();
+    for name in &names {
+        engine.mark_gallery_seen(name);
     }
     Ok(engine)
+}
+
+/// Taps the centre of the open screen's place `pick` picks, counting the screen's places in `pressed`.
+fn aim(
+    engine: &mut Engine,
+    pick: u32,
+    log: &mut Log,
+    pressed: Option<&mut Pressed>,
+) -> Result<(), String> {
+    let (screen, targets) = engine.tap_targets();
+    let picked = usize::try_from(pick).unwrap_or(0) % targets.len().max(1);
+    if let Some(pressed) = pressed {
+        for (at, (id, _)) in targets.iter().enumerate() {
+            *pressed.entry((screen, id.clone())).or_default() += u64::from(at == picked);
+        }
+        if targets.is_empty() {
+            *pressed.entry((screen, String::new())).or_default() += 1;
+        }
+    }
+    let Some((_, [left, top, right, bottom])) = targets.get(picked) else {
+        return Ok(());
+    };
+    let [x, y] = [f32::midpoint(*left, *right), f32::midpoint(*top, *bottom)];
+    engine.input(Input::Press { x, y }, log)?;
+    engine.input(Input::Tap { x, y }, log)
 }
 
 /// What `acts` find, and the frame the run ended at.
@@ -158,10 +218,11 @@ fn play(
     label: Option<&str>,
     acts: &[(u64, Act)],
     debug: bool,
+    pressed: Option<&mut Pressed>,
 ) -> (Option<Find>, u64) {
     let mut frame = 0;
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        play_acts(exec, archives, label, acts, &mut frame, debug)
+        play_acts(exec, archives, label, acts, &mut frame, debug, pressed)
     }));
     let found = match result {
         Ok(Ok(found)) => found,
@@ -188,6 +249,7 @@ fn play_acts(
     acts: &[(u64, Act)],
     frame: &mut u64,
     debug: bool,
+    mut pressed: Option<&mut Pressed>,
 ) -> Result<Option<Find>, String> {
     let mut engine = start_at(exec, archives, label)?;
     let mut pictures = Measure::new(archives);
@@ -225,6 +287,7 @@ fn play_acts(
                         engine.load(save, &mut pictures)?;
                     }
                 }
+                Act::Aim(pick) => aim(&mut engine, pick, &mut log, pressed.as_deref_mut())?,
             }
         }
         if engine.frame >= FRAMES {
@@ -275,7 +338,8 @@ fn play_acts(
             engine.show_backlog(&heights, &lines, &items);
         }
         if engine.text_wanted().is_some() {
-            engine.give_text(None);
+            let text = KEYBOARD[usize::from(engine.frame % 2 == 1)];
+            engine.give_text(text.map(str::to_owned));
         }
         engine.audio.clear();
         engine.pages.clear();
@@ -302,7 +366,7 @@ fn shrink(
             let mut cut = acts.clone();
             cut.drain(at..(at + chunk).min(cut.len()));
             tries += 1;
-            let (found, _) = play(exec, archives, label, &cut, false);
+            let (found, _) = play(exec, archives, label, &cut, false, None);
             if found.is_some_and(|found| found.same_kind(find)) {
                 acts = cut;
             } else {
@@ -333,6 +397,7 @@ fn one_run(
     seed: u64,
     run: u64,
     debug: bool,
+    pressed: &mut Pressed,
 ) -> Option<Found> {
     let mut rng =
         Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -348,11 +413,11 @@ fn one_run(
         acts.push((frame, rng.act()));
         frame += 1 + rng.below(GAP);
     }
-    let (Some(find), at) = play(exec, archives, label, &acts, false) else {
+    let (Some(find), at) = play(exec, archives, label, &acts, false, Some(pressed)) else {
         return None;
     };
     // A find with no press at all is the label's own, which the plain sweep counts.
-    if play(exec, archives, label, &[], false).0.is_some() {
+    if play(exec, archives, label, &[], false, None).0.is_some() {
         return None;
     }
     if !matches!(find, Find::Stall) {
@@ -360,7 +425,7 @@ fn one_run(
     }
     let acts = shrink(exec, archives, label, acts, &find);
     let replays: Vec<_> = (0..REPLAYS)
-        .map(|replay| play(exec, archives, label, &acts, replay == 0 && debug))
+        .map(|replay| play(exec, archives, label, &acts, replay == 0 && debug, None))
         .collect();
     let at = replays.first().map_or(0, |&(_, at)| at);
     let replayed = replays
@@ -375,6 +440,32 @@ fn one_run(
         replayed,
         acts,
     })
+}
+
+fn merge(all: &Mutex<Pressed>, mine: Pressed) {
+    let mut all = all
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (key, count) in mine {
+        *all.entry(key).or_default() += count;
+    }
+}
+
+/// The aimed taps' counts, a line a place.
+fn write_pressed(report: &mut String, pressed: &Pressed) {
+    let never = pressed.values().filter(|&&count| count == 0).count();
+    let mut screens: Vec<_> = pressed.keys().map(|(screen, _)| *screen).collect();
+    screens.dedup();
+    let _ = writeln!(
+        report,
+        "aimed taps: {} places on {} screens, {never} never hit",
+        pressed.len(),
+        screens.len()
+    );
+    for ((screen, id), count) in pressed {
+        let id = if id.is_empty() { "(no places)" } else { id };
+        let _ = writeln!(report, "  aimed {screen} {id} {count}");
+    }
 }
 
 pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), String> {
@@ -392,6 +483,7 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
     panic::set_hook(Box::new(|_| {}));
     let next = AtomicUsize::new(0);
     let found = Mutex::new(Vec::new());
+    let pressed = Mutex::new(Pressed::new());
     let workers = thread::available_parallelism().map_or(4, std::num::NonZero::get);
     // `PRESSES_DEBUG=<run>` prints that run's screens frame by frame on the first replay of its cut-down list.
     let debug: Option<u64> = std::env::var("PRESSES_DEBUG")
@@ -400,14 +492,22 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
+                let mut mine = Pressed::new();
                 loop {
                     let run = next.fetch_add(1, Ordering::Relaxed) as u64;
                     if run >= runs {
+                        merge(&pressed, mine);
                         return;
                     }
-                    let Some(one) =
-                        one_run(&exec, &archives, &labels, seed, run, debug == Some(run))
-                    else {
+                    let Some(one) = one_run(
+                        &exec,
+                        &archives,
+                        &labels,
+                        seed,
+                        run,
+                        debug == Some(run),
+                        &mut mine,
+                    ) else {
                         continue;
                     };
                     found
@@ -428,6 +528,10 @@ pub fn run(data_dir: &Path, seed: &str, runs: &str, out: &Path) -> Result<(), St
         found.len(),
         started.elapsed().as_secs()
     );
+    let pressed = pressed
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_pressed(&mut report, &pressed);
     for one in &found {
         let _ = writeln!(
             report,

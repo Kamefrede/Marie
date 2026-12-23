@@ -127,6 +127,19 @@ pub struct FileScreen {
 }
 
 impl FileScreen {
+    /// Every place a tap takes: an id and its hit box in display pixels.
+    #[must_use]
+    pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
+        let slots =
+            (0..PER_PAGE).filter_map(|index| Some((format!("slot{index}"), self.slot_box(index)?)));
+        let buttons = self
+            .dialog
+            .iter()
+            .flat_map(|dialog| dialog.boxes([0.0, 0.0]))
+            .map(|(id, rect)| (id.to_owned(), rect));
+        slots.chain(buttons).collect()
+    }
+
     #[must_use]
     pub fn new(mode: Mode, opened: Micros) -> Self {
         Self {

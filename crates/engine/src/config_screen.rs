@@ -235,6 +235,17 @@ const REPEAT_FIRST: Micros = 500_000;
 const REPEAT_NEXT: Micros = 100_000;
 
 impl ConfigScreen {
+    /// Every place a tap takes: an id and its hit box in display pixels.
+    #[must_use]
+    pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
+        self.frame
+            .iter()
+            .chain(self.dialog(self.page))
+            .flat_map(|dialog| dialog.boxes(ORIGIN))
+            .map(|(id, rect)| (id.to_owned(), rect))
+            .collect()
+    }
+
     #[must_use]
     pub fn new(page: Page) -> Self {
         Self {

@@ -197,6 +197,38 @@ pub struct ExtraScreen {
 }
 
 impl ExtraScreen {
+    /// Every place a tap takes: an id and its hit box in display pixels.
+    #[must_use]
+    pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
+        if self.viewer.is_some() {
+            return vec![("viewer".to_owned(), [0.0, 0.0, 960.0, 544.0])];
+        }
+        let arrows = self
+            .grid()
+            .filter(|grid| grid.pages() > 1)
+            .and(self.arrows.as_ref());
+        let buttons = arrows
+            .into_iter()
+            .chain(&self.frame)
+            .flat_map(|dialog| dialog.boxes(ORIGIN))
+            .map(|(id, rect)| (id.to_owned(), rect));
+        let tiles = self
+            .grid()
+            .into_iter()
+            .flat_map(|grid| 0..grid.shown().len())
+            .map(|at| {
+                let [left, top, width, height] = extra_grid::thumbnail(at);
+                let [left, top] = to_display([left * TO_PAGE, top * TO_PAGE]);
+                let [width, height] = [width, height].map(|size| size * TO_PAGE * SCALE);
+                (format!("tile{at}"), [left, top, left + width, top + height])
+            });
+        let music = (self.tab == Tab::Music)
+            .then(|| self.music.tap_targets())
+            .into_iter()
+            .flatten();
+        buttons.chain(tiles).chain(music).collect()
+    }
+
     /// The CG tab shows first (extra-3), each grid from `gallery` and what `system` marks seen.
     #[must_use]
     pub fn new(time: Micros, gallery: &Gallery, system: &System) -> Self {

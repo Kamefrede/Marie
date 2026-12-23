@@ -62,6 +62,22 @@ impl Default for ChoiceScreen {
 }
 
 impl ChoiceScreen {
+    /// Every place a tap takes: an id and its hit box in display pixels.
+    #[must_use]
+    pub fn tap_targets(&self, count: usize) -> Vec<(String, [f32; 4])> {
+        let Some(dialog) = &self.dialog else {
+            return Vec::new();
+        };
+        (0..count)
+            .filter_map(|index| {
+                Some((
+                    format!("option{index}"),
+                    dialog.button_box(place(dialog.size(), index, count), 0)?,
+                ))
+            })
+            .collect()
+    }
+
     /// The layers frame `frame` shows for a choice of `texts` with option `focus` focused, if any, top last. Pictures still
     /// loading are left out; failures join `missing` once.
     pub fn draw(

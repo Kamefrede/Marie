@@ -188,6 +188,16 @@ impl Default for Menu {
 }
 
 impl Menu {
+    /// Every place a tap takes: an id and its hit box in display pixels.
+    #[must_use]
+    pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
+        self.dialog
+            .iter()
+            .flat_map(|dialog| dialog.boxes(ORIGIN))
+            .map(|(id, rect)| (id.to_owned(), rect))
+            .collect()
+    }
+
     /// The command it closed with, once its close fade has ended by `time`: `Some(None)` for a close with none.
     #[must_use]
     pub fn done(&self, time: Micros) -> Option<Option<Command>> {

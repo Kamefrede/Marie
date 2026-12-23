@@ -268,6 +268,16 @@ pub struct TitleScreen {
 }
 
 impl TitleScreen {
+    /// Every place a tap takes: an id and its hit box in display pixels.
+    #[must_use]
+    pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
+        self.dialog
+            .iter()
+            .flat_map(|dialog| dialog.boxes(ORIGIN))
+            .map(|(id, rect)| (id.to_owned(), rect))
+            .collect()
+    }
+
     /// The title as `showTitle` starts it at `start`, after `showLogo` when `logo`: New Game takes the focus at
     /// `onComplete`.
     #[must_use]
