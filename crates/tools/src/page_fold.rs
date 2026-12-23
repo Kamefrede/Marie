@@ -237,4 +237,24 @@ mod tests {
             );
         }
     }
+
+    /// An italic glyph's record box is its rect before the shear, as the PC logs it: `ma_8_8_b` 14831's last glyph
+    /// ended at 583 on the PC and at 588.36 in marie's sheared corners (moving-3, moving-4).
+    #[test]
+    fn an_italic_glyph_folds_unsheared() {
+        let input = [
+            "{\"ev\":\"page_key\",\"call\":\"_ms_page\",\"page\":1,\"label\":\"x\",\"message\":7,\"segment\":0,\"frame\":5}",
+            "{\"ev\":\"dl_clear\",\"frame\":5,\"target\":\"display\",\"color\":\"0xff000000\",\"rect\":null}",
+            "{\"ev\":\"dl_quad\",\"frame\":5,\"order\":0,\"target\":\"display\",\"dest\":[571,72,588.359,92],\
+             \"corners\":[[576.359,72],[571,92],[588.359,72],[583,92]],\"src\":[0,0,1,1],\"texture\":\"glyph:46\",\
+             \"fill\":\"0xffffffff\",\"blend\":[1,5,6,1],\"program\":\"texture\"}",
+            "{\"ev\":\"dl_frame\",\"frame\":5,\"ms\":166.666,\"quads\":1,\"passes\":1}",
+        ]
+        .join("\n");
+        let mut out = Vec::new();
+        assert_eq!(fold(input.as_bytes(), &mut out, false), Ok(1));
+        let record: Value = serde_json::from_slice(&out).unwrap();
+        // Its fill moved back one unit, as the PC logs a glyph's fill.
+        assert_eq!(record["glyph_box"], serde_json::json!([570, 71, 582, 91]));
+    }
 }

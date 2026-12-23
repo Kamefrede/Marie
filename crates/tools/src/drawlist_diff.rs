@@ -1648,7 +1648,11 @@ pub fn page_quads(events: Vec<Value>) -> PageQuads {
             continue;
         };
         match quad.kind {
-            Kind::Glyph => page.glyphs.push(dest),
+            // The PC's record logs an italic glyph's rect before its world matrix shears it (`0x513c87`); marie's
+            // corners carry the shear, whose bottom edge stays where the rect's is (moving-4, `ma_8_8_b` 14831).
+            Kind::Glyph => page
+                .glyphs
+                .push(quad.corners.filter(turned).map_or(dest, unsheared)),
             Kind::Picture => {
                 let texture = quad.texture.unwrap_or_default();
                 let texture = texture
@@ -1824,6 +1828,13 @@ fn turned(corners: &[[f64; 2]; 4]) -> bool {
     let [top_left, bottom_left, top_right, _] = *corners;
     (top_right[1] - top_left[1]).abs() > POSITION_TOLERANCE
         || (bottom_left[0] - top_left[0]).abs() > POSITION_TOLERANCE
+}
+
+/// The rect a glyph's corners were sheared from: its bottom edge's ends, its top and its bottom.
+fn unsheared(corners: [[f64; 2]; 4]) -> [f64; 4] {
+    let [_, bottom_left, _, bottom_right] = corners;
+    let [_, top, _, bottom] = bounds(corners);
+    [bottom_left[0], top, bottom_right[0], bottom]
 }
 
 /// The box around `corners`, left, top, right, bottom.
