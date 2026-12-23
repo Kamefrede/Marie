@@ -266,3 +266,23 @@ fn a_short_movies_seam_follows_the_pcs_drawn_packets() {
         );
     }
 }
+
+/// Row 8: `mv_12` (24 packets, 833 ms), `mv_25` and `mv_54` (49 packets, 1,666 ms) all start 0, 67, 100 ms: no packet
+/// at 33 ms. The PC's decode thread uploads packet 0, sleeps until its time, which has come, and uploads the 67 ms
+/// packet at once (research/drawlist.md, "Movie upload"), so its first drawn packet is the 67 ms one in 3 of 3 runs
+/// (reader-18, leftovers-19 i6), held until its clock reaches 67 ms. Ours shows it from clock 0, and again at each
+/// loop's start.
+#[test]
+fn a_short_movie_draws_its_67_ms_packet_first_and_at_each_loops_start() {
+    for (count, length) in [(24u64, 833_000), (49, 1_666_000)] {
+        let mut times = vec![0];
+        times.extend((2..=count).map(|n| (n * 100_000 / 3 + 500) / 1000 * 1000));
+        assert_eq!(times[times.len() - 1], length - 33_000);
+        let shown = |elapsed| times[scene::movie_packet_index(&times, length, elapsed, false)];
+        for loop_start in [0, length, 5 * length] {
+            assert_eq!(shown(loop_start), 67_000);
+            assert_eq!(shown(loop_start + 66_999), 67_000, "held to its own time");
+            assert_eq!(shown(loop_start + 67_000), 100_000);
+        }
+    }
+}
