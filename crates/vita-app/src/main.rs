@@ -132,7 +132,13 @@ mod vita {
             scale: [f32; 2],
             offset: [f32; 2],
         },
-        Fill([u8; 4]),
+        /// A picture SVG's fill colour over its rect in the SVG's user units, which `scale` and `offset` place.
+        Fill {
+            colour: [u8; 4],
+            rect: [f32; 4],
+            scale: [f32; 2],
+            offset: [f32; 2],
+        },
         /// A screen's SVG text.
         Text(String),
         /// A story picture's SVG directory and text when it is a story SVG, else `None`.
@@ -687,7 +693,12 @@ mod vita {
             match decoded {
                 Decoded::Text(text) => Ok((0, Slot::Text(text))),
                 Decoded::Story(found) => Ok((0, Slot::Story(found))),
-                Decoded::Fill(fill) => Ok((0, layer_slot(Content::fill(fill), [1.0; 2], [0.0; 2]))),
+                Decoded::Fill {
+                    colour,
+                    rect,
+                    scale,
+                    offset,
+                } => Ok((0, layer_slot(Content::Fill { colour, rect }, scale, offset))),
                 Decoded::Movie(..) => Err("a movie is made by open_movies".to_owned()),
                 Decoded::Frames { memory, frames } => self.make_frames(memory, frames),
                 Decoded::Mask { mut memory, size } => {
@@ -1062,8 +1073,31 @@ mod vita {
             };
             let shape = svg::picture(&bytes, framing)
                 .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
+            let place = |canvas: [f32; 2], scale: f32, offset: [f32; 2]| {
+                if unit {
+                    let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
+                    (
+                        [unit_x * scale, unit_y * scale],
+                        [unit_x * offset[0], unit_y * offset[1]],
+                    )
+                } else {
+                    engine::place_svg_image(scale, offset)
+                }
+            };
             let (canvas, href, placement, size) = match shape {
-                svg::Picture::Fill(fill) => return Ok(Decoded::Fill(fill)),
+                svg::Picture::Fill {
+                    colour,
+                    canvas,
+                    rect,
+                } => {
+                    let (scale, offset) = place(canvas, 1.0, [0.0; 2]);
+                    return Ok(Decoded::Fill {
+                        colour,
+                        rect,
+                        scale,
+                        offset,
+                    });
+                }
                 svg::Picture::Image {
                     canvas,
                     href,
@@ -1075,15 +1109,7 @@ mod vita {
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
             let (inflated, width, height) = self.dzi_level(&image, pack)?;
-            let (scale, offset) = if unit {
-                let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
-                (
-                    [unit_x * placement.0, unit_y * placement.0],
-                    [unit_x * placement.1[0], unit_y * placement.1[1]],
-                )
-            } else {
-                engine::place_svg_image(placement.0, placement.1)
-            };
+            let (scale, offset) = place(canvas, placement.0, placement.1);
             let stretch = engine::image_box_scale(size, [width, height]);
             Ok(placed(
                 inflated,

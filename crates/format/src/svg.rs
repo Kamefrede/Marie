@@ -7,8 +7,12 @@ use crate::tf::{self, Transform};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Picture<'a> {
-    /// The first `<rect>`'s fill, opaque.
-    Fill([u8; 4]),
+    /// The first `<rect>`'s fill, opaque, over `rect` (`[x0, y0, x1, y1]` in user units) on a `canvas`-sized page.
+    Fill {
+        colour: [u8; 4],
+        canvas: [f32; 2],
+        rect: [f32; 4],
+    },
     /// One `<image>` on a `canvas`-sized page, scaled evenly by `scale` then moved by `offset` (its own `x`/`y`
     /// folded in). `size` is the image's own `width` and `height`, when it has both: the box its picture fills.
     Image {
@@ -36,14 +40,24 @@ pub fn story(text: &str) -> bool {
 #[must_use]
 pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
     let text = std::str::from_utf8(bytes).ok()?;
-    if let Some(rect) = element(text, "rect") {
-        return colour(attribute(rect, "fill")?.trim()).map(Picture::Fill);
-    }
     let svg = element(text, "svg")?;
     let canvas = [
         attribute(svg, "width")?.parse().ok()?,
         attribute(svg, "height")?.parse().ok()?,
     ];
+    if let Some(rect) = element(text, "rect") {
+        let at = |name| attribute(rect, name).map_or(Some(0.0), |value| value.parse::<f32>().ok());
+        let [x, y] = [at("x")?, at("y")?];
+        let [width, height]: [f32; 2] = [
+            attribute(rect, "width")?.parse().ok()?,
+            attribute(rect, "height")?.parse().ok()?,
+        ];
+        return Some(Picture::Fill {
+            colour: colour(attribute(rect, "fill")?.trim())?,
+            canvas,
+            rect: [x, y, x + width, y + height],
+        });
+    }
     let image = element(text, "image")?;
     if text.matches("<image").count() > 1 {
         return None;
@@ -170,32 +184,45 @@ mod tests {
     use super::{Picture, Transform, framed, picture};
 
     #[test]
-    fn reads_named_and_hex_fills() {
-        let svg = |rect: &str| format!("<svg width='1024' height='576'>{rect}</svg>");
+    fn reads_a_rect_fill_with_its_box() {
+        // data4's only one-rect picture SVGs, `black` and `white`, are this shape (moving-7 rects.txt).
+        let svg = |rect: &str| format!("<svg width='800' height='600'>{rect}</svg>");
         assert_eq!(
             picture(
-                svg(r#"<rect width="100%" height="100%" fill="white"/>"#).as_bytes(),
+                svg(r#"<rect x="0" y="0" width="800" height="600" fill="white"/>"#).as_bytes(),
                 Transform::IDENTITY
             ),
-            Some(Picture::Fill([255; 4]))
+            Some(Picture::Fill {
+                colour: [255; 4],
+                canvas: [800.0, 600.0],
+                rect: [0.0, 0.0, 800.0, 600.0],
+            })
         );
         assert_eq!(
             picture(
-                svg("<rect fill = '#102030' x='0'/>").as_bytes(),
+                svg("<rect fill = '#102030' y='10' width='40' height='20'/>").as_bytes(),
                 Transform::IDENTITY
             ),
-            Some(Picture::Fill([0x10, 0x20, 0x30, 255]))
-        );
-        assert_eq!(
-            picture(svg("<rect fill='#fff'/>").as_bytes(), Transform::IDENTITY),
-            Some(Picture::Fill([255; 4]))
+            Some(Picture::Fill {
+                colour: [0x10, 0x20, 0x30, 255],
+                canvas: [800.0, 600.0],
+                rect: [0.0, 10.0, 40.0, 30.0],
+            })
         );
         assert_eq!(
             picture(
-                svg("<rect stroke-fill='red'/>").as_bytes(),
+                svg("<rect width='1' height='1' stroke-fill='red'/>").as_bytes(),
                 Transform::IDENTITY
             ),
             None
+        );
+        assert_eq!(
+            picture(
+                svg("<rect width='100%' height='100%' fill='#fff'/>").as_bytes(),
+                Transform::IDENTITY
+            ),
+            None,
+            "no picture SVG in the archives sizes its rect in %, so its rule is unmeasured"
         );
         assert_eq!(
             picture(

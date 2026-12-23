@@ -88,7 +88,8 @@ struct Pixels {
 
 /// A layer as a worker decodes it: tiles not yet uploaded.
 struct Decoded {
-    fill: Option<[u8; 4]>,
+    /// A picture SVG's fill colour over its rect in the SVG's user units, which `scale` and `offset` place.
+    fill: Option<([u8; 4], [f32; 4])>,
     /// The movie whose first frame `tiles` holds.
     movie: Option<Movie>,
     /// The bytes this picture's texture memory takes on the Vita.
@@ -294,8 +295,8 @@ impl Loader {
                 size: tile.shown,
             }));
         }
-        let content = if let Some(fill) = decoded.fill {
-            Content::fill(fill)
+        let content = if let Some((colour, rect)) = decoded.fill {
+            Content::Fill { colour, rect }
         } else if let Some(movie) = decoded.movie {
             let first = decoded.tiles.first().ok_or("a movie with no frame")?;
             let texture = self
@@ -605,15 +606,31 @@ fn decode_svg_in(
     };
     let shape = svg::picture(&bytes, framing)
         .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
+    let place = |canvas: [f32; 2], scale: f32, offset: [f32; 2]| {
+        if unit {
+            let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
+            (
+                [unit_x * scale, unit_y * scale],
+                [unit_x * offset[0], unit_y * offset[1]],
+            )
+        } else {
+            engine::place_svg_image(scale, offset)
+        }
+    };
     let (canvas, href, placement, size) = match shape {
-        svg::Picture::Fill(fill) => {
+        svg::Picture::Fill {
+            colour,
+            canvas,
+            rect,
+        } => {
+            let (scale, offset) = place(canvas, 1.0, [0.0; 2]);
             return Ok(Decoded {
-                fill: Some(fill),
+                fill: Some((colour, rect)),
                 movie: None,
                 vita_bytes: 0,
                 tiles: Vec::new(),
-                scale: [1.0; 2],
-                offset: [0.0, 0.0],
+                scale,
+                offset,
             });
         }
         svg::Picture::Image {
@@ -628,15 +645,7 @@ fn decode_svg_in(
     let image = format!("{dir}/{}", href.trim_start_matches("./"));
     let (tiles, vita_bytes, width, height) =
         decode_dzi_blurred(vfs, packs, dzis, &image, blur, rgba)?;
-    let (scale, offset) = if unit {
-        let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
-        (
-            [unit_x * placement.0, unit_y * placement.0],
-            [unit_x * placement.1[0], unit_y * placement.1[1]],
-        )
-    } else {
-        engine::place_svg_image(placement.0, placement.1)
-    };
+    let (scale, offset) = place(canvas, placement.0, placement.1);
     let stretch = engine::image_box_scale(size, [width, height]);
     Ok(Decoded {
         fill: None,

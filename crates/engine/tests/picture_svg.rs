@@ -64,3 +64,26 @@ fn a_picture_taller_than_its_box_is_squeezed_into_the_box() {
         drawn[1]
     );
 }
+
+/// moving-6: `black.svg` (an 800x600 root with one 800x600 `<rect>`) as a `<layer>` is the 800x600 page on the PC (PC
+/// run `a080`, `re_10_re_10f` 23363); marie filled the 960x544 display. Both platforms place its rect as an image's.
+#[test]
+fn a_one_rect_picture_svg_covers_the_page_not_the_display() {
+    let black = "<svg width='800' height='600' m:expand='1'><rect x='0' y='0' width='800' height='600' \
+        fill='black'/></svg>";
+    let Some(Picture::Fill { rect, .. }) = svg::picture(black.as_bytes(), Transform::IDENTITY)
+    else {
+        panic!("a one-rect picture SVG");
+    };
+    let (scale, offset) = engine::place_svg_image(1.0, [0.0; 2]);
+    let shown =
+        [0, 1, 2, 3].map(|corner| scale[corner % 2].mul_add(rect[corner], offset[corner % 2]));
+    let page = [PAGE_LEFT, PAGE_TOP, 960.0, 720.0 + PAGE_TOP];
+    assert!(
+        shown
+            .iter()
+            .zip(page)
+            .all(|(shown, page)| (shown - page).abs() < 1e-3),
+        "{shown:?} against the page's {page:?}"
+    );
+}

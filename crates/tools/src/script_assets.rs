@@ -183,7 +183,7 @@ impl<'a> Files<'a> {
         let bytes = read(path).ok_or(Gap::Unread("unreadable"))?;
         match svg::picture(&bytes, Transform::IDENTITY) {
             None => Err(Gap::Unread("SVG shape not read")),
-            Some(Picture::Fill(_)) => Ok(()),
+            Some(Picture::Fill { .. }) => Ok(()),
             Some(Picture::Image { href, .. }) => {
                 let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
                 let image = format!("{dir}/{}", href.trim_start_matches("./"));
