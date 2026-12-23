@@ -39,6 +39,7 @@ pub use power::{listen_for_resumes, take_resumed};
 #[cfg(feature = "shacccg")]
 pub use shacccg::{ShaderCompiler, Stage};
 pub use storage::Archives;
+pub use storage::file_size;
 pub use thread::{place_current_thread, probe_thread};
 
 use vitasdk_sys::{

@@ -3,9 +3,27 @@
 use core::ffi::c_void;
 use std::ffi::CString;
 
-use vitasdk_sys::{SCE_O_RDONLY, SceSize, SceUID, sceIoClose, sceIoOpen, sceIoPread};
+use vitasdk_sys::{
+    SCE_O_RDONLY, SceIoStat, SceSize, SceUID, sceIoClose, sceIoGetstat, sceIoOpen, sceIoPread,
+};
 
 use crate::{Error, check};
+
+/// The size of the file at `path`. `std::fs::metadata` reports a file past 2 GiB sign-extended from 32 bits (`Vita3K`:
+/// 2,513,795,072 B as 18,446,744,071,928,379,392); `sceIoGetstat`'s size is 64-bit.
+///
+/// # Errors
+/// When `path` holds a NUL byte or `sceIoGetstat` refuses it.
+pub fn file_size(path: &str) -> Result<u64, Error> {
+    let path = CString::new(path).map_err(|_| Error::Invalid("path holds a NUL byte"))?;
+    // SAFETY: SceIoStat is plain data, valid all zero.
+    let mut stat: SceIoStat = unsafe { core::mem::zeroed() };
+    // SAFETY: `path` is NUL-terminated and `stat` writable; both outlive the call.
+    check("sceIoGetstat", unsafe {
+        sceIoGetstat(path.as_ptr(), &raw mut stat)
+    })?;
+    u64::try_from(stat.st_size).map_err(|_| Error::Invalid("negative file size"))
+}
 
 /// The open archives, in mount order.
 pub struct Archives {

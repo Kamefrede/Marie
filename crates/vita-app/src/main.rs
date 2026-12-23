@@ -1718,12 +1718,12 @@ mod vita {
             let message = format!("{file} is missing from {dir}.\n{from}");
             (message.clone(), message)
         };
-        let game = fs::metadata(format!("{dir}/{}", res::GAME))
+        let game = platform_vita::file_size(&format!("{dir}/{}", res::GAME))
             .map_err(|_| missing(res::GAME, CONVERTER))?;
         let started = process_time_us();
         let manifest =
             fs::read(format!("{dir}/{MANIFEST}")).map_err(|_| missing(MANIFEST, CONVERTER))?;
-        let stamp = format!("{:016x} {}\n", fnv(&manifest), game.len());
+        let stamp = format!("{:016x} {game}\n", fnv(&manifest));
         let stamp_path = format!("{dir}/{CHECK_STAMP}");
         if fs::read(&stamp_path).is_ok_and(|old| old == stamp.as_bytes()) {
             log(&format!(
@@ -1743,15 +1743,14 @@ mod vita {
                 .and_then(|(_, rest)| rest.split_once("  "))
                 .and_then(|(size, path)| Some((size.parse::<u64>().ok()?, path)))
                 .ok_or_else(|| incomplete(format!("{MANIFEST}: line {} unreadable", files + 1)))?;
-            match fs::metadata(format!("{dir}/{path}")) {
-                Ok(meta) if meta.len() == size => {}
-                Ok(meta) => {
+            match platform_vita::file_size(&format!("{dir}/{path}")) {
+                Ok(found) if found == size => {}
+                Ok(found) => {
                     return Err(incomplete(format!(
-                        "{path}: {} B, the manifest lists {size} B",
-                        meta.len()
+                        "{path}: {found} B, the manifest lists {size} B"
                     )));
                 }
-                Err(error) => return Err(incomplete(format!("{path}: {error}"))),
+                Err(error) => return Err(incomplete(format!("{path}: {error:?}"))),
             }
             files += 1;
             let now = process_time_us();
