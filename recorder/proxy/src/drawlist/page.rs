@@ -46,7 +46,11 @@ pub struct Fold {
 }
 
 impl Fold {
+    /// A glyph quad with no width is left out: the PC draws a 0x1 px quad for each blank glyph, and nothing shows.
     pub fn glyph(&mut self, dest: [f32; 4]) {
+        if dest[2] <= dest[0] {
+            return;
+        }
         self.glyphs += 1;
         self.glyph_box = Some(self.glyph_box.map_or(dest, |held| {
             [
@@ -313,5 +317,8 @@ mod tests {
         assert_eq!(first.glyph_box, Some([10.0, 20.0, 50.0, 41.0]));
         assert_eq!(first.glyph_box, swapped.glyph_box);
         assert_ne!(first.glyph_hash, swapped.glyph_hash);
+        let mut blank = first.clone();
+        blank.glyph([60.0, 20.0, 60.0, 21.0]);
+        assert!(blank == first, "a glyph quad with no width is left out");
     }
 }

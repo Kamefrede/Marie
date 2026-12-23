@@ -145,8 +145,9 @@ extern "C" fn movie_draw_hook(player: *const u16, node_data: usize, local: usize
         .map_or_else(|| "null".to_owned(), |(_, ns)| ns.to_string());
     // SAFETY: the draw hands both to the vertex fill `0x508db0`, which reads four floats from each: the quad's
     // left, top, right, bottom in the window's units, then its texel rect (u = (texel + 0.5) / plane width).
-    let [dest, src] = [node_data, local]
-        .map(|rect| unsafe { core::ptr::with_exposed_provenance::<[f32; 4]>(rect).read_unaligned() });
+    let [dest, src] = [node_data, local].map(|rect| unsafe {
+        core::ptr::with_exposed_provenance::<[f32; 4]>(rect).read_unaligned()
+    });
     trace::event(&format!(
         "\"ev\":\"dl_movie\",\"frame\":{},\"player\":\"{:#x}\",\"file\":\"{}\",\"decoded\":{decoded},\"shown_ns\":{shown},\"ms\":{},\"dest\":{dest:?},\"src\":{src:?}",
         reveal::frames(),
