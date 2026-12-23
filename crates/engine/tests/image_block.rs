@@ -291,3 +291,37 @@ fn a_picture_with_time_zero_changes_at_once_and_does_not_wait() {
     assert_eq!(tags.0, ["cg", "cg"]);
     assert_eq!(frames, [(vec![BACK], None)], "{frames:?}");
 }
+
+/// Config's `cheffect` and `cgeffect` at `high`: `0x65bac0` gives `<char>`'s own `<layer type='char'>` no time under
+/// `CharaEffectSkip`, and a `<layer>` none under `CGEffectSkip`; each leaves the other's fade alone. Each command reads
+/// the item as it applies, so a change made mid-scene holds from the next tag.
+#[test]
+fn effect_skip_takes_the_time_from_its_kind_of_change() {
+    let exec = exec(&[
+        "<char na='a' dr='d' ex='e' pl='l' tm='300'>",
+        "<layer id='x' src='back' time='300'>",
+    ]);
+    let first_frame = |chara: &str, cg: &str| {
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        engine.set_config("CharaEffectSkip", chara.to_owned());
+        engine.set_config("CGEffectSkip", cg.to_owned());
+        let list = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+        let alpha = |texture: TextureId| {
+            list.passes
+                .last()
+                .unwrap()
+                .quads
+                .iter()
+                .find(|quad| quad.source == Source::Texture(texture))
+                .map(|quad| quad.colour[3])
+        };
+        (alpha(FIRST), alpha(BACK))
+    };
+    assert_eq!(
+        first_frame("FALSE", "FALSE"),
+        (None, None),
+        "both fade in from nothing"
+    );
+    assert_eq!(first_frame("TRUE", "FALSE"), (Some(1.0), None));
+    assert_eq!(first_frame("FALSE", "TRUE"), (None, Some(1.0)));
+}

@@ -6370,7 +6370,17 @@ impl<'a> Engine<'a> {
         // check `0x5096f0` holds, as it does inside an `<imgblk>`; a tween already running then goes on, on the
         // animators' clock (`ka_13_13_m` 31436's pan crept on at 2x, `ka_13_13_x` 31556's, tagged under skip, stood at
         // its end). `<layercamera>` reads its own time. The command stands so, and a save after it keeps the end.
-        if self.in_block() || self.skip.on && self.restoring == 0 {
+        // Config's `cheffect` and `cgeffect` at `high` take the time away too: the same reader gives a tag of
+        // `type='char'` none under `CharaEffectSkip` (`0x6294e0`) and any other none under `CGEffectSkip` (`0x6294d0`).
+        // Only `<char>`'s own `<layer>` carries that type (`0x65d980`'s format `0x76a948`; no tag of the exec's has it).
+        let effect_skip = match command {
+            Command::Char { .. } => config::flag(&self.run.system, "CharaEffectSkip"),
+            Command::CharClear { .. } | Command::Layer { .. } | Command::LayerClear { .. } => {
+                config::flag(&self.run.system, "CGEffectSkip")
+            }
+            _ => false,
+        };
+        if self.in_block() || self.skip.on && self.restoring == 0 || effect_skip {
             command.end_at_once();
         }
         Some(command)
