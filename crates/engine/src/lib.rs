@@ -1705,6 +1705,19 @@ impl Audio {
         }
     }
 
+    /// Whether it changes what the music or the sound effect channel plays.
+    const fn drives_music_or_effect(&self) -> bool {
+        matches!(
+            self,
+            Self::Music { .. }
+                | Self::MusicStop { .. }
+                | Self::MusicHold { .. }
+                | Self::MusicMark
+                | Self::Se { .. }
+                | Self::SeStop { .. }
+        )
+    }
+
     /// Whether it rises from silence rather than fading from where its channel stands.
     #[must_use]
     pub const fn rises(&self) -> bool {
@@ -5992,21 +6005,33 @@ impl<'a> Engine<'a> {
             .load_rises
             .as_ref()
             .is_some_and(|(due, _)| time >= *due)
-            && let Some((_, rises)) = self.load_rises.take()
         {
-            for audio in rises {
-                self.play(audio, sink);
-            }
+            self.start_load_rises(sink);
         }
         self.play_picture_sounds(time, sink);
     }
 
-    fn play(&mut self, mut audio: Audio, sink: &mut impl Sink) {
-        if audio.rises()
-            && let Some((_, rises)) = &mut self.load_rises
+    fn start_load_rises(&mut self, sink: &mut impl Sink) {
+        for audio in self
+            .load_rises
+            .take()
+            .into_iter()
+            .flat_map(|(_, rises)| rises)
         {
-            rises.push(audio);
-            return;
+            self.play(audio, sink);
+        }
+    }
+
+    fn play(&mut self, mut audio: Audio, sink: &mut impl Sink) {
+        if let Some((_, rises)) = &mut self.load_rises {
+            if audio.rises() {
+                rises.push(audio);
+                return;
+            }
+            // The PC starts them before the script goes on, so what the script does to their channels comes after.
+            if audio.drives_music_or_effect() {
+                self.start_load_rises(sink);
+            }
         }
         // reader-12 `mute` run: with the speaker's box off (`Sound` entry `True,<volume>`), the page's voice, `V` and the
         // menu's Voice opened no file and started no buffer, where the box on played each at -40.
