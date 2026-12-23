@@ -127,6 +127,41 @@ pub fn image_box_scale(size: Option<[f32; 2]>, texels: [u32; 2]) -> [f32; 2] {
     [0, 1].map(|axis| size[axis] / to_f32(u64::from(texels[axis])))
 }
 
+/// Where a picture SVG's user units go, as `(scale, offset)`: on the page, or its `canvas` over the unit square.
+///
+/// The unit square (`unit`) is a story SVG's image, which its `<image>` box scales.
+#[must_use]
+pub fn place_svg_canvas(unit: bool, canvas: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    if unit {
+        (canvas.map(|side| 1.0 / side), [0.0; 2])
+    } else {
+        place_svg_image(1.0, [0.0; 2])
+    }
+}
+
+/// Where a picture SVG's `<image>`, a picture `texels` wide and tall, goes, as `(scale, offset)`.
+///
+/// On the page the SVG's own `placement` and the image's box of `size` place it; as a story SVG's image it fills the
+/// unit square (`unit`).
+///
+/// A story SVG's image that is itself an SVG fills its box with its own texels, not with its canvas:
+/// `dead/02_1.svg`'s 753x63 picture at scale 0.5 on a 376x31 canvas fills the 377x34 box on the PC (leftovers-26,
+/// `r_2_2_l` 3316).
+#[must_use]
+pub fn place_svg_picture(
+    unit: bool,
+    placement: (f32, [f32; 2]),
+    size: Option<[f32; 2]>,
+    texels: [u32; 2],
+) -> ([f32; 2], [f32; 2]) {
+    if unit {
+        return (texels.map(|side| 1.0 / to_f32(u64::from(side))), [0.0; 2]);
+    }
+    let (scale, offset) = place_svg_image(placement.0, placement.1);
+    let stretch = image_box_scale(size, texels);
+    ([scale[0] * stretch[0], scale[1] * stretch[1]], offset)
+}
+
 /// Where a movie `width` by `height` goes on the display, as `(scale, offset)`.
 ///
 /// Fit to the display's width and centred in the picture area (movies-gate-2 measured a 1024x600 movie centred).

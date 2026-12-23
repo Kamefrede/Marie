@@ -13,10 +13,9 @@ pub enum Picture<'a> {
         canvas: [f32; 2],
         rect: [f32; 4],
     },
-    /// One `<image>` on a `canvas`-sized page, scaled evenly by `scale` then moved by `offset` (its own `x`/`y`
+    /// One `<image>`, scaled evenly by `scale` then moved by `offset` (its own `x`/`y`
     /// folded in). `size` is the image's own `width` and `height`, when it has both: the box its picture fills.
     Image {
-        canvas: [f32; 2],
         href: &'a str,
         scale: f32,
         offset: [f32; 2],
@@ -81,7 +80,6 @@ pub fn picture(bytes: &[u8], framing: Transform) -> Option<Picture<'_>> {
         group.scale[axis].mul_add(framed, group.offset[axis])
     });
     Some(Picture::Image {
-        canvas,
         href: attribute(image, "xlink:href")?,
         scale,
         offset,
@@ -241,7 +239,6 @@ mod tests {
         assert_eq!(
             picture(svg.as_bytes(), Transform::IDENTITY),
             Some(Picture::Image {
-                canvas: [800.0, 600.0],
                 href: "./p.dzi",
                 scale: 0.5,
                 offset: [3.0, 3.0],
@@ -262,7 +259,6 @@ mod tests {
         assert_eq!(
             picture(svg.as_bytes(), framing),
             Some(Picture::Image {
-                canvas: [800.0, 600.0],
                 href: "./p.dzi",
                 scale: 1.0,
                 offset: [4.0, 30.0],

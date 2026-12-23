@@ -87,3 +87,12 @@ fn a_one_rect_picture_svg_covers_the_page_not_the_display() {
         "{shown:?} against the page's {page:?}"
     );
 }
+
+/// A story SVG's image that is itself an SVG fills its `<image>` box with its picture's own texels, not its smaller
+/// canvas, as on the PC: `dead/02_1.svg`, a 753x63 picture at scale 0.5 on a 376x31 canvas (leftovers-26, `r_2_2_l`
+/// 3316: ours stood 753/752 too wide and 63/62 too tall).
+#[test]
+fn a_story_svgs_svg_image_fills_its_box_with_its_own_texels() {
+    let (scale, offset) = engine::place_svg_picture(true, (0.5, [0.0; 2]), None, [753, 63]);
+    assert_eq!((scale, offset), ([1.0 / 753.0, 1.0 / 63.0], [0.0; 2]));
+}

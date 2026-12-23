@@ -1106,24 +1106,13 @@ mod vita {
             };
             let shape = svg::picture(&bytes, framing)
                 .ok_or_else(|| format!("{path}: an SVG shape not read yet"))?;
-            let place = |canvas: [f32; 2], scale: f32, offset: [f32; 2]| {
-                if unit {
-                    let [unit_x, unit_y] = [1.0 / canvas[0], 1.0 / canvas[1]];
-                    (
-                        [unit_x * scale, unit_y * scale],
-                        [unit_x * offset[0], unit_y * offset[1]],
-                    )
-                } else {
-                    engine::place_svg_image(scale, offset)
-                }
-            };
-            let (canvas, href, placement, size) = match shape {
+            let (href, placement, size) = match shape {
                 svg::Picture::Fill {
                     colour,
                     canvas,
                     rect,
                 } => {
-                    let (scale, offset) = place(canvas, 1.0, [0.0; 2]);
+                    let (scale, offset) = engine::place_svg_canvas(unit, canvas);
                     return Ok(Decoded::Fill {
                         colour,
                         rect,
@@ -1132,25 +1121,16 @@ mod vita {
                     });
                 }
                 svg::Picture::Image {
-                    canvas,
                     href,
                     scale,
                     offset,
                     size,
-                } => (canvas, href, (scale, offset), size),
+                } => (href, (scale, offset), size),
             };
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
             let image = format!("{dir}/{}", href.trim_start_matches("./"));
             let (inflated, width, height) = self.dzi_level(&image, pack)?;
-            // In the unit square the image's own box fills it, not the SVG's canvas: dead/02_1.svg's 753x63 texels at
-            // scale 0.5 on a 376x31 canvas fill the story SVG's 377x34 <image> on the PC (leftovers-26, r_2_2_l 3316).
-            let (scale, offset) = if unit {
-                ([1.0 / to_f32(width), 1.0 / to_f32(height)], [0.0; 2])
-            } else {
-                let (scale, offset) = place(canvas, placement.0, placement.1);
-                let stretch = engine::image_box_scale(size, [width, height]);
-                ([scale[0] * stretch[0], scale[1] * stretch[1]], offset)
-            };
+            let (scale, offset) = engine::place_svg_picture(unit, placement, size, [width, height]);
             Ok(placed(inflated, [width, height], (scale, offset)))
         }
 

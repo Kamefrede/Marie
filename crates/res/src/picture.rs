@@ -112,7 +112,6 @@ mod tests {
         assert_eq!(
             svg::picture(wrapper.as_bytes(), framed.unwrap()),
             Some(Picture::Image {
-                canvas: [800.0, 600.0],
                 href: "./a.dzi",
                 scale: 0.5,
                 offset: [0.0, 24.0],
