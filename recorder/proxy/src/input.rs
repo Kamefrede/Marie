@@ -110,7 +110,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetClientRect, GetParent, GetWindowThreadProcessId, PostMessageW,
     WM_CHAR, WM_CLOSE, WM_COMMAND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 use crate::{iat, reveal, trace};
@@ -180,6 +180,12 @@ enum Action {
     Close,
     /// `WM_CHAR` for each character, as `TranslateMessage` makes them from typed letters.
     Chars(String),
+    /// The pointer moves there, then `WM_MOUSEWHEEL` turns the wheel by `notches` (positive away from the user).
+    Wheel {
+        x: i32,
+        y: i32,
+        notches: i16,
+    },
 }
 
 struct Input {
@@ -268,6 +274,17 @@ fn parse_line(line: &str) -> Result<Input, String> {
             )
         }
         [time, "close", window] => (time, window, Action::Close),
+        [time, "wheel", window, x, y, notches] => (
+            time,
+            window,
+            Action::Wheel {
+                x: number(x)?,
+                y: number(y)?,
+                notches: notches
+                    .parse()
+                    .map_err(|_| format!("not a notch count: {notches}"))?,
+            },
+        ),
         [time, "chars", window, text] => (time, window, Action::Chars((*text).to_owned())),
         [time, "command", window, id] => (
             time,
@@ -276,7 +293,7 @@ fn parse_line(line: &str) -> Result<Input, String> {
         ),
         _ => {
             return Err(
-                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> drag <class> <x0> <y0> <x1> <y1>`, `<ms> key <class> <key>[+<key>...] [hold ms]`, `<ms> chars <class> <text>` `<ms> command <class> <id>` or `<ms> close <class>`"
+                "expected `<ms> click|rclick <class> <x> <y>`, `<ms> move <class> <x> <y>`, `<ms> drag <class> <x0> <y0> <x1> <y1>`, `<ms> key <class> <key>[+<key>...] [hold ms]`, `<ms> chars <class> <text>` `<ms> command <class> <id>`, `<ms> wheel <class> <x> <y> <notches>` or `<ms> close <class>`"
                     .to_owned(),
             );
         }
@@ -967,6 +984,34 @@ fn lparam(low: u16, high: u16) -> isize {
     isize::from_ne_bytes(word.to_ne_bytes())
 }
 
+/// Moves the pointer to the logical point, then turns the wheel there by `notches`, and logs it after `head`.
+fn wheel(window: HWND, head: &str, x: i32, y: i32, notches: i16) {
+    let (position, place) = point_at(window, x, y);
+    let moved = send(window, WM_MOUSEMOVE, 0, position);
+    let delta = notches.saturating_mul(WHEEL_DELTA);
+    let wparam = usize::from(u16::from_ne_bytes(delta.to_ne_bytes())) << 16;
+    let ok = moved & send(window, WM_MOUSEWHEEL, wparam, screen_lparam(window, x, y));
+    trace::event(&format!(
+        "{head},\"action\":\"wheel\",\"notches\":{notches},{place},\"ok\":{ok}"
+    ));
+}
+
+/// One wheel notch, `WHEEL_DELTA`.
+const WHEEL_DELTA: i16 = 120;
+
+/// `WM_MOUSEWHEEL`'s lParam: the logical point in screen pixels, as the message carries it.
+fn screen_lparam(window: HWND, x: i32, y: i32) -> isize {
+    let (width, height) = client_size(window);
+    let mut screen = POINT {
+        x: x * width / LOGICAL_WIDTH,
+        y: y * height / LOGICAL_HEIGHT,
+    };
+    // SAFETY: `window` is a live window; `screen` holds a client point and receives the screen point.
+    unsafe { ClientToScreen(window, &raw mut screen) };
+    let word = |value: i32| u16::from_ne_bytes(i16::try_from(value).unwrap_or(0).to_ne_bytes());
+    lparam(word(screen.x), word(screen.y))
+}
+
 fn send(window: HWND, message: u32, wparam: usize, lparam: isize) -> bool {
     // SAFETY: posting to a window takes no pointers; a stale handle only makes the call fail.
     unsafe { PostMessageW(window, message, wparam, lparam) != 0 }
@@ -1117,6 +1162,7 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
                 "{head},\"action\":\"command\",\"id\":{id},\"ok\":{ok}"
             ));
         }
+        Action::Wheel { x, y, notches } => wheel(window, &head, *x, *y, *notches),
         Action::Close => {
             let ok = send(window, WM_CLOSE, 0, 0);
             trace::event(&format!("{head},\"action\":\"close\",\"ok\":{ok}"));
@@ -1169,6 +1215,18 @@ mod tests {
 
         let command = parse("5000 command APP 40040\n").expect("valid plan").timed;
         assert!(matches!(command[0].action, Action::Command(40040)));
+
+        let wheel = parse("5000 wheel ImageWnd 512 300 -1\n")
+            .expect("valid plan")
+            .timed;
+        assert!(matches!(
+            wheel[0].action,
+            Action::Wheel {
+                x: 512,
+                y: 300,
+                notches: -1
+            }
+        ));
 
         let error = parse("1000 click APP 1 1\n2000 key APP shift+f13\n").err();
         assert_eq!(error.as_deref(), Some("line 2: unknown key: f13"));
