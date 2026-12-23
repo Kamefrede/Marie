@@ -141,6 +141,9 @@ pub enum Blend {
     Over,
     /// The source replaces the target, colour and alpha.
     Opaque,
+    /// The PC's text-field caret (D3D9 `INVDESTCOLOR`, `ZERO`): colour `src * (1 - dst)`, alpha kept. A white source
+    /// inverts the target.
+    Invert,
 }
 
 /// One textured quad. Textures are sampled bilinearly with clamped edges.

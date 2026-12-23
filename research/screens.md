@@ -648,9 +648,11 @@ over it: the overwrite's Yes, 70 letters, Return; `pc/placed-box1.txt` from `ext
   fps, so within about 0.1 s); typing does not visibly restart it.
   The exe (vita-checks-6): `0x52cb30` sets the caret's on flag (`+0x44`) to `(now - start) % (2 x blink) < blink`, with
   `blink` from `GetCaretBlinkTime` (import slot `0x7184cc`), and redraws through `0x52cc80` on a change. `0x52cc80`, when
-  on, sets the canvas's mode (`+0x8`, `0x52b740`) to 6, fills the rect with `0xffffffff` (`0x52b600`, a type-2 command
-  run by `0x62d510`), and restores the mode. What mode 6 blends as is unread: it decides whether the white fill inverts
-  the field. The recorder's draw record shows vertex colour `0xffffffff`; its texture column is stale there.
+  on, sets the canvas's mode (`+0x8`, `0x52b740`) to 6, fills the rect with `0xffffffff` (`0x52b600`, a type-2 command),
+  and restores the mode. The fill's draw `0x52bf90` sends mode 6 to `0x62dac0`, which sets D3D9 `SRCBLEND` 10
+  (`INVDESTCOLOR`) and `DESTBLEND` 1 (`ZERO`) around a white quad (`0x62d940`), then restores 5 and 6. So the caret
+  inverts the field: black on its white. Ours the same since vita-checks-6 (`gfx::Blend::Invert`). The recorder's draw
+  record shows vertex colour `0xffffffff`; its texture column is stale there.
 - **The slide.** Open `0x63f590` 500 ms, close `0x63f860` 500 ms, the box and field sinking 12.5 px x (1 - alpha) (frames
   240 to 245: 0.7, 6.0, 9.3, 11.1, 11.8 px at alphas 241, 132, 65, 29, 14), as the yes/no box.
 - **Sounds.** `mouseover.ogg` on a button's hover (also at open, when the pointer already lies on one), `ok.ogg` on OK and

@@ -168,6 +168,7 @@ const fn d3d_blend(blend: Blend) -> [u8; 4] {
     const INV_SRC_COLOR: u8 = 4;
     const SRC_ALPHA: u8 = 5;
     const INV_SRC_ALPHA: u8 = 6;
+    const INV_DEST_COLOR: u8 = 10;
     const ADD: u8 = 1;
     match blend {
         Blend::Alpha => [1, SRC_ALPHA, INV_SRC_ALPHA, ADD],
@@ -178,6 +179,7 @@ const fn d3d_blend(blend: Blend) -> [u8; 4] {
         Blend::Sum | Blend::Accumulate => [1, ONE, ONE, ADD],
         Blend::Over => [1, ONE, INV_SRC_ALPHA, ADD],
         Blend::Opaque => [0, ONE, ZERO, ADD],
+        Blend::Invert => [1, INV_DEST_COLOR, ZERO, ADD],
     }
 }
 

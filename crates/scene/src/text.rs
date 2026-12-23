@@ -1577,7 +1577,7 @@ impl Labels {
                     .collect();
                 display.extend(edged(&moved, fill, edge, DISPLAY_SCALE));
                 if let Some(caret) = label.caret {
-                    display.push(self.caret(caret, end, label.shift, fill));
+                    display.push(self.caret(caret, end, label.shift));
                 }
             }
             drawn.push(display);
@@ -1585,8 +1585,9 @@ impl Labels {
         Some(drawn)
     }
 
-    /// `caret`'s bar at pen end `end`, moved by `shift`, in `colour`.
-    fn caret(&self, caret: Caret, end: f32, shift: [f32; 2], colour: [f32; 4]) -> Quad {
+    /// `caret`'s bar at pen end `end`, moved by `shift`: white, inverting what lies under it, as the PC's `0x52cc80`
+    /// fills it (`0xffffffff` with `0x62dac0`'s `INVDESTCOLOR`, `ZERO`).
+    fn caret(&self, caret: Caret, end: f32, shift: [f32; 2]) -> Quad {
         let [width, height] = caret.size;
         let [left, top] = [end + shift[0], caret.top + shift[1]];
         let [u, v] = self.white;
@@ -1594,9 +1595,9 @@ impl Labels {
             source: Source::Texture(self.texture),
             uv: [u, v, u, v],
             corners: crate::rect(left, top, left + width, top + height),
-            colour,
+            colour: [1.0; 4],
             program: Program::Texture,
-            blend: Blend::Alpha,
+            blend: Blend::Invert,
             pc_texels: None,
         }
     }

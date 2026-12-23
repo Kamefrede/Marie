@@ -314,6 +314,7 @@ impl Renderer {
                 Blend::Accumulate,
                 Blend::Over,
                 Blend::Opaque,
+                Blend::Invert,
             ] {
                 pipelines.insert((entry, blend), pipeline(&device, &shader, entry, blend));
             }
@@ -566,6 +567,15 @@ const FADE: wgpu::BlendState = wgpu::BlendState {
     alpha: wgpu::BlendComponent::OVER,
 };
 
+const INVERT: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::OneMinusDst,
+        dst_factor: wgpu::BlendFactor::Zero,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent::OVER,
+};
+
 const SUM: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
@@ -592,6 +602,7 @@ fn pipeline(
         Blend::Screen => (SCREEN, wgpu::ColorWrites::COLOR),
         Blend::Add => (ADD, wgpu::ColorWrites::COLOR),
         Blend::Fade => (FADE, wgpu::ColorWrites::COLOR),
+        Blend::Invert => (INVERT, wgpu::ColorWrites::COLOR),
         Blend::Sum => (SUM, wgpu::ColorWrites::COLOR),
         Blend::Accumulate => (ACCUMULATE, wgpu::ColorWrites::ALL),
         Blend::Over => (

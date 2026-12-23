@@ -1492,7 +1492,8 @@ mod glyph_boxes {
     }
 
     /// The comment field's caret, a 2x41 bar at the field's top: at its left on an empty field, past the text after
-    /// `ab12`, as the PC's (saves-4 `pc/caret.txt`: x 330 and 423, y 231), within 1 px. Needs `MARIE_GLYPH_FONT`.
+    /// `ab12`, as the PC's (saves-4 `pc/caret.txt`: x 330 and 423, y 231), within 1 px, inverting the field as the PC's.
+    /// Needs `MARIE_GLYPH_FONT`.
     #[test]
     fn the_comment_fields_caret_stands_at_the_texts_pen_end() {
         let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
@@ -1530,6 +1531,8 @@ mod glyph_boxes {
             );
             assert!((top - 231.0).abs() <= 1.0, "{text:?}: top {top}");
             assert!((right - left - 2.0).abs() < 0.01 && (bottom - top - 41.0).abs() < 0.01);
+            // The PC fills it white with `INVDESTCOLOR`, `ZERO` (`0x52cc80`, `0x62dac0`): black on the white field.
+            assert_eq!((caret.colour, caret.blend), ([1.0; 4], gfx::Blend::Invert));
         }
     }
 
