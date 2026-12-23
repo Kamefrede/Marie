@@ -375,3 +375,33 @@ fn a_high_skip_frame_looks_ahead_once() {
         assert_eq!(aheads.0, 1);
     }
 }
+
+/// Presses the skip button for `frames` steps, releases it for one, and says whether the skip is on.
+fn press(engine: &mut Engine<'_>, frames: usize) -> bool {
+    engine.input(engine::Input::Skip, &mut Ignore).unwrap();
+    engine.skip.held = true;
+    for _ in 0..frames {
+        engine.step(&mut Ignore, &mut None_).unwrap();
+    }
+    engine.skip.held = false;
+    engine.step(&mut Ignore, &mut None_).unwrap();
+    engine.skip.on
+}
+
+/// R toggles the skip (research/controls.md): a short press leaves it on, the next press turns it off although that
+/// press also sends [`engine::Input::Skip`], and the release of a press held half a second turns it off.
+#[test]
+fn the_skip_button_toggles_the_skip_and_a_long_hold_skips_only_while_held() {
+    let exec = exec();
+    let mut engine = boot(&exec, "FALSE", "all", None);
+    assert!(press(&mut engine, 2), "a short press starts the skip");
+    let turned = engine.page.len();
+    assert!(!press(&mut engine, 2), "the next short press stops it");
+    let stopped = engine.page.len();
+    engine.step(&mut Ignore, &mut None_).unwrap();
+    assert!(turned > 1 && engine.page.len() == stopped);
+    assert!(
+        !press(&mut engine, 15),
+        "a held press skips only while held"
+    );
+}

@@ -191,6 +191,8 @@ impl YesNo {
             Input::Cancel => Answer::No,
             Input::Skip
             | Input::Hide
+            | Input::Auto
+            | Input::Voice
             | Input::Press { .. }
             | Input::Menu
             | Input::PagePrev

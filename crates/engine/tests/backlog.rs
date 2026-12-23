@@ -829,7 +829,11 @@ fn a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_ba
     }
     assert_eq!(entries(&engine).len(), 1, "the confirm turned no page");
 
-    for back in [engine::Input::Hide, engine::Input::Cancel] {
+    for back in [
+        engine::Input::Hide,
+        engine::Input::Cancel,
+        engine::Input::Menu,
+    ] {
         assert_eq!(input(&mut engine, engine::Input::Hide), check);
         assert_eq!(input(&mut engine, back), check, "{back:?} brings it back");
         assert!(shown(&engine));
@@ -840,4 +844,135 @@ fn a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_ba
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
     }
     assert_eq!(entries(&engine).len(), 2, "the next confirm turns the page");
+}
+
+/// The Vita's pad at a page wait follows research/controls.md's table: Circle stops auto, else hides the window; Start
+/// turns auto on; Left opens the menu, L the backlog, Right starts skip and Down turns the page. Without the Vita's
+/// map Cancel opens the menu, as Escape does on the PC, and Left does nothing.
+#[test]
+fn the_vita_pad_at_a_page_wait_follows_the_controls_table() {
+    use engine::Input;
+    let exec = exec(3);
+    let vita = || {
+        let mut engine = at_second_wait(&exec);
+        engine.pad = engine::Pad::Vita;
+        engine
+    };
+    let check = [engine::Audio::System(engine::SystemSe::Check)];
+
+    let mut engine = vita();
+    assert_eq!(input(&mut engine, Input::Cancel), check);
+    assert!(
+        !engine.message_window.shown() && engine.menu.is_none(),
+        "Circle hides"
+    );
+
+    let mut engine = vita();
+    input(&mut engine, Input::Auto);
+    assert!(engine.auto.on, "Start turns auto on");
+    input(&mut engine, Input::Cancel);
+    assert!(
+        !engine.auto.on && engine.message_window.shown(),
+        "Circle stops auto first"
+    );
+    input(&mut engine, Input::Auto);
+    input(&mut engine, Input::Auto);
+    assert!(!engine.auto.on, "Start turns auto off");
+
+    let mut engine = vita();
+    input(&mut engine, Input::Left);
+    assert!(engine.menu.is_some(), "Left opens the menu");
+
+    let mut engine = vita();
+    input(&mut engine, Input::PagePrev);
+    assert!(engine.backlog_wanted().is_some(), "L opens the backlog");
+
+    let mut engine = vita();
+    input(&mut engine, Input::Right);
+    assert!(engine.skip.on, "Right starts skip");
+    input(&mut engine, Input::Right);
+    assert!(!engine.skip.on, "and stops it");
+
+    let mut engine = vita();
+    input(&mut engine, Input::Forward);
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(entries(&engine).len(), 2, "Down turns the page");
+
+    let mut engine = at_second_wait(&exec);
+    input(&mut engine, Input::Left);
+    assert!(engine.menu.is_none(), "the PC's Left opens nothing");
+    input(&mut engine, Input::Cancel);
+    assert!(engine.menu.is_some(), "the PC's Escape opens the menu");
+}
+
+/// The Vita's front-panel gestures at a page wait (research/controls.md): flicks left, right, up and down give auto,
+/// skip, the backlog and the menu; a touch held a second turns auto on and its lift does nothing more; a short move is
+/// still a tap that turns the page.
+#[test]
+fn the_vita_gestures_at_a_page_wait_flick_hold_and_still_tap() {
+    use engine::Input;
+    let exec = exec(3);
+    let vita = || {
+        let mut engine = at_second_wait(&exec);
+        engine.pad = engine::Pad::Vita;
+        engine
+    };
+    let touch = |engine: &mut Engine<'_>, to: (f32, f32)| {
+        input(engine, Input::Press { x: 400.0, y: 300.0 });
+        input(engine, Input::Hover { x: to.0, y: to.1 });
+        input(engine, Input::Tap { x: to.0, y: to.1 });
+    };
+
+    let mut engine = vita();
+    touch(&mut engine, (380.0, 305.0));
+    assert!(engine.auto.on, "a flick left is auto");
+
+    let mut engine = vita();
+    touch(&mut engine, (420.0, 290.0));
+    assert!(engine.skip.on, "a flick right is skip");
+
+    let mut engine = vita();
+    touch(&mut engine, (405.0, 280.0));
+    assert!(
+        engine.backlog_wanted().is_some(),
+        "a flick up is the backlog"
+    );
+
+    let mut engine = vita();
+    touch(&mut engine, (395.0, 320.0));
+    assert!(engine.menu.is_some(), "a flick down is the menu");
+
+    let mut engine = vita();
+    input(&mut engine, Input::Press { x: 400.0, y: 300.0 });
+    for _ in 0..31 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert!(engine.auto.on, "a held touch is auto");
+    let pages = entries(&engine).len();
+    input(&mut engine, Input::Tap { x: 400.0, y: 300.0 });
+    assert!(
+        engine.auto.on && entries(&engine).len() == pages,
+        "and its lift does nothing more"
+    );
+
+    let mut engine = vita();
+    touch(&mut engine, (410.0, 305.0));
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(entries(&engine).len(), 2, "a short move taps");
+}
+
+/// R turns a screen's page: it starts no skip that would run once the screen closes.
+#[test]
+fn the_skip_button_in_a_screen_starts_no_skip() {
+    let exec = exec(13);
+    let (mut engine, mut pictures) = twelve_open(&exec);
+    engine.skip.held = true;
+    step(&mut engine, &mut pictures, 2);
+    engine.skip.held = false;
+    step(&mut engine, &mut pictures, 2);
+    assert!(!engine.skip.on);
 }

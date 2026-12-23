@@ -391,7 +391,12 @@ impl ExtraScreen {
                 .focus()
                 .and_then(|key| self.ids.get(key).cloned()),
             Input::Cancel => return (Some(SystemSe::Cancel), Some(Command::Close)),
-            Input::Skip | Input::Hide | Input::Press { .. } | Input::Menu => None,
+            Input::Skip
+            | Input::Hide
+            | Input::Auto
+            | Input::Voice
+            | Input::Press { .. }
+            | Input::Menu => None,
         };
         let Some(id) = id else {
             return (None, None);

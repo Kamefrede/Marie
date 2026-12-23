@@ -156,7 +156,6 @@ fn skip_runs_a_cg_at_once_and_the_next_frame_shows_the_picture_alone() {
     let exec = exec_with("<cg src='pic' mask='m' time='1000ms'>");
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     engine.skip.held = true;
-    engine.skip.on = true;
     let mut tags = Tags::default();
 
     engine.step(&mut tags, &mut Fixed).unwrap();
@@ -177,7 +176,6 @@ fn skip_passes_a_plain_cg_within_its_frame_once_its_picture_loads() {
     let exec = exec_with("<cg src='pic' time='1000ms'>");
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     engine.skip.held = true;
-    engine.skip.on = true;
     let mut tags = Tags::default();
     engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(
@@ -188,7 +186,6 @@ fn skip_passes_a_plain_cg_within_its_frame_once_its_picture_loads() {
 
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     engine.skip.held = true;
-    engine.skip.on = true;
     let mut tags = Tags::default();
     let mut slow = Slow { polls: 0, ready: 2 };
     engine.step(&mut tags, &mut slow).unwrap();

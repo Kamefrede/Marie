@@ -2,11 +2,12 @@
 
 use vitasdk_sys::{
     SCE_CTRL_CIRCLE, SCE_CTRL_CROSS, SCE_CTRL_DOWN, SCE_CTRL_LEFT, SCE_CTRL_LTRIGGER,
-    SCE_CTRL_MODE_DIGITAL, SCE_CTRL_RIGHT, SCE_CTRL_RTRIGGER, SCE_CTRL_SQUARE, SCE_CTRL_TRIANGLE,
-    SCE_CTRL_UP, SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE, SCE_SYSTEM_PARAM_ID_ENTER_BUTTON,
-    SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START, SceAppUtilBootParam, SceAppUtilInitParam,
-    SceCtrlData, SceTouchData, sceAppUtilInit, sceAppUtilSystemParamGetInt,
-    sceCtrlPeekBufferPositive, sceCtrlSetSamplingMode, sceTouchPeek, sceTouchSetSamplingState,
+    SCE_CTRL_MODE_DIGITAL, SCE_CTRL_RIGHT, SCE_CTRL_RTRIGGER, SCE_CTRL_SELECT, SCE_CTRL_SQUARE,
+    SCE_CTRL_START, SCE_CTRL_TRIANGLE, SCE_CTRL_UP, SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE,
+    SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START,
+    SceAppUtilBootParam, SceAppUtilInitParam, SceCtrlData, SceTouchData, sceAppUtilInit,
+    sceAppUtilSystemParamGetInt, sceCtrlPeekBufferPositive, sceCtrlSetSamplingMode, sceTouchPeek,
+    sceTouchSetSamplingState,
 };
 
 use crate::{Error, check};
@@ -31,6 +32,8 @@ impl Buttons {
     pub const R: Self = Self(SCE_CTRL_RTRIGGER);
     /// The L shoulder button.
     pub const L: Self = Self(SCE_CTRL_LTRIGGER);
+    pub const START: Self = Self(SCE_CTRL_START);
+    pub const SELECT: Self = Self(SCE_CTRL_SELECT);
 
     /// Whether every button of `buttons` is in this set.
     #[must_use]
@@ -45,11 +48,12 @@ impl Buttons {
     }
 }
 
-/// One sample: the held buttons and the first finger on the front panel, in display pixels.
+/// One sample: the held buttons, the first finger on the front panel, in display pixels, and how many fingers are on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sample {
     pub buttons: Buttons,
     pub touch: Option<[f32; 2]>,
+    pub fingers: u32,
 }
 
 /// The pad and the front touch panel, sampling.
@@ -89,6 +93,7 @@ impl Controls {
         check("sceTouchPeek", unsafe {
             sceTouchPeek(SCE_TOUCH_PORT_FRONT, &raw mut touch, 1)
         })?;
+        let fingers = touch.reportNum;
         let touch = (touch.reportNum > 0).then(|| {
             let report = touch.report[0];
             [
@@ -99,6 +104,7 @@ impl Controls {
         Ok(Sample {
             buttons: Buttons(pad.buttons),
             touch,
+            fingers,
         })
     }
 }

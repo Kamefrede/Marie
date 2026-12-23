@@ -160,6 +160,8 @@ impl Menu {
             Input::Confirm => self.buttons.focus(),
             Input::Skip
             | Input::Hide
+            | Input::Auto
+            | Input::Voice
             | Input::Press { .. }
             | Input::Cancel
             | Input::Menu

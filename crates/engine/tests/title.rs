@@ -2226,3 +2226,19 @@ fn config_opens_over_the_title_and_its_close_gives_the_title_config_focused() {
         Some(title::Button::Config)
     );
 }
+
+/// A finger held on the title is no reader's gesture: auto stays off for the story.
+#[test]
+fn a_touch_held_on_the_title_turns_no_auto_on() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.pad = engine::Pad::Vita;
+    until_ready(&mut engine, &mut Title);
+    engine
+        .input(Input::Press { x: 5.0, y: 5.0 }, &mut Ignore)
+        .unwrap();
+    for _ in 0..40 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(!engine.auto.on);
+}

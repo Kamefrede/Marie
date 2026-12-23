@@ -1601,6 +1601,8 @@ mod vita {
         started: std::time::Instant,
         /// Whether the system confirms on Circle, as a Japanese Vita does: Cross and Circle swap.
         circle_confirms: bool,
+        /// The most fingers on the front panel since the touch went down.
+        fingers: u32,
     }
 
     impl Player {
@@ -1633,6 +1635,7 @@ mod vita {
                 repeat: crate::repeat::Repeat::default(),
                 started: std::time::Instant::now(),
                 circle_confirms,
+                fingers: 0,
             })
         }
 
@@ -1676,6 +1679,12 @@ mod vita {
             if pressed.has(Buttons::SQUARE) {
                 inputs.push(Input::Hide);
             }
+            if pressed.has(Buttons::START) {
+                inputs.push(Input::Auto);
+            }
+            if pressed.has(Buttons::SELECT) {
+                inputs.push(Input::Voice);
+            }
             if pressed.has(Buttons::UP) {
                 inputs.push(Input::Back);
             }
@@ -1702,7 +1711,8 @@ mod vita {
                 _ => {}
             }
             // R is the Vita's skip button (research/controls.md), standing in for the PC's Shift+Ctrl.
-            // L and R also turn a paged screen's page; each screen takes only the inputs it knows.
+            // L and R also turn a paged screen's page, and L opens the backlog at a page wait; each screen takes only
+            // the inputs it knows.
             if pressed.has(Buttons::R) {
                 inputs.push(Input::Skip);
                 inputs.push(Input::PageNext);
@@ -1710,7 +1720,17 @@ mod vita {
             if pressed.has(Buttons::L) {
                 inputs.push(Input::PagePrev);
             }
+            self.fingers = if now.touch.is_some() {
+                self.fingers.max(now.fingers)
+            } else {
+                self.fingers
+            };
             match (self.last.touch, now.touch) {
+                // A three-finger tap hides the window (research/controls.md).
+                (Some(_), None) if self.fingers >= 3 => {
+                    inputs.push(Input::Hide);
+                    inputs.push(Input::Hover { x: -1.0, y: -1.0 });
+                }
                 (None, Some([x, y])) => {
                     inputs.push(Input::Hover { x, y });
                     inputs.push(Input::Press { x, y });
@@ -1723,6 +1743,9 @@ mod vita {
                     inputs.push(Input::Hover { x: -1.0, y: -1.0 });
                 }
                 _ => {}
+            }
+            if now.touch.is_none() {
+                self.fingers = 0;
             }
             self.last = now;
             inputs
@@ -1992,6 +2015,7 @@ mod vita {
         loader: &mut Loader,
     ) -> Result<Engine<'a>, String> {
         let mut engine = Engine::new(exec, Vec::new(), white)?;
+        engine.pad = engine::Pad::Vita;
         match read(&loader.vfs, engine::translation::PATH) {
             Ok(table) => engine.run.translation = table,
             Err(error) => engine.run.missing.push((0, error)),

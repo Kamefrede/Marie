@@ -58,19 +58,33 @@ impl Default for MessageWindow {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Fade {
     start: Micros,
     /// [`FADE`], or 0 for a show or hide under skip.
     length: Micros,
     from: f32,
     shown: bool,
+    /// The curve: [`out_sine`], or [`in_sine`] for the player's hide.
+    ease: fn(f32) -> f32,
+}
+
+impl Default for Fade {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            length: 0,
+            from: 0.0,
+            shown: false,
+            ease: out_sine,
+        }
+    }
 }
 
 impl Fade {
-    /// The alpha at engine time `time` along `ease`, which maps the fade's progress to its share of the change; `from`
+    /// The alpha at engine time `time` along its curve, which maps the fade's progress to its share of the change; `from`
     /// until the fade starts.
-    fn alpha(&self, time: Micros, ease: fn(f32) -> f32) -> f32 {
+    fn alpha(&self, time: Micros) -> f32 {
         let to = if self.shown { 1.0 } else { 0.0 };
         if time >= self.start + self.length {
             return to;
@@ -81,7 +95,7 @@ impl Fade {
         )]
         let progress = time.saturating_sub(self.start) as f32 / self.length as f32;
         (to - self.from)
-            .mul_add(ease(progress), self.from)
+            .mul_add((self.ease)(progress), self.from)
             .clamp(0.0, 1.0)
     }
 }
@@ -89,6 +103,11 @@ impl Fade {
 /// easeOutSine (`0x640080`), the window's curve.
 fn out_sine(progress: f32) -> f32 {
     (progress * std::f32::consts::FRAC_PI_2).sin()
+}
+
+/// easeInSine (`0x63f280`: `b + c - c cos(t/d pi/2)`), the curve of the player's hide (reader-1 `hide1`'s tween).
+fn in_sine(progress: f32) -> f32 {
+    1.0 - (progress * std::f32::consts::FRAC_PI_2).cos()
 }
 
 /// easeOutExpo (`0x63f860`) in Caurina's form, `1.001 (1 - 2^(-10 t/d))`: the 1.001 overshoots just before the end,
@@ -111,10 +130,17 @@ impl MessageWindow {
         self.fade = Fade {
             start: time,
             length,
-            from: self.fade.alpha(time, out_sine),
+            from: self.fade.alpha(time),
             shown,
+            ease: out_sine,
         };
         time + length
+    }
+
+    /// The player's hide at a page wait: [`MessageWindow::show`]'s hide on easeInSine, as the PC's `0x3ec` runs it.
+    pub fn hide_for_player(&mut self, time: Micros) {
+        self.show(false, time, false);
+        self.fade.ease = in_sine;
     }
 
     /// The frame art's alpha, before [`OPACITY`], drawn when the two tween passes before ran at `prev` and `prevprev`:
@@ -124,8 +150,8 @@ impl MessageWindow {
     /// values `v`). The fade so starts slower than its easeOutSine. The PC's pass is one of its frames, so the lag is
     /// frames of whatever engine runs.
     fn art_alpha(&self, prev: Micros, prevprev: Micros) -> f32 {
-        let late = self.fade.alpha(prevprev, out_sine);
-        self.fade.alpha(prev, out_sine) * late * late
+        let late = self.fade.alpha(prevprev);
+        self.fade.alpha(prev) * late * late
     }
 
     /// The page text's alpha drawn when the two tween passes before ran at `prev` and `prevprev`: the text window's
@@ -133,7 +159,7 @@ impl MessageWindow {
     /// draws at `v[n-2] v[n-1]`).
     #[must_use]
     pub fn text_alpha(&self, prev: Micros, prevprev: Micros) -> f32 {
-        self.fade.alpha(prevprev, out_sine) * self.fade.alpha(prev, out_sine)
+        self.fade.alpha(prevprev) * self.fade.alpha(prev)
     }
 
     /// The frame art [`Self::draw`] last drew, faded for a draw list record between frames whose two passes before ran
@@ -450,18 +476,34 @@ mod tests {
         assert_eq!(missing, Vec::<(u64, String)>::new());
     }
 
+    /// The player's hide runs easeInSine (`0x63f280`), slow then fast; the show after it easeOutSine again.
+    #[test]
+    fn the_players_hide_fades_on_an_in_sine_and_its_show_on_an_out_sine() {
+        let mut window = MessageWindow::default();
+        window.show(true, 0, true);
+        window.hide_for_player(1_000_000);
+        let half = window.fade.alpha(1_150_000);
+        assert!(
+            (half - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3,
+            "1 - (1 - cos(pi/4)): {half}"
+        );
+        let early = window.fade.alpha(1_090_000);
+        assert!(early > 0.88, "slow at first: {early}");
+        window.show(true, 2_000_000, false);
+        let shown = window.fade.alpha(2_090_000);
+        assert!(shown > 0.45, "fast at first: {shown}");
+    }
+
     #[test]
     fn show_and_hide_fade_over_300_ms_on_an_out_sine() {
         let mut window = MessageWindow::default();
         assert!(
-            (window.fade.alpha(0, super::out_sine)).abs() < f32::EPSILON,
+            (window.fade.alpha(0)).abs() < f32::EPSILON,
             "hidden before any segment"
         );
 
         window.show(true, 1_000_000, false);
-        let alpha = |window: &MessageWindow, ms: u64| {
-            window.fade.alpha(1_000_000 + ms * 1000, super::out_sine)
-        };
+        let alpha = |window: &MessageWindow, ms: u64| window.fade.alpha(1_000_000 + ms * 1000);
         assert!(alpha(&window, 0).abs() < 1e-6);
         assert!((alpha(&window, 150) - 0.707).abs() < 1e-3, "sin(pi/4)");
         assert!((alpha(&window, 300) - 1.0).abs() < 1e-6);

@@ -167,8 +167,15 @@ Quick save and quick load stay on the menu's `qsave_btn` and `qload_btn`. Front 
   Ours (`Input::Hide`, Square on the Vita, `hide` in an inputs file): hides at a page wait only (`at_page_wait`:
   no reveal, choice, movie, script lock or title), `check` both ways over the window's 300 ms easeOutSine; hidden,
   a hide, confirm, tap or cancel brings it back and does nothing more, every other input does nothing
-  (`a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_back`). The PC's hide curve
-  `0x63f280` is not ours yet: ours hides on the same easeOutSine.
+  (`a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_back`).
+- **Hide, third PC run** (reader-3 `hide3`, `scripts/plan-hide3.txt`, the same place, 1.5 s apart). Hidden by Space,
+  a right click plays `check.ogg` and the window comes back on the 300 ms easeOutSine (`b` 1, `c` -1), and no menu
+  opens. Hidden again, Up plays and logs nothing. Two clicks 53 ms apart at the page wait: the first turned the page,
+  the second came before the next `_ms_message`, and that message's first reveal record was its last (index 114 of
+  115): the PC queues the second click and shows the next segment whole (row 38). The hide curve `0x63f280` is
+  `b + c - c cos(t/d pi/2)`, easeInSine (`0x6a1810` is cos: easeOutSine `0x640080` calls `0x6a19d0`, sin). Ours
+  hides on it and shows on easeOutSine; a right click (`Input::Menu`) brings the window back. Still unread: the
+  wheel, a hide while auto runs or a voice sounds, and what hides with the window.
 - **The PC's pad repeat** (reader-1, static read of `malie_fabula.exe`). The pad poller `0x4ff890` walks a 6-entry
   table at `0x7ae1c8` (12 bytes each: button, key, held flag). reader-2 read it: buttons 0 to 5 post `VK_UP`,
   `VK_LEFT`, `VK_RIGHT`, `VK_DOWN`, `VK_RETURN` and `VK_ESCAPE`. The test `0x4e86a0` reads the DirectInput

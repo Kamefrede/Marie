@@ -735,11 +735,15 @@ pub enum Input {
     PageNext,
     /// Hides the window at a page wait, or brings it back: Space and `H` on the PC (`0x3ec`), Square on the Vita.
     Hide,
+    /// Turns auto on, and the page with it, or off: `A` on the PC (`0x41b`), Start on the Vita.
+    Auto,
+    /// Replays the page's voice, as the menu's Voice button: `V` on the PC (`0x41a`), Select on the Vita.
+    Voice,
 }
 
 impl Input {
     /// A scripted input line, `<frame> <input>`: `confirm`, `cancel`, `back`, `forward`, `left`, `right`, `skip`, `menu`,
-    /// `pageprev`, `pagenext`, `hover <x> <y>`, `press <x> <y>` or `tap <x> <y>` in display pixels.
+    /// `pageprev`, `pagenext`, `hide`, `auto`, `voice`, `hover <x> <y>`, `press <x> <y>` or `tap <x> <y>` in display pixels.
     #[must_use]
     pub fn parse_line(line: &str) -> Option<(u64, Self)> {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -754,6 +758,8 @@ impl Input {
             ["skip"] => Self::Skip,
             ["menu"] => Self::Menu,
             ["hide"] => Self::Hide,
+            ["auto"] => Self::Auto,
+            ["voice"] => Self::Voice,
             ["pageprev"] => Self::PagePrev,
             ["pagenext"] => Self::PageNext,
             ["hover", x, y] => {
@@ -915,6 +921,10 @@ pub struct Engine<'a> {
     backlog_opening: backlog_screen::Opening,
     /// The reader hid the window at a page wait ([`Input::Hide`]): the next hide, click or confirm brings it back.
     reader_hidden: bool,
+    /// Which pad map the reader follows, set by the platform.
+    pub pad: Pad,
+    /// The touch down at the reader under [`Pad::Vita`], for its gestures.
+    touch_down: Option<Touch>,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1111,16 +1121,49 @@ pub struct Auto {
     page_wait_voice: Option<bool>,
 }
 
+/// The reader's pad map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pad {
+    /// The PC's keys: Escape opens the menu, and the arrows do nothing at a page wait.
+    #[default]
+    Pc,
+    /// The Vita's (research/controls.md's table): Cancel stops skip or auto, else hides the window; L opens the
+    /// backlog, Left the menu; Right toggles skip and Down turns the page.
+    Vita,
+}
+
+/// A touch down at the reader.
+#[derive(Clone, Copy, Debug)]
+enum Touch {
+    /// Where and when it went down.
+    Down(f32, f32, Micros),
+    /// A hold used it: its lift does nothing.
+    Held,
+}
+
+/// A flick's least travel along its main axis: 20 backbuffer pixels on the Android build, 15 of the Vita's display
+/// (research/controls.md, `0x7586c`).
+const FLICK: f32 = 15.0;
+
+/// A touch held this long at the reader toggles auto (research/controls.md: timer id 100, about 1 s).
+const TOUCH_HOLD: Micros = 1_000_000;
+
+/// Ours: a skip button held this long skips only while held; a shorter press leaves the skip on.
+const SKIP_HOLD: Micros = 500_000;
+
 /// Skip over read text: each read segment shows whole at once and turns, until the first unread one, a choice or a
 /// press (research/screens.md, "Skip over read pages").
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Skip {
     /// Whether the skip button is down (R on the Vita, Ctrl on the desktop), set by the platform before each
-    /// [`Engine::step`]. A press starts the skip; the PC's skip stops at the first unread segment although Ctrl is
-    /// still held, and so does this one until the button is pressed again.
+    /// [`Engine::step`]. A press turns the skip on or off (research/controls.md: R toggles skip), and the release of a
+    /// press held [`SKIP_HOLD`] or longer turns it off. The PC's skip stops at the first unread segment although Ctrl
+    /// is still held, and so does this one until the button is pressed again.
     pub held: bool,
     /// [`Skip::held`] at the last step.
     was_held: bool,
+    /// When the skip button last went down.
+    pressed_at: Micros,
     /// Whether the skip runs.
     pub on: bool,
     /// When normal skip's next page turn is due.
@@ -1482,6 +1525,8 @@ impl<'a> Engine<'a> {
             backlog_screen: None,
             backlog_opening: backlog_screen::Opening::First,
             reader_hidden: false,
+            pad: Pad::Pc,
+            touch_down: None,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -1831,6 +1876,12 @@ impl<'a> Engine<'a> {
     /// # Errors
     /// When a pressed button's label does not exist.
     pub fn input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
+        // A lift ends the touch's gestures wherever it goes: a screen's tap or a three-finger hide.
+        let touch = if matches!(input, Input::Tap { .. } | Input::Hide) {
+            self.touch_down.take()
+        } else {
+            None
+        };
         let loading = matches!(self.quick, Some(Quick::Load(..)));
         if self.dialog_sweep.is_some() || self.quitting.is_some() || loading {
             return Ok(());
@@ -1867,20 +1918,40 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        self.reader_input(input, touch, sink)
+    }
+
+    /// The reader's input, at a page wait, a choice, a movie or the title.
+    fn reader_input(
+        &mut self,
+        input: Input,
+        touch: Option<Touch>,
+        sink: &mut impl Sink,
+    ) -> Result<(), String> {
+        let input = if self.pad == Pad::Vita && !self.in_a_screen() {
+            match self.gesture(input, touch) {
+                Some(input) => input,
+                None => return Ok(()),
+            }
+        } else {
+            input
+        };
         if self.reader_hidden {
             self.unhide(input, sink);
             return Ok(());
         }
-        if input == Input::Hide {
+        let cancel_hides =
+            self.pad == Pad::Vita && input == Input::Cancel && !self.skip.on && !self.auto.on;
+        if input == Input::Hide || cancel_hides {
             if self.at_page_wait() {
                 self.reader_hidden = true;
-                self.message_window
-                    .show(false, frame_time(self.frame), false);
+                self.message_window.hide_for_player(frame_time(self.frame));
                 self.play(Audio::System(SystemSe::Check), sink);
             }
             return Ok(());
         }
-        if self.skip.on && !matches!(input, Input::Hover { .. }) {
+        // The skip button's own press is [`Skip::held`]'s edge, which turns the skip off in the step.
+        if self.skip.on && !matches!(input, Input::Hover { .. } | Input::Skip) {
             self.skip.on = false;
             // Escape leaves skip with sound 6, as it leaves auto (`0x53c5f0`); another press is assumed silent.
             if input == Input::Cancel {
@@ -1894,11 +1965,35 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         // Ours: the PC has no key for it; the Vita's pad opens it with Up at a page wait, silent as the menu's button.
-        if input == Input::Back && self.at_page_wait() {
+        let opens_backlog =
+            input == Input::Back || (input == Input::PagePrev && self.pad == Pad::Vita);
+        if opens_backlog && self.at_page_wait() {
             self.backlog_screen = Some(backlog_screen::Open::Wanted);
             return Ok(());
         }
-        if matches!(input, Input::Menu | Input::Cancel) {
+        if input == Input::Auto {
+            self.auto.on = !self.auto.on;
+            if self.auto.on {
+                self.advance();
+            }
+            return Ok(());
+        }
+        if input == Input::Voice {
+            if let Some(name) = self.voice_slot.clone() {
+                self.play(
+                    Audio::Voice {
+                        name,
+                        volumes: None,
+                    },
+                    sink,
+                );
+            }
+            return Ok(());
+        }
+        let opens_menu = input == Input::Menu
+            || (input == Input::Cancel && self.pad == Pad::Pc)
+            || (input == Input::Left && self.pad == Pad::Vita);
+        if opens_menu {
             if self.at_page_wait() {
                 self.play(Audio::System(SystemSe::Check), sink);
                 self.menu = Some(Menu::default());
@@ -1913,7 +2008,12 @@ impl<'a> Engine<'a> {
             self.skip_movie();
             return Ok(());
         }
-        let advances = matches!(input, Input::Confirm | Input::Tap { .. });
+        if input == Input::Right && self.pad == Pad::Vita && self.title.is_none() {
+            self.skip.on = true;
+            return Ok(());
+        }
+        let advances = matches!(input, Input::Confirm | Input::Tap { .. })
+            || (input == Input::Forward && self.pad == Pad::Vita);
         if advances && self.title.is_none() {
             self.advance();
             return Ok(());
@@ -1923,13 +2023,68 @@ impl<'a> Engine<'a> {
 
     /// Extra's input: a tab's change fades the new page in, and its close sweeps back to the title, Extra focused,
     /// with the title's track again.
+    /// The Vita's front-panel gestures at the reader (research/controls.md): a touch that ends a flick away is auto,
+    /// skip, the backlog or the menu for left, right, up or down, by its main axis; a touch a hold used is eaten.
+    /// Every other input passes as it is. `touch` is the touch a lift ends.
+    fn gesture(&mut self, input: Input, touch: Option<Touch>) -> Option<Input> {
+        match input {
+            Input::Press { x, y } => {
+                self.touch_down = Some(Touch::Down(x, y, frame_time(self.frame)));
+                Some(input)
+            }
+            Input::Tap { x, y } => {
+                let (down_x, down_y) = match touch {
+                    Some(Touch::Down(down_x, down_y, _)) => (down_x, down_y),
+                    Some(Touch::Held) => return None,
+                    None => return Some(input),
+                };
+                let (across, down) = (x - down_x, y - down_y);
+                if across.abs().max(down.abs()) < FLICK {
+                    return Some(input);
+                }
+                Some(if across.abs() >= down.abs() {
+                    if across < 0.0 {
+                        Input::Auto
+                    } else {
+                        Input::Right
+                    }
+                } else if down < 0.0 {
+                    Input::Back
+                } else {
+                    Input::Left
+                })
+            }
+            _ => Some(input),
+        }
+    }
+
+    /// A touch held [`TOUCH_HOLD`] at the reader toggles auto, and its lift does nothing more.
+    fn touch_hold(&mut self, time: Micros) {
+        if self.in_a_screen() {
+            self.touch_down = None;
+            return;
+        }
+        let Some(Touch::Down(_, _, at)) = self.touch_down else {
+            return;
+        };
+        if time.saturating_sub(at) < TOUCH_HOLD {
+            return;
+        }
+        self.touch_down = Some(Touch::Held);
+        self.auto.on = !self.auto.on;
+        if self.auto.on {
+            self.advance();
+        }
+    }
+
     /// The window the reader hid comes back on a hide, a click, a confirm or a cancel, with `check` over the window's
     /// 300 ms easeOutSine, and that input does nothing more (reader-1 `hide1`: the page turned only on the next click;
-    /// reader-2 `hide2`: Escape brings it back with `check`, A and Right do nothing while hidden).
+    /// reader-2 `hide2`: Escape brings it back with `check`, A and Right do nothing while hidden; reader-3 `hide3`: a
+    /// right click brings it back with `check` and opens no menu, Up does nothing).
     fn unhide(&mut self, input: Input, sink: &mut impl Sink) {
         if !matches!(
             input,
-            Input::Hide | Input::Confirm | Input::Tap { .. } | Input::Cancel
+            Input::Hide | Input::Confirm | Input::Tap { .. } | Input::Cancel | Input::Menu
         ) {
             return;
         }
@@ -2123,6 +2278,8 @@ impl<'a> Engine<'a> {
             Input::Confirm => Some(title.focus()),
             Input::Skip
             | Input::Hide
+            | Input::Auto
+            | Input::Voice
             | Input::Press { .. }
             | Input::Cancel
             | Input::Menu
@@ -2242,6 +2399,8 @@ impl<'a> Engine<'a> {
             }
             Input::Skip
             | Input::Hide
+            | Input::Auto
+            | Input::Voice
             | Input::Press { .. }
             | Input::Cancel
             | Input::Menu
@@ -2266,6 +2425,7 @@ impl<'a> Engine<'a> {
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
         self.close_menu(time, sink);
+        self.touch_hold(time);
         self.end_test();
         let resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
@@ -2663,17 +2823,17 @@ impl<'a> Engine<'a> {
     /// 10 ms at high (dialog-26 `align.txt`). Assumed, as the PC's skip over them is unread: a movie ends at once.
     fn skip_read(&mut self, time: Micros) {
         let pressed = self.skip.held && !self.skip.was_held;
+        let released = !self.skip.held && self.skip.was_held;
         self.skip.was_held = self.skip.held;
-        if pressed {
-            self.skip.on = true;
+        // A screen's R turns its page, no skip behind it.
+        if pressed && !self.in_a_screen() {
+            self.skip.on = !self.skip.on;
+            self.skip.pressed_at = time;
         }
-        if !self.skip.on
-            || self.menu.is_some()
-            || self.yes_no.is_some()
-            || self.file.is_some()
-            || self.config.is_some()
-            || self.backlog_open()
-        {
+        if released && time.saturating_sub(self.skip.pressed_at) >= SKIP_HOLD {
+            self.skip.on = false;
+        }
+        if !self.skip.on || self.in_a_screen() {
             return;
         }
         if self.choice().is_some() {
@@ -2773,6 +2933,17 @@ impl<'a> Engine<'a> {
         next.or_else(|| self.page.last().copied())
             .zip(self.read_mark())
             .is_some_and(|(message, mark)| message <= mark)
+    }
+
+    /// Whether a screen of its own takes the inputs: the logo, the title or one over the story.
+    const fn in_a_screen(&self) -> bool {
+        self.logo.is_some()
+            || self.title.is_some()
+            || self.menu.is_some()
+            || self.yes_no.is_some()
+            || self.file.is_some()
+            || self.config.is_some()
+            || self.backlog_open()
     }
 
     /// Whether the menu may open: at a page wait whose segment shows whole, with no screen over it and the script's
