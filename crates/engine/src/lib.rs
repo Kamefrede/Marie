@@ -4645,6 +4645,14 @@ impl<'a> Engine<'a> {
     /// Drops the characters' leaving pictures and the `<shake>` whose time ended by `time`, and the `<ef>` whose tail
     /// frames ended.
     fn end_finished(&mut self, time: Micros) {
+        // A character's `OL3D` change clamps p to its end once the skip check `0x5096f0` holds (`0x51eeb0`,
+        // `0x51eef1`): under skip its entrance, change and leave show their end on the frame they start.
+        if self.skip.on {
+            for chara in &mut self.charas {
+                chara.shown.opacity = Tween::constant(1.0);
+            }
+            self.exits.clear();
+        }
         for chara in &mut self.charas {
             if chara.faded(time) {
                 chara.leaving = None;

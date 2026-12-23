@@ -1621,6 +1621,8 @@ fn crossfade_slot(name: &str) -> bool {
 pub struct PageQuads {
     pub pictures: Vec<PagePicture>,
     pub glyphs: Vec<[f64; 4]>,
+    /// The display quads of every other kind, by kind: a page record holds no fill, crossfade or capture quad.
+    pub left_out: BTreeMap<&'static str, usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1656,7 +1658,7 @@ pub fn page_quads(events: Vec<Value>) -> PageQuads {
                     blend: quad.blend.unwrap_or_default(),
                 });
             }
-            _ => {}
+            kind => *page.left_out.entry(kind_name(kind)).or_default() += 1,
         }
     }
     page

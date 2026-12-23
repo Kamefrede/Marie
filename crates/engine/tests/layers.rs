@@ -546,3 +546,29 @@ fn a_cg_over_a_running_character_crossfade_keeps_the_old_expression() {
     }
     assert!(captured_smile, "the cg's capture drew the old expression");
 }
+
+/// Under skip a character's change and leave show their end on the frame they start, as the PC's `OL3D` update clamps
+/// p once the skip check holds (`0x51eef1`): pages-5, `r_1_1_a` 146.3, where the PC drew the new expression at 255
+/// and ours had the crossfade at p 0.09.
+#[test]
+fn skip_ends_a_character_change_and_leave_at_once() {
+    let exec_change = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='c' tm='0'>",
+        "<char na='a' dr='' ex='frown' pl='' tm='100'>",
+    ]);
+    let mut engine = Engine::new(&exec_change, Vec::new(), WHITE).unwrap();
+    engine.skip.on = true;
+    let changed = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(changed.passes.len(), 1, "no crossfade slot");
+    assert_eq!(textures(&changed), [(FROWN, 10.0, 1.0)]);
+
+    let exec_leave = exec(&[
+        "<char na='a' dr='d' ex='smile' pl='c' tm='0'>",
+        "<charclear>",
+    ]);
+    let mut engine = Engine::new(&exec_leave, Vec::new(), WHITE).unwrap();
+    engine.skip.on = true;
+    let cleared = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(cleared.passes.len(), 1, "no leave slot");
+    assert_eq!(textures(&cleared), []);
+}

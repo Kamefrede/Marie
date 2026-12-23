@@ -80,7 +80,7 @@ fn fold(input: impl BufRead, out: &mut impl std::io::Write) -> Result<u64, Strin
     Ok(written)
 }
 
-/// The record's `pictures`, `glyphs`, `glyph_box` and `glyph_hash`.
+/// The record's `pictures`, `glyphs`, `glyph_box`, `glyph_hash` and `left_out`, the other quads by kind.
 fn record(page: &PageQuads) -> String {
     let pictures: Vec<String> = page
         .pictures
@@ -124,10 +124,16 @@ fn record(page: &PageQuads) -> String {
         || "null".to_owned(),
         |held| format!("[{},{},{},{}]", held[0], held[1], held[2], held[3]),
     );
+    let left_out: Vec<String> = page
+        .left_out
+        .iter()
+        .map(|(kind, count)| format!("\"{kind}\":{count}"))
+        .collect();
     format!(
-        "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{glyph_hash:016x}\"",
+        "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{glyph_hash:016x}\",\"left_out\":{{{}}}",
         pictures.join(","),
-        page.glyphs.len()
+        page.glyphs.len(),
+        left_out.join(",")
     )
 }
 
@@ -144,7 +150,7 @@ mod tests {
     }
 
     /// Two calls on one frame: both records carry its picture and its glyph, the glyph's fill moved back one unit and
-    /// its edge copy folded away, keyed as the desktop keyed them.
+    /// its edge copy folded away, keyed as the desktop keyed them, and count the crossfade's slot quad they leave out.
     #[test]
     fn each_page_key_gets_its_frame_folded() {
         let quad = |order: u32, texture: &str, dest: [f64; 4]| {
@@ -158,11 +164,18 @@ mod tests {
         let input = [
             "{\"ev\":\"page_key\",\"call\":\"_ms_page\",\"page\":1,\"label\":\"x\",\"message\":7,\"segment\":0,\"frame\":5}".to_owned(),
             "{\"ev\":\"page_key\",\"call\":\"_ms_pause\",\"page\":2,\"label\":\"x\",\"message\":7,\"segment\":1,\"frame\":5}".to_owned(),
+            "{\"ev\":\"dl_quad\",\"frame\":5,\"order\":0,\"target\":\"capture:3\",\"dest\":[500,0,900,720],\
+             \"corners\":[[500,0],[500,720],[900,0],[900,720]],\"src\":[0,0,1,1],\"texture\":\"dzi:data/old.dzi#0/cut-0_0\",\
+             \"fill\":\"0xe7ffffff\",\"blend\":[1,2,2,1],\"program\":\"texture\"}".to_owned(),
+            "{\"ev\":\"dl_quad\",\"frame\":5,\"order\":1,\"target\":\"capture:3\",\"dest\":[500,0,900,720],\
+             \"corners\":[[500,0],[500,720],[900,0],[900,720]],\"src\":[0,0,1,1],\"texture\":\"dzi:data/new.dzi#0/cut-0_0\",\
+             \"fill\":\"0x18ffffff\",\"blend\":[1,2,2,1],\"program\":\"texture\"}".to_owned(),
             "{\"ev\":\"dl_clear\",\"frame\":5,\"target\":\"display\",\"color\":\"0xff000000\",\"rect\":null}".to_owned(),
             quad(0, "png:data/a.png@inv 10", [0.0, 0.0, 1280.0, 720.0]),
             quad(1, "glyph:65", [100.0, 200.0, 120.0, 230.0]),
             quad(2, "glyph:65", [101.0, 201.0, 121.0, 231.0]),
-            "{\"ev\":\"dl_frame\",\"frame\":5,\"ms\":166.666,\"quads\":3,\"passes\":1}".to_owned(),
+            quad(3, "capture:3", [500.0, 0.0, 900.0, 720.0]),
+            "{\"ev\":\"dl_frame\",\"frame\":5,\"ms\":166.666,\"quads\":4,\"passes\":1}".to_owned(),
         ]
         .join("\n");
         let mut out = Vec::new();
@@ -191,6 +204,10 @@ mod tests {
             );
             assert_eq!(record["glyphs"], 1);
             assert_eq!(record["glyph_box"], serde_json::json!([100, 200, 120, 230]));
+            assert_eq!(
+                record["left_out"],
+                serde_json::json!({"clear": 1, "crossfade": 1})
+            );
         }
     }
 }
