@@ -6035,6 +6035,13 @@ impl<'a> Engine<'a> {
                 // An input held as the story ended is not New Game's.
                 self.held_input = None;
                 extra::mark(&mut self.run.system, &self.run.gallery, extra::TITLE_MOVIE);
+                if self.flag("g_pro") {
+                    extra::mark(
+                        &mut self.run.system,
+                        &self.run.gallery,
+                        extra::PROLOGUE_MOVIE,
+                    );
+                }
                 self.title = Some(TitleScreen::new(
                     logo.end,
                     self.flag("g_ex"),

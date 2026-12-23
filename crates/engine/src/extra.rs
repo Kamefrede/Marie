@@ -12,6 +12,9 @@ pub const MUSIC_LIST: &str = "data/extra/music.csv";
 pub const SCENE_LIST: &str = "data/extra/scene.csv";
 /// The movie the title's opening marks (`openDialog("title")` -> `0x571eb0`).
 pub const TITLE_MOVIE: &str = "mv_101";
+/// The second opening, in `data1` but not in `movie.csv`: listed after the CSV's rows and marked at the title once
+/// `g_pro` is set, as the opening beside it (scoreboard A2, the old port's 0e60a001).
+pub const PROLOGUE_MOVIE: &str = "mv_301";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Gallery {
@@ -55,16 +58,19 @@ pub fn scene_open(system: &System, label: &str) -> bool {
 }
 
 impl Gallery {
-    /// The gallery from the text of `cg.csv` and `movie.csv`.
+    /// The gallery from the text of `cg.csv` and `movie.csv`, [`PROLOGUE_MOVIE`] after the movies.
     #[must_use]
     pub fn new(cg_csv: &str, movie_csv: &str) -> Self {
         let cgs = rows(cg_csv)
             .filter_map(|row| row.split_first().map(|(_, variants)| variants.to_vec()))
             .filter(|variants| !variants.is_empty())
             .collect();
-        let movies = rows(movie_csv)
+        let mut movies: Vec<String> = rows(movie_csv)
             .filter_map(|row| row.into_iter().next())
             .collect();
+        if !movies.iter().any(|movie| movie == PROLOGUE_MOVIE) {
+            movies.push(PROLOGUE_MOVIE.to_owned());
+        }
         Self {
             cgs,
             movies,

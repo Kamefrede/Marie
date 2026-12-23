@@ -1286,6 +1286,31 @@ fn the_menus_title_inside_a_replay_and_yes_return_to_the_scene_tab() {
     assert!(engine.logo.is_none(), "restoreScene shows no logo");
 }
 
+/// `mv_301` follows `movie.csv`'s rows in the movie tab and is marked at the title once `g_pro` is set (scoreboard A2);
+/// before, the prologue plays and it stays locked.
+#[test]
+fn the_second_opening_unlocks_at_the_title_once_the_prologue_is_seen() {
+    let exec = exec();
+    for (global, unlocked) in [(None, false), (Some(&PROLOGUE_SEEN[..]), true)] {
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        if let Some(global) = global {
+            engine.load_global(global).unwrap();
+        }
+        engine.run.gallery = engine::extra::Gallery::new("", "mv_101\n");
+        assert_eq!(engine.run.gallery.movies, ["mv_101", "mv_301"]);
+        while engine.frame < LOGO_END_FRAME + 30 {
+            engine.step(&mut Ignore, &mut Title).unwrap();
+        }
+        assert_eq!(
+            engine.title.is_some(),
+            unlocked,
+            "the title opens with g_pro"
+        );
+        let seen = stored_seen(&mut engine);
+        assert_eq!(seen.contains(&"mv_301".to_owned()), unlocked, "{seen:?}");
+    }
+}
+
 fn stored_seen(engine: &mut Engine<'_>) -> Vec<String> {
     let mut store = saves::slot::Memory::default();
     engine.store_system(&mut store).unwrap();
