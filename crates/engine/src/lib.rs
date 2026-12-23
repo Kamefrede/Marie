@@ -35,7 +35,7 @@ use format::screen::{self, Screen};
 use gfx::{CaptureSlot, DrawList, TextureId};
 use menu::Menu;
 use message_window::MessageWindow;
-use natives::{Command, LayerSource, Natives, Wait};
+use natives::{Command, ImageBlock, LayerSource, Natives, Wait};
 use scene::{AREA_HEIGHT, AREA_TOP, Content, Crossfade, Ease, Layer, Mask, Micros, Scene, Tween};
 use title_screen::{Logo, Sweep, TitleScreen};
 use trace::{Event, Sink};
@@ -63,6 +63,8 @@ const TITLE_DIALOG: u32 = 441;
 /// The variable-table class of a global flag, the variables `global.dat` carries.
 const GLOBAL: u32 = 3;
 const OVERLAP_SLOT: CaptureSlot = CaptureSlot(0);
+/// An `<imgblk>` capture's start until its `</imgblk>` runs it: far past any frame, so the capture shows whole.
+const BLOCK_HELD: Micros = Micros::MAX / 4;
 /// Its own slot, as an `<ef>` can still run when a `<cg>` captures the old picture.
 const EFFECT_SLOT: CaptureSlot = CaptureSlot(1);
 /// A `shade`'s second slot: its blur steps ping-pong between the overlap's slot and this one.
@@ -3958,6 +3960,7 @@ impl<'a> Engine<'a> {
                 | Command::MusicStop { .. }
                 | Command::Voice { .. }
                 | Command::Scene { .. }
+                | Command::ImageBlock(_)
                 | Command::Speaker { .. } => {
                     requested -= 1;
                     continue;
@@ -4795,18 +4798,24 @@ impl<'a> Engine<'a> {
         // Skip runs the change at once, as the PC's does: its nine plain and six masked `<cg>`s from New Game to the
         // first choice take 9 PC frames at normal (dialog-26 `align.txt`), and a masked one draws its overlap whole
         // then the new picture alone (script-fixes-33).
-        let (start, duration) = if self.skip.on {
+        // Inside an `<imgblk>` the block's held capture is the transition: the change shows at the block's end.
+        let block = self.in_block();
+        let (start, duration) = if self.skip.on || block {
             (time, 0)
         } else {
             (start, Micros::from(ms) * 1000)
         };
         let captured = frame_time(self.frame);
-        if shade {
-            self.scene
-                .begin_shade(captured, start, duration, OVERLAP_SLOT, SHADE_SLOT);
-        } else {
-            self.scene
-                .begin_overlap(captured, start, duration, OVERLAP_SLOT, mask);
+        match (block, shade) {
+            (true, _) => {}
+            (false, true) => {
+                self.scene
+                    .begin_shade(captured, start, duration, OVERLAP_SLOT, SHADE_SLOT);
+            }
+            (false, false) => {
+                self.scene
+                    .begin_overlap(captured, start, duration, OVERLAP_SLOT, mask);
+            }
         }
         if let Some(layer) = back.flat_mut() {
             layer.start_movie(time);
@@ -4826,6 +4835,54 @@ impl<'a> Engine<'a> {
             end: start + duration,
             src: src.to_owned(),
         });
+        true
+    }
+
+    /// `<imgblk>`: refused until the characters' fades and moves end, then captures the screen and holds it, at full,
+    /// over every change until the block's end.
+    fn open_block(&mut self, time: Micros) -> bool {
+        let charas = self
+            .charas
+            .iter()
+            .flat_map(|chara| [chara.shown.opacity, chara.slide])
+            .map(|tween| tween.start + tween.duration);
+        let exits = self.exits.iter().map(Exit::end);
+        if charas.chain(exits).any(|end| end > time) {
+            return false;
+        }
+        self.scene
+            .begin_overlap(frame_time(self.frame), BLOCK_HELD, 0, OVERLAP_SLOT, None);
+        true
+    }
+
+    /// Whether an `<imgblk>`'s capture is held: inside the block.
+    fn in_block(&self) -> bool {
+        self.scene
+            .overlap
+            .as_ref()
+            .is_some_and(|overlap| overlap.progress.start == BLOCK_HELD)
+    }
+
+    /// `</imgblk>`: the held capture fades out over the block's changes in `ms`, at once under skip as a `<cg>`'s.
+    fn close_block(&mut self, ms: u32, time: Micros, sink: &mut impl Sink) -> bool {
+        if !self.in_block() {
+            return true;
+        }
+        let duration = if self.skip.on {
+            0
+        } else {
+            Micros::from(ms) * 1000
+        };
+        if let Some(overlap) = &mut self.scene.overlap {
+            overlap.progress.start = time;
+            overlap.progress.duration = duration;
+        }
+        self.run.changes.push(Change {
+            frame: self.frame,
+            end: time + duration,
+            src: self.cg_src.clone().unwrap_or_default(),
+        });
+        self.trace_sweep(self.run.changes.len() - 1, sink);
         true
     }
 
@@ -5122,6 +5179,15 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The first held command, with no time of its own inside an `<imgblk>`.
+    fn next_held(&self) -> Option<Command> {
+        let mut command = self.held.front()?.clone();
+        if self.in_block() {
+            command.end_at_once();
+        }
+        Some(command)
+    }
+
     /// Applies the first held command; false while it waits for its pictures or none is held.
     fn apply_one(
         &mut self,
@@ -5132,10 +5198,9 @@ impl<'a> Engine<'a> {
         if time < self.hidden_at {
             return false;
         }
-        let Some(command) = self.held.front() else {
+        let Some(command) = self.next_held() else {
             return false;
         };
-        let command = command.clone();
         let counts = (
             self.run.missing.len(),
             self.run.missing_masks.len(),
@@ -5169,6 +5234,8 @@ impl<'a> Engine<'a> {
                 true
             }
             Command::Scene { .. } => true,
+            Command::ImageBlock(ImageBlock::Open) => self.open_block(time),
+            Command::ImageBlock(ImageBlock::End { ms }) => self.close_block(*ms, time, sink),
             Command::MessageClear => {
                 self.clear_page();
                 true
@@ -5316,6 +5383,7 @@ impl<'a> Engine<'a> {
             | Command::MusicStop { .. }
             | Command::Voice { .. }
             | Command::Scene { .. }
+            | Command::ImageBlock(_)
             | Command::Speaker { .. } => {}
         }
     }

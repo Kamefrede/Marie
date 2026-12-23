@@ -35,8 +35,8 @@ const MESSAGE_EFFECT: u32 = 143;
 const MESSAGE_EFFECT_LOOP: u32 = 182;
 /// The PC's play call (`0x6277d0`) fades what the channel plays over 300 ms as the next file starts.
 const EFFECT_CUT_MS: u32 = 300;
-/// A `<cg>`'s transition time without a `time`: the PC's `<cg>` handler (`0x64c390`) and the overlap's init (`0x5469d0`)
-/// read `time` through `0x64e610` with 1.0 s as its default.
+/// A `<cg>`'s transition time without a `time` or with a blank one: the PC's `<cg>` handler (`0x64c390`) and the
+/// overlap's init (`0x5469d0`) read `time` through `0x64e610` with 1.0 s as its default.
 const CG_DEFAULT_MS: u32 = 1000;
 /// A `<charclear>`'s fade without `tm` or `time`: 0.5 s (`0x65ee0e`), as choice-4's one `<charclear>` faded.
 const CHARCLEAR_DEFAULT_MS: u32 = 500;
@@ -115,6 +115,17 @@ fn align_flags(position: u32) -> Option<u8> {
     FLAGS.get(usize::try_from(position).ok()?).copied()
 }
 
+/// An `<imgblk>` block's edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageBlock {
+    /// `<imgblk>`: once the characters' fades and moves end (the PC's `<layerwait parent='chara'>`), the screen is
+    /// captured and held over every change up to the block's end (`0x64c980` -> `0x64e650`, message `0x464`).
+    Open,
+    /// `</imgblk>`: the held capture fades out over the block's changes in `ms` (`0x51b890`, message `0x465`), and the
+    /// script waits for it.
+    End { ms: u32 },
+}
+
 /// What the VM waits for when a native yields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wait {
@@ -172,6 +183,8 @@ pub enum Command {
     },
     /// `<layer parent='back'>` with a movie source: movie `src` becomes the background and plays once.
     Movie { src: String },
+    /// `<imgblk>` or `</imgblk>`: the changes between show together under one crossfade.
+    ImageBlock(ImageBlock),
     /// `<scene caption>`: the scene `caption` names is passed, for the Extra scene list (`0x64cef0` -> `0x648730`).
     Scene { caption: String },
     /// `<layer>`: story layer `id` takes picture `src` if given, and tweens to the given values over `ms`.
@@ -282,6 +295,21 @@ pub enum Command {
     /// `<ef src=…>`: the screen is captured and effect SVG `src` (`$` in it names the capture) plays over it once.
     /// **Assumed**: the script does not wait for it (the PC's wait is not read).
     Effect { src: String },
+}
+
+impl Command {
+    /// Gives a character's or a layer's change no time of its own, as every one inside an `<imgblk>` has: the PC's reader
+    /// of their `time` (`0x65bac0`, 8 callers) returns 0 while the block's flag is up, and the block's crossfade shows
+    /// them (pictures-3 `diff-b3.txt`: no character's own fade in the PC's block).
+    pub const fn end_at_once(&mut self) {
+        if let Self::Char { ms, .. }
+        | Self::CharClear { ms, .. }
+        | Self::Layer { ms, .. }
+        | Self::LayerClear { ms, .. } = self
+        {
+            *ms = 0;
+        }
+    }
 }
 
 /// The picture a `<layer>` takes. The PC's handler (`0x659db0`) reads `src` first and `char-src` only without one.
@@ -582,27 +610,7 @@ impl<'a> Natives<'a> {
         });
         let attr = |key| tag::attr(&attrs, key);
         match name {
-            "cg" => {
-                let Some(src) = attr("src") else {
-                    self.count(Unknown::Tag("cg without src".to_owned()), sink);
-                    return None;
-                };
-                self.commands.push(Command::Cg {
-                    src: src.to_owned(),
-                    mask: attr("mask")
-                        .filter(|mask| !mask.is_empty())
-                        .map(str::to_owned),
-                    // The `<cg>` time reader (`0x64e610`) goes through the seconds reader `<wait>` uses (`0x655dd0`).
-                    ms: attr("time").map_or(CG_DEFAULT_MS, tag::seconds),
-                    // `0x64e5d0`: a blank value keeps the default, any other but `true` (any case) is false, so the
-                    // script's `false` (69 strings) and `flase` (1) keep the window.
-                    hide: attr("msg-hide").is_none_or(|hide| {
-                        hide.trim().is_empty() || hide.eq_ignore_ascii_case("true")
-                    }),
-                    shade: attr("wipe") == Some("shade"),
-                });
-                return Some(Wait::Transition);
-            }
+            "cg" => return self.cg(&attrs, sink),
             "layerclear" if attr("parent") == Some("chara") => {
                 self.commands.push(Command::CharClear {
                     name: attr("id").map(str::to_owned),
@@ -673,6 +681,14 @@ impl<'a> Natives<'a> {
                 None => self.count(Unknown::Tag("ef without src".to_owned()), sink),
             },
             "layercamera" => self.layer_camera(&attrs, sink),
+            // All 182 blocks carry no attribute: `0x64e650` builds `<effect class='overlap' mask='' time=''>`, whose
+            // blank time keeps the overlap's 1.0 s default (`0x5469d0` -> `0x64e610`, blank test `0x698e70`).
+            "imgblk" => self.commands.push(Command::ImageBlock(ImageBlock::Open)),
+            "/imgblk" => {
+                self.commands
+                    .push(Command::ImageBlock(ImageBlock::End { ms: CG_DEFAULT_MS }));
+                return Some(Wait::Transition);
+            }
             // The PC stores `enable` as bit 0x2 of [0x7bd640] (`0x64c0ac`), but its one getter (`0x65f960`) masks that
             // bit off for all 8 readers: only the save keeps it, and nothing on screen changes (script-fixes-4).
             "novel" => {}
@@ -682,6 +698,31 @@ impl<'a> Natives<'a> {
             _ => self.count(Unknown::Tag(name.to_owned()), sink),
         }
         None
+    }
+
+    /// `<cg>`: a whole-screen change, which the script waits for.
+    fn cg(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) -> Option<Wait> {
+        let attr = |key| tag::attr(attrs, key);
+        let Some(src) = attr("src") else {
+            self.count(Unknown::Tag("cg without src".to_owned()), sink);
+            return None;
+        };
+        self.commands.push(Command::Cg {
+            src: src.to_owned(),
+            mask: attr("mask")
+                .filter(|mask| !mask.is_empty())
+                .map(str::to_owned),
+            // The `<cg>` time reader (`0x64e610`) goes through the seconds reader `<wait>` uses (`0x655dd0`).
+            ms: attr("time")
+                .filter(|time| !time.trim().is_empty())
+                .map_or(CG_DEFAULT_MS, tag::seconds),
+            // `0x64e5d0`: a blank value keeps the default, any other but `true` (any case) is false, so the
+            // script's `false` (69 strings) and `flase` (1) keep the window.
+            hide: attr("msg-hide")
+                .is_none_or(|hide| hide.trim().is_empty() || hide.eq_ignore_ascii_case("true")),
+            shade: attr("wipe") == Some("shade"),
+        });
+        Some(Wait::Transition)
     }
 
     /// `<char>`. Without `pl` the character goes back to its own slot (`0x65c6c0`), or stands where it stands (the

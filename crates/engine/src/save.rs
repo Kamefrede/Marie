@@ -116,7 +116,8 @@ pub fn stand(standing: &mut Vec<Command>, command: &Command) {
         | Command::Voice { .. }
         | Command::Shake { .. }
         | Command::Scene { .. }
-        | Command::Effect { .. } => return,
+        | Command::Effect { .. }
+        | Command::ImageBlock(_) => return,
     };
     standing.push(snapped);
 }

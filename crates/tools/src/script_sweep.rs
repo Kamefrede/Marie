@@ -115,6 +115,10 @@ struct Tally {
     waits: u32,
     /// `<shake>` as taken, `shake amp=.. ms=..` -> label -> count.
     shakes: BTreeMap<String, BTreeMap<String, u64>>,
+    /// What the open `<imgblk>` has held so far: its tags, and `(key wait)`.
+    block: Option<Vec<String>>,
+    /// What a whole `<imgblk>` holds -> label -> count.
+    blocks: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 /// The tags skip's leftovers name (scoreboard row 41), in the order the report gives them.
@@ -132,6 +136,13 @@ const RARE: [&str; 8] = [
 const EARLY_WAITS: u32 = 60;
 
 impl Tally {
+    fn key_wait(&mut self) {
+        self.waits += 1;
+        if let Some(block) = &mut self.block {
+            block.push("(key wait)".to_owned());
+        }
+    }
+
     fn rare(&mut self, kind: usize) {
         if self.waits < EARLY_WAITS {
             self.rare.entry(self.label.clone()).or_default()[kind] += 1;
@@ -195,19 +206,20 @@ impl Sink for Tally {
                     .entry(self.label.clone())
                     .or_default() += 1;
             }
-            // `<imgblk>` is untaken: its attribute sets say what the PC's handler (`0x64e650`) is handed.
-            Event::Tag { name, attrs } if *name == "imgblk" => {
-                let set = attrs
-                    .iter()
-                    .map(|(key, value)| format!("{key}={value}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
+            Event::Tag { name, .. } if *name == "imgblk" => self.block = Some(Vec::new()),
+            Event::Tag { name, .. } if *name == "/imgblk" => {
+                let held = self.block.take().unwrap_or_default().join(" ");
                 *self
-                    .gaps
-                    .entry(("imgblk attributes".to_owned(), set))
+                    .blocks
+                    .entry(held)
                     .or_default()
                     .entry(self.label.clone())
                     .or_default() += 1;
+            }
+            Event::Tag { name, .. } => {
+                if let Some(block) = &mut self.block {
+                    block.push((*name).to_owned());
+                }
             }
             _ => {}
         }
@@ -300,7 +312,7 @@ fn step(
     if let Ok(Stop::Wait(wait)) = &stop {
         clock.wait(wait);
         match wait {
-            Wait::Key => tally.waits += 1,
+            Wait::Key => tally.key_wait(),
             Wait::Layers | Wait::Layer { .. } => tally.rare(0),
             _ => {}
         }
@@ -527,6 +539,7 @@ pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
         &reached_labels,
     );
     report += &render_rare(&all);
+    report += &render_blocks(&all);
     let files = crate::script_assets::Files::new(archives.paths());
     report += &render_motion(&exec, &all, &files, &mut |path| archives.read(path).ok());
     report += &crate::script_assets::render(
@@ -675,6 +688,27 @@ fn render_motion(
     for (label, kinds) in ranked.iter().take(20) {
         let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
         let _ = writeln!(text, "{label}\t{}\t{}", kinds.len(), kinds.join(","));
+    }
+    text
+}
+
+/// What every `<imgblk>` holds, most often first.
+fn render_blocks(all: &Tally) -> String {
+    let mut ranked: Vec<(u64, &String, &BTreeMap<String, u64>)> = all
+        .blocks
+        .iter()
+        .map(|(held, labels)| (labels.values().sum(), held, labels))
+        .collect();
+    ranked.sort_by_key(|&(calls, held, _)| (std::cmp::Reverse(calls), held));
+    let mut text = String::from("\nimgblk contents: calls, labels, first labels, tags held\n");
+    for (calls, held, labels) in ranked {
+        let first: Vec<&str> = labels.keys().take(3).map(String::as_str).collect();
+        let _ = writeln!(
+            text,
+            "{calls}\t{}\t{}\t{held}",
+            labels.len(),
+            first.join(",")
+        );
     }
     text
 }
