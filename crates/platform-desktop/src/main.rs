@@ -15,7 +15,7 @@
 //! with `g_pro` set the title waits for a press instead of playing the prologue. `--shots <frame,...>` writes those frames as `shot-<frame>.ppm`. `--inputs <file>` gives
 //! the player's input, one `<frame> <input>` line each, taken before that frame's step: `confirm`, `back`, `forward`,
 //! `hover <x> <y>` or `tap <x> <y>` in display pixels; `text <words>` answers the comment box's ask for a text as
-//! the Vita's keyboard does, and a bare `text` closes it with none. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` or `_ms_pause` call (with `--at-pages` or `--at-frames`). `--play` runs in play mode: key waits hold until an input
+//! the Vita's keyboard does, and a bare `text` closes it with none. `--config <key>=<value>` sets a Config item over the system file's, and `--skip-from <frame>` holds the skip button from that frame on, and `--skip-after-page <ms>` from that long after the first `_ms_page` or `_ms_pause` call (with `--at-pages` or `--at-frames`), and `--skip-until <label> <message> <segment>` lets it go at that page's call, then clicks each page 1 s after its call. `--play` runs in play mode: key waits hold until an input
 //! advances them, and an open choice takes its cursor and pick from the inputs instead of stopping the run.
 //! `--save-at <frame> <file>` writes a save (`saves`) at the first key wait or open choice at or after that frame, or
 //! at the unanswered choice the run stops at before it; `--load <file>` starts from one instead of first boot.
@@ -1126,9 +1126,7 @@ fn run(
             }
             break "unanswered choice".to_owned();
         }
-        if let Some(pages) = &pages {
-            pages.steer(&mut engine.skip, frame);
-        }
+        steer(pages.as_mut(), &mut engine, &mut writer)?;
         capture_and_file_io(&mut engine, &mut store, &mut loader)?;
         text.open_backlog(&exec, &mut engine, &mut loader.renderer)?;
         let started = Instant::now();
@@ -1186,6 +1184,20 @@ fn run(
     write_pictures(out, &loader.stop())
 }
 
+/// Sets the skip button as `--at-pages`' writer steers it, and clicks when it asks to.
+fn steer(
+    pages: Option<&mut drawlist::Pages>,
+    engine: &mut Engine<'_>,
+    writer: &mut impl trace::Sink,
+) -> Result<(), String> {
+    let frame = engine.frame;
+    let click = pages.is_some_and(|pages| pages.steer(&mut engine.skip, frame));
+    if click {
+        engine.input(Input::Confirm, writer)?;
+    }
+    Ok(())
+}
+
 /// `--at-pages`' writer, holding pages as long as `--page-times`' PC records did.
 fn at_pages(options: &Options) -> Result<Option<drawlist::Pages>, String> {
     let Some(path) = &options.at_pages else {
@@ -1197,7 +1209,14 @@ fn at_pages(options: &Options) -> Result<Option<drawlist::Pages>, String> {
         ),
         None => HashMap::new(),
     };
-    drawlist::Pages::new(path, holds, options.every_frame, options.skip_after_page).map(Some)
+    drawlist::Pages::new(
+        path,
+        holds,
+        options.every_frame,
+        options.skip_after_page,
+        options.skip_until.clone(),
+    )
+    .map(Some)
 }
 
 /// The `--at-ms` lists of the times frame `frame`, which drew `list`, shows, written by `recorder`.
@@ -1920,7 +1939,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--skip-after-page <ms>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--skip-after-page <ms> [--skip-until <label> <message> <segment>]] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1944,6 +1963,10 @@ struct Options {
     /// on, as the PC recordings' plans hold Ctrl (`on-call _ms_page max 1 after 300`, the same for `_ms_pause`). Needs
     /// `--at-pages` or `--at-frames`.
     skip_after_page: Option<u64>,
+    /// `--skip-until <label> <message> <segment>`: under `--skip-after-page`, the page whose call lets the skip button
+    /// go, as a PC plan's `until-call _ms_page <n>` releases Ctrl; every page from it on is clicked 1 s after its call,
+    /// as the plan's `on-call _ms_page from <n+1> after 1000 revealed` clicks.
+    skip_until: Option<drawlist::Key>,
     /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
     /// `--drawlist <file> --at-pages`: where each page call's frame goes, drawn by no GPU.
@@ -2063,6 +2086,11 @@ fn check(options: &Options) -> Result<(), String> {
     if options.at_pages.is_some() && !options.play {
         return Err("--at-pages and --at-frames need --play: without it every page record holds the segment before".to_owned());
     }
+    if options.skip_until.is_some() && options.skip_after_page.is_none() {
+        return Err(
+            "--skip-until needs --skip-after-page, which holds the skip it lets go".to_owned(),
+        );
+    }
     if options.skip_after_page.is_some() && options.at_pages.is_none() {
         return Err(
             "--skip-after-page needs --at-pages or --at-frames, which see the page calls"
@@ -2072,6 +2100,7 @@ fn check(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per flag")]
 fn cli(mut args: &[String]) -> Result<(), String> {
     let mut packs = None;
     let mut pc = None;
@@ -2139,6 +2168,16 @@ fn cli(mut args: &[String]) -> Result<(), String> {
                     ms.parse()
                         .map_err(|_| "--skip-after-page takes milliseconds")?,
                 );
+                args = rest;
+            }
+            [flag, label, message, segment, rest @ ..] if flag == "--skip-until" => {
+                let message = message
+                    .parse()
+                    .map_err(|_| "--skip-until takes <label> <message> <segment>")?;
+                let segment = segment
+                    .parse()
+                    .map_err(|_| "--skip-until takes <label> <message> <segment>")?;
+                options.skip_until = Some(drawlist::Key::new(label.clone(), message, segment));
                 args = rest;
             }
             [flag, every, rest @ ..] if flag == "--seen-every" => {

@@ -184,6 +184,19 @@ pub struct Key {
     segment: u32,
 }
 
+impl Key {
+    pub const fn new(label: String, message: u32, segment: u32) -> Self {
+        Self {
+            label: Some(label),
+            message: Some(message),
+            segment,
+        }
+    }
+}
+
+/// How long after a page call a PC plan at normal pace clicks it on (`on-call _ms_page from <n> after 1000 revealed`).
+const CLICK_AFTER: Micros = 1_000_000;
+
 /// `--drawlist <file> --at-pages`: at each `_ms_page` and `_ms_pause` call, one `page_key` line per call keyed as the
 /// PC recorder keys its `page` record (label, message index, segment since that message), then the draw list of the
 /// frame after the call, as the PC's record is of the next frame it presents, which `tools page-fold` folds into the `page` record.
@@ -208,6 +221,12 @@ pub struct Pages {
     first_page: Option<u64>,
     /// `--skip-after-page`: how long after the first page call the skip button is held.
     skip_after_page: Option<u64>,
+    /// `--skip-until`: the page whose call lets the skip button go, as a PC plan's `until-call` releases Ctrl.
+    skip_until: Option<Key>,
+    /// Whether `skip_until`'s page was called: from then on every page is clicked on [`CLICK_AFTER`] its call.
+    released: bool,
+    /// When the page last called is clicked on, once the skip has let go.
+    click_at: Option<Micros>,
 }
 
 /// Each PC `page` record's key and the `t_us` from it to the record after it.
@@ -275,6 +294,7 @@ impl Pages {
         holds: HashMap<Key, Micros>,
         every_frame: bool,
         skip_after_page: Option<u64>,
+        skip_until: Option<Key>,
     ) -> Result<Self, String> {
         let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
@@ -289,12 +309,16 @@ impl Pages {
             turn_at: None,
             first_page: None,
             skip_after_page,
+            skip_until,
+            released: false,
+            click_at: None,
         })
     }
 
     /// Puts `skip`'s next page turn off until the PC turned the page, and, under `--skip-after-page`, holds its button
-    /// from that long after the first page on.
-    pub fn steer(&self, skip: &mut engine::Skip, frame: u64) {
+    /// from that long after the first page on. Once `--skip-until`'s page was called the button is up, and true asks
+    /// for the click that turns the page on.
+    pub fn steer(&mut self, skip: &mut engine::Skip, frame: u64) -> bool {
         if let Some(due) = self.turn_at {
             skip.turn_at(due);
         }
@@ -304,6 +328,17 @@ impl Pages {
                 .map(|first| engine::frame_time(first) + after * 1000);
             skip.held = from.is_some_and(|from| engine::frame_time(frame) >= from);
         }
+        if !self.released {
+            return false;
+        }
+        skip.held = false;
+        let due = self
+            .click_at
+            .is_some_and(|at| engine::frame_time(frame) >= at);
+        if due {
+            self.click_at = None;
+        }
+        due
     }
 
     /// Writes the page calls of the frame before `frame`, which drew `list`, and keeps this frame's for the next: a
@@ -331,6 +366,12 @@ impl Pages {
         }
         if self.first_page.is_none() && !called.is_empty() {
             self.first_page = Some(frame);
+        }
+        if let Some(until) = &self.skip_until {
+            self.released |= called.iter().any(|(_, key)| key == until);
+        }
+        if self.released && !called.is_empty() {
+            self.click_at = Some(engine::frame_time(frame) + CLICK_AFTER);
         }
         let shown = std::mem::replace(&mut self.shown, called);
         if shown.is_empty() && !self.every_frame {
@@ -386,7 +427,7 @@ mod tests {
     #[test]
     fn skip_after_page_holds_the_skip_from_that_long_after_the_first_page() {
         let path = std::env::temp_dir().join(format!("marie-skip-{}.jsonl", std::process::id()));
-        let mut pages = Pages::new(&path, HashMap::new(), true, Some(300)).unwrap();
+        let mut pages = Pages::new(&path, HashMap::new(), true, Some(300), None).unwrap();
         let mut skip = engine::Skip::default();
         let mut held_at = |pages: &mut Pages, frame: u64, page: bool| {
             if page {
@@ -409,12 +450,74 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// A PC plan at normal pace holds Ctrl until a page call (`until-call _ms_page <n>`), then clicks each page 1 s
+    /// after its call: ours lets the skip go at `--skip-until`'s page and clicks as the plan does (main-38's pan ran
+    /// with ours' skip still held where the PC's had let go).
+    #[test]
+    fn skip_until_lets_the_skip_go_at_that_page_and_clicks_each_page_a_second_after_its_call() {
+        let path = std::env::temp_dir().join(format!("marie-until-{}.jsonl", std::process::id()));
+        let until = Key::new("l".to_owned(), 2, 0);
+        let mut pages =
+            Pages::new(&path, HashMap::new(), true, Some(300), Some(until.clone())).unwrap();
+        let mut skip = engine::Skip::default();
+        let mut step = |pages: &mut Pages, frame: u64, called: Option<Key>| {
+            if let Some(key) = called {
+                pages.calls.push(("_ms_page", key));
+            }
+            pages
+                .frame(frame, &DrawList::default(), true, |_| None)
+                .unwrap();
+            let click = pages.steer(&mut skip, frame + 1);
+            (skip.held, click)
+        };
+        assert_eq!(
+            step(&mut pages, 10, Some(Key::new("l".to_owned(), 1, 0))),
+            (false, false)
+        );
+        assert_eq!(
+            step(&mut pages, 20, None),
+            (true, false),
+            "held after the first page"
+        );
+        assert_eq!(
+            step(&mut pages, 30, Some(until)),
+            (false, false),
+            "let go at its page"
+        );
+        assert_eq!(
+            step(&mut pages, 58, None),
+            (false, false),
+            "967 ms after the call"
+        );
+        assert_eq!(
+            step(&mut pages, 59, None),
+            (false, true),
+            "1 s after it: the click"
+        );
+        assert_eq!(
+            step(&mut pages, 60, None),
+            (false, false),
+            "one click a page"
+        );
+        assert_eq!(
+            step(&mut pages, 70, Some(Key::new("l".to_owned(), 3, 0))),
+            (false, false)
+        );
+        assert_eq!(
+            step(&mut pages, 99, None),
+            (false, true),
+            "the next page's click"
+        );
+        drop(pages);
+        let _ = std::fs::remove_file(path);
+    }
+
     /// The PC's script calls `_ms_page` once the page has typed out: ours' call made while it types is recorded, and
     /// starts the skip's clock, from the first frame that shows the whole page.
     #[test]
     fn a_page_called_while_it_types_is_recorded_once_it_shows_whole() {
         let path = std::env::temp_dir().join(format!("marie-typing-{}.jsonl", std::process::id()));
-        let mut pages = Pages::new(&path, HashMap::new(), false, Some(300)).unwrap();
+        let mut pages = Pages::new(&path, HashMap::new(), false, Some(300), None).unwrap();
         let mut skip = engine::Skip::default();
         pages.calls.push(("_ms_page", Key::default()));
         for frame in 30..38 {
@@ -449,7 +552,7 @@ mod tests {
             r#"{"t_us":9000000,"ev":"page","label":"a","message":8,"segment":0,"frame":3}"#,
         );
         let path = std::env::temp_dir().join(format!("marie-pages-{}.jsonl", std::process::id()));
-        let mut pages = Pages::new(&path, page_holds(records), false, None).unwrap();
+        let mut pages = Pages::new(&path, page_holds(records), false, None, None).unwrap();
         let mut quiet = Quiet;
         let mut call = |pages: &mut Pages, events: &[trace::Event<'_>], frame: u64| {
             let mut sink = PageSink {
