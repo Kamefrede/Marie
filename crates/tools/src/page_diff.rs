@@ -287,29 +287,12 @@ fn is_clock(kind: &str, probe: &Probe, page_frame: i64, frames: &[Frame]) -> boo
                     shown <= *count
                 }
         }),
-        Probe::Value(pc) if kind == "picture turn" => {
-            let turns = |frame: &Frame| -> Vec<Option<i64>> {
-                copies(frame, &pc.file)
+        Probe::Value(pc) if kind == "picture turn" => window.iter().any(|frame| {
+            within(frame.ms)
+                && copies(frame, &pc.file)
                     .iter()
-                    .map(|picture| picture.turn)
-                    .collect()
-            };
-            let shown = window
-                .iter()
-                .any(|frame| within(frame.ms) && turns(frame).contains(&pc.turn));
-            // A cycling SVG's cell shorter than ours' frame passes between two of ours' frames, as a place or an
-            // alpha does (main-27: the `noise` SVG's flip 1 lasts under one of ours' 33 ms frames, so ours draws
-            // it on 8 of 91 frames and the PC on 4 of 11 pages): the turn is the clock when ours' turn changes
-            // between two frames there and the PC's turn is one ours draws.
-            let cycling = window.windows(2).any(|pair| {
-                let (from, to) = (turns(pair[0]), turns(pair[1]));
-                (within(pair[0].ms) || within(pair[1].ms))
-                    && !from.is_empty()
-                    && !to.is_empty()
-                    && from != to
-            });
-            shown || cycling && frames.iter().any(|frame| turns(frame).contains(&pc.turn))
-        }
+                    .any(|picture| picture.turn == pc.turn)
+        }),
         Probe::Value(pc) => {
             let values = |picture: &Picture| -> Vec<i64> {
                 if kind == "picture alpha" {
@@ -1005,45 +988,6 @@ mod tests {
         assert!(report(&turned, &ours, &ours_frames).contains("the clock, still: picture turn 1"));
         let mirrored = parse(&at(100, 1));
         assert!(report(&mirrored, &ours, &ours_frames).contains("picture turn\t1"));
-    }
-
-    /// main-27: a cycling SVG's flip that ours draws, but past the window, passes between two of ours' frames
-    /// where ours' turn changes, as a place or an alpha does; a flip ours never draws, or one past a picture
-    /// that holds its turn, stays a finding.
-    #[test]
-    fn a_turn_ours_cycle_draws_passes_between_frames_where_ours_turns() {
-        let at = |turn: i64| {
-            PAGE.replace(
-                "255,255,5,6]",
-                &format!(r#"255,255,5,6,"ffffff",null,{turn}]"#),
-            )
-        };
-        let frame = |frame: i64, ms: i64, turn: i64| {
-            at(turn).replace(
-                r#""ev":"page","call":"_ms_page","page":1,"frame":5"#,
-                &format!(r#""ev":"frame","frame":{frame},"ms":{ms}"#),
-            )
-        };
-        let cycling = frames(
-            &[
-                frame(5, 1000, 0),
-                frame(6, 1033, 2),
-                frame(7, 1067, 0),
-                frame(8, 5000, 1),
-            ]
-            .join("\n"),
-        );
-        let ours = parse(&at(0));
-        let flip = parse(&at(1));
-        assert!(
-            report(&flip, &ours, &cycling).contains("the clock, still: picture turn 1"),
-            "{}",
-            report(&flip, &ours, &cycling)
-        );
-        let never = parse(&at(3));
-        assert!(report(&never, &ours, &cycling).contains("picture turn\t1"));
-        let holding = frames(&[frame(5, 1000, 0), frame(6, 1033, 0), frame(8, 5000, 1)].join("\n"));
-        assert!(report(&flip, &ours, &holding).contains("picture turn\t1"));
     }
 
     /// moving-11: a fading copy that moves to another index between frames still pairs by its rect.

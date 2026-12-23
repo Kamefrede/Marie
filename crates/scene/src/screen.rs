@@ -658,7 +658,7 @@ fn value(animate: &Animate, seconds: f32) -> Option<f32> {
     Some(between(animate, progress))
 }
 
-/// Half a unit of the sixth decimal the SVGs write keyTimes to: `0.666667` stands for 2/3, which a stepped clock
+/// Half a unit of the sixth decimal the SVGs write keyTimes to: `0.666667` stands for 2/3, which a frame
 /// reaches exactly (main-27: the `noise` SVG's third cell).
 const KEY_ROUNDING: f32 = 5e-7;
 
@@ -1068,10 +1068,8 @@ mod tests {
         );
     }
 
-    /// main-27: a `cellanimation` group whose discrete keyTimes are written to six decimals (`0.666667`, a hair past
-    /// 2/3) shows each of its three cells for one step: the stepped clock lands on 2/3 exactly, below the written key,
-    /// so the `noise` SVG's third cell (mirror y) was never drawn and the second held two steps (pages-last: ours drew
-    /// turn 1 on 8 of 91 frames, the PC on 4 of 11 pages).
+    /// main-27: discrete keyTimes written to six decimals (`0.666667`, a hair past 2/3) switch on the frame that lands
+    /// on them: each of the `noise` SVG's three cells shows for two frames of a 0.2 s cycle.
     #[test]
     fn a_discrete_key_written_to_six_decimals_switches_on_its_step() {
         let cell = |id: &str, transform: &str| {
@@ -1107,14 +1105,11 @@ mod tests {
         let upright = vec![[0.0, 0.0, 800.0, 600.0]];
         let mirror_x = vec![[800.0, 0.0, 0.0, 600.0]];
         let mirror_y = vec![[0.0, 600.0, 800.0, 0.0]];
-        for (seconds, cell) in [
-            (0.0, &upright),
-            (0.07, &mirror_x),
-            (0.14, &mirror_y),
-            (0.21, &upright),
-            (0.34, &mirror_y),
-        ] {
-            assert_eq!(&shown(seconds), cell, "at {seconds} s");
+        let cycle = [
+            &upright, &upright, &mirror_x, &mirror_x, &mirror_y, &mirror_y,
+        ];
+        for (frame, cell) in (0u8..).zip(cycle) {
+            assert_eq!(&shown(f32::from(frame) / 30.0), cell, "at frame {frame}");
         }
     }
 }
