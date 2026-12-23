@@ -312,7 +312,27 @@ fn write_manifest(jobs: &[Job], out: &Path) -> Result<(), String> {
         lines.push(line);
     }
     lines.sort_by(|a, b| a[66..].cmp(&b[66..]));
+    fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let manifest = out.join(MANIFEST);
     fs::write(&manifest, lines.join("\n") + "\n")
         .map_err(|error| format!("{}: {error}", manifest.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// A run that lists only movies has no pack job, and its output folder does not exist yet.
+    #[test]
+    fn a_manifest_with_no_pack_makes_its_folder() {
+        let out =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/install-test-empty-manifest");
+        let _ = std::fs::remove_dir_all(&out);
+        super::write_manifest(&[], &out).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join(super::MANIFEST)).unwrap(),
+            "\n"
+        );
+        std::fs::remove_dir_all(&out).unwrap();
+    }
 }
