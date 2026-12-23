@@ -1227,6 +1227,8 @@ pub struct Engine<'a> {
     /// `_ms_out` reveals from the last segment's end up to the next click pause, as the PC's `0x522884` does.
     reveal_from: usize,
     reveal_to: usize,
+    /// Whether the shown segment was read before it showed: passing its page wait does not recolour it.
+    text_read: bool,
     /// How many of `page_pauses` the page's `_ms_out`s have reached. Two pauses with no glyph between end two segments,
     /// the second empty (pages-12, PC run of `ma_11_11_h` 26143: an `_ms_out` with no `text_range`).
     reveal_pauses: usize,
@@ -1962,6 +1964,7 @@ impl<'a> Engine<'a> {
             page_pauses: Vec::new(),
             reveal_from: 0,
             reveal_to: 0,
+            text_read: false,
             reveal_pauses: 0,
             reveal_start: 0,
             reveal_cut: None,
@@ -4754,6 +4757,23 @@ impl<'a> Engine<'a> {
         self.skip.auto_out = segment;
     }
 
+    /// The page text's fill: Config's read colour over the script's `<message color>` once the shown segment was read
+    /// before, under `EnableReadColor` (`0x65fc60`, asked at each `_ms_out` and as Config closes).
+    #[must_use]
+    pub fn text_colour(&self) -> [f32; 3] {
+        if self.text_read && config::flag(&self.run.system, "EnableReadColor") {
+            config::READ_COLOUR
+        } else {
+            message_window::text_colour(self.window.color.as_deref())
+        }
+    }
+
+    /// Whether the page text has its black edge, Config's `OpenFace`: `0x6513b0` gives the text edge colour 0 without it.
+    #[must_use]
+    pub fn open_face(&self) -> bool {
+        config::flag(&self.run.system, "OpenFace")
+    }
+
     /// Whether auto with Config's `autovoice` off (`IsAutoMSG` `FALSE`) leaves the segment's window down, so only its
     /// voice plays: `0x522620` and `0x650810` give hidden when auto is on, `0x61e0e0` is 0, and the page's voice is
     /// one whose character's box is on (`0x627170`, `0x6293c0`). gaps-1 `av-off`: of 18 voiced pages, none revealed a
@@ -4794,6 +4814,7 @@ impl<'a> Engine<'a> {
         } else {
             Segment::Unread
         };
+        self.text_read = segment == Segment::Read;
         self.auto_gate(segment, sink);
         // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
         // a page costs one step, as on the PC.

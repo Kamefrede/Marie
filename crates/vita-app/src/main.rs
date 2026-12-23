@@ -2494,8 +2494,8 @@ mod vita {
             renderer: &mut Renderer,
         ) -> Result<(), String> {
             self.window.upload(renderer)?;
-            self.window.colour =
-                engine::message_window::text_colour(engine.window.color.as_deref());
+            self.window.colour = engine.text_colour();
+            self.window.open_face = engine.open_face();
             scene::text::place(
                 list,
                 &engine.marks,

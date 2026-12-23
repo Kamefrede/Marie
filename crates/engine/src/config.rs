@@ -36,6 +36,9 @@ const DEFAULTS: [(&str, &str); 25] = [
     ("SystemVoice", "0"),
 ];
 
+/// The colour of text read before under `EnableReadColor`: data4's `malie.ini [SYSTEM] ReadColor`, `#ae1dac`.
+pub const READ_COLOUR: [f32; 3] = [174.0 / 255.0, 29.0 / 255.0, 172.0 / 255.0];
+
 /// The voice page's boxes with a character, `chara01_chk` on.
 ///
 /// data4's `malie.ini [CONFIG]` names 22, and the PC draws only those (dialog-19's run). The PC keeps each as the mute flag of the

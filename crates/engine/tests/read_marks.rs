@@ -1,7 +1,7 @@
 //! The read marks: per label, the highest message the reader passed shown whole, kept in the system file by the label's
 //! name across boots and never lowered by a load.
 
-use engine::{Audio, Engine, Input, MaskError, Mode, Pictures};
+use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, config};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -536,6 +536,37 @@ fn no_leaves_skip_mode_autos_page_waiting() {
     steps(&mut engine, 30);
     assert_eq!(engine.page, [7]);
     assert!(!engine.skip.on && engine.choice().is_none());
+}
+
+/// Config's read colour fills a page read before, not one passed just now, and a load's page once it was passed since
+/// (config-3 `read`, PC: pages 3 to 6 white as first read, all `#ae1dac` from the quick load of page 3 on).
+#[test]
+fn read_text_takes_configs_read_colour() {
+    let exec = exec_out(false);
+    let mut store = read_pages(&exec, 1, "readonly");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    let script = engine.text_colour();
+    assert_ne!(script, config::READ_COLOUR, "off by default");
+    engine.set_config("EnableReadColor", "TRUE".to_owned());
+    assert_eq!(engine.text_colour(), config::READ_COLOUR, "page 7 was read");
+    turn(&mut engine);
+    assert_eq!(engine.page, [8]);
+    assert_eq!(engine.text_colour(), script, "page 8 was not");
+    let slot = engine.save().unwrap();
+    turn(&mut engine);
+    engine.load(slot, &mut None_).unwrap();
+    assert_eq!(engine.page, [8]);
+    assert_eq!(engine.text_colour(), config::READ_COLOUR, "read since");
+}
+
+/// Config's `OpenFace` off takes the page text's edge at once.
+#[test]
+fn open_face_off_takes_the_edge() {
+    let exec = exec_out(false);
+    let mut engine = boot_unchecked(&exec, &mut saves::slot::Memory::default());
+    assert!(engine.open_face());
+    engine.set_config("OpenFace", "FALSE".to_owned());
+    assert!(!engine.open_face());
 }
 
 /// The jump stops at the first unread page short of the choice (reader-11 `yes`: on a tree read to page 95 of the 167

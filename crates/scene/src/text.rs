@@ -1067,6 +1067,8 @@ pub struct Window {
     name_quads: Vec<Quad>,
     /// The glyphs' fill colour, red, green and blue 0 to 1: `<message color>`'s.
     pub colour: [f32; 3],
+    /// Whether the glyphs have their black edge: Config's `OpenFace`.
+    pub open_face: bool,
 }
 
 impl Window {
@@ -1110,6 +1112,7 @@ impl Window {
             shown_name: None,
             name_quads: Vec::new(),
             colour: [1.0; 3],
+            open_face: true,
         })
     }
 
@@ -1301,14 +1304,23 @@ impl Window {
         // A picture takes the `<message color>` as a glyph does: the PC fills l-085's 83 inline images on message
         // 27516 0xffff0000 (moving-12, pages-last), and white under a white colour (text-forms-3 run1).
         for (quad, &record) in self.quads.iter().zip(&self.quad_records) {
-            if let Some((fill, edge)) = colours(self.colour, reveal.alpha(record) * window_alpha) {
-                push_edged(display, quad, fill, edge, DISPLAY_SCALE);
-            }
+            self.push_glyph(display, quad, reveal.alpha(record) * window_alpha);
         }
-        if let Some((fill, edge)) = colours(self.colour, window_alpha) {
-            for quad in &self.name_quads {
-                push_edged(display, quad, fill, edge, DISPLAY_SCALE);
-            }
+        for quad in &self.name_quads {
+            self.push_glyph(display, quad, window_alpha);
+        }
+    }
+
+    /// Pushes `glyph` at `alpha` in the window's colour, with its edge under [`Window::open_face`]. Without it the PC
+    /// draws the edge's copies at alpha 0 and the fill at its place as before (config-3 `read`); ours leaves them out.
+    fn push_glyph(&self, display: &mut Vec<Quad>, glyph: &Quad, alpha: f32) {
+        let Some((fill, edge)) = colours(self.colour, alpha) else {
+            return;
+        };
+        if self.open_face {
+            push_edged(display, glyph, fill, edge, DISPLAY_SCALE);
+        } else {
+            display.push(shifted(glyph, FILL, fill, DISPLAY_SCALE));
         }
     }
 }
@@ -1494,14 +1506,17 @@ fn push_edged(out: &mut Vec<Quad>, glyph: &Quad, fill: [f32; 4], edge: [f32; 4],
     // The Vita's VFPv3 has no fused multiply-add, so `mul_add` is a libm call per coordinate (text-gpu). The offsets
     // are quarter units and `unit` is 0.75, so the product is exact and a plain add rounds as the fused one did.
     for (offset, colour) in copies {
-        let shift = [offset[0] * unit, offset[1] * unit];
-        let mut quad = *glyph;
-        for corner in &mut quad.corners {
-            corner[0] += shift[0];
-            corner[1] += shift[1];
-        }
-        quad.colour = colour;
-        out.push(quad);
+        out.push(shifted(glyph, offset, colour, unit));
+    }
+}
+
+/// `glyph` in `colour`, moved by `offset` glyph rect units of `unit` display pixels.
+fn shifted(glyph: &Quad, offset: [f32; 2], colour: [f32; 4], unit: f32) -> Quad {
+    let shift = [offset[0] * unit, offset[1] * unit];
+    Quad {
+        corners: glyph.corners.map(|[x, y]| [x + shift[0], y + shift[1]]),
+        colour,
+        ..*glyph
     }
 }
 
@@ -3009,8 +3024,16 @@ mod tests {
             progress: 1.0,
         };
         window.extend(&mut display, shown, 1.0);
-        let fill = display.last().expect("the picture's fill").colour;
-        assert_eq!(fill, [1.0, 0.0, 0.0, 1.0]);
+        let edged = *display.last().expect("the picture's fill");
+        assert_eq!(edged.colour, [1.0, 0.0, 0.0, 1.0]);
+        window.open_face = false;
+        let mut display = Vec::new();
+        window.extend(&mut display, shown, 1.0);
+        assert_eq!(
+            display,
+            [edged],
+            "OpenFace off: the fill alone, in its place"
+        );
     }
 
     /// Needs `MARIE_GLYPH_FONT`, as above.

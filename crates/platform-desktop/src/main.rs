@@ -1715,7 +1715,8 @@ impl TextLog {
     ) -> Result<Vec<Vec<gfx::Quad>>, String> {
         let (page, reveal) = (&engine.page, engine.reveal());
         let frame = engine.frame.saturating_sub(1);
-        self.window.colour = engine::message_window::text_colour(engine.window.color.as_deref());
+        self.window.colour = engine.text_colour();
+        self.window.open_face = engine.open_face();
         let name = engine.name();
         self.plate(name, engine.text_boxes().name)?;
         self.font_size = engine.font_size;
