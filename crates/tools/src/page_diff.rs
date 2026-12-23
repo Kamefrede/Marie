@@ -75,6 +75,8 @@ struct Page {
     captures: Option<Vec<[i64; 5]>>,
     /// The PC's record marks the frame after it folded differently: a fade or pan was running under the page.
     moving: bool,
+    /// The frame the record folded.
+    frame: Option<i64>,
 }
 
 impl Page {
@@ -186,6 +188,7 @@ fn page(event: &Value, ordinal: usize) -> Option<Page> {
             .as_array()
             .and_then(|lines| lines.iter().map(glyph_line).collect()),
         moving: event["moving"] == true,
+        frame: event["frame"].as_i64(),
     })
 }
 
@@ -198,11 +201,138 @@ fn parse(text: &str) -> Vec<Page> {
         .collect()
 }
 
-/// One finding: its kind and the page it was found on.
-type Finding = (&'static str, Page);
+/// One of ours' frames, `tools page-fold --frames`'s `frame` record: its number, time in ms and pictures.
+struct Frame {
+    number: i64,
+    ms: f64,
+    pictures: Vec<Picture>,
+}
 
-fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
-    let mut found = |kind: &'static str| findings.push((kind, pc.clone()));
+fn frames(text: &str) -> Vec<Frame> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["ev"] == "frame")
+        .filter_map(|event| {
+            Some(Frame {
+                number: event["frame"].as_i64()?,
+                ms: event["ms"].as_f64()?,
+                pictures: event["pictures"]
+                    .as_array()?
+                    .iter()
+                    .map(picture)
+                    .collect::<Option<Vec<_>>>()?,
+            })
+        })
+        .collect()
+}
+
+/// What a picture finding holds for the clock to test: the PC's picture, or the PC's count of a file's copies.
+#[derive(Debug, Clone)]
+enum Probe {
+    Value(Box<Picture>),
+    Count(String, usize),
+}
+
+/// One finding: its kind, the page it was found on, and for a picture finding its probe and ours' page frame.
+type Finding = (&'static str, Page, Option<(Probe, Option<i64>)>);
+
+/// A PC frame at 60 Hz and the PC's largest load (pages-12 item 3, 999 ms), in ms.
+const PC_FRAME_MS: f64 = 17.0;
+const LOAD_MS: f64 = 1000.0;
+
+/// moving-1's clock (`classify.py`, moved here in moving-11): a picture finding is the clock when ours' own frames
+/// hold the PC's value at a time d from ours' page with -17 <= d <= 1000 ms, the PC's phase later by its load. A
+/// place or alpha may lie between two of ours' frames, at one fraction for every edge that moves.
+fn is_clock(kind: &str, probe: &Probe, page_frame: i64, frames: &[Frame]) -> bool {
+    let Some(at) = frames.iter().position(|frame| frame.number == page_frame) else {
+        return false;
+    };
+    let start = frames[at].ms;
+    let within = |ms: f64| (-PC_FRAME_MS..=LOAD_MS).contains(&(ms - start));
+    let window: Vec<&Frame> = frames
+        .iter()
+        .filter(|frame| (-LOAD_MS..=LOAD_MS + 100.0).contains(&(frame.ms - start)))
+        .collect();
+    let copies = |frame: &Frame, file: &str| -> Vec<Picture> {
+        frame
+            .pictures
+            .iter()
+            .filter(|picture| picture.file == file)
+            .cloned()
+            .collect()
+    };
+    match probe {
+        Probe::Count(file, count) => window.iter().any(|frame| {
+            let shown = copies(frame, file).len();
+            within(frame.ms)
+                && if kind == "picture only on the PC" {
+                    shown >= *count
+                } else {
+                    shown <= *count
+                }
+        }),
+        Probe::Value(pc) if kind == "picture turn" => window.iter().any(|frame| {
+            within(frame.ms)
+                && copies(frame, &pc.file)
+                    .iter()
+                    .any(|picture| picture.turn == pc.turn)
+        }),
+        Probe::Value(pc) => {
+            let values = |picture: &Picture| -> Vec<i64> {
+                if kind == "picture alpha" {
+                    vec![picture.alpha * picture.factor / 255]
+                } else {
+                    picture.rect.to_vec()
+                }
+            };
+            let tolerance = if kind == "picture alpha" {
+                ALPHA_TOLERANCE
+            } else {
+                PIXEL
+            };
+            window.windows(2).any(|pair| {
+                let (a, b) = (pair[0], pair[1]);
+                copies(a, &pc.file)
+                    .iter()
+                    .zip(copies(b, &pc.file))
+                    .any(|(qa, qb)| {
+                        on_segment(&values(pc), &values(qa), &values(&qb), tolerance)
+                            .is_some_and(|fraction| within(fraction.mul_add(b.ms - a.ms, a.ms)))
+                    })
+            })
+        }
+    }
+}
+
+/// The fraction of the way from `a` to `b` at which every value of `p` lies, within `tolerance`; `None` when a value
+/// lies outside or the edges that move disagree by over a quarter.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "rects in 1/256 px and alphas are far below 2^52"
+)]
+fn on_segment(p: &[i64], a: &[i64], b: &[i64], tolerance: i64) -> Option<f64> {
+    let mut fractions = Vec::new();
+    for ((&x, &y), &z) in a.iter().zip(b).zip(p) {
+        if z < x.min(y) - tolerance || z > x.max(y) + tolerance {
+            return None;
+        }
+        if (y - x).abs() > tolerance {
+            fractions.push((z - x) as f64 / (y - x) as f64);
+        }
+    }
+    if fractions.is_empty() {
+        return Some(0.0);
+    }
+    let low = fractions.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = fractions.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if high - low > 0.25 {
+        return None;
+    }
+    Some((fractions.iter().sum::<f64>() / fractions.len() as f64).clamp(0.0, 1.0))
+}
+
+/// Pairs each file's copies by place and judges every field both records carry.
+fn compare_pictures(pc: &Page, ours: &Page, found: &mut impl FnMut(&'static str, Option<Probe>)) {
     let mut by_file: BTreeMap<&str, (Vec<&Picture>, Vec<&Picture>)> = BTreeMap::new();
     for picture in &pc.pictures {
         by_file.entry(&picture.file).or_default().0.push(picture);
@@ -211,11 +341,21 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
         by_file.entry(&picture.file).or_default().1.push(picture);
     }
     for (theirs, mine) in by_file.values() {
+        let file = theirs
+            .first()
+            .or_else(|| mine.first())
+            .map_or(String::new(), |picture| picture.file.clone());
         if theirs.len() > mine.len() {
-            found("picture only on the PC");
+            found(
+                "picture only on the PC",
+                Some(Probe::Count(file.clone(), theirs.len())),
+            );
         }
         if mine.len() > theirs.len() {
-            found("picture only in ours");
+            found(
+                "picture only in ours",
+                Some(Probe::Count(file, theirs.len())),
+            );
         }
         for (a, b) in by_place(theirs, mine) {
             if a.rect
@@ -223,82 +363,92 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
                 .zip(&b.rect)
                 .any(|(x, y)| (x - y).abs() > PIXEL)
             {
-                found("picture place or size");
+                found(
+                    "picture place or size",
+                    Some(Probe::Value(Box::new((*a).clone()))),
+                );
             }
             let shown = |picture: &Picture| picture.alpha * picture.factor / 255;
             if (shown(a) - shown(b)).abs() > ALPHA_TOLERANCE {
-                found("picture alpha");
+                found("picture alpha", Some(Probe::Value(Box::new((*a).clone()))));
             }
             if a.blend != b.blend {
-                found("picture blend");
+                found("picture blend", None);
             }
             if a.tint.is_some() && b.tint.is_some() && a.tint != b.tint {
-                found("picture tint");
+                found("picture tint", None);
             }
             let uv_apart = match (a.uv, b.uv) {
                 (Some(a), Some(b)) => a.iter().zip(&b).any(|(x, y)| (x - y).abs() > PIXEL),
                 _ => false,
             };
             if uv_apart {
-                found("picture texture part");
+                found("picture texture part", None);
             }
             if a.turn.is_some() && b.turn.is_some() && a.turn != b.turn {
-                found("picture turn");
+                found("picture turn", Some(Probe::Value(Box::new((*a).clone()))));
             }
             if a.sampling.is_some() && b.sampling.is_some() && a.sampling != b.sampling {
-                found("picture sampling");
+                found("picture sampling", None);
             }
             if a.states.is_some() && b.states.is_some() && a.states != b.states {
-                found("picture states");
+                found("picture states", None);
             }
         }
     }
+}
+
+fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
+    let mut found = |kind: &'static str, probe: Option<Probe>| {
+        findings.push((kind, pc.clone(), probe.map(|probe| (probe, ours.frame))));
+    };
+    compare_pictures(pc, ours, &mut found);
     if reordered(pc, ours) {
-        found("picture order");
+        found("picture order", None);
     }
     if pc.clear.is_some() && ours.clear.is_some() && pc.clear != ours.clear {
-        found("clear colour");
+        found("clear colour", None);
     }
     if let (Some(a), Some(b)) = (&pc.captures, &ours.captures) {
         if a.len() != b.len() {
-            found("capture count");
+            found("capture count", None);
         } else if a.iter().zip(b).any(|(a, b)| {
             a[1..]
                 .iter()
                 .zip(&b[1..])
                 .any(|(x, y)| (x - y).abs() > PIXEL)
         }) {
-            found("capture place");
+            found("capture place", None);
         }
     }
     if pc.glyphs.is_none() || ours.glyphs.is_none() {
         return;
     }
     if pc.glyphs != ours.glyphs {
-        found("glyph count");
+        found("glyph count", None);
     }
     let boxes_apart = match (pc.glyph_box, ours.glyph_box) {
         (Some(a), Some(b)) => a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 1.0),
         (a, b) => a.is_some() != b.is_some(),
     };
     if boxes_apart {
-        found("glyph box");
+        found("glyph box", None);
     }
     if pc.glyphs == ours.glyphs && !boxes_apart && pc.glyph_hash != ours.glyph_hash {
-        found("glyph rects");
+        found("glyph rects", None);
     }
     if let (Some(a), Some(b)) = (&pc.glyph_lines, &ours.glyph_lines)
         && pc.glyphs == ours.glyphs
         && !boxes_apart
         && lines_apart(a, b)
     {
-        found("glyph line");
+        found("glyph line", None);
     }
     if pc.glyph_colours.is_some()
         && ours.glyph_colours.is_some()
         && pc.glyph_colours != ours.glyph_colours
     {
-        found("glyph colours");
+        found("glyph colours", None);
     }
 }
 
@@ -379,7 +529,7 @@ fn reordered(pc: &Page, ours: &Page) -> bool {
     })
 }
 
-fn report(pc: &[Page], ours: &[Page]) -> String {
+fn report(pc: &[Page], ours: &[Page], frames: &[Frame]) -> String {
     let mut findings = Vec::new();
     let keyed = pc.iter().chain(ours).all(|page| page.key.is_some());
     let mut paired = 0;
@@ -388,7 +538,7 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
         let mut mine: BTreeMap<_, _> = BTreeMap::new();
         for page in ours {
             if mine.insert(page.key.clone(), page).is_some() {
-                findings.push(("key repeated in ours", page.clone()));
+                findings.push(("key repeated in ours", page.clone(), None));
             }
         }
         let theirs: BTreeSet<_> = pc.iter().map(|page| page.key.clone()).collect();
@@ -400,7 +550,7 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
                     paired += 1;
                     compare(page, other, &mut findings);
                 }
-                None => findings.push(("page only on the PC", page.clone())),
+                None => findings.push(("page only on the PC", page.clone(), None)),
             }
         }
         for page in mine.values().filter(|page| !theirs.contains(&page.key)) {
@@ -415,7 +565,7 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
                 _ => false,
             };
             if reached.contains(&page.label()) && !after_last {
-                findings.push(("page only in ours", (*page).clone()));
+                findings.push(("page only in ours", (*page).clone(), None));
             } else {
                 beyond += 1;
             }
@@ -426,15 +576,25 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
             compare(a, b, &mut findings);
         }
         for page in pc.iter().skip(ours.len()) {
-            findings.push(("page only on the PC", page.clone()));
+            findings.push(("page only on the PC", page.clone(), None));
         }
         for page in ours.iter().skip(pc.len()) {
-            findings.push(("page only in ours", page.clone()));
+            findings.push(("page only in ours", page.clone(), None));
         }
     }
+    let (clock, findings): (Vec<Finding>, Vec<Finding>) =
+        findings.into_iter().partition(|(kind, _, probe)| {
+            probe.as_ref().is_some_and(|(probe, frame)| {
+                frame.is_some_and(|frame| is_clock(kind, probe, frame, frames))
+            })
+        });
     let mut kinds: BTreeMap<(bool, &str), Vec<&Page>> = BTreeMap::new();
-    for (kind, page) in &findings {
+    for (kind, page, _) in &findings {
         kinds.entry((page.moving, kind)).or_default().push(page);
+    }
+    let mut clocks: BTreeMap<(bool, &str), usize> = BTreeMap::new();
+    for (kind, page, _) in &clock {
+        *clocks.entry((page.moving, kind)).or_default() += 1;
     }
     let mut out = format!(
         "pages: PC {}, ours {}, paired {paired} by {}\n",
@@ -448,10 +608,14 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
     );
     let with_findings = findings
         .iter()
-        .map(|(_, page)| page.ordinal)
+        .map(|(_, page, _)| page.ordinal)
         .collect::<BTreeSet<_>>();
     let _ = writeln!(out, "pages with a finding: {}", with_findings.len());
     let _ = writeln!(out, "our pages past the PC's run: {beyond}");
+    for ((moving, kind), count) in &clocks {
+        let page = if *moving { "moving" } else { "still" };
+        let _ = writeln!(out, "the clock, {page}: {kind} {count}");
+    }
     out.push_str("page\tkind\tfindings\tlabels\tfirst pages\n");
     for ((moving, kind), pages) in &kinds {
         let page = if *moving { "moving" } else { "still" };
@@ -469,13 +633,27 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
 }
 
 pub fn main(args: &[String]) -> Result<(), String> {
-    let [pc, ours] = args else {
-        return Err("usage: tools page-diff <pc.jsonl> <ours.jsonl>".to_owned());
+    let (pc, ours, frames_path) = match args {
+        [pc, ours] => (pc, ours, None),
+        [flag, frames, pc, ours] if flag == "--frames" => (pc, ours, Some(frames)),
+        _ => {
+            return Err(
+                "usage: tools page-diff [--frames <ours-frames.jsonl>] <pc.jsonl> <ours.jsonl>"
+                    .to_owned(),
+            );
+        }
     };
     let read = |path: &str| {
         std::fs::read_to_string(Path::new(path)).map_err(|error| format!("{path}: {error}"))
     };
-    print!("{}", report(&parse(&read(pc)?), &parse(&read(ours)?)));
+    let frames = match frames_path {
+        Some(path) => frames(&read(path)?),
+        None => Vec::new(),
+    };
+    print!(
+        "{}",
+        report(&parse(&read(pc)?), &parse(&read(ours)?), &frames)
+    );
     Ok(())
 }
 
@@ -488,7 +666,7 @@ mod tests {
     #[test]
     fn equal_runs_have_no_findings_and_a_moved_picture_and_a_lost_glyph_are_found() {
         let pc = parse(&format!("{PAGE}\n{PAGE}\n"));
-        let same = report(&pc, &parse(&format!("{PAGE}\n{PAGE}\n")));
+        let same = report(&pc, &parse(&format!("{PAGE}\n{PAGE}\n")), &[]);
         assert!(same.contains("paired 2 by ordinal"));
         assert!(same.contains("pages with a finding: 0"));
 
@@ -497,7 +675,7 @@ mod tests {
             .replace("\"glyphs\":2", "\"glyphs\":1");
         let shifted_within_a_pixel = PAGE.replace("327680", "327900");
         let ours = parse(&format!("{shifted_within_a_pixel}\n{moved}\n"));
-        let found = report(&pc, &ours);
+        let found = report(&pc, &ours, &[]);
         assert!(found.contains("pages with a finding: 1"));
         assert!(found.contains("picture place or size\t1\t?\tpage 1"));
         assert!(found.contains("glyph count\t1"));
@@ -507,7 +685,7 @@ mod tests {
     fn an_unshown_page_is_not_paired_and_an_extra_page_is_found() {
         let unshown = r#"{"ev":"page","call":"_ms_page","page":2,"frame":null}"#;
         let pc = parse(&format!("{PAGE}\n{unshown}\n"));
-        let found = report(&pc, &parse(&format!("{PAGE}\n{PAGE}\n")));
+        let found = report(&pc, &parse(&format!("{PAGE}\n{PAGE}\n")), &[]);
         assert!(found.contains("pages: PC 1, ours 2, paired 1"));
         assert!(found.contains("page only in ours\t1"));
     }
@@ -526,6 +704,7 @@ mod tests {
         let found = report(
             &pc,
             &parse(&format!("{ours_page}\n{ours_page}\n{elsewhere}\n")),
+            &[],
         );
         assert!(found.contains("paired 1 by label, message and segment"));
         assert!(found.contains("our pages past the PC's run: 1"));
@@ -539,7 +718,7 @@ mod tests {
         let moving = PAGE.replace("\"moving\":false", "\"moving\":true");
         let pc = parse(&format!("{moving}\n{PAGE}\n"));
         let faded = PAGE.replace(",255,255,5,6]", ",100,255,5,6]");
-        let found = report(&pc, &parse(&format!("{faded}\n{faded}\n")));
+        let found = report(&pc, &parse(&format!("{faded}\n{faded}\n")), &[]);
         let still = found.find("still\tpicture alpha\t1\t").unwrap();
         let moved = found.find("moving\tpicture alpha\t1\t").unwrap();
         assert!(still < moved);
@@ -562,12 +741,12 @@ mod tests {
             )
         };
         let pc = parse(&with(&[back, front, apart]));
-        let swapped = report(&pc, &parse(&with(&[front, back, apart])));
+        let swapped = report(&pc, &parse(&with(&[front, back, apart])), &[]);
         assert!(swapped.contains("picture order\t1"));
-        let apart_swapped = report(&pc, &parse(&with(&[back, apart, front])));
+        let apart_swapped = report(&pc, &parse(&with(&[back, apart, front])), &[]);
         assert!(!apart_swapped.contains("picture order"));
         let second_back = r#"["00000000000000aa",128000,0,327680,184320,255,255,5,6]"#;
-        let more = report(&pc, &parse(&with(&[second_back, back, front, apart])));
+        let more = report(&pc, &parse(&with(&[second_back, back, front, apart])), &[]);
         assert!(!more.contains("picture order"));
     }
 
@@ -579,14 +758,14 @@ mod tests {
             r#""glyph_hash":"0","glyph_colours":{"ff000000/ffffffff":2},"clear":"ff000000""#,
         );
         let pc = parse(&new);
-        assert!(report(&pc, &parse(&new)).contains("pages with a finding: 0"));
-        assert!(report(&pc, &parse(PAGE)).contains("pages with a finding: 0"));
+        assert!(report(&pc, &parse(&new), &[]).contains("pages with a finding: 0"));
+        assert!(report(&pc, &parse(PAGE), &[]).contains("pages with a finding: 0"));
         let ours = new
             .replace(r#""ffffff"]"#, r#""808080"]"#)
             .replace(r#""glyph_hash":"0""#, r#""glyph_hash":"1""#)
             .replace("ff000000/ffffffff", "ff000000/ff000000")
             .replace(r#""clear":"ff000000""#, r#""clear":"ffffffff""#);
-        let found = report(&pc, &parse(&ours));
+        let found = report(&pc, &parse(&ours), &[]);
         for kind in [
             "picture tint",
             "glyph rects",
@@ -608,9 +787,9 @@ mod tests {
         };
         let pc = parse(&black("-399360,-61440,419840,552960"));
         let ours = parse(&black("0,0,327680,184320"));
-        assert!(report(&pc, &ours).contains("pages with a finding: 0"));
+        assert!(report(&pc, &ours, &[]).contains("pages with a finding: 0"));
         let short = parse(&black("0,0,327680,100000"));
-        assert!(report(&pc, &short).contains("picture place or size\t1"));
+        assert!(report(&pc, &short, &[]).contains("picture place or size\t1"));
     }
 
     #[test]
@@ -625,21 +804,21 @@ mod tests {
                 r#""glyph_hash":"0","glyph_lines":[["a",10,20,50,41,2]],"captures":[[1,0,0,512,512]]"#,
             );
         let pc = parse(&new);
-        assert!(report(&pc, &parse(&new)).contains("pages with a finding: 0"));
-        assert!(report(&pc, &parse(PAGE)).contains("pages with a finding: 0"));
+        assert!(report(&pc, &parse(&new), &[]).contains("pages with a finding: 0"));
+        assert!(report(&pc, &parse(PAGE), &[]).contains("pages with a finding: 0"));
         let unknown = new
             .replace("[2,2,0]", "null")
             .replace("[0,0,2560,1280]", "null");
-        assert!(report(&pc, &parse(&unknown)).contains("pages with a finding: 0"));
+        assert!(report(&pc, &parse(&unknown), &[]).contains("pages with a finding: 0"));
         let ours = new
             .replace("[0,0,2560,1280],0,", "[0,0,2560,768],2,")
             .replace("[2,2,0]", "[1,1,0]")
             .replace("[1,0,15,0,8]", "[1,1,15,0,8]")
             .replace(r#"["a",10"#, r#"["b",10"#)
             .replace("[[1,0,0,512,512]]", "[[4,0,0,1024,512]]");
-        let found = report(&pc, &parse(&ours));
+        let found = report(&pc, &parse(&ours), &[]);
         let more = new.replace("[[1,0,0,512,512]]", "[[1,0,0,512,512],[1,0,0,1,1]]");
-        assert!(report(&pc, &parse(&more)).contains("capture count\t1"));
+        assert!(report(&pc, &parse(&more), &[]).contains("capture count\t1"));
         for kind in [
             "picture texture part",
             "picture turn",
@@ -668,8 +847,50 @@ mod tests {
         };
         let pc = parse(&page(copy(0, 0), copy(51200, 2)));
         let ours = parse(&page(copy(51200, 2), copy(0, 0)));
-        assert!(report(&pc, &ours).contains("pages with a finding: 0"));
+        assert!(report(&pc, &ours, &[]).contains("pages with a finding: 0"));
         let turned = parse(&page(copy(51200, 0), copy(0, 2)));
-        assert!(report(&pc, &turned).contains("picture turn\t2"));
+        assert!(report(&pc, &turned, &[]).contains("picture turn\t2"));
+    }
+
+    /// moving-11: the clock class from moving-1's `classify.py`. A PC alpha that ours' own picture reaches 200 ms
+    /// after ours' page is the clock, counted apart; one that ours never shows in the second after is a finding, and
+    /// so is a turn ours never shows; a turn ours shows 100 ms on (a cycling SVG's flip) is the clock.
+    #[test]
+    fn a_value_ours_reaches_after_its_page_is_the_clock() {
+        let at = |alpha: i64, turn: i64| {
+            PAGE.replace(
+                "255,255,5,6]",
+                &format!(r#"{alpha},255,5,6,"ffffff",null,{turn}]"#),
+            )
+        };
+        let frame = |frame: i64, ms: i64, alpha: i64, turn: i64| {
+            at(alpha, turn).replace(
+                r#""ev":"page","call":"_ms_page","page":1,"frame":5"#,
+                &format!(r#""ev":"frame","frame":{frame},"ms":{ms}"#),
+            )
+        };
+        let ours = parse(&at(100, 0));
+        let ours_frames = frames(
+            &[
+                frame(5, 1000, 100, 0),
+                frame(6, 1100, 140, 2),
+                frame(7, 1300, 200, 0),
+            ]
+            .join("\n"),
+        );
+        let pc = parse(&at(180, 0));
+        let found = report(&pc, &ours, &ours_frames);
+        assert!(found.contains("pages with a finding: 0"), "{found}");
+        assert!(
+            found.contains("the clock, still: picture alpha 1"),
+            "{found}"
+        );
+        assert!(report(&pc, &ours, &[]).contains("picture alpha\t1"));
+        let beyond = parse(&at(250, 0));
+        assert!(report(&beyond, &ours, &ours_frames).contains("picture alpha\t1"));
+        let turned = parse(&at(100, 2));
+        assert!(report(&turned, &ours, &ours_frames).contains("the clock, still: picture turn 1"));
+        let mirrored = parse(&at(100, 1));
+        assert!(report(&mirrored, &ours, &ours_frames).contains("picture turn\t1"));
     }
 }
