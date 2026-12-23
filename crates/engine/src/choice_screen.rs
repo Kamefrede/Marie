@@ -194,6 +194,13 @@ impl ChoiceScreen {
         })
     }
 
+    /// Whether options are drawn on `frame` and still fade in: the PC's choice takes no key then (leftovers-10 runs e2,
+    /// e3). A screen that failed to load draws none and leaves the keys working.
+    #[must_use]
+    pub fn fading_in(&self, frame: u64) -> bool {
+        self.shown.is_some() && !self.faded_in(frame)
+    }
+
     /// Shows the options whole from their first frame, with no fade in, when `skipping` before any has drawn: a skip
     /// held into the choice (saves-7 run a2, Ctrl held: every option quad at alpha 0xff on the first frame with them).
     /// A toggled skip fades them in (saves-8 run d2: 0.199 on the first frame).

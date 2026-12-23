@@ -2645,9 +2645,12 @@ impl<'a> Engine<'a> {
     /// on one picks it. While its options wait on their loading every input is dropped, not kept: the PC's keys and
     /// clicks act from the first frame that draws them, whenever its loading lets it come (leftovers-8 run k: 16 keys
     /// 4-236 ms after message 117, before that frame at 252 ms, did nothing, a Down after it focused; run c2: 8 clicks
-    /// on option 0 before that frame at 349 ms did nothing, one after it picked).
+    /// on option 0 before that frame at 349 ms did nothing, one after it picked). Inputs during the options' fade in are
+    /// dropped too (leftovers-10 run e2: a Down and a Return 194 and 240 ms into it left the choice open; run e3: a Down
+    /// 147 ms into it focused nothing, so a Return after the fade picked nothing).
     fn choose(&mut self, input: Input, count: usize, sink: &mut impl Sink) -> Result<(), String> {
-        if count == 0 || self.choice_screen.loading() {
+        let fading_in = self.choice_screen.fading_in(self.frame.saturating_sub(1));
+        if count == 0 || self.choice_screen.loading() || fading_in {
             return Ok(());
         }
         match input {

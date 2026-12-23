@@ -207,7 +207,8 @@ fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     };
     let open = || {
         let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-        for _ in 0..3 {
+        // The options take input once their 0.5 s fade in has ended (leftovers-10 runs e2, e3).
+        for _ in 0..3 + 15 {
             engine.step(&mut Log::default(), &mut None_).unwrap();
         }
         assert!(engine.choice().is_some());
@@ -402,7 +403,10 @@ fn a_choice_drops_keys_until_its_options_are_drawn() {
         "no focus before the options show"
     );
 
-    engine.step(&mut Log::default(), &mut None_).unwrap();
+    // Run k held Ctrl, so its options showed whole; with no skip they take input once faded in.
+    for _ in 0..15 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+    }
     engine.input(Input::Confirm, &mut Log::default()).unwrap();
     assert!(engine.choice().is_some(), "the early Forward was not kept");
     engine.input(Input::Forward, &mut Log::default()).unwrap();

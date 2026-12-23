@@ -907,6 +907,54 @@ fn a_shown_choice_takes_one_auto_save_into_the_next_auto_slot() {
 /// drawn at alpha 0.210, the save's draw right after the frame at 1.000, its thumbnail byte-equal to one under a held
 /// skip, which draws them whole at once). A load of that save shows the choice again and takes no second auto save,
 /// neither at the load nor at the pick (files-18 run 4, 89805 ms).
+/// A pick during the options' fade in is dropped and the auto save still waits for the faded-in frame (leftovers-10
+/// runs e2, e3).
+#[test]
+fn a_pick_during_the_options_fade_in_is_dropped() {
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    let mut shown = None;
+    let mut asked = None;
+    while asked.is_none() {
+        assert!(engine.frame < 600, "the thumbnail is asked for");
+        if std::mem::take(&mut engine.wants_thumbnail) {
+            asked = Some(engine.frame);
+            store.frame = Some(saves::slot::Thumbnail(vec![
+                9;
+                usize::from(
+                    saves::slot::THUMB_WIDTH
+                ) * usize::from(
+                    saves::slot::THUMB_HEIGHT
+                ) * 4
+            ]));
+        }
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+        if shown.is_none() && engine.frame % 10 == 9 {
+            engine
+                .input(engine::Input::Confirm, &mut Log::default())
+                .unwrap();
+        }
+        if shown.is_some_and(|shown| engine.frame == shown + 3) {
+            for input in [engine::Input::Forward, engine::Input::Confirm] {
+                engine.input(input, &mut Log::default()).unwrap();
+            }
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+        engine.file_io(&mut store, &mut Fixed).unwrap();
+        if shown.is_none() && engine.choice().is_some() {
+            shown = Some(engine.frame);
+        }
+    }
+    assert!(engine.choice().is_some(), "the choice stays open");
+    assert_eq!(
+        asked.unwrap() - shown.unwrap(),
+        14,
+        "the first frame with the options whole"
+    );
+}
+
 #[test]
 fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
     let exec = exec();
