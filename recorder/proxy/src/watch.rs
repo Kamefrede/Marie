@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::{iat, input, reference, reveal, startup, trace};
 
 /// Name and VA of each watched `u32`, all in `.data` (VA `0x7ae000`, virtual size `0x168aa8`).
-const FLAGS: [(&str, usize); 12] = [
+const FLAGS: [(&str, usize); 19] = [
     // `ImageWnd`'s dispatcher `0x62c160` drops mouse and key messages while this is 0.
     ("input_on", 0x007a_eb60),
     // Set to 1 by "enable cancel" (`0x65b6c0`) when the movie wait starts waiting on the skip check.
@@ -33,6 +33,16 @@ const FLAGS: [(&str, usize); 12] = [
     ("backlog_scroll", 0x008a_f70c),
     ("backlog_content", 0x008a_f728),
     ("backlog_view", 0x008a_f714),
+    // The quick save gate `0x64ed00`'s inputs (saves-6): it refuses while `menu_lock` or `busy_7e4b60` is set or
+    // `script_7bd348`, `window_7bd31c` or `story_875b94` is clear, and in a scene replay (`replay_88f3f4`);
+    // `save_pending_88bba4` above 0 drops the save itself.
+    ("menu_lock", 0x0088_f978),
+    ("busy_7e4b60", 0x007e_4b60),
+    ("script_7bd348", 0x007b_d348),
+    ("window_7bd31c", 0x007b_d31c),
+    ("story_875b94", 0x0087_5b94),
+    ("replay_88f3f4", 0x0088_f3f4),
+    ("save_pending_88bba4", 0x0088_bba4),
 ];
 
 pub fn attach() {
