@@ -165,3 +165,33 @@ fn the_name_shows_with_the_window_and_clears_with_the_page() {
     );
     assert_eq!(cleared.0, None, "the clear drops the name with the page");
 }
+
+/// reader-5 `hide6`: a hide while the page's voice sounds fades the frame, the close button, the page and the name
+/// together (the four drawn windows' alphas 0.7, 1, 1, 1 before, 0.02 to 0.03 as the show comes back), plays `check`
+/// and touches no voice (no stop or volume change logged for it). The name stays the page's, drawn at the text's alpha.
+#[test]
+fn the_players_hide_fades_the_name_with_the_window_and_plays_only_check() {
+    let exec = framed();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    for _ in 0..40 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(engine.name(), Some("A"));
+    assert!(engine.text_alpha() >= 1.0);
+    engine.audio.clear();
+    engine.input(engine::Input::Hide, &mut Ignore).unwrap();
+    assert_eq!(
+        engine.audio,
+        [engine::Audio::System(engine::SystemSe::Check)],
+        "check only"
+    );
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(engine.name(), Some("A"), "the page keeps its name");
+    assert!(
+        engine.text_alpha() <= 0.0,
+        "the name fades out with the window"
+    );
+}
