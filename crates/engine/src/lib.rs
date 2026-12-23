@@ -927,7 +927,7 @@ pub struct Engine<'a> {
     pub backlog_screen: Option<backlog_screen::Open>,
     /// Which open of the process the backlog's next is.
     backlog_opening: backlog_screen::Opening,
-    /// The reader hid the window at a page wait ([`Input::Hide`]): the next hide, click or confirm brings it back.
+    /// The reader hid the window at a key wait ([`Input::Hide`]): the next hide, click or confirm brings it back.
     reader_hidden: bool,
     /// Which pad map the reader follows, set by the platform.
     pub pad: Pad,
@@ -1956,8 +1956,9 @@ impl<'a> Engine<'a> {
         }
         let cancel_hides =
             self.pad == Pad::Vita && input == Input::Cancel && !self.skip.on && !self.auto.on;
+        // reader-4 `hide4`: a hide during a reveal hides the window as at the page wait, and the reveal runs on.
         if input == Input::Hide || cancel_hides {
-            if self.at_page_wait() {
+            if self.at_key_wait() {
                 self.reader_hidden = true;
                 self.message_window.hide_for_player(frame_time(self.frame));
                 self.play(Audio::System(SystemSe::Check), sink);
@@ -2834,7 +2835,9 @@ impl<'a> Engine<'a> {
             return;
         }
         let voiced = *self.auto.page_wait_voice.get_or_insert(self.sounding.voice);
+        // reader-4 `hide4`: hidden for 7.2 s with auto on, the PC turned no page.
         if !self.auto.on
+            || self.reader_hidden
             || self.menu.is_some()
             || self.yes_no.is_some()
             || self.config.is_some()
@@ -2989,6 +2992,11 @@ impl<'a> Engine<'a> {
     /// menu lock off (research/screens.md, "What moves under the menu"). A timed wait, a typing page, a movie and a
     /// choice refuse it.
     fn at_page_wait(&self) -> bool {
+        self.at_key_wait() && frame_time(self.frame) >= self.reveal_end()
+    }
+
+    /// Whether the script waits for the reader's advance, its segment revealed or not.
+    fn at_key_wait(&self) -> bool {
         self.reader_wait == ReaderWait::Advance
             && self.rest == Some(Wait::Key)
             && self.stopped.is_none()
@@ -2997,7 +3005,6 @@ impl<'a> Engine<'a> {
             && self.logo.is_none()
             && self.restoring == 0
             && !self.natives.menu_disabled
-            && frame_time(self.frame) >= self.reveal_end()
     }
 
     /// Acts on the menu's command once its close fade has ended: Title asks yes or no first.

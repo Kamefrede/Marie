@@ -176,6 +176,17 @@ Quick save and quick load stay on the menu's `qsave_btn` and `qload_btn`. Front 
   `b + c - c cos(t/d pi/2)`, easeInSine (`0x6a1810` is cos: easeOutSine `0x640080` calls `0x6a19d0`, sin). Ours
   hides on it and shows on easeOutSine; a right click (`Input::Menu`) brings the window back. Still unread: the
   wheel, a hide while auto runs or a voice sounds, and what hides with the window.
+- **Hide, fourth PC run** (reader-4 `hide4`, `scripts/plan-hide4.txt`, the same place; trace ms). Click pairs 50, 150
+  and 300 ms apart at a page wait: each second click came before the next `_ms_out`, and each next segment's first
+  `text_reveal` was its last (indices 114/115, 153/154, 177/178): the click is held and shows the next segment whole.
+  A key Space 80 ms after a page-turning click was held the same way: it hid the window at the next `_ms_out`
+  (`check.ogg`, `setFocus 0 PSP_HIDE`, the 300 ms `0x63f280` tween) and that reveal ran on hidden. `A` then `H` 0.5 s
+  later, during a reveal: the window hid with `check` while the reveal ran on, and with auto on no page turned in the
+  7.2 s hidden. The frame's `close_btn` (normal.svg `x` 1016, `y` 679, 70x41, ImageWnd 841,583): a move onto it logs
+  `OVER`, plays `mouseover.ogg` (kind 3, volume 40) 34 ms later and loads `close_o.dzi`; a click on it at the page
+  wait turned the page, and at the next `_ms_out` played `check.ogg` and hid the window (`PSP_HIDE`), then logged
+  `OUT`. The next click brought the window back. Ours: a hide during a reveal hides, auto waits while hidden, a click
+  between segments is held. Unbuilt: a held hide, the close button. Unread: a voice, a choice, the wheel.
 - **The PC's pad repeat** (reader-1, static read of `malie_fabula.exe`). The pad poller `0x4ff890` walks a 6-entry
   table at `0x7ae1c8` (12 bytes each: button, key, held flag). reader-2 read it: buttons 0 to 5 post `VK_UP`,
   `VK_LEFT`, `VK_RIGHT`, `VK_DOWN`, `VK_RETURN` and `VK_ESCAPE`. The test `0x4e86a0` reads the DirectInput

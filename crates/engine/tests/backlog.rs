@@ -846,6 +846,38 @@ fn a_hide_at_a_page_wait_hides_the_window_and_the_next_confirm_only_brings_it_ba
     assert_eq!(entries(&engine).len(), 2, "the next confirm turns the page");
 }
 
+/// reader-4 `hide4`: auto on, a hide during the next reveal takes the window down with `check` and the reveal runs on;
+/// hidden, auto turns no page; shown again, auto turns it.
+#[test]
+fn a_hide_during_a_reveal_hides_the_window_and_auto_turns_no_page_while_hidden() {
+    let exec = exec(4);
+    let mut engine = at_second_wait(&exec);
+    let check = [engine::Audio::System(engine::SystemSe::Check)];
+    engine.input(engine::Input::Auto, &mut Ignore).unwrap();
+    while engine.reveal().progress >= 1.0 || engine.reveal().progress <= 0.0 {
+        assert!(engine.frame < 400, "the next segment never types");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    let filed = entries(&engine).len();
+    engine.audio.clear();
+    assert_eq!(
+        input(&mut engine, engine::Input::Hide),
+        check,
+        "hides mid-reveal"
+    );
+    assert!(!engine.message_window.shown());
+    for _ in 0..300 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert!(engine.reveal().progress >= 1.0, "the reveal ran on");
+    assert_eq!(entries(&engine).len(), filed, "no page turns while hidden");
+    assert_eq!(input(&mut engine, engine::Input::Hide), check);
+    for _ in 0..300 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert!(entries(&engine).len() > filed, "shown, auto turns the page");
+}
+
 /// The Vita's pad at a page wait follows research/controls.md's table: Circle stops auto, else hides the window; Start
 /// turns auto on; Left opens the menu, L the backlog, Right starts skip and Down turns the page. Without the Vita's
 /// map Cancel opens the menu, as Escape does on the PC, and Left does nothing.
