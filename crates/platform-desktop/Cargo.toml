@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 audio = { path = "../audio" }
-codec = { path = "../codec" }
+codec = { path = "../codec", features = ["mkv"] }
 install = { path = "../install" }
 matroska-demuxer = "0.8.2"
 engine = { path = "../engine" }
