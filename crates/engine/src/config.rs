@@ -92,7 +92,10 @@ pub fn muted(system: &System, character: Option<usize>) -> bool {
 ///
 /// The PC's kind volume (`0x626ac0`, the mixer's callback each tick, `0x64a7d0`) is the lane's slider times the
 /// master's over 100, linear; a voice's lane is its character's volume times the voice slider's over 100, and 0 while
-/// the character's box is off (a new voice of that character does not start, reader-12 `mute`). The system voice takes the voice's, its character unread.
+/// the character's box is off (a new voice of that character does not start, reader-12 `mute`). No system voice sounds:
+/// the PC plays one by `0x6262a0`, `skip` once in kind 2 (`0x64aab0`) and the rest as a story voice (`0x626e80`, the
+/// character's lane), but the data's `systemvoice.csv` names no file, so none starts even with `SystemVoice` 1
+/// (leftovers-20 i7).
 #[must_use]
 pub fn volumes(system: &System, character: Option<usize>, fading: Option<usize>) -> audio::Volumes {
     #[expect(

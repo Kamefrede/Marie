@@ -78,7 +78,11 @@ The PC plays its screen sounds through one function, `malie_fabula.exe` `0x6262a
   replay it plays system SE 0 instead (`0x61f4df`). `0x64d439` and `0x64d477` stop channel 9 at once; `0x64e5c0` stops
   it over 500 ms (called from `0x626f50`, which fades channels 7, 0 and 1 over 300 ms). Our r18 data's
   `systemvoice.csv` (179 bytes, 26 rows) has a key column only: no row names a file, so every system voice, these
-  15 included, plays nothing (vita-checks-6, a scratch read of data4). Ours plays none, which matches.
+  15 included, plays nothing (vita-checks-6, a scratch read of data4). Ours plays none, which matches. By name,
+  `0x6262a0` plays `skip` (`0x71b7b8`) once in sound kind 2 (`0x64aab0(res, 2, 0, 0)`, `0x62632a`) and any other
+  through the story voice's path `0x626e80` (its character's channel, `0x627170` and `0x629350`, volume 1.0). A PC
+  run with the registry's `SystemVoice` 1 (leftovers-20 i7, read with status 0) made no buffer for `logo` or `title`.
+  The boot log's `systemvoice : 0` stays 0 with the option at 1: it is not the option's value.
 
 | Event (PC trace) | Sound | Opened after the input |
 |---|---|---|
