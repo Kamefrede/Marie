@@ -203,8 +203,8 @@ pub const SOURCE: u32 = 256;
 /// joining the whole picture.
 ///
 /// `cell(n)` decodes source cell `n` (row-major, `cols` per row, [`SOURCE`] texels apart; `None` is a cell with no
-/// file, which is transparent). Cells are decoded a row at a time as the tiles reach them and dropped once no later
-/// tile reads them, so at most two rows of cells are held. Returns each tile's offset in `out` and level-0 size, and
+/// file, which is transparent). Each cell is decoded once, when the first tile that reads it is cut, and dropped once
+/// the last one is: about a row of cells and two more are held at once. Returns each tile's offset in `out` and level-0 size, and
 /// the most cells held at once.
 ///
 /// # Errors
@@ -217,46 +217,43 @@ pub fn exact_tiles_into(
     out: &mut [u8],
 ) -> Result<(Vec<ExactTile>, usize), String> {
     let rows = height.div_ceil(SOURCE);
+    let tile_side = |content: u32| (content + 2 * BORDER).next_power_of_two().max(8);
+    // The source cells a tile reads, on one axis: its level 0's texels, clamped into the picture. Level 1's box reads
+    // the same texels.
+    let reads = |at: u32, side: u32| {
+        let size = tile_side((side - at).min(CONTENT));
+        let first = at.saturating_sub(BORDER) / SOURCE;
+        let last = (at + size - BORDER - 1).min(side - 1) / SOURCE;
+        first..=last
+    };
+    let origins: Vec<(u32, u32)> = (0..height)
+        .step_by(CONTENT as usize)
+        .flat_map(|y| (0..width).step_by(CONTENT as usize).map(move |x| (x, y)))
+        .collect();
+    let needs = |(x, y): (u32, u32)| {
+        reads(y, height)
+            .flat_map(move |row| reads(x, width).map(move |column| (row * cols + column) as usize))
+    };
+    let mut readers = vec![0_usize; (cols * rows) as usize];
+    for &origin in &origins {
+        for n in needs(origin) {
+            readers[n] += 1;
+        }
+    }
     let mut cells: Vec<Option<Level>> = vec![None; (cols * rows) as usize];
-    let mut loaded_rows = 0..0;
+    let mut decoded = vec![false; cells.len()];
     let mut most_held = 0;
     let mut layouts = Vec::new();
     let mut at = 0;
-    for y in (0..height).step_by(CONTENT as usize) {
-        let first = y.saturating_sub(BORDER) / SOURCE;
-        let last = (y + TILE).min(height - 1) / SOURCE;
-        for row in loaded_rows.start..first.min(loaded_rows.end) {
-            for column in 0..cols {
-                cells[(row * cols + column) as usize] = None;
-            }
-        }
-        for row in first.max(loaded_rows.end)..=last {
-            for column in 0..cols {
-                let n = (row * cols + column) as usize;
+    for &(x, y) in &origins {
+        for n in needs((x, y)) {
+            if !decoded[n] {
+                decoded[n] = true;
                 cells[n] = cell(n)?;
             }
         }
-        loaded_rows = first..last + 1;
         most_held = most_held.max(cells.iter().flatten().count());
-        let texel = |x: i64, y: i64| -> [u8; 4] {
-            let clamp =
-                |at: i64, side: u32| u32::try_from(at.clamp(0, i64::from(side) - 1)).unwrap_or(0);
-            let (x, y) = (clamp(x, width), clamp(y, height));
-            let Some(Some(source)) = cells.get((y / SOURCE * cols + x / SOURCE) as usize) else {
-                return [0; 4];
-            };
-            let (u, v) = (x % SOURCE, y % SOURCE);
-            if u >= source.width || v >= source.height {
-                return [0; 4];
-            }
-            let at = (v * source.width + u) as usize * 4;
-            [
-                source.rgba[at],
-                source.rgba[at + 1],
-                source.rgba[at + 2],
-                source.rgba[at + 3],
-            ]
-        };
+        let texel = |x: i64, y: i64| source_texel(&cells, cols, [width, height], x, y);
         let boxed = [(width / 2).max(1), (height / 2).max(1)];
         let box_texel = |x: i64, y: i64| -> [u8; 4] {
             let (x, y) = (
@@ -277,45 +274,71 @@ pub fn exact_tiles_into(
                 u8::try_from((sum + 2) / 4).unwrap_or(u8::MAX)
             })
         };
-        for x in (0..width).step_by(CONTENT as usize) {
-            let shown = [(width - x).min(CONTENT), (height - y).min(CONTENT)];
-            let [tile_width, tile_height] =
-                shown.map(|side| (side + 2 * BORDER).next_power_of_two().max(8));
-            let origin = [
-                i64::from(x) - i64::from(BORDER),
-                i64::from(y) - i64::from(BORDER),
-            ];
-            let window =
-                |size: [u32; 2], origin: [i64; 2], sample: &dyn Fn(i64, i64) -> [u8; 4]| {
-                    let mut rgba = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
-                    for row in 0..size[1] {
-                        for column in 0..size[0] {
-                            rgba.extend(sample(
-                                origin[0] + i64::from(column),
-                                origin[1] + i64::from(row),
-                            ));
-                        }
-                    }
-                    rgba
-                };
-            let level0 = window([tile_width, tile_height], origin, &texel);
-            if level0.iter().skip(3).step_by(4).all(|&alpha| alpha == 0) {
-                continue;
+        let size = [
+            tile_side((width - x).min(CONTENT)),
+            tile_side((height - y).min(CONTENT)),
+        ];
+        let origin = [
+            i64::from(x) - i64::from(BORDER),
+            i64::from(y) - i64::from(BORDER),
+        ];
+        let level0 = sampled(size, origin, &texel);
+        let half = size.map(|side| side / 2);
+        let level1 = sampled(half, origin.map(|at| at / 2), &box_texel);
+        for n in needs((x, y)) {
+            readers[n] -= 1;
+            if readers[n] == 0 {
+                cells[n] = None;
             }
-            let half = [tile_width / 2, tile_height / 2];
-            let level1 = window(half, origin.map(|at| at / 2), &box_texel);
-            layouts.push((at, tile_width, tile_height));
-            for (rgba, [columns, rows]) in [(level0, [tile_width, tile_height]), (level1, half)] {
-                let swizzled = swizzle_blocks(&rgba, 4, columns as usize, rows as usize);
-                out.get_mut(at..at + swizzled.len())
-                    .ok_or("the exact tiles do not fit their texture memory")?
-                    .copy_from_slice(&swizzled);
-                at += swizzled.len();
-            }
-            at = at.next_multiple_of(16);
         }
+        if level0.iter().skip(3).step_by(4).all(|&alpha| alpha == 0) {
+            continue;
+        }
+        layouts.push((at, size[0], size[1]));
+        for (rgba, [columns, rows]) in [(level0, size), (level1, half)] {
+            let swizzled = swizzle_blocks(&rgba, 4, columns as usize, rows as usize);
+            out.get_mut(at..at + swizzled.len())
+                .ok_or("the exact tiles do not fit their texture memory")?
+                .copy_from_slice(&swizzled);
+            at += swizzled.len();
+        }
+        at = at.next_multiple_of(16);
     }
     Ok((layouts, most_held))
+}
+
+/// Picture texel (`x`, `y`) from its decoded source `cells`, each coordinate clamped into the `size` picture.
+fn source_texel(cells: &[Option<Level>], cols: u32, size: [u32; 2], x: i64, y: i64) -> [u8; 4] {
+    let clamp = |at: i64, side: u32| u32::try_from(at.clamp(0, i64::from(side) - 1)).unwrap_or(0);
+    let (x, y) = (clamp(x, size[0]), clamp(y, size[1]));
+    let Some(Some(source)) = cells.get((y / SOURCE * cols + x / SOURCE) as usize) else {
+        return [0; 4];
+    };
+    let (u, v) = (x % SOURCE, y % SOURCE);
+    if u >= source.width || v >= source.height {
+        return [0; 4];
+    }
+    let at = (v * source.width + u) as usize * 4;
+    [
+        source.rgba[at],
+        source.rgba[at + 1],
+        source.rgba[at + 2],
+        source.rgba[at + 3],
+    ]
+}
+
+/// The `size` texels `sample` gives from `origin`, rows packed.
+fn sampled(size: [u32; 2], origin: [i64; 2], sample: &dyn Fn(i64, i64) -> [u8; 4]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
+    for row in 0..size[1] {
+        for column in 0..size[0] {
+            rgba.extend(sample(
+                origin[0] + i64::from(column),
+                origin[1] + i64::from(row),
+            ));
+        }
+    }
+    rgba
 }
 
 /// Lays out `columns` x `rows` blocks (or RGBA8 texels) of `block_bytes`, rows packed, swizzled as GXM reads them.
