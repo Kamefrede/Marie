@@ -181,6 +181,7 @@ fn a_page_files_one_entry_at_its_clear_with_its_speaker_and_voice() {
         messages: vec![0],
         speaker: Some("A".into()),
         voices: vec!["v".into()],
+        flags: 0,
     };
     assert_eq!(entries(&engine), [page]);
 }
@@ -326,7 +327,7 @@ fn a_full_log_adds_its_entries_to_a_slot() {
     let added = full.to_bytes().unwrap().len() - bare.to_bytes().unwrap().len();
     println!("a full log of {CAP} one-message entries adds {added} bytes");
     let voices: usize = full.log.iter().map(|entry| entry.voices.len()).sum();
-    assert_eq!(added, CAP * (4 + 4 + 1 + 4 + 1 + 4) + voices * (4 + 1));
+    assert_eq!(added, CAP * (4 + 4 + 1 + 4 + 1 + 4 + 1) + voices * (4 + 1));
 }
 
 #[test]
@@ -350,7 +351,13 @@ fn lay_out_backlog(engine: &mut Engine<'_>, exec: &Exec) -> Vec<scene::text::Bac
     };
     let texts: Vec<_> = entries
         .map(|entry| {
-            scene::text::BacklogText::page(exec, &entry.messages, entry.speaker.as_deref()).unwrap()
+            scene::text::BacklogText::page(
+                exec,
+                &entry.messages,
+                entry.speaker.as_deref(),
+                entry.flags,
+            )
+            .unwrap()
         })
         .collect();
     engine.show_backlog(

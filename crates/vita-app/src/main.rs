@@ -2092,7 +2092,9 @@ mod vita {
                 return Ok(());
             };
             let texts = entries
-                .map(|entry| BacklogText::page(exec, &entry.messages, entry.speaker.as_deref()))
+                .map(|entry| {
+                    BacklogText::page(exec, &entry.messages, entry.speaker.as_deref(), entry.flags)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             let backlog = match &mut self.backlog {
                 Some(backlog) => backlog,

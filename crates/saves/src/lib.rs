@@ -12,7 +12,7 @@ pub mod slot;
 pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 27;
+pub const VERSION: u32 = 28;
 
 /// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
 #[must_use]
@@ -32,6 +32,8 @@ pub struct LogEntry {
     pub speaker: Option<String>,
     /// The voices started since the entry before was filed, in order: the backlog replays the first.
     pub voices: Vec<String>,
+    /// The page's text flags (message 173), which lay its entry out across the backlog's column.
+    pub flags: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +91,7 @@ impl Save {
             out.u32s(&entry.messages);
             out.option(entry.speaker.as_deref(), Writer::str);
             out.strs(&entry.voices);
+            out.0.push(entry.flags);
         }
         out.strs(&self.voices);
         out.option(self.voice.as_deref(), Writer::str);
@@ -478,6 +481,7 @@ impl<'a> Reader<'a> {
                     messages: self.u32s()?,
                     speaker: self.option(Self::str)?,
                     voices: self.strs()?,
+                    flags: self.take(1)?[0],
                 };
                 if entry.messages.is_empty() {
                     return Err(format!("log entry {at} has no text"));

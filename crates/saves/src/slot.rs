@@ -383,6 +383,7 @@ mod tests {
             messages: vec![3],
             speaker: Some("A".into()),
             voices: vec!["v".into()],
+            flags: 0x11,
         };
         let mut whole = save(1);
         whole.log = vec![entry.clone(); crate::LOG_CAP];

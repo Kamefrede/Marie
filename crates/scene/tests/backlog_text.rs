@@ -288,3 +288,31 @@ fn a_line_running_past_the_column_is_boxed_to_its_edge() {
     );
     assert_eq!(lines[0][2], 275.0 + 869.0);
 }
+
+/// A centred page's entry centres each line across the backlog's 867 px wrap, as the PC's backlog lays it out from
+/// the entry's text flags (`0x652a0b`-`0x652a1c`, `0x670ed0`): pages-8's PC run drew `r_1_1_d` 589.0's 551 px line at
+/// 433 to 984, `275 + (867 - 551) / 2` on; ours drew it at 275.
+#[test]
+fn a_centred_pages_entry_centres_its_line_across_the_column() {
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    let plain = text(10, 0, 50);
+    let centred = BacklogText {
+        align: scene::text::Align::from_flags(0x01),
+        ..plain.clone()
+    };
+    backlog
+        .lay_out(&[plain, centred], &mut NoRenderer)
+        .expect("lays out");
+    let [[plain_line], [centred_line]] = [0, 1].map(|entry| {
+        <[[f32; 4]; 1]>::try_from(backlog.lines()[entry].as_slice()).expect("one line")
+    });
+    let width = plain_line[2] - plain_line[0];
+    assert!((centred_line[2] - centred_line[0] - width).abs() < 0.01);
+    let shift = ((867.0 - width) / 2.0).trunc();
+    assert!(
+        (centred_line[0] - plain_line[0] - shift).abs() < 0.01,
+        "{centred_line:?} against {plain_line:?}, {shift} on"
+    );
+}

@@ -22,9 +22,15 @@ impl Backlog {
         self.voices.push(name.to_owned());
     }
 
-    /// Files the page `messages` of `records` records with `speaker`. A page with no record files nothing, as the
-    /// PC's insert skips an entry with no text (`0x653053`).
-    pub(crate) fn file(&mut self, messages: &[u32], records: usize, speaker: Option<&str>) {
+    /// Files the page `messages` of `records` records with `speaker` and its text flags `flags`. A page with no record
+    /// files nothing, as the PC's insert skips an entry with no text (`0x653053`).
+    pub(crate) fn file(
+        &mut self,
+        messages: &[u32],
+        records: usize,
+        speaker: Option<&str>,
+        flags: u8,
+    ) {
         if records == 0 {
             return;
         }
@@ -35,6 +41,7 @@ impl Backlog {
             messages: messages.to_vec(),
             speaker: speaker.map(str::to_owned),
             voices: std::mem::take(&mut self.voices),
+            flags,
         });
     }
 

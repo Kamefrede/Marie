@@ -4209,9 +4209,12 @@ impl<'a> Engine<'a> {
     /// three PC runs opened the backlog at a page's first pause and laid out only the page before it, one entry), then
     /// the page, its speaker and its reveal empty, and the platform gets the page.
     fn clear_page(&mut self) {
-        self.run
-            .backlog
-            .file(&self.page, self.page_records, self.speaker.as_deref());
+        self.run.backlog.file(
+            &self.page,
+            self.page_records,
+            self.speaker.as_deref(),
+            self.align.flags(),
+        );
         self.speaker = None;
         self.voice_slot = None;
         self.page_records = 0;

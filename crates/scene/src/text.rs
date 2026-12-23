@@ -177,6 +177,11 @@ impl Align {
         Self(flags)
     }
 
+    #[must_use]
+    pub const fn flags(self) -> u8 {
+        self.0
+    }
+
     /// The top of a block `height` high in `frame`, as `0x670be0` places it: the centring halves with C's truncation.
     const fn block_top(self, frame: Frame, height: i32) -> i32 {
         match self.0 >> 4 {
@@ -1800,6 +1805,10 @@ const BACKLOG_ATLAS_SIZE: u32 = 512;
 pub struct BacklogText {
     pub items: Vec<Item>,
     pub name: Option<String>,
+    /// How each line sits across the column: the page's text flags' low nibble, as the PC's backlog lays an entry out
+    /// (`0x652a0b`-`0x652a1c`: the entry's message 173 value through `0x65ffa0`, `& 0xf`, to `0x670ed0`), each line by
+    /// itself (`0x671a8e`).
+    pub align: Align,
     /// The backlog's items, each its letters (first, one past the last) and the voice sounding at its start, as the PC's
     /// ranges (`0x69ab50` counts them, `0x69aa80` gives each): a range ends at a `0A` and at a voice code (`07 08`),
     /// neither `07 04` nor a click pause, and one holding no letter but U+3000 is none (walker `0x69a720` in mode 5).
@@ -1821,7 +1830,7 @@ pub struct BacklogItem {
 }
 
 impl BacklogText {
-    /// The page of `messages`, said by `name`.
+    /// The page of `messages`, said by `name`, its text flags `flags`.
     ///
     /// # Errors
     /// When a message is not in the table.
@@ -1829,6 +1838,7 @@ impl BacklogText {
         exec: &format::exec::Exec,
         messages: &[u32],
         name: Option<&str>,
+        flags: u8,
     ) -> Result<Self, String> {
         let mut page = Vec::new();
         let mut voices = Vec::new();
@@ -1842,7 +1852,10 @@ impl BacklogText {
             breaks.extend(message_breaks.into_iter().map(|at| page.len() + at));
             page.extend(message);
         }
-        Ok(Self::of_page(page, &voices, &breaks, name))
+        Ok(Self {
+            align: Align(flags & 0xf),
+            ..Self::of_page(page, &voices, &breaks, name)
+        })
     }
 
     /// The page of `page` items with voice codes before the items `voices` and `0A`s at the items `breaks`.
@@ -1893,6 +1906,7 @@ impl BacklogText {
         Self {
             items: page,
             name: name.map(str::to_owned),
+            align: Align::TOP,
             ranges,
         }
     }
@@ -1993,7 +2007,7 @@ impl Backlog {
             };
             let message = self
                 .typesetter
-                .page(&entry.items, column(BACKLOG_MESSAGE), Align::TOP)
+                .page(&entry.items, column(BACKLOG_MESSAGE), entry.align)
                 .map_err(|error| format!("backlog entry {index}: {error:?}"))?;
             let mut lines: Vec<[i32; 4]> = Vec::new();
             let mut line_of = Vec::with_capacity(message.len());
