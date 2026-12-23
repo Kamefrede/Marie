@@ -30,6 +30,7 @@ impl Pictures for None_ {
         match path {
             "screen/select/select.svg" => Ok(Some(SELECT.to_owned())),
             engine::menu::SVG => Ok(Some(MENU.to_owned())),
+            engine::yes_no::SVG => Ok(Some(YES_NO.to_owned())),
             _ => Err(format!("no screen {path}")),
         }
     }
@@ -60,7 +61,11 @@ impl Pictures for None_ {
 
 /// A made-up menu of its bar alone, `frame.png` as `menu.svg` places it.
 const MENU: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>\
-    <image id='frame' x='0' y='0' width='1282' height='79' xlink:href='./frame.png' opacity='1'/></g></svg>";
+    <image id='frame' x='0' y='0' width='1282' height='79' xlink:href='./frame.png' opacity='1'/>\
+    <ui:button tabstop='true' id='title_btn' x='1100' y='10' width='100' height='60'/></g></svg>";
+const YES_NO: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>\
+    <ui:button tabstop='true' id='yes_btn' x='325' y='295' width='310' height='69'/>\
+    <ui:button tabstop='true' id='no_btn' x='647' y='295' width='310' height='69'/></g></svg>";
 const MENU_BAR: TextureId = TextureId(50);
 
 /// A made-up option template with `select.svg`'s geometry: the root's size, the art's `scale(0.8)`, one tab-stop
@@ -116,6 +121,8 @@ fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
 fn exec() -> Exec {
     let mut code = Vec::new();
     let mut data = Vec::new();
+    // main@title's title point, which a return to the title resumes after.
+    send(&mut code, 157, 0);
     send(&mut code, 115, 0);
     for (word, text) in [
         (0, "a"),
@@ -651,4 +658,51 @@ fn escape_at_a_choice_stops_a_running_skip_or_auto_with_check_and_opens_no_menu(
         assert_eq!(engine.audio, [Audio::System(SystemSe::Check)]);
         assert!(engine.choice().is_some());
     }
+}
+
+/// The menu's Title and Yes at an open choice: the return clears the choice, as the PC's game reset does (`0x651ef0`
+/// from `0x61ea00`), so no key after it picks an option.
+#[test]
+fn the_menus_title_at_an_open_choice_clears_it() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    let steps = |engine: &mut Engine<'_>, log: &mut Log, frames: u32| {
+        for _ in 0..frames {
+            engine.step(log, &mut None_).unwrap();
+        }
+    };
+    steps(&mut engine, &mut Log::default(), 3 + 15);
+    assert!(engine.choice().is_some());
+    engine.input(Input::Cancel, &mut Log::default()).unwrap();
+    steps(&mut engine, &mut Log::default(), 40);
+    assert!(engine.menu.is_some(), "the menu opened");
+    let [left, top, right, bottom] = engine
+        .menu
+        .as_ref()
+        .unwrap()
+        .tap_targets()
+        .into_iter()
+        .find_map(|(id, rect)| (id == "title_btn").then_some(rect))
+        .unwrap();
+    let title = Input::Tap {
+        x: f32::midpoint(left, right),
+        y: f32::midpoint(top, bottom),
+    };
+    engine.input(title, &mut Log::default()).unwrap();
+    steps(&mut engine, &mut Log::default(), 20);
+    assert!(engine.yes_no.is_some(), "Title asks");
+    steps(&mut engine, &mut Log::default(), 2);
+    let yes = Input::Tap {
+        x: (325.0_f32 + 155.0) * 0.75,
+        y: (295.0_f32 + 34.5).mul_add(0.75, 2.0),
+    };
+    engine.input(yes, &mut Log::default()).unwrap();
+    let mut log = Log::default();
+    steps(&mut engine, &mut log, 20);
+    assert!(engine.yes_no.is_none(), "Yes was taken");
+    assert_eq!(engine.choice(), None, "the return clears the choice");
+    engine.input(Input::Forward, &mut log).unwrap();
+    engine.input(Input::Confirm, &mut log).unwrap();
+    assert!(log.0.is_empty(), "no pick during the return: {:?}", log.0);
 }

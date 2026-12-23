@@ -4165,6 +4165,8 @@ impl<'a> Engine<'a> {
             // Assumed: the title's next start runs the PC's game reset (`0x61ea00`), which drops every
             // character record (`0x65c230`): each one's slot and dress.
             records: Vec::new(),
+            // The PC's game reset clears the open choice too (`0x651ef0`, from `0x61ea00` and `0x64e250`).
+            unanswered: None,
             ..self.natives.state()
         });
         // The PC's message 1000 (`0x61e3c0`) fades the music (`0x6269d0(0x1f4)`) and the `<se>` channel
