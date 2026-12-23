@@ -1207,6 +1207,7 @@ fn a_move_running_at_the_save_runs_on_after_the_load() {
 /// load). A pan the skip ran ahead stands as far on after the load.
 #[test]
 fn a_camera_pan_running_at_the_save_runs_on_after_the_load() {
+    const SKIPPED: std::ops::Range<u64> = 95..115;
     let exec = script(&[
         "<msgframe src='novel'>",
         "<cg src='p' time='0'>",
@@ -1222,7 +1223,6 @@ fn a_camera_pan_running_at_the_save_runs_on_after_the_load() {
             engine.camera.zoom.at(now),
         )
     };
-    const SKIPPED: std::ops::Range<u64> = 95..115;
     for skipped in [false, true] {
         let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
         let mut log = Log::default();

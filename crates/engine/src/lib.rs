@@ -6043,11 +6043,7 @@ impl<'a> Engine<'a> {
             self.mark_seen(&command);
         }
         self.skip_owes_picture(&command);
-        let started = match command {
-            Command::Camera { .. } => time + self.camera.ahead,
-            _ => time,
-        };
-        save::stand(&mut self.standing, &command, started);
+        self.keep_standing(&command, time);
         self.trace_missing(counts, sink);
         self.held.pop_front();
         let Some(since) = self.held_since.take() else {

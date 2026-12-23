@@ -399,6 +399,15 @@ impl Engine<'_> {
         })
     }
 
+    /// Keeps `command`, applied at `time`, for a save: a `<layercamera>` with its start on the camera's clock.
+    pub(crate) fn keep_standing(&mut self, command: &Command, time: Micros) {
+        let started = match command {
+            Command::Camera { .. } => time + self.camera.ahead,
+            _ => time,
+        };
+        stand(&mut self.standing, command, started);
+    }
+
     /// The standing commands, each `<layercamera>`'s start moved from the camera's clock to the frame clock, so a load,
     /// whose camera starts with no lead, runs its tween on from where it stood.
     fn standing_on_the_frame_clock(&self) -> Vec<(Command, Micros)> {
