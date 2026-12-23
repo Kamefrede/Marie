@@ -2916,7 +2916,7 @@ mod tests {
         assert!(tops[3] > tops[0] && tops[3] == tops[4]);
     }
 
-    /// Needs `MARIE_GLYPH_FONT`, as above.
+    /// Needs `MARIE_GLYPH_FONT`, as above. Row 124: the PC fills message 27516's 83 inline images red (moving-12).
     #[test]
     fn a_picture_takes_the_message_colour() {
         let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
@@ -2952,6 +2952,7 @@ mod tests {
         assert_eq!(fill, [1.0, 0.0, 0.0, 1.0]);
     }
 
+    /// Needs `MARIE_GLYPH_FONT`, as above.
     #[test]
     fn a_picture_is_measured_placed_and_packed_as_the_pc_does() {
         let Some(font) = std::env::var_os("MARIE_GLYPH_FONT") else {
