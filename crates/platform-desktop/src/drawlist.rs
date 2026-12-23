@@ -7,8 +7,9 @@
 //! named, the time of the frame the time shows, as the live engine samples it.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufWriter, Write as _};
+use std::io::{BufWriter, Write as IoWrite};
 use std::path::Path;
 
 use gfx::{DrawList, Pass, Quad, Source, Target, TextureId};
@@ -166,6 +167,119 @@ impl Recorder {
             written.push((time, at));
         }
         Ok(written)
+    }
+
+    pub fn finish(mut self) -> Result<(), String> {
+        self.out.flush().map_err(|error| error.to_string())
+    }
+}
+
+/// Where a page call stands in the script: the PC recorder's `page` key.
+#[derive(Clone, Default)]
+struct Key {
+    label: Option<String>,
+    message: Option<u32>,
+    segment: u32,
+}
+
+/// `--drawlist <file> --at-pages`: at each `_ms_page` and `_ms_pause` call, one `page_key` line per call keyed as the
+/// PC recorder keys its `page` record (label, message index, segment since that message), then the draw list of the
+/// frame the call ran in, which `tools page-fold` folds into the `page` record.
+pub struct Pages {
+    out: BufWriter<File>,
+    key: Key,
+    calls: Vec<(&'static str, Key)>,
+    count: u64,
+    lines: String,
+}
+
+/// Forwards every event to `inner` and, under `--at-pages`, keeps the frame's page calls.
+pub struct PageSink<'p, S> {
+    pub pages: Option<&'p mut Pages>,
+    pub inner: &'p mut S,
+}
+
+impl<S: trace::Sink> trace::Sink for PageSink<'_, S> {
+    fn event(&mut self, event: &trace::Event<'_>) {
+        self.inner.event(event);
+        let Some(pages) = &mut self.pages else {
+            return;
+        };
+        let key = &mut pages.key;
+        match event {
+            trace::Event::Label { name } => key.label = Some((*name).to_owned()),
+            trace::Event::Msg { index, .. } => {
+                key.message = Some(*index);
+                key.segment = 0;
+            }
+            trace::Event::Call {
+                name: name @ ("_ms_page" | "_ms_pause"),
+                ..
+            } => {
+                let call = if *name == "_ms_page" {
+                    "_ms_page"
+                } else {
+                    "_ms_pause"
+                };
+                pages.calls.push((call, key.clone()));
+                key.segment += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Pages {
+    pub fn new(path: &Path) -> Result<Self, String> {
+        let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Self {
+            out: BufWriter::new(file),
+            key: Key::default(),
+            calls: Vec::new(),
+            count: 0,
+            lines: String::new(),
+        })
+    }
+
+    /// Whether the frame just stepped made a page call, so its list is to be written.
+    pub const fn called(&self) -> bool {
+        !self.calls.is_empty()
+    }
+
+    /// Writes the page calls of frame `frame`, which drew `list`, and forgets them.
+    pub fn frame(
+        &mut self,
+        frame: u64,
+        list: &DrawList,
+        name: impl FnMut(&Quad) -> Option<trace::drawlist::Named>,
+    ) -> Result<(), String> {
+        for (call, key) in self.calls.drain(..) {
+            self.count += 1;
+            let label = key.label.as_deref().map_or_else(
+                || "null".to_owned(),
+                |label| format!("\"{}\"", label.replace('\\', "\\\\").replace('"', "\\\"")),
+            );
+            let message = key
+                .message
+                .map_or_else(|| "null".to_owned(), |message| message.to_string());
+            let _ = writeln!(
+                self.lines,
+                "{{\"ev\":\"page_key\",\"call\":\"{call}\",\"page\":{},\"label\":{label},\"message\":{message},\"segment\":{},\"frame\":{frame}}}",
+                self.count, key.segment
+            );
+        }
+        trace::drawlist::write(
+            &mut self.lines,
+            frame,
+            engine::frame_time(frame),
+            list,
+            name,
+        );
+        self.out
+            .write_all(self.lines.as_bytes())
+            .map_err(|error| error.to_string())?;
+        self.lines.clear();
+        Ok(())
     }
 
     pub fn finish(mut self) -> Result<(), String> {

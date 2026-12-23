@@ -25,7 +25,9 @@
 //! also drawn and written as `at-<us>.ppm`, the frame at that exact engine time; the run then draws every frame on the
 //! PC's 1280x720 grid (`render_wgpu::Grid::Pc`), so its shots and captures pair pixel for pixel with a PC grab. `--label <name>` plays that label
 //! where the first boot's scenario would start, with the same fresh state, as the PC recorder's `MARIE_RECORDER_LABEL`
-//! does, so both sides' draw lists of a label compare like for like.
+//! does, so both sides' draw lists of a label compare like for like. `--drawlist <file> --at-pages` writes, for each
+//! `_ms_page` and `_ms_pause` call, a `page_key` line keyed as the PC recorder's `page` record and the list of the frame
+//! the call ran in, for `tools page-fold`; no frame is drawn on the GPU, so a route runs at the engine's own pace.
 
 mod archives;
 mod drawlist;
@@ -1043,6 +1045,11 @@ fn run(
         .as_ref()
         .map(|(path, times)| drawlist::Recorder::new(path, times.clone()))
         .transpose()?;
+    let mut pages = options
+        .at_pages
+        .as_deref()
+        .map(drawlist::Pages::new)
+        .transpose()?;
     let mut writer = trace_writer(&exec, out, &start_point(options))?;
     let mut engine = start(&exec, white, options, &mut loader)?;
     let mut save_at = options.save_at.clone();
@@ -1073,7 +1080,11 @@ fn run(
         capture_and_file_io(&mut engine, &mut store, &mut loader)?;
         text.open_backlog(&exec, &mut engine, &mut loader.renderer)?;
         let started = Instant::now();
-        let mut list = engine.step(&mut writer, &mut loader)?;
+        let mut sink = drawlist::PageSink {
+            pages: pages.as_mut(),
+            inner: &mut writer,
+        };
+        let mut list = engine.step(&mut sink, &mut loader)?;
         engine.file_io(&mut store, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
@@ -1081,32 +1092,20 @@ fn run(
         engine.sounding = sound.frame(frame, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
         let texts = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
-        let at_lists = if let Some(recorder) = &mut recorder {
-            let glyphs = text.glyph_codes();
-            let movies = &loader.movies;
-            let count = |texture, clock, once| {
-                movies
-                    .get(&texture)
-                    .map(|player: &Player| player.count(clock, once))
-                    .transpose()
-            };
-            let shown = drawlist::Shown {
-                list: &list,
-                scene_at: |time, prev, prevprev| engine.scene_at(time, prev, prevprev),
-                window_at: |at, prev, prevprev| text.window_quads(&engine, at, prev, prevprev),
-                texts_at: |marks: &[scene::Mark]| text.quads_at(marks, &texts),
-            };
-            recorder.frame(frame, &shown, count, |quad| {
-                name_quad(quad, white, &loader.names, &glyphs)
-            })?
-        } else {
-            Vec::new()
+        let at_lists = match &mut recorder {
+            Some(recorder) => record_at(
+                recorder,
+                &engine,
+                frame,
+                &list,
+                (&text, &texts),
+                &loader,
+                white,
+            )?,
+            None => Vec::new(),
         };
         text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
-        loader.renderer.submit(&list)?;
-        if let Some(completed) = frame.checked_sub(1) {
-            loader.free(completed);
-        }
+        draw_or_record(pages.as_mut(), frame, &list, &text, &mut loader, white)?;
         write_times(
             &mut frames,
             frame,
@@ -1114,21 +1113,77 @@ fn run(
             loader.residency.resident(),
             engine.times,
         )?;
-        write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
+        if pages.is_none() {
+            write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
+        }
         write_shots(options, frame, &at_lists, &mut loader.renderer, out)?;
     };
     engine.close_system(&mut store);
     keep_last_page(&mut engine);
     text.pages(&exec, &mut engine.pages)?;
     writer.finish().map_err(|error| error.to_string())?;
-    if let Some(recorder) = recorder {
-        recorder.finish()?;
-    }
+    recorder.map(drawlist::Recorder::finish).transpose()?;
+    pages.map(drawlist::Pages::finish).transpose()?;
     frames.flush().map_err(|error| error.to_string())?;
     println!("{} text pages in text.jsonl", text.pages);
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
+}
+
+/// The `--at-ms` lists of the times frame `frame`, which drew `list`, shows, written by `recorder`.
+fn record_at(
+    recorder: &mut drawlist::Recorder,
+    engine: &Engine<'_>,
+    frame: u64,
+    list: &DrawList,
+    (text, texts): (&TextLog, &[Vec<gfx::Quad>]),
+    loader: &Loader,
+    white: TextureId,
+) -> Result<Vec<(u64, DrawList)>, String> {
+    let glyphs = text.glyph_codes();
+    let movies = &loader.movies;
+    let count = |texture, clock, once| {
+        movies
+            .get(&texture)
+            .map(|player: &Player| player.count(clock, once))
+            .transpose()
+    };
+    let shown = drawlist::Shown {
+        list,
+        scene_at: |time, prev, prevprev| engine.scene_at(time, prev, prevprev),
+        window_at: |at, prev, prevprev| text.window_quads(engine, at, prev, prevprev),
+        texts_at: |marks: &[scene::Mark]| text.quads_at(marks, texts),
+    };
+    recorder.frame(frame, &shown, count, |quad| {
+        name_quad(quad, white, &loader.names, &glyphs)
+    })
+}
+
+/// Writes the frame's list when it made a page call, under `--at-pages`, which draws nothing; draws it otherwise. Then
+/// frees what the frame before it held.
+fn draw_or_record(
+    pages: Option<&mut drawlist::Pages>,
+    frame: u64,
+    list: &DrawList,
+    text: &TextLog,
+    loader: &mut Loader,
+    white: TextureId,
+) -> Result<(), String> {
+    match pages {
+        Some(pages) if pages.called() => {
+            let glyphs = text.glyph_codes();
+            pages.frame(frame, list, |quad| {
+                name_quad(quad, white, &loader.names, &glyphs)
+            })?;
+        }
+        Some(_) => {}
+        None => loader.renderer.submit(list)?,
+    }
+    if let Some(completed) = frame.checked_sub(1) {
+        loader.free(completed);
+    }
+    Ok(())
 }
 
 /// Scales the display's frame into `store` as a save's thumbnail when the engine asks for it, then reads what the Save
@@ -1775,7 +1830,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1797,6 +1852,8 @@ struct Options {
     skip_from: Option<u64>,
     /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
+    /// `--drawlist <file> --at-pages`: where each page call's frame goes, drawn by no GPU.
+    at_pages: Option<PathBuf>,
     /// `--seen-every <n>`: every nth name the Extra gallery lists marked seen over the system file's, so a desktop run
     /// shows Extra's unlocked tiles; 1 marks them all.
     seen_every: Option<usize>,
@@ -1866,6 +1923,31 @@ fn main() -> ExitCode {
     }
 }
 
+/// `--drawlist <path>`'s `--at-ms <times>`, `--at-ms-file <file>` or `--at-pages` from `args`, and the args after it.
+fn drawlist_flags<'a>(
+    options: &mut Options,
+    path: PathBuf,
+    args: &'a [String],
+) -> Result<&'a [String], String> {
+    match args {
+        [at, times, rest @ ..] if at == "--at-ms" => {
+            options.drawlist = Some((path, drawlist::parse_times(times)?));
+            Ok(rest)
+        }
+        [at, rest @ ..] if at == "--at-pages" => {
+            options.at_pages = Some(path);
+            Ok(rest)
+        }
+        [at, file, rest @ ..] if at == "--at-ms-file" => {
+            let times = std::fs::read_to_string(file)
+                .map_err(|error| format!("--at-ms-file {file}: {error}"))?;
+            options.drawlist = Some((path, drawlist::parse_times(times.trim())?));
+            Ok(rest)
+        }
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
 fn cli(mut args: &[String]) -> Result<(), String> {
     let mut packs = None;
     let mut pc = None;
@@ -1900,16 +1982,8 @@ fn cli(mut args: &[String]) -> Result<(), String> {
                 options.save_at = Some((frame, PathBuf::from(path)));
                 args = rest;
             }
-            [flag, path, at, times, rest @ ..] if flag == "--drawlist" && at == "--at-ms" => {
-                options.drawlist = Some((PathBuf::from(path), drawlist::parse_times(times)?));
-                args = rest;
-            }
-            [flag, path, at, file, rest @ ..] if flag == "--drawlist" && at == "--at-ms-file" => {
-                let times = std::fs::read_to_string(file)
-                    .map_err(|error| format!("--at-ms-file {file}: {error}"))?;
-                options.drawlist =
-                    Some((PathBuf::from(path), drawlist::parse_times(times.trim())?));
-                args = rest;
+            [flag, path, rest @ ..] if flag == "--drawlist" => {
+                args = drawlist_flags(&mut options, PathBuf::from(path), rest)?;
             }
             [flag, path, rest @ ..] if flag == "--load" => {
                 options.load = Some(PathBuf::from(path));

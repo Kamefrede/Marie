@@ -1466,12 +1466,16 @@ fn marie_kind(texture: &str) -> Kind {
 /// Marie's display quads per frame, with each glyph's edge copies folded into its fill quad. Quads drawn into a
 /// capture target are left out: the PC's capture is not in its draw list.
 fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
+    Ok(marie_frames(read_lines(path)?))
+}
+
+fn marie_frames(events: impl IntoIterator<Item = Value>) -> Vec<Frame> {
     let mut frames = Vec::new();
     let mut quads: Vec<Value> = Vec::new();
     let mut clears: Vec<Quad> = Vec::new();
     // A capture keeps the mask its pass drew, while marie records only some frames: each slot's last pass names it.
     let mut capture_masks: BTreeMap<String, (u64, Option<String>)> = BTreeMap::new();
-    for event in read_lines(path)? {
+    for event in events {
         match event["ev"].as_str() {
             Some("dl_quad") => quads.push(event),
             Some("dl_clear") if event["target"].as_str() == Some("display") => clears.push(Quad {
@@ -1563,7 +1567,7 @@ fn read_marie(path: &Path) -> Result<Vec<Frame>, String> {
             _ => {}
         }
     }
-    Ok(frames)
+    frames
 }
 
 /// A marie quad's rect and corners where the PC logs them: a glyph's fill moved back by [`GLYPH_FILL_SHIFT`].
@@ -1610,8 +1614,18 @@ fn crossfade_slot(name: &str) -> bool {
         .is_some_and(|slot| slot >= 2)
 }
 
-/// One picture quad of a settled page, as [`marie_quad`] reads it.
+/// One frame's display quads in marie's draw-list record, read as `drawlist-diff` reads them (tiles joined into their
+/// picture, a glyph's edge copies folded into its fill and the fill moved back to where the PC logs it), for
+/// `tools page-fold`: each picture's file, rect, ARGB fill and blend, and each glyph's rect, in draw order.
+#[derive(Debug, Default, PartialEq)]
+pub struct PageQuads {
+    pub pictures: Vec<PagePicture>,
+    pub glyphs: Vec<[f64; 4]>,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct PagePicture {
+    /// The texture name up to its DZI level: `dzi:<file>` or `png:<file>`.
     pub texture: String,
     pub dest: [f64; 4],
     /// ARGB; white where the quad carries no colour.
@@ -1620,23 +1634,32 @@ pub struct PagePicture {
     pub blend: [i64; 4],
 }
 
-/// The display pass's picture quads in marie's draw-list record `lines`, for `engine-sweep --pages`.
-pub fn page_pictures(lines: &str) -> Vec<PagePicture> {
-    lines
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|event| event["ev"] == "dl_quad" && event["target"] == "display")
-        .map(|event| marie_quad(&event))
-        .filter(|quad| quad.kind == Kind::Picture)
-        .filter_map(|quad| {
-            Some(PagePicture {
-                dest: quad.dest?,
-                fill: quad.fill.unwrap_or(u32::MAX),
-                blend: quad.blend.unwrap_or_default(),
-                texture: quad.texture?,
-            })
-        })
-        .collect()
+/// The quads of the last frame in `events`, one frame's `dl_clear`, `dl_quad` and `dl_frame` lines.
+pub fn page_quads(events: Vec<Value>) -> PageQuads {
+    let frame = marie_frames(events).pop().unwrap_or_default();
+    let mut page = PageQuads::default();
+    for quad in frame.quads {
+        let Some(dest) = quad.dest else {
+            continue;
+        };
+        match quad.kind {
+            Kind::Glyph => page.glyphs.push(dest),
+            Kind::Picture => {
+                let texture = quad.texture.unwrap_or_default();
+                let texture = texture
+                    .split_once('#')
+                    .map_or(texture.as_str(), |(file, _)| file);
+                page.pictures.push(PagePicture {
+                    texture: texture.to_owned(),
+                    dest,
+                    fill: quad.fill.unwrap_or(u32::MAX),
+                    blend: quad.blend.unwrap_or_default(),
+                });
+            }
+            _ => {}
+        }
+    }
+    page
 }
 
 fn marie_quad(quad: &Value) -> Quad {
