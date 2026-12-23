@@ -1829,7 +1829,8 @@ mod vita {
             "marie: frame thread at mask {:#x}, priority {}",
             placed.0, placed.1
         ));
-        match bench().then(|| fs::create_dir(OUT)).unwrap_or(Ok(())) {
+        let made = if bench() { fs::create_dir(OUT) } else { Ok(()) };
+        match made {
             Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
                 return Err(format!("mkdir {OUT}: {error}"));
             }
