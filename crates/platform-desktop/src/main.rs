@@ -1171,7 +1171,7 @@ fn at_pages(options: &Options) -> Result<Option<drawlist::Pages>, String> {
         ),
         None => HashMap::new(),
     };
-    drawlist::Pages::new(path, holds).map(Some)
+    drawlist::Pages::new(path, holds, options.every_frame).map(Some)
 }
 
 /// The `--at-ms` lists of the times frame `frame`, which drew `list`, shows, written by `recorder`.
@@ -1892,7 +1892,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1918,6 +1918,9 @@ struct Options {
     at_pages: Option<PathBuf>,
     /// `--at-pages --page-times <pc.jsonl>`: the PC's page records, whose pages ours holds as long as the PC did.
     page_times: Option<PathBuf>,
+    /// `--at-frames --page-times <pc.jsonl>`: `--at-pages` paced as the PC's pages, with every frame's list written,
+    /// so a page's moving pictures can be followed on the frames around it.
+    every_frame: bool,
     /// `--seen-every <n>`: every nth name the Extra gallery lists marked seen over the system file's, so a desktop run
     /// shows Extra's unlocked tiles; 1 marks them all.
     seen_every: Option<usize>,
@@ -2001,6 +2004,12 @@ fn drawlist_flags<'a>(
         [at, times, file, rest @ ..] if at == "--at-pages" && times == "--page-times" => {
             options.at_pages = Some(path);
             options.page_times = Some(PathBuf::from(file));
+            Ok(rest)
+        }
+        [at, times, file, rest @ ..] if at == "--at-frames" && times == "--page-times" => {
+            options.at_pages = Some(path);
+            options.page_times = Some(PathBuf::from(file));
+            options.every_frame = true;
             Ok(rest)
         }
         [at, rest @ ..] if at == "--at-pages" => {

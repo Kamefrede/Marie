@@ -6,6 +6,10 @@
 //! them ([`crate::drawlist_diff::page_quads`]). A picture is its file's [`picture_hash`], its rect in 1/256 px, its
 //! fill's alpha as the record's `alpha` (`factor` 255) and its blend; the glyphs fold into a count, their box and a
 //! hash of every glyph rect in draw order, as the recorder folds the PC's.
+//!
+//! `tools page-fold --frames <pages.jsonl> <out.jsonl>` reads the lists `marie --at-frames` writes and also folds every
+//! frame into a `frame` record (its frame and ms, then the page record's fields), so a moving picture can be followed
+//! around a page.
 
 use std::io::{BufRead, BufReader, BufWriter, Write as _};
 use std::path::Path;
@@ -34,8 +38,12 @@ pub fn picture_hash(name: &str) -> u64 {
 }
 
 pub fn main(args: &[String]) -> Result<(), String> {
+    let (frames, args) = match args {
+        [flag, rest @ ..] if flag == "--frames" => (true, rest),
+        _ => (false, args),
+    };
     let [input, out] = args else {
-        return Err("usage: tools page-fold <pages.jsonl> <out.jsonl>".to_owned());
+        return Err("usage: tools page-fold [--frames] <pages.jsonl> <out.jsonl>".to_owned());
     };
     let input = Path::new(input);
     let file =
@@ -44,14 +52,15 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let out = std::fs::File::create(out_path)
         .map_err(|error| format!("{}: {error}", out_path.display()))?;
     let mut out = BufWriter::new(out);
-    let pages = fold(BufReader::new(file), &mut out)?;
+    let pages = fold(BufReader::new(file), &mut out, frames)?;
     out.flush().map_err(|error| error.to_string())?;
     println!("{pages} page records in {}", out_path.display());
     Ok(())
 }
 
-/// Writes a `page` record for every `page_key` line of `input` to `out`, and returns how many.
-fn fold(input: impl BufRead, out: &mut impl std::io::Write) -> Result<u64, String> {
+/// Writes a `page` record for every `page_key` line of `input` to `out`, and with `frames` a `frame` record for every
+/// list, and returns how many page records.
+fn fold(input: impl BufRead, out: &mut impl std::io::Write, frames: bool) -> Result<u64, String> {
     let mut keys: Vec<Value> = Vec::new();
     let mut events: Vec<Value> = Vec::new();
     let mut written = 0;
@@ -62,6 +71,7 @@ fn fold(input: impl BufRead, out: &mut impl std::io::Write) -> Result<u64, Strin
         match event["ev"].as_str() {
             Some("page_key") => keys.push(event),
             Some("dl_frame") => {
+                let (frame, ms) = (event["frame"].clone(), event["ms"].clone());
                 events.push(event);
                 let record = record(&page_quads(std::mem::take(&mut events)));
                 for key in std::mem::take(&mut keys) {
@@ -72,6 +82,13 @@ fn fold(input: impl BufRead, out: &mut impl std::io::Write) -> Result<u64, Strin
                     )
                     .map_err(|error| error.to_string())?;
                     written += 1;
+                }
+                if frames {
+                    writeln!(
+                        out,
+                        "{{\"ev\":\"frame\",\"frame\":{frame},\"ms\":{ms},{record}}}"
+                    )
+                    .map_err(|error| error.to_string())?;
                 }
             }
             _ => events.push(event),
@@ -185,7 +202,7 @@ mod tests {
         ]
         .join("\n");
         let mut out = Vec::new();
-        assert_eq!(fold(input.as_bytes(), &mut out), Ok(2));
+        assert_eq!(fold(input.as_bytes(), &mut out, false), Ok(2));
         let out = String::from_utf8(out).unwrap();
         let records: Vec<Value> = out
             .lines()

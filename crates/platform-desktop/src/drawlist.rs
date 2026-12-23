@@ -200,6 +200,8 @@ pub struct Pages {
     count: u64,
     lines: String,
     holds: HashMap<Key, Micros>,
+    /// `--at-frames`: every frame's list is written, not only a page's.
+    every_frame: bool,
     /// When the page last called turns: once it is recorded, and no sooner than the PC turned it.
     pub turn_at: Option<Micros>,
 }
@@ -264,7 +266,11 @@ impl<S: trace::Sink> trace::Sink for PageSink<'_, S> {
 }
 
 impl Pages {
-    pub fn new(path: &Path, holds: HashMap<Key, Micros>) -> Result<Self, String> {
+    pub fn new(
+        path: &Path,
+        holds: HashMap<Key, Micros>,
+        every_frame: bool,
+    ) -> Result<Self, String> {
         let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             out: BufWriter::new(file),
@@ -274,6 +280,7 @@ impl Pages {
             count: 0,
             lines: String::new(),
             holds,
+            every_frame,
             turn_at: None,
         })
     }
@@ -293,7 +300,7 @@ impl Pages {
         }
         let called = std::mem::take(&mut self.calls);
         let shown = std::mem::replace(&mut self.shown, called);
-        if shown.is_empty() {
+        if shown.is_empty() && !self.every_frame {
             return Ok(());
         }
         for (call, key) in shown {
@@ -350,7 +357,7 @@ mod tests {
             r#"{"t_us":9000000,"ev":"page","label":"a","message":8,"segment":0,"frame":3}"#,
         );
         let path = std::env::temp_dir().join(format!("marie-pages-{}.jsonl", std::process::id()));
-        let mut pages = Pages::new(&path, page_holds(records)).unwrap();
+        let mut pages = Pages::new(&path, page_holds(records), false).unwrap();
         let mut quiet = Quiet;
         let mut call = |pages: &mut Pages, events: &[trace::Event<'_>], frame: u64| {
             let mut sink = PageSink {
