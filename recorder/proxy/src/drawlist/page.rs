@@ -1,0 +1,242 @@
+//! The settled page (`page` event): at each `_ms_page` and `_ms_pause` the next presented frame, folded small enough
+//! that a whole route's 30,000 pages fit in a few MB. Each picture quad (`Sprite3D` textured draw outside the glyph
+//! path) is its file's FNV-1a hash, its projected rect in 1280x720 px to 1/256 px, its vertex alpha and its blend;
+//! the glyphs are a count, their box (window units, as `dl_quad.dest`) and a hash of every glyph's rect.
+//!
+//! A page is `moving` when the frame after it folds differently: a `<layer>` pan or an animated picture that skip does
+//! not end at once. A second page call before that frame leaves `moving` null; a page call followed by another before
+//! any frame was presented is a record with `frame` null: that page was never on screen.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use crate::trace;
+
+const SUBPIXEL: f64 = 256.0;
+const VIEWPORT: [f64; 2] = [1280.0, 720.0];
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+/// One picture quad as the page keeps it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// The picture file's hash; 0 for a texture no loader named (capture, blank).
+    pub file: u64,
+    /// Left, top, right, bottom in 1/256 px.
+    pub rect: [i64; 4],
+    /// The first vertex's diffuse alpha, 255 without one.
+    pub alpha: u8,
+    /// `D3DRS_TEXTUREFACTOR`'s alpha.
+    pub factor: u8,
+    /// `D3DRS_SRCBLEND`, `D3DRS_DESTBLEND`.
+    pub blend: [u32; 2],
+}
+
+#[derive(Default, Clone, PartialEq)]
+pub struct Fold {
+    pub pictures: Vec<Picture>,
+    pub glyphs: u32,
+    /// Left, top, right, bottom of every glyph rect.
+    pub glyph_box: Option<[f32; 4]>,
+    pub glyph_hash: u64,
+}
+
+impl Fold {
+    pub fn glyph(&mut self, dest: [f32; 4]) {
+        self.glyphs += 1;
+        self.glyph_box = Some(self.glyph_box.map_or(dest, |held| {
+            [
+                held[0].min(dest[0]),
+                held[1].min(dest[1]),
+                held[2].max(dest[2]),
+                held[3].max(dest[3]),
+            ]
+        }));
+        let bytes: Vec<u8> = dest.iter().flat_map(|value| value.to_le_bytes()).collect();
+        self.glyph_hash = fnv(self.glyph_hash ^ FNV_OFFSET, &bytes);
+    }
+
+    pub fn json(&self) -> String {
+        let pictures: Vec<String> = self
+            .pictures
+            .iter()
+            .map(|picture| {
+                let [left, top, right, bottom] = picture.rect;
+                format!(
+                    "[\"{:016x}\",{left},{top},{right},{bottom},{},{},{},{}]",
+                    picture.file, picture.alpha, picture.factor, picture.blend[0], picture.blend[1]
+                )
+            })
+            .collect();
+        let glyph_box = self.glyph_box.map_or_else(
+            || "null".to_owned(),
+            |held| format!("[{},{},{},{}]", held[0], held[1], held[2], held[3]),
+        );
+        format!(
+            "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{:016x}\"",
+            pictures.join(","),
+            self.glyphs,
+            self.glyph_hash
+        )
+    }
+}
+
+pub fn fnv(seed: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(seed, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+    })
+}
+
+pub fn name_hash(name: &str) -> u64 {
+    fnv(FNV_OFFSET, name.as_bytes())
+}
+
+/// An `XYZ` vertex through row-vector world, view and projection matrices to 1/256 px of the 1280x720 viewport.
+pub fn project(matrices: &[[f32; 16]; 3], x: f32, y: f32, z: f32) -> (i64, i64) {
+    let mut v = [f64::from(x), f64::from(y), f64::from(z), 1.0];
+    for m in matrices {
+        v = std::array::from_fn(|j| (0..4).map(|k| v[k] * f64::from(m[k * 4 + j])).sum());
+    }
+    let screen_x = f64::midpoint(v[0] / v[3], 1.0) * VIEWPORT[0];
+    let screen_y = f64::midpoint(1.0, -v[1] / v[3]) * VIEWPORT[1];
+    #[allow(clippy::cast_possible_truncation)]
+    let snap = |value: f64| (value * SUBPIXEL).round() as i64;
+    (snap(screen_x), snap(screen_y))
+}
+
+struct State {
+    /// D3D texture address to picture-file hash, from the loader's `dl_picture`.
+    names: HashMap<usize, u64>,
+    frame: Fold,
+    /// The page call waiting for its frame: name and the page's ordinal.
+    asked: Option<(&'static str, u32)>,
+    /// The page's frame, waiting for the frame after it.
+    shown: Option<(&'static str, u32, u32, Fold)>,
+    count: u32,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut guard = STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(guard.get_or_insert_with(|| State {
+        names: HashMap::new(),
+        frame: Fold::default(),
+        asked: None,
+        shown: None,
+        count: 0,
+    }))
+}
+
+pub fn named(texture: usize, name: &str) {
+    if texture == 0 {
+        return;
+    }
+    with_state(|state| state.names.insert(texture, name_hash(name)));
+}
+
+/// A picture quad: `corners` are its untransformed `XYZ` vertices.
+pub fn picture(
+    texture: usize,
+    corners: &[[f32; 3]],
+    matrices: &[[f32; 16]; 3],
+    [alpha, factor]: [u8; 2],
+    blend: [u32; 2],
+) {
+    let mut rect = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for &[x, y, z] in corners {
+        let (x, y) = project(matrices, x, y, z);
+        rect = [
+            rect[0].min(x),
+            rect[1].min(y),
+            rect[2].max(x),
+            rect[3].max(y),
+        ];
+    }
+    with_state(|state| {
+        let file = state.names.get(&texture).copied().unwrap_or(0);
+        state.frame.pictures.push(Picture {
+            file,
+            rect,
+            alpha,
+            factor,
+            blend,
+        });
+    });
+}
+
+pub fn glyph(dest: [f32; 4]) {
+    with_state(|state| state.frame.glyph(dest));
+}
+
+/// The VM is about to call `name`: a page wait asks for the next frame.
+pub fn call(name: &'static str) {
+    with_state(|state| {
+        state.count += 1;
+        let count = state.count;
+        if let Some((name, page, frame, fold)) = state.shown.take() {
+            emit(name, page, frame, &fold, None);
+        }
+        if let Some((name, page)) = state.asked.replace((name, count)) {
+            trace::event(&format!(
+                "\"ev\":\"page\",\"call\":{},\"page\":{page},\"frame\":null",
+                trace::string(name)
+            ));
+        }
+    });
+}
+
+/// A frame was presented: `frame` is its number.
+pub fn frame_end(frame: u32) {
+    with_state(|state| {
+        let fold = core::mem::take(&mut state.frame);
+        if let Some((name, page, at, shown)) = state.shown.take() {
+            let moving = shown != fold;
+            emit(name, page, at, &shown, Some(moving));
+        }
+        if let Some((name, page)) = state.asked.take() {
+            state.shown = Some((name, page, frame, fold));
+        }
+    });
+}
+
+fn emit(name: &str, page: u32, frame: u32, fold: &Fold, moving: Option<bool>) {
+    let moving = moving.map_or_else(|| "null".to_owned(), |moving| moving.to_string());
+    trace::event(&format!(
+        "\"ev\":\"page\",\"call\":{},\"page\":{page},\"frame\":{frame},\"moving\":{moving},{}",
+        trace::string(name),
+        fold.json()
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDENTITY: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+
+    #[test]
+    fn the_viewport_corners_project_to_the_screen_corners_in_subpixels() {
+        let matrices = [IDENTITY; 3];
+        assert_eq!(project(&matrices, -1.0, 1.0, 0.0), (0, 0));
+        assert_eq!(project(&matrices, 1.0, -1.0, 0.0), (1280 * 256, 720 * 256));
+    }
+
+    #[test]
+    fn glyphs_fold_into_a_count_a_box_and_an_order_sensitive_hash() {
+        let mut first = Fold::default();
+        first.glyph([10.0, 20.0, 30.0, 40.0]);
+        first.glyph([30.0, 20.0, 50.0, 41.0]);
+        let mut swapped = Fold::default();
+        swapped.glyph([30.0, 20.0, 50.0, 41.0]);
+        swapped.glyph([10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(first.glyphs, 2);
+        assert_eq!(first.glyph_box, Some([10.0, 20.0, 50.0, 41.0]));
+        assert_eq!(first.glyph_box, swapped.glyph_box);
+        assert_ne!(first.glyph_hash, swapped.glyph_hash);
+    }
+}

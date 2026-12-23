@@ -20,8 +20,11 @@ use detour::TypedDetour;
 
 use crate::{clock, mask, reveal, trace};
 
+mod page;
 mod texture;
 mod window;
+
+pub use page::call as page_call;
 
 pub use texture::enable as enable_texture_names;
 
@@ -144,6 +147,13 @@ thread_local! {
 fn with_frame<R>(f: impl FnOnce(&mut Frame) -> R) -> R {
     let mut guard = FRAME.lock().unwrap_or_else(PoisonError::into_inner);
     f(guard.get_or_insert_with(Frame::default))
+}
+
+/// `MARIE_RECORDER_PAGES=1` with the draw list: only the `page` records, no `dl_draw`, `dl_quad` or `dl_frame`.
+fn pages_only() -> bool {
+    static PAGES_ONLY: OnceLock<bool> = OnceLock::new();
+    *PAGES_ONLY
+        .get_or_init(|| std::env::var("MARIE_RECORDER_PAGES").is_ok_and(|value| value == "1"))
 }
 
 pub fn enabled() -> bool {
@@ -456,8 +466,59 @@ fn vertices(device: *mut c_void, data: *const u8, stride: u32, count: u32) -> St
     format!("[{list}]")
 }
 
+/// Folds a picture or fill draw outside the glyph path into the page record: its `XYZ` corners through the
+/// device's transforms, its first vertex's alpha, the texture factor's alpha and its blend.
+fn page_picture(device: *mut c_void, data: *const u8, stride: u32, count: u32) {
+    let mut fvf = 0;
+    // SAFETY: slot 90 is `GetFVF(this, DWORD*)`.
+    let get_fvf = unsafe { method::<GetFvf>(device, GET_FVF_SLOT) };
+    get_fvf(device, &raw mut fvf);
+    if fvf & FVF_POSITION_MASK != 0x2 || data.is_null() {
+        return;
+    }
+    // SAFETY: slot 45 is `GetTransform(this, D3DTRANSFORMSTATETYPE, D3DMATRIX*)`.
+    let get = unsafe { method::<GetTransform>(device, GET_TRANSFORM_SLOT) };
+    let matrices = TRANSFORMS.map(|(_, state)| {
+        let mut matrix = [f32::NAN; 16];
+        get(device, state, &raw mut matrix);
+        matrix
+    });
+    let diffuse =
+        12 + if fvf & FVF_NORMAL == 0 { 0 } else { 12 } + if fvf & FVF_PSIZE == 0 { 0 } else { 4 };
+    let shown = usize::try_from(count).unwrap_or(0).min(MAX_VERTICES);
+    let stride = stride as usize;
+    let corners: Vec<[f32; 3]> = (0..shown)
+        .map(|index| {
+            let vertex = data.wrapping_add(index * stride);
+            // SAFETY: the caller's vertex data holds `count` vertices of `stride` bytes, each starting with an XYZ position.
+            core::array::from_fn(|axis| unsafe {
+                vertex.add(axis * 4).cast::<f32>().read_unaligned()
+            })
+        })
+        .collect();
+    let alpha = if fvf & FVF_DIFFUSE == 0 {
+        u8::MAX
+    } else {
+        // SAFETY: as above; the diffuse colour follows the position, normal and point size.
+        let colour = unsafe { data.add(diffuse).cast::<u32>().read_unaligned() };
+        colour.to_be_bytes()[0]
+    };
+    let factor = render_state(device, D3DRS_TEXTUREFACTOR).to_be_bytes()[0];
+    // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
+    let get_texture = unsafe { method::<GetTexture>(device, GET_TEXTURE_SLOT) };
+    let texture = interface_address(|out| get_texture(device, 0, out));
+    let blend = [
+        render_state(device, BLEND_STATES[1]),
+        render_state(device, BLEND_STATES[2]),
+    ];
+    page::picture(texture, &corners, &matrices, [alpha, factor], blend);
+}
+
 /// Logs one draw call `kind` with its call site and the device state it draws with.
 fn record(kind: &'static str, device: *mut c_void, fields: &str) {
+    if pages_only() {
+        return;
+    }
     let ret = RETURN.load(Ordering::Relaxed);
     let stack = stack(STACK_DEPTH);
     let window = window::owner();
@@ -541,6 +602,9 @@ extern "system" fn draw_primitive_up_hook(
         device,
         &format!("\"prim\":{primitive},\"count\":{count},\"stride\":{stride},\"v\":{verts}"),
     );
+    if QUAD.with(Cell::get).is_none() {
+        page_picture(device, data, stride, vertex_count(primitive, count));
+    }
     let detour = DRAW_PRIMITIVE_UP
         .get()
         .expect("the detour is stored before it is enabled");
@@ -706,6 +770,14 @@ pub fn quad_begin(dest: *const f32, src: *const f32, texture: usize, flags: u32,
                 .join(",")
         )
     };
+    if !dest.is_null() {
+        // SAFETY: as in `rect`.
+        let values = unsafe { core::slice::from_raw_parts(dest, 4) };
+        page::glyph([values[0], values[1], values[2], values[3]]);
+    }
+    if pages_only() {
+        return;
+    }
     let [fill, fill_2, edge] = colors;
     trace::event(&format!(
         "\"ev\":\"dl_quad\",\"frame\":{},\"order\":{order},\"dest\":{},\"src\":{},\"texture\":\"{texture:#x}\",\"flags\":\"{flags:#x}\",\"fill\":\"{fill:#010x}\",\"fill_2\":\"{fill_2:#010x}\",\"edge\":\"{edge:#010x}\"",
@@ -722,6 +794,10 @@ pub fn quad_end() {
 /// A `Present` returned: logs the frame's counts and starts the next frame.
 pub fn frame_end() {
     let frame = with_frame(core::mem::take);
+    page::frame_end(reveal::frames());
+    if pages_only() {
+        return;
+    }
     let draws: Vec<String> = frame
         .draws
         .iter()

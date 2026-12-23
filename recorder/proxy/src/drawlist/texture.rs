@@ -109,6 +109,7 @@ extern "C" fn load_hook(key: *const *const u16) -> usize {
         // SAFETY: a non-null result is the 0x10-byte record the loader allocated and filled.
         unsafe { core::ptr::with_exposed_provenance::<usize>(record + RECORD_TEXTURE).read() }
     };
+    super::page::named(texture, &name);
     if name.contains(".dzi@") {
         crate::grab::filtered_loaded(reveal::frames());
     }

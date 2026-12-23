@@ -239,6 +239,13 @@ extern "C" fn step_hook() -> u32 {
             ));
             input::on_call(&name);
             speed::on_call(&name);
+            if crate::drawlist::enabled() {
+                match name.as_str() {
+                    "_ms_page" => crate::drawlist::page_call("_ms_page"),
+                    "_ms_pause" => crate::drawlist::page_call("_ms_pause"),
+                    _ => {}
+                }
+            }
         }
     }
     let detour = STEP
