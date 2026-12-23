@@ -2054,10 +2054,8 @@ impl<'a> Engine<'a> {
         }
         let advances = matches!(input, Input::Confirm | Input::Tap { .. })
             || (input == Input::Forward && self.pad == Pad::Vita);
-        // The PC's click ends a `<wait>` through the gate `0x61ebf0`: where the label's read page record
-        // (`[0x875b98]+0x10`) is past the page it stands on (`[0x875b9c]`). The gate's other passes (`[0x88bfec]`,
-        // `[0x88f9a8]`, no record at all) are unread and left out.
-        if advances && matches!(self.rest, Some(Wait::Time(_))) && self.segment_read() {
+        // The PC's click ends a `<wait>` through the same gate its skip passes text by.
+        if advances && matches!(self.rest, Some(Wait::Time(_))) && self.may_pass_segment() {
             self.resume_at = Some(self.frame);
             return Ok(());
         }
@@ -2956,9 +2954,8 @@ impl<'a> Engine<'a> {
         if self.rest != Some(Wait::Key) || self.stopped.is_some() || self.run.mode != Mode::Play {
             return;
         }
-        // Config's skip `all` (`SkipMode` 1) passes unread text too; the PC's `0x629720` tests it. `auto` jumps to the
-        // next choice on reaching read text (`0x620130`), not built: it stops as `readonly` does.
-        if !self.segment_read() && config::get(&self.run.system, "SkipMode") != "all" {
+        // `auto` jumps to the next choice on reaching read text (`0x620130`), not built: it stops as `readonly` does.
+        if !self.may_pass_segment() {
             self.skip.on = false;
             return;
         }
@@ -3024,6 +3021,12 @@ impl<'a> Engine<'a> {
         ends_in
             .zip(self.read_mark())
             .is_some_and(|(&message, mark)| message <= mark)
+    }
+
+    /// The PC's gate `0x61ebf0`: whether the reader may pass the shown segment's text unseen, as it is read or Config's
+    /// `SkipMode` is `all` (`[0x88bfec]` 1, tested by `0x629720`). Its scene skip (`[0x88f9a8]`) is a script's, not built.
+    fn may_pass_segment(&self) -> bool {
+        self.segment_read() || config::get(&self.run.system, "SkipMode") == "all"
     }
 
     /// Whether the skip passes the page the held commands lead to: its first message, still held, is read, or `SkipMode`
@@ -3901,8 +3904,7 @@ impl<'a> Engine<'a> {
         self.reveal_start = shown;
         // A segment skip passes shows whole as its reveal starts, so the frame that reaches its page wait can turn it:
         // a page costs one step, as on the PC.
-        let skipped = self.skip.on
-            && (self.segment_read() || config::get(&self.run.system, "SkipMode") == "all");
+        let skipped = self.skip.on && self.may_pass_segment();
         // A held hide hides the window at this `_ms_out` with `check`, and the reveal runs on hidden (reader-4
         // `hide4`: a Space 80 ms after a page-turning click).
         let held = self.held_input.take();

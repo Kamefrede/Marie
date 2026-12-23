@@ -447,8 +447,8 @@ fn a_hide_between_segments_hides_at_the_next_segment_and_its_reveal_runs_on() {
 }
 
 /// The frame the second segment starts on when the script waits 3 s between the segments and the reader clicks once
-/// in that wait, the label read once before when `read`.
-fn second_segment_after_a_clicked_wait(read: bool) -> u64 {
+/// in that wait, the label read once before when `read`, under Config's `skip_mode`.
+fn second_segment_after_a_clicked_wait(read: bool, skip_mode: &str) -> u64 {
     let mut code = Vec::new();
     send(&mut code, &[0, 224, 0, 0]);
     send(&mut code, &[0, 223]);
@@ -479,6 +479,7 @@ fn second_segment_after_a_clicked_wait(read: bool) -> u64 {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;
     engine.load_system(&mut store).unwrap();
+    engine.set_config("SkipMode", skip_mode.to_owned());
     for _ in 0..20 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
     }
@@ -494,17 +495,22 @@ fn second_segment_after_a_clicked_wait(read: bool) -> u64 {
     engine.frame
 }
 
-/// The PC's click ends a `<wait>` on read text (its gate `0x61ebf0`: the label's read record past the page), and on
-/// unread text the wait runs out.
+/// The PC's click ends a `<wait>` on read text or under `SkipMode` `all` (its gate `0x61ebf0`), and on unread text the
+/// wait runs out.
 #[test]
-fn a_click_ends_a_wait_on_read_text_only() {
-    let unread = second_segment_after_a_clicked_wait(false);
-    let read = second_segment_after_a_clicked_wait(true);
-    assert!(
-        unread > 25 + 80,
-        "unread: the 3 s wait runs out, frame {unread}"
-    );
-    assert!(read < 25 + 20, "read: the click ends it, frame {read}");
+fn a_click_ends_a_wait_on_read_text_or_when_skip_passes_all() {
+    for (read, skip_mode, ends) in [
+        (false, "readonly", false),
+        (false, "auto", false),
+        (true, "readonly", true),
+        (false, "all", true),
+    ] {
+        let frame = second_segment_after_a_clicked_wait(read, skip_mode);
+        let early = frame < 25 + 20;
+        let late = frame > 25 + 80;
+        assert!(early || late, "frame {frame}");
+        assert_eq!(early, ends, "read {read}, {skip_mode}: frame {frame}");
+    }
 }
 
 /// Measured under Wine (reader-6 `d`): three clicks 80 ms apart at a key wait. The first ended it, the second showed the
