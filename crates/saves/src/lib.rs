@@ -12,7 +12,7 @@ pub mod slot;
 pub mod system;
 
 const MAGIC: &[u8; 4] = b"MRSV";
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 
 /// Whether `prefix`, a save's first 8 bytes or more, is a save this build loads: its magic and [`VERSION`].
 #[must_use]

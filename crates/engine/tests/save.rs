@@ -692,6 +692,54 @@ fn a_load_keeps_a_layer_char_src() {
     assert_eq!(pictures(&loaded), kept);
 }
 
+/// A character whose first `<char>` finds no picture keeps the screen's centre, 512, for its later pictures, and a load
+/// keeps it too (pages-16, PC quick save and load at `ma_11_11_h`: the character's picture stood at the same x before
+/// the save and after the load).
+#[test]
+fn a_load_keeps_the_centre_of_a_character_made_without_a_picture() {
+    let exec = script(&[
+        "<msgframe src='novel'>",
+        "<char na='a' ex='e' tm='0'>",
+        "<char na='a' dr='d' ex='smile' pl='c' tm='0'>",
+        "<wait time='1'>",
+    ]);
+    let pictures = |engine: &Engine<'_>| -> Vec<(TextureId, f32)> {
+        engine
+            .scene
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.content {
+                Content::Picture(tiles) if !tiles.is_empty() => {
+                    Some((tiles[0].texture, layer.offset[0].round()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if !pictures(&engine).is_empty()
+            && let Ok(save) = engine.save()
+        {
+            break save;
+        }
+        assert!(engine.frame < 30, "no save with the character shown");
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    let kept = pictures(&engine);
+    assert_eq!(kept, [(TextureId(2), 112.0f32.mul_add(-1.2, 10.0).round())]);
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let bytes = save.to_bytes().unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Fixed)
+        .unwrap();
+    for _ in 0..LOAD_FADE_FRAMES {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_eq!(pictures(&loaded), kept);
+}
+
 /// A save during a story layer's picture change loads at the change's end: the new picture alone, as the standing
 /// `<layer>` keeps no time.
 #[test]

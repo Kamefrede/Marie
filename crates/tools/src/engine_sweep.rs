@@ -432,12 +432,12 @@ fn first_quad_difference(loaded: &DrawList, unbroken: &DrawList) -> String {
             .flat_map(|(pass, drawn)| drawn.quads.iter().map(move |quad| (pass, *quad)))
             .collect()
     };
-    let (loaded, unbroken) = (quads(loaded), quads(unbroken));
-    let at = loaded
+    let (loaded_quads, unbroken_quads) = (quads(loaded), quads(unbroken));
+    let at = loaded_quads
         .iter()
-        .zip(&unbroken)
+        .zip(&unbroken_quads)
         .position(|(a, b)| a != b)
-        .unwrap_or_else(|| loaded.len().min(unbroken.len()));
+        .unwrap_or_else(|| loaded_quads.len().min(unbroken_quads.len()));
     let show = |quad: Option<&(usize, gfx::Quad)>| {
         quad.map(|(pass, quad)| {
             format!(
@@ -446,12 +446,27 @@ fn first_quad_difference(loaded: &DrawList, unbroken: &DrawList) -> String {
             )
         })
     };
+    let passes = |list: &DrawList| -> Vec<String> {
+        list.passes
+            .iter()
+            .map(|pass| {
+                format!(
+                    "{:?} clear {:?} {} quads",
+                    pass.target,
+                    pass.clear,
+                    pass.quads.len()
+                )
+            })
+            .collect()
+    };
     format!(
-        "quad {at} of {} loaded, {} unbroken: loaded {:?}, unbroken {:?}",
-        loaded.len(),
-        unbroken.len(),
-        show(loaded.get(at)),
-        show(unbroken.get(at))
+        "quad {at} of {} loaded, {} unbroken: loaded {:?}, unbroken {:?}; passes loaded {:?}, unbroken {:?}",
+        loaded_quads.len(),
+        unbroken_quads.len(),
+        show(loaded_quads.get(at)),
+        show(unbroken_quads.get(at)),
+        passes(loaded),
+        passes(unbroken)
     )
 }
 

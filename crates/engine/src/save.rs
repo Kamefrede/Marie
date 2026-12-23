@@ -67,7 +67,10 @@ pub fn stand(standing: &mut Vec<(Command, Micros)>, command: &Command, time: Mic
             expression,
             place,
             ..
-        } => fold_char(standing, name, dress.as_deref(), expression, *place),
+        } => {
+            fold_char(standing, name, dress.as_deref(), expression, *place, time);
+            return;
+        }
         Command::Layer { .. } | Command::SlotLeave { .. } => match fold_layer(standing, command) {
             Some(layer) => layer,
             None => return,
@@ -258,33 +261,45 @@ fn fold_char(
     dress: Option<&str>,
     expression: &str,
     place: Option<f32>,
-) -> Command {
+    time: Micros,
+) {
+    let named =
+        |kept: &Command| matches!(kept, Command::Char { name: kept_name, .. } if kept_name == name);
     let mut dress = dress.map(str::to_owned);
     let mut place = place;
-    standing.retain(|(kept, _)| {
-        let Command::Char {
+    for (kept, _) in standing.iter().rev() {
+        if let Command::Char {
             name: kept_name,
             dress: kept_dress,
             place: kept_place,
             ..
         } = kept
-        else {
-            return true;
-        };
-        if kept_name != name {
-            return true;
+            && kept_name == name
+        {
+            dress = dress.or_else(|| kept_dress.clone());
+            place = place.or(*kept_place);
         }
-        dress = dress.take().or_else(|| kept_dress.clone());
-        place = place.or(*kept_place);
-        false
-    });
-    Command::Char {
+    }
+    let dressless =
+        |kept: &Command| matches!(kept, Command::Char { dress: None, .. }) && named(kept);
+    let folded = Command::Char {
         name: name.to_owned(),
-        dress,
+        dress: dress.clone(),
         expression: expression.to_owned(),
         place,
         ms: 0,
+    };
+    // A `<char>` that finds no picture changes the character where it stands in the engine's list.
+    if dress.is_none()
+        && let Some(at) = standing.iter().position(|(kept, _)| named(kept))
+    {
+        standing[at] = (folded, time);
+        return;
     }
+    // A character whose first `<char>` found no picture keeps the screen's centre for every later picture (pages-16,
+    // PC quick save and load at `ma_11_11_h`): its dressless `<char>` stays, so a load makes the layer the same way.
+    standing.retain(|(kept, _)| !named(kept) || dressless(kept));
+    standing.push((folded, time));
 }
 
 impl Engine<'_> {
