@@ -24,7 +24,7 @@ pub fn letterbox(grid: Grid, size: [u32; 2]) -> [u32; 4] {
 
 /// A window's surface.
 pub struct Surface {
-    surface: wgpu::Surface<'static>,
+    target: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     screen: Screen,
 }
@@ -166,7 +166,7 @@ impl Surface {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(device, &config);
         Ok(Self {
-            surface,
+            target: surface,
             config,
             screen: Screen::new(device, format),
         })
@@ -184,7 +184,7 @@ impl Surface {
             return;
         }
         [self.config.width, self.config.height] = size;
-        self.surface.configure(&renderer.device, &self.config);
+        self.target.configure(&renderer.device, &self.config);
     }
 
     /// Shows the frame `renderer` last drew. A window that takes no frame now (hidden, resized since) misses this one.
@@ -192,11 +192,11 @@ impl Surface {
     /// # Errors
     /// When the surface is lost.
     pub fn present(&self, renderer: &Renderer) -> Result<(), String> {
-        let texture = match self.surface.get_current_texture() {
+        let texture = match self.target.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
             wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&renderer.device, &self.config);
+                self.target.configure(&renderer.device, &self.config);
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {

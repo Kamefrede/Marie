@@ -1485,6 +1485,13 @@ enum WaitSkip {
     End,
 }
 
+/// [`Skip::held`] and [`Skip::unread`] as a step saw them.
+#[derive(Clone, Copy, Debug, Default)]
+struct SkipButtons {
+    held: bool,
+    unread: bool,
+}
+
 /// Skip over read text: each read segment shows whole at once and turns, until the first unread one, a choice or a
 /// press (research/screens.md, "Skip over read pages").
 #[derive(Clone, Copy, Debug, Default)]
@@ -1497,10 +1504,8 @@ pub struct Skip {
     /// Whether the held skip passes unread text too, whatever Config's `SkipMode`: Shift with Ctrl on the PC. Set with
     /// [`Skip::held`].
     pub unread: bool,
-    /// [`Skip::held`] at the last step.
-    was_held: bool,
-    /// [`Skip::unread`] at the last step.
-    was_unread: bool,
+    /// The buttons at the last step.
+    was: SkipButtons,
     /// When the skip button last went down.
     pressed_at: Micros,
     /// Whether the skip runs.
@@ -2536,43 +2541,7 @@ impl<'a> Engine<'a> {
             self.backlog_screen = Some(backlog_screen::Open::Wanted);
             return Ok(());
         }
-        if input == Input::Auto {
-            self.auto.on = !self.auto.on;
-            if self.auto.on {
-                self.advance();
-            }
-            return Ok(());
-        }
-        if input == Input::Voice {
-            if let Some(name) = self.voice_slot.clone() {
-                self.play(
-                    Audio::Voice {
-                        name,
-                        volumes: None,
-                    },
-                    sink,
-                );
-            }
-            return Ok(());
-        }
-        let opens_menu = input == Input::Menu
-            || (input == Input::Cancel && self.pad == Pad::Pc)
-            || (input == Input::Left && self.pad == Pad::Vita);
-        if opens_menu {
-            // PC main-14 `cescape`: Escape at an open choice played `check` and opened the menu, as at a page wait.
-            let at_choice = self.choice().is_some() && input != Input::Left;
-            if self.at_page_wait() || at_choice {
-                self.play(Audio::System(SystemSe::Check), sink);
-                self.menu = Some(menu::Ahead::open(self.menu_ahead.as_ref()));
-                self.wants_thumbnail = true;
-            }
-            return Ok(());
-        }
-        if let Input::Shortcut(command) = input {
-            if self.at_page_wait() || self.choice().is_some() {
-                self.wants_thumbnail = true;
-                self.run_command(command, frame_time(self.frame), sink);
-            }
+        if self.command_input(input, sink) {
             return Ok(());
         }
         if let Some(enabled) = self.choice() {
@@ -2598,6 +2567,51 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         self.title_input(input, sink)
+    }
+
+    /// The reader's commands: auto, the voice again, the menu and a shortcut to one of its buttons. Returns whether `input`
+    /// was one.
+    fn command_input(&mut self, input: Input, sink: &mut impl Sink) -> bool {
+        if input == Input::Auto {
+            self.auto.on = !self.auto.on;
+            if self.auto.on {
+                self.advance();
+            }
+            return true;
+        }
+        if input == Input::Voice {
+            if let Some(name) = self.voice_slot.clone() {
+                self.play(
+                    Audio::Voice {
+                        name,
+                        volumes: None,
+                    },
+                    sink,
+                );
+            }
+            return true;
+        }
+        let opens_menu = input == Input::Menu
+            || (input == Input::Cancel && self.pad == Pad::Pc)
+            || (input == Input::Left && self.pad == Pad::Vita);
+        if opens_menu {
+            // PC main-14 `cescape`: Escape at an open choice played `check` and opened the menu, as at a page wait.
+            let at_choice = self.choice().is_some() && input != Input::Left;
+            if self.at_page_wait() || at_choice {
+                self.play(Audio::System(SystemSe::Check), sink);
+                self.menu = Some(menu::Ahead::open(self.menu_ahead.as_ref()));
+                self.wants_thumbnail = true;
+            }
+            return true;
+        }
+        if let Input::Shortcut(command) = input {
+            if self.at_page_wait() || self.choice().is_some() {
+                self.wants_thumbnail = true;
+                self.run_command(command, frame_time(self.frame), sink);
+            }
+            return true;
+        }
+        false
     }
 
     /// What a press does while the skip runs: it stops it and does nothing more. True when the press was the skip's.
@@ -3591,11 +3605,11 @@ impl<'a> Engine<'a> {
     /// 10 ms at high (dialog-26 `align.txt`). A movie ends at once at both speeds: the PC's movie wait `0x65b830` holds
     /// only while the skip check `0x5096f0` fails (research/pc-reference-hooks.md).
     fn skip_read(&mut self, time: Micros, sink: &mut impl Sink) {
-        let pressed = self.skip.held && !self.skip.was_held;
-        let released = !self.skip.held && self.skip.was_held;
-        self.skip.was_held = self.skip.held;
-        let widened = self.skip.unread && !self.skip.was_unread;
-        self.skip.was_unread = self.skip.unread;
+        let Skip { held, unread, .. } = self.skip;
+        let was = std::mem::replace(&mut self.skip.was, SkipButtons { held, unread });
+        let pressed = held && !was.held;
+        let released = !held && was.held;
+        let widened = unread && !was.unread;
         // A screen's R turns its page, no skip behind it.
         if pressed && !self.in_a_screen() {
             self.skip.pressed_at = time;
