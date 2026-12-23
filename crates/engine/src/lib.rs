@@ -949,6 +949,17 @@ enum Quick {
     },
 }
 
+/// How the pointer or a touch rests, for the over it ends once still for [`POINTER_IDLE`].
+#[derive(Clone, Copy, Debug)]
+enum PointerRest {
+    /// None yet, or hidden since it stood still.
+    Hidden,
+    /// Held down, from its [`Input::Press`] to its lift: what it holds is not let go.
+    Down,
+    /// Up, its last move or lift at this time.
+    Since(Micros),
+}
+
 /// The script variable a replay sets to 1 while it plays (`0x6486c0`).
 const SCENE_FLAG: &str = "s_scene";
 /// Config's crossfade in over the title, in ms (leftovers-13 run w1, `mask_tick` time 0.3).
@@ -1021,10 +1032,7 @@ pub struct Engine<'a> {
     touch_down: Option<Touch>,
     /// Where the pointer's last move left it; a touch never moves it.
     pointer: Option<(f32, f32)>,
-    /// When the pointer or a touch last moved, until [`POINTER_IDLE`] passes with it still.
-    pointer_moved_at: Option<Micros>,
-    /// Whether a touch or the left button is down, from its [`Input::Press`] to its lift.
-    pointer_down: bool,
+    pointer_rest: PointerRest,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1714,8 +1722,7 @@ impl<'a> Engine<'a> {
             pad: Pad::Pc,
             touch_down: None,
             pointer: None,
-            pointer_moved_at: None,
-            pointer_down: false,
+            pointer_rest: PointerRest::Hidden,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -2132,14 +2139,14 @@ impl<'a> Engine<'a> {
     /// off the display then, one place for every screen, a touch's as a mouse's; never while it is down, when the move
     /// would drag what it holds.
     fn hide_idle_pointer(&mut self, time: Micros, sink: &mut impl Sink) -> Result<(), String> {
-        let Some(moved_at) = self.pointer_moved_at else {
+        let PointerRest::Since(moved_at) = self.pointer_rest else {
             return Ok(());
         };
-        if self.pointer_down || time - moved_at <= POINTER_IDLE {
+        if time - moved_at <= POINTER_IDLE {
             return Ok(());
         }
         self.input(Input::Hover { x: -1.0, y: -1.0 }, sink)?;
-        self.pointer_moved_at = None;
+        self.pointer_rest = PointerRest::Hidden;
         Ok(())
     }
 
@@ -2152,17 +2159,15 @@ impl<'a> Engine<'a> {
         if let Input::Hover { x, y } = input {
             self.pointer = Some((x, y));
         }
-        if matches!(
-            input,
-            Input::Hover { .. } | Input::Press { .. } | Input::Tap { .. }
-        ) {
-            self.pointer_moved_at = Some(frame_time(self.frame));
-        }
-        match input {
-            Input::Press { .. } => self.pointer_down = true,
-            Input::Tap { .. } | Input::Hide => self.pointer_down = false,
-            _ => {}
-        }
+        self.pointer_rest = match (input, self.pointer_rest) {
+            (Input::Press { .. }, _) | (Input::Hover { .. }, PointerRest::Down) => {
+                PointerRest::Down
+            }
+            (Input::Hover { .. } | Input::Tap { .. } | Input::Hide, _) => {
+                PointerRest::Since(frame_time(self.frame))
+            }
+            (_, rest) => rest,
+        };
         // A lift ends the touch's gestures wherever it goes: a screen's tap or a three-finger hide.
         let touch = if matches!(input, Input::Tap { .. } | Input::Hide) {
             self.touch_down.take()
