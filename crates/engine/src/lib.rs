@@ -53,6 +53,8 @@ const SKIP_HIGH_PAGES: u32 = 8;
 const SKIP_NORMAL_PAGE_US: Micros = 41_600;
 /// One script step of the PC's normal skip: its frame loop runs one step (`0x53eaa0`) a 60 Hz frame (dialog-24).
 const PC_STEP_US: Micros = 16_667;
+/// How long the pointer stands still before the PC hides its cursor and ends the over under it (`0x53d414`).
+const POINTER_IDLE: Micros = 2_000_000;
 /// The steps a `<char>` or `<cg>` adds to the page it falls in under normal skip, and a `MALIE_WAIT`'s. Fitted on
 /// dialog-26's prologue (pages 2.5 steps, `<char>` 2.1, `<cg>` 2.3, `MALIE_WAIT` 4: 726 frames) and checked on
 /// main-1's `ma_11_11_d` run (476 pages, 73 `<char>`, 68 `<cg>`, 45 waits: 1,652 against the PC's 1,676 frames).
@@ -1019,6 +1021,8 @@ pub struct Engine<'a> {
     touch_down: Option<Touch>,
     /// Where the pointer's last move left it; a touch never moves it.
     pointer: Option<(f32, f32)>,
+    /// When the pointer or a touch last moved, until [`POINTER_IDLE`] passes with it still.
+    pointer_moved_at: Option<Micros>,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1708,6 +1712,7 @@ impl<'a> Engine<'a> {
             pad: Pad::Pc,
             touch_down: None,
             pointer: None,
+            pointer_moved_at: None,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -2118,6 +2123,22 @@ impl<'a> Engine<'a> {
         ("reader", Vec::new())
     }
 
+    /// The PC hides its own cursor once the pointer has stood still in the window over 2,000 ms (`0x53d414`, then
+    /// `0x61fe60` hides widget `0x1c4`), and every over under it ends at once (main-8 run `touch`: OUT 2,054 ms after the
+    /// last move, cut in one frame); the next move shows it again (`0x61fe10`, `WM_SETCURSOR`). Ours moves the pointer
+    /// off the display then, one place for every screen, a touch's as a mouse's.
+    fn hide_idle_pointer(&mut self, time: Micros, sink: &mut impl Sink) -> Result<(), String> {
+        let Some(moved_at) = self.pointer_moved_at else {
+            return Ok(());
+        };
+        if time - moved_at <= POINTER_IDLE {
+            return Ok(());
+        }
+        self.input(Input::Hover { x: -1.0, y: -1.0 }, sink)?;
+        self.pointer_moved_at = None;
+        Ok(())
+    }
+
     /// Takes one input before the next step: the title's buttons, the open choice's focus and pick, or the reader's
     /// advance at a key wait in play mode. Elsewhere input is ignored.
     ///
@@ -2126,6 +2147,12 @@ impl<'a> Engine<'a> {
     pub fn input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
         if let Input::Hover { x, y } = input {
             self.pointer = Some((x, y));
+        }
+        if matches!(
+            input,
+            Input::Hover { .. } | Input::Press { .. } | Input::Tap { .. }
+        ) {
+            self.pointer_moved_at = Some(frame_time(self.frame));
         }
         // A lift ends the touch's gestures wherever it goes: a screen's tap or a three-finger hide.
         let touch = if matches!(input, Input::Tap { .. } | Input::Hide) {
@@ -2741,6 +2768,7 @@ impl<'a> Engine<'a> {
         let started = Instant::now();
         self.times = StepTimes::default();
         let time = frame_time(self.frame);
+        self.hide_idle_pointer(time, sink)?;
         self.end_logo(time, sink);
         self.answer_yes_no(time, sink)?;
         self.close_menu(time, sink);

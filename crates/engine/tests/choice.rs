@@ -448,3 +448,38 @@ fn the_picks_frame_draws_the_answer_fade_one_pc_pass_in() {
         );
     }
 }
+
+/// The PC ends the over 2,054 ms after the pointer's last move and cuts it in one frame (main-8 run `touch`): its cursor
+/// hides after 2,000 ms still (`0x53d414`), and the next move brings the over back. Ours the same, from one place for
+/// every screen.
+#[test]
+fn a_still_pointer_ends_the_over_after_two_seconds_and_a_move_brings_it_back() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..3 + 15 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+    }
+    assert!(engine.choice().is_some());
+    let (x, y) = (0..544)
+        .map(|y: u16| (480.0, f32::from(y) + 4.0))
+        .find(|&(x, y)| engine.choice_screen.at(x, y, 2) == Some(0))
+        .unwrap();
+    engine
+        .input(Input::Hover { x, y }, &mut Log::default())
+        .unwrap();
+    let mut frames = 0;
+    while engine.choice_screen.over.is_some() {
+        assert!(frames < 120, "the over never ends");
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+        frames += 1;
+    }
+    assert!((60..=62).contains(&frames), "ended after {frames} frames");
+    engine
+        .input(Input::Hover { x: x + 1.0, y }, &mut Log::default())
+        .unwrap();
+    assert_eq!(
+        engine.choice_screen.over,
+        Some(0),
+        "a 1 px move brings it back"
+    );
+}
