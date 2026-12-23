@@ -23,6 +23,9 @@ pub const PICTURE_ESTIMATE: usize = 70 * 256 * 256 * 5 / 4;
 /// with the full-size tiles in `game.dat` measures the swap (exact-2).
 pub const EXACT_PICTURES: bool = false;
 
+/// Where the screens' own pictures are: the message window's, the menu's, the file screen's.
+const SCREENS: &str = "data/screen/";
+
 /// A key's exact copy.
 enum Exact {
     None,
@@ -69,7 +72,7 @@ pub struct Residency {
     exact: bool,
     /// The slots the last frame drew or asked for, so on screen now.
     on_screen: Vec<usize>,
-    /// The slots the last frame drew, and whether one of them is a picture the frame before did not draw.
+    /// The slots the last frame drew, and whether one of them is a story picture the frame before did not draw.
     shown: BTreeSet<usize>,
     appeared: bool,
     /// Keys whose exact decode was cancelled or whose exact copy was evicted, since the last
@@ -441,7 +444,12 @@ impl Residency {
             }
         }
         let shown: BTreeSet<usize> = self.on_screen.iter().copied().collect();
-        self.appeared = !shown.is_subset(&self.shown);
+        // The message window, the menu and the other screens come up over a story picture that stays in view.
+        self.appeared = shown.difference(&self.shown).any(|&slot| {
+            self.entries[slot]
+                .as_ref()
+                .is_some_and(|entry| !entry.key.starts_with(SCREENS))
+        });
         self.shown = shown;
         for key in self.asked.iter().chain(&self.ahead) {
             if let Some(&slot) = self.slots.get(key)

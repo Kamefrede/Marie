@@ -231,4 +231,11 @@ fn a_copy_landing_on_a_still_page_waits_for_the_next_picture_change() {
         !residency.swap_unseen("a"),
         "b leaving ends a change, on a page still again"
     );
+    let menu = "data/screen/menu/frame.dzi";
+    load(&mut residency, menu, BC, 5);
+    residency.end_frame(5, [bc("a"), bc(menu)]);
+    assert!(
+        !residency.swap_unseen("a"),
+        "the menu comes up over a picture still in view"
+    );
 }

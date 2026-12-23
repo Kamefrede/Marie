@@ -913,16 +913,25 @@ mod vita {
                 self.exact_busy = None;
                 self.exact_arrived(key, decoded)?;
             }
-            let unseen: Vec<String> = self
+            let unseen: Vec<(String, &str)> = self
                 .exact_held
                 .keys()
-                .filter(|key| covered || self.residency.swap_unseen(key))
-                .cloned()
+                .filter_map(|key| {
+                    let under = match (covered, self.residency.swap_unseen(key)) {
+                        (true, _) => "a load's black",
+                        (false, true) => "a change or undrawn",
+                        (false, false) => return None,
+                    };
+                    Some((key.clone(), under))
+                })
                 .collect();
-            for key in unseen {
+            for (key, under) in unseen {
                 if let Some(textures) = self.exact_held.remove(&key) {
                     self.swap(&key, &textures)?;
-                    log(&format!("marie: exact swap {key} at frame {}", self.frame));
+                    log(&format!(
+                        "marie: exact swap {key} at frame {}, under {under}",
+                        self.frame
+                    ));
                     self.exact_shown.insert(key, textures);
                 }
             }
