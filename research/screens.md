@@ -1165,6 +1165,16 @@ is silent" above is wrong: the `page` sound comes from outside `0x57f34b`.
 | Comment box | `mouseover` on a button, also at open when the pointer already lies on one | screens-8 | on a hover; at open not built |
 | Backlog | `mouseover` on the close button and the knob | backlog-10 | the same |
 
+**The movie speaker (reader-13 `hover` run, `evidence/reader-13/movie-picture.txt`).** Its click opens
+`data\screen\config\preview.webm` (the page's own preview, not `BGVTest`): a stereo 44.1 kHz buffer starts 50 ms after
+the click at -193 (the `Movie` lane's 80), rewritten every frame, and a `MOVIE3D` draw (YUV pixel shader, after the
+page's pictures, before the last two) shows its picture on exactly the frames the sound plays. Its rect is not in the
+trace (the draw's world transform is the 0.8 scale alone): the layout's `ui:custom moviepreview` 851,331 192x109 is
+assumed. The speaker's own look changes while it plays (one texture of the page swapped). It stops at once, no fade
+(the volume stays -193 to the `Stop`): at a second press (15 ms after it), at a tab change (65 ms), at Config's close
+(323 ms, the close's own fade). It ran 7.3 s unstopped at its longest; the layout's `loop='false'` says it plays once, its end unread.
+`playbgv_chk`: not among the sound page's five test buttons in data4's `sound.svg` (table above), so not drawn; its handler case (ebx 6, `BGVTest`) is dead in this game.
+
 ## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
 
 Evidence: `~/.cache/marie/evidence/screens-15/` (`bl-events.txt`, `bl-windows.txt`: the trace's events from 52,000 ms without the per-quad
