@@ -582,7 +582,12 @@ pub fn write_manifest(jobs: &[Job], movies: &[String], out: &Path) -> Result<(),
     });
     let mut lines: Vec<(String, String)> = Vec::new();
     for path in packs.chain(movie_files) {
-        let Ok(file) = fs::read(&path) else { continue };
+        let file = match fs::read(&path) {
+            Ok(file) => file,
+            // A movie has one or two of its three possible files.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(crate::io_error(&path, &error)),
+        };
         let relative = path.strip_prefix(out).map_err(|error| error.to_string())?;
         let relative: Vec<_> = relative
             .components()
