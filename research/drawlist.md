@@ -297,7 +297,12 @@ frame clear; then each frame draws the new scene and the capture over it through
 marie's `capture:0`; marie traces this change's sweep start too, and the PC logs `mask_tick` for it. Its alpha is
 `floor(255 x (1 - (clock - start) / time))` on the mask's `clock`, 119 of 119 frames (`overlap-clock.py`).
 Every sweep, masked or not, reads that clock: `mask_tick`'s progress is `(clock - start) / time` in 1,232 of 1,232
-ticks of r_6_6_i's 14 timed sweeps (layer-camera-14, `mask-clock.py`). The clock is not the frame's tween pass (frame
+ticks of r_6_6_i's 14 timed sweeps (layer-camera-14, `mask-clock.py`). The start is the clock when the effect's task is
+added (`0x621cb0` stores `0x6492d0` at `task[+0x10]`; a new task through `0x620c40` the same), so a sweep's first tick
+reads progress 0 and its first frame draws the capture at 0xff, every effect class alike. Marie's screen sweeps start on
+their frame and draw 0xff there too: sample marie on its own frame times (`frame_time`), as a grid such as
+`20600..21400:33` lands 0.7 ms short of each frame and shows the frame before, 32 ms on (leftovers-16 i2: backlog
+close 0xff at 20666.666 ms, the 0xe3 leftovers-15 read was the 20699 sample). The clock is not the frame's tween pass (frame
 6252: 16 ms before it), so the diff compares a frame's transition quads with marie's record at that clock's time, and
 `--times` names it. At the fixpoint marie's unmasked fade matches in 119 of 119 frames, once it truncates its alpha to
 the PC's byte as crossfades do (`effect-alpha.py`).
