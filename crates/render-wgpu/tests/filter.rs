@@ -91,6 +91,44 @@ fn between_failure(renderer: &mut render_wgpu::Renderer, hls: [u8; 3]) -> Option
     off.then(|| format!("between black and white: {between:?}, want {pc:?}"))
 }
 
+/// Red 220, green 251, blue 0, whose luminance sum lies just over 213, at col's full weight: the PC's table entry
+/// 213. One f32 sum truncates it to 212.
+fn luminance_failure(renderer: &mut render_wgpu::Renderer, hls: [u8; 3]) -> Option<String> {
+    let filter = Filter::Col { weight: 255, hls };
+    let texture = renderer.upload(1, 1, &[220, 251, 0, 255]).unwrap();
+    let quad = Quad {
+        source: Source::Texture(texture),
+        uv: [0.0, 0.0, 1.0, 1.0],
+        corners: [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],
+        colour: [1.0; 4],
+        program: Program::Filtered {
+            filter,
+            premultiply: false,
+        },
+        blend: Blend::Alpha,
+        pc_texels: None,
+    };
+    let list = DrawList {
+        passes: vec![Pass {
+            target: Target::Display,
+            clear: [0, 0, 0, 255],
+            quads: vec![quad],
+        }],
+    };
+    renderer.submit(&list).unwrap();
+    let frame = renderer.read_frame().unwrap();
+    renderer.free(texture);
+    let [red, green, blue, _] = frame.as_chunks::<4>().0[0];
+    let [want_red, want_green, want_blue, _] = filter.table()[213];
+    let (got, want) = ([red, green, blue], [want_red, want_green, want_blue]);
+    assert_ne!(
+        filter.table()[212],
+        filter.table()[213],
+        "entries 212 and 213 must differ to test"
+    );
+    (got != want).then(|| format!("luminance 213: {got:?}, want {want:?}"))
+}
+
 /// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
 /// The expected colours are picture-filters-2's model.py of the PC's bake (evidence/picture-filters-3/scripts/expect.py).
 fn main() {
@@ -185,5 +223,6 @@ fn main() {
         }
     }
     failures.extend(between_failure(&mut renderer, orange));
+    failures.extend(luminance_failure(&mut renderer, orange));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

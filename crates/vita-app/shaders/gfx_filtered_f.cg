@@ -1,47 +1,35 @@
-// gfx::Program::Filtered: the sampled texel's colour run through the PC's inv or col filter (research/picture-filters.md),
-// as render-wgpu's `filtered`. vParameter is kind (1 inv, 2 col) | premultiply << 2 | weight << 3; vColour's rgb
-// holds col's hue, lightness and saturation bytes over 255. Every value is a float: bytes must come out exact.
-float hue_value(float hue, float m1, float m2)
-{
-    float h = hue - 360.0 * floor(hue / 360.0);
-    if (h < 60.0) return m1 + (m2 - m1) * h / 60.0;
-    if (h < 180.0) return m2;
-    if (h < 240.0) return m1 + (m2 - m1) * (240.0 - h) / 60.0;
-    return m1;
-}
-
+// gfx::Program::Filtered's bake: one texel, point-sampled, run through the PC's inv or col filter
+// (research/picture-filters.md), as render-wgpu's `filtered`. vParameter is kind (1 inv, 2 col) | weight << 3;
+// `table` is col's 256x1 table, gfx::Filter::table. Every value is a float: bytes must come out exact.
 float3 div255(float3 t)
 {
     float3 q = t / 255.0;
     return sign(q) * floor(abs(q));
 }
 
+// The PC's trunc(0.298912 r + 0.586611 g + 0.114478 b) in parts each exact in a float: one float sum is a step low at
+// 57 colours (gfx's luminance_in_integer_parts_matches_the_pcs_doubles).
+float luminance(float3 c)
+{
+    float hundreds = dot(c, float3(298.0, 586.0, 114.0));
+    float ones = dot(c, float3(912.0, 611.0, 478.0));
+    float thousands = floor(hundreds / 1000.0);
+    float rest = (hundreds - 1000.0 * thousands) * 1000.0 + ones;
+    return thousands + (rest >= 1000000.0 ? 1.0 : 0.0);
+}
+
 float4 main(float2 vTexcoord : TEXCOORD0, float4 vColour : TEXCOORD1, float vParameter : TEXCOORD2,
-    uniform sampler2D tex) : COLOR
+    uniform sampler2D tex, uniform sampler2D table) : COLOR
 {
     float4 texel = tex2D(tex, vTexcoord);
     float3 c = floor(texel.rgb * 255.0 + 0.5);
     float parameter = floor(vParameter + 0.5);
     float kind = parameter - 4.0 * floor(parameter / 4.0);
-    float premultiply = floor(parameter / 4.0) - 2.0 * floor(parameter / 8.0);
     float weight = floor(parameter / 8.0);
-    float3 filtered = c + div255((255.0 - 2.0 * c) * weight);
+    float3 target = 255.0 - c;
     if (kind == 2.0) {
-        float3 hls = floor(vColour.rgb * 255.0 + 0.5);
-        float hue = hls.x / 255.0 * 360.0;
-        float lightness = hls.y;
-        float saturation = hls.z / 255.0;
-        float low = lightness < 128.0 ? 0.0 : 2.0 * lightness - 255.0;
-        float high = lightness < 128.0 ? 2.0 * lightness : 255.0;
-        float y = floor(dot(c, float3(0.298912, 0.586611, 0.114478)));
-        float l = (low + floor(y * (high - low) / 255.0)) / 255.0;
-        float m2 = l <= 0.5 ? l * (1.0 + saturation) : l + saturation - l * saturation;
-        float m1 = 2.0 * l - m2;
-        float3 table = floor(255.0 * float3(
-            hue_value(hue + 120.0, m1, m2), hue_value(hue, m1, m2), hue_value(hue - 120.0, m1, m2)));
-        filtered = c + div255((table - c) * weight);
+        float2 entry = float2((luminance(c) + 0.5) / 256.0, 0.5);
+        target = floor(tex2D(table, entry).rgb * 255.0 + 0.5);
     }
-    float alpha = texel.a * vColour.a;
-    float3 colour = filtered / 255.0;
-    return float4(premultiply == 1.0 ? colour * alpha : colour, alpha);
+    return float4((c + div255((target - c) * weight)) / 255.0, texel.a);
 }

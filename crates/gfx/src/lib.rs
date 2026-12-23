@@ -117,6 +117,69 @@ impl Filter {
         let parameter = kind | u16::from(premultiply) << 2 | u16::from(weight) << 3;
         ([hue, lightness, saturation, alpha], f32::from(parameter))
     }
+
+    /// col's 256-entry table as the PC builds it once per colour (`0x583a80`, `0x61cb40`), in doubles: entry `y` is the
+    /// colour at luminance `y`, rgb then 255. `inv` has no table: every entry is white.
+    #[must_use]
+    pub fn table(self) -> [Rgba; 256] {
+        let Self::Col { hls, .. } = self else {
+            return [[255; 4]; 256];
+        };
+        let [hue, lightness, saturation] = hls.map(f64::from);
+        let hue = hue / 255.0 * 360.0;
+        let saturation = saturation / 255.0;
+        let (low, high) = if lightness < 128.0 {
+            (0.0, 2.0 * lightness)
+        } else {
+            (2.0 * lightness - 255.0, 255.0)
+        };
+        let value = |hue: f64, m1: f64, m2: f64| {
+            let h = if hue < 0.0 {
+                hue + 360.0
+            } else if hue >= 360.0 {
+                hue - 360.0
+            } else {
+                hue
+            };
+            let fraction = if h < 60.0 {
+                m1 + (m2 - m1) * h / 60.0
+            } else if h < 180.0 {
+                m2
+            } else if h < 240.0 {
+                m1 + (m2 - m1) * (240.0 - h) / 60.0
+            } else {
+                m1
+            };
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the fraction lies in 0..=1, and the cast truncates as the PC's does"
+            )]
+            let byte = (255.0 * fraction) as u8;
+            byte
+        };
+        core::array::from_fn(|y| {
+            let y = f64::from(u8::try_from(y).unwrap_or(u8::MAX));
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "the step lies in 0..=255, and the cast truncates as the PC's does"
+            )]
+            let step = f64::from((y * (high - low) / 255.0) as i32);
+            let l = (low + step) / 255.0;
+            let m2 = if l <= 0.5 {
+                l * (1.0 + saturation)
+            } else {
+                l + saturation - l * saturation
+            };
+            let m1 = 2.0 * l - m2;
+            [
+                value(hue + 120.0, m1, m2),
+                value(hue, m1, m2),
+                value(hue - 120.0, m1, m2),
+                255,
+            ]
+        })
+    }
 }
 
 /// How a quad's colour combines with the target.
@@ -243,4 +306,58 @@ pub trait Renderer {
     /// # Errors
     /// When the backend fails to read it back.
     fn read_frame(&mut self) -> Result<Vec<u8>, Self::Error>;
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::Filter;
+
+    /// The PC truncates col's luminance sum in doubles. f32 is not enough (red 220, green 251, blue 0 sums to just
+    /// over 213, which f32 makes 212), so the bake shaders take it in exact integer parts: `parts` here is their
+    /// rule, `hundreds` (`298 r + 586 g + 114 b`) and `ones` (`912 r + 611 g + 478 b`) each exact in an f32. It is one
+    /// luminance step above the PC's at a single colour, a gap taken rather than a compare in every texel.
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "luminance lies in 0..=255"
+    )]
+    fn luminance_in_integer_parts_matches_the_pcs_doubles() {
+        let parts = |red: u32, green: u32, blue: u32| {
+            let hundreds = 298 * red + 586 * green + 114 * blue;
+            let ones = 912 * red + 611 * green + 478 * blue;
+            let thousands = hundreds / 1000;
+            let rest = (hundreds - 1000 * thousands) * 1000 + ones;
+            thousands + u32::from(rest >= 1_000_000)
+        };
+        let (mut floats, mut misses) = (0, std::vec::Vec::new());
+        for colour in 0_u32..1 << 24 {
+            let [red, green, blue, _] = colour.to_le_bytes();
+            let pc = (0.114_478 * f64::from(blue)
+                + 0.586_611 * f64::from(green)
+                + 0.298_912 * f64::from(red)) as u32;
+            let [r, g, b] = [red, green, blue].map(f32::from);
+            floats += u32::from((r * 0.298_912 + g * 0.586_611 + b * 0.114_478) as u32 != pc);
+            if parts(red.into(), green.into(), blue.into()) != pc {
+                misses.push(colour);
+            }
+        }
+        // The one sum of the 18 that land on a whole number which the PC's doubles round just below it.
+        assert_eq!(misses, [0x0093_f251], "colours as 0xbbggrr");
+        assert!(floats > 0, "f32 matched every colour");
+        std::println!("f32 luminance differs from the PC's at {floats} colours");
+    }
+
+    /// `white` gives a constant table and `inv` none: every entry white.
+    #[test]
+    fn white_and_inv_tables_are_white() {
+        let white = Filter::Col {
+            weight: 255,
+            hls: [0, 255, 0],
+        };
+        assert_eq!(white.table(), [[255; 4]; 256]);
+        assert_eq!(Filter::Inv { weight: 255 }.table(), [[255; 4]; 256]);
+    }
 }

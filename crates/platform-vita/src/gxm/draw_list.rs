@@ -121,6 +121,10 @@ pub(super) struct DrawListState {
     fragments: HashMap<(Fragment, Write), *mut SceGxmFragmentProgram>,
     /// The sampler unit of `tex` in each fragment program.
     units: HashMap<Fragment, u32>,
+    /// The sampler unit of `table`, col's table, in [`Fragment::Filtered`].
+    table_unit: u32,
+    /// Each filter's table (`gfx::Filter::table`), 256x1 and point-sampled, made on its first bake.
+    tables: HashMap<gfx::Filter, (GpuBlock, SceGxmTexture)>,
     /// Each texture with its memory; a freed texture's place stays empty, so ids are never reused.
     textures: Vec<Option<Entry>>,
     /// Each filtered picture's copy, baked as the PC bakes it before its upload, by source texture and filter: a
@@ -201,6 +205,8 @@ impl Renderer {
             shade_vertex: core::ptr::null_mut(),
             fragments: HashMap::new(),
             units: HashMap::new(),
+            table_unit: 0,
+            tables: HashMap::new(),
             textures: Vec::new(),
             baked: HashMap::new(),
             bake_targets: HashMap::new(),
@@ -248,6 +254,8 @@ impl Renderer {
                 .units
                 .insert(fragment, u32::from(resource_index(header, c"tex")?));
         }
+        let filtered = state.gxp[6].as_ptr().cast::<SceGxmProgram>();
+        state.table_unit = u32::from(resource_index(filtered, c"table")?);
         let mut white = GpuBlock::new(
             Kind::Uncached,
             TexelFormat::A8B8G8R8.bytes(WHITE_SIDE, WHITE_SIDE),
@@ -692,10 +700,30 @@ impl Renderer {
         Ok(target)
     }
 
+    /// `filter`'s table texture, made on its first use.
+    fn table(&mut self, filter: gfx::Filter) -> Result<SceGxmTexture, Error> {
+        let state = self.draw_list_state()?;
+        if let Some((_, texture)) = state.tables.get(&filter) {
+            return Ok(*texture);
+        }
+        let mut memory = GpuBlock::new(
+            Kind::Uncached,
+            TexelFormat::A8B8G8R8.bytes(256, 1),
+            Mapping::Read,
+        )?;
+        memory.write(0, filter.table().as_flattened())?;
+        let mut texture = linear_texture(memory.base(), TexelFormat::A8B8G8R8, 256, 1)?;
+        set_sampler(&mut texture, Filter::Point)?;
+        state.tables.insert(filter, (memory, texture));
+        Ok(texture)
+    }
+
     /// Records each of `bakes` in its own scene; their quads sit in the vertex block from quad 0 on.
     fn draw_bakes(&mut self, bakes: &[BakeLevel]) -> Result<(), Error> {
         let program = self.fragment_program(Fragment::Filtered, Write::Opaque)?;
+        let unit = self.draw_list_state()?.table_unit;
         for (index, bake) in bakes.iter().enumerate() {
+            let table = self.table(bake.filter)?;
             // SAFETY: every handle is live; the surface belongs to the target drawn, and the depth/stencil surface is
             // the renderer's own, larger than the target.
             check("sceGxmBeginScene", unsafe {
@@ -711,7 +739,12 @@ impl Renderer {
                 )
             })?;
             self.set_viewport();
-            let drawn = self.draw_run(program, Fragment::Filtered, &bake.source, index, 1);
+            // SAFETY: a scene is open on this live context, and the table's memory lives in `tables`.
+            let table = check("sceGxmSetFragmentTexture", unsafe {
+                sceGxmSetFragmentTexture(self.context, unit, &raw const table)
+            });
+            let drawn = table
+                .and_then(|_| self.draw_run(program, Fragment::Filtered, &bake.source, index, 1));
             // SAFETY: a scene is open on this context; null notifications mean "none".
             let ended = check("sceGxmEndScene", unsafe {
                 sceGxmEndScene(self.context, core::ptr::null(), core::ptr::null())

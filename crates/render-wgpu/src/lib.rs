@@ -83,6 +83,8 @@ struct Varyings {
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var bilinear: sampler;
+/// col's table (`gfx::Filter::table`), 256x1, read by `filtered` only.
+@group(0) @binding(2) var table: texture_2d<f32>;
 @vertex fn vs(
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
@@ -113,12 +115,14 @@ fn mask_weight(in: Varyings, texel: vec4<f32>) -> f32 {
 fn div255(t: vec3<f32>) -> vec3<f32> {
     return trunc(t / 255.0);
 }
-fn hue_value(hue: f32, m1: f32, m2: f32) -> f32 {
-    let h = hue - 360.0 * floor(hue / 360.0);
-    if h < 60.0 { return m1 + (m2 - m1) * h / 60.0; }
-    if h < 180.0 { return m2; }
-    if h < 240.0 { return m1 + (m2 - m1) * (240.0 - h) / 60.0; }
-    return m1;
+// col's luminance, the PC's `trunc(0.298912 r + 0.586611 g + 0.114478 b)` in parts each exact in an f32: one f32 sum
+// is a step low at 57 colours (gfx's `luminance_in_integer_parts_matches_the_pcs_doubles`).
+fn luminance(c: vec3<f32>) -> f32 {
+    let hundreds = dot(c, vec3(298.0, 586.0, 114.0));
+    let ones = dot(c, vec3(912.0, 611.0, 478.0));
+    let thousands = floor(hundreds / 1000.0);
+    let rest = (hundreds - 1000.0 * thousands) * 1000.0 + ones;
+    return thousands + select(0.0, 1.0, rest >= 1000000.0);
 }
 @fragment fn filtered(in: Varyings) -> @location(0) vec4<f32> {
     let texel = textureLoad(image, vec2<i32>(in.position.xy), 0);
@@ -128,18 +132,8 @@ fn hue_value(hue: f32, m1: f32, m2: f32) -> f32 {
     let weight = floor(parameter / 8.0);
     var filtered = c + div255((255.0 - 2.0 * c) * weight);
     if kind == 2.0 {
-        let hls = floor(in.colour.rgb * 255.0 + 0.5);
-        let hue = hls.x / 255.0 * 360.0;
-        let lightness = hls.y;
-        let saturation = hls.z / 255.0;
-        let low = select(2.0 * lightness - 255.0, 0.0, lightness < 128.0);
-        let high = select(255.0, 2.0 * lightness, lightness < 128.0);
-        let y = floor(dot(c, vec3(0.298912, 0.586611, 0.114478)));
-        let l = (low + floor(y * (high - low) / 255.0)) / 255.0;
-        let m2 = select(l + saturation - l * saturation, l * (1.0 + saturation), l <= 0.5);
-        let m1 = 2.0 * l - m2;
-        let table = floor(255.0 * vec3(
-            hue_value(hue + 120.0, m1, m2), hue_value(hue, m1, m2), hue_value(hue - 120.0, m1, m2)));
+        let y = i32(luminance(c));
+        let table = floor(textureLoad(table, vec2<i32>(y, 0), 0).rgb * 255.0 + 0.5);
         filtered = c + div255((table - c) * weight);
     }
     return vec4(filtered / 255.0, texel.a);
@@ -429,6 +423,37 @@ impl Renderer {
         })
     }
 
+    /// `filter`'s table (`gfx::Filter::table`), 256x1, which the bake reads texel for texel.
+    fn table(&self, filter: Filter) -> wgpu::TextureView {
+        let size = wgpu::Extent3d {
+            width: 256,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let table = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("col table"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        self.queue.write_texture(
+            table.as_image_copy(),
+            filter.table().as_flattened(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256 * 4),
+                rows_per_image: None,
+            },
+            size,
+        );
+        table.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
     /// Records the draws that bake `picture` through `filter`, each level texel for texel, into a new texture.
     fn bake(
         &mut self,
@@ -468,6 +493,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         self.queue.write_buffer(&buffer, 0, &vertices);
+        let table = self.table(filter);
         let pipeline = &self.pipelines[&("filtered", Blend::Opaque)];
         for level in 0..levels {
             let one_level = wgpu::TextureViewDescriptor {
@@ -478,10 +504,18 @@ impl Renderer {
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &pipeline.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&source.create_view(&one_level)),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(
+                            &source.create_view(&one_level),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&table),
+                    },
+                ],
             });
             let view = copy.create_view(&one_level);
             let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
