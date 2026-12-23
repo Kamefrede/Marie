@@ -23,6 +23,8 @@ const OUT: Micros = 290_000;
 /// The resume's rise: 8 to 45 over 0.25 s (extra-3 music).
 const RESUME_S: f32 = 0.25;
 const STOP_S: f32 = 0.3;
+/// A movie's close starts the held track again from its place with a 300 ms rise (extra-13, 182.24 s: `a5`).
+const AFTER_MOVIE_MS: u32 = 300;
 /// The bar under a row: 368×20, 21 below the row's `item` rect's top (`cursor` 84,184 under `item01` 84,163).
 const BAR: [f32; 2] = [368.0, 20.0];
 const BAR_DROP: f32 = 21.0;
@@ -48,6 +50,8 @@ pub enum Focus {
 struct Playing {
     row: usize,
     paused: bool,
+    /// Whether a movie of the movie tab holds the track where it was.
+    held: bool,
     /// Whether the mixer has reported the track sounding: its end is the report going silent after.
     sounded: bool,
 }
@@ -274,6 +278,7 @@ impl Music {
         self.playing = Some(Playing {
             row,
             paused: false,
+            held: false,
             sounded: false,
         });
     }
@@ -282,7 +287,10 @@ impl Music {
     /// ended, so the focus moves to the next row, wrapping, with `focus`, and its track starts at once (extra-13,
     /// row 21 from 72.93 s). A pause or a fade under way is no end.
     pub fn tick(&mut self, sounds: bool) -> Option<SystemSe> {
-        let playing = self.playing.as_mut().filter(|playing| !playing.paused)?;
+        let playing = self
+            .playing
+            .as_mut()
+            .filter(|playing| !playing.paused && !playing.held)?;
         if sounds {
             playing.sounded = true;
             return None;
@@ -333,8 +341,7 @@ impl Music {
             });
         } else {
             playing.paused = true;
-            self.audio.push(fade_out());
-            self.due = Some((time + OUT, Audio::MusicHold { held: true }));
+            self.fade_and_hold(time);
         }
         Some(SystemSe::Check)
     }
@@ -366,11 +373,48 @@ impl Music {
         self.playing = Some(Playing {
             row,
             paused: false,
+            held: false,
             sounded: false,
         });
         self.audio.push(fade_out());
         self.due = Some((time + OUT, start(&self.tracks[row])));
         None
+    }
+
+    /// Fades the track out and holds it where it then stands.
+    fn fade_and_hold(&mut self, time: Micros) {
+        self.audio.push(fade_out());
+        self.due = Some((time + OUT, Audio::MusicHold { held: true }));
+    }
+
+    /// A movie of the movie tab opens: a sounding track pauses as `play` pauses it (extra-13, 170.87 s: `pasue_time`,
+    /// then 45 to 0 by 171.16 s), until [`Music::after_movie`].
+    pub fn hold_for_movie(&mut self, time: Micros) {
+        let Some(playing) = self.playing.as_mut().filter(|playing| !playing.paused) else {
+            return;
+        };
+        playing.held = true;
+        self.fade_and_hold(time);
+    }
+
+    /// A movie's close: the track [`Music::hold_for_movie`] held starts again from its place, rising over 300 ms
+    /// (extra-13, 182.24 s: the last played track from `a3` 82562 ms with `a5` 300).
+    pub fn after_movie(&mut self) {
+        let Some(playing) = self.playing.as_mut().filter(|playing| playing.held) else {
+            return;
+        };
+        playing.held = false;
+        // The held channel's silence is no end: the end waits for the track to sound again.
+        playing.sounded = false;
+        self.due = None;
+        self.audio.push(Audio::MusicHold { held: false });
+        self.audio.push(Audio::Music {
+            src: None,
+            volume: Some(1.0),
+            fade: 0.0,
+            rise_ms: AFTER_MOVIE_MS,
+            looping: true,
+        });
     }
 
     /// Stops the track at once, no fade: the PC does so when a CG opens (extra-13's PC run).
@@ -711,6 +755,47 @@ mod tests {
         assert_eq!(music.tick(false), None, "resumed, not sounding yet");
         assert_eq!(music.tick(true), None);
         assert_eq!(music.tick(false), Some(SystemSe::Focus));
+    }
+
+    /// A movie fades a sounding track out over 0.29 s and holds it, and its silence then is no end; the movie's close starts the track
+    /// again from its place with a 300 ms rise (extra-13, 181.90 s). A paused track stays paused through a movie.
+    #[test]
+    fn a_movie_holds_the_track_and_its_close_starts_it_again_from_its_place() {
+        let mut music = music();
+        music.input(0, tap(&music, "item03"));
+        music.audio(0);
+        music.tick(true);
+        music.hold_for_movie(0);
+        assert_eq!(music.audio(0), [fade_out()]);
+        assert_eq!(music.audio(OUT), [Audio::MusicHold { held: true }]);
+        assert_eq!(music.tick(false), None, "held, not ended");
+        music.after_movie();
+        assert_eq!(
+            music.audio(0),
+            [
+                Audio::MusicHold { held: false },
+                Audio::Music {
+                    src: None,
+                    volume: Some(1.0),
+                    fade: 0.0,
+                    rise_ms: 300,
+                    looping: true,
+                },
+            ]
+        );
+        assert_eq!(music.tick(false), None, "not sounding again yet");
+        assert_eq!(music.tick(true), None);
+        assert_eq!(
+            music.tick(false),
+            Some(SystemSe::Focus),
+            "its end still moves on"
+        );
+
+        music.input(1_000_000, button(2));
+        music.audio(2_000_000);
+        music.hold_for_movie(2_000_000);
+        music.after_movie();
+        assert_eq!(music.audio(2_000_000), [], "a paused track stays paused");
     }
 
     /// `next` fades the track out over 0.29 s, then starts the next row's; `prev` wraps; `stop` fades out over 0.3 s.

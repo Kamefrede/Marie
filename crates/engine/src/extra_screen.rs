@@ -471,6 +471,7 @@ impl ExtraScreen {
                 since: time,
                 end: None,
             });
+            self.music.hold_for_movie(time);
             return (Some(SystemSe::Ok), Some(Command::Play));
         }
         if let (Tab::Scene, Some(Pick::Unlocked(row))) = (self.tab, self.grid().map(Grid::pick)) {
@@ -553,6 +554,7 @@ impl ExtraScreen {
         match input {
             Input::Tap { .. } | Input::Confirm | Input::Cancel | Input::Menu => {
                 self.playing = None;
+                self.music.after_movie();
                 Some(Command::Unplay)
             }
             _ => None,
@@ -566,6 +568,7 @@ impl ExtraScreen {
             return None;
         }
         self.playing = None;
+        self.music.after_movie();
         Some(Command::Unplay)
     }
 
