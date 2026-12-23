@@ -3455,8 +3455,16 @@ impl<'a> Engine<'a> {
             self.skip.reach = Reach::Unread;
             self.skip.owed = 0;
         }
-        if !self.skip.on || self.in_a_screen() || self.load_black.is_some() {
+        if !self.skip.on || self.in_a_screen() {
             return;
+        }
+        // A skip held over a load ends its black once the scene is whole: the PC's fade in ended 2 ms after it began,
+        // and its first page turned 464 ms after `loadgame` (leftovers-35 r1 run a, Ctrl held across the load).
+        if self.load_black.is_some() {
+            if self.restoring > 0 {
+                return;
+            }
+            self.load_black = None;
         }
         // The PC's skip waits at a choice and runs on past its answer (saves-8 run d2: F8 once, the choice's options
         // fade in, Down and Return answer it, 600 more pages pass to the next choice with nothing pressed). The jump to

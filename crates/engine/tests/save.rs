@@ -615,14 +615,12 @@ fn a_loads_black_holds_until_its_pictures_have_loaded() {
     assert!((0.3..0.8).contains(&black(&loaded)), "{}", black(&loaded));
 }
 
-/// A click or a held skip under the load's black turns no page: the PC takes input again once its fade in has ended.
+/// A click under the load's black turns no page: the PC takes input again once its fade in has ended.
 #[test]
-fn no_input_or_skip_turns_a_loaded_page_before_it_is_seen() {
+fn no_click_turns_a_loaded_page_before_it_is_seen() {
     let exec = exec();
     let mut loaded = load_first_save(&exec, engine::Mode::Play);
     loaded.step(&mut Log::default(), &mut Fixed).unwrap();
-    loaded.set_config("SkipMode", "all".to_owned());
-    loaded.skip.held = true;
     let page = loaded.page.clone();
     // 300 ms of black and 500 ms of fade.
     for _ in 0..24 {
@@ -631,8 +629,6 @@ fn no_input_or_skip_turns_a_loaded_page_before_it_is_seen() {
         loaded.step(&mut Log::default(), &mut Fixed).unwrap();
         assert_eq!(loaded.page, page);
     }
-    loaded.skip.held = false;
-    loaded.skip.on = false;
     let shown = (loaded.page.clone(), loaded.reveal().to);
     loaded.input(Input::Confirm, &mut Log::default()).unwrap();
     for _ in 0..30 {
@@ -643,6 +639,24 @@ fn no_input_or_skip_turns_a_loaded_page_before_it_is_seen() {
         shown,
         "the reader is heard again"
     );
+}
+
+/// A skip held across a load ends its black at once and turns pages, as the PC with Ctrl held: `end fade in` 2 ms
+/// after `begin fade in 500`, the first page turned 464 ms after `loadgame` (leftovers-35 r1 run a).
+#[test]
+fn a_skip_held_across_a_load_ends_its_black_and_turns_pages() {
+    let exec = exec();
+    let mut loaded = load_first_save(&exec, engine::Mode::Play);
+    loaded.set_config("SkipMode", "all".to_owned());
+    loaded.skip.held = true;
+    let page = loaded.page.clone();
+    loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    assert!(black(&loaded) < f32::EPSILON, "{}", black(&loaded));
+    for _ in 0..12 {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_ne!(loaded.page, page, "the skip turned the page");
 }
 
 /// The saved page's speaker shows with the page through the load's window fade, as the PC's name glyphs fade in with
