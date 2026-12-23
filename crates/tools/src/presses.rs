@@ -48,6 +48,91 @@ enum Act {
     /// The presses after this one wait, at most [`AWAIT`] frames, until the story reaches the moment, Confirm and
     /// Forward driving it there, so they land on a choice's fade in, its pick and the auto save the pick leaves.
     Await(Moment),
+    /// A press and its tap at the centre of the open screen's place of this id, the presses after it held back until the
+    /// place shows, at most [`AWAIT`] frames: nothing when it never does.
+    AimAt(&'static str),
+    /// Only the press at the centre of the place of this id, its lift left to a later tap: a held slider.
+    PressAt(&'static str),
+}
+
+/// A route's step: an act, after at most this many frames' wait.
+type Step = (Act, u64);
+
+/// Routes a run may open with, each to a place no random stream reaches often, a hide put among its steps.
+const ROUTES: [(&str, &[Step]); 6] = [
+    (
+        "config closed under the preview's sound, reopened",
+        &[
+            (Act::Await(Moment::TitleReady), 0),
+            (Act::AimAt("config_btn"), 4),
+            (Act::AimAt("tab_sound_opt"), 40),
+            (Act::AimAt("playmovie_chk"), 20),
+            (Act::Input(Input::Cancel), 30),
+            (Act::AimAt("config_btn"), 20),
+            (Act::AimAt("tab_sound_opt"), 40),
+            (Act::AimAt("playmovie_chk"), 20),
+        ],
+    ),
+    (
+        "a track set aside twice",
+        &[
+            (Act::Await(Moment::TitleReady), 0),
+            (Act::AimAt("extra_btn"), 4),
+            (Act::AimAt("tab_music_opt"), 40),
+            (Act::AimAt("row0"), 30),
+            (Act::AimAt("stop_btn"), 30),
+            (Act::AimAt("row1"), 10),
+            (Act::AimAt("stop_btn"), 30),
+            (Act::AimAt("stop_btn"), 10),
+            (Act::AimAt("row2"), 10),
+            (Act::AimAt("close_btn"), 10),
+        ],
+    ),
+    (
+        "config over the title in its crossfade",
+        &[
+            (Act::AimAt("config_btn"), 90),
+            (Act::Input(Input::Cancel), 30),
+            (Act::AimAt("config_btn"), 10),
+        ],
+    ),
+    (
+        "a slider held through a tab's change",
+        &[
+            (Act::Await(Moment::TitleReady), 0),
+            (Act::AimAt("config_btn"), 4),
+            (Act::AimAt("tab_sound_opt"), 40),
+            (Act::PressAt("bgm_vol"), 20),
+            (Act::Input(Input::Hover { x: 700.0, y: 300.0 }), 4),
+            (Act::AimAt("tab_voice_opt"), 4),
+            (Act::Input(Input::Hover { x: 300.0, y: 300.0 }), 10),
+            (Act::Input(Input::Tap { x: 300.0, y: 300.0 }), 10),
+        ],
+    ),
+    (
+        "a load right after a pick",
+        &[
+            (Act::Await(Moment::Picked), 0),
+            (Act::Await(Moment::Menu), 3),
+            (Act::AimAt("load_btn"), 20),
+            (Act::Input(Input::Confirm), 30),
+        ],
+    ),
+    (
+        "the title right after a pick",
+        &[
+            (Act::Await(Moment::Picked), 0),
+            (Act::Await(Moment::Menu), 3),
+            (Act::AimAt("title_btn"), 20),
+            (Act::Input(Input::Confirm), 20),
+            (Act::Input(Input::Confirm), 20),
+        ],
+    ),
+];
+
+/// Whether a route starts where a choice comes, else at the title.
+const fn route_at_choice(steps: &[Step]) -> bool {
+    matches!(steps.first(), Some((Act::Await(Moment::Picked), _)))
 }
 
 /// A moment of the story the presses aim at.
@@ -57,6 +142,10 @@ enum Moment {
     Choice,
     /// A choice was shown and is gone: its pick was taken and its auto save may still be pending.
     Picked,
+    /// The title takes input: its fade in has ended.
+    TitleReady,
+    /// The menu is open, Menu pressed to open it.
+    Menu,
 }
 
 /// Frames an [`Act::Await`] holds the presses after it back at most.
@@ -227,6 +316,73 @@ fn aim(
     engine.input(Input::Tap { x, y }, log)
 }
 
+/// Presses, and with `tap` taps, the centre of the open screen's place `id`, counting whether it was there.
+fn aim_at(
+    engine: &mut Engine,
+    id: &'static str,
+    tap: bool,
+    log: &mut Log,
+    pressed: Option<&mut Pressed>,
+) -> Result<(), String> {
+    let (screen, targets) = engine.tap_targets();
+    let place = targets
+        .iter()
+        .find(|(target, _)| target == id)
+        .map(|&(_, rect)| rect);
+    if let Some(pressed) = pressed {
+        let outcome = if place.is_some() { "found" } else { "absent" };
+        *pressed
+            .entry(("route", format!("{screen} {id} {outcome}")))
+            .or_default() += 1;
+    }
+    let Some([left, top, right, bottom]) = place else {
+        return Ok(());
+    };
+    let [x, y] = [f32::midpoint(left, right), f32::midpoint(top, bottom)];
+    engine.input(Input::Press { x, y }, log)?;
+    if tap {
+        engine.input(Input::Tap { x, y }, log)?;
+    }
+    Ok(())
+}
+
+/// Plays one act of the stream into `engine`.
+fn do_act(
+    engine: &mut Engine,
+    act: Act,
+    log: &mut Log,
+    pictures: &mut Measure,
+    pressed: Option<&mut Pressed>,
+) -> Result<(), String> {
+    match act {
+        Act::Input(input) => engine.input(input, log)?,
+        Act::Flick(from, to) => {
+            engine.input(
+                Input::Press {
+                    x: from[0],
+                    y: from[1],
+                },
+                log,
+            )?;
+            engine.input(Input::Hover { x: to[0], y: to[1] }, log)?;
+            engine.input(Input::Tap { x: to[0], y: to[1] }, log)?;
+        }
+        Act::Hold(held) => engine.skip.held = held,
+        Act::SaveLoad => {
+            if let Ok(save) = engine.save() {
+                engine.load(save, pictures)?;
+            }
+        }
+        Act::Aim(pick) => aim(engine, pick, log, pressed)?,
+        Act::AimAt(id) => aim_at(engine, id, true, log, pressed)?,
+        Act::PressAt(id) => {
+            aim_at(engine, id, false, log, pressed)?;
+        }
+        Act::Await(_) => {}
+    }
+    Ok(())
+}
+
 /// What `acts` find, and the frame the run ended at.
 fn play(
     exec: &Exec,
@@ -292,29 +448,29 @@ fn play_acts(
                 held_back += 1;
                 break;
             }
-            next.next();
-            match act {
-                Act::Input(input) => engine.input(input, &mut log)?,
-                Act::Flick(from, to) => {
-                    engine.input(
-                        Input::Press {
-                            x: from[0],
-                            y: from[1],
-                        },
-                        &mut log,
-                    )?;
-                    engine.input(Input::Hover { x: to[0], y: to[1] }, &mut log)?;
-                    engine.input(Input::Tap { x: to[0], y: to[1] }, &mut log)?;
-                }
-                Act::Hold(held) => engine.skip.held = held,
-                Act::SaveLoad => {
-                    if let Ok(save) = engine.save() {
-                        engine.load(save, &mut pictures)?;
-                    }
-                }
-                Act::Aim(pick) => aim(&mut engine, pick, &mut log, pressed.as_deref_mut())?,
-                Act::Await(_) => {}
+            if let Act::AimAt(id) | Act::PressAt(id) = act
+                && awaiting.frames < AWAIT
+                && !engine
+                    .tap_targets()
+                    .1
+                    .iter()
+                    .any(|(target, _)| target == id)
+            {
+                awaiting.frames += 1;
+                held_back += 1;
+                break;
             }
+            if let Act::AimAt(_) | Act::PressAt(_) = act {
+                awaiting = Awaiting::default();
+            }
+            next.next();
+            do_act(
+                &mut engine,
+                act,
+                &mut log,
+                &mut pictures,
+                pressed.as_deref_mut(),
+            )?;
         }
         if engine.frame >= FRAMES {
             let events = *events_at_end.get_or_insert(log.events);
@@ -392,6 +548,11 @@ impl Awaiting {
         let holds = match moment {
             Moment::Choice => choice,
             Moment::Picked => self.choice_seen && !choice,
+            Moment::TitleReady => engine
+                .title
+                .as_ref()
+                .is_some_and(|title| title.ready(engine::frame_time(engine.frame))),
+            Moment::Menu => engine.menu.is_some(),
         };
         if holds || self.frames >= AWAIT {
             *self = Self::default();
@@ -404,6 +565,16 @@ impl Awaiting {
             return Ok(true);
         }
         self.frames += 1;
+        match moment {
+            Moment::TitleReady => return Ok(false),
+            Moment::Menu => {
+                if self.frames % 30 == 0 {
+                    engine.input(Input::Menu, log)?;
+                }
+                return Ok(false);
+            }
+            Moment::Choice | Moment::Picked => {}
+        }
         if self.frames % 10 == 0 {
             let input = if choice && self.frames % 20 == 0 {
                 Input::Forward
@@ -521,6 +692,35 @@ fn one_run(
         Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)
             ^ (run + 1).wrapping_mul(0xff51_afd7_ed55_8ccd));
     rng.next();
+    // A third of the runs open with a route.
+    let route = (rng.below(3) == 0)
+        .then(|| ROUTES[usize::try_from(rng.below(ROUTES.len() as u64)).unwrap_or(0)]);
+    if let Some((name, steps)) = route {
+        let at_choice = route_at_choice(steps);
+        if at_choice && starts.choice.is_empty() {
+            return None;
+        }
+        let label = at_choice.then(|| {
+            let index = usize::try_from(rng.below(starts.choice.len() as u64)).unwrap_or(0);
+            starts.choice[index]
+        });
+        let mut acts = Vec::new();
+        let mut frame = 0;
+        let hide = rng.below(steps.len() as u64 + 1);
+        for (at, &(act, wait)) in steps.iter().enumerate() {
+            if hide == at as u64 {
+                acts.push((frame, Act::Input(Input::Hide)));
+            }
+            frame += 1 + rng.below(wait.max(1));
+            acts.push((frame, act));
+        }
+        while frame < FRAMES {
+            frame += 1 + rng.below(GAP);
+            acts.push((frame, rng.act()));
+        }
+        *pressed.entry(("route", name.to_owned())).or_default() += 1;
+        return found_in(exec, archives, label, acts, run, debug, pressed);
+    }
     // Half the runs start where a choice comes and hold their presses at one moment of it, in their first third.
     let moment = (rng.below(2) == 0 && !starts.choice.is_empty()).then(|| {
         if rng.below(2) == 0 {
@@ -550,6 +750,19 @@ fn one_run(
         let at = usize::try_from(rng.below(acts.len() as u64 / 3 + 1)).unwrap_or(0);
         acts.insert(at, (acts[at].0, Act::Await(moment)));
     }
+    found_in(exec, archives, label, acts, run, debug, pressed)
+}
+
+/// What `acts` find from `label`, cut down and replayed, if anything.
+fn found_in(
+    exec: &Exec,
+    archives: &Archives,
+    label: Option<&str>,
+    mut acts: Vec<(u64, Act)>,
+    run: u64,
+    debug: bool,
+    pressed: &mut Pressed,
+) -> Option<Found> {
     let (Some(find), at) = play(exec, archives, label, &acts, false, Some(pressed)) else {
         return None;
     };
