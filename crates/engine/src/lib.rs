@@ -412,6 +412,9 @@ pub enum Found {
 struct StorySvg {
     screen: Screen,
     start: Micros,
+    /// Set by a load: the SVG stands at the cell it showed then (saves-6: after a PC boot from a save, `r_1_1_d`'s
+    /// `noise` held one of its three flips for 25 s, the flip it showed at the save, while the unbroken run cycled).
+    stands_at: Option<Micros>,
     /// Each image href with its picture in the unit square.
     pictures: BTreeMap<String, Layer>,
 }
@@ -534,7 +537,8 @@ impl Story {
             ];
             self.place(page, time)
         };
-        let seconds = to_f32(time.saturating_sub(svg.start) / 1000) / 1000.0;
+        let clock = svg.stands_at.map_or(time, |stands| stands.min(time));
+        let seconds = to_f32(clock.saturating_sub(svg.start) / 1000) / 1000.0;
         let opacity = |own: f32| Tween {
             from: self.opacity.from * own,
             to: self.opacity.to * own,
@@ -5561,9 +5565,10 @@ impl<'a> Engine<'a> {
     fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         while self.restoring > 0 {
             // A `<layer>` runs on from where it started, so a pan running at the save goes on after the load as on
-            // the PC (coverage-2: `ka_13_13_m`'s PC load moves on at the unbroken run's rate, not at its end). A
-            // story SVG's clock runs on with it, a `<cg>`'s too (coverage-4: `re_12_12_e`'s SVG background drew
-            // mirrored after a load): that its animation does on the PC too is not checked. A `<layercamera>` runs on
+            // the PC (coverage-2: `ka_13_13_m`'s PC load moves on at the unbroken run's rate, not at its end; saves-6:
+            // `r_1_1_d`'s 25 s layer fade, saved 2.68 s in, reached full 23.3 s after `loadgame`). A story SVG on a
+            // layer then stands at the cell it showed (`StorySvg::stands_at`); a `<cg>`'s SVG clock runs on
+            // (coverage-4: `re_12_12_e`'s SVG background drew mirrored after a load; on the PC unmeasured). A `<layercamera>` runs on
             // the same way, as on the PC (saves-6: `ma_13_13_r2`'s 5 s pan saved 1.77 s in ends 3.97 s after
             // `loadgame`, not restarted and not at its end on the first frame).
             let start = match self.held.front() {
@@ -5579,6 +5584,13 @@ impl<'a> Engine<'a> {
             self.restore_starts.pop_front();
             self.restoring -= 1;
             if self.restoring == 0 {
+                for svg in self
+                    .stories
+                    .values_mut()
+                    .filter_map(|story| story.svg.as_mut())
+                {
+                    svg.stands_at = Some(time);
+                }
                 self.show_restored(time);
             }
         }
@@ -5902,6 +5914,7 @@ fn story_source(
         StorySvg {
             screen: parsed,
             start: time,
+            stands_at: None,
             pictures: resident,
         },
         sounds,

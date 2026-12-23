@@ -1,7 +1,7 @@
 //! A story layer whose picture is an animated SVG template: the `?query` fills the template, the image it names
 //! draws through `story_picture`, its group opacity animates from the time the layer showed, and a save at the key
-//! wait that follows restores the layer by name with its clock running on from when it showed. Its `<a:audio>` plays
-//! when it shows.
+//! wait that follows restores the layer by name at the cell it showed at the save, standing there as on the PC
+//! (saves-6). Its `<a:audio>` plays when it shows.
 
 use engine::{Audio, Engine, Found, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -149,7 +149,7 @@ fn story_opacity(list: &gfx::DrawList) -> f32 {
 }
 
 #[test]
-fn a_story_svg_layer_animates_from_when_it_shows_and_runs_on_through_a_load() {
+fn a_story_svg_layer_animates_from_when_it_shows_and_stands_after_a_load() {
     let exec = exec(false);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut log = Log::default();
@@ -199,7 +199,16 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_runs_on_through_a_load() {
     assert_eq!(
         story_opacity(&restored),
         after_save,
-        "the layer is re-issued by name and its clock runs on from when it showed"
+        "the layer is re-issued by name at the cell of the save"
+    );
+    for _ in 0..30 {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    let later = loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    assert_eq!(
+        story_opacity(&later),
+        after_save,
+        "the animation stands after the load, as the PC's `noise` held its flip (saves-6)"
     );
 }
 
