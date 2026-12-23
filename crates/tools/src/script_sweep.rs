@@ -62,7 +62,18 @@ struct EffectClock {
     track_src: Option<String>,
     /// The strict reading at which the last `<char>` crossfade ends.
     char_ends_at: Option<u64>,
+    /// The strict reading at which the last `<sestop>` fade ends.
+    se_stop_ends_at: Option<u64>,
+    /// Whether the `<cg>` picture's filter and the characters' are set (messages 190, 191).
+    filters: [bool; 2],
 }
+
+/// The save kinds a key wait can stand in (scoreboard rows 50 and 113), in [`EffectClock::wait`]'s order.
+const SAVE_WAITS: [&str; 3] = [
+    "reader wait while a char crossfade runs",
+    "reader wait while a picture filter is set",
+    "reader wait while a sestop fade runs",
+];
 
 /// A `<sound>` start over a playing track, as the PC takes it (`0x6277d0` fades a steady old track over 300 ms).
 #[derive(Debug, PartialEq, Eq)]
@@ -77,18 +88,30 @@ enum TrackStart {
 }
 
 impl EffectClock {
-    fn char_change(&mut self, command: &natives::Command) {
-        if let natives::Command::Char { ms, .. } = command
-            && *ms > 0
-        {
-            self.char_ends_at = Some(self.strict + u64::from(*ms));
+    fn stand_change(&mut self, command: &natives::Command) {
+        match command {
+            natives::Command::Char { ms, .. } if *ms > 0 => {
+                self.char_ends_at = Some(self.strict + u64::from(*ms));
+            }
+            natives::Command::SeStop { ms } if *ms > 0 => {
+                self.se_stop_ends_at = Some(self.strict + u64::from(*ms));
+            }
+            natives::Command::Filter { character, text } => {
+                self.filters[usize::from(*character)] = !text.is_empty();
+            }
+            _ => {}
         }
     }
 
-    /// Takes one wait; true when it is a key wait reached while a `<char>` crossfade runs.
-    fn wait(&mut self, wait: &Wait) -> bool {
-        let char_fading =
-            *wait == Wait::Key && self.char_ends_at.is_some_and(|end| end > self.strict);
+    /// Takes one wait; for a key wait, which of [`SAVE_WAITS`] it stands in.
+    fn wait(&mut self, wait: &Wait) -> [bool; SAVE_WAITS.len()] {
+        let running = |end: Option<u64>| end.is_some_and(|end| end > self.strict);
+        let key = *wait == Wait::Key;
+        let stands = [
+            key && running(self.char_ends_at),
+            key && self.filters.contains(&true),
+            key && running(self.se_stop_ends_at),
+        ];
         match *wait {
             Wait::Time(ms) => {
                 self.loose += u64::from(ms);
@@ -100,7 +123,7 @@ impl EffectClock {
             }
             _ => self.strict += BREAK_MS,
         }
-        char_fading
+        stands
     }
 
     /// Takes one command. When it sets an effect aside, returns the ms since the set-aside before, `[loose,
@@ -195,6 +218,9 @@ struct Tally {
     rare: BTreeMap<String, [u64; RARE.len()]>,
     /// Key waits since the branch started.
     waits: u32,
+    /// [`SAVE_WAITS`] name -> label -> the fewest key waits a branch from it passes before one that stands in it: where
+    /// a PC quick save started at that label aims.
+    save_waits: BTreeMap<&'static str, BTreeMap<String, u32>>,
     /// `<shake>` as taken, `shake amp=.. ms=..` -> label -> count.
     shakes: BTreeMap<String, BTreeMap<String, u64>>,
     /// What the open `<imgblk>` has held so far: its tags, and `(key wait)`.
@@ -230,13 +256,17 @@ impl Tally {
         }
     }
 
-    fn key_wait(&mut self, char_fading: bool) {
+    fn key_wait(&mut self, stands: [bool; SAVE_WAITS.len()]) {
         self.waits += 1;
-        if char_fading {
-            self.event(&Event::Unknown {
-                kind: "save",
-                name: "reader wait while a char crossfade runs",
-            });
+        for (name, _) in SAVE_WAITS.iter().zip(stands).filter(|(_, stands)| *stands) {
+            let first = self
+                .save_waits
+                .entry(name)
+                .or_default()
+                .entry(self.label.clone())
+                .or_insert(self.waits);
+            *first = (*first).min(self.waits);
+            self.event(&Event::Unknown { kind: "save", name });
         }
         if let Some(block) = &mut self.block {
             block.push("(key wait)".to_owned());
@@ -396,7 +426,7 @@ fn step(
                 name: "chara layer moves a character to no slot",
             });
         }
-        clock.char_change(&command);
+        clock.stand_change(&command);
         natives.standing.take(&command);
         if let Some(start) = clock.track(&command) {
             tally.track(&start);
@@ -416,9 +446,9 @@ fn step(
         }
     }
     if let Ok(Stop::Wait(wait)) = &stop {
-        let char_fading = clock.wait(wait);
+        let stands = clock.wait(wait);
         match wait {
-            Wait::Key => tally.key_wait(char_fading),
+            Wait::Key => tally.key_wait(stands),
             Wait::Layers | Wait::Layer { .. } => tally.rare(0),
             _ => {}
         }
@@ -924,6 +954,18 @@ fn render(
             over.join(",")
         );
     }
+    for (name, by_label) in &all.save_waits {
+        let firsts: Vec<String> = by_label
+            .iter()
+            .take(12)
+            .map(|(label, waits)| format!("{label}@{waits}"))
+            .collect();
+        let _ = writeln!(
+            text,
+            "{name}: the first such key wait, counted from the label's start (first 12 labels): {}",
+            firsts.join(",")
+        );
+    }
     for (gap, by_label) in &play.gaps {
         if !all.gaps.contains_key(gap) {
             let calls: u64 = by_label.values().sum();
@@ -973,13 +1015,32 @@ mod tests {
             ms: 500,
         };
         let mut clock = EffectClock::default();
-        clock.char_change(&char_change);
+        clock.stand_change(&char_change);
         clock.wait(&Wait::Time(300));
-        assert!(clock.wait(&Wait::Key), "200 ms of the crossfade left");
-        assert!(!clock.wait(&Wait::Key), "the reader's wait ended it");
-        clock.char_change(&char_change);
+        assert!(clock.wait(&Wait::Key)[0], "200 ms of the crossfade left");
+        assert!(!clock.wait(&Wait::Key)[0], "the reader's wait ended it");
+        clock.stand_change(&char_change);
         clock.wait(&Wait::Transition);
-        assert!(!clock.wait(&Wait::Key), "an untimed wait ends it");
+        assert!(!clock.wait(&Wait::Key)[0], "an untimed wait ends it");
+    }
+
+    #[test]
+    fn a_key_wait_under_a_filter_or_a_sestop_fade_is_told_from_one_after_them() {
+        let filter = |text: &str| Command::Filter {
+            character: true,
+            text: text.to_owned(),
+        };
+        let mut clock = EffectClock::default();
+        clock.stand_change(&filter("mono"));
+        clock.stand_change(&Command::SeStop { ms: 1_000 });
+        clock.wait(&Wait::Time(600));
+        assert_eq!(clock.wait(&Wait::Key), [false, true, true], "both stand");
+        clock.stand_change(&filter(""));
+        assert_eq!(
+            clock.wait(&Wait::Key),
+            [false; 3],
+            "the filter cleared, the reader's wait ended the fade"
+        );
     }
 
     #[test]
