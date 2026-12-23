@@ -398,6 +398,27 @@ mod tests {
         );
     }
 
+    /// The PC's page count is `(rows - 1 + 20) / 20` for both tabs (`0x56755a` CG, `0x56c26a` movie), and `0x569250`
+    /// draws one `p_off` a page and `p_on` over the current one only past one page: 11 and 3 pages for 213 CG and 58
+    /// movie rows, none for 20 (leftovers-17).
+    #[test]
+    fn the_page_dots_follow_the_pcs_page_count() {
+        let dots = |rows: usize| {
+            let quads = Grid::new(vec![entry(true, 1); rows]).quads(0, None, None, None);
+            let count = |name| {
+                quads
+                    .iter()
+                    .filter(|quad| quad.picture == Picture::Screen(name))
+                    .count()
+            };
+            (count("p_off"), count("p_on"))
+        };
+        assert_eq!(dots(213), (11, 1));
+        assert_eq!(dots(58), (3, 1));
+        assert_eq!(dots(21), (2, 1));
+        assert_eq!(dots(20), (0, 0));
+    }
+
     /// Mid-slide, each of the two dots wears its own `p_on` at its growth, over its `p_off` (extra-2 at 32.371 s).
     #[test]
     fn a_slide_fades_p_on_across_the_two_dots() {
