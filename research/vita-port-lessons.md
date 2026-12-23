@@ -108,6 +108,7 @@ Frame pacing (render per loop pass, 1 ms sleep, vblank-paced swap, `Game_fps` 30
 
 - **One thread does logic, screen loads and rendering.** `App_UpdateScreen` runs logic, then `App_gameUpdate` renders and swaps. Every screen open, close and load runs inside one message dispatch, so no frame draws until it returns. **static + Vita3K**, `evidence/stalls/causes.md`.
 - **The engine clock is the wall clock.** Tweens, layer timers, `MalieSystem_Fade` and `System_Wait` read a clock set from `timeGetTime` once per frame. The frame after a stall therefore advances every effect by the whole stall: a fade's opening is skipped, and a load's 500 ms fade-in ends in one frame. In the Vita3K stall-probe build, backlog-open frames took 697–840 ms and the mean frame was about 113–124 ms. Capping the clock step at 2× that mean turned backlog-open steps into 226–248 ms. A new engine should load off the frame thread, or cap the clock step. **static + Vita3K**, `evidence/stalls/causes.md`.
+- **A text segment's reveal is one start and the animators' clock.** In the PC prologue (main-28 run p, Wine), all 29 revealing segments and their 1,101 frames fit one rule: glyph i shows once the animators' clock `0x7e56fc` reaches start + 25 i ms, start being that clock as the pass before the segment's first frame stepped it. Only the frames' spacing differs between machines. **Wine trace**, `evidence/leftovers-39/scripts/one_start.py`.
 - **Stalls the player sees on hardware:**
 
   | Event | Hardware | Vita3K |
