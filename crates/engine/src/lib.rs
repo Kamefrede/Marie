@@ -461,6 +461,14 @@ impl Story {
             .change
             .as_ref()
             .map(|change| change.progress.start + change.progress.duration);
+        // A `<layerwait>` waits for a story SVG's animations too: on a PC run (pictures-6, r_1_1_j) it held 838 ms,
+        // until the last layer's fades ended.
+        let animations = self.svg.as_ref().map(|svg| {
+            svg.start
+                + micros(Duration::from_secs_f32(screen::animations_end(
+                    &svg.screen.nodes,
+                )))
+        });
         [
             &self.center[0],
             &self.center[1],
@@ -474,6 +482,7 @@ impl Story {
         .map(|tween| tween.start + tween.duration)
         .chain(leave)
         .chain(change)
+        .chain(animations)
         .max()
         .unwrap_or(0)
     }

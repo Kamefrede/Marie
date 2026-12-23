@@ -306,10 +306,11 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             Kind::Use {
                 href,
                 transform,
+                opacity: own,
                 animations,
                 add,
             } => {
-                let (inner, own) = animated(animations, *transform, 1.0, clock);
+                let (inner, own) = animated(animations, *transform, *own, clock);
                 let Some(used) = target(href) else {
                     return;
                 };
@@ -641,6 +642,23 @@ mod tests {
         </g>
         <a:audio xlink:href='./s.wav'/>
         </svg>";
+
+    #[test]
+    fn a_use_keeps_its_own_opacity_until_its_animate_begins() {
+        let screen = format::screen::parse(
+            "<svg width='800' height='600'>
+            <defs><rect id='r' x='0' y='0' width='10' height='10' fill='white'/></defs>
+            <use xlink:href='#r' opacity='0'>
+              <animate attributeName='opacity' begin='0.5' dur='0.5' keyTimes='0;1' values='0;1' fill='freeze'/>
+            </use>
+            </svg>",
+        )
+        .unwrap();
+        let opacity = |seconds| play(&screen, seconds)[0].opacity;
+        assert_eq!(opacity(0.0), 0.0, "hidden before the animate begins");
+        assert!((opacity(0.75) - 0.5).abs() < 0.01, "{}", opacity(0.75));
+        assert_eq!(opacity(1.0), 1.0);
+    }
 
     #[test]
     fn of_two_opacity_animates_only_the_last_runs() {

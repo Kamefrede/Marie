@@ -267,3 +267,45 @@ fn the_lookahead_requests_a_story_svg_layers_pictures_before_the_layer_shows() {
         "the picture the filled template names is requested ahead of the layer"
     );
 }
+
+/// `main`: the story layer `anim?id=7`, `<layerwait>`, then `<layerclear>`.
+fn exec_layerwait() -> Exec {
+    let tags = [
+        "<layer id='1' src='anim?id=7'>",
+        "<layerwait>",
+        "<layerclear>",
+    ];
+    let mut data = Vec::new();
+    let mut code = Vec::new();
+    for tag in tags {
+        let at = u32::try_from(data.len()).unwrap();
+        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        code.push(0x0A);
+        code.extend(&at.to_le_bytes()[..2]);
+        code.extend([0x04, TAG, 1, 0x0E]);
+    }
+    code.push(0x05);
+    let mut exec = exec(false);
+    exec.data = data;
+    exec.code = code;
+    exec
+}
+
+/// The PC's `<layerwait>` held `r_1_1_j`'s group until its last fade ended (pictures-6: 838 ms): a story SVG's
+/// animations count as the layer's tweens do.
+#[test]
+fn layerwait_holds_the_script_until_a_story_svg_s_animations_end() {
+    let exec = exec_layerwait();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut log = Log::default();
+    while !log.0.iter().any(|event| event.contains("layerclear")) {
+        engine.step(&mut log, &mut Fixed).unwrap();
+        assert!(engine.frame < 90, "the layerwait never ended");
+    }
+    assert_eq!(engine.run.missing, []);
+    assert!(
+        (30..=32).contains(&engine.frame),
+        "the 1 s fade holds the script 30 frames: {}",
+        engine.frame
+    );
+}

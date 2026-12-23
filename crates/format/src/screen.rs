@@ -43,6 +43,8 @@ pub enum Kind {
     Use {
         href: String,
         transform: Transform,
+        /// Its own `opacity`, which its opacity animations replace once they begin.
+        opacity: f32,
         /// [`Kind::Opacity`], [`Kind::Translate`] and [`Kind::Scale`] children.
         animations: Vec<Node>,
         /// `filter='url(#Add)'`: what it draws takes the `Add` blend.
@@ -316,6 +318,7 @@ fn use_element<'t>(body: &str, rest: &'t str, empty: bool) -> Result<(Kind, &'t 
             .ok_or("a use without xlink:href")?
             .to_owned(),
         transform: transform(body)?,
+        opacity: number_or(body, "opacity", 1.0)?,
         animations,
         add: attribute(body, "filter") == Some("url(#Add)"),
     };
@@ -622,6 +625,28 @@ fn rect(body: &str) -> Result<[f32; 4], String> {
         number_or(body, "width", 0.0)?,
         number_or(body, "height", 0.0)?,
     ])
+}
+
+/// Seconds from the picture's start until its last animation that does not repeat ends; 0 when none.
+#[must_use]
+pub fn animations_end(nodes: &[Node]) -> f32 {
+    let end = |animate: &Animate| {
+        if animate.repeat {
+            0.0
+        } else {
+            animate.begin + animate.dur
+        }
+    };
+    nodes
+        .iter()
+        .map(|node| match &node.kind {
+            Kind::Opacity(animate) | Kind::Scale(animate) => end(animate),
+            Kind::Translate { x, .. } => end(x),
+            Kind::Group { children, .. } => animations_end(children),
+            Kind::Use { animations, .. } => animations_end(animations),
+            _ => 0.0,
+        })
+        .fold(0.0, f32::max)
 }
 
 #[cfg(test)]
