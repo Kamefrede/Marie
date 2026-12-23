@@ -762,18 +762,24 @@ fn a_save_mid_pan_keeps_the_hurried_pan() {
     );
 }
 
-/// A skipped `<wait>` moves the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`), so a `<layer>` tween
-/// running when the skip starts and shorter than the wait shows its end on the next frame.
+/// A `<wait>` that begins under the skip moves the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`), so a
+/// `<layer>` tween running then and shorter than the wait shows its end on the next frame. A wait already running when
+/// the skip starts just ends (`0x50edb0`): the tween goes on at the skip's 2x only (main-37).
 #[test]
-fn a_skipped_wait_ends_a_running_layer_tween() {
+fn only_a_wait_begun_under_the_skip_ends_a_running_layer_tween() {
     let tags = [
         "<layer id='1' src='p' position='50,0' opacity='0'>",
         "<layer id='1' opacity='1' position='100,0' time='25000ms'>",
+        "<wait time='0.1'>",
         "<wait time='30'>",
     ];
-    let skipped = stepped(&tags, 4, |frame| frame >= 2);
     let ended = stepped(&tags[..2], 1510, |_| false);
-    assert_eq!(skipped, ended);
+    let begun_under_skip = stepped(&tags, 4, |frame| frame >= 2);
+    assert_eq!(begun_under_skip, ended);
+    let running = [tags[0], tags[1], tags[3]];
+    let already_running = stepped(&running, 4, |frame| frame >= 2);
+    assert_eq!(already_running, stepped(&tags[..2], 4, |frame| frame >= 2));
+    assert_ne!(already_running, ended);
 }
 
 /// PC main-14 `clear` (`r_2_2_i1`'s start): `<layerclear id='01' time='300ms'>` and `id='02' time='500ms'` 2 ms

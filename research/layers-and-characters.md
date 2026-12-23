@@ -223,6 +223,15 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     it (`0x50eea0`, in a function that resets the screens, unread). `0x4fde30` holds it around `0x4fdf80` on every 100th message (`[0x7c2f94]` mod 100 = 1; `0x64b56b`
     -> `0x651f20` counts each message), which stores the backlog's jump snapshot (`QJI1`, `0x4fde70`). Ours' frame
     clock never counts that time either, so the rule needs nothing in ours.
+  - The step has no cap (`0x50ef10`): wall ms since the last pass (`[0x7e5700]`), times the multiplier the skip
+    check gives at that pass. Measured (main-37, PC run `r13f`, `re_13_13_e` 35979-35986, draw list on, so 2,064
+    `dl_frame` records at 3 to 10 frames a second): from the first Ctrl hold on, `now` (`0x7e56fc`) moved 37,116 ms
+    against 18,558 ms of the frame clock `clock` (`[0x88f6a0]`, the frame's start time): exactly 2.000. Page to page
+    it read 1.98 to 2.01 on 27 of 28 steps; the 28th (1.28) straddles the Ctrl press. So every pass under Ctrl
+    stepped x2; no pass stepped x1 and the skip check did not flicker. main-36's 0.75 to 1.8x (and 2.7 to 3.1x) were
+    a measure's fault: it timed the step by the page record's `drawn_at.t_us`, which the recorder takes up to a
+    frame after the pass that stepped the clock, and a frame there lasts 100 to 1,800 ms. On the same run that measure
+    reads 0.83 to 3.69. So a clocked PC record must be timed by the animators' clock itself, never by `t_us`.
 - `<layerwait>` (moving-6): `0x659170` sends it to `0x65a160`. With `type='movie'` it waits for a movie. Otherwise,
   with an `id`, it waits for that layer's end (`0x65b920`); without one, for the latest of every layer's end and the
   camera's (`0x657340`: the latest start + duration of the camera's animators). It waits that end less the clock through

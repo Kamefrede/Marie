@@ -1108,6 +1108,8 @@ pub struct Engine<'a> {
     pub scene: Scene,
     pub frame: u64,
     resume_at: Option<u64>,
+    /// What the skip does to the timed or layer wait now running.
+    wait_skip: WaitSkip,
     /// The title dialog's `showLogo` while it runs.
     pub logo: Option<Logo>,
     /// The title dialog's opening or closing sweep: the script and input wait for it.
@@ -1391,6 +1393,15 @@ const TOUCH_HOLD: Micros = 1_000_000;
 
 /// Ours: a skip button held this long skips only while held; a shorter press leaves the skip on.
 const SKIP_HOLD: Micros = 500_000;
+
+/// What the skip does to a timed or layer wait: the PC's wait call (`0x50ef80`) sets the animators' clock to the
+/// wait's end (`0x50eee0`) when the skip check holds as the wait begins; a wait already running when the skip starts
+/// just ends (`0x50edb0`), the clock untouched (main-37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitSkip {
+    Jump,
+    End,
+}
 
 /// Skip over read text: each read segment shows whole at once and turns, until the first unread one, a choice or a
 /// press (research/screens.md, "Skip over read pages").
@@ -1821,6 +1832,7 @@ impl<'a> Engine<'a> {
             scene: Scene::new(white),
             frame: 0,
             resume_at: None,
+            wait_skip: WaitSkip::End,
             logo: None,
             dialog_sweep: None,
             title: None,
@@ -3481,13 +3493,15 @@ impl<'a> Engine<'a> {
         }
         match self.rest {
             // The PC's skip passes `<layerwait>` at once too (leftovers-3: 25 in 0.72 s of its frames).
-            // The skip also sets the animators' clock to the wait's end (`0x50ef80` -> `0x50eee0`): `ka_13_13_l`'s
+            // A wait begun under the skip sets the animators' clock to its end ([`WaitSkip`]): `ka_13_13_l`'s
             // 300 ms zoom ends when a skipped wait after it moves that clock 508 ms in one frame (moving-4). A
             // `<layerwait>` waits through the same call (`0x65a3d1` -> `0x50ed50`), so its skip jumps the clock to
             // the camera's end too (moving-6, `r_2_2_i` 2883).
             Some(Wait::Time(_) | Wait::Layers | Wait::Layer { .. }) => {
-                let end = self.resume_at.map_or(self.frame, |end| end.max(self.frame));
-                self.hurry_animators(frame_time(end) - frame_time(self.frame));
+                if std::mem::replace(&mut self.wait_skip, WaitSkip::End) == WaitSkip::Jump {
+                    let end = self.resume_at.map_or(self.frame, |end| end.max(self.frame));
+                    self.hurry_animators(frame_time(end) - frame_time(self.frame));
+                }
                 self.resume_at = Some(self.frame);
             }
             // The effect's update (`0x5420d0`) ends it once its done flag is set or the skip check `0x5096f0` holds.
@@ -4210,6 +4224,15 @@ impl<'a> Engine<'a> {
 
     /// Sets when the script resumes after `stop`, once every command it issued is applied.
     fn settle(&mut self, stop: &Stop<Wait>) -> Result<(), String> {
+        let timed = matches!(
+            stop,
+            Stop::Wait(Wait::Time(_) | Wait::Layers | Wait::Layer { .. })
+        );
+        self.wait_skip = if self.skip.on && timed {
+            WaitSkip::Jump
+        } else {
+            WaitSkip::End
+        };
         match *stop {
             Stop::Wait(Wait::Layer { ref parent, ref id }) => {
                 let end = self
