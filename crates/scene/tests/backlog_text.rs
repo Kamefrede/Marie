@@ -36,7 +36,7 @@ fn backlog() -> Option<Backlog> {
         return None;
     };
     let font: std::sync::Arc<[u8]> = std::fs::read(font).expect("the font reads").into();
-    Some(Backlog::new(font, &mut NoRenderer).expect("the font opens"))
+    Some(Backlog::new(font, scene::text::TextFace::Pc, &mut NoRenderer).expect("the font opens"))
 }
 
 /// `count` full-width kana from a pool of `pool` (at most 86 hiragana), starting at `from`: the font lacks parts of

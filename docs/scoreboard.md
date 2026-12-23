@@ -120,7 +120,7 @@ row is built with evidence or dropped by the owner. Ids in build order; sources,
 
 | Id | Addition | State | Next |
 |---|---|---|---|
-| A1 | Text face and size on the Vita: AnticCezanne 19 ppem (today) / AnticCezanne 28 px on the Android layout / TsukuGoPro 28 px | owner's choice | a comparison build, three pages each way, shot on hardware; the owner picks by eye |
+| A1 | Text face and size on the Vita: AnticCezanne 19 ppem (today) / AnticCezanne 28 px / TsukuGoPro 28 px | built; owner's choice | `scene::text::TextFace`, picked at start by `marie --text-face` or the Vita's `text-face.txt`, `pc` by default and laid out as before; page, plate, ruby, italics, edge and backlog follow, Config's labels stay on the PC's face. Finding: Android draws size 20 on its 1024-wide screen (`scale = height / 28`), about 19 px on the Vita; 28 px is its atlas cell, not its text size. `tools text-fit`, one message alone in the `novel` window: `pc` overflows 0 of 36,526 messages, `anticcezanne-28` 1,928, `tsukugo-28` 2,042 (up to 13 and 14 lines over), a lower bound on pages. Next: the owner's pick by eye; a 28 px pick needs a page-split rule first |
 | A2 | `mv_301` in Extra's movie tab, after `mv_101` | ready | row and thumbnail from `data1`, unlock once `g_pro` is set, install converts it |
 | A3 | Gallery variants the 18+ script draws but `cg.csv` omits: `82_d`, `89_f`, `30_d` | ready | widen three rows; tiles stay locked until seen |
 | A4 | Running `data3`-only labels in Marie (splice at install or a second program) | needs research | pick the mechanism by experiment; A5 to A8 wait on it |

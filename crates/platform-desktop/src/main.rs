@@ -56,7 +56,8 @@ use gfx::{DrawList, Renderer as _, Target, TextureId};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
 use scene::text::{
-    Align, Backlog, BacklogText, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Picture, Record, Window,
+    Align, Backlog, BacklogText, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Picture, Record,
+    TextFace, Window,
 };
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
@@ -1091,7 +1092,7 @@ fn run(
     let exec =
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
-    let mut text = TextLog::new(&vfs, out, &mut renderer)?;
+    let mut text = TextLog::new(&vfs, out, options.text_face, &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut recorder = options
         .drawlist
@@ -1522,7 +1523,9 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
 struct TextLog {
     window: Window,
     labels: Labels,
+    /// The page's face's font, which the backlog shares.
     font: Arc<[u8]>,
+    text_face: TextFace,
     pictures: Arc<[Option<Picture>]>,
     /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
     backlog: Option<Backlog>,
@@ -1538,21 +1541,29 @@ impl TextLog {
     fn new(
         vfs: &Vfs<Archives>,
         dir: &Path,
+        text_face: TextFace,
         renderer: &mut render_wgpu::Renderer,
     ) -> Result<Self, String> {
-        let font: Arc<[u8]> = read(vfs, FONT)?.into();
+        let label_font: Arc<[u8]> = read(vfs, FONT)?.into();
+        let font: Arc<[u8]> = read(vfs, text_face.font())?.into();
         let pictures = text_pictures(vfs);
-        let mut window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)
-            .map_err(|error| format!("{FONT}: {error}"))?;
+        let mut window = Window::new(
+            Arc::clone(&font),
+            text_face,
+            [0.0, scene::AREA_TOP],
+            renderer,
+        )
+        .map_err(|error| format!("{}: {error}", text_face.font()))?;
         window.set_pictures(Arc::clone(&pictures));
         let labels =
-            Labels::new(Arc::clone(&font), renderer).map_err(|error| format!("{FONT}: {error}"))?;
+            Labels::new(label_font, renderer).map_err(|error| format!("{FONT}: {error}"))?;
         let path = dir.join("text.jsonl");
         let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             window,
             labels,
             font,
+            text_face,
             pictures,
             backlog: None,
             out: BufWriter::new(file),
@@ -1581,8 +1592,8 @@ impl TextLog {
         let backlog = match &mut self.backlog {
             Some(backlog) => backlog,
             empty => {
-                let mut backlog = Backlog::new(Arc::clone(&self.font), renderer)
-                    .map_err(|error| format!("{FONT}: {error}"))?;
+                let mut backlog = Backlog::new(Arc::clone(&self.font), self.text_face, renderer)
+                    .map_err(|error| format!("{}: {error}", self.text_face.font()))?;
                 backlog.set_pictures(Arc::clone(&self.pictures));
                 empty.insert(backlog)
             }
@@ -1918,7 +1929,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--text-face pc|anticcezanne-28|tsukugo-28] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1938,6 +1949,8 @@ struct Options {
     config: Vec<(String, String)>,
     /// `--skip-from <frame>`: the skip button is held from that frame on.
     skip_from: Option<u64>,
+    /// `--text-face <face>`: the reader's text face and size (scoreboard A1), `pc` by default.
+    text_face: TextFace,
     /// `--drawlist` and `--at-ms`: where the records go, and each engine time in us with its two passes before.
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
     /// `--drawlist <file> --at-pages`: where each page call's frame goes, drawn by no GPU.
@@ -2116,6 +2129,11 @@ fn cli(mut args: &[String]) -> Result<(), String> {
             }
             [flag, every, rest @ ..] if flag == "--seen-every" => {
                 options.seen_every = Some(parse_count(every, "--seen-every")?);
+                args = rest;
+            }
+            [flag, face, rest @ ..] if flag == "--text-face" => {
+                options.text_face = TextFace::parse(face)
+                    .ok_or("--text-face takes pc, anticcezanne-28 or tsukugo-28")?;
                 args = rest;
             }
             [flag, rest @ ..] if flag == "--play" => {

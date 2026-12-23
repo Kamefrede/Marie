@@ -40,6 +40,7 @@
 //! the backlog's atlas at 512 and 1024 px.
 //!
 //! `tools line-breaks <data-dir> <out.txt>` writes where every message's lines start, to diff two line breakers.
+//! `tools text-fit <data-dir>` counts the messages each reader's text face (scoreboard A1) overflows the window with.
 //!
 //! `tools texture-compare <steam-data-dir> <data4.dat> <pictures.txt> <out.csv>` compares candidate texture formats
 //! decoded texels with each listed DZI's source, per picture (`texture_compare`).
@@ -98,6 +99,7 @@ mod sound_rates;
 mod tag_text;
 mod text_codes;
 mod text_diff;
+mod text_fit;
 mod text_timeline;
 mod texture_compare;
 mod trace_align;
@@ -201,6 +203,7 @@ fn main() -> ExitCode {
             text_codes::places(&PathBuf::from(dir), messages)
         }
         Some((command, [dir, out])) if command == "line-breaks" => line_breaks::run(dir, out),
+        Some((command, [dir])) if command == "text-fit" => text_fit::run(dir),
         Some((command, args)) if command == "sound-rates" => sound_rates::run(args),
         Some((command, paths)) if command == "copy-check" => copy_check::run(paths),
         Some((command, [dir, path, out])) if command == "extract" => {
@@ -214,7 +217,7 @@ fn main() -> ExitCode {
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
         Some((command, rest)) if command == "page-diff" => page_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools text-fit <data-dir> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
