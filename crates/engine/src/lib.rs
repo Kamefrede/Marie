@@ -1966,8 +1966,10 @@ impl<'a> Engine<'a> {
         let cancel_hides =
             self.pad == Pad::Vita && input == Input::Cancel && !self.skip.on && !self.auto.on;
         // reader-4 `hide4`: a hide during a reveal hides the window as at the page wait, and the reveal runs on.
+        // reader-5 `hide7`: H at a choice hid the window with `check` (`PSP_HIDE`), and a click brought it back
+        // without picking.
         if input == Input::Hide || cancel_hides {
-            if self.at_key_wait() {
+            if self.at_key_wait() || self.choice().is_some() {
                 self.reader_hidden = true;
                 self.message_window.hide_for_player(frame_time(self.frame));
                 self.play(Audio::System(SystemSe::Check), sink);

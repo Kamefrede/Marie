@@ -247,3 +247,28 @@ fn a_choice_plays_focus_on_a_move_mouseover_on_a_new_option_and_ok_on_a_pick() {
     engine.answer(1, &mut Log::default()).unwrap();
     assert_eq!(sounds(&mut engine), [], "a restored pick");
 }
+
+/// reader-5 `hide7`: H at a choice hid the window with `check` (`PSP_HIDE`), H brought it back with `check`, and a
+/// click while hidden brought it back with `check` and picked nothing (no script call followed).
+#[test]
+fn a_hide_at_a_choice_hides_and_a_click_brings_the_window_back_without_picking() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    for _ in 0..3 {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+    }
+    assert!(engine.choice().is_some());
+    let check = [Audio::System(SystemSe::Check)];
+    for (input, shown) in [
+        (Input::Hide, false),
+        (Input::Hide, true),
+        (Input::Hide, false),
+        (Input::Confirm, true),
+    ] {
+        engine.audio.clear();
+        engine.input(input, &mut Log::default()).unwrap();
+        assert_eq!(engine.audio, check, "{input:?}");
+        assert_eq!(engine.message_window.shown(), shown, "{input:?}");
+        assert!(engine.choice().is_some(), "{input:?} picks nothing");
+    }
+}
