@@ -501,13 +501,13 @@ struct Found {
     acts: Vec<(u64, Act)>,
 }
 
-/// Run `run` of `seed`: its find, cut down and replayed, if any.
 /// Where runs start: every named label, and those that reach a choice ([`reaching_a_choice`]).
 struct Starts<'a> {
     labels: Vec<&'a str>,
     choice: Vec<&'a str>,
 }
 
+/// Run `run` of `seed`: its find, cut down and replayed, if any.
 fn one_run(
     exec: &Exec,
     archives: &Archives,
