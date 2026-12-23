@@ -333,7 +333,8 @@ fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
 }
 
 /// A choice (messages 115, 116, 117) stops a high skip's run within the frame; the skip stays on to run past the answer
-/// (saves-8 run d2: a toggled skip ran 600 pages on after the choice's answer, nothing pressed).
+/// (leftovers-10 run f, `SkipSpeedHigh` TRUE, F8 once: the options fade in, no page turns until the answer, 521 pages
+/// after it).
 #[test]
 fn a_choice_stops_a_high_skip() {
     let exec = exec_breaking(3, |code, data| {
