@@ -1509,16 +1509,27 @@ fn the_movie_slider_reaches_the_playing_preview_without_stopping_it() {
 }
 
 #[test]
-fn configs_close_stops_the_preview_and_config_opened_again_plays_it_again() {
+fn configs_close_stops_the_previews_sound_at_its_end_and_config_opened_again_plays_it_again() {
     let exec = exec();
     let mut engine = on_the_sound_page(&exec);
     input(&mut engine, at(MOVIE_SPEAKER.0, MOVIE_SPEAKER.1));
     steps(&mut engine, 5);
     assert_eq!(
         input(&mut engine, at(1000.0, 690.0)),
-        [Audio::System(SystemSe::Cancel), Audio::PreviewStop]
+        [Audio::System(SystemSe::Cancel)],
+        "the sound outlives the picture"
     );
     assert!(engine.config.is_none());
+    // reader-16 `prev3`: the PC destroys the screen, and stops the sound, at the end of its 300 ms close.
+    assert!(
+        !steps(&mut engine, 8).contains(&Audio::PreviewStop),
+        "sounding through the close"
+    );
+    assert_eq!(
+        steps(&mut engine, 2),
+        [Audio::PreviewStop],
+        "stopped at the close's end"
+    );
     assert!(steps(&mut engine, 2).is_empty(), "nothing stops it again");
     assert!(
         !engine.textures().any(|texture| texture == PREVIEW_TEXTURE),

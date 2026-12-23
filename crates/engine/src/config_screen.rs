@@ -162,6 +162,12 @@ impl Speaker {
 
 /// The sound page's movie preview below `data/`: `malie.ini [CONFIG]`'s movie test.
 pub const PREVIEW: &str = "screen/config/preview.webm";
+/// Config's close fade.
+///
+/// `hideFrame` and the dialogs' 300 ms close (`0x63f860`), then `App_EndModal` destroys the screen,
+/// and the preview's sound with it (reader-16 `prev3`: `cancel` +17 ms, the picture's last frame +53, the sound's stop
+/// +342; reader-13: 323).
+pub const CLOSE_FADE: Micros = 300_000;
 /// The preview's box on the display, in pixels.
 ///
 /// `sound#moviepreview`'s 192x109 SVG px at the page's 0.8 scale, times

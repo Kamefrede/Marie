@@ -944,6 +944,8 @@ pub struct Engine<'a> {
     file_page: u32,
     /// The Config screen, over the story.
     pub config: Option<config_screen::ConfigScreen>,
+    /// When the preview's sound stops after Config closed under it: at the end of the close ([`config_screen::CLOSE_FADE`]).
+    preview_tail: Option<Micros>,
     /// The screen the closing menu leads to, readied over its close fade so that its open frame only draws.
     prepared: Option<Prepared>,
     /// The menu's pictures, asked for from the first page wait on.
@@ -1630,6 +1632,7 @@ impl<'a> Engine<'a> {
             file: None,
             file_page: 0,
             config: None,
+            preview_tail: None,
             prepared: None,
             menu_ahead: None,
             extra: None,
@@ -1910,6 +1913,7 @@ impl<'a> Engine<'a> {
                         .as_mut()
                         .is_some_and(|screen| screen.start_preview(time));
                 if started {
+                    self.preview_tail = None;
                     let path = config_screen::PREVIEW.to_owned();
                     self.play(Audio::Preview { path }, sink);
                 }
@@ -1917,8 +1921,13 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Config's preview stops at its own end, its sound with it.
+    /// Config's preview stops at its own end, its sound with it; the sound of one Config closed under stops at the
+    /// close's end.
     fn end_preview(&mut self, time: Micros, sink: &mut impl Sink) {
+        if self.preview_tail.is_some_and(|tail| time >= tail) {
+            self.preview_tail = None;
+            self.play(Audio::PreviewStop, sink);
+        }
         if self
             .config
             .as_mut()
@@ -1957,10 +1966,10 @@ impl<'a> Engine<'a> {
             Some(config_screen::Command::Slide { key, value }) => self.set_config(key, value),
             Some(config_screen::Command::Test(speaker)) => self.test_speaker(speaker, sink),
             Some(config_screen::Command::Close) => {
-                if self.config.take().is_some_and(|screen| screen.previewing()) {
-                    self.play(Audio::PreviewStop, sink);
-                }
                 let time = frame_time(self.frame);
+                if self.config.take().is_some_and(|screen| screen.previewing()) {
+                    self.preview_tail = Some(time + config_screen::CLOSE_FADE);
+                }
                 if let Some(title) = &mut self.title {
                     title.focus_on(time, title::Button::Config);
                 }
