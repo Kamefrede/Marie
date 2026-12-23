@@ -1082,7 +1082,8 @@ fn a_move_running_at_the_save_runs_on_after_the_load() {
 }
 
 /// A `<layercamera>` pan still running at the save runs on after the load from where it stood, by the `<layer>`'s rule,
-/// not jumping to its end: no PC save under a running pan has been read (saves-5).
+/// not jumping to its end, as on the PC (saves-6: `ma_13_13_r2`'s pan saved 1.77 s into its 5 s ends 3.97 s after the
+/// load).
 #[test]
 fn a_camera_pan_running_at_the_save_runs_on_after_the_load() {
     let exec = script(&[
