@@ -166,6 +166,32 @@ fn the_name_shows_with_the_window_and_clears_with_the_page() {
     assert_eq!(cleared.0, None, "the clear drops the name with the page");
 }
 
+/// The PC draws the page text at its window's alpha on the two tween passes before, `v(t - 16.7 ms) v(t - 33.3 ms)`
+/// (mask-fix-6 run 2), whatever our frame rate: 100 ms into the player's easeInSine hide that is cos(83.3 / 300 pi/2)
+/// cos(66.7 / 300 pi/2). Two of our 30 fps frames before drew it at 66.7 and 33.3 ms, 33.3 ms late (pages-8).
+#[test]
+fn the_window_lags_the_pcs_two_passes_in_ms_at_our_frame_rate() {
+    let exec = framed();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    for _ in 0..40 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    let hide = engine::frame_time(engine.frame);
+    engine.input(engine::Input::Hide, &mut Ignore).unwrap();
+    while engine::frame_time(engine.frame) <= hide + 100_000 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(engine::frame_time(engine.frame - 1), hide + 100_000);
+    let curve = |ms: f32| (ms / 300.0 * std::f32::consts::FRAC_PI_2).cos();
+    let pc = curve(100.0 - 50.0 / 3.0) * curve(100.0 - 100.0 / 3.0);
+    assert!(
+        (engine.text_alpha() - pc).abs() < 1e-3,
+        "ours {} vs the PC's {pc}",
+        engine.text_alpha()
+    );
+}
+
 /// reader-5 `hide6`: a hide while the page's voice sounds fades the frame, the close button, the page and the name
 /// together (the four drawn windows' alphas 0.7, 1, 1, 1 before, 0.02 to 0.03 as the show comes back), plays `check`
 /// and touches no voice (no stop or volume change logged for it). The name stays the page's, drawn at the text's alpha.

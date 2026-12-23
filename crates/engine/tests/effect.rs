@@ -224,24 +224,26 @@ fn an_effect_draws_the_captured_display_by_the_pcs_builder_then_ends() {
     );
 }
 
+/// The PC's pass A lands two tween passes late: drawn at elapsed 1005 and 1014 ms, gone on the pass after. In ms that
+/// is up to 33.3 ms past the 1 s tween at any frame rate: ours draws it on the frame at 1000 ms, shown to 1033 ms, and
+/// not on the one at 1033 ms (pages-8; two of our 30 fps frames drew it to 1067 ms).
 #[test]
-fn an_effects_first_pass_draws_two_frames_past_its_end() {
+fn an_effects_first_pass_draws_two_passes_past_its_end() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let frames: Vec<DrawList> = (0..33)
         .map(|_| engine.step(&mut Messages::default(), &mut Fixed).unwrap())
         .collect();
 
-    for tail in [30, 31] {
-        let [shaken] = passes(&frames[tail])[..] else {
-            panic!("frame {tail}: pass A alone: {:?}", passes(&frames[tail]));
-        };
-        assert_eq!(
-            shaken.blend,
-            Blend::Alpha,
-            "frame {tail}: pass A draws two frames past the 1 s tween, as the PC's at elapsed 1005 and 1014 ms"
-        );
-    }
+    let [shaken] = passes(&frames[30])[..] else {
+        panic!("frame 30: pass A alone: {:?}", passes(&frames[30]));
+    };
+    assert_eq!(
+        shaken.blend,
+        Blend::Alpha,
+        "frame 30: pass A draws past the 1 s tween"
+    );
+    assert_eq!(passes(&frames[31]), [], "gone 33.3 ms past it");
     assert_eq!(
         passes(&frames[32]),
         [],

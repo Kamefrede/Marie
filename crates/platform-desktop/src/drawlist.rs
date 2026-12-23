@@ -2,7 +2,8 @@
 //! (research/drawlist.md). A time's list is the scene of the last frame at or before it, drawn at the time itself;
 //! the text the frame drew is laid over it, the message window's art and page text faded for the time. A time may
 //! name the two tween passes before it, `ms@prev@prevprev`, as `drawlist-diff --times` prints the PC's: the window's
-//! elements land two passes late. A pass not named is one engine frame before the time or pass after it. A fourth
+//! elements land two passes late. A pass not named is one PC pass ([`engine::PASS`]) before the time or pass after it, as
+//! the live engine takes them. A fourth
 //! value names the time the page's reveal is sampled at, the PC's reveal clock for that frame (`dl_frame`'s `now`); not
 //! named, the time of the frame the time shows, as the live engine samples it.
 
@@ -63,7 +64,7 @@ pub fn parse_times(spec: &str) -> Result<Vec<[u64; 4]>, String> {
             return Err(bad());
         }
         while let (Some(&last), 1..=2) = (named.last(), named.len()) {
-            named.push(last.saturating_sub(engine::frame_time(1)));
+            named.push(last.saturating_sub(engine::PASS));
         }
         let reveal = named
             .get(3)
@@ -412,8 +413,8 @@ mod tests {
             parse_times("7533.333@7525@7509@7530,100,7.5,50@40"),
             Ok(vec![
                 [7500, 0, 0, 0],
-                [50_000, 40_000, 6667, 33_333],
-                [100_000, 66_667, 33_334, 100_000],
+                [50_000, 40_000, 23_334, 33_333],
+                [100_000, 83_334, 66_668, 100_000],
                 [7_533_333, 7_525_000, 7_509_000, 7_530_000]
             ])
         );
@@ -421,8 +422,8 @@ mod tests {
             parse_times("0..40:20"),
             Ok(vec![
                 [0, 0, 0, 0],
-                [20_000, 0, 0, 0],
-                [40_000, 6667, 0, 33_333]
+                [20_000, 3334, 0, 0],
+                [40_000, 23_334, 6668, 33_333]
             ])
         );
         assert!(parse_times("1@2@3@4@5").is_err());

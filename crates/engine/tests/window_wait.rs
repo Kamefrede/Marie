@@ -232,8 +232,8 @@ fn a_cg_captures_the_window_and_fades_it_under_the_old_screen() {
     }
     assert!((captured - 0.7).abs() < 0.01, "{captured}");
     assert!(
-        alphas.len() >= 7,
-        "the art fades under the capture: {alphas:?}"
+        alphas.len() >= 6,
+        "the art fades under the capture over 30 fps frames of its 300 ms hide: {alphas:?}"
     );
     assert!(
         alphas.windows(2).all(|pair| pair[1] <= pair[0]),

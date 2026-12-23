@@ -121,6 +121,18 @@ const BACKLOG_SWEEP: Sweep = Sweep::Due {
     at: None,
 };
 
+/// The PC's tween pass, one of its 60 Hz frames.
+///
+/// The window's elements and an `<ef>`'s pass A land two passes late (mask-fix-6, ef-12), so ours lags as many ms at
+/// any frame rate of its own (pages-8: two of our 30 fps frames drew the window 33.3 ms later than the PC).
+pub const PASS: Micros = 1_000_000 / 60;
+
+/// The times of the two tween passes before one at `time`: `(prev, prevprev)`.
+#[must_use]
+pub const fn passes_before(time: Micros) -> (Micros, Micros) {
+    (time.saturating_sub(PASS), time.saturating_sub(2 * PASS))
+}
+
 /// The time of frame `frame`.
 #[must_use]
 pub const fn frame_time(frame: u64) -> Micros {
@@ -1438,7 +1450,7 @@ impl Effect {
         Some(Self { passes, start })
     }
 
-    /// The effect's layers on a frame at `time` whose engine frame two before ran at `prevprev`, bottom first: pass B
+    /// The effect's layers on a frame at `time` whose tween pass two before ran at `prevprev`, bottom first: pass B
     /// until its 1 s tween ends, pass A until [`EFFECT_TAIL`] frames after that.
     fn layers(&self, time: Micros, prevprev: Micros) -> Vec<Layer> {
         let elapsed = time.saturating_sub(self.start);
@@ -2778,8 +2790,8 @@ impl<'a> Engine<'a> {
         self.staged = self.scene.layers.len();
         self.times.stage_us = micros(drawing.elapsed());
         self.scene.layers.push(text_layer(Content::Window));
-        let prevprev = frame_time(self.frame.saturating_sub(2));
-        self.draw_window(prevprev, pictures);
+        let (prev, prevprev) = passes_before(time);
+        self.draw_window(prev, prevprev, pictures);
         let held = self
             .config
             .as_mut()
@@ -2966,13 +2978,13 @@ impl<'a> Engine<'a> {
         self.scene.layers.extend(shown);
     }
 
-    /// Sets the message window's frame art, as the passes before ran at `prevprev` and the one after.
-    fn draw_window(&mut self, prevprev: Micros, pictures: &mut impl Pictures) {
+    /// Sets the message window's frame art, as the two passes before ran at `prev` and `prevprev`.
+    fn draw_window(&mut self, prev: Micros, prevprev: Micros, pictures: &mut impl Pictures) {
         self.message_window
             .set_opacity(config::int(&self.run.system, "MessageOpacity"));
         let framed = self.message_window.draw(
             self.frame,
-            frame_time(self.frame.saturating_sub(1)),
+            prev,
             prevprev,
             &self.window,
             self.title.is_none() && self.logo.is_none() && !self.story_covered(),
@@ -4354,10 +4366,8 @@ impl<'a> Engine<'a> {
     /// screen.
     #[must_use]
     pub fn text_alpha(&self) -> f32 {
-        self.text_alpha_at(
-            frame_time(self.frame.saturating_sub(2)),
-            frame_time(self.frame.saturating_sub(3)),
-        )
+        let (prev, prevprev) = passes_before(frame_time(self.frame.saturating_sub(1)));
+        self.text_alpha_at(prev, prevprev)
     }
 
     /// The page text's alpha for a record whose two tween passes before ran at `prev` and `prevprev`: none under the
@@ -5481,7 +5491,7 @@ impl<'a> Engine<'a> {
         true
     }
 
-    /// The running `<ef>`'s capture and layers on a frame at `time` whose engine frame two before ran at `prevprev`,
+    /// The running `<ef>`'s capture and layers on a frame at `time` whose tween pass two before ran at `prevprev`,
     /// none once both passes have ended.
     fn effect_at(&self, time: Micros, prevprev: Micros) -> Option<scene::Effect> {
         let running = self.effect.as_ref()?;
