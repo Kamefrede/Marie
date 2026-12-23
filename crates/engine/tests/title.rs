@@ -715,6 +715,41 @@ fn a_tap_on_load_opens_the_load_screen_and_back_gives_the_title_load_focused() {
     );
 }
 
+/// The PC drops a click in the Load screen's 500 ms open (row 49): a tap and a Back inside the sweep leave the screen
+/// open and its sweep running to its end.
+#[test]
+fn a_click_in_the_load_screens_open_is_dropped() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&PROLOGUE_SEEN).unwrap();
+    until_ready(&mut engine, &mut WithFile::default());
+    tap_load(&mut engine);
+    engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+    assert!(engine.dialog_sweep.is_some(), "inside the open's sweep");
+    let quarter = MASK_FRAMES / 4;
+    for _ in 0..quarter {
+        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+    }
+    assert!(
+        engine.dialog_sweep.is_some(),
+        "still inside the open's sweep"
+    );
+    engine
+        .input(Input::Tap { x: 20.0, y: 20.0 }, &mut Ignore)
+        .unwrap();
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    through_open_sweep(&mut engine);
+    let mut store = saves::slot::Memory::default();
+    for _ in 0..=MASK_FRAMES {
+        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+        engine
+            .file_io(&mut store, &mut WithFile::default())
+            .unwrap();
+    }
+    assert!(engine.file.is_some(), "the screen stands after its open");
+    assert!(engine.dialog_sweep.is_none(), "no close was started");
+}
+
 /// A store that cannot list (no folder, a locked card) shows an empty page and logs a line; Back still closes it.
 #[test]
 fn a_failing_store_logs_and_back_still_closes_the_screen() {
@@ -1170,6 +1205,85 @@ fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
         "{:?}",
         engine.run.missing
     );
+}
+
+/// The menu's Title inside a replay: `ok` before the box (`0x61f4df`), and Yes goes straight to the scenario's end
+/// (`0x61fbd0` skips its system voice inside a replay), so the title dialog's `restoreScene` brings Extra back on the
+/// scene tab with no logo, `s_scene` 0.
+#[test]
+fn the_menus_title_inside_a_replay_and_yes_return_to_the_scene_tab() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(&ROUTE_CLEARED).unwrap();
+    engine.run.gallery.scenes = ["s0", "maliescenario"]
+        .map(|label| engine::extra::Scene {
+            label: label.to_owned(),
+            picture: "p_a".to_owned(),
+        })
+        .to_vec();
+    let mut store = saves::slot::Memory::default();
+    let system = saves::system::System {
+        read: vec![("maliescenario".to_owned(), 0)],
+        ..saves::system::System::default()
+    };
+    saves::system::store(&mut store, &system).unwrap();
+    engine.load_system(&mut store).unwrap();
+    until_ready(&mut engine, &mut Title);
+    let extra = Input::Tap {
+        x: 640.0 * 0.75,
+        y: 580.5f32.mul_add(0.75, 2.0),
+    };
+    engine.input(extra, &mut Ignore).unwrap();
+    for _ in 0..30 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.extra.as_mut().unwrap().tab = engine::extra_screen::Tab::Scene;
+    let tile = Input::Tap {
+        x: 432.5 * 0.75,
+        y: 226.5f32.mul_add(0.75, 2.0),
+    };
+    engine.input(tile, &mut Ignore).unwrap();
+    assert_eq!(engine.replaying, Some(1));
+    engine.run.mode = engine::Mode::Play;
+    while engine.page != [7] {
+        assert!(
+            engine.frame < 6 * SCENARIO_FRAME,
+            "the label's page never came"
+        );
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    steps(&mut engine, 10);
+    engine.input(Input::Menu, &mut Ignore).unwrap();
+    steps(&mut engine, 1);
+    engine.input(Input::Forward, &mut Ignore).unwrap();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    engine.audio.clear();
+    let played = steps(&mut engine, 10);
+    assert!(engine.yes_no.is_some(), "Title asks inside the replay");
+    assert_eq!(
+        played,
+        [Audio::System(SystemSe::Ok)],
+        "the replay's `ok` before the box"
+    );
+    steps(&mut engine, 2);
+    let yes = Input::Tap {
+        x: (325.0_f32 + 155.0) * 0.75,
+        y: (295.0_f32 + 34.5).mul_add(0.75, 2.0),
+    };
+    engine.input(yes, &mut Ignore).unwrap();
+    let mut frames = 0;
+    while engine.extra.is_none() && frames < 300 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        frames += 1;
+    }
+    assert_eq!(
+        engine.extra.as_ref().map(|extra| extra.tab),
+        Some(engine::extra_screen::Tab::Scene),
+        "Yes returns to the scene tab"
+    );
+    assert_eq!(engine.replaying, None);
+    assert_eq!(engine.script_variable("s_scene"), Some(0));
+    assert!(engine.logo.is_none(), "restoreScene shows no logo");
 }
 
 fn stored_seen(engine: &mut Engine<'_>) -> Vec<String> {
