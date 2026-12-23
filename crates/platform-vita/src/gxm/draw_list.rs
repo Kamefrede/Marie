@@ -32,7 +32,7 @@ use super::{
     UID_INVALID, WIDTH, alpha_over, checked_program, linear_texture, movie_texture, resource_index,
     set_levels, set_sampler, swizzled_texture, to_words, wait_display,
 };
-use crate::memory::{CDRAM_BLOCK, GpuBlock, Kind, Mapping};
+use crate::memory::{GpuBlock, Kind, Mapping, UNCACHED_BLOCK};
 use crate::movie::VideoFrame;
 use crate::{Error, check};
 use gfx::{Blend, CaptureSlot, DrawList, Program, Quad, Source, Target, TextureId};
@@ -558,7 +558,7 @@ impl Renderer {
         let copy = if let Some(copy) = known {
             copy
         } else {
-            // Without CDRAM for the copy the picture still shows, unfiltered, and the next frame tries again: the
+            // Without memory for the copy the picture still shows, unfiltered, and the next frame tries again: the
             // per-frame filter program this replaces cost a 111 MHz GPU every frame the filter showed.
             let copy = match self.bake(picture, filter, bakes) {
                 Ok(copy) => copy,
@@ -663,7 +663,9 @@ impl Renderer {
             .map(|level| ((width >> level).max(1), (height >> level).max(1)))
             .collect();
         let bytes = copy_bytes(format, levels, width, height);
-        let memory = GpuBlock::new(Kind::Cdram, bytes, Mapping::ReadWrite)?;
+        // Main memory, as the pictures': CDRAM's 256 KiB blocks would take 512 KiB for a 256 tile's 320 KiB copy, from
+        // a pool the picture budget does not see.
+        let memory = GpuBlock::new(Kind::Uncached, bytes, Mapping::ReadWrite)?;
         let (mut from, mut to) = (0, 0);
         for &(width, height) in &sizes {
             // SAFETY: the picture's levels follow level 0 in its memory, each half the last's size
@@ -1599,9 +1601,8 @@ fn blend_info(write: Write) -> SceGxmBlendInfo {
     }
 }
 
-/// The CDRAM an A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels takes, laid out as the
-/// picture's: a linear copy's rows are a multiple of 8 texels, and its block a multiple of [`CDRAM_BLOCK`] (a 256
-/// tile's 320 KiB copy takes 512 KiB).
+/// The main memory an A8B8G8R8 copy of a `format` picture of `width` x `height` with `levels` levels takes, laid out
+/// as the picture's: a linear copy's rows are a multiple of 8 texels, and its block a multiple of [`UNCACHED_BLOCK`].
 fn copy_bytes(format: TexelFormat, levels: u32, width: u32, height: u32) -> usize {
     let swizzled = format.is_swizzled();
     let bytes: usize = (0..levels)
@@ -1615,5 +1616,5 @@ fn copy_bytes(format: TexelFormat, levels: u32, width: u32, height: u32) -> usiz
             TexelFormat::A8B8G8R8.bytes(rows, height)
         })
         .sum();
-    bytes.next_multiple_of(CDRAM_BLOCK)
+    bytes.next_multiple_of(UNCACHED_BLOCK)
 }
