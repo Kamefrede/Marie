@@ -506,3 +506,37 @@ fn a_click_ends_a_wait_on_read_text_only() {
     );
     assert!(read < 25 + 20, "read: the click ends it, frame {read}");
 }
+
+/// Measured under Wine (reader-6 `d`): three clicks 80 ms apart at a key wait. The first ended it, the second showed the
+/// next segment whole as it started, and the third was dropped: the script then waited at that segment's click pause
+/// for the rest of the run (30 s). Ours holds one input, so the third is dropped too; this test pins the first two (the
+/// drop has no observable here: the second segment ends the script).
+#[test]
+fn of_more_clicks_between_segments_only_one_is_held() {
+    let exec = waiting_exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    assert_eq!(
+        engine.reveal().to,
+        4,
+        "the script waits between the segments"
+    );
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    while engine.reveal().to == 4 {
+        assert!(engine.frame < 60, "the second segment never starts");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    let reveal = engine.reveal();
+    assert_eq!(
+        (reveal.from, reveal.to, reveal.progress),
+        (4, 10, 1.0),
+        "shown whole"
+    );
+}
