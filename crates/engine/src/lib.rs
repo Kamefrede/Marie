@@ -1023,6 +1023,8 @@ pub struct Engine<'a> {
     pointer: Option<(f32, f32)>,
     /// When the pointer or a touch last moved, until [`POINTER_IDLE`] passes with it still.
     pointer_moved_at: Option<Micros>,
+    /// Whether a touch or the left button is down, from its [`Input::Press`] to its lift.
+    pointer_down: bool,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1713,6 +1715,7 @@ impl<'a> Engine<'a> {
             touch_down: None,
             pointer: None,
             pointer_moved_at: None,
+            pointer_down: false,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -2126,12 +2129,13 @@ impl<'a> Engine<'a> {
     /// The PC hides its own cursor once the pointer has stood still in the window over 2,000 ms (`0x53d414`, then
     /// `0x61fe60` hides widget `0x1c4`), and every over under it ends at once (main-8 run `touch`: OUT 2,054 ms after the
     /// last move, cut in one frame); the next move shows it again (`0x61fe10`, `WM_SETCURSOR`). Ours moves the pointer
-    /// off the display then, one place for every screen, a touch's as a mouse's.
+    /// off the display then, one place for every screen, a touch's as a mouse's; never while it is down, when the move
+    /// would drag what it holds.
     fn hide_idle_pointer(&mut self, time: Micros, sink: &mut impl Sink) -> Result<(), String> {
         let Some(moved_at) = self.pointer_moved_at else {
             return Ok(());
         };
-        if time - moved_at <= POINTER_IDLE {
+        if self.pointer_down || time - moved_at <= POINTER_IDLE {
             return Ok(());
         }
         self.input(Input::Hover { x: -1.0, y: -1.0 }, sink)?;
@@ -2153,6 +2157,11 @@ impl<'a> Engine<'a> {
             Input::Hover { .. } | Input::Press { .. } | Input::Tap { .. }
         ) {
             self.pointer_moved_at = Some(frame_time(self.frame));
+        }
+        match input {
+            Input::Press { .. } => self.pointer_down = true,
+            Input::Tap { .. } | Input::Hide => self.pointer_down = false,
+            _ => {}
         }
         // A lift ends the touch's gestures wherever it goes: a screen's tap or a three-finger hide.
         let touch = if matches!(input, Input::Tap { .. } | Input::Hide) {

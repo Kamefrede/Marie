@@ -1378,6 +1378,8 @@ fn on_the_sound_page(exec: &Exec) -> Engine<'_> {
 }
 
 const MOVIE_SPEAKER: (f32, f32) = (1150.0, 515.0);
+/// The Movie slider's knob at the fresh 80: its travel is 493 less the knob's 29.
+const MOVIE_KNOB: (f32, f32) = (485.7, 618.0);
 
 fn preview_start() -> Vec<Audio> {
     vec![Audio::Preview {
@@ -1506,6 +1508,28 @@ fn the_movie_slider_reaches_the_playing_preview_without_stopping_it() {
     steps(&mut engine, 1);
     assert!(previewing(&engine));
     assert!(preview_shown(&engine).is_some());
+}
+
+/// The pointer's hiding after 2 s still (main-9) is not a move of what it holds: a slider held down keeps its value.
+#[test]
+fn a_slider_held_still_past_the_pointers_hiding_keeps_its_value() {
+    let exec = exec();
+    let mut engine = on_the_sound_page(&exec);
+    let Input::Tap { x, y } = at(MOVIE_KNOB.0, MOVIE_KNOB.1) else {
+        panic!("a tap");
+    };
+    let slid = |played: &[Audio]| {
+        played
+            .iter()
+            .any(|audio| matches!(audio, Audio::Volumes(_)))
+    };
+    input(&mut engine, Input::Hover { x, y });
+    let pressed = input(&mut engine, Input::Press { x, y });
+    assert!(!slid(&pressed), "on the knob");
+    assert!(!slid(&steps(&mut engine, 90)), "3 s still");
+    let further = x - 40.0;
+    let dragged = input(&mut engine, Input::Hover { x: further, y });
+    assert!(slid(&dragged), "the knob is held");
 }
 
 #[test]
