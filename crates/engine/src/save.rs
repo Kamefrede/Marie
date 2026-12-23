@@ -408,6 +408,41 @@ impl Engine<'_> {
         stand(&mut self.standing, command, started);
     }
 
+    /// The end of the jump to the next choice restores the sound as a load does (`0x64f570` -> `0x627070`): the
+    /// standing track and looping effect start again, each rising from silence over [`LOAD_RISE_MS`].
+    pub(crate) fn restart_standing_sounds(&mut self, sink: &mut impl crate::Sink) {
+        let sounds: Vec<Audio> = self
+            .standing
+            .iter()
+            .filter_map(|(kept, _)| match kept.clone() {
+                Command::Sound { src: Some(src), .. } => Some(Audio::Music {
+                    src: Some(src),
+                    volume: Some(1.0),
+                    fade: 0.0,
+                    rise_ms: LOAD_RISE_MS,
+                    looping: true,
+                }),
+                Command::Se {
+                    src,
+                    volume,
+                    looping,
+                    cut_ms,
+                    rise_ms,
+                } => Some(Audio::Se {
+                    src,
+                    volume,
+                    looping,
+                    cut_ms,
+                    rise_ms,
+                }),
+                _ => None,
+            })
+            .collect();
+        for sound in sounds {
+            self.play(sound, sink);
+        }
+    }
+
     /// The standing commands, each `<layercamera>`'s start moved from the camera's clock to the frame clock, so a load,
     /// whose camera starts with no lead, runs its tween on from where it stood.
     fn standing_on_the_frame_clock(&self) -> Vec<(Command, Micros)> {

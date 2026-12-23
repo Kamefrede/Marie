@@ -1,7 +1,7 @@
 //! The read marks: per label, the highest message the reader passed shown whole, kept in the system file by the label's
 //! name across boots and never lowered by a load.
 
-use engine::{Engine, Input, MaskError, Mode, Pictures};
+use engine::{Audio, Engine, Input, MaskError, Mode, Pictures};
 use format::exec::{Exec, Function, Label};
 use gfx::TextureId;
 use scene::Layer;
@@ -630,4 +630,89 @@ fn skip_mode_autos_held_skip_after_no_stops_at_the_first_unread_page() {
     steps(&mut engine, 60);
     assert_eq!(engine.page, [8], "the unread page stands");
     assert!(engine.choice().is_none());
+}
+
+/// [`exec_out`] with the music and a looping effect started before the label (track 7 by message 140, effect 5 by
+/// messages 182 and 143) and track 9 started before message 8, inside the jump.
+fn exec_sounding() -> Exec {
+    let mut code = Vec::new();
+    for args in [[0, 140, 7, 0], [0, 182, 1, 0], [0, 143, 5, 0]] {
+        call(&mut code, SEND_MESSAGE, &args);
+    }
+    let pages = exec_out(true);
+    let page_8 = pages
+        .code
+        .windows(5)
+        .position(|window| window == [0x0D, 8, 0, 0, 0])
+        .expect("message 8's push");
+    let mut rest = pages.code.clone();
+    let mut track_9 = Vec::new();
+    call(&mut track_9, SEND_MESSAGE, &[0, 140, 9, 0]);
+    // A call pushes its last argument first: message 8's push starts its call.
+    rest.splice(page_8..page_8, track_9);
+    code.extend(rest);
+    Exec { code, ..pages }
+}
+
+/// The jump's sounds from `SkipMode` auto's Yes on: what `engine.audio` gained after the answer, up to the choice.
+fn jump_sounds() -> Vec<Audio> {
+    let exec = exec_sounding();
+    let mut store = read_pages(&exec, 2, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    let mut frames = 0;
+    while engine.yes_no.is_none() {
+        steps(&mut engine, 1);
+        frames += 1;
+        assert!(frames < 30, "auto asked to jump");
+    }
+    steps(&mut engine, 16);
+    let before = engine.audio.len();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    steps(&mut engine, 40);
+    assert!(engine.choice().is_some(), "the jump stopped at the choice");
+    engine.audio.split_off(before)
+}
+
+/// The jump's start fades the voice over 500 ms and the music and the effect over 300 ms (`0x64f620` -> `0x626f50`).
+#[test]
+fn the_jump_to_the_next_choice_fades_what_plays_as_it_starts() {
+    let sounds = jump_sounds();
+    for stop in [
+        Audio::VoiceStop { ms: 500 },
+        Audio::MusicStop { fade: 0.3 },
+        Audio::SeStop { ms: 300 },
+    ] {
+        assert!(sounds.contains(&stop), "{stop:?} in {sounds:?}");
+    }
+}
+
+/// A `<sound>` the jump passes starts nothing (`0x6277d0` starts no buffer while `0x64f560` holds); the jump's end
+/// starts the track standing then, the one changed inside the jump, and the looping effect, each rising over 1,000 ms
+/// (`0x64f570` -> `0x627070`).
+#[test]
+fn the_jump_to_the_next_choice_restarts_the_standing_track_and_loop_at_its_end() {
+    let sounds = jump_sounds();
+    let started: Vec<_> = sounds
+        .iter()
+        .filter(|sound| matches!(sound, Audio::Music { .. } | Audio::Se { .. }))
+        .collect();
+    assert_eq!(
+        started,
+        [
+            &Audio::Se {
+                src: "05".into(),
+                volume: 1.0,
+                looping: true,
+                cut_ms: 300,
+                rise_ms: 1000,
+            },
+            &Audio::Music {
+                src: Some("09".into()),
+                volume: Some(1.0),
+                fade: 0.0,
+                rise_ms: 1000,
+                looping: true,
+            },
+        ]
+    );
 }

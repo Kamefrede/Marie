@@ -3228,7 +3228,12 @@ impl<'a> Engine<'a> {
             Ask::QuickLoad(slot) => self.quick = Some(Quick::Load(slot, time)),
             // Yes sets the scene skip (`0x64f600`, `[0x88f9a8]`) and starts the jump (`0x64f620`) toward the next
             // choice; it stops at the first unread page as a skip does (reader-11 `yes`).
+            // Its start (`0x64f620` -> `0x626f50`) fades the voice over 500 ms (`0x64e5c0`) and the music and the
+            // effect over 300 ms (`0x627850`).
             Ask::NextChoice => {
+                self.play(Audio::VoiceStop { ms: SKIP_VOICE_MS }, sink);
+                self.play(Audio::MusicStop { fade: 0.3 }, sink);
+                self.play(Audio::SeStop { ms: 300 }, sink);
                 self.skip.on = true;
                 self.skip.reach = Reach::Choice;
             }
@@ -3302,6 +3307,9 @@ impl<'a> Engine<'a> {
             self.skip.on = false;
         }
         if !self.skip.on {
+            if self.skip.reach == Reach::Choice {
+                self.restart_standing_sounds(sink);
+            }
             self.skip.reach = Reach::Unread;
             self.skip.owed = 0;
         }
@@ -5656,6 +5664,12 @@ impl<'a> Engine<'a> {
             command,
             Command::Se { looping: false, .. } | Command::Voice { .. }
         );
+        // The play call (`0x6277d0`) starts no buffer while the jump to the next choice runs (`0x64f560`), yet marks
+        // the channel playing: the jump's end starts what stands then.
+        let silenced = matches!(command, Command::Sound { .. } | Command::Se { .. });
+        if silenced && self.skip.reach == Reach::Choice {
+            return true;
+        }
         if ends_with_its_page && self.passing() {
             // The PC starts no buffer for a passed `<se>`, yet its handler still stops the effect playing: a looping one
             // ends there (main-11 run `pro`, `r_0_1_pro` under Ctrl: 3 ms after the tag).
