@@ -510,7 +510,8 @@ impl Paragraph {
 /// A ruby reading over its base's `spans`, `(line, left, right)` in line order, as the PC's breaker and layout place
 /// it (research/ruby.md): a reading token goes on a line while its share of the reading's width is no more than that
 /// line's share of the base's; on each line the tokens spread over the base with a gap `max(0, (B - R) / n)` and half
-/// a gap at each end, each start truncated to a whole pixel. Returns each line's characters, their pens' tops and
+/// a gap at each end. The pen is a whole pixel: each start is the last token's end plus the gap, truncated, so the
+/// fractions drop at every token (`0x672b2c`-`0x672b6c`), not once from a running sum. Returns each line's characters, their pens' tops and
 /// bottoms left for the line to set.
 fn place_reading(
     reading: &[(u32, bool)],
@@ -554,14 +555,14 @@ fn place_reading(
         let line_width: i32 = on_line.iter().map(token_width).sum();
         let count = u32::try_from(on_line.len()).unwrap_or(u32::MAX);
         let gap = (f64::from(right - left - line_width) / f64::from(count)).max(0.0);
-        let mut at = f64::from(left) + gap / 2.0;
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "a line's pixels fit an i32"
+        )]
+        let truncated = |at: f64| at as i32;
+        let mut x = truncated(f64::from(left) + gap / 2.0);
         let mut chars = Vec::new();
         for token in on_line {
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "a line's pixels fit an i32"
-            )]
-            let mut x = at as i32;
             for index in token.clone() {
                 let (code, italic) = reading[index];
                 let right = x + width(code, true);
@@ -573,7 +574,7 @@ fn place_reading(
                 });
                 x = right;
             }
-            at += f64::from(token_width(token)) + gap;
+            x = truncated(f64::from(x) + gap);
         }
         out.push((line, chars));
     }
@@ -2396,8 +2397,8 @@ mod tests {
             .iter()
             .map(|(_, pen)| pen[0])
             .collect();
-        // B 20, R 12 over 3 tokens: g 8/3, starts 21.33, 28, 34.67.
-        assert_eq!(lefts, [21, 28, 34]);
+        // B 20, R 12 over 3 tokens: g 8/3, starts trunc(20 + 4/3) = 21, trunc(25 + 8/3) = 27, trunc(31 + 8/3) = 33.
+        assert_eq!(lefts, [21, 27, 33]);
         let mut wide = chars("x ");
         wide.extend(ruby("a", "rstu"));
         let pens: Vec<[i32; 4]> = readings(&layout(&wide, RUBY_FRAME, Align::TOP, ruby_width))
@@ -2421,13 +2422,13 @@ mod tests {
         };
         let placed = layout(&ruby("aa bb", "rr ss"), frame, Align::TOP, ruby_width);
         // Line 1 "aa " spans 0..35 (slack 5 after "aa"), line 2 "bb" 0..20: shares 35/55 and 20/55. "rr" and " "
-        // (12 of 20) stay on line 1, spread by 11.5; "ss" goes to line 2, spread by 12.
+        // (12 of 20) stay on line 1, spread by 11.5 (" " at trunc(13 + 11.5)); "ss" goes to line 2, spread by 12.
         assert_eq!(
             readings(&placed),
             [
                 ('r', [5, 0, 9, 10]),
                 ('r', [9, 0, 13, 10]),
-                (' ', [25, 0, 29, 10]),
+                (' ', [24, 0, 28, 10]),
                 ('s', [6, 30, 10, 40]),
                 ('s', [10, 30, 14, 40]),
             ]
