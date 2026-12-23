@@ -317,7 +317,7 @@ pub fn buttons(screen: &Screen) -> Vec<(&str, [f32; 4], bool)> {
     found
 }
 
-/// The `<image>` or `<rect>` `id`'s place through its groups' transforms, in `<defs>` or not.
+/// The `<image>`, `<rect>` or `ui:custom` `id`'s place through its groups' transforms, in `<defs>` or not.
 ///
 /// Left, top, right, bottom in the root's units: a template's place, such as the save slots' `item_*` rects.
 #[must_use]
@@ -336,6 +336,9 @@ pub fn rect(screen: &Screen, id: &str) -> Option<[f32; 4]> {
             | Kind::Rect {
                 rect: [x, y, width, height],
                 ..
+            }
+            | Kind::Custom {
+                rect: [x, y, width, height],
             } if node.id.as_deref() == Some(id) => {
                 let [left, top] = apply(at, [*x, *y]);
                 let [right, bottom] = apply(at, [x + width, y + height]);

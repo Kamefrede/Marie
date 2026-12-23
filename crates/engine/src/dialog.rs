@@ -75,7 +75,7 @@ impl Dialog {
         self.kept.borrow_mut().resolve(state, value)
     }
 
-    /// The `<image>` or `<rect>` `id`'s place in the root's units: left, top, right, bottom.
+    /// The `<image>`, `<rect>` or `ui:custom` `id`'s place in the root's units: left, top, right, bottom.
     #[must_use]
     pub fn rect(&self, id: &str) -> Option<[f32; 4]> {
         scene::screen::rect(self.screen, id)

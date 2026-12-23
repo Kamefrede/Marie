@@ -68,7 +68,7 @@ const SOUND_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0
     <ui:button id='playsystemse_chk' x='1100' y='380' width='60' height='60'/>
     <ui:button id='playse_chk' x='1123' y='278' width='65' height='41'/>
     <ui:button id='playmovie_chk' x='1123' y='498' width='65' height='41'/>
-    <rect id='moviepreview' x='851' y='331' width='192' height='109'/>
+    <ui:custom id='moviepreview' x='851' y='331' width='192' height='109'/>
     <ui:scrollbar id='movie_vol' x='100' y='600' width='493' height='36' min='0' max='100' page='10' bar='29'/>
     </g></svg>";
 /// The preview's texture in [`Menu`].
