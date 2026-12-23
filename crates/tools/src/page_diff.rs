@@ -290,15 +290,27 @@ fn is_clock(kind: &str, probe: &Probe, page_frame: i64, frames: &[Frame]) -> boo
             } else {
                 PIXEL
             };
+            // A fade's copies pair across frames by rect too: when copies come and go between frames, the n-th
+            // copy of one frame is not the n-th of the next (moving-11: a white quad's staggered fade, 13 to 22).
+            let near = |a: &Picture, b: &Picture| {
+                a.rect
+                    .iter()
+                    .zip(&b.rect)
+                    .all(|(x, y)| (x - y).abs() <= PIXEL)
+            };
             window.windows(2).any(|pair| {
                 let (a, b) = (pair[0], pair[1]);
-                copies(a, &pc.file)
-                    .iter()
-                    .zip(copies(b, &pc.file))
-                    .any(|(qa, qb)| {
-                        on_segment(&values(pc), &values(qa), &values(&qb), tolerance)
-                            .is_some_and(|fraction| within(fraction.mul_add(b.ms - a.ms, a.ms)))
-                    })
+                let (from, to) = (copies(a, &pc.file), copies(b, &pc.file));
+                let by_index = from.iter().zip(&to);
+                let by_rect = from.iter().flat_map(|qa| {
+                    to.iter()
+                        .filter(move |qb| kind == "picture alpha" && near(qa, pc) && near(qb, pc))
+                        .map(move |qb| (qa, qb))
+                });
+                by_index.chain(by_rect).any(|(qa, qb)| {
+                    on_segment(&values(pc), &values(qa), &values(qb), tolerance)
+                        .is_some_and(|fraction| within(fraction.mul_add(b.ms - a.ms, a.ms)))
+                })
             })
         }
     }
@@ -892,5 +904,42 @@ mod tests {
         assert!(report(&turned, &ours, &ours_frames).contains("the clock, still: picture turn 1"));
         let mirrored = parse(&at(100, 1));
         assert!(report(&mirrored, &ours, &ours_frames).contains("picture turn\t1"));
+    }
+
+    /// moving-11: a fading copy that moves to another index between frames still pairs by its rect.
+    #[test]
+    fn a_fading_copy_pairs_across_frames_by_rect() {
+        let quad = |x: i64, alpha: i64| {
+            format!(
+                r#"["00000000000000aa",{x},0,{},256,{alpha},255,5,6]"#,
+                x + 256
+            )
+        };
+        let page = |quads: &[String]| {
+            PAGE.replace(
+                r#"[["00000000000000aa",0,0,327680,184320,255,255,5,6]]"#,
+                &format!("[{}]", quads.join(",")),
+            )
+        };
+        let frame = |number: i64, ms: i64, quads: &[String]| {
+            page(quads).replace(
+                r#""ev":"page","call":"_ms_page","page":1,"frame":5"#,
+                &format!(r#""ev":"frame","frame":{number},"ms":{ms}"#),
+            )
+        };
+        let ours = parse(&page(&[quad(0, 240)]));
+        let ours_frames = frames(
+            &[
+                frame(5, 1000, &[quad(0, 240)]),
+                frame(6, 1100, &[quad(51200, 255), quad(0, 160)]),
+            ]
+            .join("\n"),
+        );
+        let pc = parse(&page(&[quad(0, 200)]));
+        let found = report(&pc, &ours, &ours_frames);
+        assert!(
+            found.contains("the clock, still: picture alpha 1"),
+            "{found}"
+        );
     }
 }
