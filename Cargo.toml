@@ -38,3 +38,11 @@ panic = "abort"
 # `release`.
 [profile.vita3k]
 inherits = "release"
+
+# `tools engine-sweep` catches a label's panic and goes on to the next label, so it needs unwinding; debug assertions and
+# overflow checks stay on so the sweep finds what a debug run would.
+[profile.sweep]
+inherits = "release"
+panic = "unwind"
+debug-assertions = true
+overflow-checks = true

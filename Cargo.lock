@@ -1287,6 +1287,7 @@ name = "tools"
 version = "0.1.0"
 dependencies = [
  "art-bench",
+ "audio",
  "codec",
  "engine",
  "format",
@@ -1296,6 +1297,7 @@ dependencies = [
  "natives",
  "render-wgpu",
  "res",
+ "saves",
  "scene",
  "serde_json",
  "texpresso",

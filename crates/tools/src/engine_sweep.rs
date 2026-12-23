@@ -1,0 +1,751 @@
+//! `tools engine-sweep <data-dir> <out.txt>`, with each run's ending in `<out>.runs.tsv`: runs marie's engine itself, headless, from every named label of the
+//! script, and counts what goes wrong. Labels, kinds, counts, ids, hashes and frame numbers only, never game text.
+//!
+//! Each label runs in its own [`Engine`] as `marie --play --label <label>` does, with the route-clear flag `g_ex` set,
+//! `SkipMode` `all`, `SkipSpeedHigh` and the skip held, until the code crosses into another label, the script ends, a
+//! stall ([`STALL_FRAMES`] frames with no script event) or the cap ([`CAP_FRAMES`]). Each choice's enabled options are
+//! each taken once, by running the label again with the earlier picks replayed. A panic, a debug assertion or an
+//! `Err` ends that run, is counted by kind and message, and the next run goes on.
+//!
+//! Pictures are resolved and measured, never decoded: [`Measure`] finds each name as the desktop's loader does and
+//! reads only its header for its size, so the peak bytes are the 4-bytes-a-texel bytes of the pictures each frame
+//! draws, without lookahead or eviction.
+//!
+//! Last, a save check per label: a run without the skip stops at its first page wait, saves, reads the bytes back
+//! into a fresh engine, and compares [`SAVE_FRAMES`] frames' draw lists with the unbroken run's, after the load's own
+//! fade-in ([`SAVE_SETTLE`] frames).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Instant;
+
+use engine::{Engine, MaskError, Pictures};
+use format::exec::Exec;
+use gfx::{DrawList, TextureId};
+use res::picture::{self, Kind};
+use scene::{Content, Layer, Tile, Tween};
+use trace::{Event, Sink};
+
+use crate::archives::Archives;
+
+/// Frames one run may take before it is cut.
+const CAP_FRAMES: u64 = 30_000;
+/// Frames with no script event that count as a stall.
+const STALL_FRAMES: u64 = 1_800;
+/// Runs one label may fork into by its choices.
+const LABEL_RUNS: usize = 32;
+/// Frames the save check compares after the load.
+const SAVE_FRAMES: usize = 30;
+/// Frames the load's own fade-in takes before the lists are compared: the window fades in and the page shows whole
+/// after a load (`Engine::load`), which the unbroken run does not do.
+const SAVE_SETTLE: usize = 60;
+/// Frames the save check waits for the first page wait.
+const SAVE_WAIT_FRAMES: u64 = 6_000;
+/// The Vita's picture budget.
+const BUDGET: usize = 192 << 20;
+/// The display's own size, the size an SVG or movie is counted at.
+const SCREEN: [u32; 2] = [1280, 720];
+
+/// Pictures found and measured from their headers, each a texture whose id is its key's hash, so two engines that load
+/// the same pictures in another order draw the same lists.
+struct Measure<'a> {
+    archives: &'a Archives,
+    bytes: HashMap<TextureId, usize>,
+}
+
+impl<'a> Measure<'a> {
+    fn new(archives: &'a Archives) -> Self {
+        Self {
+            archives,
+            bytes: HashMap::new(),
+        }
+    }
+
+    fn texture(&mut self, key: &str, [width, height]: [u32; 2]) -> TextureId {
+        let id = TextureId(fold(trace::fnv1a64(key.as_bytes())));
+        let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
+        let bytes = usize::try_from(texels * 4).unwrap_or(usize::MAX);
+        self.bytes.insert(id, bytes.next_multiple_of(4096));
+        id
+    }
+
+    fn size(&self, path: &str, kind: Kind) -> Result<[u32; 2], String> {
+        match kind {
+            Kind::Png => {
+                let file = self.archives.read_head(path, 4096)?;
+                let png = codec::Png::read(&file).map_err(|error| format!("{path}: {error}"))?;
+                Ok([png.image.width, png.image.height])
+            }
+            Kind::Dzi => {
+                let file = self.archives.read(path)?;
+                let dzi =
+                    format::dzi::Dzi::parse(&file).map_err(|error| format!("{path}: {error:?}"))?;
+                Ok([dzi.width, dzi.height])
+            }
+            Kind::Svg | Kind::Movie => {
+                self.archives.read_head(path, 16)?;
+                Ok(SCREEN)
+            }
+        }
+    }
+
+    fn layer(&mut self, path: &str, kind: Kind) -> Result<Option<Layer>, String> {
+        let size = self.size(path, kind)?;
+        let texture = self.texture(path, size);
+        let (scale, offset) = engine::place_picture(to_f32(size[0]));
+        Ok(Some(Layer {
+            content: Content::Picture(vec![Tile {
+                texture,
+                x: 0,
+                y: 0,
+                width: size[0],
+                height: size[1],
+                shown: size,
+                border: 0,
+            }]),
+            scale,
+            turn: 0.0,
+            offset,
+            opacity: Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+            filter: None,
+        }))
+    }
+
+    fn path_layer(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        let kind = match path.rsplit_once('.').map(|(_, extension)| extension) {
+            Some("png") => Kind::Png,
+            Some("dzi") => Kind::Dzi,
+            _ => Kind::Svg,
+        };
+        if !self.archives.exists(path) {
+            return Err(format!("{path} not found"));
+        }
+        self.layer(path, kind)
+    }
+}
+
+const fn fold(hash: u64) -> u32 {
+    let bytes = hash.to_le_bytes();
+    u32::from_le_bytes([
+        bytes[0] ^ bytes[4],
+        bytes[1] ^ bytes[5],
+        bytes[2] ^ bytes[6],
+        bytes[3] ^ bytes[7],
+    ])
+}
+
+#[allow(clippy::cast_precision_loss, reason = "picture sizes stay below 2^24")]
+const fn to_f32(value: u32) -> f32 {
+    value as f32
+}
+
+impl Pictures for Measure<'_> {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        let (sharp, _) = scene::filter::unblurred(name);
+        let (path, kind) = picture::find(sharp, |path| self.archives.exists(path))
+            .ok_or_else(|| format!("picture {name} not found"))?;
+        self.layer(&path, kind)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        let path = format!("data/picture/mask/{name}.png");
+        if !self.archives.exists(&path) {
+            return Err(MaskError::Absent);
+        }
+        let size = self.size(&path, Kind::Png).map_err(MaskError::Failed)?;
+        let texture = self.texture(&format!("mask:{path}"), size.map(|extent| extent + 1));
+        Ok(Some(scene::Mask { texture, size }))
+    }
+
+    fn chara(
+        &mut self,
+        name: &str,
+        dress: &str,
+        expression: &str,
+    ) -> Result<Option<Layer>, String> {
+        self.path_layer(&format!(
+            "data/picture/chara/{name}/{dress}/{expression}.svg"
+        ))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        let path = format!("data/{path}");
+        let bytes = self.archives.read(&path)?;
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|error| format!("{path}: {error}"))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        self.path_layer(&format!("data/{path}"))
+    }
+
+    fn story_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        self.path_layer(path)
+    }
+
+    fn upload(&mut self, width: u32, height: u32, _rgba: &[u8]) -> Result<TextureId, String> {
+        Ok(self.texture(&format!("upload:{width}x{height}"), [width, height]))
+    }
+}
+
+/// What one run's script did, from its events.
+#[derive(Default)]
+struct Log {
+    target: String,
+    entered: bool,
+    crossed: Option<String>,
+    events: u64,
+    last_msg: Option<u32>,
+    last: &'static str,
+    unknown: BTreeMap<(String, String), u64>,
+    missing: BTreeMap<(String, String), u64>,
+}
+
+impl Sink for Log {
+    fn event(&mut self, event: &Event<'_>) {
+        self.events += 1;
+        self.last = match event {
+            Event::Label { name } => {
+                if *name == self.target {
+                    self.entered = true;
+                } else if self.entered && self.crossed.is_none() {
+                    self.crossed = Some((*name).to_owned());
+                }
+                "label"
+            }
+            Event::Msg { index, .. } => {
+                self.last_msg = Some(*index);
+                "msg"
+            }
+            Event::Wait { kind, .. } => match kind {
+                trace::WaitKind::Key => "key wait",
+                trace::WaitKind::Time => "time wait",
+            },
+            Event::Unknown { kind, name } => {
+                *self
+                    .unknown
+                    .entry(((*kind).to_owned(), (*name).to_owned()))
+                    .or_default() += 1;
+                "unknown"
+            }
+            Event::Missing { kind, error } => {
+                *self
+                    .missing
+                    .entry(((*kind).to_owned(), (*error).to_owned()))
+                    .or_default() += 1;
+                "missing"
+            }
+            Event::Native { .. } => "native",
+            Event::Tag { .. } => "tag",
+            Event::Choice { .. } => "choice",
+            _ => "other",
+        };
+    }
+}
+
+/// How a run ended.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Ending {
+    Crossed,
+    End,
+    NeverEntered,
+    Cap,
+    /// No script event for [`STALL_FRAMES`]: the last event's kind.
+    Stall(String),
+    Err(String),
+    Panic(String),
+}
+
+impl Ending {
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Crossed => "crossed",
+            Self::End => "end",
+            Self::NeverEntered => "never entered",
+            Self::Cap => "cap",
+            Self::Stall(_) => "stall",
+            Self::Err(_) => "err",
+            Self::Panic(_) => "panic",
+        }
+    }
+
+    fn fault(&self) -> Option<String> {
+        match self {
+            Self::Stall(at) => Some(format!("stall at {at}")),
+            Self::Err(message) => Some(format!("err {message}")),
+            Self::Panic(message) => Some(format!("panic {message}")),
+            Self::Cap => Some("cap".to_owned()),
+            Self::NeverEntered => Some("never entered".to_owned()),
+            Self::Crossed | Self::End => None,
+        }
+    }
+}
+
+/// One run of a label with its picks.
+struct Outcome {
+    ending: Ending,
+    frames: u64,
+    crossed: Option<String>,
+    /// Each choice met past the replayed picks: its key and enabled options.
+    choices: Vec<(u64, Vec<u32>)>,
+    unknown: BTreeMap<(String, String), u64>,
+    missing: BTreeMap<(String, String), u64>,
+    late_starts: usize,
+    late_layers: usize,
+    peak_bytes: usize,
+    peak_quads: usize,
+    peak_layers: usize,
+    longest_page: usize,
+}
+
+/// The engine as `marie --play --label <label>` starts it, with `g_ex` 1 and the skip's settings.
+fn start<'a>(
+    exec: &'a Exec,
+    archives: &Archives,
+    label: &str,
+    skip: bool,
+) -> Result<Engine<'a>, String> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0))?;
+    if let Ok(table) = archives.read(engine::translation::PATH) {
+        engine.run.translation = table;
+    }
+    if let Ok(ini) = archives.read(audio::system_se::INI) {
+        let ini = String::from_utf8_lossy(&ini);
+        engine.run.characters = engine::config::characters(&ini);
+        engine.run.voice_test = engine::config::voice_test(&ini);
+    }
+    engine.run.mode = engine::Mode::Play;
+    engine.load_global(&crate::global_save::bytes(false))?;
+    let mut store = saves::slot::Memory::default();
+    engine.load_system(&mut store)?;
+    if skip {
+        engine.set_config("SkipMode", "all".to_owned());
+        engine.set_config("SkipSpeedHigh", "TRUE".to_owned());
+    }
+    engine.run.jump = Some(label.to_owned());
+    Ok(engine)
+}
+
+fn quads(list: &DrawList) -> usize {
+    list.passes.iter().map(|pass| pass.quads.len()).sum()
+}
+
+fn run_label(exec: &Exec, archives: &Archives, label: &str, picks: &[u32]) -> Outcome {
+    let mut log = Log {
+        target: label.to_owned(),
+        ..Log::default()
+    };
+    let mut outcome = Outcome {
+        ending: Ending::Cap,
+        frames: 0,
+        crossed: None,
+        choices: Vec::new(),
+        unknown: BTreeMap::new(),
+        missing: BTreeMap::new(),
+        late_starts: 0,
+        late_layers: 0,
+        peak_bytes: 0,
+        peak_quads: 0,
+        peak_layers: 0,
+        longest_page: 0,
+    };
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        step_label(exec, archives, label, picks, &mut log, &mut outcome)
+    }));
+    outcome.ending = match result {
+        Ok(Ok(ending)) => ending,
+        Ok(Err(error)) => Ending::Err(error),
+        Err(payload) => Ending::Panic(
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| {
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                })
+                .unwrap_or_default(),
+        ),
+    };
+    outcome.crossed = log.crossed;
+    outcome.unknown = log.unknown;
+    outcome.missing = log.missing;
+    outcome
+}
+
+fn step_label(
+    exec: &Exec,
+    archives: &Archives,
+    label: &str,
+    picks: &[u32],
+    log: &mut Log,
+    outcome: &mut Outcome,
+) -> Result<Ending, String> {
+    let mut engine = start(exec, archives, label, true)?;
+    let mut pictures = Measure::new(archives);
+    let mut store = saves::slot::Memory::default();
+    let mut answered = 0;
+    let mut quiet_since = (0, 0);
+    let ending = loop {
+        let frame = engine.frame;
+        outcome.frames = frame;
+        if engine.end.is_some() {
+            break Ending::End;
+        }
+        if log.crossed.is_some() {
+            break Ending::Crossed;
+        }
+        if frame >= CAP_FRAMES {
+            break if log.entered {
+                Ending::Cap
+            } else {
+                Ending::NeverEntered
+            };
+        }
+        if log.events != quiet_since.1 {
+            quiet_since = (frame, log.events);
+        } else if frame - quiet_since.0 >= STALL_FRAMES {
+            break Ending::Stall(log.last.to_owned());
+        }
+        if let Some(enabled) = engine.choice().map(<[u32]>::to_vec) {
+            let picked = if let Some(&picked) = picks.get(answered) {
+                picked
+            } else {
+                let key = u64::from(log.last_msg.unwrap_or(u32::MAX)) << 8 | answered as u64;
+                outcome.choices.push((key, enabled.clone()));
+                enabled.first().copied().unwrap_or(0)
+            };
+            answered += 1;
+            engine.answer(picked, log)?;
+        }
+        engine.skip.held = log.entered;
+        let list = engine.step(log, &mut pictures)?;
+        engine.file_io(&mut store, &mut pictures)?;
+        engine.audio.clear();
+        for (page, _, _) in engine.pages.drain(..) {
+            outcome.longest_page = outcome.longest_page.max(page.len());
+        }
+        outcome.peak_quads = outcome.peak_quads.max(quads(&list));
+        outcome.peak_layers = outcome.peak_layers.max(engine.scene.layers.len());
+        let bytes: usize = engine
+            .textures()
+            .collect::<std::collections::HashSet<_>>()
+            .iter()
+            .filter_map(|texture| pictures.bytes.get(texture))
+            .sum();
+        outcome.peak_bytes = outcome.peak_bytes.max(bytes);
+    };
+    outcome.late_starts = engine.run.late_starts.len();
+    outcome.late_layers = engine.run.late_layers.len();
+    Ok(ending)
+}
+
+/// The save check: `None` when the draw lists after the load equal the unbroken run's, else why not.
+fn check_save(exec: &Exec, archives: &Archives, label: &str) -> Option<String> {
+    let result = panic::catch_unwind(AssertUnwindSafe(|| save_lists(exec, archives, label)));
+    match result {
+        Ok(Ok(None)) => None,
+        Ok(Ok(Some(differs))) => Some(differs),
+        Ok(Err(error)) => Some(format!("err {error}")),
+        Err(_) => Some("panic".to_owned()),
+    }
+}
+
+fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<String>, String> {
+    let mut log = Log {
+        target: label.to_owned(),
+        ..Log::default()
+    };
+    let mut engine = start(exec, archives, label, false)?;
+    let mut pictures = Measure::new(archives);
+    let mut store = saves::slot::Memory::default();
+    let save = loop {
+        if engine.frame >= SAVE_WAIT_FRAMES || engine.end.is_some() || log.crossed.is_some() {
+            return Ok(Some("no page wait".to_owned()));
+        }
+        if log.entered
+            && engine.choice().is_none()
+            && let Ok(save) = engine.save()
+        {
+            break save;
+        }
+        if let Some(&first) = engine.choice().and_then(<[u32]>::first) {
+            engine.answer(first, &mut log)?;
+        }
+        engine.step(&mut log, &mut pictures)?;
+        engine.file_io(&mut store, &mut pictures)?;
+        engine.audio.clear();
+        engine.pages.clear();
+    };
+    let at = engine.frame;
+    let bytes = save.to_bytes()?;
+    let mut unbroken = Vec::with_capacity(SAVE_SETTLE + SAVE_FRAMES);
+    for _ in 0..SAVE_SETTLE + SAVE_FRAMES {
+        unbroken.push(engine.step(&mut log, &mut pictures)?);
+        engine.audio.clear();
+        engine.pages.clear();
+    }
+    let mut loaded = start(exec, archives, label, false)?;
+    let mut pictures = Measure::new(archives);
+    loaded.load(saves::Save::from_bytes(&bytes)?, &mut pictures)?;
+    let mut quiet = Log::default();
+    let mut differs = None;
+    for (index, expected) in unbroken.iter().enumerate() {
+        let list = loaded.step(&mut quiet, &mut pictures)?;
+        loaded.audio.clear();
+        loaded.pages.clear();
+        if list != *expected {
+            if index >= SAVE_SETTLE && std::env::var("SWEEP_DEBUG").as_deref() == Ok(label) {
+                eprintln!("{label} frame {at} + {index}\nloaded {list:?}\nunbroken {expected:?}");
+            }
+            differs = Some((index, quads(&list), quads(expected)));
+        }
+    }
+    let Some((index, loaded_quads, unbroken_quads)) = differs else {
+        return Ok(None);
+    };
+    if index < SAVE_SETTLE {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "frame {at} + {index}: {loaded_quads} quads loaded, {unbroken_quads} unbroken"
+    )))
+}
+
+/// Every run of one label: its first-pick run, then one run per other enabled option of each choice met.
+struct Label {
+    runs: Vec<(Vec<u32>, Outcome)>,
+    capped: bool,
+    save: Option<String>,
+}
+
+fn sweep_label(exec: &Exec, archives: &Archives, label: &str) -> Label {
+    let mut queue = vec![Vec::new()];
+    let mut seen = BTreeSet::new();
+    let mut runs = Vec::new();
+    let mut capped = false;
+    while let Some(picks) = queue.pop() {
+        if runs.len() >= LABEL_RUNS {
+            capped = true;
+            break;
+        }
+        let outcome = run_label(exec, archives, label, &picks);
+        let mut firsts = picks.clone();
+        for (key, enabled) in &outcome.choices {
+            if seen.insert(*key) {
+                for &other in enabled.iter().skip(1) {
+                    let mut branch = firsts.clone();
+                    branch.push(other);
+                    queue.push(branch);
+                }
+            }
+            firsts.push(enabled.first().copied().unwrap_or(0));
+        }
+        runs.push((picks, outcome));
+    }
+    let save = check_save(exec, archives, label);
+    Label { runs, capped, save }
+}
+
+pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
+    let started = Instant::now();
+    let archives = Archives::open(data_dir)?;
+    let exec =
+        Exec::parse(&archives.read("data/system/exec.dat")?).map_err(|error| error.to_string())?;
+    let labels = crate::script_sweep::named_labels(&exec);
+    panic::set_hook(Box::new(|_| {}));
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(BTreeMap::new());
+    let workers = thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&label) = labels.get(index) else {
+                        return;
+                    };
+                    let swept = sweep_label(&exec, &archives, label);
+                    done.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(index, (label, swept));
+                }
+            });
+        }
+    });
+    let _ = panic::take_hook();
+    let done = done
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut runs = String::from("label\tpicks\tending\tframes\tcrossed into\n");
+    for (name, label) in done.values() {
+        for (picks, outcome) in &label.runs {
+            let _ = writeln!(
+                runs,
+                "{name}\t{picks:?}\t{}\t{}\t{}",
+                outcome.ending.kind(),
+                outcome.frames,
+                outcome.crossed.as_deref().unwrap_or("-")
+            );
+        }
+    }
+    let path = out.with_extension("runs.tsv");
+    std::fs::write(&path, runs).map_err(|error| format!("{}: {error}", path.display()))?;
+    let report = table(&done, started.elapsed().as_secs());
+    std::fs::write(out, &report).map_err(|error| format!("{}: {error}", out.display()))?;
+    print!("{}", report.lines().take(12).collect::<Vec<_>>().join("\n"));
+    println!();
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines, reason = "one table, section by section")]
+fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
+    let mut text = String::new();
+    let runs: usize = done.values().map(|(_, label)| label.runs.len()).sum();
+    let mut endings: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut faults: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut unknown: BTreeMap<(String, String), (u64, BTreeSet<&str>)> = BTreeMap::new();
+    let mut missing: BTreeMap<(String, String), (u64, BTreeSet<&str>)> = BTreeMap::new();
+    let mut crossed_into = BTreeSet::new();
+    let mut over_budget = Vec::new();
+    let mut late = Vec::new();
+    let mut choices = Vec::new();
+    let mut saves_ok = 0;
+    let mut save_faults: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut peak = (0, "", 0, "", 0, "", 0, "");
+    for (name, label) in done.values() {
+        let mut label_peak = 0;
+        for (picks, outcome) in &label.runs {
+            *endings.entry(outcome.ending.kind()).or_default() += 1;
+            if let Some(fault) = outcome.ending.fault() {
+                faults.entry(fault).or_default().insert(name);
+            }
+            if let Some(into) = &outcome.crossed {
+                crossed_into.insert(into.clone());
+            }
+            for (key, count) in &outcome.unknown {
+                let entry = unknown.entry(key.clone()).or_default();
+                entry.0 += count;
+                entry.1.insert(name);
+            }
+            for (key, count) in &outcome.missing {
+                let entry = missing.entry(key.clone()).or_default();
+                entry.0 += count;
+                entry.1.insert(name);
+            }
+            if outcome.late_starts + outcome.late_layers > 0 {
+                late.push(format!(
+                    "{name} picks {picks:?}: {} late starts, {} late layers",
+                    outcome.late_starts, outcome.late_layers
+                ));
+            }
+            for (_, enabled) in &outcome.choices {
+                choices.push(format!(
+                    "{name} picks {picks:?}: {} options {enabled:?}",
+                    enabled.len()
+                ));
+            }
+            label_peak = label_peak.max(outcome.peak_bytes);
+            if outcome.peak_bytes > peak.0 {
+                peak.0 = outcome.peak_bytes;
+                peak.1 = name;
+            }
+            if outcome.peak_quads > peak.2 {
+                peak.2 = outcome.peak_quads;
+                peak.3 = name;
+            }
+            if outcome.peak_layers > peak.4 {
+                peak.4 = outcome.peak_layers;
+                peak.5 = name;
+            }
+            if outcome.longest_page > peak.6 {
+                peak.6 = outcome.longest_page;
+                peak.7 = name;
+            }
+        }
+        if label_peak > BUDGET {
+            over_budget.push(format!("{name} {label_peak}"));
+        }
+        match &label.save {
+            None => saves_ok += 1,
+            Some(why) => {
+                save_faults
+                    .entry(why.split(':').next().unwrap_or_default().to_owned())
+                    .or_default()
+                    .insert(name);
+            }
+        }
+    }
+    let capped: Vec<&str> = done
+        .values()
+        .filter(|(_, label)| label.capped)
+        .map(|(name, _)| *name)
+        .collect();
+    let _ = writeln!(text, "labels {}, runs {runs}, {seconds} s", done.len());
+    let _ = writeln!(text, "endings {endings:?}");
+    let _ = writeln!(text, "labels crossed into {}", crossed_into.len());
+    let _ = writeln!(text, "faults {}", faults.len());
+    let _ = writeln!(
+        text,
+        "missing kinds {}, unknown kinds {}",
+        missing.len(),
+        unknown.len()
+    );
+    let _ = writeln!(
+        text,
+        "labels over {BUDGET} referenced bytes {}",
+        over_budget.len()
+    );
+    let _ = writeln!(
+        text,
+        "peak referenced bytes {} ({}), quads {} ({}), layers {} ({}), page characters {} ({})",
+        peak.0, peak.1, peak.2, peak.3, peak.4, peak.5, peak.6, peak.7
+    );
+    let _ = writeln!(
+        text,
+        "choices met {}, labels forking past {LABEL_RUNS} runs {}",
+        choices.len(),
+        capped.len()
+    );
+    let _ = writeln!(text, "saves equal after load {saves_ok} of {}", done.len());
+    let _ = writeln!(text, "runs with late pictures {}", late.len());
+    let _ = writeln!(text);
+    let _ = writeln!(text, "## faults (kind and message: labels)");
+    for (fault, labels) in &faults {
+        let _ = writeln!(text, "{fault}: {} {labels:?}", labels.len());
+    }
+    let _ = writeln!(text, "## save check (why: labels)");
+    for (why, labels) in &save_faults {
+        let _ = writeln!(text, "{why}: {} {labels:?}", labels.len());
+    }
+    let _ = writeln!(text, "## missing (kind, error: count, labels)");
+    for ((kind, error), (count, labels)) in &missing {
+        let _ = writeln!(text, "{kind} {error}: {count} {labels:?}");
+    }
+    let _ = writeln!(text, "## not taken (kind, name: count, labels)");
+    for ((kind, name), (count, labels)) in &unknown {
+        let _ = writeln!(text, "{kind} {name}: {count} {labels:?}");
+    }
+    let _ = writeln!(text, "## over budget (label bytes)");
+    for line in &over_budget {
+        let _ = writeln!(text, "{line}");
+    }
+    let _ = writeln!(text, "## late pictures");
+    for line in &late {
+        let _ = writeln!(text, "{line}");
+    }
+    let _ = writeln!(text, "## choices (label, picks before: options)");
+    for line in &choices {
+        let _ = writeln!(text, "{line}");
+    }
+    let _ = writeln!(text, "## labels capped at {LABEL_RUNS} runs");
+    let _ = writeln!(text, "{capped:?}");
+    text
+}

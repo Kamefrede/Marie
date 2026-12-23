@@ -66,6 +66,11 @@ impl Archives {
         self.index.iter().map(|(path, _)| path)
     }
 
+    /// Whether the merged index holds `path`.
+    pub fn exists(&self, path: &str) -> bool {
+        self.index.lookup(path).is_some()
+    }
+
     /// The first `len` bytes of `path`, or all of it when shorter.
     pub fn read_head(&self, path: &str, len: usize) -> Result<Vec<u8>, String> {
         let entry = self

@@ -47,7 +47,7 @@ impl Options {
     }
 }
 
-fn bytes(g_pro: bool) -> Vec<u8> {
+pub fn bytes(g_pro: bool) -> Vec<u8> {
     let set = 1u32.to_le_bytes();
     let mut records = vec![record("g_ex", &set)];
     if g_pro {

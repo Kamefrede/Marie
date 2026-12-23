@@ -473,7 +473,7 @@ fn memory_hash(vm: &Vm<'_>) -> u64 {
     hasher.finish()
 }
 
-fn named_labels(exec: &Exec) -> Vec<&str> {
+pub fn named_labels(exec: &Exec) -> Vec<&str> {
     exec.labels
         .iter()
         .map(|label| label.name.as_str())
