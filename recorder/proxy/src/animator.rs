@@ -7,8 +7,9 @@
 //! `0x657330()`, which is `[0x7e56fc]`. The camera's view `0x656ca0(camera, now, ...)` reads its pan, rotation and zoom
 //! animators at `camera+0x34`, `+0x5c` and `+0x84`.
 //!
-//! `anim_read` logs each animator read that is running or was before it, with its fields before the read, the start
-//! after, the `now` it is handed, the clock, `[0x88c294]` and the skip check `0x5096f0`. `camera_view` logs each view.
+//! `anim_read` logs each animator read that is running or was before it, with its fields before the read, its curve
+//! and the point it wrote, the start after, the `now` it is handed, the clock, `[0x88c294]` and the skip check
+//! `0x5096f0`. `camera_view` logs each view.
 //!
 //! An SVG reads another clock (moving-5): `0x62f790(svg, seconds)` sets an SVG document's time, which the story
 //! layer's caller `0x62f3f0` takes from `0x6492d0()` = `[0x88f6a0]`. `0x649370` sets that from `[0x88f6b4]`, which
@@ -145,9 +146,12 @@ extern "C" fn read_hook(
         .call(animator, curve, now, x, y, z);
     if running != 0 || word(animator) != 0 {
         trace::event(&format!(
-            "\"ev\":\"anim_read\",\"anim\":\"{animator:#x}\",\"running\":{running},\"start\":{start},\"start_after\":{},\"running_after\":{},\"now\":{now},{fields},{before}",
+            "\"ev\":\"anim_read\",\"anim\":\"{animator:#x}\",\"running\":{running},\"start\":{start},\"start_after\":{},\"running_after\":{},\"now\":{now},\"curve\":{curve},\"out\":[{},{},{}],{fields},{before}",
             word(animator + 4),
-            word(animator)
+            word(animator),
+            float(x),
+            float(y),
+            float(z)
         ));
     }
     result

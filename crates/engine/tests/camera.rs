@@ -249,6 +249,24 @@ fn a_second_tween_starts_from_the_old_target() {
     assert_eq!(engine.camera.zoom.duration, 1_000_000);
 }
 
+/// main-22 `a2` (`ka_9_ka_09_d`, clock 1, no skip): the PC's pan animator for `accel='1'` (curve 31) wrote x 385.8298
+/// and 383.37823 at 24 and 26 clock ms into its 200 ms run from 400 to -400, and 0 off `1 - cos(p pi/2)` over 20
+/// reads.
+#[test]
+fn accel_1_pans_on_the_pcs_in_sine() {
+    let exec = exec(&[
+        "<layercamera position='400,300' zoom='1' time='0'>",
+        "<layercamera position='-400,300' time='200ms' accel='1'>",
+    ]);
+    let engine = rested(&exec);
+    let pan = engine.camera.position[0];
+
+    for (ms, pc) in [(24, 385.8298), (26, 383.37823)] {
+        let ours = pan.at(pan.start + ms * 1000);
+        assert!((ours - pc).abs() < 0.01, "{ms} ms: {ours} against {pc}");
+    }
+}
+
 #[test]
 fn a_cg_resets_the_camera() {
     let exec = exec(&[

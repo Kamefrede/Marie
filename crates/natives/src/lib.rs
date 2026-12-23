@@ -336,8 +336,8 @@ pub enum LayerSource {
 
 /// A camera tween's curve by its `accel` (`0x6577b0`).
 ///
-/// -1 is the PC's curve 0x20, the `<layer>` pan measured as easeOutSine; 1 (0x1f) and 2 (0x21) are **assumed**
-/// easeInSine and easeInOutSine, their neighbours in that table.
+/// -1 is the PC's curve 0x20, the `<layer>` pan measured as easeOutSine; 1 is 0x1f, a camera pan measured as
+/// easeInSine (main-22 `a2`: 20 reads, 0 off); 2 (0x21) is **assumed** easeInOutSine, its neighbour in that table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Curve {
     Linear,
