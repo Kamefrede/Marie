@@ -236,6 +236,8 @@ Static reading of `malie_fabula.exe` (slice 12), partial. Run 11a held Shift+Ctr
   `MALIE_MOVIE` and its plan held Ctrl from the first `_ms_page`, so the movie played on; leftovers-29 r1 held Ctrl
   from `on-call MALIE_MOVIE` and logged 280 `_ms_page` calls beside 251,240 `dl_quad`. No recorder change.
   With `SkipSpeedHigh` FALSE that run reached only page 72 in 101 s; TRUE reached page 270 in about 55 s.
+- A plan's `press` and `release` (`<ms> press <window> <x> <y>`, the same for `release`) post the left button's
+  down and up apart, so a plan holds the button across a load; `click` posts both 100 ms apart (leftovers-29).
 - A message wait starts at the script call `_ms_pause` (mid-page) or `_ms_page` (page end). Run 11a's calls follow
   one pattern: `_ms_message`, then `_ms_out` before each `_ms_pause` and the closing `_ms_page`, then `_ms_clear`
   (329 `_ms_pause`, 134 `_ms_page`, 134 `_ms_message`). Its debug line "[n] pause time" carries a changing number.

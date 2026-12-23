@@ -165,6 +165,13 @@ enum Action {
         from: (i32, i32),
         to: (i32, i32),
     },
+    /// `press` or `release`: the left button goes down (`down`) or up there alone, so a plan holds it across
+    /// events, such as a load.
+    Button {
+        x: i32,
+        y: i32,
+        down: bool,
+    },
     /// The pointer moves there with no button pressed: the title's buttons show their hover state.
     Move {
         x: i32,
@@ -234,6 +241,15 @@ fn parse_line(line: &str) -> Result<Input, String> {
                 x: number(x)?,
                 y: number(y)?,
                 right: *button == "rclick",
+            },
+        ),
+        [time, edge @ ("press" | "release"), window, x, y] => (
+            time,
+            window,
+            Action::Button {
+                x: number(x)?,
+                y: number(y)?,
+                down: *edge == "press",
             },
         ),
         [time, "drag", window, x0, y0, x1, y1] => (
@@ -1053,6 +1069,28 @@ fn point_at(window: HWND, x: i32, y: i32) -> (isize, String) {
     (position, place)
 }
 
+/// The pointer at `x`, `y`: a move with no button (`None`), or the left button alone down or up there, traced after
+/// `head`.
+fn pointer(window: HWND, x: i32, y: i32, button: Option<bool>, head: &str) {
+    let (position, place) = point_at(window, x, y);
+    let (name, ok) = match button {
+        None => ("move", send(window, WM_MOUSEMOVE, 0, position)),
+        Some(true) => {
+            set_held(VK_LBUTTON, true);
+            let flag = usize::try_from(MK_LBUTTON).unwrap_or(1);
+            let ok = send(window, WM_MOUSEMOVE, 0, position)
+                & send(window, WM_LBUTTONDOWN, flag, position);
+            ("press", ok)
+        }
+        Some(false) => {
+            let ok = send(window, WM_LBUTTONUP, 0, position);
+            set_held(VK_LBUTTON, false);
+            ("release", ok)
+        }
+    };
+    trace::event(&format!("{head},\"action\":\"{name}\",{place},\"ok\":{ok}"));
+}
+
 /// Presses the left button at `from`, moves it to `to` in [`DRAG_STEPS`] and releases it there; returns the end's trace
 /// fields and whether every message was posted.
 fn drag(window: HWND, from: (i32, i32), to: (i32, i32)) -> (String, bool) {
@@ -1116,6 +1154,7 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
             crate::grab::clicked(*right, crate::reveal::frames());
             trace::event(&format!("{head},\"action\":\"{name}\",{place},\"ok\":{ok}"));
         }
+        Action::Button { x, y, down } => pointer(window, *x, *y, Some(*down), &head),
         Action::Drag { from, to } => {
             let (place, ok) = drag(window, *from, *to);
             trace::event(&format!(
@@ -1123,11 +1162,7 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
                 from.0, from.1
             ));
         }
-        Action::Move { x, y } => {
-            let (position, place) = point_at(window, *x, *y);
-            let ok = send(window, WM_MOUSEMOVE, 0, position);
-            trace::event(&format!("{head},\"action\":\"move\",{place},\"ok\":{ok}"));
-        }
+        Action::Move { x, y } => pointer(window, *x, *y, None, &head),
         Action::Keys { name, keys, hold } => {
             let mut ok = true;
             for &(vk, scan) in keys {
@@ -1182,6 +1217,25 @@ fn post(class: &str, action: &Action, label: &str, released: Option<&AtomicBool>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_and_release_parse_apart() {
+        let inputs = parse("1000 press ImageWnd 302 197\n5000 release ImageWnd 302 197\n")
+            .expect("valid plan")
+            .timed;
+        assert!(matches!(
+            inputs[0].action,
+            Action::Button {
+                x: 302,
+                y: 197,
+                down: true
+            }
+        ));
+        assert!(matches!(
+            inputs[1].action,
+            Action::Button { down: false, .. }
+        ));
+    }
 
     #[test]
     fn plan_parses_sorted_and_rejects_a_bad_line_whole() {
