@@ -149,6 +149,7 @@ extern "C" fn movie_draw_hook(player: *const u16, node_data: usize, local: usize
         json_escaped(&name),
         clock::engine_ms()
     ));
+    crate::input::on_hook("dl_movie");
     detour.original().call(player, node_data, local)
 }
 
