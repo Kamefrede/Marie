@@ -370,3 +370,19 @@ Lines the diff prints that are true differences, kept in the diff on purpose:
   timing frames with no tween pass at their clock plus the pass lag is what brings frame 837 before the next anchor.
   An f32 emulation of `scene::text::reveal_alpha`'s end clamp never leaves the last record below 1.0 at progress 1,
   so the PC's cause is still open (its alpha path `0x62e2cd`-`0x62e35e`).
+
+### 8. What a page record does not hold (moving-9)
+
+A `page` record (recorder `drawlist/page.rs`, ours `tools page-fold`) holds per picture its file, box, vertex alpha,
+texture factor and blend, and per page the glyph count, box and an order-sensitive hash of the glyph rects. Not held:
+
+- Tint: the picture's vertex RGB. Both sides read the ARGB and keep only its alpha; a tinted or darkened picture at the
+  right alpha passes. Only `drawlist-diff` over a full draw list sees it.
+- Texture part: the UVs. A crop or a scroll inside a picture at a fixed box passes; `drawlist-diff`'s `corners` hold it.
+- Flips and turns: the box is the corners' bounding box, so a mirrored or 180-degree turned picture passes the page.
+- Sampling and level: point or linear, the mip level. No tool compares it; row 74 measured it by hand.
+- Filter and mask sweep: a picture's `@` filter and a masked change's sweep byte. Only `drawlist-diff`.
+- Glyph face and size: only the box and rect hash, so a face swapped at equal metrics passes.
+- Glyph fill, edge colour and edge width, glyph alpha: no record holds them. A text colour or a half-faded page passes.
+- Clear colour: the PC's `Clear` is not in the record; ours counts clear quads in `left_out` only.
+- Order across kinds: glyphs are counted apart from the picture list, so a picture drawn over the text passes.
