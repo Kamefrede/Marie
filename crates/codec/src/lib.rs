@@ -196,6 +196,23 @@ pub fn decode_webp_into(file: &[u8], rgba: &mut [u8]) -> Result<Image, Error> {
     Ok(image)
 }
 
+/// How long an Ogg Vorbis file plays, in ms, with no decode: the granule of the last page in `tail`, the file's last
+/// bytes, over the rate in `head`, its first 64 bytes. None when either does not hold it.
+#[must_use]
+pub fn vorbis_ms(head: &[u8], tail: &[u8]) -> Option<u64> {
+    const PAGE: &[u8] = b"OggS";
+    let packet = head
+        .strip_prefix(PAGE)
+        .and_then(|_| head.get(27 + usize::from(*head.get(26)?)..))?;
+    let fields = packet.strip_prefix(b"\x01vorbis")?;
+    let rate = u32::from_le_bytes(fields.get(5..9)?.try_into().ok()?);
+    let last = tail
+        .windows(PAGE.len())
+        .rposition(|window| window == PAGE)?;
+    let granule = i64::from_le_bytes(tail.get(last + 6..last + 14)?.try_into().ok()?);
+    (u64::try_from(granule).ok()? * 1000).checked_div(rate.into())
+}
+
 /// Decodes an Ogg Vorbis file packet by packet at the `output` rate, handing each packet's interleaved samples to
 /// `on_packet`. Memory stays at one packet's samples, however long the track.
 ///

@@ -81,6 +81,12 @@ impl std::error::Error for Error {}
 /// How long a steady track fades out under the next one: the PC's play call's `0x627850(ch, 0x12c)` (`0x6277e3`).
 pub const MUSIC_CUT_MS: u32 = 300;
 
+/// The ms `frames` last at `rate`.
+#[must_use]
+pub fn frames_millis(frames: u64, rate: u32) -> u64 {
+    frames * 1000 / u64::from(rate)
+}
+
 /// Converts a duration in milliseconds to output frames.
 #[must_use]
 pub fn millis_frames(ms: u32, rate: u32) -> u32 {
@@ -299,6 +305,13 @@ impl Lane {
         let tail = self.tail.load(Ordering::Relaxed);
         let since_begin = tail.wrapping_sub(self.begin.load(Ordering::Relaxed));
         self.used().min(since_begin)
+    }
+
+    /// Frames of the file on the channel already mixed.
+    fn played(&self) -> usize {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let since_begin = tail.wrapping_sub(self.begin.load(Ordering::Relaxed));
+        since_begin.saturating_sub(self.used())
     }
 
     fn sounds(&self) -> bool {
@@ -720,6 +733,12 @@ impl Feeder {
         self.lane(channel).sounds()
     }
 
+    /// Frames of `channel`'s file already mixed.
+    #[must_use]
+    pub fn played(&self, channel: Channel) -> usize {
+        self.lane(channel).played()
+    }
+
     /// Frames of `channel` pushed and not yet mixed, so a feeder can keep a channel ahead.
     #[must_use]
     pub fn queued(&self, channel: Channel) -> usize {
@@ -810,6 +829,12 @@ impl Meter {
     #[must_use]
     pub fn sounds(&self, channel: Channel) -> bool {
         self.shared.lanes[self.shared.index(channel)].sounds()
+    }
+
+    /// Frames of `channel`'s file already mixed.
+    #[must_use]
+    pub fn played(&self, channel: Channel) -> usize {
+        self.shared.lanes[self.shared.index(channel)].played()
     }
 }
 
@@ -1138,6 +1163,31 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 44_100;
+
+    #[test]
+    fn a_channel_counts_the_frames_played_of_its_own_file() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::PC);
+        let format = codec::Pcm {
+            rate: RATE,
+            channels: 2,
+        };
+        let mut out = [0; 200];
+        feeder.start(Channel::Voice);
+        feeder.push(Channel::Voice, format, &[1; 600]).unwrap();
+        assert_eq!(feeder.played(Channel::Voice), 0);
+        feeder.play(Channel::Voice);
+        mixer.mix(&mut out);
+        assert_eq!(feeder.played(Channel::Voice), 100);
+        assert_eq!(feeder.meter().played(Channel::Voice), 100);
+
+        // The file before it is still queued: none of it counts for the one that starts.
+        feeder.start(Channel::Voice);
+        feeder.push(Channel::Voice, format, &[1; 600]).unwrap();
+        assert_eq!(feeder.played(Channel::Voice), 0);
+        feeder.play(Channel::Voice);
+        mixer.mix(&mut out);
+        assert_eq!(feeder.played(Channel::Voice), 100);
+    }
     const MONO: codec::Pcm = codec::Pcm {
         rate: RATE,
         channels: 1,

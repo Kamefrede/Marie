@@ -35,3 +35,12 @@ fn a_streamed_one_page_file_ends_as_libvorbis_ends_it() {
     }
     assert_eq!(samples / channels, LIBVORBIS_FRAMES);
 }
+
+#[test]
+fn a_files_length_is_read_from_its_ends() {
+    let head = &TONE[..64];
+    let tail = &TONE[TONE.len() / 2..];
+    assert_eq!(codec::vorbis_ms(head, TONE), Some(11_025 * 1000 / 44_100));
+    assert_eq!(codec::vorbis_ms(head, &tail[tail.len() - 8..]), None);
+    assert_eq!(codec::vorbis_ms(&TONE[1..64], TONE), None);
+}
