@@ -15,6 +15,8 @@ pub struct Options {
     pub pictures: Vec<String>,
     /// List each movie's length, size and sound, and convert nothing.
     pub list_movies: bool,
+    /// Print the estimated bytes still to write, packs and movies apart, and convert nothing.
+    pub estimate: bool,
 }
 
 impl Options {
@@ -24,12 +26,14 @@ impl Options {
             check: false,
             pictures: Vec::new(),
             list_movies: false,
+            estimate: false,
         };
         let mut flags = flags.iter();
         while let Some(flag) = flags.next() {
             match flag.as_str() {
                 "--check" => options.check = true,
                 "--list-movies" => options.list_movies = true,
+                "--estimate" => options.estimate = true,
                 "--every" => {
                     options.stride = flags
                         .next()
@@ -98,11 +102,20 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
         jobs.len(),
         started.elapsed().as_secs_f64()
     );
+    let movie_paths = movie::movie_paths(&vfs, &options.pictures)?;
+    if options.estimate {
+        let packs = install::estimate(&vfs, &jobs, &[], out)?;
+        let movies = install::estimate(&vfs, &[], &movie_paths, out)?;
+        println!("estimate: packs {packs} B, movies {movies} B");
+        return Ok(());
+    }
     let started = Instant::now();
     let summary = if options.check {
         install::check(&vfs, &jobs, out, threads, show)
     } else {
         install::begin(out)?;
+        let bytes = install::estimate(&vfs, &jobs, &movie_paths, out)?;
+        install::reserve(out, bytes)?;
         install::convert(&vfs, &jobs, out, threads, show)
     };
     println!(
@@ -118,7 +131,6 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
         summary.failed.len(),
         started.elapsed().as_secs_f64()
     );
-    let movie_paths = movie::movie_paths(&vfs, &options.pictures)?;
     let movies = movie::movies(&encoder, &vfs, &movie_paths, out, show)?;
     for failure in &summary.failed {
         eprintln!("{failure}");

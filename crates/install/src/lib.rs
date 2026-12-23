@@ -474,6 +474,84 @@ fn exec(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
     Exec::parse(&vfs.read(entry, 0, len)?).map_err(|error| format!("{EXEC}: {error}"))
 }
 
+/// Bytes an estimated pack takes per texel of its DZI, ordinary then exact (RGBA8). Fitted to release-1's full
+/// install, 1,483,587,348 B of packs for 4,101 jobs, where BC3 plus a second level would be 1.25 and RGBA8 5: lz4,
+/// BC1 and empty tiles take the rest; rounded up, so that install estimates about 1 % high.
+const PACK_BYTES_PER_TEXEL: [f64; 2] = [0.45, 1.8];
+
+/// Converted movie bytes per source `WebM` byte, fitted the same way: release-1's MP4s, frames files and preview
+/// sound, about 261.5 MB, against 551,133,048 B of `WebM`s; rounded up.
+const MOVIE_BYTES_PER_SOURCE: f64 = 0.48;
+
+/// The bytes the run will still write: each pack and movie not yet present, estimated from its size in the
+/// archives.
+///
+/// # Errors
+/// When a DZI cannot be read or parsed.
+pub fn estimate(
+    vfs: &Vfs<impl Storage>,
+    jobs: &[Job],
+    movies: &[String],
+    out: &Path,
+) -> Result<u64, String> {
+    let mut bytes = 0.0;
+    for job in jobs.iter().filter(|job| !job.pack_path(out).is_file()) {
+        let entry = vfs.lookup(&job.dzi).ok_or("DZI vanished from the index")?;
+        let text = read(vfs, entry)?;
+        let dzi = Dzi::parse(&text).map_err(|error| format!("{}: {error}", job.dzi))?;
+        let texels = f64::from(dzi.width) * f64::from(dzi.height);
+        bytes = texels.mul_add(PACK_BYTES_PER_TEXEL[usize::from(job.is_exact())], bytes);
+    }
+    for path in movies {
+        let written = ["mp4", "frames"]
+            .iter()
+            .any(|extension| out.join(path).with_extension(extension).is_file());
+        let Some(entry) = vfs.lookup(path).filter(|_| !written) else {
+            continue;
+        };
+        bytes = f64::from(entry.size).mul_add(MOVIE_BYTES_PER_SOURCE, bytes);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a sum of positive sizes, far under 2^53"
+    )]
+    Ok(bytes as u64)
+}
+
+/// The name of the scratch file [`reserve`] sizes.
+const SPACE_CHECK: &str = "space-check.partial";
+
+/// Checks that the disk holding `out` has `bytes` free before the first write, by sizing a scratch file to it and
+/// removing it.
+///
+/// On Windows, std's `File::set_len` is `SetFileInformationByHandle(FileEndOfFileInfo)`; NTFS, exFAT and FAT32
+/// allocate the clusters and fail with `ERROR_DISK_FULL` when the disk is too small. On Linux and macOS it makes a sparse file
+/// and checks nothing; the full-disk message of the write that meets the end stands there.
+///
+/// # Errors
+/// When the disk is too small (in words a player acts on) or the folder cannot be written.
+pub fn reserve(out: &Path, bytes: u64) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|error| crate::io_error(out, &error))?;
+    let scratch = out.join(SPACE_CHECK);
+    let sized = File::create(&scratch).and_then(|file| file.set_len(bytes));
+    drop(fs::remove_file(&scratch));
+    match sized {
+        Err(error) if error.kind() == std::io::ErrorKind::StorageFull => Err(format!(
+            "The disk holding {} has too little free space: the install needs about {:.1} GB more. Free some space and run the install again.",
+            out.display(),
+            to_gb(bytes)
+        )),
+        Err(error) => Err(crate::io_error(&scratch, &error)),
+        Ok(()) => Ok(()),
+    }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "shown to one decimal")]
+fn to_gb(bytes: u64) -> f64 {
+    bytes as f64 / 1e9
+}
+
 /// Removes the manifest a former run wrote, so a run that stops or fails leaves none: the Vita reads a manifest as
 /// "the install finished".
 ///
@@ -689,6 +767,17 @@ mod tests {
             error.contains("is not the 18+ patch's data4.dat"),
             "{error}"
         );
+    }
+
+    /// The space check leaves nothing behind; on Linux the file is sparse, so only Windows can show the refusal.
+    #[test]
+    fn the_space_check_leaves_no_scratch_file() {
+        let out =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch/install-space");
+        let _ = std::fs::remove_dir_all(&out);
+        super::reserve(&out, 1 << 20).unwrap();
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+        std::fs::remove_dir_all(&out).unwrap();
     }
 
     /// The manifest lists every file the Vita opens, packs and movies alike, with its size, and a rerun's
