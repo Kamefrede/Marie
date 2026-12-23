@@ -721,13 +721,14 @@ fn with_voice_cut_off_the_click_leaves_the_voice_playing() {
 
 /// A voice's character box on Config's voice page: off, that character's voice plays silent, as the PC's mixer gives it
 /// volume 0 at each tick (`0x626ac0`), so the voice sounding now goes quiet at once and still counts as sounding for
-/// auto's wait; on again, it is heard at the voice's 72. Another character's voice is not touched.
+/// auto's wait; on again, it is heard at `others`' 72. Another character's voice is not touched.
 #[test]
 fn a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_quiet() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;
-    engine.run.characters = vec!["aa".into(), "bb".into(), "others".into()];
+    let codes = (1..=21).map(|number| format!("c{number}"));
+    engine.run.characters = codes.chain(["others".to_owned()]).collect();
     engine.set_config("Voice/CHARA01", "FALSE".to_owned());
     engine.audio.clear();
     let mut sounds = Sounds::default();
@@ -762,7 +763,7 @@ fn a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_qui
     assert_eq!(f32::from(out[0]), heard);
 
     engine.audio.clear();
-    engine.set_config("Voice/CHARA03", "FALSE".to_owned());
+    engine.set_config("Voice/CHARA22", "FALSE".to_owned());
     let [Audio::Volumes(off)] = engine.audio[..] else {
         panic!("one volumes command: {:?}", engine.audio);
     };
@@ -773,7 +774,7 @@ fn a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_qui
     assert!(feeder.sounds(voice), "it still plays, so auto waits for it");
 
     engine.audio.clear();
-    engine.set_config("Voice/CHARA03", "TRUE".to_owned());
+    engine.set_config("Voice/CHARA22", "TRUE".to_owned());
     let [Audio::Volumes(on)] = engine.audio[..] else {
         panic!("one volumes command: {:?}", engine.audio);
     };
@@ -859,13 +860,23 @@ fn a_volume_slider_changes_what_plays_now_and_stands_after_a_restart() {
     assert_eq!(volumes.bgm, 90.0);
 }
 
+/// `malie.ini` gives characters 1 to 16 a volume of 100 and names no other, which the PC then plays at 80: its voices
+/// go out at 90 (main-12: -40 hundredths of a dB) and 72 (sound-volume run 1: -313) of 100 on a fresh install.
+#[test]
+fn a_voice_plays_at_its_characters_own_volume() {
+    let system = saves::system::System::default();
+    let voice = |character| engine::config::volumes(&system, character, None).voice;
+    assert_eq!([0, 15].map(|index| voice(Some(index))), [90.0; 2]);
+    assert_eq!([16, 21].map(|index| voice(Some(index))), [72.0; 2]);
+}
+
 /// A voice cut by the next fades out at its own character's volume, as the PC's mixer asks each buffer's own key
 /// (`0x626ac0`): a character whose box is off stays silent under the next voice, one whose box is on is heard fading
 /// under a silenced one, and a box clicked during the fade reaches the fading voice too. The new voice's volumes go
 /// with it: the mixer thread may take a grain at any point, and no grain plays the cut voice at the next one's volume.
 #[test]
 fn a_fading_voice_keeps_its_own_characters_box() {
-    let level = |sample: f32| (sample * audio::pc_gain(72.0)).round();
+    let level = |sample: f32| (sample * audio::pc_gain(90.0)).round();
     let (off, on) = (Some(0), Some(1));
     for (old, new) in [(off, on), (on, off)] {
         let mut system = saves::system::System::default();

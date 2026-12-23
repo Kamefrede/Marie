@@ -134,7 +134,7 @@ pub struct Volumes {
 
 impl Volumes {
     /// The PC's on a fresh install, measured on the running PC (sound-volume run 1): BGM 45, SE 70, voice 72 (voice 90
-    /// times a character's 80). System SE 40 is read from the exe only.
+    /// times 80, for a character `malie.ini` gives no volume). System SE 40 is read from the exe only.
     pub const PC: Self = Self {
         bgm: 45.0,
         se: 70.0,

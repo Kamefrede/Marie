@@ -1117,7 +1117,7 @@ not from a script global.
 A box off at play (dialog-22): `0x6277d0(key, ...)` stops the slot's last voice over 300 ms (`0x627850`), opens the file and hands the key to the
 mixer (`0x64a970`). The mixer's tick (`0x64a7d0`) sets the buffer to `play volume * f(key) / 100`, with `f` the callback `0x626ac0`
 (set at `0x53e7b0`): `f` is 0 when the key's mute flag (`0x629790`, the `Sound` entry's flag) is set, else `0x629770(key)` (the
-character's own volume, data4's `[SOUNDDEFAULTVOLUME] CHARA<nn>`, 80) times cfg 2 (the voice slider) / 100 times cfg 8 (the master) / 100.
+character's own volume: data4's `[SOUNDDEFAULTVOLUME]` holds `CHARA01`-`CHARA16` at 100, and `0x629ae0` gives the other 6 its default, 80) times cfg 2 (the voice slider) / 100 times cfg 8 (the master) / 100.
 So a box turned off plays its voice **silent, not stopped**: the voice still sounds, auto still waits for it, and a voice sounding now goes
 quiet at the next tick. The voice page draws a box on when the flag is clear (`0x580463`). The same tick answers row 47: the master
 multiplies every lane linearly, and a slider's move reaches a playing buffer at its next tick. Ours: `engine::config::volumes` with the

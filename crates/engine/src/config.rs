@@ -65,11 +65,19 @@ pub const CHARAS: [&str; 22] = [
     "Voice/CHARA22",
 ];
 
-/// A character's own voice volume, 80 for each.
-///
-/// data4's `malie.ini [SOUNDDEFAULTVOLUME] CHARA<nn>`, with no slider in this Config. With the voice's 90 it gives the
-/// measured fresh-install voice of 72 (row 47).
-pub const CHARACTER_VOLUME: f32 = 80.0;
+/// The characters data4's `malie.ini [SOUNDDEFAULTVOLUME]` gives a volume: `CHARA01` to `CHARA16`, 100 each.
+const CHARACTERS_AT_FULL: usize = 16;
+
+/// A character's own voice volume, with no slider in this Config: the ini's, or 80 for one it leaves out, as the PC's
+/// loader reads them (`0x629ae0`, default `0x50`). With the voice's 90 the first 16 play at 90 (main-12's voices: -40
+/// hundredths of a dB) and the rest at 72 (sound-volume run 1, characters 17 and 22: -313).
+fn character_volume(character: Option<usize>) -> f32 {
+    if character.is_some_and(|index| index < CHARACTERS_AT_FULL) {
+        100.0
+    } else {
+        80.0
+    }
+}
 
 /// Whether `character`'s box on Config's voice page is off.
 #[must_use]
@@ -94,9 +102,12 @@ pub fn volumes(system: &System, character: Option<usize>, fading: Option<usize>)
     let lane = |key| {
         int(system, key).min(100) as f32 * int(system, "Sound/Master").min(100) as f32 / 100.0
     };
-    let voice = lane("Sound/Voice") * CHARACTER_VOLUME / 100.0;
     let character_voice = |character: Option<usize>| {
-        if muted(system, character) { 0.0 } else { voice }
+        if muted(system, character) {
+            0.0
+        } else {
+            lane("Sound/Voice") * character_volume(character) / 100.0
+        }
     };
     audio::Volumes {
         bgm: lane("Sound/BGM"),
