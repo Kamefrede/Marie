@@ -546,3 +546,109 @@ fn of_more_clicks_between_segments_only_one_is_held() {
         "shown whole"
     );
 }
+
+/// The frame the second segment starts on and its reveal then, when the script waits `wait_ms` between the segments
+/// and the reader clicks at the first segment's key wait and once more before the script runs on, under `SkipMode` all.
+fn second_segment_after_a_held_click_and_a_wait(wait_ms: u32) -> (u64, Reveal) {
+    let mut code = Vec::new();
+    send(&mut code, &[0, 224, 0, 0]);
+    send(&mut code, &[0, 223]);
+    send(&mut code, &[0, 221]);
+    send(&mut code, &[0, 106, wait_ms]);
+    send(&mut code, &[0, 223]);
+    send(&mut code, &[0, 221]);
+    send(&mut code, &[0, 222]);
+    code.push(0x05);
+    let exec = Exec { code, ..exec() };
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.set_config("SkipMode", "all".to_owned());
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(engine.reveal().to, 4, "the first segment waits whole");
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    let turned = engine.frame;
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    while engine.reveal().to == 4 {
+        assert!(engine.frame < 200, "the second segment never starts");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    (engine.frame - turned, engine.reveal())
+}
+
+/// Measured under Wine (reader-7 `c`, `SkipMode` all, unread text): a click 80 ms after the one that ended a key wait came
+/// in the frame after it (Wine's frames ran 80 to 330 ms), before the script ran on to its 1.5 s `<wait>` two frames
+/// later. It did not end that wait (1,559 ms of `timeGetTime` from the tag to its end) and showed the next segment
+/// whole as it started; reader-6 `d` saw the same over a 1 s `<wait>` after a page. A click once the wait runs ends it
+/// (`a_click_ends_a_wait_on_read_text_or_when_skip_passes_all`).
+#[test]
+fn a_click_held_before_a_wait_leaves_the_wait_whole_and_shows_the_next_segment_whole() {
+    let (frames, reveal) = second_segment_after_a_held_click_and_a_wait(1500);
+    assert!(frames >= 45, "the wait ran its 1.5 s: {frames} frames");
+    assert_eq!(
+        (reveal.from, reveal.to, reveal.progress),
+        (4, 10, 1.0),
+        "shown whole"
+    );
+}
+
+/// Measured under Wine (reader-7 `c`, `SkipMode` all, unread text): two clicks 80 ms apart at a page wait whose page is
+/// followed by a 1 s `<cg>`. The first turned the page, the second was held: the `<cg>` ran its whole second (1,522 ms
+/// of `timeGetTime`, 1,008 ms unclicked) and the next page's first segment showed whole on its reveal's first frame.
+#[test]
+fn a_click_held_before_a_cg_leaves_the_cg_whole_and_shows_the_next_segment_whole() {
+    let mut data = Vec::new();
+    data.extend(
+        "<cg src='black' time='1000ms'>"
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes),
+    );
+    let mut code = Vec::new();
+    send(&mut code, &[0, 224, 0, 0]);
+    send(&mut code, &[0, 223]);
+    send(&mut code, &[0, 221]);
+    code.extend([0x09, 0, 0x04, 1, 1, 0x0E]);
+    send(&mut code, &[0, 223]);
+    send(&mut code, &[0, 221]);
+    send(&mut code, &[0, 222]);
+    code.push(0x05);
+    let mut exec = exec();
+    exec.functions.push(Function {
+        name: "tag".into(),
+        id: 1,
+        offset: 0,
+    });
+    let exec = Exec { code, data, ..exec };
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.set_config("SkipMode", "all".to_owned());
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(engine.reveal().to, 4, "the first segment waits whole");
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    let turned = engine.frame;
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    while engine.reveal().to == 4 {
+        assert!(engine.frame < 200, "the second segment never starts");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    let frames = engine.frame - turned;
+    assert!(frames >= 30, "the cg ran its 1 s: {frames} frames");
+    // The `<cg>` hid the window; the reveal starts once its show fade has run, as the PC's text range did (317 ms).
+    let reveal = loop {
+        let reveal = engine.reveal();
+        if reveal.progress > 0.0 {
+            break reveal;
+        }
+        assert!(engine.frame < 300, "the reveal never starts");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    };
+    assert_eq!(
+        (reveal.from, reveal.to, reveal.progress),
+        (4, 10, 1.0),
+        "shown whole"
+    );
+}
