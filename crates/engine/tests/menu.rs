@@ -1156,7 +1156,6 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
 fn the_voice_speaker_takes_no_pointer_and_the_system_se_one_plays_ok() {
     let exec = exec();
     let mut engine = at_page_wait(&exec);
-    engine.run.voice_test = Some("v_aa_test".into());
     engine.config = Some(engine::config_screen::ConfigScreen::new(
         engine::config_screen::Page::Sound,
     ));

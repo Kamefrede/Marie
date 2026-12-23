@@ -382,7 +382,6 @@ pub fn start<'a>(
     if let Ok(ini) = archives.read(audio::system_se::INI) {
         let ini = String::from_utf8_lossy(&ini);
         engine.run.characters = engine::config::characters(&ini);
-        engine.run.voice_test = engine::config::voice_test(&ini);
     }
     engine.run.mode = engine::Mode::Play;
     engine.load_global(&crate::global_save::bytes(false))?;

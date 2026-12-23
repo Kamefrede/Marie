@@ -140,14 +140,10 @@ fn slider(id: &str) -> Option<&'static str> {
 /// The sound page's speaker buttons, each playing its lane's test (`0x580040`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speaker {
-    /// `malie.ini [CONFIG] VoiceTest`, under the voice's kind with no character.
-    Voice,
     /// `SeTest`.
     Se,
     /// Sound 0, `ok`: the button never stays on.
     SystemSe,
-    /// `EnvTest`.
-    Env,
     /// `preview.webm` in the page's preview.
     Movie,
 }
@@ -156,10 +152,8 @@ impl Speaker {
     /// The speaker button `id` (`play<lane>_chk`).
     fn of(id: &str) -> Option<Self> {
         Some(match id.strip_prefix("play")?.strip_suffix("_chk")? {
-            "voice" => Self::Voice,
             "se" => Self::Se,
             "systemse" => Self::SystemSe,
-            "env" => Self::Env,
             "movie" => Self::Movie,
             _ => return None,
         })
@@ -227,8 +221,6 @@ pub struct ConfigScreen {
     drag: Option<(String, f32, f32)>,
     /// A press held on a slider's track: its id, the pointer's display x, the side it steps toward, and when it steps next.
     held_step: Option<(String, f32, bool, Micros)>,
-    /// The speaker whose test plays: its button shows on until the test ends or another press stops it.
-    pub testing: Option<Speaker>,
     /// The pointer's last display point.
     pointer: Option<[f32; 2]>,
     /// The slider whose knob the pointer stands on.
@@ -256,7 +248,6 @@ impl ConfigScreen {
             held: false,
             drag: None,
             held_step: None,
-            testing: None,
             pointer: None,
             knob_over: KnobOver::default(),
         }
@@ -365,9 +356,6 @@ impl ConfigScreen {
         }
         if let Some(key) = chara(id) {
             return config::flag(system, key);
-        }
-        if let Some(speaker) = Speaker::of(id) {
-            return self.testing == Some(speaker);
         }
         option(id).is_some_and(|(key, value)| config::get(system, key) == value)
     }

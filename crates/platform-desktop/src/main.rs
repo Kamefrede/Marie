@@ -1281,7 +1281,6 @@ fn start<'a>(
         Ok(ini) => {
             let ini = String::from_utf8_lossy(&ini);
             engine.run.characters = engine::config::characters(&ini);
-            engine.run.voice_test = engine::config::voice_test(&ini);
         }
         Err(error) => engine.run.missing.push((0, error)),
     }
