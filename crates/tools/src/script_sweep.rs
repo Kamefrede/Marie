@@ -195,6 +195,20 @@ impl Sink for Tally {
                     .entry(self.label.clone())
                     .or_default() += 1;
             }
+            // `<imgblk>` is untaken: its attribute sets say what the PC's handler (`0x64e650`) is handed.
+            Event::Tag { name, attrs } if *name == "imgblk" => {
+                let set = attrs
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                *self
+                    .gaps
+                    .entry(("imgblk attributes".to_owned(), set))
+                    .or_default()
+                    .entry(self.label.clone())
+                    .or_default() += 1;
+            }
             _ => {}
         }
     }

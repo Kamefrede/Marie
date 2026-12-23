@@ -23,7 +23,7 @@ not what the value does, unless the column says so.
 | 9 | `se loop=true` | 1 | `0x6264e5` in the play call `0x6264c0` the `<se>` handler uses | silently ignored | an effect plays once where the PC loops it | 88 |
 | 10 | `layerwait id` / `parent` | 6 / 1 | `0x65a160` (dispatch `0x6591a5`): finds `id` in `parent`'s container (`0x658a30`), none: no wait; else sleeps to that layer's last tween end (`0x65b920`) | fixed (script-fixes-22): waits for that story layer alone, not at all when none has the id | none now | 89 |
 | 11 | `scene caption` | 13 | `0x64cef4`, then `0x648730`: appends the caption to `scene.dat` in the save folder (`SCEN`/`ENTR`) | counted, not taken | none in the story; the Extra scene list's record not kept | 90 |
-| 12 | tag `imgblk` | 1 | dispatch `0x64bdfb` | counted, not taken | unknown | 13 |
+| 12 | tag `imgblk` | 1 | dispatch `0x64bdfb` -> `0x64c980`: `<imgblk>` sets the block flag `0x875848` (`0x61ff40(1)`, read by `0x61e9d0`) and builds a transition by `0x64e650` (after `<layerwait parent='chara'>`): no `wipe` gives `<effect class='overlap' mask='' time=''>`; `</imgblk>` clears the flag and runs it (`0x51b890`, message `0x465`). All 182 carry no attribute (pictures-2 sweep) and hold `<char>` and `<cg>` changes | counted, not taken | the block's changes as one crossfade where marie runs each with its own time; the default time is unmeasured (pictures-2) | 13 |
 | 13 | `char src`, `char position` | 1 | `0x65e55b` (split as `char-src`, `0x649660`), `0x65e16c` (page point, skips the slot) | fixed (script-fixes-22): the character at page x, no slot clear, no wait | none now | 91 |
 | 14 | `cg time`, `layer time` without a unit (`0.5`, `1`, `100`) | 3, 160 | `0x64e63e`, `0x659a43`: the seconds reader `0x655dd0` | fixed (script-fixes): read as seconds; was ms, so `0.5` read as 0 | none now | 84 |
 | 15 | `sound loop=true` | 3 | `0x6264e5` | read past (script-fixes-22): the play call's default, every track loops | none: marie loops every track as the PC (row 44) | - |
@@ -91,7 +91,7 @@ switch read (`0x64af30`) unless marked.
 |---|---|---|---|---|---|---|
 | messages 230, 231, 232 | 420 each | 253 | 249 | 230 `'novel'`, 231 `'enable'` `'true'`/`'false'`, 232 none | none: they build `<novel enable>` and run it through the tag switch; the PC keeps the bit and saves it, but its getter masks it off for every reader (script-fixes-4, static). marie takes them (sweep: 0) | 92 |
 | `<layercamera>` off centre | 185 | 60 | 60 | - | camera zooms and pans missing (layer-camera-2 builds it) | 12 |
-| `<imgblk>`, `</imgblk>` | 182 each | 75 | 74 | - | unknown | 13 |
+| `<imgblk>`, `</imgblk>` | 182 each | 75 | 74 | none | yes: the `<char>` and `<cg>` changes inside show as one `overlap` crossfade on the PC (gap 12); its time unmeasured | 13 |
 | messages 143, 182 | 79 each | 57 | 55 | 143 `a3` 42-400; 182 `a3` 1 | unknown, sent as a pair | 93 |
 | `<layer rotate>` | 54 | 30 | 30 | - | taken since layer-camera-4 | 13 |
 | message 190 (blur only) | 29 | 13 | 12 | filter `blur…` | a picture drawn sharp where the PC blurs it | 82 |
@@ -101,8 +101,9 @@ switch read (`0x64af30`) unless marked.
 | messages 104, 105 | 4, 2 | 2, 1 | 2, 1 | 104 `a3` 0/1, 105 `a3` 0/15 | unknown | 95 |
 | `<sound loop>` | 4 | 4 | 4 | - | none: marie loops every track as the PC (row 44); read past since script-fixes-22 (sweep: 0) | - |
 | `<layer mask-src>` | 3 | 3 | 3 | - | an even fade where the PC masks | 86 |
-| `shake shakeloop`, `shake stop` | 2 each | 2 | 2 | - | a screen shake that should keep going | 13 |
-| `char pl=ro` | 1 | 1 | 1 | - | one character not shown; `<char src position>` taken since script-fixes-22 | 91 |
+| `<layer accel=0>` | 2 | 2 | 2 | - | none: the PC's curve reader (`0x6577b0`, a jump table on accel+4) sends 0 where it sends no accel, to its default; marie reads both as 0 since pictures-2 | - |
+| `shake shakeloop`, `shake stop` | 2 each | 2 | 2 | - | a screen shake that should keep going: `0x55cfd0` ends the running shake at every `<shake>` (`0x55d021`) and returns there for `stop`; `shakeloop` calls `0x5605c0(amp, time, 1, 1)` without a wait, the fourth argument building a repeating chain (`0x56100f`: `delay` 0.75 T, `time` 0.25 T, `easeInSine`); `hshake` (`0x5605c0(amp, time, 0, 0)`) does not wait, marie the same since pictures-2. Unmeasured on a PC run | 13 |
+| `char pl=ro` | 1 | 1 | 1 | - | taken since pictures-2: the PC finds `pl` case-blind among 15 slots (`0x65e3f0`, names `0x7bd5f0`), `ro` at x 1200, off the page (`0x65e48f`); marie reads `lo` -400 and `ro` 1200 | 91 |
 | misspelt attributes (`acel`, `canter`, `oapcity`, `opacoty`, `opacty`, `scle`; `sound fadetime` read past since script-fixes-22) | 1-2 each | 1 each | all | - | none: the PC ignores them too | - |
 | message 250 | 495 | 495 | 478 | `a4` the label's own name; PC stores and looks it up (`0x6202e0`) | none on the spot; likely the scene record the Extra menu or a jump reads | 96 |
 | `out_debug` | 998 | 503 | 478 | - | none (debug output) | - |

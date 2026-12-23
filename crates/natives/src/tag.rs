@@ -88,12 +88,15 @@ pub fn first_number(value: &str) -> Option<f32> {
 }
 
 /// A `<char pl=…>` place as the page x the PC expands it to (`title-start` reference trace: `c` 400, `l` 200,
-/// `r` 600).
+/// `r` 600). The PC finds the name case-blind (`0x6a0a4c`) among its 15 slots (`0x7bd5f0`), whose x (`0x65e48f`) puts
+/// the outer pair `lo` and `ro` off the page at -400 and 1200.
 pub fn char_place(place: &str) -> Option<f32> {
-    match place {
-        "c" => Some(400.0),
+    match place.to_ascii_lowercase().as_str() {
+        "lo" => Some(-400.0),
         "l" => Some(200.0),
+        "c" => Some(400.0),
         "r" => Some(600.0),
+        "ro" => Some(1200.0),
         _ => None,
     }
 }
@@ -110,6 +113,14 @@ mod tests {
             )
         );
         assert_eq!(super::parse("<layerclear>"), ("layerclear", vec![]));
+    }
+
+    #[test]
+    fn places_the_outer_slots_off_the_page_and_reads_any_case() {
+        assert_eq!(super::char_place("lo"), Some(-400.0));
+        assert_eq!(super::char_place("ro"), Some(1200.0));
+        assert_eq!(super::char_place("C"), Some(400.0));
+        assert_eq!(super::char_place("lb"), None);
     }
 
     #[test]

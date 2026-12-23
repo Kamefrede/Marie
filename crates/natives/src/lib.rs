@@ -864,9 +864,10 @@ impl<'a> Natives<'a> {
         });
     }
 
-    /// The shake effect as `0x55cfd0` parses it: no effect when `amp` is 0 or `time` is not positive, otherwise the
-    /// shake and a `<wait time>` of its length (`0x55d249`), so the script blocks while it runs. The looping kinds
-    /// (`shakeloop`, `hshakeloop`) are counted, not taken.
+    /// The shake effect as `0x55cfd0` parses it: each tag first ends the running shake (`0x55d021`), `stop` with it;
+    /// no effect when `amp` is 0 or `time` is not positive, otherwise the shake, and for `shake` only a `<wait time>` of
+    /// its length (`0x55d249`), so the script blocks while it runs: `hshake` (`0x55d2fb`) does not wait. The looping
+    /// kinds (`shakeloop`, `hshakeloop`: `0x5605c0`'s fourth argument, a repeating chain) are counted, not taken.
     fn shake(&mut self, src: &str, sink: &mut impl Sink) -> Option<Wait> {
         let kind = src.split_once('?').map_or(src, |(kind, _)| kind);
         let vertical = match kind {
@@ -892,7 +893,7 @@ impl<'a> Natives<'a> {
             ms,
             vertical,
         });
-        Some(Wait::Time(ms))
+        vertical.then_some(Wait::Time(ms))
     }
 
     fn sound(&mut self, attrs: &[(&str, &str)], sink: &mut impl Sink) {
@@ -997,8 +998,9 @@ impl<'a> Natives<'a> {
         }
         let number = |key| tag::attr(attrs, key).and_then(|value| value.trim().parse().ok());
         let src = self.layer_source(attrs, sink);
+        // The PC's curve table (`0x6577b0`) sends `accel='0'` where it sends no accel: its default.
         let accel = match tag::attr(attrs, "accel").map(str::trim) {
-            None => 0,
+            None | Some("0") => 0,
             Some("-1") => -1,
             Some("1") => 1,
             Some(other) => {

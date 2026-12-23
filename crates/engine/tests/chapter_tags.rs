@@ -174,11 +174,11 @@ fn message_colour_shake_and_a_centred_camera_are_taken() {
 
 #[test]
 fn shake_holds_the_script_for_its_time_as_a_wait_does() {
-    let exec = exec(&["<shake src='hshake?amp=8&time=0.2'>", "<se src='after'>"]);
+    let exec = exec(&["<shake src='shake?amp=8&time=0.2'>", "<se src='after'>"]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     engine.step(&mut Quiet, &mut NoPictures).unwrap();
-    assert_eq!(engine.shake.map(|shake| shake.vertical), Some(false));
+    assert_eq!(engine.shake.map(|shake| shake.vertical), Some(true));
     let mut frames = 1;
     while engine.audio.is_empty() {
         engine.step(&mut Quiet, &mut NoPictures).unwrap();
@@ -187,6 +187,22 @@ fn shake_holds_the_script_for_its_time_as_a_wait_does() {
     }
 
     assert_eq!(frames, 7, "the same 200 ms as <wait time='0.2'>");
+    assert!(engine.natives.unknown.is_empty());
+}
+
+/// The PC's `hshake` branch (`0x55d2fb`) builds the shake and returns without the `<wait time>` `shake` runs.
+#[test]
+fn an_hshake_shakes_on_x_and_lets_the_script_go_on() {
+    let exec = exec(&["<shake src='hshake?amp=8&time=0.2'>", "<se src='after'>"]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+
+    engine.step(&mut Quiet, &mut NoPictures).unwrap();
+
+    assert_eq!(engine.shake.map(|shake| shake.vertical), Some(false));
+    assert!(
+        !engine.audio.is_empty(),
+        "the effect after it plays on the same frame"
+    );
     assert!(engine.natives.unknown.is_empty());
 }
 
