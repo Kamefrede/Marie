@@ -1,4 +1,7 @@
-# The screens marie does not have: Load, Save, Config, Extra, backlog, dialogs, skip and auto
+# The PC's screens and ours: Load, Save, Config, Extra, backlog, dialogs, skip and auto
+
+All of them are built now (rows 41, 42, 51, 54 and the Extra rows); a line below that says unread is about the exe's
+internals unless the gaps-3 report lists it as a gap.
 
 Survey screens-1 (rows 5, 41, 42, 51). It covers what each screen does on the PC, one design for all of them, and the build order.
 Facts come from `data4`'s `screen/**/*.svg`, `system/malie.ini` and the UTF-16 strings of `malie_fabula.exe`. Offsets marked
@@ -342,10 +345,10 @@ The auto wait's formula: "Auto's wait" (screens-12). The skip's per-page work: *
 ## Unread, in the order the build needs it
 
 1. Settled: the story's clock runs under a screen ("What moves under the menu").
-2. `FILELIST`'s slots per page and step; the slot files' names and the thumbnail's size and format.
-3. Which system sound each screen action plays.
-4. Messages 102, 103, 109, 210.
-5. The backlog's entries and the auto wait.
+2. Settled: `FILELIST`'s 6 slots a page, 48 slots (screens-8, files-5..20, row 51).
+3. Settled per screen by the runs that drew each (screens-6..15, dialog-10..22, backlog-1..14).
+4. Messages 102, 103, 109, 210: still unread in the exe; each screen's look and sounds were matched by runs instead.
+5. Settled: the backlog's entries (backlog-1..14) and the auto wait ("Auto's wait", screens-12).
 
 ## The PC with a screen open (screens-2, two Wine runs at clock 1)
 
