@@ -591,6 +591,51 @@ fn a_failed_load_leaves_the_game_as_it_was() {
     }
 }
 
+/// A load draws the story layers in the order the script made them, though a later `<layer>` moved the first and a
+/// character changed since: a move makes no layer.
+#[test]
+fn a_load_keeps_the_order_the_layers_were_made_in() {
+    let exec = script(&[
+        "<msgframe src='novel'>",
+        "<layer id='2' src='p' position='50,0'>",
+        "<char na='a' dr='d' ex='smile' pl='l' tm='0'>",
+        "<layer id='1' src='p' position='100,0'>",
+        "<layer id='2' position='150,0'>",
+        "<char na='a' dr='' ex='frown' pl='' tm='0'>",
+        "<layerwait>",
+    ]);
+    let places = |engine: &Engine<'_>| -> Vec<f32> {
+        engine
+            .scene
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.content {
+                Content::Picture(tiles) if tiles[0].texture == STORY => {
+                    Some(layer.offset[0].round())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    assert_eq!(places(&engine), [190.0, 130.0], "2 was made first");
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let bytes = save.to_bytes().unwrap();
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Fixed)
+        .unwrap();
+    for _ in 0..LOAD_FADE_FRAMES {
+        loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    assert_eq!(places(&loaded), [190.0, 130.0]);
+}
+
 /// `<layerclear id>` takes off only the story layer of that `id` and `parent`: the other layer and the character stay,
 /// a clear of a layer not shown (another id, or the right id under another parent) changes nothing and is counted, and
 /// a save after the clear loads the same screen.
@@ -635,7 +680,7 @@ fn a_layerclear_by_id_takes_off_that_layer_alone_and_a_load_keeps_it_off() {
         .count();
     assert_eq!(not_shown, 2, "id 9, and id 2 under parent cutin");
     // Layer 2 moved by position 200, 1.2 * 200 display pixels; the character stands at the left, 1.2 * (200 - 400).
-    let kept = [(STORY, 10.0 + 240.0), (TextureId(2), 10.0 - 240.0)];
+    let kept = [(TextureId(2), 10.0 - 240.0), (STORY, 10.0 + 240.0)];
     assert_eq!(pictures(&engine), kept);
 
     let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
