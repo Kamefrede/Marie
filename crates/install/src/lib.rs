@@ -313,8 +313,10 @@ pub fn check(
     })
 }
 
-/// How far a run is, for the caller to draw: items finished of `total`, and the time left at the pace so far (`None`
-/// before the first item finishes).
+/// How far a run is, for the caller to draw: items finished of `total`, and the time left.
+///
+/// The time left follows the pace of the items worked on so far, not those skipped as already written (`None` before
+/// the first worked item finishes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
     pub done: usize,
@@ -323,16 +325,15 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// `done` of `total` items, `elapsed` since the first began.
+    /// `done` of `total` items, of which `worked` were worked on rather than skipped, `elapsed` since the first began.
     #[must_use]
-    pub fn at(done: usize, total: usize, elapsed: Duration) -> Self {
-        let left = u32::try_from(done)
+    pub fn at(done: usize, worked: usize, total: usize, elapsed: Duration) -> Self {
+        let left = u32::try_from(worked)
             .ok()
-            .filter(|&done| done > 0)
-            .and_then(|done| {
-                let remaining =
-                    u32::try_from(total.saturating_sub(usize::try_from(done).ok()?)).ok()?;
-                Some(elapsed / done * remaining)
+            .filter(|&worked| worked > 0)
+            .and_then(|worked| {
+                let remaining = u32::try_from(total.saturating_sub(done)).ok()?;
+                Some(elapsed / worked * remaining)
             });
         Self { done, total, left }
     }
@@ -348,6 +349,7 @@ fn for_each_job(
 ) -> Summary {
     let started = Instant::now();
     let finished = AtomicUsize::new(0);
+    let worked = AtomicUsize::new(0);
     let next = AtomicUsize::new(0);
     let summary = Mutex::new(Summary::default());
     std::thread::scope(|scope| {
@@ -355,6 +357,9 @@ fn for_each_job(
             scope.spawn(|| {
                 while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let result = work(job);
+                    if !matches!(result, Ok(None)) {
+                        worked.fetch_add(1, Ordering::Relaxed);
+                    }
                     let mut summary = summary
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -370,7 +375,8 @@ fn for_each_job(
                     }
                     drop(summary);
                     let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
-                    progress(Progress::at(done, jobs.len(), started.elapsed()));
+                    let worked = worked.load(Ordering::Relaxed);
+                    progress(Progress::at(done, worked, jobs.len(), started.elapsed()));
                 }
             });
         }
@@ -537,15 +543,48 @@ mod tests {
     fn time_left_follows_the_pace_so_far() {
         use std::time::Duration;
         let at = super::Progress::at;
-        assert_eq!(at(0, 10, Duration::from_secs(5)).left, None);
+        assert_eq!(at(0, 0, 10, Duration::from_secs(5)).left, None);
         assert_eq!(
-            at(2, 10, Duration::from_secs(4)).left,
+            at(2, 2, 10, Duration::from_secs(4)).left,
             Some(Duration::from_secs(16))
         );
         assert_eq!(
-            at(10, 10, Duration::from_secs(9)).left,
+            at(10, 10, 10, Duration::from_secs(9)).left,
             Some(Duration::ZERO)
         );
+    }
+
+    /// A resumed run skips the packs already written in no time: the pace counts only the packs it converts.
+    #[test]
+    fn a_resumed_runs_time_left_counts_only_work_done_now() {
+        use std::time::Duration;
+        let at = super::Progress::at;
+        assert_eq!(at(5, 0, 10, Duration::from_millis(1)).left, None);
+        assert_eq!(
+            at(7, 2, 10, Duration::from_secs(4)).left,
+            Some(Duration::from_secs(6))
+        );
+    }
+
+    /// Through the job runner: skipped jobs give no pace, so a resumed run shows no time left until it converts one.
+    #[test]
+    fn skipped_jobs_set_no_pace() {
+        let jobs: Vec<super::Job> = (0..4)
+            .map(|n| super::Job {
+                dzi: format!("{n}.dzi"),
+                level: 0,
+                blur: None,
+            })
+            .collect();
+        let seen = std::sync::Mutex::new(Vec::new());
+        let summary = super::for_each_job(
+            &jobs,
+            1,
+            |progress| seen.lock().unwrap().push(progress.left.is_some()),
+            |job| Ok((!job.dzi.starts_with(['0', '1'])).then_some(1)),
+        );
+        assert_eq!((summary.skipped, summary.done), (2, 2));
+        assert_eq!(seen.into_inner().unwrap(), [false, false, true, true]);
     }
 
     #[test]

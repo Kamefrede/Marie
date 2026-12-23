@@ -169,7 +169,12 @@ pub fn movies(
     let (mut converted, mut skipped, mut bytes) = (0, 0, 0);
     let mut short = Vec::new();
     for (done, path) in paths.iter().enumerate() {
-        progress(crate::Progress::at(done, paths.len(), started.elapsed()));
+        progress(crate::Progress::at(
+            done,
+            converted,
+            paths.len(),
+            started.elapsed(),
+        ));
         let mp4 = out.join(path).with_extension("mp4");
         let frames_path = out.join(path).with_extension("frames");
         let ogg = out.join(path).with_extension("ogg");
@@ -220,6 +225,7 @@ pub fn movies(
     }
     progress(crate::Progress::at(
         paths.len(),
+        converted,
         paths.len(),
         started.elapsed(),
     ));
