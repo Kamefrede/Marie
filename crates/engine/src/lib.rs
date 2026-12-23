@@ -4237,6 +4237,9 @@ impl<'a> Engine<'a> {
         self.run.system_due = true;
         // Assumed: the title's reset leaves auto off.
         self.auto.on = false;
+        // The PC's message 1000 switches the skip off (`0x61e3c0` -> `0x61ffc0(0)`), a jump to the next choice with it.
+        self.skip.on = false;
+        self.skip.reach = Reach::Unread;
         self.natives.result = return_to_title(&mut self.vm, self.exec)?;
         self.natives.restore(natives::State {
             track: 0,

@@ -2473,3 +2473,22 @@ fn a_scenario_end_starts_the_titles_track_after_the_wipe_the_hold_and_the_openin
         "the title's track starts {after} us after the end"
     );
 }
+
+/// A scenario's end switches the skip off, as the PC's does (`0x61e3c0` -> `0x61ffc0(0)`): the next New Game does not
+/// run through the text read before.
+#[test]
+fn a_scenario_end_switches_the_skip_off() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    while engine.frame < SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.skip.on = true;
+    engine.audio.clear();
+    let ended = |engine: &Engine<'_>| engine.audio.contains(&Audio::MusicStop { fade: 0.5 });
+    while !ended(&engine) {
+        assert!(engine.frame < 2 * SCENARIO_FRAME, "the scenario ends");
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    assert!(!engine.skip.on);
+}
