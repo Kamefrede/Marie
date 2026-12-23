@@ -52,6 +52,24 @@ struct EffectClock {
     sounding: bool,
     /// The clock readings when the last effect set one aside.
     aside: Option<(u64, u64)>,
+    /// While a track plays: the loose reading at which its volume stops moving.
+    track_steady_at: Option<u64>,
+    /// The loose reading when the last track start set a steady one aside.
+    track_aside: Option<u64>,
+    /// The playing track's source.
+    track_src: Option<String>,
+}
+
+/// A `<sound>` start over a playing track, as the PC takes it (`0x6277d0` fades a steady old track over 300 ms).
+#[derive(Debug, PartialEq, Eq)]
+enum TrackStart {
+    /// The old track plays at a steady volume.
+    OverSteady,
+    /// The source is the playing track's own: the PC stops its buffer at once and plays it again from the start
+    /// (main-2 run `track`, `ka_9_ka_9c`: no volume steps between the stop and the play).
+    Restart,
+    /// The old track still fades in, out or to a new volume, or is a set-aside track's 300 ms fade.
+    OverFading { third: bool },
 }
 
 impl EffectClock {
@@ -92,6 +110,51 @@ impl EffectClock {
             _ => None,
         }
     }
+
+    /// Takes one music command. The loose clock counts transitions as 0 ms, so a track counts as steady late: the
+    /// `OverSteady` count is a lower bound.
+    fn track(&mut self, command: &natives::Command) -> Option<TrackStart> {
+        let fade_ms = |fade: f32| {
+            let millis =
+                std::time::Duration::try_from_secs_f32(fade).map_or(0, |fade| fade.as_millis());
+            u64::try_from(millis).unwrap_or(u64::MAX)
+        };
+        match command {
+            natives::Command::Sound {
+                src: Some(src),
+                fade,
+                ..
+            } => {
+                let before = self.track_src.replace(src.clone());
+                let playing = self.track_steady_at.replace(self.loose + fade_ms(*fade))?;
+                if before.as_ref() == Some(src) {
+                    return Some(TrackStart::Restart);
+                }
+                let third = self
+                    .track_aside
+                    .is_some_and(|aside| self.loose - aside < EFFECT_CUT_MS);
+                if self.loose < playing || third {
+                    return Some(TrackStart::OverFading { third });
+                }
+                self.track_aside = Some(self.loose);
+                Some(TrackStart::OverSteady)
+            }
+            natives::Command::Sound {
+                src: None, fade, ..
+            } => {
+                if let Some(steady_at) = &mut self.track_steady_at {
+                    *steady_at = self.loose + fade_ms(*fade);
+                }
+                None
+            }
+            natives::Command::MusicStop { .. } => {
+                self.track_steady_at = None;
+                self.track_src = None;
+                None
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -106,6 +169,9 @@ struct Tally {
     asked: crate::script_assets::Asked,
     /// Label -> effects that crowd a fading effect, `[loose, strict]` (see [`EffectClock`]).
     crowded: BTreeMap<String, [u64; 2]>,
+    /// Label -> track starts `[over a steady track, over a fading one, inside a set-aside track's 300 ms, a restart of the
+    /// playing track]`.
+    tracks: BTreeMap<String, [u64; 4]>,
     /// Effects set aside, and the shortest loose time between two set-asides.
     asides: u64,
     closest: Option<u64>,
@@ -136,6 +202,18 @@ const RARE: [&str; 8] = [
 const EARLY_WAITS: u32 = 60;
 
 impl Tally {
+    fn track(&mut self, start: &TrackStart) {
+        let counts = self.tracks.entry(self.label.clone()).or_default();
+        match *start {
+            TrackStart::OverSteady => counts[0] += 1,
+            TrackStart::Restart => counts[3] += 1,
+            TrackStart::OverFading { third } => {
+                counts[1] += 1;
+                counts[2] += u64::from(third);
+            }
+        }
+    }
+
     fn key_wait(&mut self) {
         self.waits += 1;
         if let Some(block) = &mut self.block {
@@ -297,16 +375,15 @@ fn step(
             });
         }
         natives.standing.take(&command);
+        if let Some(start) = clock.track(&command) {
+            tally.track(&start);
+        }
         let Some(since) = clock.take(&command) else {
             continue;
         };
         tally.asides += 1;
         if since[0] < BREAK_MS {
-            tally.closest = Some(
-                tally
-                    .closest
-                    .map_or(since[0], |closest| closest.min(since[0])),
-            );
+            tally.closest = Some(tally.closest.unwrap_or(u64::MAX).min(since[0]));
         }
         let crowds = since.map(|ms| u64::from(ms < EFFECT_CUT_MS));
         if crowds.contains(&1) {
@@ -805,6 +882,25 @@ fn render(
             labels.join(",")
         );
     }
+    for (walk, tally) in [("all starts", all), ("play walk", play)] {
+        let over: Vec<String> = tally
+            .tracks
+            .iter()
+            .filter(|(_, counts)| counts[0] > 0)
+            .map(|(label, counts)| format!("{label} {}", counts[0]))
+            .collect();
+        let sum = |at: usize| -> u64 { tally.tracks.values().map(|counts| counts[at]).sum() };
+        let _ = writeln!(
+            text,
+            "track starts ({walk}): over a steady track {} in {} labels, over a fading one {}, inside a set-aside track's 300 ms {}, a restart of the playing track {}; steady by label: {}",
+            sum(0),
+            over.len(),
+            sum(1),
+            sum(2),
+            sum(3),
+            over.join(",")
+        );
+    }
     for (gap, by_label) in &play.gaps {
         if !all.gaps.contains_key(gap) {
             let calls: u64 = by_label.values().sum();
@@ -824,7 +920,7 @@ fn render(
 mod tests {
     use natives::{Command, Wait};
 
-    use super::{BREAK_MS, EffectClock};
+    use super::{BREAK_MS, EffectClock, TrackStart};
 
     fn effect(cut_ms: u32) -> Command {
         Command::Se {
@@ -834,6 +930,58 @@ mod tests {
             cut_ms,
             rise_ms: 0,
         }
+    }
+
+    fn track(src: Option<&str>, fade: f32) -> Command {
+        Command::Sound {
+            src: src.map(str::to_owned),
+            volume: None,
+            fade,
+        }
+    }
+
+    #[test]
+    fn a_track_start_over_a_steady_one_is_told_from_one_over_a_fading_one() {
+        let mut clock = EffectClock::default();
+        assert_eq!(
+            clock.track(&track(Some("01"), 1.0)),
+            None,
+            "nothing plays yet"
+        );
+        assert_eq!(
+            clock.track(&track(Some("02"), 0.0)),
+            Some(TrackStart::OverFading { third: false }),
+            "the first still fades in"
+        );
+        clock.wait(&Wait::Time(100));
+        assert_eq!(
+            clock.track(&track(Some("03"), 0.0)),
+            Some(TrackStart::OverSteady)
+        );
+        clock.wait(&Wait::Time(100));
+        assert_eq!(
+            clock.track(&track(Some("04"), 0.0)),
+            Some(TrackStart::OverFading { third: true }),
+            "inside the set-aside track's 300 ms"
+        );
+        clock.wait(&Wait::Time(300));
+        assert_eq!(
+            clock.track(&track(Some("04"), 0.0)),
+            Some(TrackStart::Restart),
+            "the playing track's own source"
+        );
+        clock.wait(&Wait::Time(300));
+        assert_eq!(clock.track(&track(None, 0.5)), None, "a volume change");
+        assert_eq!(
+            clock.track(&track(Some("05"), 0.0)),
+            Some(TrackStart::OverFading { third: false })
+        );
+        assert_eq!(clock.track(&Command::MusicStop { fade: 1.0 }), None);
+        assert_eq!(
+            clock.track(&track(Some("06"), 0.0)),
+            None,
+            "the stop left nothing playing"
+        );
     }
 
     #[test]
