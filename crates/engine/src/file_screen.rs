@@ -419,8 +419,8 @@ impl FileScreen {
             }
             // The other mode's tab shows that mode on the next frame, without a slide, a sound, a mask or a new dialog,
             // on the page shown (files-15 run 1, 51982 ms: Load's page 2 to Save's), or on page 1 from a page the mode
-            // lacks (files-12 run 2, 35315 ms: Load's quick page). Over the title the PC's Save tab is unread: ours
-            // takes no click there.
+            // lacks (files-12 run 2, 35315 ms: Load's quick page). Over the title the PC's Save tab takes no click,
+            // with Save's slot 1 filled too: no log, no sound, and the next slot click loads (leftovers-30 r4 run b).
             Target::Tab(mode) if mode == self.mode || (mode == Mode::Save && !self.can_save) => {
                 return (None, None);
             }
