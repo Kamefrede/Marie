@@ -885,6 +885,10 @@ const RESTORE_MS: u32 = 1_000;
 
 /// The menu's Title prompt: `translation.csv` row 12 (screens-11, matched by length).
 const TITLE_PROMPT: u64 = 0x6ae4_28f9_9475_eedc;
+/// The menu's Title prompt inside a scene's replay: row 13, the second message of `0x7bd2d8` (the first is row 12),
+/// which the confirm `0x61f4bd` picks while `0x6486f0` says a scene replays (vita-checks-5: both keys hashed from the
+/// exe's literals).
+const REPLAY_TITLE_PROMPT: u64 = 0x43ed_93b1_3623_cdd7;
 
 /// The screen's fade to black after End's yes (screens-6 run 1: `begin fade out 500` 519 ms after `App_EndModal 6`, the
 /// box's 500 ms close and a frame, then `App_EndModal 0` 495 ms on).
@@ -3039,7 +3043,12 @@ impl<'a> Engine<'a> {
         match command {
             None => {}
             Some(menu::Command::Title) => {
-                let prompt = self.prompt(TITLE_PROMPT);
+                let key = if self.replaying.is_some() {
+                    REPLAY_TITLE_PROMPT
+                } else {
+                    TITLE_PROMPT
+                };
+                let prompt = self.prompt(key);
                 self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::Title;
             }

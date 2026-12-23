@@ -582,6 +582,34 @@ fn a_replay_refuses_save_load_and_the_quick_ones() {
     }
 }
 
+/// The menu's Title asks with translation row 12, and inside a scene's replay with row 13, the second message of
+/// the PC's `0x7bd2d8`. The test's table is empty, so each key shows as the row it misses.
+#[test]
+fn title_in_a_replay_asks_with_the_replays_prompt() {
+    let exec = exec();
+    for (replaying, key) in [
+        (None, "0x6ae428f99475eedc"),
+        (Some(0), "0x43ed93b13623cdd7"),
+    ] {
+        let mut engine = at_page_wait(&exec);
+        engine.replaying = replaying;
+        input(&mut engine, Input::Menu);
+        steps(&mut engine, 1);
+        input(&mut engine, Input::Tap { x: 800.0, y: 30.0 });
+        steps(&mut engine, CLOSE_FRAMES);
+        assert!(engine.yes_no.is_some(), "{replaying:?}: Title asks");
+        assert!(
+            engine
+                .run
+                .missing
+                .iter()
+                .any(|(_, error)| error.ends_with(key)),
+            "{replaying:?}: {:?}",
+            engine.run.missing
+        );
+    }
+}
+
 /// The screen's 0.5 s mask sweep, in 30 fps frames, to the PC step after the one that draws its end: input waits for it.
 const MASK_FRAMES: u64 = 17;
 
