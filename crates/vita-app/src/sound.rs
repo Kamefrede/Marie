@@ -388,12 +388,29 @@ impl Decoder {
                 return self.play_preview(&path);
             }
         };
-        let set_aside = match channel {
-            Channel::Bgm => path
-                .as_deref()
-                .is_some_and(|path| self.feeder.set_music_aside(path)),
-            Channel::Voice if path.is_some() => self.feeder.set_voice_aside(voice_volumes),
-            Channel::Voice => {
+        self.make_way(channel, path.as_deref(), voice_volumes);
+        match volume {
+            Some(volume) if rises => self.feeder.rise(channel, volume, fade),
+            Some(volume) => self.feeder.fade(channel, volume, fade),
+            None => {}
+        }
+        let Some(path) = path else {
+            return Ok(());
+        };
+        self.open(channel, &path, looping)
+    }
+
+    /// Sets aside what `channel` plays when `path` starts over it, and hands a voice's own volumes to the mixer.
+    fn make_way(
+        &mut self,
+        channel: Channel,
+        path: Option<&str>,
+        voice_volumes: Option<audio::Volumes>,
+    ) {
+        let set_aside = match (channel, path) {
+            (Channel::Bgm, Some(track)) => self.feeder.set_music_aside(track),
+            (Channel::Voice, Some(_)) => self.feeder.set_voice_aside(voice_volumes),
+            (Channel::Voice, None) => {
                 if let Some(volumes) = voice_volumes {
                     self.feeder.set_volumes(volumes);
                 }
@@ -404,15 +421,6 @@ impl Decoder {
         if set_aside {
             self.swap_streams(channel);
         }
-        match volume {
-            Some(volume) if rises => self.feeder.rise(channel, volume, fade),
-            Some(volume) => self.feeder.fade(channel, volume, fade),
-            None => {}
-        }
-        let Some(path) = path else {
-            return Ok(());
-        };
-        self.open(channel, &path, looping)
     }
 
     fn one_shot(&mut self, clip: usize) -> Result<(), String> {
