@@ -152,8 +152,10 @@ pub fn split_query(name: &str) -> (&str, Option<&str>) {
 
 /// `text` with each `{$name}` replaced by the value `query` (`name=value` pairs joined by `&`) gives `name`.
 ///
-/// The binding is **assumed** from the template pictures' shapes (`{$id}`, `{$color}`, ...); the PC's picture lookup was
-/// not read. A placeholder the query does not name stays as written.
+/// The PC reads a picture path through its template layer: `0x669bd0` splits at `?`, `0x669dd0` sets each pair's
+/// variable to the value as written, and the reader at `0x6694ac` writes `{$name}` as that variable. A name the query
+/// lacks logs an undefined-variable line and writes nothing (`0x6676f0`); ours leaves it as written. No `?` picture in
+/// the script lacks a name its template uses (leftovers-37).
 #[must_use]
 pub fn bind(text: &str, query: &str) -> String {
     query
