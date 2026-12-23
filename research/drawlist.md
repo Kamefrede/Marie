@@ -282,6 +282,11 @@ The anchors are script calls, dialog calls, sweep starts, window fades and the `
 tag pairs by all its attributes, so the PC's `<layer>` tags a `<char>` or `<cg>` makes pair with nothing. Each tag's tween
 keeps its time since its own tag: the PC's decode hold on a `<layer>` (151 ms in re_9_9_f) and its late end of a `<wait>`
 (4 ms before r_6_6_i's `<shake>`) are machine time, not behaviour (layer-camera-11).
+The title's open is the same: the PC's two `main@title` calls of one step fall 3 ms apart and its center1 sweep starts
+at the second (`mask_tick` `start`), where marie's are both at 0, so marie's sweep reads 1-2 of 510 ahead on all 62
+frames and the PC's last sweep frame (1,008 ms) falls after marie's end; marie's records between two of its 30 fps
+frames keep the earlier frame's script state, so the record at 7,023.7 ms shows the title before `showTitle`
+(7,016.7), which marie's next frame (7,033.3) draws (moving-12 r71, one fresh clock-1 PC run).
 Sweep starts and window fades pair by time, not by name: each PC one takes marie's of its kind between the same two
 call anchors, the one nearest the time the anchor before gives it, in order. The PC logs a 0 ms `<cg>`'s sweep before
 the calls of its frame timed after the tick, marie after them, and the name match paired the masked change after it
