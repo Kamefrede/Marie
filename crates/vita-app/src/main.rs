@@ -2552,11 +2552,8 @@ mod vita {
             })
         }
 
-        /// The inputs before frame `frame`'s step. The pad follows research/controls.md's map: Cross confirms and
-        /// advances, Circle cancels (the two swap where the system confirms on Circle), Up and Left move the focus or
-        /// choice cursor back, Down and Right forward, and a held D-pad button repeats as the PC's pad poller does. A
-        /// finger on the front panel hovers, so the button under it lights, and lifting it taps where it last was.
-        fn inputs(&mut self, frame: u64) -> Vec<Input> {
+        /// The scripted inputs of frame `frame`: its `inputs.txt` lines, and a skip when the script presses R.
+        fn scripted(&mut self, frame: u64) -> Vec<Input> {
             let mut inputs: Vec<Input> = self
                 .script
                 .iter()
@@ -2571,6 +2568,15 @@ mod vita {
                 inputs.push(Input::Skip);
                 inputs.push(Input::PageNext);
             }
+            inputs
+        }
+
+        /// The inputs before frame `frame`'s step. The pad follows research/controls.md's map: Cross confirms and
+        /// advances, Circle cancels (the two swap where the system confirms on Circle), Up and Left move the focus or
+        /// choice cursor back, Down and Right forward, and a held D-pad button repeats as the PC's pad poller does. A
+        /// finger on the front panel hovers, so the button under it lights, and lifting it taps where it last was.
+        fn inputs(&mut self, frame: u64) -> Vec<Input> {
+            let mut inputs = self.scripted(frame);
             let Some(controls) = &self.controls else {
                 return inputs;
             };
