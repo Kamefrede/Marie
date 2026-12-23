@@ -44,8 +44,14 @@ const SAVE_FRAMES: usize = 30;
 /// Frames the load's own fade-in takes before the lists are compared: the window fades in and the page shows whole
 /// after a load (`Engine::load`), which the unbroken run does not do.
 const SAVE_SETTLE: usize = 60;
-/// Frames the save check waits for the first page wait.
-const SAVE_WAIT_FRAMES: u64 = 6_000;
+/// Frames one save-check walk may take.
+const SAVE_RUN_FRAMES: u64 = 30_000;
+/// Frames a save-check walk holds at each stop: the load's settle and the compared frames.
+const SAVE_HOLD: usize = SAVE_SETTLE + SAVE_FRAMES;
+/// The save check saves at every this many stops.
+const SAVE_EVERY: usize = 10;
+/// Stops after a load at which the save check compares what a save holds.
+const SAVE_PAGES: usize = 10;
 /// The end of the engine's error for a character whose dress no command has set yet.
 const NO_DRESS: &str = ": no dress yet";
 /// The Vita's picture budget.
@@ -507,78 +513,266 @@ fn check_save(exec: &Exec, archives: &Archives, label: &str) -> Option<String> {
     }
 }
 
-fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<String>, String> {
-    let mut log = Log {
-        target: label.to_owned(),
-        ..Log::default()
-    };
-    let mut engine = start(exec, archives, label, false)?;
-    let mut pictures = Measure::new(archives);
-    let mut store = saves::slot::Memory::default();
-    let save = loop {
-        if engine.frame >= SAVE_WAIT_FRAMES || engine.end.is_some() || log.crossed.is_some() {
-            return Ok(Some("no page wait".to_owned()));
-        }
-        if log.entered
-            && engine.choice().is_none()
-            && let Ok(save) = engine.save()
+/// Where a run rests: a page wait or a choice, seen through what a save there holds.
+struct Rest {
+    memory: Vec<u8>,
+    log: Vec<saves::LogEntry>,
+    sound: Vec<natives::Command>,
+}
+
+impl Rest {
+    /// The script memory without the globals (class 3): the PC's load keeps the session's, and the sweep's loading
+    /// engine never ran the boot that sets them.
+    fn of(save: &saves::Save, exec: &Exec) -> Self {
+        const GLOBAL: u32 = 3;
+        let mut memory = save.vm.memory.clone();
+        for global in exec
+            .variables
+            .iter()
+            .filter(|variable| variable.class == GLOBAL)
         {
-            break save;
+            if let Some(bytes) =
+                memory.get_mut(global.address as usize..(global.address + global.size) as usize)
+            {
+                bytes.fill(0);
+            }
         }
-        if let Some(&first) = engine.choice().and_then(<[u32]>::first) {
-            engine.answer(first, &mut log)?;
+        Self {
+            memory,
+            log: save.log.clone(),
+            sound: save
+                .scene
+                .iter()
+                .map(|(command, _)| command)
+                .filter(|command| {
+                    matches!(
+                        command,
+                        natives::Command::Sound { .. } | natives::Command::Se { .. }
+                    )
+                })
+                .cloned()
+                .collect(),
         }
-        engine.step(&mut log, &mut pictures)?;
-        engine.file_io(&mut store, &mut pictures)?;
+    }
+
+    /// The first part that differs, the screen's worst first.
+    fn differs(&self, other: &Self) -> Option<&'static str> {
+        if self.memory != other.memory {
+            return Some("script memory");
+        }
+        if self.log != other.log {
+            return Some("backlog");
+        }
+        (self.sound != other.sound).then_some("standing sound")
+    }
+}
+
+/// One engine walking a label without the skip: at each stop it holds [`SAVE_HOLD`] frames, then turns the page or
+/// takes a choice's first option.
+struct Walk<'a> {
+    engine: Engine<'a>,
+    pictures: Measure<'a>,
+    log: Log,
+    held: usize,
+    at_stop: bool,
+    stops: usize,
+}
+
+/// What one frame of a [`Walk`] met.
+enum Step {
+    /// A stop reached for the first time, with the save there.
+    Stop(Box<saves::Save>),
+    Moving,
+    Over,
+}
+
+impl Walk<'_> {
+    fn step(&mut self, store: &mut saves::slot::Memory) -> Result<(Step, DrawList), String> {
+        let engine = &mut self.engine;
+        if engine.end.is_some() || self.log.crossed.is_some() || engine.frame >= SAVE_RUN_FRAMES {
+            return Ok((Step::Over, DrawList::default()));
+        }
+        let mut met = Step::Moving;
+        let stopped = self.log.entered && (engine.choice().is_some() || engine.save().is_ok());
+        if stopped && !self.at_stop {
+            self.stops += 1;
+            self.held = 0;
+            met = Step::Stop(Box::new(engine.save()?));
+        }
+        // A load rests at its stop through the window's fade, when the engine refuses a save.
+        self.at_stop = stopped || (self.at_stop && self.held < SAVE_HOLD);
+        if self.at_stop {
+            self.held += 1;
+            if self.held == SAVE_HOLD {
+                match engine.choice().and_then(<[u32]>::first) {
+                    Some(&first) => engine.answer(first, &mut self.log)?,
+                    None => engine.input(engine::Input::Confirm, &mut self.log)?,
+                }
+            }
+        }
+        let list = engine.step(&mut self.log, &mut self.pictures)?;
+        engine.file_io(store, &mut self.pictures)?;
         engine.audio.clear();
         engine.pages.clear();
+        Ok((met, list))
+    }
+}
+
+/// A load at one stop of the unbroken walk, walked on beside it.
+struct Check<'a> {
+    stop: usize,
+    walk: Walk<'a>,
+    expected: Vec<DrawList>,
+    frame: usize,
+    rests: Vec<Rest>,
+}
+
+/// The save check: at every [`SAVE_EVERY`]th stop and at every choice, save, read the bytes back into a fresh engine
+/// and walk both on: their draw lists over [`SAVE_FRAMES`] after the load's settle, then what a save holds at each of
+/// the next [`SAVE_PAGES`] stops. `None` when all agree, else the first difference.
+fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<String>, String> {
+    let mut store = saves::slot::Memory::default();
+    let mut unbroken = Walk {
+        engine: start(exec, archives, label, false)?,
+        pictures: Measure::new(archives),
+        log: Log {
+            target: label.to_owned(),
+            ..Log::default()
+        },
+        held: 0,
+        at_stop: false,
+        stops: 0,
     };
-    let at = engine.frame;
-    if std::env::var("SWEEP_DEBUG").as_deref() == Ok(label) {
-        for (command, _) in &save.scene {
-            if matches!(
-                command,
-                natives::Command::Layer { .. }
-                    | natives::Command::Cg { .. }
-                    | natives::Command::Camera { .. }
-                    | natives::Command::MessageFrame { .. }
-            ) {
-                eprintln!("scene {command:?}");
+    let mut rests = Vec::new();
+    let mut checks: Vec<Check<'_>> = Vec::new();
+    let mut differs: Option<String> = None;
+    loop {
+        let (met, list) = unbroken.step(&mut store)?;
+        if matches!(met, Step::Over) {
+            break;
+        }
+        for check in &mut checks {
+            if check.expected.len() < SAVE_HOLD {
+                check.expected.push(list.clone());
+            }
+        }
+        if let Step::Stop(save) = met {
+            rests.push(Rest::of(&save, exec));
+            let at_choice = unbroken.engine.choice().is_some();
+            if (unbroken.stops - 1).is_multiple_of(SAVE_EVERY) || at_choice {
+                let bytes = save.to_bytes()?;
+                let mut walk = Walk {
+                    engine: start(exec, archives, label, false)?,
+                    pictures: Measure::new(archives),
+                    log: Log {
+                        target: label.to_owned(),
+                        entered: true,
+                        ..Log::default()
+                    },
+                    held: 0,
+                    at_stop: true,
+                    stops: 1,
+                };
+                walk.engine
+                    .load(saves::Save::from_bytes(&bytes)?, &mut walk.pictures)?;
+                checks.push(Check {
+                    stop: unbroken.stops,
+                    walk,
+                    expected: vec![list],
+                    frame: 0,
+                    rests: Vec::new(),
+                });
+            }
+        }
+        for check in &mut checks {
+            if check.rests.len() >= SAVE_PAGES
+                || check.expected.len() < SAVE_HOLD && check.frame >= check.expected.len()
+            {
+                continue;
+            }
+            let (met, list) = check.walk.step(&mut store)?;
+            if check.frame >= SAVE_SETTLE
+                && let Some(expected) = check.expected.get(check.frame)
+                && check.frame < SAVE_HOLD
+                && list != *expected
+                && differs.is_none()
+            {
+                differs = Some(format!(
+                    "draw list: stop {} frame {}, {} quads loaded, {} unbroken",
+                    check.stop,
+                    check.frame,
+                    quads(&list),
+                    quads(expected)
+                ));
+            }
+            check.frame += 1;
+            if let Step::Stop(save) = met {
+                check.rests.push(Rest::of(&save, exec));
             }
         }
     }
-    let bytes = save.to_bytes()?;
-    let mut unbroken = Vec::with_capacity(SAVE_SETTLE + SAVE_FRAMES);
-    for _ in 0..SAVE_SETTLE + SAVE_FRAMES {
-        unbroken.push(engine.step(&mut log, &mut pictures)?);
-        engine.audio.clear();
-        engine.pages.clear();
+    if differs.is_none() {
+        differs = rests_differ(exec, label, &checks, &rests);
     }
-    let mut loaded = start(exec, archives, label, false)?;
-    let mut pictures = Measure::new(archives);
-    loaded.load(saves::Save::from_bytes(&bytes)?, &mut pictures)?;
-    let mut quiet = Log::default();
-    let mut differs = None;
-    for (index, expected) in unbroken.iter().enumerate() {
-        let list = loaded.step(&mut quiet, &mut pictures)?;
-        loaded.audio.clear();
-        loaded.pages.clear();
-        if list != *expected {
-            if index >= SAVE_SETTLE && std::env::var("SWEEP_DEBUG").as_deref() == Ok(label) {
-                eprintln!("{label} frame {at} + {index}\nloaded {list:?}\nunbroken {expected:?}");
+    if rests.is_empty() {
+        return Ok(Some("no page wait".to_owned()));
+    }
+    Ok(differs)
+}
+
+/// The first stop after a load at which what a save holds differs from the unbroken walk's.
+fn rests_differ(exec: &Exec, label: &str, checks: &[Check<'_>], rests: &[Rest]) -> Option<String> {
+    for check in checks {
+        for (index, rest) in check.rests.iter().enumerate() {
+            let Some(expected) = rests.get(check.stop + index) else {
+                break;
+            };
+            if let Some(part) = rest.differs(expected) {
+                if std::env::var("SWEEP_DEBUG").as_deref() == Ok(label) {
+                    let bytes: Vec<String> = (0..rest.memory.len().min(expected.memory.len()))
+                        .filter(|&at| rest.memory[at] != expected.memory[at])
+                        .map(|at| {
+                            let name = exec.variables.iter().find(|variable| {
+                                (variable.address as usize
+                                    ..(variable.address + variable.size) as usize)
+                                    .contains(&at)
+                            });
+                            format!(
+                                "{at} {:?} {}->{}",
+                                name.map(|variable| (&variable.name, variable.class)),
+                                expected.memory[at],
+                                rest.memory[at]
+                            )
+                        })
+                        .collect();
+                    eprintln!(
+                        "{label} stop {} + {}: memory bytes {bytes:?}, log {} {} first differing {:?}, sound {:?} {:?}",
+                        check.stop,
+                        index + 1,
+                        rest.log.len(),
+                        expected.log.len(),
+                        rest.log
+                            .iter()
+                            .zip(&expected.log)
+                            .position(|(a, b)| a != b)
+                            .map(|at| (
+                                at,
+                                rest.log[at].messages.len(),
+                                expected.log[at].messages.len(),
+                                rest.log[at].voices.len(),
+                                expected.log[at].voices.len(),
+                                rest.log[at].speaker.is_some(),
+                                expected.log[at].speaker.is_some()
+                            )),
+                        rest.sound,
+                        expected.sound
+                    );
+                }
+                return Some(format!("{part}: stop {} + {}", check.stop, index + 1));
             }
-            differs = Some((index, quads(&list), quads(expected)));
         }
     }
-    let Some((index, loaded_quads, unbroken_quads)) = differs else {
-        return Ok(None);
-    };
-    if index < SAVE_SETTLE {
-        return Ok(None);
-    }
-    Ok(Some(format!(
-        "frame {at} + {index}: {loaded_quads} quads loaded, {unbroken_quads} unbroken"
-    )))
+    None
 }
 
 /// Every run of one label: its first-pick run, then one run per other enabled option of each choice met.
