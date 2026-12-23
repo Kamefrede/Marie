@@ -64,6 +64,8 @@ const SCREEN: [u32; 2] = [1280, 720];
 pub struct Measure<'a> {
     archives: &'a Archives,
     bytes: HashMap<TextureId, usize>,
+    /// Each picture texture's archive path, for `--pages`.
+    pub names: HashMap<TextureId, String>,
 }
 
 impl<'a> Measure<'a> {
@@ -71,6 +73,7 @@ impl<'a> Measure<'a> {
         Self {
             archives,
             bytes: HashMap::new(),
+            names: HashMap::new(),
         }
     }
 
@@ -79,6 +82,9 @@ impl<'a> Measure<'a> {
         let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
         let bytes = usize::try_from(texels * 4).unwrap_or(usize::MAX);
         self.bytes.insert(id, bytes.next_multiple_of(4096));
+        if !key.starts_with("mask:") {
+            self.names.insert(id, key.to_owned());
+        }
         id
     }
 

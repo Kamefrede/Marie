@@ -1,6 +1,6 @@
 //! The settled page (`page` event): at each `_ms_page` and `_ms_pause` the next presented frame, folded small enough
 //! that a whole route's 30,000 pages fit in a few MB. Each picture quad (`Sprite3D` textured draw outside the glyph
-//! path) is its file's FNV-1a hash, its projected rect in 1280x720 px to 1/256 px, its vertex alpha and its blend;
+//! path) is its file's FNV-1a hash ([`name_hash`]), its projected rect in 1280x720 px to 1/256 px, its vertex alpha and its blend;
 //! the glyphs are a count, their box (window units, as `dl_quad.dest`) and a hash of every glyph's rect.
 //!
 //! A page is `moving` when the frame after it folds differently: a `<layer>` pan or an animated picture that skip does
@@ -91,8 +91,13 @@ pub fn fnv(seed: u64, bytes: &[u8]) -> u64 {
     })
 }
 
+/// A loader name's hash in the form our engine names the same file (`tools` `engine_pages::picture_hash`): lowercase,
+/// `/` separators, no leading `./`, nothing from the first `@`.
 pub fn name_hash(name: &str) -> u64 {
-    fnv(FNV_OFFSET, name.as_bytes())
+    let file = name.split('@').next().unwrap_or(name);
+    let file = file.replace('\\', "/").to_lowercase();
+    let file = file.strip_prefix("./").unwrap_or(&file);
+    fnv(FNV_OFFSET, file.as_bytes())
 }
 
 /// An `XYZ` vertex through row-vector world, view and projection matrices to 1/256 px of the 1280x720 viewport.
@@ -274,6 +279,13 @@ mod tests {
         let matrices = [IDENTITY; 3];
         assert_eq!(project(&matrices, -1.0, 1.0, 0.0), (0, 0));
         assert_eq!(project(&matrices, 1.0, -1.0, 0.0), (1280 * 256, 720 * 256));
+    }
+
+    #[test]
+    fn a_loader_name_hashes_as_its_archive_path() {
+        let archive = name_hash("data/picture/a/b_1.dzi");
+        assert_eq!(name_hash(".\\data\\picture\\a\\b_1.dzi"), archive);
+        assert_eq!(name_hash("data\\picture\\A\\B_1.dzi@inv 100"), archive);
     }
 
     #[test]

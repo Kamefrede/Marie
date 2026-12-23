@@ -1610,6 +1610,35 @@ fn crossfade_slot(name: &str) -> bool {
         .is_some_and(|slot| slot >= 2)
 }
 
+/// One picture quad of a settled page, as [`marie_quad`] reads it.
+pub struct PagePicture {
+    pub texture: String,
+    pub dest: [f64; 4],
+    /// ARGB; white where the quad carries no colour.
+    pub fill: u32,
+    /// Enable, source, destination, operation, as D3D9 render states.
+    pub blend: [i64; 4],
+}
+
+/// The display pass's picture quads in marie's draw-list record `lines`, for `engine-sweep --pages`.
+pub fn page_pictures(lines: &str) -> Vec<PagePicture> {
+    lines
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["ev"] == "dl_quad" && event["target"] == "display")
+        .map(|event| marie_quad(&event))
+        .filter(|quad| quad.kind == Kind::Picture)
+        .filter_map(|quad| {
+            Some(PagePicture {
+                dest: quad.dest?,
+                fill: quad.fill.unwrap_or(u32::MAX),
+                blend: quad.blend.unwrap_or_default(),
+                texture: quad.texture?,
+            })
+        })
+        .collect()
+}
+
 fn marie_quad(quad: &Value) -> Quad {
     let texture = quad["texture"].as_str().unwrap_or("").to_owned();
     let corners = marie_corners(quad);
