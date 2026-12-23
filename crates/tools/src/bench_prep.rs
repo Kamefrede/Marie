@@ -12,6 +12,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use codec::tiles::swizzle_blocks;
+use install::movie::{AAC_ARGS, H264_ARGS};
 use serde_json::json;
 
 /// libjpeg qualities, encoded by `ImageMagick`: ffmpeg's MJPEG encoder writes the MPEG-1 intra matrix times a scale,
@@ -22,37 +23,6 @@ const JPEG_QUALITIES: [u32; 2] = [90, 95];
 pub const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_inp";
 /// AAC and MP3 bitrate per channel, in kbit/s.
 const KBPS_PER_CHANNEL: u32 = 96;
-/// H.264 High 3.1 at the source's size, 30 fps CFR, AAC-LC stereo: the encode `research/vita-port-lessons.md`
-/// "Movies" records. 800x600 needs level 3.1. The filter maps each level into 16-235 and chroma 16-240 about 127.5:
-/// the PC's `data/shader/yuv.fx` reads the `WebM`'s levels as full range with chroma centred at 127.5, and the Vita's
-/// `YVU420P2_CSC1` expands BT.709 video range, so CSC1 of the mapped levels is the PC's picture.
-pub const H264_ARGS: [&str; 24] = [
-    "-vf",
-    "lutyuv=y=round(16+val*219/255):u=round(128+(val-127.5)*224/255):v=round(128+(val-127.5)*224/255)",
-    "-c:v",
-    "libx264",
-    "-preset",
-    "slow",
-    "-crf",
-    "20",
-    "-profile:v",
-    "high",
-    "-level:v",
-    "3.1",
-    "-pix_fmt",
-    "yuv420p",
-    "-fps_mode",
-    "cfr",
-    "-r",
-    "30",
-    "-g",
-    "60",
-    "-bf",
-    "2",
-    "-maxrate",
-    "4M",
-];
-pub const AAC_ARGS: [&str; 6] = ["-c:a", "aac", "-b:a", "128k", "-ac", "2"];
 /// How far a decoded AAC or MP3 stream may lag the original: encoder delay plus decoder priming.
 const MAX_AUDIO_LAG: usize = 4096;
 

@@ -1,10 +1,14 @@
-//! The PC-side install step: reads the player's Dies irae archives and writes the Vita install folder. Today it writes
-//! the picture packs (`format::pack`), one per DZI from its level 0 (each tile carries its own second level; no draw
-//! reads the DZI's smaller levels), and a manifest of their SHA-256s.
+//! The PC-side install step: reads the player's Dies irae archives and writes the Vita install folder: the picture
+//! packs (`format::pack`), one per DZI from its level 0 (each tile carries its own second level; no draw reads the
+//! DZI's smaller levels) and one per blurred picture ([`blur`]), a manifest of their SHA-256s, and the movies
+//! ([`movie`]).
 //!
 //! It lives in its own crate because it ships to players inside the desktop build, and `tools` must not ship.
 
+pub mod blur;
 pub mod level;
+pub mod movie;
+mod ogg_granules;
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -14,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
+use format::exec::Exec;
 use format::libp::Entry;
 use res::{Source, Storage, Vfs};
 use sha2::{Digest, Sha256};
@@ -293,6 +298,16 @@ fn source_tile(vfs: &Vfs<impl Storage>, stem: &str) -> Result<Level, String> {
 fn read(vfs: &Vfs<impl Storage>, entry: Entry) -> Result<Vec<u8>, String> {
     let len = usize::try_from(entry.read_len()).map_err(|_| "file too large")?;
     vfs.read(entry, 0, len)
+}
+
+const EXEC: &str = "data/system/exec.dat";
+
+fn exec(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
+    let entry = vfs
+        .lookup(EXEC)
+        .ok_or_else(|| format!("{EXEC}: not in the archives"))?;
+    let len = usize::try_from(entry.read_len()).map_err(|_| format!("{EXEC}: too large"))?;
+    Exec::parse(&vfs.read(entry, 0, len)?).map_err(|error| format!("{EXEC}: {error}"))
 }
 
 /// `<sha256>  <path>` per present pack, sorted by path, in `sha256sum -c` form.

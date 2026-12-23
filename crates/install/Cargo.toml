@@ -7,11 +7,17 @@ publish.workspace = true
 # The PC-side install step: converts the player's PC game files into the Vita install folder.
 [dependencies]
 codec = { path = "../codec" }
+engine = { path = "../engine" }
 format = { path = "../format" }
 lz4_flex = "0.11"
+natives = { path = "../natives" }
 res = { path = "../res" }
+scene = { path = "../scene" }
 sha2 = "0.10"
 texpresso = "2.0.2"
+
+[dev-dependencies]
+codec = { path = "../codec", features = ["mkv"] }
 
 [lints]
 workspace = true

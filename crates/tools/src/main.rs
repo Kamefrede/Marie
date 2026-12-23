@@ -87,7 +87,6 @@ mod extra_save;
 mod frame_compare;
 mod global_save;
 mod line_breaks;
-mod ogg_granules;
 mod page_diff;
 mod page_fold;
 mod presses;
