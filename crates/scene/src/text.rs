@@ -1762,9 +1762,11 @@ fn items_and_voices(units: &[u16]) -> (Vec<Item>, usize, Vec<usize>, Vec<usize>)
 }
 
 /// The backlog's `log` view, `config/backlog.svg`: its `name` column at x 118 and its `message` column at x 275, 869
-/// SVG px wide, in the PC's 1280x720 units.
+/// SVG px wide, in the PC's 1280x720 units. The message lays out in 867, 2 px less as in a message frame's box
+/// ([`Frame::from_box`]): the PC's justify `0x672430` got a box width of 867 for the backlog's lines (reader-6's dump).
 const BACKLOG_NAME: [i32; 2] = [118, 157];
-const BACKLOG_MESSAGE: [i32; 2] = [275, 869];
+const BACKLOG_COLUMN_WIDTH: i32 = 869;
+const BACKLOG_MESSAGE: [i32; 2] = [275, BACKLOG_COLUMN_WIDTH - 2];
 /// The name's layout size: the PC's glyphs advance 12, 11, 11, 11 and 16 where the message's 25 px ones advance 15, 14, 14,
 /// 14 and 20 (backlog-10 `pc-open.jsonl`, f3112).
 const BACKLOG_NAME_PPEM: u32 = 20;
@@ -1995,8 +1997,17 @@ impl Backlog {
                 line_of.push(lines.len() - 1);
             }
             self.items.push(backlog_items(&line_of, &entry.ranges));
-            self.lines
-                .push(lines.iter().map(|line| line.map(to_f32_signed)).collect());
+            // reader-6: a line whose glyphs run past the column (a hanging mark, a reading) is marked to the column's
+            // right edge, 275 + 869, on the PC (fills ending at 1144 where ours ended at 1145 and 1148).
+            let column_right = BACKLOG_MESSAGE[0] + BACKLOG_COLUMN_WIDTH;
+            self.lines.push(
+                lines
+                    .iter()
+                    .map(|&[left, top, right, bottom]| {
+                        [left, top, right.min(column_right), bottom].map(to_f32_signed)
+                    })
+                    .collect(),
+            );
             let past_lines = if index + 1 == entries.len() {
                 BACKLOG_PAST_LAST
             } else {
@@ -2509,6 +2520,24 @@ mod tests {
                 [4, 3]
             ]
         );
+    }
+
+    /// reader-6: the PC's justify `0x672430` got a box 867 wide for the backlog's lines (the 869 px column less 2): line
+    /// 1, three 281 px words and two 8 px spaces (natural 859), takes gaps of 8 / 5 = 1, not 10 / 5 = 2.
+    #[test]
+    fn a_backlog_line_is_justified_in_867_px() {
+        let frame = Frame {
+            left: BACKLOG_MESSAGE[0],
+            top: 0,
+            height: 0,
+            wrap: BACKLOG_MESSAGE[1],
+            line_height: 25,
+        };
+        let placed = layout(&chars("a a a a"), frame, Align::Top, |code, _| {
+            if code == u32::from(' ') { 8 } else { 281 }
+        });
+        let lefts: Vec<i32> = placed.iter().map(|p| p.pen[0]).collect();
+        assert_eq!(lefts, [275, 557, 566, 848, 857, 1139, 275]);
     }
 
     #[test]

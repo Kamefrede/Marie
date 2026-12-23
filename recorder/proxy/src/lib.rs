@@ -15,6 +15,7 @@ mod hooks;
 mod iat;
 mod input;
 mod label;
+mod layout;
 mod lookups;
 mod mask;
 mod message_color;

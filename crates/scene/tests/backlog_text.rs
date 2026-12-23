@@ -249,3 +249,42 @@ fn a_line_with_a_reading_is_one_line_with_its_room() {
     assert!(with[0][1] < without[0][1], "the reading's room above");
     assert_eq!(backlog.items()[0][0].lines, [0, 0]);
 }
+
+/// `count` made-up Latin words, `abc` six times each, with a space after each but the last.
+fn words(count: usize) -> BacklogText {
+    let items = (0..count)
+        .flat_map(|index| {
+            let space = (index + 1 < count).then_some(Item::Char(u32::from(' ')));
+            "abc"
+                .repeat(6)
+                .chars()
+                .map(|c| Item::Char(u32::from(c)))
+                .chain(space)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    BacklogText::of_page(items, &[], &[], None)
+}
+
+/// reader-6: a line whose pens run past the 869 px column, here its trailing space after the justify's gaps, is boxed to
+/// the column's right edge, as the PC's marks end at 1144 (`re_10_re_10f`, `re_13_13_e`).
+#[test]
+fn a_line_running_past_the_column_is_boxed_to_its_edge() {
+    let Some(mut backlog) = backlog() else {
+        return;
+    };
+    backlog
+        .lay_out(&[words(4), words(1)], &mut NoRenderer)
+        .expect("lays out");
+    let word = backlog.lines()[1][0][2] - 275.0;
+    let lines = &backlog.lines()[0];
+    assert_eq!(lines.len(), 2, "three words, then one");
+    // Three words and two spaces of 8, four gaps of floor((867 - natural) / 5), then the trailing space and its gap.
+    let natural = 3.0f32.mul_add(word, 16.0);
+    let gap = ((867.0 - natural) / 5.0).floor();
+    assert!(
+        5.0f32.mul_add(gap, natural) + 8.0 > 869.0,
+        "word {word}: the line runs past"
+    );
+    assert_eq!(lines[0][2], 275.0 + 869.0);
+}

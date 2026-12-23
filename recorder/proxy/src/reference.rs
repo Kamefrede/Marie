@@ -14,8 +14,8 @@ use detour::{Threads, Transaction, TypedDetour};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
 use crate::{
-    drawlist, engine_log, glyph, iat, input, label, mask, message_color, msgframe, place, reveal,
-    sestop, shake, speed, startup, text, trace, tween, volume, wait,
+    drawlist, engine_log, glyph, iat, input, label, layout, mask, message_color, msgframe, place,
+    reveal, sestop, shake, speed, startup, text, trace, tween, volume, wait,
 };
 
 pub const IMAGE_BASE: usize = 0x0040_0000;
@@ -313,6 +313,10 @@ pub fn install() -> Result<(), detour::Error> {
         unsafe { drawlist::enable_texture_names(at, &mut transaction) }?;
         // SAFETY: as above.
         unsafe { mask::enable(at, &mut transaction) }?;
+    }
+    if layout::enabled() {
+        // SAFETY: as above.
+        unsafe { layout::enable(at, &mut transaction) }?;
     }
     // SAFETY: as above.
     unsafe { label::enable(at, &mut transaction) }?;
