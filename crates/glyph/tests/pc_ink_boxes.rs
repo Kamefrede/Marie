@@ -27,8 +27,10 @@ fn pc_slot_metrics_match_at_25_ppem() {
         );
         return;
     };
-    let mut face = glyph::Face::new(std::fs::read(font).expect("the font reads").into())
-        .expect("the font opens");
+    let mut face = glyph::Face::new(std::sync::Arc::<[u8]>::from(
+        std::fs::read(font).expect("the font reads"),
+    ))
+    .expect("the font opens");
     face.set_pixel_size(25).expect("25 ppem");
     let trace = std::fs::read_to_string(trace).expect("the trace reads");
     let mut boxes = 0;

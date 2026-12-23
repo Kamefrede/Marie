@@ -5,7 +5,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let font = std::fs::read(args.next().expect("font")).expect("read font");
     let ppem = args.next().expect("ppem").parse().expect("ppem");
-    let mut face = glyph::Face::new(font.into()).expect("face");
+    let mut face = glyph::Face::new(std::sync::Arc::<[u8]>::from(font)).expect("face");
     face.set_pixel_size(ppem).expect("size");
     for line in std::io::stdin().lock().lines() {
         let code: u32 = line.expect("line").trim().parse().expect("code");

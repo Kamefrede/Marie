@@ -182,12 +182,12 @@ impl Align {
         self.0
     }
 
-    /// The top of a block `height` high in `frame`, as `0x670be0` places it: the centring halves with C's truncation.
-    const fn block_top(self, frame: Frame, height: i32) -> i32 {
+    /// The top of a block `height` high in `room` px from `top`, as `0x670be0` places it: the centring halves with C's truncation.
+    pub(crate) const fn block_top(self, top: i32, room: i32, height: i32) -> i32 {
         match self.0 >> 4 {
-            1 => frame.top + (frame.height - height) / 2,
-            2 => frame.top + frame.height - height,
-            _ => frame.top,
+            1 => top + (room - height) / 2,
+            2 => top + room - height,
+            _ => top,
         }
     }
 
@@ -487,7 +487,7 @@ pub fn layout(
         place_readings(&readings, &spans, &ends, frame, &width, &mut line_places);
         placed.extend(line_places.into_iter().flatten());
     }
-    let shift = align.block_top(frame, top) + frame.line_height / 2;
+    let shift = align.block_top(frame.top, frame.height, top) + frame.line_height / 2;
     for place in &mut placed {
         place.pen[1] += shift;
         place.pen[3] += shift;

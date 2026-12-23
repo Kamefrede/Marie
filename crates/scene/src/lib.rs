@@ -5,6 +5,7 @@
 pub mod filter;
 pub mod probe;
 pub mod screen;
+pub mod story;
 pub mod text;
 
 use format::dzi::Level;

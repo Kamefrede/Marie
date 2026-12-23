@@ -51,6 +51,8 @@ declare -A first
     done <<<"$crates"
     rule "FreeType: the FreeType Project License. Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved."
     cat tools/notices/freetype.txt
+    rule "Literata and Literata Italic (the story text's fonts): SIL Open Font License, version 1.1"
+    cat crates/glyph/fonts/Literata-OFL.txt
     rule "zlib: the zlib licence"
     cat tools/notices/zlib.txt
     rule "bzip2 (libbzip2): BSD-style licence"
