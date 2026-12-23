@@ -5,7 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use codec::tiles::{self, Level};
 use format::exec::Exec;
+use format::frames;
+use format::pack::BlockFormat;
 use format::svg;
 use format::tf::Transform;
 use res::picture::{self, Kind};
@@ -20,6 +23,8 @@ pub struct Options {
     /// Convert only these DZIs and movies (archive paths, from `--picture` or a `--pictures` file with one per line, as
     /// `marie`'s `pictures.txt`); empty converts every DZI and every full-screen movie the script can play.
     pub pictures: Vec<String>,
+    /// List each movie's length, size and sound, and convert nothing.
+    pub list_movies: bool,
 }
 
 impl Options {
@@ -28,11 +33,13 @@ impl Options {
             stride: 1,
             check: false,
             pictures: Vec::new(),
+            list_movies: false,
         };
         let mut flags = flags.iter();
         while let Some(flag) = flags.next() {
             match flag.as_str() {
                 "--check" => options.check = true,
+                "--list-movies" => options.list_movies = true,
                 "--every" => {
                     options.stride = flags
                         .next()
@@ -68,6 +75,9 @@ impl Options {
 pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
     let vfs = install::mount(steam_dir, data4)?;
+    if options.list_movies {
+        return list_movies(&vfs, &movie_paths(&vfs, &options.pictures)?, out);
+    }
     let mut jobs = install::jobs(&vfs, options.stride, &options.pictures)?;
     let blurred = blurred_jobs(&vfs, &options.pictures)?;
     println!("{} blurred pictures", blurred.len());
@@ -302,15 +312,19 @@ fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Strin
     Ok(paths.into_iter().collect())
 }
 
-/// Converts each listed `.webm` to H.264 MP4 at `<out>/<archive path>.mp4`, which `SceAvPlayer` plays: the encode
-/// `tools bench-prep` measured on hardware (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent
-/// movie stays video only. Returns the summary line.
+/// Converts each listed `.webm` for the Vita. A movie of [`frames::SHORT_US`] or less becomes its frames at
+/// `<out>/<archive path>.frames` ([`short_movie`]), which the Vita shows as a picture; every other one becomes H.264 MP4
+/// at `<out>/<archive path>.mp4`, which `SceAvPlayer` plays: the encode `tools bench-prep` measured on hardware
+/// (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent movie stays video only. Returns the
+/// summary lines.
 fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<String, String> {
     let started = Instant::now();
     let (mut converted, mut skipped, mut bytes) = (0, 0, 0);
+    let mut short = Vec::new();
     for path in paths {
         let mp4 = out.join(path).with_extension("mp4");
-        if mp4.exists() {
+        let frames_path = out.join(path).with_extension("frames");
+        if mp4.exists() || frames_path.exists() {
             skipped += 1;
             continue;
         }
@@ -325,23 +339,71 @@ fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<Strin
         let mut bytes_read = vfs.read(entry, 0, len)?;
         bytes_read.truncate(entry.size as usize);
         fs::write(&webm, bytes_read).map_err(|error| format!("{}: {error}", webm.display()))?;
-        let result = encode(&webm, &mp4);
+        let result = probe(&webm).and_then(|probe| {
+            if probe.length <= frames::SHORT_US {
+                let line = short_movie(&webm, &probe, &frames_path)?;
+                short.push(format!("{path}: {line}"));
+                Ok(frames_path.clone())
+            } else {
+                encode(&webm, &mp4, probe.audio).map(|()| mp4.clone())
+            }
+        });
         fs::remove_file(&webm).map_err(|error| format!("{}: {error}", webm.display()))?;
-        result?;
-        bytes += fs::metadata(&mp4)
-            .map_err(|error| format!("{}: {error}", mp4.display()))?
+        let written = result?;
+        bytes += fs::metadata(&written)
+            .map_err(|error| format!("{}: {error}", written.display()))?
             .len();
         converted += 1;
     }
-    Ok(format!(
-        "movies: {converted} converted ({bytes} bytes), {skipped} skipped as present, {:.1} s",
+    short.push(format!(
+        "movies: {converted} converted ({bytes} bytes), {} of them short as frames, {skipped} skipped as present, {:.1} s",
+        short.len(),
         started.elapsed().as_secs_f64()
-    ))
+    ));
+    Ok(short.join("\n"))
 }
 
-fn encode(webm: &Path, mp4: &Path) -> Result<(), String> {
+/// Prints a line per movie: its archive path, bytes, length in microseconds, frames and sound.
+fn list_movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
+    let webm = out.join("list.webm.part");
+    for path in paths {
+        let entry = vfs
+            .lookup(path)
+            .ok_or_else(|| format!("{path}: not in the archives"))?;
+        let len = usize::try_from(entry.read_len()).map_err(|_| format!("{path}: too large"))?;
+        let mut bytes = vfs.read(entry, 0, len)?;
+        bytes.truncate(entry.size as usize);
+        fs::write(&webm, bytes).map_err(|error| format!("{}: {error}", webm.display()))?;
+        let probe = probe(&webm)?;
+        println!(
+            "{path} {} B, {} us, {} frames {}x{}, sound {}",
+            entry.size,
+            probe.length,
+            probe.times.len(),
+            probe.width,
+            probe.height,
+            if probe.audio { "yes" } else { "no" }
+        );
+    }
+    fs::remove_file(&webm).map_err(|error| format!("{}: {error}", webm.display()))
+}
+
+/// What [`movies`] needs of a `WebM` before it picks frames or an encode.
+struct Probe {
+    width: u16,
+    height: u16,
+    /// The loop period in microseconds by the desktop player's rule: the stated duration, or the last packet's time
+    /// plus a frame when the stated one is not past it.
+    length: u64,
+    /// The video packets' times in microseconds, in file order.
+    times: Vec<u64>,
+    audio: bool,
+}
+
+fn probe(webm: &Path) -> Result<Probe, String> {
     let source = utf8(webm)?;
-    let has_audio = !ffprobe(&[
+    let audio = !ffprobe(&[
         "-select_streams",
         "a",
         "-show_entries",
@@ -350,6 +412,182 @@ fn encode(webm: &Path, mp4: &Path) -> Result<(), String> {
     ])?
     .trim()
     .is_empty();
+    let size = ffprobe(&[
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height",
+        source,
+    ])?;
+    let [width, height] = parse_lines::<u16>(&size)?[..] else {
+        return Err(format!("{source}: no video size"));
+    };
+    let times = ffprobe(&[
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "packet=pts_time",
+        source,
+    ])?
+    .lines()
+    .map(micros)
+    .collect::<Result<Vec<_>, _>>()?;
+    let last = *times
+        .last()
+        .ok_or_else(|| format!("{source}: no video packets"))?;
+    let stated = micros(ffprobe(&["-show_entries", "format=duration", source])?.trim())?;
+    let length = if stated > last {
+        stated
+    } else {
+        last + 1_000_000 / scene::MOVIE_FPS
+    };
+    Ok(Probe {
+        width,
+        height,
+        length,
+        times,
+        audio,
+    })
+}
+
+fn parse_lines<T: std::str::FromStr>(text: &str) -> Result<Vec<T>, String> {
+    text.lines()
+        .map(|line| {
+            line.trim()
+                .parse()
+                .map_err(|_| format!("{line}: not a number"))
+        })
+        .collect()
+}
+
+/// Seconds as ffprobe prints them, to whole microseconds.
+fn micros(seconds: &str) -> Result<u64, String> {
+    let (whole, fraction) = seconds
+        .trim()
+        .split_once('.')
+        .unwrap_or_else(|| (seconds.trim(), ""));
+    let fraction = format!("{fraction:0<6}");
+    let parse = |digits: &str| {
+        digits
+            .parse::<u64>()
+            .map_err(|_| format!("{seconds}: not seconds"))
+    };
+    Ok(parse(whole)? * 1_000_000 + parse(&fraction[..6])?)
+}
+
+/// The rows of a movie `width` x `height` that [`frames::Frames`] keeps: the centred band [`engine::place_movie`]
+/// shows in the 540-row picture area, and 2 rows or more beyond each edge for bilinear sampling, in whole BC1 blocks.
+/// The rest lies off the screen.
+fn kept_rows(width: usize, height: usize) -> usize {
+    // The area's 540 rows, a whole number.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let area = scene::AREA_HEIGHT as usize;
+    let shown = (area * width).div_ceil(960);
+    (shown + 4).next_multiple_of(4).min(height)
+}
+
+/// Writes the short movie `webm` as [`frames::Frames`]: each frame ffmpeg decodes, through `yuv.fx`'s matrix
+/// ([`codec::yuv`], as the desktop draws it), its [`kept_rows`] in swizzled BC1 blocks. An 800x600 movie keeps 456
+/// rows: 1024x512 stored, 256 KiB a frame, where the whole frame pads to 1024x1024. Returns the line [`movies`] reports for it: the
+/// frame count, the file's bytes, whether it has sound, and BC1's mean and worst channel error over all frames.
+fn short_movie(webm: &Path, probe: &Probe, out: &Path) -> Result<String, String> {
+    let (width, height) = (usize::from(probe.width), usize::from(probe.height));
+    let planes_len = width * height + 2 * width.div_ceil(2) * height.div_ceil(2);
+    let raw = ffmpeg(&[
+        "-i",
+        utf8(webm)?,
+        "-map",
+        "0:v:0",
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "yuv420p",
+        "-",
+    ])?;
+    let decoded = raw.len() / planes_len;
+    if raw.len() % planes_len != 0 || decoded != probe.times.len() {
+        return Err(format!(
+            "{}: {decoded} frames decoded ({} B) for {} packets",
+            webm.display(),
+            raw.len(),
+            probe.times.len()
+        ));
+    }
+    let kept = kept_rows(width, height);
+    let first_row = (height - kept) / 2;
+    let columns = width.div_ceil(4);
+    let rows = kept.div_ceil(4);
+    let frame_bytes = columns.next_power_of_two() * rows.next_power_of_two() * 8;
+    let header = frames::Frames {
+        width: probe.width,
+        height: u16::try_from(kept).map_err(|_| "over 65,535 rows")?,
+        length: probe.length,
+        times: probe.times.clone(),
+        frame_bytes: u32::try_from(frame_bytes).map_err(|_| "a frame over 4 GiB")?,
+    };
+    let mut file = header.header();
+    let (mut error_sum, mut worst, mut channels) = (0u64, 0u8, 0u64);
+    let mut rgba = Vec::new();
+    for planes in raw.chunks_exact(planes_len) {
+        let (y, chroma) = planes.split_at(width * height);
+        let (u, v) = chroma.split_at(chroma.len() / 2);
+        codec::yuv::to_rgba(
+            &codec::yuv::Planes {
+                width,
+                height,
+                y,
+                y_stride: width,
+                u,
+                v,
+                uv_stride: width.div_ceil(2),
+            },
+            &mut rgba,
+        );
+        let band = first_row * width * 4..(first_row + kept) * width * 4;
+        let level = Level {
+            width: u32::from(probe.width),
+            height: u32::try_from(kept).map_err(|_| "over 4 Gi rows")?,
+            rgba: rgba[band].to_vec(),
+        };
+        let linear = install::level::level_blocks(&level, BlockFormat::Bc1);
+        let [shown, _] =
+            install::level::reference(&[level.clone(), tiles::box_level(&level)], false);
+        for (source, decoded) in level
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(shown.rgba.as_chunks::<4>().0)
+        {
+            for channel in 0..3 {
+                let error = source[channel].abs_diff(decoded[channel]);
+                error_sum += u64::from(error);
+                worst = worst.max(error);
+                channels += 1;
+            }
+        }
+        file.extend(tiles::swizzle_blocks(&linear, 8, columns, rows));
+    }
+    fs::write(out, &file).map_err(|error| format!("{}: {error}", out.display()))?;
+    #[allow(clippy::cast_precision_loss)]
+    let mean = error_sum as f64 / channels.max(1) as f64;
+    Ok(format!(
+        "{} frames {}x{} kept of {}x{}, length {} us, {} B, sound {}, BC1 error mean {mean:.3} worst {worst}",
+        probe.times.len(),
+        probe.width,
+        kept,
+        probe.width,
+        probe.height,
+        probe.length,
+        file.len(),
+        if probe.audio { "yes" } else { "no" },
+    ))
+}
+
+fn encode(webm: &Path, mp4: &Path, has_audio: bool) -> Result<(), String> {
+    let source = utf8(webm)?;
     // Written beside the final name, then renamed, so an interrupted run leaves no MP4 a rerun would skip.
     let partial: PathBuf = mp4.with_extension("mp4.part");
     let mut args = vec!["-i", source];
@@ -373,7 +611,7 @@ fn utf8(path: &Path) -> Result<&str, String> {
 mod tests {
     use format::exec::{Exec, Function};
 
-    use super::blur_pairs;
+    use super::{blur_pairs, kept_rows, micros, probe, short_movie};
 
     const CG_FILTER: u32 = 61;
 
@@ -427,5 +665,55 @@ mod tests {
             .map(|(name, amount)| (name.as_str(), amount.as_str()))
             .collect();
         assert_eq!(pairs, [("p", "1"), ("p", "2"), ("q", "2")]);
+    }
+
+    #[test]
+    fn keeps_the_rows_the_picture_area_shows() {
+        assert_eq!(kept_rows(800, 600), 456);
+        assert_eq!(kept_rows(960, 540), 540);
+        assert_eq!(micros("1.666000"), Ok(1_666_000));
+        assert_eq!(micros("0.033"), Ok(33_000));
+    }
+
+    /// A short `WebM` made by ffmpeg becomes one frame per video packet, at the packets' times, with the stated length.
+    #[test]
+    fn a_short_movie_becomes_its_frames_at_the_webms_times() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/short-movie");
+        std::fs::create_dir_all(&dir).unwrap();
+        let webm = dir.join("short.webm");
+        crate::bench_prep::ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x96:rate=30",
+            "-t",
+            "0.4",
+            "-c:v",
+            "libvpx",
+            "-f",
+            "webm",
+            webm.to_str().unwrap(),
+        ])
+        .unwrap();
+        let probe = probe(&webm).unwrap();
+        assert_eq!(probe.times.len(), 12);
+        assert!(!probe.audio);
+        let out = dir.join("short.frames");
+        short_movie(&webm, &probe, &out).unwrap();
+        let file = std::fs::read(&out).unwrap();
+        let frames = format::frames::Frames::parse(&file, file.len()).unwrap();
+        assert_eq!(frames.times, probe.times);
+        assert_eq!(frames.times[..3], [0, 33_000, 67_000]);
+        assert_eq!(frames.length, probe.length);
+        assert_eq!((frames.width, frames.height), (64, 40));
+        // 16 x 10 blocks stored in a 16 x 16 grid.
+        assert_eq!(frames.frame_bytes, 16 * 16 * 8);
+        assert_eq!(file.len(), frames.data_offset() + 12 * 16 * 16 * 8);
+        let frame = |n: usize| {
+            let start = frames.data_offset() + n * frames.frame_bytes as usize;
+            &file[start..start + frames.frame_bytes as usize]
+        };
+        assert_ne!(frame(0), frame(6));
     }
 }

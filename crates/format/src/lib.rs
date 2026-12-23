@@ -4,6 +4,7 @@
 pub mod cfi;
 pub mod dzi;
 pub mod exec;
+pub mod frames;
 pub mod global;
 pub mod libp;
 pub mod mp4;

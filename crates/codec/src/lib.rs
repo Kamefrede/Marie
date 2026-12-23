@@ -18,6 +18,7 @@ use symphonia::core::meta::MetadataOptions;
 mod blur;
 mod resample;
 pub mod tiles;
+pub mod yuv;
 pub use blur::blur;
 use resample::Resampler;
 
