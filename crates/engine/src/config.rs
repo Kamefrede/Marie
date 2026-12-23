@@ -6,8 +6,8 @@
 use saves::system::System;
 
 /// Every item the four pages set, with the default a fresh install runs on, given data4's `malie.ini` as shipped.
-/// The sound channels sit in the PC's `Sound` section by `malie.ini [SOUNDDEFAULTVOLUME]`'s names; the master's
-/// name there is unread, `Master` is ours.
+/// The sound channels sit in the PC's `Sound` section by `malie.ini [SOUNDDEFAULTVOLUME]`'s names (`0x629910` reads
+/// them at boot, 100 for a missing key); the ini leaves out the master's `MASTER`, so it starts at 100.
 const DEFAULTS: [(&str, &str); 25] = [
     ("FullScreen", "FALSE"),
     ("CharaEffectSkip", "FALSE"),
