@@ -3,7 +3,6 @@
 //! from the merge: `data4` holds no sound file, and some pictures (`blood/N`) sit only in `data1`-`data3`.
 
 use std::fs::File;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use format::cfi::RotateKey;
@@ -18,7 +17,7 @@ impl Storage for Archives {
             .0
             .get(usize::from(archive))
             .ok_or("unmounted archive")?;
-        file.read_exact_at(buf, offset)
+        res::file::read_exact_at(file, buf, offset)
             .map_err(|error| format!("{} at {offset}: {error}", path.display()))
     }
 }

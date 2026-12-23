@@ -83,7 +83,6 @@
 mod vita {
     use std::fmt::Write as _;
     use std::fs::File;
-    use std::os::unix::fs::FileExt;
 
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -306,8 +305,7 @@ mod vita {
         while offset < end {
             let len = usize::try_from(chunk.min(end - offset)).map_err(|_| "chunk too large")?;
             let t0 = process_time_us();
-            handle
-                .read_exact_at(&mut buffer[..len], offset)
+            res::file::read_exact_at(&handle, &mut buffer[..len], offset)
                 .map_err(|error| format!("read at {offset}: {error}"))?;
             per_read.push(process_time_us() - t0);
             offset += chunk;

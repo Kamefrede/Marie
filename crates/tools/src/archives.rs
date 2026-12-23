@@ -1,7 +1,6 @@
 //! The game archives in a directory, mounted in order into one merged index.
 
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use format::cfi::RotateKey;
@@ -34,7 +33,7 @@ impl Archives {
                 continue;
             };
             let mut first = [0u8; Header::LEN];
-            file.read_exact_at(&mut first, 0)
+            res::file::read_exact_at(&file, &mut first, 0)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             key.decrypt(0, &mut first);
             let header =
@@ -42,7 +41,7 @@ impl Archives {
             let len =
                 usize::try_from(header.index_read_len()).map_err(|error| error.to_string())?;
             let mut index = vec![0; len];
-            file.read_exact_at(&mut index, 0)
+            res::file::read_exact_at(&file, &mut index, 0)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             key.decrypt(0, &mut index);
             builder
@@ -83,7 +82,7 @@ impl Archives {
             .next_multiple_of(format::cfi::BLOCK as u64)
             .min(entry.read_len());
         let mut bytes = vec![0; usize::try_from(head).map_err(|error| error.to_string())?];
-        file.read_exact_at(&mut bytes, entry.offset)
+        res::file::read_exact_at(file, &mut bytes, entry.offset)
             .map_err(|error| format!("{path}: {error}"))?;
         key.decrypt(entry.offset, &mut bytes);
         bytes.truncate(len.min(entry.size as usize));
@@ -98,7 +97,7 @@ impl Archives {
         let (file, key) = &self.files[usize::from(entry.archive)];
         let mut bytes =
             vec![0; usize::try_from(entry.read_len()).map_err(|error| error.to_string())?];
-        file.read_exact_at(&mut bytes, entry.offset)
+        res::file::read_exact_at(file, &mut bytes, entry.offset)
             .map_err(|error| format!("{path}: {error}"))?;
         key.decrypt(entry.offset, &mut bytes);
         bytes.truncate(entry.size as usize);

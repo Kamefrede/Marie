@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -47,7 +46,7 @@ impl Archives {
         let mut bytes = vec![0; usize::try_from(entry.read_len()).unwrap()];
         let mut at = 0u64;
         for chunk in bytes.chunks_mut(usize::try_from(CHUNK).unwrap()) {
-            file.read_exact_at(chunk, entry.offset + at).unwrap();
+            res::file::read_exact_at(file, chunk, entry.offset + at).unwrap();
             key.decrypt(entry.offset + at, chunk);
             at += chunk.len() as u64;
         }
@@ -74,12 +73,12 @@ fn open() -> Archives {
         let file = File::open(dir.join(format!("data{number}.dat"))).unwrap();
         let started = Instant::now();
         let mut first = [0u8; Header::LEN];
-        file.read_exact_at(&mut first, 0).unwrap();
+        res::file::read_exact_at(&file, &mut first, 0).unwrap();
         let mut probe = first;
         key.decrypt(0, &mut probe);
         let header = Header::parse(&probe).unwrap();
         let mut index = vec![0; usize::try_from(header.index_read_len()).unwrap()];
-        file.read_exact_at(&mut index, 0).unwrap();
+        res::file::read_exact_at(&file, &mut index, 0).unwrap();
         let read = started.elapsed();
         let started = Instant::now();
         key.decrypt(0, &mut index);

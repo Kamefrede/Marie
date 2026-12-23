@@ -2,7 +2,6 @@
 //! `MARIE_DATA4=<r18 data4.dat> cargo test -p art-bench --release --test scene_real_data -- --ignored --nocapture`.
 
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -13,8 +12,7 @@ struct Files(Vec<File>);
 
 impl Storage for Files {
     fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String> {
-        self.0[usize::from(archive)]
-            .read_exact_at(buf, offset)
+        res::file::read_exact_at(&self.0[usize::from(archive)], buf, offset)
             .map_err(|error| format!("archive {archive} at {offset}: {error}"))
     }
 }

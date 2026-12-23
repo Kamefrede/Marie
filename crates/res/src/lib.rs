@@ -2,6 +2,7 @@
 //! first. The platform owns the I/O thread and the clock: it runs [`Queue::serve`] on its thread and passes times in.
 //! Times are microseconds on the caller's clock.
 
+pub mod file;
 pub mod pack;
 pub mod picture;
 

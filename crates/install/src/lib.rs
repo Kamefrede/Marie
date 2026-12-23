@@ -8,7 +8,6 @@ pub mod level;
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,8 +26,7 @@ struct Files(Vec<File>);
 
 impl Storage for Files {
     fn read_at(&self, archive: u8, offset: u64, buf: &mut [u8]) -> Result<(), String> {
-        self.0[usize::from(archive)]
-            .read_exact_at(buf, offset)
+        res::file::read_exact_at(&self.0[usize::from(archive)], buf, offset)
             .map_err(|error| format!("archive {archive} at {offset}: {error}"))
     }
 }
