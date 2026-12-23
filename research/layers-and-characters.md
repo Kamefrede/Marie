@@ -208,6 +208,18 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     18,834 against 18,832. The hold and the lead stayed 0. Each SVG's seconds are that clock less one fixed start.
     So skip's x2 and a skipped wait's jump never reach an SVG. Ours plays it on frame time, the same rule; the
     white and red keys differ by when each side's page samples it (ours' skip pages are slower), not by the clock.
+- What reads the animators' clock `0x7e56fc` (moving-5, every call of `0x50ee10` and of `0x657330`, its `jmp`):
+  - The `<wait>` timer: `0x50ed80`, `0x50edb0`, `0x50ee60`, `0x50ef80`. Ours ends a skipped wait and moves the
+    camera's clock by its rest (camera.rs `hurry`).
+  - A character's `OL3D` change: `0x51eeb0`, `0x51f1f0` (its start), `0x522040`, `0x5221c0`. Ours ends a
+    character's entrance, change, leave and slide under skip; `ma_8_8_c` equals the PC page for page (moving-4).
+  - The animators `0x6568b0` (layers and camera) and the camera's view `0x656b60`, `0x656c00`: the camera runs
+    x2 in ours. Ours ends a story layer's tweens under skip (`Story::end_tweens`, pages-5's 25 s fade at its end
+    0.3 s after the tag); a layer tween longer than a skipped page that the PC runs at x2 is unmeasured.
+  - A layer's picture change: `0x658900` and `0x659db0` set its start `+0x150`; `0x65a160`, `0x65a4b0`,
+    `0x65a5a0`, `0x65b920`, `0x657430`, `0x657fc0` read it. Ours ends a change under skip.
+  - `0x650150`: a progress over `[+0x274] - [+0x270]` steps, its user unread.
+  - Not on it: a story SVG (wall time) and a `<shake>` (the tween update), both below.
 - A `<shake>` under skip holds the stage at rest, a looping one too (moving-5). Its tweens (`0x5605c0`: `time`,
   `delay`, `transition`) run on the tween update: the frame loop's `0x642440` -> `0x641630` sets the time
   `[0x88f384]` = `timeGetTime()` less the update's start, and `0x642150` sets each tween's now to its end while the
