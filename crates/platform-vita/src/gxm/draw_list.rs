@@ -3,6 +3,7 @@
 //! The programs are Sony's compiler's output (`tools/build-shaders-vita3k.sh`): open-shacccg refuses a varying
 //! beyond the texture coordinate and any arithmetic on a sampled texel.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use vitasdk_sys::{
@@ -11,18 +12,19 @@ use vitasdk_sys::{
     SCE_GXM_BLEND_FACTOR_SRC_ALPHA, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_BLEND_FUNC_ADD,
     SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_MASK_A, SCE_GXM_COLOR_MASK_B,
     SCE_GXM_COLOR_MASK_G, SCE_GXM_COLOR_MASK_R, SCE_GXM_COLOR_SURFACE_LINEAR,
-    SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_INDEX_FORMAT_U16, SCE_GXM_INDEX_SOURCE_INDEX_16BIT,
-    SCE_GXM_MULTISAMPLE_NONE, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCE_GXM_PRIMITIVE_TRIANGLES, SceGxmBlendInfo,
-    SceGxmColorSurface, SceGxmFragmentProgram, SceGxmProgram, SceGxmRenderTarget,
-    SceGxmRenderTargetParams, SceGxmShaderPatcherId, SceGxmSyncObject, SceGxmTexture,
-    SceGxmVertexAttribute, SceGxmVertexProgram, SceGxmVertexStream, sceGxmBeginScene,
-    sceGxmColorSurfaceInit, sceGxmCreateRenderTarget, sceGxmDestroyRenderTarget, sceGxmDraw,
-    sceGxmEndScene, sceGxmSetFragmentProgram, sceGxmSetFragmentTexture, sceGxmSetVertexProgram,
-    sceGxmSetVertexStream, sceGxmShaderPatcherCreateFragmentProgram,
-    sceGxmShaderPatcherCreateVertexProgram, sceGxmShaderPatcherRegisterProgram,
-    sceGxmShaderPatcherReleaseFragmentProgram, sceGxmShaderPatcherReleaseVertexProgram,
-    sceGxmShaderPatcherUnregisterProgram, sceGxmTextureGetHeight, sceGxmTextureGetWidth,
+    SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_COLOR_SURFACE_SWIZZLED, SCE_GXM_INDEX_FORMAT_U16,
+    SCE_GXM_INDEX_SOURCE_INDEX_16BIT, SCE_GXM_MULTISAMPLE_NONE,
+    SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+    SCE_GXM_PRIMITIVE_TRIANGLES, SceGxmBlendInfo, SceGxmColorSurface, SceGxmFragmentProgram,
+    SceGxmProgram, SceGxmRenderTarget, SceGxmRenderTargetParams, SceGxmShaderPatcherId,
+    SceGxmSyncObject, SceGxmTexture, SceGxmVertexAttribute, SceGxmVertexProgram,
+    SceGxmVertexStream, sceGxmBeginScene, sceGxmColorSurfaceInit, sceGxmCreateRenderTarget,
+    sceGxmDestroyRenderTarget, sceGxmDraw, sceGxmEndScene, sceGxmSetFragmentProgram,
+    sceGxmSetFragmentTexture, sceGxmSetVertexProgram, sceGxmSetVertexStream,
+    sceGxmShaderPatcherCreateFragmentProgram, sceGxmShaderPatcherCreateVertexProgram,
+    sceGxmShaderPatcherRegisterProgram, sceGxmShaderPatcherReleaseFragmentProgram,
+    sceGxmShaderPatcherReleaseVertexProgram, sceGxmShaderPatcherUnregisterProgram,
+    sceGxmTextureGetData, sceGxmTextureGetHeight, sceGxmTextureGetWidth,
 };
 
 use super::{
@@ -101,6 +103,8 @@ enum Backing {
 struct Entry {
     texture: SceGxmTexture,
     backing: Backing,
+    /// The stored texels' format and mip levels, which a bake reads; `None` for the white and movie textures.
+    layout: Option<(TexelFormat, u32)>,
     /// [`DrawListState::submits`] when a draw list last sampled the texture; 0 for never.
     drawn: u64,
 }
@@ -119,6 +123,12 @@ pub(super) struct DrawListState {
     units: HashMap<Fragment, u32>,
     /// Each texture with its memory; a freed texture's place stays empty, so ids are never reused.
     textures: Vec<Option<Entry>>,
+    /// Each filtered picture's copy, baked as the PC bakes it before its upload, by source texture and filter: a
+    /// filtered quad draws its copy through the plain programs, so the filter maps texels before they are blended,
+    /// and the filter's arithmetic runs once per texel rather than every frame.
+    baked: HashMap<(TextureId, gfx::Filter), TextureId>,
+    /// One render target per baked level size, kept for the next bake.
+    bake_targets: HashMap<(u32, u32), *mut SceGxmRenderTarget>,
     /// Draw lists submitted so far. `submit` waits for the GPU before it draws, so only the latest may still run.
     submits: u64,
     /// Texture memory [`Renderer::upload_in`] took, with the number of live textures in it; several textures may
@@ -147,6 +157,17 @@ enum ThumbDue {
         width: u32,
         height: u32,
     },
+}
+
+/// One level of a copy [`Renderer::bake`] makes, drawn in its own scene before the frame's.
+struct BakeLevel {
+    /// The picture's level, point-sampled.
+    source: SceGxmTexture,
+    surface: SceGxmColorSurface,
+    target: *mut SceGxmRenderTarget,
+    width: u32,
+    height: u32,
+    filter: gfx::Filter,
 }
 
 impl Renderer {
@@ -181,6 +202,8 @@ impl Renderer {
             fragments: HashMap::new(),
             units: HashMap::new(),
             textures: Vec::new(),
+            baked: HashMap::new(),
+            bake_targets: HashMap::new(),
             submits: 0,
             shared: Vec::new(),
             captures: HashMap::new(),
@@ -235,6 +258,7 @@ impl Renderer {
         state.textures.push(Some(Entry {
             texture: state.white,
             backing: Backing::Own { memory: white },
+            layout: None,
             drawn: 0,
         }));
         Ok(state)
@@ -490,6 +514,232 @@ impl Renderer {
     }
 }
 
+impl Renderer {
+    /// `quad` as drawn: a filtered quad samples its picture's baked copy through [`Program::Texture`] or
+    /// [`Program::Premultiplied`], the copy's levels added to `bakes` on its first draw.
+    fn baked(&mut self, quad: &Quad, bakes: &mut Vec<BakeLevel>) -> Result<Quad, Error> {
+        let Program::Filtered {
+            filter,
+            premultiply,
+        } = quad.program
+        else {
+            return Ok(*quad);
+        };
+        let Source::Texture(picture) = quad.source else {
+            return Err(Error::Invalid("a filter on a capture"));
+        };
+        let known = self
+            .draw_list_state()?
+            .baked
+            .get(&(picture, filter))
+            .copied();
+        let copy = if let Some(copy) = known {
+            copy
+        } else {
+            let copy = self.bake(picture, filter, bakes)?;
+            self.draw_list_state()?
+                .baked
+                .insert((picture, filter), copy);
+            copy
+        };
+        let program = if premultiply {
+            Program::Premultiplied
+        } else {
+            Program::Texture
+        };
+        Ok(Quad {
+            source: Source::Texture(copy),
+            program,
+            ..*quad
+        })
+    }
+
+    /// Makes `picture`'s copy through `filter`: A8B8G8R8 at the picture's stored size and levels, laid out as the
+    /// picture's, each level a render target `bakes` draws.
+    fn bake(
+        &mut self,
+        picture: TextureId,
+        filter: gfx::Filter,
+        bakes: &mut Vec<BakeLevel>,
+    ) -> Result<TextureId, Error> {
+        let state = self.draw_list_state()?;
+        let entry = usize::try_from(picture.0)
+            .ok()
+            .and_then(|index| state.textures.get(index + 1))
+            .and_then(Option::as_ref)
+            .ok_or(Error::Invalid("unknown texture"))?;
+        let (format, levels) = entry
+            .layout
+            .ok_or(Error::Invalid("a filter on a texture that cannot be baked"))?;
+        // SAFETY: `entry.texture` is a live texture this renderer initialised.
+        let (texels, width, height) = unsafe {
+            (
+                sceGxmTextureGetData(&raw const entry.texture).cast::<u8>(),
+                sceGxmTextureGetWidth(&raw const entry.texture),
+                sceGxmTextureGetHeight(&raw const entry.texture),
+            )
+        };
+        if width > WIDTH || height > HEIGHT {
+            return Err(Error::Invalid("a filtered texture larger than the display"));
+        }
+        let swizzled = format.is_swizzled();
+        let (copy_format, kind) = if swizzled {
+            (
+                TexelFormat::A8B8G8R8Swizzled,
+                SCE_GXM_COLOR_SURFACE_SWIZZLED,
+            )
+        } else {
+            (TexelFormat::A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR)
+        };
+        let rows = |width: u32| {
+            if swizzled {
+                width
+            } else {
+                width.next_multiple_of(8)
+            }
+        };
+        let sizes: Vec<(u32, u32)> = (0..levels)
+            .map(|level| ((width >> level).max(1), (height >> level).max(1)))
+            .collect();
+        let bytes: usize = sizes
+            .iter()
+            .map(|&(width, height)| copy_format.bytes(rows(width), height))
+            .sum();
+        let memory = GpuBlock::new(Kind::Cdram, bytes, Mapping::ReadWrite)?;
+        let (mut from, mut to) = (0, 0);
+        for &(width, height) in &sizes {
+            // SAFETY: the picture's levels follow level 0 in its memory, each half the last's size
+            // (`sample_levels`); the copy's block holds every level, summed above.
+            let (source_texels, copy_texels) = unsafe {
+                (
+                    texels.add(from).cast(),
+                    memory.base().cast::<u8>().add(to).cast(),
+                )
+            };
+            let mut source = if swizzled {
+                swizzled_texture(source_texels, format, width, height)?
+            } else {
+                linear_texture(source_texels, format, width, height)?
+            };
+            set_sampler(&mut source, Filter::Point)?;
+            // SAFETY: SceGxmColorSurface is plain words; sceGxmColorSurfaceInit fills it below.
+            let mut surface: SceGxmColorSurface = unsafe { core::mem::zeroed() };
+            // SAFETY: the surface is writable and the copy's block holds this level's A8B8G8R8 texels at `to`.
+            check("sceGxmColorSurfaceInit", unsafe {
+                sceGxmColorSurfaceInit(
+                    &raw mut surface,
+                    SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                    kind,
+                    SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+                    width,
+                    height,
+                    rows(width),
+                    copy_texels,
+                )
+            })?;
+            let target = self.bake_target(width, height)?;
+            bakes.push(BakeLevel {
+                source,
+                surface,
+                target,
+                width,
+                height,
+                filter,
+            });
+            from += format.bytes(rows(width), height);
+            to += copy_format.bytes(rows(width), height);
+        }
+        let mut texture = if swizzled {
+            swizzled_texture(memory.base(), copy_format, width, height)?
+        } else {
+            linear_texture(memory.base(), copy_format, width, height)?
+        };
+        set_sampler(&mut texture, Filter::Linear)?;
+        set_levels(&mut texture, levels)?;
+        let state = self.draw_list_state()?;
+        state.textures.push(Some(Entry {
+            texture,
+            backing: Backing::Own { memory },
+            layout: Some((copy_format, levels)),
+            drawn: 0,
+        }));
+        u32::try_from(state.textures.len() - 2)
+            .map(TextureId)
+            .map_err(|_| Error::Invalid("too many textures"))
+    }
+
+    fn bake_target(&mut self, width: u32, height: u32) -> Result<*mut SceGxmRenderTarget, Error> {
+        let state = self.draw_list_state()?;
+        if let Some(&target) = state.bake_targets.get(&(width, height)) {
+            return Ok(target);
+        }
+        let params = SceGxmRenderTargetParams {
+            flags: 0,
+            width: u16::try_from(width).unwrap_or(u16::MAX),
+            height: u16::try_from(height).unwrap_or(u16::MAX),
+            scenesPerFrame: 1,
+            multisampleMode: 0,
+            multisampleLocations: 0,
+            driverMemBlock: UID_INVALID,
+        };
+        let mut target = core::ptr::null_mut();
+        // SAFETY: `params` is valid and the out-pointer is writable.
+        check("sceGxmCreateRenderTarget", unsafe {
+            sceGxmCreateRenderTarget(&raw const params, &raw mut target)
+        })?;
+        state.bake_targets.insert((width, height), target);
+        Ok(target)
+    }
+
+    /// Records each of `bakes` in its own scene; their quads sit in the vertex block from quad 0 on.
+    fn draw_bakes(&mut self, bakes: &[BakeLevel]) -> Result<(), Error> {
+        let program = self.fragment_program(Fragment::Filtered, Write::Opaque)?;
+        for (index, bake) in bakes.iter().enumerate() {
+            // SAFETY: every handle is live; the surface belongs to the target drawn, and the depth/stencil surface is
+            // the renderer's own, larger than the target.
+            check("sceGxmBeginScene", unsafe {
+                sceGxmBeginScene(
+                    self.context,
+                    0,
+                    bake.target,
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    &raw const bake.surface,
+                    &raw const self.depth_stencil,
+                )
+            })?;
+            self.set_viewport();
+            let drawn = self.draw_run(program, Fragment::Filtered, &bake.source, index, 1);
+            // SAFETY: a scene is open on this context; null notifications mean "none".
+            let ended = check("sceGxmEndScene", unsafe {
+                sceGxmEndScene(self.context, core::ptr::null(), core::ptr::null())
+            });
+            drawn?;
+            ended?;
+        }
+        Ok(())
+    }
+}
+
+/// The quad that bakes `bake`: its whole target, texel for texel, written as the filter maps it.
+fn bake_quad(bake: &BakeLevel) -> Quad {
+    let (right, bottom) = (pixels(bake.width), pixels(bake.height));
+    Quad {
+        source: Source::Texture(TextureId(0)),
+        uv: [0.0, 0.0, 1.0, 1.0],
+        corners: [[0.0, 0.0], [0.0, bottom], [right, 0.0], [right, bottom]],
+        colour: [1.0; 4],
+        program: Program::Filtered {
+            filter: bake.filter,
+            premultiply: false,
+        },
+        blend: Blend::Opaque,
+        pc_texels: None,
+    }
+}
+
 const fn fragment(program: Program) -> Fragment {
     match program {
         Program::Texture => Fragment::Texture,
@@ -542,6 +792,7 @@ impl gfx::Renderer for Renderer {
         state.textures.push(Some(Entry {
             texture,
             backing: Backing::Own { memory: block },
+            layout: Some((TexelFormat::A8B8G8R8, 1)),
             drawn: 0,
         }));
         u32::try_from(state.textures.len() - 2)
@@ -606,15 +857,37 @@ impl gfx::Renderer for Renderer {
         let gpu_done = crate::process_time_us();
         wait_display();
         let display_done = crate::process_time_us();
+        let mut bakes = Vec::new();
+        let mut passes = Vec::with_capacity(list.passes.len());
+        for pass in &list.passes {
+            let quads = if pass
+                .quads
+                .iter()
+                .any(|quad| matches!(quad.program, Program::Filtered { .. }))
+            {
+                Cow::Owned(
+                    pass.quads
+                        .iter()
+                        .map(|quad| self.baked(quad, &mut bakes))
+                        .collect::<Result<Vec<_>, _>>()?,
+                )
+            } else {
+                Cow::Borrowed(pass.quads.as_slice())
+            };
+            passes.push((pass.target, pass.clear, quads));
+        }
         let state = self.draw_list_state()?;
         state.submits += 1;
-        let quads: usize = list.passes.iter().map(|pass| pass.quads.len() + 1).sum();
+        let quads: usize = passes.iter().map(|(_, _, quads)| quads.len() + 1).sum();
         let bytes = &mut state.staging;
         bytes.clear();
-        bytes.reserve(quads * QUAD_BYTES);
-        for pass in &list.passes {
-            push_vertex_bytes(bytes, &full_screen(pass.clear));
-            for quad in &pass.quads {
+        bytes.reserve((bakes.len() + quads) * QUAD_BYTES);
+        for bake in &bakes {
+            push_vertex_bytes(bytes, &bake_quad(bake));
+        }
+        for (_, clear, quads) in &passes {
+            push_vertex_bytes(bytes, &full_screen(*clear));
+            for quad in quads.iter() {
                 push_vertex_bytes(bytes, quad);
             }
         }
@@ -640,10 +913,11 @@ impl gfx::Renderer for Renderer {
         let built = crate::process_time_us();
         // The display buffer the thumbnail scales is the one shown before this list's frame.
         let shown = self.front;
-        let mut first = 0;
-        for pass in &list.passes {
-            self.draw_pass(pass.target, &pass.quads, first)?;
-            first += pass.quads.len() + 1;
+        self.draw_bakes(&bakes)?;
+        let mut first = bakes.len();
+        for (target, _, quads) in &passes {
+            self.draw_pass(*target, quads, first)?;
+            first += quads.len() + 1;
         }
         if let Some(sizes) = thumb {
             self.draw_thumbnail(shown, sizes, first)?;
@@ -707,7 +981,7 @@ impl Renderer {
                 linear_texture(texels, format, width, height)?
             };
             set_sampler(&mut texture, Filter::Linear)?;
-            textures.push(texture);
+            textures.push((texture, format));
         }
         // Textures enter the state only once every layout succeeded: a texture in the state while `memory` drops
         // on an error would point at freed memory.
@@ -718,13 +992,16 @@ impl Renderer {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| Error::Invalid("too many textures"))?;
         let shared = state.shared.len();
-        state.textures.extend(textures.into_iter().map(|texture| {
-            Some(Entry {
-                texture,
-                backing: Backing::Shared(shared),
-                drawn: 0,
-            })
-        }));
+        state
+            .textures
+            .extend(textures.into_iter().map(|(texture, format)| {
+                Some(Entry {
+                    texture,
+                    backing: Backing::Shared(shared),
+                    layout: Some((format, 1)),
+                    drawn: 0,
+                })
+            }));
         state.shared.push(Some((memory.block, ids.len())));
         Ok(ids)
     }
@@ -741,6 +1018,9 @@ impl Renderer {
             .and_then(|index| state.textures.get_mut(index + 1))
             .and_then(Option::as_mut)
             .ok_or(Error::Invalid("unknown texture"))?;
+        if let Some((_, count)) = &mut entry.layout {
+            *count = levels;
+        }
         set_levels(&mut entry.texture, levels)
     }
 
@@ -788,6 +1068,7 @@ impl Renderer {
         let mut texture = swizzled_texture(texels, format, width, height)?;
         set_sampler(&mut texture, Filter::Linear)?;
         entry.texture = texture;
+        entry.layout = Some((format, 1));
         Ok(())
     }
 
@@ -808,6 +1089,7 @@ impl Renderer {
             state.textures.push(Some(Entry {
                 texture: pointed,
                 backing: Backing::Movie,
+                layout: None,
                 drawn: 0,
             }));
             return u32::try_from(state.textures.len() - 2)
@@ -832,6 +1114,15 @@ impl Renderer {
     /// # Errors
     /// When the draw-list state cannot be made.
     pub fn free(&mut self, id: TextureId) -> Result<(), Error> {
+        let state = self.draw_list_state()?;
+        let copies: Vec<TextureId> = state
+            .baked
+            .extract_if(|&(source, _), _| source == id)
+            .map(|(_, copy)| copy)
+            .collect();
+        for copy in copies {
+            self.free(copy)?;
+        }
         let state = self.draw_list_state()?;
         let entry = usize::try_from(id.0)
             .ok()
@@ -991,6 +1282,9 @@ impl Renderer {
             }
             for capture in state.captures.values().chain(&state.thumb) {
                 sceGxmDestroyRenderTarget(capture.target);
+            }
+            for &target in state.bake_targets.values() {
+                sceGxmDestroyRenderTarget(target);
             }
         }
     }
