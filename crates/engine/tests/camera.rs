@@ -419,3 +419,29 @@ fn skip_ends_a_camera_tween_at_once() {
         }
     }
 }
+
+/// A `<cg>` of black is the whole 800x600 page, as the PC's (moving-2: 1280x960 display px at zoom 1, 3200x2400 at
+/// zoom 2.5), so a zoom panned near the page's top shows no edge of it: `ma_13_13_r2` showed ours' top edge 53 px
+/// down the PC's black.
+#[test]
+fn a_zoom_near_the_page_top_shows_black_over_the_whole_display() {
+    let exec = exec(&[
+        "<cg src='black' time='0'>",
+        "<layercamera position='550,150' zoom='2.5' time='0'>",
+    ]);
+    let engine = rested(&exec);
+    let time = frame_time(engine.frame);
+    let scene = engine.scene_at(time, time, time);
+    let black = &scene.layers[0];
+    let Content::Fill { colour, rect } = black.content else {
+        panic!("the first layer is the black fill: {:?}", black.content);
+    };
+    assert_eq!(colour, [0, 0, 0, 255]);
+    let [left, top] = [0, 1].map(|axis| black.scale[axis].mul_add(rect[axis], black.offset[axis]));
+    let [right, bottom] =
+        [0, 1].map(|axis| black.scale[axis].mul_add(rect[axis + 2], black.offset[axis]));
+    assert!(
+        left <= 0.0 && top <= 0.0 && right >= 960.0 && bottom >= 544.0,
+        "the black spans {left},{top} to {right},{bottom}"
+    );
+}

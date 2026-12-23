@@ -6218,9 +6218,15 @@ fn back_source(
     time: Micros,
     pictures: &mut impl Pictures,
 ) -> Result<Option<(Back, Vec<String>)>, String> {
+    // The PC's black is the 800x600 page: 1280x960 display px at zoom 1, 3200x2400 at zoom 2.5 (moving-2, page
+    // records of l-035, l-061), so a zoomed camera panned near the page's top still shows no edge of it.
     if src == "black" {
+        let top = PAGE_OFFSET[1];
         let black = Layer {
-            content: Content::fill([0, 0, 0, 255]),
+            content: Content::Fill {
+                colour: [0, 0, 0, 255],
+                rect: [0.0, top, 960.0, PAGE_SCALE.mul_add(600.0, top)],
+            },
             scale: [1.0; 2],
             turn: 0.0,
             offset: [0.0, 0.0],
