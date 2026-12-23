@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+pub use codec::tiles::is_empty;
 use codec::tiles::{self, CONTENT, Level, swizzle_blocks, unswizzle_blocks};
 use format::pack::{BlockFormat, EMPTY, Pack, Tile};
 use texpresso::{COLOUR_WEIGHTS_UNIFORM, Params};
@@ -88,17 +89,6 @@ pub fn encode(picture: &Level, exact: bool) -> Result<(Vec<u8>, usize), String> 
         file.extend(block);
     }
     Ok((file, stored))
-}
-
-/// No texel of `level` shows: the tile draws nothing, as a DZI cell with no file.
-#[must_use]
-pub fn is_empty(level: &Level) -> bool {
-    level
-        .rgba
-        .iter()
-        .skip(3)
-        .step_by(4)
-        .all(|&alpha| alpha == 0)
 }
 
 /// RGBA8 for an `exact` picture ([`crate::is_exact`]), else [`format_of`].
@@ -341,6 +331,38 @@ mod tests {
             width: 600,
             height: 300,
             rgba,
+        }
+    }
+
+    /// The Vita cuts a picture's exact tiles itself, from the DZI's full-size tiles, to stand in for its BC pack: each
+    /// equals, byte for byte, the tile the installer would write to an exact pack, slot for slot.
+    #[test]
+    fn exact_tiles_equal_the_exact_pack_slot_for_slot() {
+        let picture = picture();
+        let (file, _) = encode(&picture, true).unwrap();
+        let pack = Pack::parse(&file, file.len()).unwrap();
+        let (bytes, layouts) = tiles::exact_tiles(&picture);
+
+        assert!(pack.grid.contains(&EMPTY), "the fixture has an empty tile");
+        assert_eq!(layouts.len(), pack.tiles.len());
+        for (slot, (tile, &(offset, width, height))) in pack.tiles.iter().zip(&layouts).enumerate()
+        {
+            assert_eq!(tile.format, BlockFormat::Rgba8);
+            assert_eq!(
+                (u32::from(tile.width), u32::from(tile.height)),
+                (width, height)
+            );
+            assert!(offset.is_multiple_of(16));
+            let start = tile.offset as usize;
+            let stored = lz4_flex::block::decompress(
+                &file[start..start + tile.compressed_len as usize],
+                tile.texture_len(),
+            )
+            .unwrap();
+            assert!(
+                bytes[offset..offset + stored.len()] == stored[..],
+                "slot {slot} differs"
+            );
         }
     }
 

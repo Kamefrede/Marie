@@ -155,6 +155,44 @@ fn window(level: &Level, origin: [i64; 2], size: [u32; 2]) -> Level {
     }
 }
 
+/// No texel of `level` shows: the tile draws nothing, as a DZI cell with no file.
+#[must_use]
+pub fn is_empty(level: &Level) -> bool {
+    level
+        .rgba
+        .iter()
+        .skip(3)
+        .step_by(4)
+        .all(|&alpha| alpha == 0)
+}
+
+/// `picture`'s exact tiles as GXM samples them, one per slot of the picture's BC pack.
+///
+/// Each tile of [`cut`] that is not [`is_empty`], in order: both levels as swizzled A8B8G8R8, each tile 16-byte
+/// aligned. Returns the bytes and each tile's offset and level-0 width and height.
+#[must_use]
+pub fn exact_tiles(picture: &Level) -> (Vec<u8>, Vec<(usize, u32, u32)>) {
+    let mut bytes = Vec::new();
+    let mut layouts = Vec::new();
+    for tile in cut(picture)
+        .iter()
+        .filter(|tile| !is_empty(&tile.levels[0]))
+    {
+        let [level0, _] = &tile.levels;
+        layouts.push((bytes.len(), level0.width, level0.height));
+        for level in &tile.levels {
+            bytes.extend(swizzle_blocks(
+                &level.rgba,
+                4,
+                level.width as usize,
+                level.height as usize,
+            ));
+        }
+        bytes.resize(bytes.len().next_multiple_of(16), 0);
+    }
+    (bytes, layouts)
+}
+
 /// Lays out `columns` x `rows` blocks (or RGBA8 texels) of `block_bytes`, rows packed, swizzled as GXM reads them.
 ///
 /// They sit in the power-of-two grid that holds them; the padding blocks are zero. Real GXM samples block
