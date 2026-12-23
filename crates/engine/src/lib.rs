@@ -2247,6 +2247,15 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         self.hover_close_button(input, sink);
+        // The PC's cancel (`0x3f2`, Escape; the Vita's Circle) ends a running `<wait>` silently through the gate its skip
+        // passes text by, and when the gate holds it does nothing at all (`0x53c5f0`). A click reaches no `<wait>`: only
+        // this, the held skip key and a load end one early (the three callers of `0x50ed80`, and `0x50edb0`).
+        if input == Input::Cancel && !self.skip.on && matches!(self.rest, Some(Wait::Time(_))) {
+            if self.may_pass_segment() {
+                self.resume_at = Some(self.frame);
+            }
+            return Ok(());
+        }
         let cancel_hides =
             self.pad == Pad::Vita && input == Input::Cancel && !self.skip.on && !self.auto.on;
         // reader-4 `hide4`: a hide during a reveal hides the window as at the page wait, and the reveal runs on.
@@ -2323,11 +2332,6 @@ impl<'a> Engine<'a> {
         }
         let advances = matches!(input, Input::Confirm | Input::Tap { .. })
             || (input == Input::Forward && self.pad == Pad::Vita);
-        // The PC's click ends a `<wait>` through the same gate its skip passes text by.
-        if advances && matches!(self.rest, Some(Wait::Time(_))) && self.may_pass_segment() {
-            self.resume_at = Some(self.frame);
-            return Ok(());
-        }
         if advances && self.title.is_none() {
             if !self.advance() && self.between_segments() {
                 self.held_input = Some(input);

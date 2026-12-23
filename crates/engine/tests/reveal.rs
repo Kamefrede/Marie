@@ -456,7 +456,7 @@ fn a_hide_between_segments_hides_at_the_next_segment_and_its_reveal_runs_on() {
 
 /// The frame the second segment starts on when the script waits 3 s between the segments and the reader clicks once
 /// in that wait, the label read once before when `read`, under Config's `skip_mode`.
-fn second_segment_after_a_clicked_wait(read: bool, skip_mode: &str) -> u64 {
+fn second_segment_after_a_press_in_a_wait(read: bool, skip_mode: &str, press: Input) -> u64 {
     let mut code = Vec::new();
     send(&mut code, &[0, 224, 0, 0]);
     send(&mut code, &[0, 223]);
@@ -495,7 +495,7 @@ fn second_segment_after_a_clicked_wait(read: bool, skip_mode: &str) -> u64 {
     for _ in 0..5 {
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
     }
-    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    engine.input(press, &mut Ignore).unwrap();
     while engine.reveal().to == 4 {
         assert!(engine.frame < 300, "the second segment never starts");
         engine.step(&mut Ignore, &mut NoPictures).unwrap();
@@ -503,21 +503,27 @@ fn second_segment_after_a_clicked_wait(read: bool, skip_mode: &str) -> u64 {
     engine.frame
 }
 
-/// The PC's click ends a `<wait>` on read text or under `SkipMode` `all` (its gate `0x61ebf0`), and on unread text the
-/// wait runs out.
+/// The PC's cancel (Escape, `0x3f2`) ends a `<wait>` on read text or under `SkipMode` `all` (its gate `0x61ebf0`, at
+/// `0x53c5f0`), and on unread text the wait runs out. A click ends none: main-8 runs `waitu` and `waita`, clicks inside
+/// 200-300 ms waits under `SkipMode` readonly and all, and no caller of `0x50ed80` but cancel, a load and the held skip key.
 #[test]
-fn a_click_ends_a_wait_on_read_text_or_when_skip_passes_all() {
-    for (read, skip_mode, ends) in [
-        (false, "readonly", false),
-        (false, "auto", false),
-        (true, "readonly", true),
-        (false, "all", true),
+fn a_cancel_ends_a_wait_on_read_text_or_when_skip_passes_all_and_a_click_never() {
+    for (read, skip_mode, press, ends) in [
+        (false, "readonly", Input::Cancel, false),
+        (false, "auto", Input::Cancel, false),
+        (true, "readonly", Input::Cancel, true),
+        (false, "all", Input::Cancel, true),
+        (true, "readonly", Input::Confirm, false),
+        (false, "all", Input::Confirm, false),
     ] {
-        let frame = second_segment_after_a_clicked_wait(read, skip_mode);
+        let frame = second_segment_after_a_press_in_a_wait(read, skip_mode, press);
         let early = frame < 25 + 20;
         let late = frame > 25 + 80;
         assert!(early || late, "frame {frame}");
-        assert_eq!(early, ends, "read {read}, {skip_mode}: frame {frame}");
+        assert_eq!(
+            early, ends,
+            "read {read}, {skip_mode}, {press:?}: frame {frame}"
+        );
     }
 }
 
@@ -588,8 +594,8 @@ fn second_segment_after_a_held_click_and_a_wait(wait_ms: u32) -> (u64, Reveal) {
 /// Measured under Wine (reader-7 `c`, `SkipMode` all, unread text): a click 80 ms after the one that ended a key wait came
 /// in the frame after it (Wine's frames ran 80 to 330 ms), before the script ran on to its 1.5 s `<wait>` two frames
 /// later. It did not end that wait (1,559 ms of `timeGetTime` from the tag to its end) and showed the next segment
-/// whole as it started; reader-6 `d` saw the same over a 1 s `<wait>` after a page. A click once the wait runs ends it
-/// (`a_click_ends_a_wait_on_read_text_or_when_skip_passes_all`).
+/// whole as it started; reader-6 `d` saw the same over a 1 s `<wait>` after a page. A cancel once the wait runs ends it
+/// (`a_cancel_ends_a_wait_on_read_text_or_when_skip_passes_all_and_a_click_never`).
 #[test]
 fn a_click_held_before_a_wait_leaves_the_wait_whole_and_shows_the_next_segment_whole() {
     let (frames, reveal) = second_segment_after_a_held_click_and_a_wait(1500);
