@@ -217,7 +217,7 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
         if mine.len() > theirs.len() {
             found("picture only in ours");
         }
-        for (a, b) in theirs.iter().zip(mine) {
+        for (a, b) in by_place(theirs, mine) {
             if a.rect
                 .iter()
                 .zip(&b.rect)
@@ -300,6 +300,36 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
     {
         found("glyph colours");
     }
+}
+
+/// A file's copies pair by place: the nearest pair of rects first, ties in draw order. Paired in draw order, one
+/// file drawn several times a page reads its copies' fields crossed (moving-11: l-061's 20 turn findings).
+fn by_place<'a>(pc: &[&'a Picture], ours: &[&'a Picture]) -> Vec<(&'a Picture, &'a Picture)> {
+    let distance = |a: &Picture, b: &Picture| -> i64 {
+        a.rect.iter().zip(&b.rect).map(|(x, y)| (x - y).abs()).sum()
+    };
+    let mut candidates: Vec<(i64, usize, usize)> = pc
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| {
+            ours.iter()
+                .enumerate()
+                .map(move |(j, b)| (distance(a, b), i, j))
+        })
+        .collect();
+    candidates.sort_unstable();
+    let mut pc_used = vec![false; pc.len()];
+    let mut ours_used = vec![false; ours.len()];
+    let mut pairs = Vec::new();
+    for (_, i, j) in candidates {
+        if pc_used[i] || ours_used[j] {
+            continue;
+        }
+        pc_used[i] = true;
+        ours_used[j] = true;
+        pairs.push((pc[i], ours[j]));
+    }
+    pairs
 }
 
 /// Lines of the same count whose rects differ, or whose boxes sit over a pixel apart; or a different count of lines.
@@ -620,5 +650,26 @@ mod tests {
         ] {
             assert!(found.contains(&format!("{kind}\t1")), "{kind}: {found}");
         }
+    }
+
+    #[test]
+    fn copies_of_one_file_pair_by_place_not_draw_order() {
+        let copy = |x: i64, turn: i64| {
+            format!(
+                r#"["00000000000000aa",{x},0,{},256,255,255,5,6,"ffffff",null,{turn}]"#,
+                x + 256
+            )
+        };
+        let page = |first: String, second: String| {
+            PAGE.replace(
+                r#"[["00000000000000aa",0,0,327680,184320,255,255,5,6]]"#,
+                &format!("[{first},{second}]"),
+            )
+        };
+        let pc = parse(&page(copy(0, 0), copy(51200, 2)));
+        let ours = parse(&page(copy(51200, 2), copy(0, 0)));
+        assert!(report(&pc, &ours).contains("pages with a finding: 0"));
+        let turned = parse(&page(copy(51200, 0), copy(0, 2)));
+        assert!(report(&pc, &turned).contains("picture turn\t2"));
     }
 }
