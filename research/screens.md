@@ -1033,7 +1033,7 @@ Marie plays the fresh-install volumes (row 47) but has no slider. The rendered l
 
 **Voice page (`voice.svg`)**: 27 checkboxes `chara01_chk`-`chara27_chk`, 121×151, three rows of nine at y 171, 333, 495, x 50 + about
 132.3 per column. data4's `malie.ini [CONFIG]` names 22 characters, `CHARA01`-`CHARA22`, the last the others, so five boxes have no
-character: what the PC does with them is **unread**. `[SOUNDDEFAULTVOLUME] CHARA01=` and on give a per-character default. Store key and value: **unread**. Built: no.
+character: what the PC does with them is **unread**. `[SOUNDDEFAULTVOLUME] CHARA01=` and on give a per-character default. Store key and value: **unread**. Built: yes, the boxes and their store (`engine::config`'s voice boxes, row 54; dialog-21).
 
 **`config.svg`**: tabs `tab_game_opt` 51, `tab_text_opt` 348, `tab_sound_opt` 645, `tab_voice_opt` 942, all y 0, 286×68, written as
 `[option] tab:<page>:true`; `close_btn` 944,673 284×47. There is **no default button and no back button** in `config.svg` or any page:

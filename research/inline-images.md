@@ -46,4 +46,5 @@ numbers are in evidence text-forms-3 `image-quads.txt`.
 - The draw size: whether the 18 px picture is scaled by the display scale (0.75) as a glyph's box is.
 - The italic lean of an image record (none of the 853 sits in an italic run is unchecked).
 - The backlog's handling of an image record.
-- Ours: not built. Then ours against run1, every glyph and picture of the page.
+- Ours: built (scoreboard row 22; filled with the message colour as glyphs, counted inside italic runs). Ours against
+  run1, every glyph and picture of the page: row 22's record.
