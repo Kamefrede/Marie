@@ -512,10 +512,10 @@ fn kept_rows(width: usize, height: usize) -> usize {
     (shown + 4).next_multiple_of(4).min(height)
 }
 
-/// Config's preview on the display: `sound#moviepreview`'s 192x109 SVG px at the page's 0.8 scale, times the display's
-/// 0.75, rounded up to whole pixels. The movie is stretched to it, as the `<m:movie>` element the exe writes gives the
+/// Config's preview on the display: `sound#moviepreview`'s 192x109 SVG px at the page's 0.8 scale, times
+/// `engine::dialog::SCALE` (960/1024), rounded up to whole pixels. The movie is stretched to it, as the `<m:movie>` element the exe writes gives the
 /// rect's width and height (`0x723390`).
-pub const PREVIEW_BOX: (u16, u16) = (116, 66);
+pub const PREVIEW_BOX: (u16, u16) = (144, 82);
 
 /// Decodes `webm`'s video to `yuv420p` frames, scaled to `size` by ffmpeg's bilinear filter when one is given.
 fn decode_planes(webm: &Path, size: Option<(u16, u16)>) -> Result<Vec<u8>, String> {
@@ -904,11 +904,11 @@ mod tests {
         assert!(line.contains("bilinear scale error"), "{line}");
         let file = std::fs::read(&out).unwrap();
         let frames = format::frames::Frames::parse(&file, file.len()).unwrap();
-        assert_eq!((frames.width, frames.height), (116, 66));
+        assert_eq!((frames.width, frames.height), (144, 82));
         assert_eq!(frames.times, probe.times);
-        // 29 x 17 blocks stored in a 32 x 32 grid.
-        assert_eq!(frames.frame_bytes, 32 * 32 * 8);
-        assert_eq!(file.len(), frames.data_offset() + 12 * 32 * 32 * 8);
+        // 36 x 21 blocks stored in a 64 x 32 grid.
+        assert_eq!(frames.frame_bytes, 64 * 32 * 8);
+        assert_eq!(file.len(), frames.data_offset() + 12 * 64 * 32 * 8);
         let ogg = dir.join("preview.ogg");
         copy_sound(&webm, &ogg).unwrap();
         let codec = crate::bench_prep::ffprobe(&[

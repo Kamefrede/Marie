@@ -110,9 +110,9 @@ impl Pictures for Menu {
                     texture: PREVIEW_TEXTURE,
                     x: 0,
                     y: 0,
-                    width: 128,
-                    height: 128,
-                    shown: [116, 66],
+                    width: 144,
+                    height: 82,
+                    shown: [144, 82],
                     border: 0,
                 },
                 start: 0,
@@ -1423,8 +1423,8 @@ fn the_movie_speaker_plays_the_preview_on_its_rect_and_a_second_press_stops_it()
     let [left, top] = engine::dialog::to_display([851.0 * 0.8, 331.0 * 0.8]);
     assert!((offset[0] - left).abs() < 0.01 && (offset[1] - top).abs() < 0.01);
     let side = engine::dialog::SCALE * 0.8;
-    assert!((scale[0] * 116.0 / side - 192.0).abs() < 0.01);
-    assert!((scale[1] * 66.0 / side - 109.0).abs() < 0.01);
+    assert!((scale[0] * 144.0 / side - 192.0).abs() < 0.01);
+    assert!((scale[1] * 82.0 / side - 109.0).abs() < 0.01);
     assert_eq!(start, pressed, "from its first frame at the press");
     steps(&mut engine, 30);
     assert_eq!(
