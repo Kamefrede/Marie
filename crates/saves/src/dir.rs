@@ -101,11 +101,11 @@ fn at(path: &std::path::Path) -> impl Fn(std::io::Error) -> String + '_ {
 impl Store for Dir {
     fn list(&self) -> Result<Vec<Entry>, String> {
         let error = |error| format!("{}: {error}", self.path.display());
-        let entries = match fs::read_dir(&self.path) {
-            Ok(entries) => entries,
-            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(other) => return Err(error(other)),
-        };
+        // Asked first: Vita3K's `read_dir` of a missing folder fails with ENOTDIR, not ENOENT (vita-checks-5).
+        if !self.path.try_exists().map_err(error)? {
+            return Ok(Vec::new());
+        }
+        let entries = fs::read_dir(&self.path).map_err(error)?;
         let names = entries
             .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
             .collect::<Result<Vec<_>, _>>()
