@@ -365,25 +365,31 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
 }
 
 /// A group's transform and opacity at `clock`, its children's animations applied: a translate after (`sum`) or in
-/// place of its own transform, then a scale; an opacity in place of its own.
+/// place of its own transform, then a scale; its last opacity animate in place of its own opacity.
 fn animated(children: &[Node], own: Transform, opacity: f32, clock: f32) -> (Transform, f32) {
     let mut transform = own;
     let mut opacity = opacity;
     for child in children {
-        match &child.kind {
-            Kind::Translate { x, y, sum } => {
-                let (Some(x), Some(y)) = (value(x, clock), value(y, clock)) else {
-                    continue;
-                };
-                let moved = Transform {
-                    scale: [1.0; 2],
-                    offset: [x, y],
-                };
-                transform = if *sum { then(own, moved) } else { moved };
-            }
-            Kind::Opacity(animate) => opacity = value(animate, clock).unwrap_or(opacity),
-            _ => {}
-        }
+        let Kind::Translate { x, y, sum } = &child.kind else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (value(x, clock), value(y, clock)) else {
+            continue;
+        };
+        let moved = Transform {
+            scale: [1.0; 2],
+            offset: [x, y],
+        };
+        transform = if *sum { then(own, moved) } else { moved };
+    }
+    // Of an element's opacity animates the PC runs only its last: a story rect's 72 ms flash before a later fade is
+    // never drawn (pictures-5, r_1_1_j, six rects at the PC's frame times).
+    let fade = children.iter().rev().find_map(|child| match &child.kind {
+        Kind::Opacity(animate) => Some(animate),
+        _ => None,
+    });
+    if let Some(value) = fade.and_then(|fade| value(fade, clock)) {
+        opacity = value;
     }
     let grown = children.iter().find_map(|child| match &child.kind {
         Kind::Scale(animate) => value(animate, clock),
@@ -635,6 +641,25 @@ mod tests {
         </g>
         <a:audio xlink:href='./s.wav'/>
         </svg>";
+
+    #[test]
+    fn of_two_opacity_animates_only_the_last_runs() {
+        let screen = format::screen::parse(
+            "<svg width='800' height='600'>
+            <rect x='0' y='0' width='10' height='10' fill='white' opacity='0'>
+              <animate attributeName='opacity' begin='0' dur='0.072' keyTimes='0;1' values='1;0'/>
+              <animate attributeName='opacity' begin='0.168' dur='0.628' keyTimes='0;1' values='1;0'/>
+            </rect>
+            </svg>",
+        )
+        .unwrap();
+        let opacity = |seconds| play(&screen, seconds)[0].opacity;
+        assert_eq!(opacity(0.0), 0.0, "the first animate's flash is not drawn");
+        assert_eq!(opacity(0.1), 0.0);
+        assert_eq!(opacity(0.168), 1.0);
+        assert!((opacity(0.482) - 0.5).abs() < 0.01, "{}", opacity(0.482));
+        assert_eq!(opacity(1.0), 0.0);
+    }
 
     #[test]
     fn a_story_picture_flashes_slides_and_steps_its_cells() {
