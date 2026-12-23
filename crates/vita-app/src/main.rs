@@ -2142,21 +2142,26 @@ mod vita {
     }
 
     /// The sound threads, or none when the data folder has no sound archives: the run goes on silent. With
-    /// `grains.txt` present, the mixer also writes every grain it outputs to `out/grains.bin`.
+    /// `grains.txt` present, the mixer also writes every grain it outputs to `out/grains.bin`, and a run that asked
+    /// for that log and has no sound ends there: reader-17's two runs came back with an empty log and a silent build.
     fn start_sound(
         vfs: &Arc<Vfs<Archives>>,
         spool: &mut Spool,
     ) -> Result<Option<crate::sound::Sound>, String> {
         let path = format!("{DIR}/grains.txt");
-        let logs = fs::exists(&path).map_err(|error| format!("{path}: {error}"))?;
-        let grains = if logs {
-            Some(spooled(spool, &format!("{OUT}/grains.bin"))?)
-        } else {
-            None
-        };
-        Ok(crate::sound::Sound::start(DIR, Arc::clone(vfs), grains)
-            .inspect_err(|error| log(&format!("marie: no sound: {error}")))
-            .ok())
+        if !fs::exists(&path).map_err(|error| format!("{path}: {error}"))? {
+            return Ok(
+                crate::sound::Sound::start(DIR, Arc::clone(vfs), None::<Spooled>)
+                    .inspect_err(|error| log(&format!("marie: no sound: {error}")))
+                    .ok(),
+            );
+        }
+        let grains = spooled(spool, &format!("{OUT}/grains.bin"))?;
+        crate::sound::Sound::start(DIR, Arc::clone(vfs), Some(grains))
+            .map(Some)
+            .map_err(|error| {
+                format!("grains.txt asks for the mixer's log, and there is no sound: {error}")
+            })
     }
 
     /// The engine at first boot, or from `load.dat`, in the mode [`plays`] picks.

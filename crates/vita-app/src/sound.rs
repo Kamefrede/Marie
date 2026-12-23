@@ -194,7 +194,9 @@ fn log_grain(out: &mut impl Write, frame: u32, grain: &[i16]) -> io::Result<()> 
         .iter()
         .flat_map(|sample| sample.to_le_bytes())
         .collect();
-    out.write_all(&bytes)
+    out.write_all(&bytes)?;
+    // The mixer thread never ends, so its log is never dropped: a grain left in the buffer would miss the spool's finish.
+    out.flush()
 }
 
 /// A file being read in chunks and decoded into its channel's ring a packet at a time. A channel's
