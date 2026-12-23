@@ -409,10 +409,12 @@ fn group(body: &str, children: Vec<Node>) -> Result<Kind, String> {
 /// An `<image>`, `<rect>` or `ui:button`.
 fn leaf(name: &str, body: &str) -> Result<Kind, String> {
     if name == "rect" {
-        // An empty or unread fill draws nothing.
-        let fill = attribute(body, "fill")
-            .and_then(|fill| colour(fill.trim()))
-            .unwrap_or([0; 4]);
+        // An empty fill is black: the PC draws `dead3`'s full-page `fill=''` rect as an opaque black quad (moving-2,
+        // l-061's PC run, page `r_3_3_x_x` 4893.0). An absent or unread fill draws nothing (unmeasured).
+        let fill = match attribute(body, "fill").map(str::trim) {
+            Some("") => [0, 0, 0, 255],
+            fill => fill.and_then(colour).unwrap_or([0; 4]),
+        };
         return Ok(Kind::Rect {
             rect: rect(body)?,
             fill,

@@ -23,6 +23,11 @@ const SVG: &str = "<svg width='640px' height='360px'>
   <a:audio xlink:href='./{$id}.wav'/>
 </svg>";
 
+/// `dead3`'s frame: a full-page rect whose fill is empty.
+const BLANK: &str = "<svg width='800px' height='600px'>
+  <rect id='' x='0' y='0' width='800' height='600' fill='' opacity='1'/>
+</svg>";
+
 struct Fixed;
 
 impl Pictures for Fixed {
@@ -48,6 +53,7 @@ impl Pictures for Fixed {
         let text = match name {
             "anim" => SVG.to_owned(),
             "slow" => SVG.replace("dur='1'", "dur='3'"),
+            "blank" => BLANK.to_owned(),
             _ => panic!("the query is not part of the name: {name}"),
         };
         Ok(Some(Found::Svg {
@@ -102,8 +108,11 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
 /// `main`: the story layer `anim?id=7`, then message 0 revealed by `_ms_out` and a key wait, then the end; with
 /// `layer_last`, the layer comes after the key wait.
 fn exec(layer_last: bool) -> Exec {
+    exec_tag("<layer id='1' src='anim?id=7'>", layer_last)
+}
+
+fn exec_tag(tag: &str, layer_last: bool) -> Exec {
     let messages: Vec<u8> = "xx\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let tag = "<layer id='1' src='anim?id=7'>";
     let data: Vec<u8> = tag
         .encode_utf16()
         .chain([0])
@@ -366,4 +375,31 @@ fn a_story_svg_cg_stands_at_its_saved_cell_after_a_load() {
         after_save,
         "the animation stands after the load"
     );
+}
+
+/// A story SVG's `<rect fill=''>` draws opaque black: on the PC's page record of `r_3_3_x_x` 4893.0 (moving-2, l-061)
+/// `dead3`'s full-page rect is a second opaque black quad over the `<cg>` black.
+#[test]
+fn a_story_svgs_empty_fill_draws_black() {
+    let exec = exec_tag("<layer id='0' src='blank'>", false);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut log = Log::default();
+    let mut fills = Vec::new();
+    for _ in 0..10 {
+        engine.step(&mut log, &mut Fixed).unwrap();
+        let time = engine::frame_time(engine.frame);
+        fills = engine
+            .scene_at(time, time, time)
+            .layers
+            .iter()
+            .filter_map(|layer| match layer.content {
+                Content::Fill { colour, .. } => Some((colour, layer.opacity.at(time))),
+                _ => None,
+            })
+            .collect();
+        if !fills.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(fills, [([0, 0, 0, 255], 1.0)]);
 }
