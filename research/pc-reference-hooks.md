@@ -234,7 +234,7 @@ Static reading of `malie_fabula.exe` (slice 12), partial. Run 11a held Shift+Ctr
 - `on-call` fires with the draw list on and `MARIE_RECORDER_PAGES` off: the VM step hook is installed on every
   reference run (`reference.rs` `step_hook`). leftovers-28's r2 saw no `_ms_page` because `r_0_1_pro` opens with
   `MALIE_MOVIE` and its plan held Ctrl from the first `_ms_page`, so the movie played on; leftovers-29 r1 held Ctrl
-  from `on-call MALIE_MOVIE` and logged 277 `_ms_page` calls beside 249,112 `dl_quad`. No recorder change.
+  from `on-call MALIE_MOVIE` and logged 280 `_ms_page` calls beside 251,240 `dl_quad`. No recorder change.
   With `SkipSpeedHigh` FALSE that run reached only page 72 in 101 s; TRUE reached page 270 in about 55 s.
 - A message wait starts at the script call `_ms_pause` (mid-page) or `_ms_page` (page end). Run 11a's calls follow
   one pattern: `_ms_message`, then `_ms_out` before each `_ms_pause` and the closing `_ms_page`, then `_ms_clear`
