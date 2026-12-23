@@ -1048,7 +1048,8 @@ mod tests {
         let point = |x: f32| crate::dialog::to_display([x * 0.8, 367.0 * 0.8]);
         let hover = |screen: &mut ConfigScreen, system: &System, time, x: f32| {
             let [x, y] = point(x);
-            screen.input(time, Input::Hover { x, y }, system);
+            let (sound, _) = screen.input(time, Input::Hover { x, y }, system);
+            assert_eq!(sound, None, "a slider's own hover sound is its knob's");
             screen.knob(time, system)
         };
         let knob = |screen: &ConfigScreen, system: &System, time| {
