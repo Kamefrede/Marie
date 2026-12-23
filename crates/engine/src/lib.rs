@@ -491,6 +491,8 @@ struct Story {
     /// A `<layer src>` with a time on a layer that showed a picture: the old picture, crossfaded into the new by the
     /// change's own progress, as a character's change (`0x51e2xx` to `0x51ed88`; script-fixes-24).
     change: Option<StoryChange>,
+    /// When the layer was made, counted over the run: the PC draws its layers in the order it made them.
+    born: u64,
 }
 
 /// A story layer's picture change: the picture it showed and the change's progress, p running 0 to 1 from the frame
@@ -521,7 +523,7 @@ impl Story {
     }
 
     /// A layer drawn as placed on the page, its centre and position both at page point `centre`.
-    fn at(centre: [f32; 2]) -> Self {
+    fn at(centre: [f32; 2], born: u64) -> Self {
         Self {
             base: None,
             svg: None,
@@ -532,6 +534,7 @@ impl Story {
             opacity: Tween::constant(1.0),
             leave: None,
             change: None,
+            born,
         }
     }
 
@@ -1081,8 +1084,10 @@ pub struct Engine<'a> {
     /// The shown `<cg>` picture's script name, which a blur set or clear swaps for its copy.
     cg_src: Option<String>,
     chara_filter: Option<gfx::Filter>,
-    /// Keyed by `id`, then `parent`, as the PC keys its layers by both (`0x64dfb6`, `0x64dfcb`): drawn in `id` order.
+    /// Keyed by `id`, then `parent`, as the PC keys its layers by both (`0x64dfb6`, `0x64dfcb`).
     stories: BTreeMap<(String, Option<String>), Story>,
+    /// The story layers made so far, each new layer's [`Story::born`].
+    stories_born: u64,
     /// Drawn in arrival order.
     charas: Vec<Chara>,
     /// Characters a `<charclear>` took off, fading out over the characters.
@@ -1764,6 +1769,7 @@ impl<'a> Engine<'a> {
             cg_src: None,
             chara_filter: None,
             stories: BTreeMap::new(),
+            stories_born: 0,
             charas: Vec::new(),
             exits: Vec::new(),
             end: None,
@@ -4920,7 +4926,8 @@ impl<'a> Engine<'a> {
             .take_if(|effect| tail_start >= effect.start + EFFECT_LENGTH);
     }
 
-    /// The stage's layers at `time`, bottom first: the `<cg>` picture, story layers by id, then characters, seen
+    /// The stage's layers at `time`, bottom first: the `<cg>` picture, the story layers of a `parent`, the characters,
+    /// then the story layers of none, each kind in the order it was made, seen
     /// through the camera, which the running `<shake>` moves. The `<cg>` picture takes the camera as every PC layer
     /// does (`0x657330`; layer-camera-3: `event/32_d` drawn under the zoom-3 view at PC frame 3549).
     fn stage_layers(&self, time: Micros) -> Vec<Layer> {
@@ -4943,8 +4950,19 @@ impl<'a> Engine<'a> {
         let crossfade = |slot: u8, progress: Tween, old: Vec<Layer>, new: Vec<Layer>| {
             ruled(slot, progress, old, new, None)
         };
+        // The PC draws its story layers in the order it made them, and those of no `parent` over the characters: on
+        // its page records (moving-8) layers `04`, `01`, `02` made in that order drew so (`ma_13_13_q` 34060.0), and a
+        // layer made after a character drew over it (`ma_7_ma_7a` 10337.1, `r_2_2_i` 2751.0).
+        let mut by_birth: Vec<_> = self.stories.iter().collect();
+        by_birth.sort_by_key(|(_, story)| story.born);
         let mut stories = Vec::new();
-        for story in self.stories.values() {
+        let mut over = Vec::new();
+        for ((_, parent), story) in by_birth {
+            let stories = if parent.is_none() {
+                &mut over
+            } else {
+                &mut stories
+            };
             let shown = story.layers(time);
             if let Some(change) = &story.change
                 && let Some(slot) = slots.next()
@@ -5012,6 +5030,7 @@ impl<'a> Engine<'a> {
             .flat_map(|back| back.layers(time, self.cg_filter))
             .chain(stories)
             .chain(charas)
+            .chain(over)
             .collect();
         self.camera.apply(&mut layers, time, self.shake_moved(time));
         layers
@@ -5135,10 +5154,11 @@ impl<'a> Engine<'a> {
             }
         }
         let key = (id.clone(), parent.clone());
-        let story = self
-            .stories
-            .entry(key)
-            .or_insert_with(|| Story::at(center.unwrap_or([0.0, 0.0])));
+        let born = &mut self.stories_born;
+        let story = self.stories.entry(key).or_insert_with(|| {
+            *born += 1;
+            Story::at(center.unwrap_or([0.0, 0.0]), *born)
+        });
         if let Some(shown) = shown {
             let (base, svg) = match shown {
                 Shown::Flat(layer) => (Some(layer), None),
@@ -6324,7 +6344,7 @@ fn back_source(
         Shown::Svg(svg, sounds) => {
             let story = Story {
                 svg: Some(svg),
-                ..Story::at([0.0, 0.0])
+                ..Story::at([0.0, 0.0], 0)
             };
             (Back::Svg(Box::new(story)), sounds)
         }

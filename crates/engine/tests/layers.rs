@@ -144,7 +144,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     let first = engine.step(&mut tags, &mut Fixed).unwrap();
     assert_eq!(tags.0, ["char", "layer", "layer", "layerwait"]);
     assert_eq!(engine.run.missing, []);
-    // The story layer is drawn under the character and starts transparent, so only the character shows, at
+    // The story layer is drawn over the character and starts transparent, so only the character shows, at
     // opacity 0 on its first frame: page x 600 is 1.2 * (600 - 400) display pixels right of its picture's own place.
     assert_eq!(first.passes.len(), 1, "an entrance needs no crossfade");
     assert_eq!(textures(&first), []);
@@ -154,7 +154,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
         "the story's two, then the window's place"
     );
     assert_eq!(engine.scene.layers[2].content, Content::Window);
-    let character = &engine.scene.layers[1];
+    let character = &engine.scene.layers[0];
     assert!((character.offset[0] - (10.0 + 240.0)).abs() < 1e-3);
 
     // 300 ms is frame 9: the script waits until then.
@@ -166,7 +166,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(tags.0.len(), 5);
     assert_eq!(engine.end, Some(engine::End::Script));
     // The story layer moved by position 50 (1.2 * 50 display pixels), fully shown; the expression change fills
-    // slot 2 before the display, at p 0 the old expression alone, and the display draws the slot over the layer.
+    // slot 2 before the display, at p 0 the old expression alone, and the display draws the layer over the slot.
     let crossfade = &resumed.passes[0];
     assert_eq!(crossfade.target, Target::Capture(CaptureSlot(3)));
     assert_eq!(crossfade.clear, [0, 0, 0, 0]);
@@ -190,7 +190,7 @@ fn layers_and_characters_draw_and_layerwait_holds_the_script() {
     assert_eq!(settled.passes.len(), 1);
     assert_eq!(
         textures(&settled),
-        [(STORY, 70.0, 1.0), (FROWN, 10.0 + 240.0, 1.0)]
+        [(FROWN, 10.0 + 240.0, 1.0), (STORY, 70.0, 1.0)]
     );
 }
 
@@ -447,7 +447,34 @@ fn a_layer_char_src_draws_the_character_and_keeps_its_dress() {
     engine.step(&mut Tags::default(), &mut Fixed).unwrap();
     let after = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
     assert_eq!(engine.run.missing, []);
-    assert_eq!(textures(&after), [(SMILE, 70.0, 1.0), (FROWN, 10.0, 1.0)]);
+    assert_eq!(textures(&after), [(FROWN, 10.0, 1.0), (SMILE, 70.0, 1.0)]);
+}
+
+/// The PC draws its story layers in the order it made them, not by `id`, and those of no `parent` over the
+/// characters: on its page records (moving-8) layers `04`, `01`, `02`, made in that order, drew so, and a layer drew
+/// over a character made before it. A cleared layer made again goes last.
+#[test]
+fn story_layers_draw_in_the_order_made_over_the_characters() {
+    let exec = exec(&[
+        "<layer id='2' src='p' position='0,0'>",
+        "<layer id='1' src='p' position='50,0'>",
+        "<char na='a' dr='d' ex='smile' pl='c' tm='0'>",
+        "<layer id='3' src='p' position='100,0'>",
+        "<layerclear id='2'>",
+        "<layer id='2' src='p' position='150,0'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    let after = engine.step(&mut Tags::default(), &mut Fixed).unwrap();
+    assert_eq!(
+        textures(&after),
+        [
+            (SMILE, 10.0, 1.0),
+            (STORY, 70.0, 1.0),
+            (STORY, 130.0, 1.0),
+            (STORY, 190.0, 1.0)
+        ]
+    );
 }
 
 /// `<layerwait id>` holds the script only until that layer's tweens end (`0x65a160`: the PC sleeps to the named layer's
