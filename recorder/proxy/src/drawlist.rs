@@ -55,6 +55,8 @@ const D3DTOP_DISABLE: u32 = 1;
 const MAX_STAGES: u32 = 8;
 /// `D3DSAMP_MAGFILTER`, `D3DSAMP_MINFILTER`, `D3DSAMP_MIPFILTER`.
 const SAMPLER_STATES: [u32; 3] = [5, 6, 7];
+/// The samplers a pixel-shader draw's samplers are read from.
+const PS_SAMPLERS: u32 = 3;
 const D3DRS_TEXTUREFACTOR: u32 = 60;
 /// `D3DTS_WORLD`, `D3DTS_VIEW`, `D3DTS_PROJECTION`.
 const TRANSFORMS: [(&str, u32); 3] = [("world", 256), ("view", 2), ("proj", 3)];
@@ -367,11 +369,26 @@ fn state_fields(device: *mut c_void) -> String {
             ))
         })
         .collect();
+    // A pixel shader reads samplers the fixed-function stages above do not name: the movie's `yuv.fx` reads Y, U and V.
+    let samplers: Vec<String> = if shader == 0 {
+        Vec::new()
+    } else {
+        (0..PS_SAMPLERS)
+            .map(|sampler| {
+                let sampler_texture = interface_address(|out| get_texture(device, sampler, out));
+                let filter = SAMPLER_STATES
+                    .map(|state| sampler_state(sampler, state).to_string())
+                    .join(",");
+                format!("{{\"tex\":\"{sampler_texture:#x}\",\"filter\":[{filter}]}}")
+            })
+            .collect()
+    };
     let factor = render_state(device, D3DRS_TEXTUREFACTOR);
     format!(
-        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stages\":[{}],\"tfactor\":\"{factor:#010x}\",\"xform\":{}",
+        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stages\":[{}],\"ps_samplers\":[{}],\"tfactor\":\"{factor:#010x}\",\"xform\":{}",
         blend.join(","),
         stages.join(","),
+        samplers.join(","),
         transform_id(device)
     )
 }
