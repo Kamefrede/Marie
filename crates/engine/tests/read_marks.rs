@@ -717,6 +717,57 @@ fn the_jump_to_the_next_choice_restarts_the_standing_track_and_loop_at_its_end()
     );
 }
 
+/// An `<ef>` the jump passes never shows: the jump's flag `0x64f560` makes the skip check `0x5096f0` hold, and the
+/// effect's update `0x5420d0` ends it then. Its frame sits under layer 300 (`0x51b490`: frame 300's child 201),
+/// whose alpha the jump's cover sets to 0.
+#[test]
+fn the_jump_to_the_next_choice_shows_no_effect() {
+    // `System_GetResult` holds id 1, so the tag function takes the next one.
+    const EF_TAG: u8 = 2;
+    let pages = exec_out(true);
+    let text = "<ef src='effect2'>";
+    let offset = u16::try_from(pages.data.len()).unwrap();
+    let mut data = pages.data.clone();
+    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    let mut tag = vec![0x0A];
+    tag.extend(offset.to_le_bytes());
+    tag.extend([0x04, EF_TAG, 1, 0x0E]);
+    let page_8 = pages
+        .code
+        .windows(5)
+        .position(|window| window == [0x0D, 8, 0, 0, 0])
+        .expect("message 8's push");
+    let mut code = pages.code.clone();
+    code.splice(page_8..page_8, tag);
+    let mut functions = pages.functions.clone();
+    functions.push(Function {
+        name: "tag".into(),
+        id: EF_TAG.into(),
+        offset: 0,
+    });
+    // The marks are read on the pages alone: a click does not pass the running effect.
+    let mut store = read_pages(&pages, 2, "auto");
+    let exec = Exec {
+        data,
+        code,
+        functions,
+        ..pages
+    };
+    let mut engine = boot_unchecked(&exec, &mut store);
+    while engine.yes_no.is_none() {
+        steps(&mut engine, 1);
+    }
+    steps(&mut engine, 16);
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    let mut drawn = Vec::new();
+    for _ in 0..40 {
+        steps(&mut engine, 1);
+        drawn.push(engine.scene.effect.is_some());
+    }
+    assert!(engine.choice().is_some(), "the jump stopped at the choice");
+    assert!(drawn.iter().all(|&drawn| !drawn), "{drawn:?}");
+}
+
 /// The jump to the next choice covers the screen with black from its start, the frame Yes's box has faded out, to
 /// its end: the PC sets layer 300's alpha to 0 there and back to 1 in the call that restarts the standing sound
 /// (`0x64f620` -> `0x64ee60`, `0x64f570` -> `0x64ee00`; leftovers-23: only its black clear from then to the jump's
