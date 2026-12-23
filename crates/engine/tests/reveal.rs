@@ -406,3 +406,42 @@ fn a_click_between_segments_shows_the_next_segment_whole_as_it_starts() {
         );
     }
 }
+
+/// Measured under Wine (reader-4 `hide4`): a Space 80 ms after a page-turning click was held, hid the window at the
+/// next `_ms_out` with `check`, and that segment's reveal ran on hidden.
+#[test]
+fn a_hide_between_segments_hides_at_the_next_segment_and_its_reveal_runs_on() {
+    let exec = waiting_exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    assert_eq!(
+        engine.reveal().to,
+        4,
+        "the script waits between the segments"
+    );
+    engine.audio.clear();
+    engine.input(Input::Hide, &mut Ignore).unwrap();
+    assert!(engine.audio.is_empty(), "held, not acted on yet");
+    while engine.reveal().to == 4 {
+        assert!(engine.frame < 60, "the second segment never starts");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert_eq!(
+        engine.audio,
+        [engine::Audio::System(engine::SystemSe::Check)],
+        "hides with check at the segment's show"
+    );
+    assert!(!engine.message_window.shown(), "hidden");
+    assert!(engine.reveal().progress < 1.0, "the reveal is not cut");
+    for _ in 0..400 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    assert!(engine.reveal().progress >= 1.0, "the reveal ended");
+    assert!(!engine.message_window.shown(), "it ran on hidden");
+}

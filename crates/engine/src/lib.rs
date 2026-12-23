@@ -1968,6 +1968,8 @@ impl<'a> Engine<'a> {
                 self.reader_hidden = true;
                 self.message_window.hide_for_player(frame_time(self.frame));
                 self.play(Audio::System(SystemSe::Check), sink);
+            } else if self.between_segments() {
+                self.held_input = Some(Input::Hide);
             }
             return Ok(());
         }
@@ -2036,7 +2038,7 @@ impl<'a> Engine<'a> {
         let advances = matches!(input, Input::Confirm | Input::Tap { .. })
             || (input == Input::Forward && self.pad == Pad::Vita);
         if advances && self.title.is_none() {
-            if !self.advance() {
+            if !self.advance() && self.between_segments() {
                 self.held_input = Some(input);
             }
             return Ok(());
@@ -3001,6 +3003,17 @@ impl<'a> Engine<'a> {
         self.at_key_wait() && frame_time(self.frame) >= self.reveal_end()
     }
 
+    /// Whether the reader's last segment is done and the script runs on toward its next `_ms_out`: an advance or a hide
+    /// then is held for that segment (reader-4 `hide4`).
+    fn between_segments(&self) -> bool {
+        self.reader_wait == ReaderWait::None
+            && frame_time(self.frame) >= self.reveal_end()
+            && self.choice().is_none()
+            && self.title.is_none()
+            && self.logo.is_none()
+            && self.restoring == 0
+    }
+
     /// Whether the script waits for the reader's advance, its segment revealed or not.
     fn at_key_wait(&self) -> bool {
         self.reader_wait == ReaderWait::Advance
@@ -3804,7 +3817,7 @@ impl<'a> Engine<'a> {
 
     /// `_ms_out` at `time`: the next segment, up to the next click pause or the page's end, starts its reveal once
     /// the window has shown.
-    fn next_segment(&mut self, time: Micros) {
+    fn next_segment(&mut self, time: Micros, sink: &mut impl Sink) {
         let from = self.reveal_to;
         let to = self
             .page_pauses
@@ -3824,8 +3837,16 @@ impl<'a> Engine<'a> {
         // a page costs one step, as on the PC.
         let skipped = self.skip.on
             && (self.segment_read() || config::get(&self.run.system, "SkipMode") == "all");
-        let held = self.held_input.take().is_some();
-        self.reveal_cut = (skipped || held).then_some(shown);
+        // A held hide hides the window at this `_ms_out` with `check`, and the reveal runs on hidden (reader-4
+        // `hide4`: a Space 80 ms after a page-turning click).
+        let held = self.held_input.take();
+        if held == Some(Input::Hide) {
+            self.reader_hidden = true;
+            self.message_window.hide_for_player(time);
+            self.play(Audio::System(SystemSe::Check), sink);
+        }
+        let clicked = held.is_some_and(|input| input != Input::Hide);
+        self.reveal_cut = (skipped || clicked).then_some(shown);
         let configured =
             usize::try_from(config::int(&self.run.system, "MessageSpeed")).unwrap_or(0);
         let configured = scene::text::MESSAGE_SPEEDS[configured.clamp(1, 9)];
@@ -5246,7 +5267,7 @@ impl<'a> Engine<'a> {
                 true
             }
             Command::MessageOut => {
-                self.next_segment(time);
+                self.next_segment(time, sink);
                 true
             }
             Command::MessageAlign { .. } | Command::TextSpeed { .. } | Command::FontSize { .. } => {
