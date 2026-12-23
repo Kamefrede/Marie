@@ -405,3 +405,64 @@ fn the_skip_button_toggles_the_skip_and_a_long_hold_skips_only_while_held() {
         "a held press skips only while held"
     );
 }
+
+/// Pictures with one movie, `m`, ten frames long.
+struct OneMovie;
+
+impl Pictures for OneMovie {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        assert_eq!(name, "m");
+        Ok(Some(Layer {
+            content: scene::Content::Movie {
+                tile: scene::Tile {
+                    texture: TextureId(1),
+                    x: 0,
+                    y: 0,
+                    width: 800,
+                    height: 600,
+                    shown: [800, 600],
+                    border: 0,
+                },
+                start: 0,
+                length: 333_333,
+                once: false,
+            },
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [0.0; 2],
+            opacity: scene::Tween::constant(1.0),
+            blend: gfx::Blend::Alpha,
+            filter: None,
+        }))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Err(MaskError::Failed(format!("no mask {name}")))
+    }
+}
+
+/// A movie (message 240) ends a high skip's run within its frame, as a timed wait does not: the skip ends the movie on
+/// the next frame and runs on. **Assumed**, as the PC's skip over a movie is unread.
+#[test]
+fn a_movie_ends_a_high_skip_run() {
+    let exec = exec_breaking(3, |code, data| {
+        let offset = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
+        data.extend("m".encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        call(code, SEND_MESSAGE, &[0, 240, 0, offset]);
+    });
+    let mut engine = boot(&exec, "TRUE", "all", None);
+    engine.skip.held = true;
+    let turned: Vec<usize> = (0..3)
+        .map(|_| {
+            let shown = engine.page.len();
+            engine.step(&mut Ignore, &mut OneMovie).unwrap();
+            engine.page.len() - shown
+        })
+        .collect();
+    assert_eq!(
+        turned,
+        [2, 8, 8],
+        "the run stops at the movie, the next frame skips it"
+    );
+    assert!(engine.skip.on);
+}
