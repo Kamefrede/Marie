@@ -436,7 +436,13 @@ fn decode(
         Job::Picture(name) => decode_picture(vfs, packs, dzis, name, rgba),
         Job::Chara(path) => decode_svg(vfs, packs, dzis, path, rgba),
         Job::Story(path) => decode_unit(vfs, packs, dzis, path, rgba),
-        Job::ScreenMovie(path) => decode_movie(vfs, dzis, path, rgba),
+        Job::ScreenMovie(path) => decode_movie(
+            vfs,
+            dzis,
+            path,
+            Some(engine::config_screen::PREVIEW_BOX),
+            rgba,
+        ),
         Job::Screen(path) => {
             let (tiles, vita_bytes, width, _) = decode_dzi(vfs, packs, dzis, path, rgba)?;
             Ok(Decoded {
@@ -534,15 +540,17 @@ fn decode_picture(
             let (tiles, bytes, width, _) = decode_dzi_blurred(vfs, packs, dzis, &path, blur, rgba)?;
             Ok(placed(tiles, bytes, engine::place_picture(to_f32(width))))
         }
-        Kind::Movie => decode_movie(vfs, dzis, &path, rgba),
+        Kind::Movie => decode_movie(vfs, dzis, &path, None, rgba),
     }
 }
 
-/// Opens movie `path` and decodes its first frame into `rgba`, placed as a full-screen movie.
+/// Opens movie `path` and decodes its first frame into `rgba`, placed as a full-screen movie. With `fit`, every frame
+/// is drawn into that box ([`Movie::open`]).
 fn decode_movie(
     vfs: &Arc<Vfs<Archives>>,
     dzis: &Mutex<BTreeSet<String>>,
     path: &str,
+    fit: Option<(u16, u16)>,
     rgba: &mut Vec<u8>,
 ) -> Result<Decoded, String> {
     dzis.lock()
@@ -551,7 +559,7 @@ fn decode_movie(
     let entry = vfs
         .lookup(path)
         .ok_or_else(|| format!("{path} is not in data4"))?;
-    let movie = Movie::open(EntryReader::new(Arc::clone(vfs), entry), rgba)
+    let movie = Movie::open(EntryReader::new(Arc::clone(vfs), entry), fit, rgba)
         .map_err(|error| format!("{path}: {error}"))?;
     let tile = whole(format!("movie:{path}"), rgba, movie.width, movie.height);
     let bytes = vita_rgba_bytes(movie.width, movie.height);

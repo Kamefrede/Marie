@@ -162,6 +162,12 @@ impl Speaker {
 
 /// The sound page's movie preview below `data/`: `malie.ini [CONFIG]`'s movie test.
 pub const PREVIEW: &str = "screen/config/preview.webm";
+/// The preview's box on the display, in pixels.
+///
+/// `sound#moviepreview`'s 192x109 SVG px at the page's 0.8 scale, times
+/// [`crate::dialog::SCALE`] (960/1024), rounded up to whole pixels. The movie is stretched to it, as the `<m:movie>`
+/// element the exe writes gives the rect's width and height (`0x723390`).
+pub const PREVIEW_BOX: (u16, u16) = (144, 82);
 /// Where the preview plays (`0x580098` finds `sound#moviepreview` and places the movie on its rect).
 const PREVIEW_RECT: &str = "moviepreview";
 /// The movie speaker: on while the preview plays (`0x637910(..., id, 1)`).

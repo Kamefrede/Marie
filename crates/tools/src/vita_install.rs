@@ -325,7 +325,7 @@ fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Strin
 /// `<out>/<archive path>.frames` ([`short_movie`]), which the Vita shows as a picture; every other one becomes H.264 MP4
 /// at `<out>/<archive path>.mp4`, which `SceAvPlayer` plays: the encode `tools bench-prep` measured on hardware
 /// (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent movie stays video only. Config's preview
-/// becomes its frames at [`PREVIEW_BOX`] and its sound the `WebM`'s own Vorbis track at `<out>/<archive path>.ogg`,
+/// becomes its frames at [`engine::config_screen::PREVIEW_BOX`] and its sound the `WebM`'s own Vorbis track at `<out>/<archive path>.ogg`,
 /// which the Vita mixes with no player. Returns the summary lines.
 fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<String, String> {
     let started = Instant::now();
@@ -353,7 +353,12 @@ fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<Strin
         fs::write(&webm, bytes_read).map_err(|error| format!("{}: {error}", webm.display()))?;
         let result = probe(&webm).and_then(|probe| {
             if preview {
-                let line = short_movie(&webm, &probe, &frames_path, Some(PREVIEW_BOX))?;
+                let line = short_movie(
+                    &webm,
+                    &probe,
+                    &frames_path,
+                    Some(engine::config_screen::PREVIEW_BOX),
+                )?;
                 if probe.audio {
                     copy_sound(&webm, &ogg)?;
                 }
@@ -512,11 +517,6 @@ fn kept_rows(width: usize, height: usize) -> usize {
     (shown + 4).next_multiple_of(4).min(height)
 }
 
-/// Config's preview on the display: `sound#moviepreview`'s 192x109 SVG px at the page's 0.8 scale, times
-/// `engine::dialog::SCALE` (960/1024), rounded up to whole pixels. The movie is stretched to it, as the `<m:movie>` element the exe writes gives the
-/// rect's width and height (`0x723390`).
-pub const PREVIEW_BOX: (u16, u16) = (144, 82);
-
 /// Decodes `webm`'s video to `yuv420p` frames at its own size.
 fn decode_planes(webm: &Path) -> Result<Vec<u8>, String> {
     ffmpeg(&[
@@ -538,50 +538,31 @@ const fn planes_len(width: usize, height: usize) -> usize {
     width * height + 2 * width.div_ceil(2) * height.div_ceil(2)
 }
 
-fn planes_rgba(planes: &[u8], width: usize, height: usize, rgba: &mut Vec<u8>) {
-    let (y, chroma) = planes.split_at(width * height);
-    let (u, v) = chroma.split_at(chroma.len() / 2);
-    codec::yuv::to_rgba(
-        &codec::yuv::Planes {
-            width,
-            height,
-            y,
-            y_stride: width,
-            u,
-            v,
-            uv_stride: width.div_ceil(2),
-        },
-        rgba,
-    );
-}
-
-/// `rgba` (`width` x `height`) as the PC draws its movie preview into a `to_width` x `to_height` box: the vertex fill
-/// `0x508db0` maps the texel rect `[0, -1, width, height - 1]` plus half a texel across the quad, and `yuv.fx`'s
-/// sampler minifies with no mipmaps by point sampling (reader-16's draw list: one level, `MINFILTER` point). So pixel
-/// `i` reads texel `floor(0.5 + i * width / to_width)` across and `floor(-0.5 + j * height / to_height)` down, clamped.
-fn pc_point_sample(
-    rgba: &[u8],
+/// One frame's `planes` (`width` x `height`) to RGBA, or with `scaled` [`codec::yuv::point_sample`]d to that box.
+fn planes_rgba(
+    planes: &[u8],
     width: usize,
     height: usize,
-    to_width: usize,
-    to_height: usize,
-) -> Vec<u8> {
-    #[allow(clippy::cast_precision_loss)]
-    let texel = |at: usize, from: usize, to: usize, offset: f64| {
-        let position = (at as f64).mul_add(from as f64 / to as f64, offset).floor();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let index = position.max(0.0) as usize;
-        index.min(from - 1)
+    scaled: Option<(usize, usize)>,
+    rgba: &mut Vec<u8>,
+) {
+    let (y, chroma) = planes.split_at(width * height);
+    let (u, v) = chroma.split_at(chroma.len() / 2);
+    let picture = codec::yuv::Planes {
+        width,
+        height,
+        y,
+        y_stride: width,
+        u,
+        v,
+        uv_stride: width.div_ceil(2),
     };
-    let mut out = Vec::with_capacity(to_width * to_height * 4);
-    for row in 0..to_height {
-        let y = texel(row, height, to_height, -0.5);
-        for column in 0..to_width {
-            let x = texel(column, width, to_width, 0.5);
-            out.extend_from_slice(&rgba[(y * width + x) * 4..][..4]);
+    match scaled {
+        Some((to_width, to_height)) => {
+            codec::yuv::point_sample(&picture, to_width, to_height, rgba);
         }
+        None => codec::yuv::to_rgba(&picture, rgba),
     }
-    out
 }
 
 /// Mean and worst channel error, red to blue.
@@ -619,8 +600,8 @@ impl Error {
 /// Writes the movie `webm` as [`frames::Frames`]: each frame ffmpeg decodes, through `yuv.fx`'s matrix
 /// ([`codec::yuv`], as the desktop draws it), in swizzled BC1 blocks. A full-screen short movie keeps its
 /// [`kept_rows`]: an 800x600 one keeps 456 rows, 1024x512 stored, 256 KiB a frame, where the whole frame pads to
-/// 1024x1024. With `scaled`, every frame is [`pc_point_sample`]d to that size, all its rows kept: Config's preview at
-/// [`PREVIEW_BOX`]. Returns the line [`movies`] reports for it: the frame count, the file's bytes, BC1's mean and worst
+/// 1024x1024. With `scaled`, every frame is [`codec::yuv::point_sample`]d to that size, all its rows kept: Config's preview at
+/// [`engine::config_screen::PREVIEW_BOX`]. Returns the line [`movies`] reports for it: the frame count, the file's bytes, BC1's mean and worst
 /// channel error over all frames.
 fn short_movie(
     webm: &Path,
@@ -663,10 +644,13 @@ fn short_movie(
     let mut bc1 = Error::default();
     let mut rgba = Vec::new();
     for planes in raw.chunks_exact(frame_len) {
-        planes_rgba(planes, full.0, full.1, &mut rgba);
-        if scaled.is_some() {
-            rgba = pc_point_sample(&rgba, full.0, full.1, width, height);
-        }
+        planes_rgba(
+            planes,
+            full.0,
+            full.1,
+            scaled.map(|_| (width, height)),
+            &mut rgba,
+        );
         let band = first_row * width * 4..(first_row + kept) * width * 4;
         let level = Level {
             width: u32::try_from(width).map_err(|_| "over 4 Gi columns")?,
@@ -733,9 +717,7 @@ fn utf8(path: &Path) -> Result<&str, String> {
 mod tests {
     use format::exec::{Exec, Function};
 
-    use super::{
-        PREVIEW_BOX, blur_pairs, copy_sound, kept_rows, micros, pc_point_sample, probe, short_movie,
-    };
+    use super::{blur_pairs, copy_sound, kept_rows, micros, probe, short_movie};
 
     const CG_FILTER: u32 = 61;
 
@@ -848,34 +830,6 @@ mod tests {
         assert_ne!(frame(0), frame(6));
     }
 
-    /// Each preview pixel reads the one texel the PC's quad lands on: half a texel right, one row up, no blending.
-    #[test]
-    fn the_preview_reads_the_texel_the_pcs_quad_lands_on() {
-        let (width, height) = (800, 600);
-        let mut rgba = Vec::with_capacity(width * height * 4);
-        for y in 0..height {
-            for x in 0..width {
-                let [x_low, x_high] = u16::try_from(x).unwrap().to_le_bytes();
-                let [y_low, y_high] = u16::try_from(y).unwrap().to_le_bytes();
-                rgba.extend([x_low, y_low, x_high * 16 + y_high, 255]);
-            }
-        }
-        let (to_width, to_height) = (usize::from(PREVIEW_BOX.0), usize::from(PREVIEW_BOX.1));
-        let shown = pc_point_sample(&rgba, width, height, to_width, to_height);
-        let texel = |column: usize, row: usize| {
-            let at = (row * to_width + column) * 4;
-            let [x_low, y_low, high] = [shown[at], shown[at + 1], shown[at + 2]];
-            (
-                usize::from(x_low) + usize::from(high / 16) * 256,
-                usize::from(y_low) + usize::from(high % 16) * 256,
-            )
-        };
-        // Row -1 clamps to 0; 0.5 + 800/144 = 6.06 across; -0.5 + 600/82 = 6.82 down.
-        assert_eq!(texel(0, 0), (0, 0));
-        assert_eq!(texel(1, 1), (6, 6));
-        assert_eq!(texel(143, 81), (794, 592));
-    }
-
     /// Config's preview becomes frames at its box on the display, all rows kept, and its sound the `WebM`'s own Vorbis
     /// track in an Ogg file.
     #[test]
@@ -907,7 +861,13 @@ mod tests {
         let probe = probe(&webm).unwrap();
         assert!(probe.audio);
         let out = dir.join("preview.frames");
-        short_movie(&webm, &probe, &out, Some(PREVIEW_BOX)).unwrap();
+        short_movie(
+            &webm,
+            &probe,
+            &out,
+            Some(engine::config_screen::PREVIEW_BOX),
+        )
+        .unwrap();
         let file = std::fs::read(&out).unwrap();
         let frames = format::frames::Frames::parse(&file, file.len()).unwrap();
         assert_eq!((frames.width, frames.height), (144, 82));

@@ -143,14 +143,18 @@ pub struct Movie<R: Read + Seek = EntryReader> {
     pending: Option<(usize, Vec<u8>)>,
     /// The index of the packet decoded last.
     decoded: Option<usize>,
+    /// The box every frame is [`codec::yuv::point_sample`]d into, as the PC draws Config's preview; `None` keeps the
+    /// frame's own size.
+    fit: Option<(u16, u16)>,
     pub width: u32,
     pub height: u32,
 }
 
 impl<R: Read + Seek + Clone> Movie<R> {
     /// Opens the video track of a `WebM` and decodes its first packet into `rgba`. Reads the headers, the cues, the
-    /// last clusters (for the length) and the first packet: never the whole file.
-    pub fn open(reader: R, rgba: &mut Vec<u8>) -> Result<Self, String> {
+    /// last clusters (for the length) and the first packet: never the whole file. With `fit`, every frame is drawn
+    /// into that box.
+    pub fn open(reader: R, fit: Option<(u16, u16)>, rgba: &mut Vec<u8>) -> Result<Self, String> {
         let mut file = MatroskaFile::open(reader.clone()).map_err(|error| error.to_string())?;
         let track = file
             .tracks()
@@ -195,6 +199,7 @@ impl<R: Read + Seek + Clone> Movie<R> {
             decoder: vp8_decoder::Decoder::new(),
             pending: None,
             decoded: None,
+            fit,
             width: 0,
             height: 0,
         };
@@ -252,27 +257,35 @@ impl<R: Read + Seek> Movie<R> {
                 continue;
             }
             let picture = picture.ok_or("a hidden frame")?;
-            self.width = picture.width;
-            self.height = picture.height;
-            to_rgba(&picture, rgba);
+            let (width, height) = self
+                .fit
+                .map_or((picture.width, picture.height), |(width, height)| {
+                    (u32::from(width), u32::from(height))
+                });
+            self.width = width;
+            self.height = height;
+            to_rgba(&picture, self.fit, rgba);
             return Ok(true);
         }
     }
 }
 
-fn to_rgba(picture: &vp8_decoder::Picture<'_>, rgba: &mut Vec<u8>) {
-    codec::yuv::to_rgba(
-        &codec::yuv::Planes {
-            width: picture.width as usize,
-            height: picture.height as usize,
-            y: picture.y,
-            y_stride: picture.y_stride,
-            u: picture.u,
-            v: picture.v,
-            uv_stride: picture.uv_stride,
-        },
-        rgba,
-    );
+fn to_rgba(picture: &vp8_decoder::Picture<'_>, fit: Option<(u16, u16)>, rgba: &mut Vec<u8>) {
+    let planes = codec::yuv::Planes {
+        width: picture.width as usize,
+        height: picture.height as usize,
+        y: picture.y,
+        y_stride: picture.y_stride,
+        u: picture.u,
+        v: picture.v,
+        uv_stride: picture.uv_stride,
+    };
+    match fit {
+        Some((width, height)) => {
+            codec::yuv::point_sample(&planes, width.into(), height.into(), rgba);
+        }
+        None => codec::yuv::to_rgba(&planes, rgba),
+    }
 }
 
 /// A [`Movie`] decoded on its own thread, one draw ahead of the frame thread, which only uploads.
@@ -427,7 +440,7 @@ mod tests {
         for (index, (_, packet)) in packets.iter().enumerate().take(target + 1) {
             let picture = decoder.decode(packet).unwrap();
             if index == target {
-                to_rgba(&picture.unwrap(), &mut rgba);
+                to_rgba(&picture.unwrap(), None, &mut rgba);
             }
         }
         (count, rgba)
@@ -487,6 +500,7 @@ mod tests {
             let read = Arc::new(AtomicU64::new(0));
             Movie::open(
                 Counted(Cursor::new(webm.clone()), Arc::clone(&read)),
+                None,
                 &mut rgba,
             )
             .unwrap();
@@ -498,9 +512,13 @@ mod tests {
                 "{name}: open read {read} of {size} bytes, {tail} of them the tail window"
             );
             let mut movie =
-                Movie::open(EntryReader::new(Arc::clone(&vfs), entry), &mut rgba).unwrap();
-            let draw_list =
-                Movie::open(EntryReader::new(Arc::clone(&vfs), entry), &mut Vec::new()).unwrap();
+                Movie::open(EntryReader::new(Arc::clone(&vfs), entry), None, &mut rgba).unwrap();
+            let draw_list = Movie::open(
+                EntryReader::new(Arc::clone(&vfs), entry),
+                None,
+                &mut Vec::new(),
+            )
+            .unwrap();
             for &clock in clocks {
                 let (expected, picture) = whole_file(&webm, clock, once);
                 let drawn = draw_list
@@ -516,5 +534,71 @@ mod tests {
                 assert_eq!(rgba, picture, "{name} packet at {clock} us");
             }
         }
+    }
+
+    /// Config's preview as the desktop draws it equals `tools vita-install`'s frames before BC1, pixel for pixel: each
+    /// of ffmpeg's `yuv420p` frames point-sampled into the same box.
+    #[test]
+    #[ignore = "needs the game files and ffmpeg"]
+    fn the_preview_draws_the_installers_frames() {
+        let pc = PathBuf::from(std::env::var_os("MARIE_PC").expect("set MARIE_PC"));
+        let vfs = Arc::new(crate::archives::mount(&pc.join("data4.dat"), Some(&pc)).unwrap());
+        let path = format!("data/{}", engine::config_screen::PREVIEW);
+        let entry = vfs.lookup(&path).unwrap();
+        let webm = vfs
+            .read(entry, 0, usize::try_from(entry.read_len()).unwrap())
+            .unwrap();
+        let webm = &webm[..usize::try_from(entry.size).unwrap()];
+        let mut ffmpeg = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-i",
+                "-",
+                "-map",
+                "0:v:0",
+                "-fps_mode",
+                "passthrough",
+            ])
+            .args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = ffmpeg.stdin.take().unwrap();
+        let input = webm.to_vec();
+        let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
+        let raw = ffmpeg.wait_with_output().unwrap().stdout;
+        writer.join().unwrap().unwrap();
+        let fit = engine::config_screen::PREVIEW_BOX;
+        let mut drawn = Vec::new();
+        let movie = Movie::open(
+            EntryReader::new(Arc::clone(&vfs), entry),
+            Some(fit),
+            &mut drawn,
+        );
+        let mut movie = movie.unwrap();
+        let (width, height) = (800, 600);
+        let frame_len = width * height * 3 / 2;
+        assert_eq!(raw.len() % frame_len, 0);
+        let mut installer = Vec::new();
+        for (index, planes) in raw.chunks_exact(frame_len).enumerate() {
+            movie.decode(index, &mut drawn).unwrap();
+            let (y, chroma) = planes.split_at(width * height);
+            let (u, v) = chroma.split_at(chroma.len() / 2);
+            let picture = codec::yuv::Planes {
+                width,
+                height,
+                y,
+                y_stride: width,
+                u,
+                v,
+                uv_stride: width / 2,
+            };
+            codec::yuv::point_sample(&picture, fit.0.into(), fit.1.into(), &mut installer);
+            assert_eq!((movie.width, movie.height), (144, 82));
+            assert!(drawn == installer, "frame {index} differs");
+        }
+        assert!(movie.decode(raw.len() / frame_len, &mut drawn).is_err());
     }
 }
