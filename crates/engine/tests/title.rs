@@ -254,7 +254,7 @@ impl Pictures for Title {
         if path == "screen/messageframe/normal.svg" {
             return Ok(Some(NORMAL_FRAME.to_owned()));
         }
-        if path == engine::yes_no::SVG {
+        if path == engine::yes_no::SVG || path == engine::yes_no::NOTICE_SVG {
             return Ok(Some(YES_NO_SVG.to_owned()));
         }
         if path == engine::menu::SVG {
@@ -750,7 +750,8 @@ fn a_click_in_the_load_screens_open_is_dropped() {
     assert!(engine.dialog_sweep.is_none(), "no close was started");
 }
 
-/// A store that cannot list (no folder, a locked card) shows an empty page and logs a line; Back still closes it.
+/// A store that cannot list (no folder, a locked card) shows an empty page and logs a line; the system file's failed
+/// write opens our notice once; Back still closes the screen.
 #[test]
 fn a_failing_store_logs_and_back_still_closes_the_screen() {
     struct Broken;
@@ -784,6 +785,22 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
             .iter()
             .any(|(_, line)| line.contains("locked"))
     );
+    assert_eq!(
+        engine.yes_no.as_ref().map(engine::yes_no::YesNo::prompt),
+        Some(engine::UNWRITTEN),
+        "the system file's failed write says so, once"
+    );
+    for _ in 0..16 {
+        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+    }
+    engine.input(Input::Cancel, &mut Ignore).unwrap();
+    for _ in 0..16 {
+        engine.step(&mut Ignore, &mut WithFile::default()).unwrap();
+        engine
+            .file_io(&mut Broken, &mut WithFile::default())
+            .unwrap();
+    }
+    assert!(engine.yes_no.is_none(), "{:?}", engine.run.missing);
     engine.input(Input::Cancel, &mut Ignore).unwrap();
     for _ in 0..=MASK_FRAMES {
         engine.step(&mut Ignore, &mut WithFile::default()).unwrap();

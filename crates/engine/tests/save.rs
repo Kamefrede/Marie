@@ -1156,6 +1156,27 @@ fn a_shown_choice_takes_one_auto_save_into_the_next_auto_slot() {
     assert_eq!(auto_slots(&quiet), Vec::<u32>::new(), "AutoSave off");
 }
 
+/// An auto save on a full card says so, once, in our own notice (gaps-1: the PC tells nothing), and the store keeps
+/// what it held; the next choice's failure stays quiet.
+#[test]
+fn an_auto_save_on_a_full_card_tells_once() {
+    let exec = exec();
+    let mut store = saves::slot::Memory {
+        full: true,
+        ..saves::slot::Memory::default()
+    };
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    play_to_choice(&mut engine, &mut store, 30);
+    assert_eq!(auto_slots(&store), Vec::<u32>::new());
+    assert_eq!(
+        engine.yes_no.as_ref().map(engine::yes_no::YesNo::prompt),
+        Some(engine::UNWRITTEN),
+        "{:?}",
+        engine.run.missing
+    );
+}
+
 /// A pick during the options' fade in is dropped and the auto save still waits for the faded-in frame (leftovers-10
 /// runs e2, e3).
 #[test]

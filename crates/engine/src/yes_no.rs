@@ -156,6 +156,12 @@ impl YesNo {
         }
     }
 
+    /// The caller's question.
+    #[must_use]
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
     /// The answer, from the frame it was given.
     #[must_use]
     pub fn answer(&self) -> Option<Answer> {

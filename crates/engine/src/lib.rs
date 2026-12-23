@@ -1043,6 +1043,10 @@ const QUICK_SLOT: saves::slot::Slot = saves::slot::Slot {
     number: 1,
 };
 
+/// The notice a failed save or system file write opens: our own line, as the PC's table has none (gaps-1).
+pub const UNWRITTEN: &str =
+    "Could not save: the memory card is full or cannot be written. The earlier save is kept.";
+
 /// A screen readied before it opens.
 enum Prepared {
     File(FileScreen),
@@ -1137,6 +1141,9 @@ pub struct Engine<'a> {
     pub replaying: Option<usize>,
     /// What the open yes/no box asks.
     asking: Ask,
+    /// The frame a write the player did not ask for (the auto save, the system file) failed and said so; held until
+    /// one succeeds, so a full card tells once rather than at every choice.
+    told_unwritten: Option<u64>,
     /// The comment the comment box gave, for the Save screen's next save.
     comment: Option<String>,
     /// A quick save or load the menu asked for, done by the next [`Engine::file_io`].
@@ -1846,6 +1853,7 @@ impl<'a> Engine<'a> {
             extra: None,
             replaying: None,
             asking: Ask::Quit,
+            told_unwritten: None,
             comment: None,
             quick: None,
             wants_thumbnail: false,
@@ -3757,18 +3765,18 @@ impl<'a> Engine<'a> {
     }
 
     /// The menu's quick save: the slot, the system file, then a notice with one button, as the PC's run 1 did
-    /// (research/screens.md, "The menu, drawn"). A failed write joins `missing` and opens no notice.
+    /// (research/screens.md, "The menu, drawn"). A failed write opens [`UNWRITTEN`] instead.
     fn quick_save(&mut self, store: &mut impl saves::slot::Store, pressed: Micros) {
-        if let Err(error) = self.save_slot(store, QUICK_SLOT, String::new()) {
-            self.run
-                .missing
-                .push((self.frame, format!("save store: {error}")));
+        let saved = self
+            .save_slot(store, QUICK_SLOT, String::new())
+            .map_err(|error| format!("save store: {error}"))
+            .and_then(|()| {
+                self.store_system(store)
+                    .map_err(|error| format!("system file: {error}"))
+            });
+        if let Err(error) = saved {
+            self.tell_unwritten(error);
             return;
-        }
-        if let Err(error) = self.store_system(store) {
-            self.run
-                .missing
-                .push((self.frame, format!("system file: {error}")));
         }
         let prompt = self.prompt(translation::QUICK_SAVED);
         self.yes_no = Some(YesNo::timed_notice(prompt, pressed));
@@ -3810,15 +3818,15 @@ impl<'a> Engine<'a> {
     /// Saves the Save screen's pick into `slot` with the comment box's comment, then reads the page again.
     fn save_picked(&mut self, store: &mut impl saves::slot::Store, slot: saves::slot::Slot) {
         let comment = self.comment.take().unwrap_or_default();
-        if let Err(error) = self.save_slot(store, slot, comment) {
-            self.run
-                .missing
-                .push((self.frame, format!("save store: {error}")));
-        }
-        if let Err(error) = self.store_system(store) {
-            self.run
-                .missing
-                .push((self.frame, format!("system file: {error}")));
+        let saved = self
+            .save_slot(store, slot, comment)
+            .map_err(|error| format!("save store: {error}"))
+            .and_then(|()| {
+                self.store_system(store)
+                    .map_err(|error| format!("system file: {error}"))
+            });
+        if let Err(error) = saved {
+            self.tell_unwritten(error);
         }
         if let Some((file, page)) = &mut self.file {
             *page = Some(file.page);
@@ -3850,11 +3858,32 @@ impl<'a> Engine<'a> {
             }
             self.store_system(store)
         });
-        if let Err(error) = saved {
-            self.run
-                .missing
-                .push((self.frame, format!("auto save: {error}")));
+        self.tell_unwritten_once(saved.map_err(|error| format!("auto save: {error}")));
+    }
+
+    /// Tells the player a write failed: the old file stands (`saves::dir`), so one line says so, in a notice of our
+    /// own. The PC's save says nothing on a failed write (gaps-1); a full card is common on the Vita, so ours does.
+    fn tell_unwritten(&mut self, error: String) {
+        self.run.missing.push((self.frame, error));
+        if self.yes_no.is_some() {
+            return;
         }
+        self.yes_no = Some(YesNo::notice(UNWRITTEN.to_owned()));
+        self.asking = Ask::Notice;
+    }
+
+    /// [`Engine::tell_unwritten`] for a write the player did not ask for: once, until one succeeds again.
+    fn tell_unwritten_once(&mut self, written: Result<(), String>) {
+        let Err(error) = written else {
+            self.told_unwritten = None;
+            return;
+        };
+        if self.told_unwritten.is_some() || self.yes_no.is_some() {
+            self.run.missing.push((self.frame, error));
+            return;
+        }
+        self.told_unwritten = Some(self.frame);
+        self.tell_unwritten(error);
     }
 
     /// The menu's quick load asks first, as the PC's `0x64ef00` does: with no quick slot nothing opens (screens-2); a
@@ -3990,12 +4019,9 @@ impl<'a> Engine<'a> {
         if self.run.seen_due && self.rest == Some(Wait::Key) && !self.skip.on {
             self.run.system_due = true;
         }
-        if std::mem::take(&mut self.run.system_due)
-            && let Err(error) = self.store_system(store)
-        {
-            self.run
-                .missing
-                .push((self.frame, format!("system file: {error}")));
+        if std::mem::take(&mut self.run.system_due) {
+            let written = self.store_system(store);
+            self.tell_unwritten_once(written.map_err(|error| format!("system file: {error}")));
         }
         // A save waits for the thumbnail the platform is still making rather than store an older one.
         let thumbnail_due = store.thumbnail_due();

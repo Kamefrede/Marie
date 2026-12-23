@@ -966,6 +966,58 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     assert_eq!(engine.page, [7], "Yes loads the quick slot's page");
 }
 
+/// A quick save on a full card opens our own notice instead of the PC's "saved" one (gaps-1: the PC shows its saved
+/// notice over a failed write); the notice waits for the player, and the quick slot keeps the earlier save.
+#[test]
+fn a_quick_save_on_a_full_card_says_so_and_keeps_the_earlier_save() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory {
+        frame: Some(saves::slot::Thumbnail(vec![
+            7;
+            usize::from(
+                saves::slot::THUMB_WIDTH
+            ) * usize::from(
+                saves::slot::THUMB_HEIGHT
+            ) * 4
+        ])),
+        ..saves::slot::Memory::default()
+    };
+    let qsave = Input::Tap { x: 280.0, y: 30.0 };
+    let mut quick = |engine: &mut Engine<'_>, store: &mut saves::slot::Memory| {
+        input(engine, Input::Menu);
+        steps(engine, 1);
+        input(engine, qsave);
+        for _ in 0..CLOSE_FRAMES {
+            engine.step(&mut Ignore, &mut pictures).unwrap();
+            engine.file_io(store, &mut pictures).unwrap();
+        }
+    };
+    quick(&mut engine, &mut store);
+    steps(&mut engine, 16);
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 16);
+    assert!(engine.yes_no.is_none());
+    let before = store.files.clone();
+
+    store.full = true;
+    quick(&mut engine, &mut store);
+    assert_eq!(
+        engine.yes_no.as_ref().map(engine::yes_no::YesNo::prompt),
+        Some(engine::UNWRITTEN)
+    );
+    steps(&mut engine, 3 * 30);
+    assert!(
+        engine
+            .yes_no
+            .as_ref()
+            .is_some_and(|notice| notice.answer().is_none()),
+        "it waits past the saved notice's 2.5 s"
+    );
+    assert_eq!(store.files, before, "the earlier save stands whole");
+}
+
 /// A quick save asked while the platform still makes the menu's thumbnail (the Vita reads it frames later) waits for
 /// it: nothing is written meanwhile, and the save then holds the new thumbnail rather than the one before it.
 #[test]

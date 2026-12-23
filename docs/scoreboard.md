@@ -95,6 +95,7 @@ leaves the table when its last open point is settled, by a test or a run it can 
 | Saves in our own `MRSV` format; PC saves do not load | PC layout not researched | 2026-12-19 |
 | No route-clear gate or Steam check at start | not applicable on the Vita | 2026-12-19 |
 | Choice hover scales pictures 1.01x but not label glyphs (0.2 display px) | glyph atlas cost | 2026-12-19 |
+| A failed save or system file write (full card, read-only folder) opens one notice of our own, `engine::UNWRITTEN`, waiting for a press; the old file stays whole. The PC says nothing at a slot save and shows its usual saved notice at a quick save (gaps-1 Wine run on a read-only tree: every write `ERROR_ACCESS_DENIED`, files unchanged). The auto save and the system file tell once until a write succeeds | a full card is common on the Vita; silence loses the hours since the last save | 2026-12-23 (gaps-1, row 127 found and closed) |
 
 ### Additions
 
