@@ -208,6 +208,20 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     18,834 against 18,832. The hold and the lead stayed 0. Each SVG's seconds are that clock less one fixed start.
     So skip's x2 and a skipped wait's jump never reach an SVG. Ours plays it on frame time, the same rule; the
     white and red keys differ by when each side's page samples it (ours' skip pages are slower), not by the clock.
+- `<layerwait>` (moving-6): `0x659170` sends it to `0x65a160`. With `type='movie'` it waits for a movie. Otherwise,
+  with an `id`, it waits for that layer's end (`0x65b920`); without one, for the latest of every layer's end and the
+  camera's (`0x657340`: the latest start + duration of the camera's animators). It waits that end less the clock through
+  `0x50ed50` -> `0x50ef80`, the `<wait>` call, so a skipped `<layerwait>` sets the animators' clock to that end.
+  `0x50ed50`'s other callers: `0x64bbdd` (a tag's `time` in seconds) and `0x64d916` (a native's ms). Ours since
+  moving-6: `r_2_2_i` 2883's `6db0bc` and `f2a017` equal the PC's page.
+- `re_10_re_10f` 23363 (moving-6, PC run `a080` with `MARIE_RECORDER_ANIMATORS`, skip off on 1,152 of 1,156 reads):
+  the bars `bk1`, `bk2` are `<layer src='black'>` with 2 s position tweens (`0,-400` -> `0,-452`). The PC's page shows
+  each bar 800x600 page units at the same rect as game-1's skipped page, so it is not a tween's clock. Ours draws them
+  800x453.3 with the same centres. Open: where ours' `black` picture takes that size.
+- The window pictures `72b257` and `aac1f3` (moving-6): the PC draws them with vertex alpha 255 and
+  `D3DRS_TEXTUREFACTOR` alpha 178, ours with vertex alpha 178 and factor 255. Shown, both are 178 on every paired page
+  of `l-052`, `l-067` and `l-080` (1,871). moving-4's and moving-5's `cmp.py` compared the vertex alpha alone: the
+  "alpha 77" is 255 - 178 there, not on screen. `page-diff` and `causes.py` already compare the product.
 - What reads the animators' clock `0x7e56fc` (moving-5, every call of `0x50ee10` and of `0x657330`, its `jmp`):
   - The `<wait>` timer: `0x50ed80`, `0x50edb0`, `0x50ee60`, `0x50ef80`. Ours ends a skipped wait and moves the
     camera's clock by its rest (camera.rs `hurry`).
