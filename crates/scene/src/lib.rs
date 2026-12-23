@@ -467,6 +467,18 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// A scene with nothing in it, drawing fills with `white`.
+    #[must_use]
+    pub const fn new(white: TextureId) -> Self {
+        Self {
+            white,
+            layers: Vec::new(),
+            window: Vec::new(),
+            overlap: None,
+            effect: None,
+        }
+    }
+
     /// Schedules an overlap captured at `captured`, its progress running from `start` for `duration`: the current
     /// layers become the old picture. The caller then sets the new layers.
     pub fn begin_overlap(

@@ -263,9 +263,19 @@ fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
 
     let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     loaded.load(save, &mut NoPictures).unwrap();
-    loaded
-        .step(&mut Sounds::default(), &mut NoPictures)
-        .unwrap();
+    while loaded.save().is_err() {
+        loaded
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+        assert!(loaded.frame < 120, "no key wait reached after the load");
+    }
+    let saved_again = loaded.save().unwrap();
+    // The saved track rises once the old one's fade has ended.
+    for _ in 0..10 {
+        loaded
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+    }
 
     let music: Vec<_> = loaded
         .audio
@@ -283,13 +293,6 @@ fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
         }]
     );
 
-    while loaded.save().is_err() {
-        loaded
-            .step(&mut Sounds::default(), &mut NoPictures)
-            .unwrap();
-        assert!(loaded.frame < 120, "no key wait reached after the load");
-    }
-    let saved_again = loaded.save().unwrap();
     assert!(
         saved_again
             .scene
@@ -495,9 +498,11 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
 
     let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     loaded.load(save, &mut NoPictures).unwrap();
-    loaded
-        .step(&mut Sounds::default(), &mut NoPictures)
-        .unwrap();
+    for _ in 0..10 {
+        loaded
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+    }
     let music: Vec<_> = loaded
         .audio
         .iter()
@@ -506,16 +511,19 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
         .collect();
     assert_eq!(
         music,
-        [Audio::Music {
-            src: Some("09".into()),
-            volume: Some(1.0),
-            fade: 0.0,
-            rise_ms: 1_000,
-            looping: true,
-        }]
+        [
+            Audio::MusicStop { fade: 0.3 },
+            Audio::Music {
+                src: Some("09".into()),
+                volume: Some(1.0),
+                fade: 0.0,
+                rise_ms: 1_000,
+                looping: true,
+            }
+        ]
     );
     let (mut feeder, mut mixer) = audio::mixer(1_000, Vec::new(), audio::Volumes::PC);
-    play_music(&mut feeder, &music, 5_000);
+    play_music(&mut feeder, &music[1..], 5_000);
     let mut out = vec![0_i16; 2_200];
     mixer.mix(&mut out);
     let left: Vec<_> = out.into_iter().step_by(2).collect();
@@ -575,11 +583,13 @@ fn messages_182_and_143_and_se_loop_play_a_looping_effect_a_load_restarts() {
     loaded
         .load(saves::Save::from_bytes(&bytes).unwrap(), &mut NoPictures)
         .unwrap();
-    loaded
-        .step(&mut Sounds::default(), &mut NoPictures)
-        .unwrap();
+    for _ in 0..10 {
+        loaded
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+    }
     assert!(
-        loaded.audio.contains(&effect("s1", true, 1_000, 1_000)),
+        loaded.audio.contains(&effect("s1", true, 700, 1_000)),
         "{:?}",
         loaded.audio
     );
@@ -604,17 +614,23 @@ fn a_load_with_no_looping_effect_fades_the_effect_channel_over_the_pre_load() {
     };
     let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     loaded.load(save, &mut NoPictures).unwrap();
-    loaded
-        .step(&mut Sounds::default(), &mut NoPictures)
-        .unwrap();
-    assert_eq!(loaded.audio.first(), Some(&Audio::SeStop { ms: 1_000 }));
+    for _ in 0..10 {
+        loaded
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+    }
+    assert!(
+        loaded.audio.contains(&Audio::SeStop { ms: 1_000 }),
+        "{:?}",
+        loaded.audio
+    );
 }
 
-/// A save with no music leaves the playing track alone on a load: the PC's load reads the music channel back but keeps
-/// its live handle (`0x6271f0` drops the saved one) and restarts nothing when the saved started flag is clear
-/// (`0x627070`), so the old track runs on.
+/// A save with no music fades the playing track out on a load and starts none: the PC's pre-load fades the music
+/// channel over 300 ms and clears its handle (`0x64e390` -> `0x627130` -> `0x6269d0(0x12c)`), and the slot restarts
+/// nothing when the saved started flag is clear (`0x627070`). The old voice fades over 500 ms (`0x64e5c0`).
 #[test]
-fn a_load_of_a_save_with_no_music_sends_the_music_nothing() {
+fn a_load_of_a_save_with_no_music_fades_the_old_track_and_voice_out() {
     let exec = exec_with("<se src='s1'>", "");
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let save = loop {
@@ -628,15 +644,18 @@ fn a_load_of_a_save_with_no_music_sends_the_music_nothing() {
     };
     let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     loaded.load(save, &mut NoPictures).unwrap();
-    loaded
-        .step(&mut Sounds::default(), &mut NoPictures)
-        .unwrap();
+    for _ in 0..10 {
+        loaded
+            .step(&mut Sounds::default(), &mut NoPictures)
+            .unwrap();
+    }
     let music: Vec<_> = loaded
         .audio
         .iter()
         .filter(|command| matches!(command, Audio::Music { .. } | Audio::MusicStop { .. }))
         .collect();
-    assert!(music.is_empty(), "{music:?}");
+    assert_eq!(music, [&Audio::MusicStop { fade: 0.3 }]);
+    assert!(loaded.audio.contains(&Audio::VoiceStop { ms: 500 }));
 }
 
 /// `<sound loop='true'>` is the play call's default (`0x6264e4`: every track loops) and `fadetime` a misspelling the exe

@@ -17,6 +17,15 @@ const EFFECT_CUT_MS: u32 = 300;
 /// The PC's pre-load fades the `<se>` channel out over 1,000 ms (`0x626d80`): a looping effect playing at the load
 /// fades that long under the saved one's rise (leftovers-32 r1: -360 to silence in about 1,000 ms from `loadgame`).
 const LOAD_EFFECT_OUT_MS: u32 = 1000;
+/// The PC's pre-load fades the music over 300 ms (`0x627130` -> `0x6269d0(0x12c)`) and the voice over 500 ms
+/// (`0x64e5c0` -> `0x627850(9, 0x1f4)`); the voice is not played again.
+const LOAD_MUSIC_OUT_S: f32 = 0.3;
+const LOAD_VOICE_OUT_MS: u32 = 500;
+/// The saved music and looping effect rise from this long after the load, once the old track's fade has ended. The PC
+/// restarts them when the script resumes after the message window's 300 ms hide (`tween_build` 300, sine, ending 247
+/// ms after `loadgame`), then opens and decodes the track (176 ms, the host's load): leftovers-32 r1 starts them 441
+/// ms after `loadgame`, the old track silent from 290 ms. Ours keeps the rule and drops the host's decode.
+pub const LOAD_START_MS: u32 = 300;
 
 /// Keeps `standing` to the commands that rebuild the screen, the music and the text block's place once `command` is
 /// applied: a `<cg>` starts the pictures afresh, the clears drop what they clear, the music keeps one `<sound>` with
@@ -195,18 +204,17 @@ fn fold_layer(standing: &mut Vec<(Command, Micros)>, command: &Command) -> Optio
 
 /// The `<se>` channel over a load: what plays fades over the pre-load's [`LOAD_EFFECT_OUT_MS`], under a restarted
 /// looping effect's rise. The slot's stop at once (`0x626d50` with 0 calls `0x627850(1, 0)`) finds the channel's handle
-/// already cleared by the pre-load's `0x627850(1, 1000)`, so it cuts nothing.
-fn load_effect(scene: &mut [(Command, Micros)]) -> Option<Audio> {
-    let mut restarts = false;
+/// already cleared by the pre-load's `0x627850(1, 1000)`, so it cuts nothing. A restarted effect starts
+/// [`LOAD_START_MS`] into that fade and sets the fading one aside for the rest of it.
+fn load_effect(scene: &mut [(Command, Micros)]) -> Audio {
     for (kept, _) in scene {
         if let Command::Se { cut_ms, .. } = kept {
-            *cut_ms = LOAD_EFFECT_OUT_MS;
-            restarts = true;
+            *cut_ms = LOAD_EFFECT_OUT_MS - LOAD_START_MS;
         }
     }
-    (!restarts).then_some(Audio::SeStop {
+    Audio::SeStop {
         ms: LOAD_EFFECT_OUT_MS,
-    })
+    }
 }
 
 /// Drops the standing effect and returns `command` to stand in its place when it is a looping effect, as the load
@@ -556,25 +564,7 @@ impl Engine<'_> {
         self.reveal_cut = Some(self.reveal_start);
         self.speaker = save.speaker;
         let mut scene = save.scene;
-        self.audio.extend(load_effect(&mut scene));
-        // The PC's load restarts the saved track at play volume 100, rising from silence (`0x627070`).
-        let now = frame_time(self.frame);
-        scene.retain(|(kept, _)| {
-            let Command::Sound { src, .. } = kept else {
-                return true;
-            };
-            stand(&mut self.standing, kept, now);
-            if let Some(src) = src {
-                self.audio.push(Audio::Music {
-                    src: Some(src.clone()),
-                    volume: Some(1.0),
-                    fade: 0.0,
-                    rise_ms: LOAD_RISE_MS,
-                    looping: true,
-                });
-            }
-            false
-        });
+        self.load_sounds(&mut scene);
         self.restoring = scene.len();
         let (held, starts): (VecDeque<_>, VecDeque<_>) = scene.into_iter().unzip();
         self.held = held;
@@ -584,6 +574,40 @@ impl Engine<'_> {
         }
         self.look_ahead_now(pictures);
         Ok(())
+    }
+
+    /// Sends the pre-load's fades and holds the saved music's and looping effect's rises until [`LOAD_START_MS`],
+    /// taking the music out of `scene`.
+    fn load_sounds(&mut self, scene: &mut Vec<(Command, Micros)>) {
+        self.audio.extend([
+            Audio::MusicStop {
+                fade: LOAD_MUSIC_OUT_S,
+            },
+            Audio::VoiceStop {
+                ms: LOAD_VOICE_OUT_MS,
+            },
+            load_effect(scene),
+        ]);
+        let now = frame_time(self.frame);
+        let mut rises = Vec::new();
+        // The PC's load restarts the saved track at play volume 100, rising from silence (`0x627070`).
+        scene.retain(|(kept, _)| {
+            let Command::Sound { src, .. } = kept else {
+                return true;
+            };
+            stand(&mut self.standing, kept, now);
+            if let Some(src) = src {
+                rises.push(Audio::Music {
+                    src: Some(src.clone()),
+                    volume: Some(1.0),
+                    fade: 0.0,
+                    rise_ms: LOAD_RISE_MS,
+                    looping: true,
+                });
+            }
+            false
+        });
+        self.load_rises = Some((now + Micros::from(LOAD_START_MS) * 1000, rises));
     }
 }
 

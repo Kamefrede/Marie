@@ -1210,6 +1210,8 @@ pub struct Engine<'a> {
     pub ahead: Vec<u32>,
     /// Audio commands since the platform last took them, in script order.
     pub audio: Vec<Audio>,
+    /// A load's rising starts and when they play: see [`save::LOAD_START_MS`].
+    load_rises: Option<(Micros, Vec<Audio>)>,
     /// A voice started since the last voice cut: a key wait's end has one to cut.
     voice_uncut: bool,
     /// The message window's look as `<msgframe>` and `<message>` last set it.
@@ -1778,13 +1780,7 @@ impl<'a> Engine<'a> {
             exec,
             vm,
             natives: Natives::new(exec, picks),
-            scene: Scene {
-                white,
-                layers: Vec::new(),
-                window: Vec::new(),
-                overlap: None,
-                effect: None,
-            },
+            scene: Scene::new(white),
             frame: 0,
             resume_at: None,
             logo: None,
@@ -1855,6 +1851,7 @@ impl<'a> Engine<'a> {
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
+            load_rises: None,
             voice_uncut: false,
             window: Window::default(),
             message_window: MessageWindow::default(),
@@ -2930,7 +2927,7 @@ impl<'a> Engine<'a> {
         let mut resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
         self.skip_read(time, sink);
-        self.play_picture_sounds(time, sink);
+        self.play_due_sounds(time, sink);
         let mut lap = started;
         let mut look_ahead = false;
         for page in 1..=SKIP_HIGH_PAGES {
@@ -5989,7 +5986,28 @@ impl<'a> Engine<'a> {
         true
     }
 
+    /// Plays a load's rising starts once they are due, then the story SVGs' sounds.
+    fn play_due_sounds(&mut self, time: Micros, sink: &mut impl Sink) {
+        if self
+            .load_rises
+            .as_ref()
+            .is_some_and(|(due, _)| time >= *due)
+            && let Some((_, rises)) = self.load_rises.take()
+        {
+            for audio in rises {
+                self.play(audio, sink);
+            }
+        }
+        self.play_picture_sounds(time, sink);
+    }
+
     fn play(&mut self, mut audio: Audio, sink: &mut impl Sink) {
+        if audio.rises()
+            && let Some((_, rises)) = &mut self.load_rises
+        {
+            rises.push(audio);
+            return;
+        }
         // reader-12 `mute` run: with the speaker's box off (`Sound` entry `True,<volume>`), the page's voice, `V` and the
         // menu's Voice opened no file and started no buffer, where the box on played each at -40.
         if let Audio::Voice { name, .. } = &audio
