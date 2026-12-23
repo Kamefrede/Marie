@@ -120,6 +120,9 @@ pub fn run(steam_dir: &Path, data4: &Path, out: &Path, options: &Options) -> Res
 }
 
 const EXEC: &str = "data/system/exec.dat";
+/// The sound page's movie preview: the exe fills `sound.svg`'s `moviepreview` box with
+/// `<m:movie id='preview' ... xlink:href='preview.webm' loop='false'>`, a path beside the page.
+const CONFIG_PREVIEW: &str = "data/screen/config/preview.webm";
 
 fn exec(vfs: &Vfs<impl Storage>) -> Result<Exec, String> {
     let entry = vfs
@@ -272,8 +275,11 @@ fn cg_names(text: &str) -> Vec<String> {
     names
 }
 
-/// The listed `.webm` paths, sorted and without repeats; with no list, every full-screen movie the script can play
-/// (`natives::movie_sources`) and every movie of Extra's movie tab (`movie.csv`), found as the story finds its own.
+/// The listed `.webm` paths, sorted and without repeats.
+///
+/// With no list: every full-screen movie the script can play (`natives::movie_sources`), every movie of Extra's movie tab
+/// (`movie.csv`), which holds every movie a story `<cg>` or `<layer>` names (movies-4: 900 sources), and the sound
+/// page's preview.
 fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<String>, String> {
     if !pictures.is_empty() {
         let listed: BTreeSet<String> = pictures
@@ -308,6 +314,9 @@ fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Strin
                 ));
             }
         };
+    }
+    if vfs.lookup(CONFIG_PREVIEW).is_some() {
+        paths.insert(CONFIG_PREVIEW.to_owned());
     }
     Ok(paths.into_iter().collect())
 }
