@@ -1540,7 +1540,7 @@ mod vita {
         let mut times = spooled(spool, &format!("{OUT}/frames.csv"))?;
         writeln!(
             times,
-            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,at_us,flipped_vcount"
+            "frame,step_us,load_us,text_us,typeset_us,upload_us,update_waits,update_wait_us,update_write_us,submit_us,submit_gpu_wait_us,submit_display_wait_us,submit_vertex_us,submit_draw_us,resident_bytes,underruns,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us,at_us,flipped_vcount"
         )
         .map_err(|error| error.to_string())?;
         Ok(times)
@@ -1846,7 +1846,7 @@ mod vita {
         writeln!(
             times,
             "{frame},{step_us},{},{text_us},{typeset_us},{upload_us},{},{},{},{submit_us},{},{},{},{},{},\
-             {underrun_frames},{},{},{},{},{at_us},{}",
+             {underrun_frames},{},{},{},{},{},{},{at_us},{}",
             loader.load_us,
             updates.waited,
             updates.wait_us,
@@ -1860,6 +1860,8 @@ mod vita {
             engine.times.apply_us,
             engine.times.ahead_us,
             engine.times.draw_us,
+            engine.times.stage_us,
+            engine.times.dialogs_us,
             platform_vita::flipped_at()
         )
         .map_err(|error| error.to_string())

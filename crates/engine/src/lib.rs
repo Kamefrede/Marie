@@ -1199,6 +1199,10 @@ pub struct StepTimes {
     pub ahead_us: u64,
     /// Composing the layers and the draw list.
     pub draw_us: u64,
+    /// Of `draw_us`: the dialogs' sweeps and the stage's layers.
+    pub stage_us: u64,
+    /// Of `draw_us`: the open screens and dialogs.
+    pub dialogs_us: u64,
 }
 
 /// The message window's frame, whether it shows, and its text colour by the script's name.
@@ -2568,6 +2572,7 @@ impl<'a> Engine<'a> {
             self.stage_layers(time)
         };
         self.staged = self.scene.layers.len();
+        self.times.stage_us = micros(drawing.elapsed());
         self.scene.layers.push(text_layer(Content::Window));
         let prevprev = frame_time(self.frame.saturating_sub(2));
         self.draw_window(prevprev, pictures);
@@ -2579,7 +2584,9 @@ impl<'a> Engine<'a> {
             self.set_config(key, value);
             self.config_knob(sink);
         }
+        let dialogs = Instant::now();
         self.draw_dialogs(time, sink, pictures);
+        self.times.dialogs_us = micros(dialogs.elapsed());
         self.scene.effect = self.effect_at(time, prevprev);
         let (list, marks) = self.scene.marked_frame(time);
         self.marks = marks;

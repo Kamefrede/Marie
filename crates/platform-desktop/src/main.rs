@@ -979,7 +979,7 @@ fn frames_csv(out: &Path) -> Result<BufWriter<File>, String> {
     );
     writeln!(
         frames,
-        "frame,step_us,vita_bytes,vm_us,apply_us,ahead_us,draw_us"
+        "frame,step_us,vita_bytes,vm_us,apply_us,ahead_us,draw_us,stage_us,dialogs_us"
     )
     .map_err(|error| error.to_string())?;
     Ok(frames)
@@ -994,8 +994,13 @@ fn write_times(
 ) -> Result<(), String> {
     writeln!(
         frames,
-        "{frame},{step_us},{vita_bytes},{},{},{},{}",
-        times.vm_us, times.apply_us, times.ahead_us, times.draw_us
+        "{frame},{step_us},{vita_bytes},{},{},{},{},{},{}",
+        times.vm_us,
+        times.apply_us,
+        times.ahead_us,
+        times.draw_us,
+        times.stage_us,
+        times.dialogs_us
     )
     .map_err(|error| error.to_string())
 }
