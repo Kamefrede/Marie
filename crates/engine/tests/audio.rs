@@ -888,7 +888,7 @@ fn a_fading_voice_keeps_its_own_characters_box() {
         assert_eq!(cut_voice_heard(&mut mixer, &mut out), own);
 
         assert!(
-            feeder.set_voice_aside(Some(engine::config::volumes(&system, new, old))),
+            feeder.set_voice_aside("new", Some(engine::config::volumes(&system, new, old))),
             "the cut voice fades under the next"
         );
         assert_eq!(

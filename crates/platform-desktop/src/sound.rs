@@ -226,15 +226,15 @@ impl Sound {
         Ok(true)
     }
 
-    /// Hands the mixer a new voice's `volumes`, setting the cut voice aside first when a file `starts`.
-    fn make_way_for_voice(&mut self, starts: bool, volumes: Option<audio::Volumes>) {
-        if !starts {
+    /// Hands the mixer a new voice's `volumes`, setting the voice before aside first when a file `starts`.
+    fn make_way_for_voice(&mut self, starts: Option<&str>, volumes: Option<audio::Volumes>) {
+        let Some(path) = starts else {
             if let Some(volumes) = volumes {
                 self.feeder.set_volumes(volumes);
             }
             return;
-        }
-        if self.feeder.set_voice_aside(volumes) {
+        };
+        if self.feeder.set_voice_aside(path, volumes) {
             self.set_pending_aside(Channel::Voice, Channel::FadingVoice);
         }
     }
@@ -299,7 +299,7 @@ impl Sound {
             // A voice plays at full volume after a key wait's cut faded the channel to 0.
             Audio::Voice { name, volumes } => {
                 let path = voice_path(&name);
-                self.make_way_for_voice(path.is_some(), volumes);
+                self.make_way_for_voice(path.as_deref(), volumes);
                 (Channel::Voice, path, Some(1.0), 0)
             }
             Audio::Music {

@@ -403,6 +403,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             fading_out: [None; LANES],
             volumes,
             music_track: None,
+            voice: None,
         },
         mixer,
     )
@@ -419,6 +420,8 @@ pub struct Feeder {
     volumes: Volumes,
     /// The track [`Self::set_music_aside`] last started: naming it again restarts it.
     music_track: Option<Box<str>>,
+    /// The voice [`Self::set_voice_aside`] last started: naming it again restarts it.
+    voice: Option<Box<str>>,
 }
 
 impl Feeder {
@@ -570,25 +573,45 @@ impl Feeder {
         true
     }
 
-    /// When the voice is fading out after a cut and still sounds, sets it aside as [`Channel::FadingVoice`], where
-    /// its fade runs on to its end, and points [`Channel::Voice`] at the other lane, as [`Self::set_music_aside`]
-    /// does. Then sets `volumes`, the next voice's, when given. Returns whether it set the voice aside. Call it before
+    /// Makes way for voice file `voice`, as [`Self::set_music_aside`] does for a track: a voice fading out after a
+    /// cut that still sounds goes aside as [`Channel::FadingVoice`] with its own fade, another steady voice goes aside
+    /// fading out over [`MUSIC_CUT_MS`], and the same steady voice, or none, stays for the start to cut and restart.
+    /// Then sets `volumes`, the next voice's, when given. Returns whether it set the voice aside. Call it before
     /// [`Self::start`].
     ///
-    /// The cut voice takes [`Volumes::fading_voice`] before the lanes swap, so no grain the mixer takes between the
-    /// two plays it at the next voice's volume.
+    /// The voice set aside takes [`Volumes::fading_voice`] before the lanes swap, so no grain the mixer takes between
+    /// the two plays it at the next voice's volume.
     ///
     /// On the PC a voice that starts within a cut's 300 ms plays over the fading one (script-fixes-34, voice-1.txt).
-    pub fn set_voice_aside(&mut self, volumes: Option<Volumes>) -> bool {
+    /// Every voice, the backlog's replay too (`0x64e4d0`), starts through the play call `0x6277d0` on channel 9, which
+    /// fades the channel's handle over 300 ms first (`0x627850(9, 0x12c)` -> `0x64a9f0`); the same file reopens the
+    /// cached buffer and restarts it (backlog-14 run 2: a second click on one entry).
+    pub fn set_voice_aside(&mut self, voice: &str, volumes: Option<Volumes>) -> bool {
+        let same = self.voice.as_deref() == Some(voice);
+        self.voice = Some(voice.into());
         let playing = self.shared.index(Channel::Voice);
+        let fading = self.fading_out[playing].is_some();
+        let steady = !fading && !same && self.shared.lanes[playing].sounds();
         if let Some(volumes) = volumes
-            && self.fading_out[playing].is_some()
+            && (fading || steady)
         {
             self.shared.lanes[playing]
                 .kind
                 .store(volumes.fading_voice.to_bits(), Ordering::Relaxed);
         }
-        let aside = self.set_fading_aside(Channel::Voice, Channel::FadingVoice);
+        let aside = if steady {
+            let other = self.shared.index(Channel::FadingVoice);
+            self.fading_out[other] = None;
+            self.shared.lanes[other].restart(false);
+            self.shared.voices.store(other, Ordering::Relaxed);
+            self.fade_out(
+                Channel::FadingVoice,
+                millis_frames(MUSIC_CUT_MS, self.shared.rate),
+            );
+            true
+        } else {
+            self.set_fading_aside(Channel::Voice, Channel::FadingVoice)
+        };
         self.set_volumes(volumes.unwrap_or(self.volumes));
         aside
     }
@@ -1593,7 +1616,7 @@ mod tests {
         let (mut feeder, mut both) = mixer(RATE, Vec::new(), Volumes::PC);
         start_old(&mut feeder, Channel::Voice);
         let before = mix(&mut both, 100);
-        assert!(feeder.set_voice_aside(None));
+        assert!(feeder.set_voice_aside("new", None));
         start_new(&mut feeder);
         let after = mix(&mut both, 500);
 
@@ -1648,6 +1671,36 @@ mod tests {
         let left: Vec<i16> = mix(&mut mixer, 1).into_iter().step_by(2).collect();
         // The first track gave way: 10,000 + 100 at play volume 87.5 (-0.63 dB).
         assert_eq!(left, [10_093]);
+    }
+
+    /// A backlog replay over a voice still sounding: another voice fades the old one out over 300 ms under it, as the
+    /// PC's play call does on channel 9 (`0x6277d0`); the same voice cuts and restarts (backlog-14 run 2).
+    #[test]
+    fn a_new_voice_fades_a_steady_one_out_over_300_ms_and_the_same_one_restarts() {
+        let cut = usize::try_from(millis_frames(MUSIC_CUT_MS, RATE)).unwrap();
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+        let start = |feeder: &mut Feeder, voice: &str, sample: i16| {
+            let aside = feeder.set_voice_aside(voice, None);
+            feeder.fade(Channel::Voice, 1.0, 0);
+            feeder.start(Channel::Voice);
+            feeder
+                .push(Channel::Voice, MONO, &vec![sample; 2 * cut])
+                .unwrap();
+            feeder.play(Channel::Voice);
+            aside
+        };
+        assert!(!start(&mut feeder, "a", 1_000), "nothing plays");
+        mix(&mut mixer, 10);
+        assert!(!start(&mut feeder, "a", 1_000), "the same voice restarts");
+        mix(&mut mixer, 10);
+        assert!(start(&mut feeder, "b", 0));
+        feeder
+            .push(Channel::FadingVoice, MONO, &vec![1_000; cut])
+            .unwrap();
+        let left: Vec<i16> = mix(&mut mixer, cut + 10).into_iter().step_by(2).collect();
+        assert!(left[0] > 0, "the old voice sounds on under the new");
+        assert!(left[cut / 2] < left[0], "fading");
+        assert_eq!(left[cut + 5], 0, "and gone after 300 ms");
     }
 
     /// main-4 run `track`: the old buffer steps from 45 to 0 over 297 ms after the new start, the new one starts at

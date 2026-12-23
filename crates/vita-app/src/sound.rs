@@ -409,7 +409,7 @@ impl Decoder {
     ) {
         let set_aside = match (channel, path) {
             (Channel::Bgm, Some(track)) => self.feeder.set_music_aside(track),
-            (Channel::Voice, Some(_)) => self.feeder.set_voice_aside(voice_volumes),
+            (Channel::Voice, Some(voice)) => self.feeder.set_voice_aside(voice, voice_volumes),
             (Channel::Voice, None) => {
                 if let Some(volumes) = voice_volumes {
                     self.feeder.set_volumes(volumes);
