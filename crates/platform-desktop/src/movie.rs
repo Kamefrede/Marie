@@ -289,10 +289,10 @@ fn to_rgba(picture: &vp8_decoder::Picture<'_>, fit: Option<(u16, u16)>, rgba: &m
 }
 
 /// A [`Movie`] decoded on its own thread, one draw ahead of the frame thread, which only uploads.
-pub struct Player {
+pub struct Player<R: Read + Seek = EntryReader> {
     requests: mpsc::Sender<Request>,
     frames: mpsc::Receiver<Decoded>,
-    packets: Arc<Mutex<Packets>>,
+    packets: Arc<Mutex<Packets<R>>>,
     /// The clock the thread is decoding ahead.
     ahead: Option<(u64, bool)>,
     /// The clock shown last.
@@ -305,8 +305,8 @@ type Request = (u64, bool, Vec<u8>);
 /// A clock's packet count, whether the buffer holds a new picture, and the buffer.
 type Decoded = (u64, Result<(u64, bool), String>, Vec<u8>);
 
-impl Player {
-    pub fn start(mut movie: Movie) -> Self {
+impl<R: Read + Seek + Send + 'static> Player<R> {
+    pub fn start(mut movie: Movie<R>) -> Self {
         let packets = Arc::clone(&movie.packets);
         let (requests, queue) = mpsc::channel::<Request>();
         let (decoded, frames) = mpsc::channel();
@@ -340,6 +340,9 @@ impl Player {
         if self.ahead != Some((clock, once)) {
             self.request(clock, once)?;
         }
+        // A decode ahead for a clock no frame asked for still moved the decoder: its picture, when new, is the one a
+        // later "not new" answer stands for.
+        let mut unshown: Option<Vec<u8>> = None;
         let (count, rgba) = loop {
             let (decoded, shown, rgba) =
                 self.frames.recv().map_err(|_| "the movie thread stopped")?;
@@ -347,12 +350,18 @@ impl Player {
                 let (count, new) = shown?;
                 if new {
                     upload(&rgba)?;
+                } else if let Some(picture) = &unshown {
+                    upload(picture)?;
                 }
                 break (count, rgba);
             }
-            self.spare = rgba;
+            if matches!(shown, Ok((_, true))) {
+                unshown = Some(rgba);
+            } else {
+                self.spare = rgba;
+            }
         };
-        self.spare = rgba;
+        self.spare = unshown.unwrap_or(rgba);
         let step = self
             .shown
             .and_then(|shown| clock.checked_sub(shown))
@@ -600,5 +609,53 @@ mod tests {
             assert!(drawn == installer, "frame {index} differs");
         }
         assert!(movie.decode(raw.len() / frame_len, &mut drawn).is_err());
+    }
+
+    /// Row 8: the picture the player uploads is the packet its count names on every frame, also when the clock it
+    /// decoded ahead was not the next frame's. The frame clocks step 33,333 then 33,334 us, so a guess of one step
+    /// ahead misses every third frame.
+    #[test]
+    fn the_player_uploads_the_packet_its_count_names() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/desktop-player");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("player.webm");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=64x48:rate=30",
+                "-t",
+                "1",
+            ])
+            .args(["-c:v", "libvpx", "-f", "webm"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let webm = std::fs::read(&path).unwrap();
+        let mut rgba = Vec::new();
+        let movie = Movie::open(Cursor::new(webm.clone()), None, &mut rgba).unwrap();
+        let mut player = super::Player::start(movie);
+        let mut shown = rgba;
+        for frame in 0..60 {
+            let clock = engine::frame_time(frame);
+            let count = player
+                .show(clock, false, |rgba| {
+                    shown = rgba.to_vec();
+                    Ok(())
+                })
+                .unwrap();
+            let (expected_count, expected) = whole_file(&webm, clock, false);
+            assert_eq!(count, expected_count, "frame {frame}");
+            assert!(
+                shown == expected,
+                "frame {frame}: count {count} shows another packet"
+            );
+        }
     }
 }
