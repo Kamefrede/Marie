@@ -324,8 +324,9 @@ fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<Strin
 /// Converts each listed `.webm` for the Vita. A silent movie of [`frames::SHORT_US`] or less becomes its frames at
 /// `<out>/<archive path>.frames` ([`short_movie`]), which the Vita shows as a picture; every other one becomes H.264 MP4
 /// at `<out>/<archive path>.mp4`, which `SceAvPlayer` plays: the encode `tools bench-prep` measured on hardware
-/// (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent movie stays video only. Returns the
-/// summary lines.
+/// (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent movie stays video only. Config's preview
+/// becomes its frames at [`PREVIEW_BOX`] and its sound the `WebM`'s own Vorbis track at `<out>/<archive path>.ogg`,
+/// which the Vita mixes with no player. Returns the summary lines.
 fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<String, String> {
     let started = Instant::now();
     let (mut converted, mut skipped, mut bytes) = (0, 0, 0);
@@ -333,7 +334,9 @@ fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<Strin
     for path in paths {
         let mp4 = out.join(path).with_extension("mp4");
         let frames_path = out.join(path).with_extension("frames");
-        if mp4.exists() || frames_path.exists() {
+        let ogg = out.join(path).with_extension("ogg");
+        let preview = path == CONFIG_PREVIEW;
+        if mp4.exists() || (frames_path.exists() && (!preview || ogg.exists())) {
             skipped += 1;
             continue;
         }
@@ -349,8 +352,15 @@ fn movies(vfs: &Vfs<impl Storage>, paths: &[String], out: &Path) -> Result<Strin
         bytes_read.truncate(entry.size as usize);
         fs::write(&webm, bytes_read).map_err(|error| format!("{}: {error}", webm.display()))?;
         let result = probe(&webm).and_then(|probe| {
-            if probe.is_short() {
-                let line = short_movie(&webm, &probe, &frames_path)?;
+            if preview {
+                let line = short_movie(&webm, &probe, &frames_path, Some(PREVIEW_BOX))?;
+                if probe.audio {
+                    copy_sound(&webm, &ogg)?;
+                }
+                short.push(format!("{path}: {line}"));
+                Ok(frames_path.clone())
+            } else if probe.is_short() {
+                let line = short_movie(&webm, &probe, &frames_path, None)?;
                 short.push(format!("{path}: {line}"));
                 Ok(frames_path.clone())
             } else {
@@ -502,28 +512,136 @@ fn kept_rows(width: usize, height: usize) -> usize {
     (shown + 4).next_multiple_of(4).min(height)
 }
 
-/// Writes the short movie `webm` as [`frames::Frames`]: each frame ffmpeg decodes, through `yuv.fx`'s matrix
-/// ([`codec::yuv`], as the desktop draws it), its [`kept_rows`] in swizzled BC1 blocks. An 800x600 movie keeps 456
-/// rows: 1024x512 stored, 256 KiB a frame, where the whole frame pads to 1024x1024. Returns the line [`movies`] reports for it: the
-/// frame count, the file's bytes, and BC1's mean and worst channel error over all frames.
-fn short_movie(webm: &Path, probe: &Probe, out: &Path) -> Result<String, String> {
-    let (width, height) = (usize::from(probe.width), usize::from(probe.height));
-    let planes_len = width * height + 2 * width.div_ceil(2) * height.div_ceil(2);
-    let raw = ffmpeg(&[
+/// Config's preview on the display: `sound#moviepreview`'s 192x109 SVG px at the page's 0.8 scale, times the display's
+/// 0.75, rounded up to whole pixels. The movie is stretched to it, as the `<m:movie>` element the exe writes gives the
+/// rect's width and height (`0x723390`).
+pub const PREVIEW_BOX: (u16, u16) = (116, 66);
+
+/// Decodes `webm`'s video to `yuv420p` frames, scaled to `size` by ffmpeg's bilinear filter when one is given.
+fn decode_planes(webm: &Path, size: Option<(u16, u16)>) -> Result<Vec<u8>, String> {
+    let scale = size.map(|(width, height)| format!("scale={width}:{height}:flags=bilinear"));
+    let mut args = vec![
         "-i",
         utf8(webm)?,
         "-map",
         "0:v:0",
         "-fps_mode",
         "passthrough",
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "yuv420p",
-        "-",
-    ])?;
-    let decoded = raw.len() / planes_len;
-    if raw.len() % planes_len != 0 || decoded != probe.times.len() {
+    ];
+    if let Some(scale) = &scale {
+        args.extend(["-vf", scale.as_str()]);
+    }
+    args.extend(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"]);
+    ffmpeg(&args)
+}
+
+const fn planes_len(width: usize, height: usize) -> usize {
+    width * height + 2 * width.div_ceil(2) * height.div_ceil(2)
+}
+
+fn planes_rgba(planes: &[u8], width: usize, height: usize, rgba: &mut Vec<u8>) {
+    let (y, chroma) = planes.split_at(width * height);
+    let (u, v) = chroma.split_at(chroma.len() / 2);
+    codec::yuv::to_rgba(
+        &codec::yuv::Planes {
+            width,
+            height,
+            y,
+            y_stride: width,
+            u,
+            v,
+            uv_stride: width.div_ceil(2),
+        },
+        rgba,
+    );
+}
+
+/// `rgba` (`width` x `height`) sampled bilinearly at each pixel centre of a `to_width` x `to_height` picture, edges
+/// clamped: what a GPU's bilinear sampler gives drawing the whole frame into that box with no mipmaps.
+fn bilinear(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    to_width: usize,
+    to_height: usize,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(to_width * to_height * 4);
+    #[allow(clippy::cast_precision_loss)]
+    let axis = |at: usize, from: usize, to: usize| {
+        let centre =
+            ((at as f32 + 0.5) * from as f32 / to as f32 - 0.5).clamp(0.0, (from - 1) as f32);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let low = centre.floor() as usize;
+        (low, (low + 1).min(from - 1), centre - centre.floor())
+    };
+    for row in 0..to_height {
+        let (y0, y1, fy) = axis(row, height, to_height);
+        for column in 0..to_width {
+            let (x0, x1, fx) = axis(column, width, to_width);
+            for channel in 0..4 {
+                let at = |x: usize, y: usize| f32::from(rgba[(y * width + x) * 4 + channel]);
+                let top = (at(x1, y0) - at(x0, y0)).mul_add(fx, at(x0, y0));
+                let bottom = (at(x1, y1) - at(x0, y1)).mul_add(fx, at(x0, y1));
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                out.push((bottom - top).mul_add(fy, top).round() as u8);
+            }
+        }
+    }
+    out
+}
+
+/// Mean and worst channel error, red to blue.
+#[derive(Default)]
+struct Error {
+    sum: u64,
+    worst: u8,
+    channels: u64,
+}
+
+impl Error {
+    fn add(&mut self, source: &[u8], shown: &[u8]) {
+        for (source, shown) in source
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(shown.as_chunks::<4>().0)
+        {
+            for channel in 0..3 {
+                let error = source[channel].abs_diff(shown[channel]);
+                self.sum += u64::from(error);
+                self.worst = self.worst.max(error);
+                self.channels += 1;
+            }
+        }
+    }
+
+    fn line(&self) -> String {
+        #[allow(clippy::cast_precision_loss)]
+        let mean = self.sum as f64 / self.channels.max(1) as f64;
+        format!("mean {mean:.3} worst {}", self.worst)
+    }
+}
+
+/// Writes the movie `webm` as [`frames::Frames`]: each frame ffmpeg decodes, through `yuv.fx`'s matrix
+/// ([`codec::yuv`], as the desktop draws it), in swizzled BC1 blocks. A full-screen short movie keeps its
+/// [`kept_rows`]: an 800x600 one keeps 456 rows, 1024x512 stored, 256 KiB a frame, where the whole frame pads to
+/// 1024x1024. With `scaled`, every frame is ffmpeg's bilinear scale to that size, all its rows kept: Config's preview
+/// at [`PREVIEW_BOX`]. Returns the line [`movies`] reports for it: the frame count, the file's bytes, BC1's mean and
+/// worst channel error over all frames and, scaled, the scale's error against [`bilinear`] of the full frame.
+fn short_movie(
+    webm: &Path,
+    probe: &Probe,
+    out: &Path,
+    scaled: Option<(u16, u16)>,
+) -> Result<String, String> {
+    let full = (usize::from(probe.width), usize::from(probe.height));
+    let (width, height) = scaled.map_or(full, |(width, height)| {
+        (usize::from(width), usize::from(height))
+    });
+    let raw = decode_planes(webm, scaled)?;
+    let frame_len = planes_len(width, height);
+    let decoded = raw.len() / frame_len;
+    if raw.len() % frame_len != 0 || decoded != probe.times.len() {
         return Err(format!(
             "{}: {decoded} frames decoded ({} B) for {} packets",
             webm.display(),
@@ -531,74 +649,86 @@ fn short_movie(webm: &Path, probe: &Probe, out: &Path) -> Result<String, String>
             probe.times.len()
         ));
     }
-    let kept = kept_rows(width, height);
+    let reference = match scaled {
+        Some(_) => Some(decode_planes(webm, None)?),
+        None => None,
+    };
+    let full_len = planes_len(full.0, full.1);
+    let kept = if scaled.is_some() {
+        height
+    } else {
+        kept_rows(width, height)
+    };
     let first_row = (height - kept) / 2;
     let columns = width.div_ceil(4);
     let rows = kept.div_ceil(4);
     let frame_bytes = columns.next_power_of_two() * rows.next_power_of_two() * 8;
     let header = frames::Frames {
-        width: probe.width,
+        width: u16::try_from(width).map_err(|_| "over 65,535 columns")?,
         height: u16::try_from(kept).map_err(|_| "over 65,535 rows")?,
         length: probe.length,
         times: probe.times.clone(),
         frame_bytes: u32::try_from(frame_bytes).map_err(|_| "a frame over 4 GiB")?,
     };
     let mut file = header.header();
-    let (mut error_sum, mut worst, mut channels) = (0u64, 0u8, 0u64);
-    let mut rgba = Vec::new();
-    for planes in raw.chunks_exact(planes_len) {
-        let (y, chroma) = planes.split_at(width * height);
-        let (u, v) = chroma.split_at(chroma.len() / 2);
-        codec::yuv::to_rgba(
-            &codec::yuv::Planes {
-                width,
-                height,
-                y,
-                y_stride: width,
-                u,
-                v,
-                uv_stride: width.div_ceil(2),
-            },
-            &mut rgba,
-        );
+    let (mut bc1, mut scale) = (Error::default(), Error::default());
+    let (mut rgba, mut full_rgba) = (Vec::new(), Vec::new());
+    for (index, planes) in raw.chunks_exact(frame_len).enumerate() {
+        planes_rgba(planes, width, height, &mut rgba);
         let band = first_row * width * 4..(first_row + kept) * width * 4;
         let level = Level {
-            width: u32::from(probe.width),
+            width: u32::try_from(width).map_err(|_| "over 4 Gi columns")?,
             height: u32::try_from(kept).map_err(|_| "over 4 Gi rows")?,
             rgba: rgba[band].to_vec(),
         };
+        if let Some(reference) = &reference {
+            let planes = reference
+                .get(index * full_len..(index + 1) * full_len)
+                .ok_or_else(|| format!("{}: full-size frame {index} missing", webm.display()))?;
+            planes_rgba(planes, full.0, full.1, &mut full_rgba);
+            scale.add(
+                &bilinear(&full_rgba, full.0, full.1, width, height),
+                &level.rgba,
+            );
+        }
         let linear = install::level::level_blocks(&level, BlockFormat::Bc1);
         let [shown, _] =
             install::level::reference(&[level.clone(), tiles::box_level(&level)], false);
-        for (source, decoded) in level
-            .rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(shown.rgba.as_chunks::<4>().0)
-        {
-            for channel in 0..3 {
-                let error = source[channel].abs_diff(decoded[channel]);
-                error_sum += u64::from(error);
-                worst = worst.max(error);
-                channels += 1;
-            }
-        }
+        bc1.add(&level.rgba, &shown.rgba);
         file.extend(tiles::swizzle_blocks(&linear, 8, columns, rows));
     }
     fs::write(out, &file).map_err(|error| format!("{}: {error}", out.display()))?;
-    #[allow(clippy::cast_precision_loss)]
-    let mean = error_sum as f64 / channels.max(1) as f64;
+    let scale_line = if reference.is_some() {
+        format!(", bilinear scale error {}", scale.line())
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "{} frames {}x{} kept of {}x{}, length {} us, {} B, BC1 error mean {mean:.3} worst {worst}",
+        "{} frames {width}x{kept} kept of {}x{}, length {} us, {} B, frame {frame_bytes} B, BC1 error {}{scale_line}",
         probe.times.len(),
-        probe.width,
-        kept,
         probe.width,
         probe.height,
         probe.length,
         file.len(),
+        bc1.line(),
     ))
+}
+
+/// Copies `webm`'s sound track, Vorbis, into an Ogg file at `ogg`, not encoded again.
+fn copy_sound(webm: &Path, ogg: &Path) -> Result<(), String> {
+    let partial = ogg.with_extension("ogg.part");
+    ffmpeg(&[
+        "-i",
+        utf8(webm)?,
+        "-map",
+        "0:a:0",
+        "-c:a",
+        "copy",
+        "-f",
+        "ogg",
+        utf8(&partial)?,
+    ])?;
+    fs::rename(&partial, ogg).map_err(|error| format!("{}: {error}", ogg.display()))
 }
 
 fn encode(webm: &Path, mp4: &Path, has_audio: bool) -> Result<(), String> {
@@ -626,7 +756,7 @@ fn utf8(path: &Path) -> Result<&str, String> {
 mod tests {
     use format::exec::{Exec, Function};
 
-    use super::{blur_pairs, kept_rows, micros, probe, short_movie};
+    use super::{PREVIEW_BOX, blur_pairs, copy_sound, kept_rows, micros, probe, short_movie};
 
     const CG_FILTER: u32 = 61;
 
@@ -722,7 +852,7 @@ mod tests {
             .is_short()
         );
         let out = dir.join("short.frames");
-        short_movie(&webm, &probe, &out).unwrap();
+        short_movie(&webm, &probe, &out, None).unwrap();
         let file = std::fs::read(&out).unwrap();
         let frames = format::frames::Frames::parse(&file, file.len()).unwrap();
         assert_eq!(frames.times, probe.times);
@@ -737,5 +867,56 @@ mod tests {
             &file[start..start + frames.frame_bytes as usize]
         };
         assert_ne!(frame(0), frame(6));
+    }
+
+    /// Config's preview becomes frames at its box on the display, all rows kept, and its sound the `WebM`'s own Vorbis
+    /// track in an Ogg file.
+    #[test]
+    fn the_preview_becomes_frames_at_its_box_and_its_sound_an_ogg() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/preview-movie");
+        std::fs::create_dir_all(&dir).unwrap();
+        let webm = dir.join("preview.webm");
+        crate::bench_prep::ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=800x600:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100",
+            "-t",
+            "0.4",
+            "-c:v",
+            "libvpx",
+            "-c:a",
+            "libvorbis",
+            "-f",
+            "webm",
+            webm.to_str().unwrap(),
+        ])
+        .unwrap();
+        let probe = probe(&webm).unwrap();
+        assert!(probe.audio);
+        let out = dir.join("preview.frames");
+        let line = short_movie(&webm, &probe, &out, Some(PREVIEW_BOX)).unwrap();
+        assert!(line.contains("bilinear scale error"), "{line}");
+        let file = std::fs::read(&out).unwrap();
+        let frames = format::frames::Frames::parse(&file, file.len()).unwrap();
+        assert_eq!((frames.width, frames.height), (116, 66));
+        assert_eq!(frames.times, probe.times);
+        // 29 x 17 blocks stored in a 32 x 32 grid.
+        assert_eq!(frames.frame_bytes, 32 * 32 * 8);
+        assert_eq!(file.len(), frames.data_offset() + 12 * 32 * 32 * 8);
+        let ogg = dir.join("preview.ogg");
+        copy_sound(&webm, &ogg).unwrap();
+        let codec = crate::bench_prep::ffprobe(&[
+            "-show_entries",
+            "stream=codec_name",
+            ogg.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(codec.trim(), "vorbis");
     }
 }
