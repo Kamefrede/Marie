@@ -180,6 +180,14 @@ impl Pictures for Measure<'_> {
         let (sharp, _) = scene::filter::unblurred(name);
         let (path, kind) = picture::find(sharp, |path| self.archives.exists(path))
             .ok_or_else(|| format!("picture {name} not found"))?;
+        // A picture `.svg` wraps the `.dzi` of its stem: its size is that picture's (pages-2, place or size).
+        let wrapped = path
+            .strip_suffix(".svg")
+            .map(|stem| format!("{stem}.dzi"))
+            .filter(|dzi| self.archives.exists(dzi));
+        if let Some(dzi) = wrapped {
+            return self.layer(&dzi, Kind::Dzi, on_page);
+        }
         self.layer(&path, kind, on_page)
     }
 
