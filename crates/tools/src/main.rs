@@ -31,6 +31,11 @@
 //! over the whole script from every named label and over the play a player reaches by choices, with their labels, and
 //! every picture, mask, movie, sound and effect name marie resolves to no file or reader, by id.
 //!
+//! `tools route-walk <data-dir> <global.dat|fresh> <picks|-> <label>...` plays each label headless to the scenario's
+//! end and prints the labels entered, each choice's options and the globals the run writes; `tools route-choices
+//! <data-dir> <global.dat|fresh>` lists every choice site, its enabled options and where each leads; `tools global-dump
+//! <global.dat>` prints a PC global save's set records (`route_walk`).
+//!
 //! `tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>]` lines that trace's script calls, natives, tags and anchors up
 //! against a recorder trace, reports per-kind matched counts, the `MALIE_WAIT` timing and the first mismatch. With a
 //! second recorder trace it lines the two recorder traces up with each other instead (such as a Wine run and a Windows
@@ -93,6 +98,7 @@ mod page_diff;
 mod page_fold;
 mod presses;
 mod replay;
+mod route_walk;
 mod scene_frame;
 mod script_assets;
 mod script_sweep;
@@ -191,6 +197,11 @@ fn main() -> ExitCode {
         }
         Some((command, rest)) if command == "page-fold" => page_fold::main(rest),
         Some((command, [dir, out])) if command == "engine-sweep" => engine_sweep::run(dir.as_ref(), out.as_ref()),
+        Some((command, [dir, start, picks, labels @ ..])) if command == "route-walk" && !labels.is_empty() => {
+            route_walk::run(dir.as_ref(), start, picks, labels)
+        }
+        Some((command, [dir, start])) if command == "route-choices" => route_walk::choices(dir.as_ref(), start),
+        Some((command, [path])) if command == "global-dump" => route_walk::dump(path.as_ref()),
         Some((command, [dir, out])) if command == "script-sweep" => script_sweep::run(dir.as_ref(), out.as_ref()),
         Some((command, [steam, data4, list, out])) if command == "texture-compare" => texture_compare::run(
             &PathBuf::from(steam),
