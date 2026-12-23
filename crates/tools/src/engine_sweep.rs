@@ -819,6 +819,8 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
                 continue;
             }
             let (met, list) = check.walk.step(&mut store)?;
+            // A load stands the story SVGs, as the PC's does (saves-6); the unbroken walk's still move.
+            check.walk.engine.stand_story_svgs(None);
             if check.frame >= SAVE_SETTLE
                 && let Some(expected) = check.expected.get(check.frame)
                 && check.frame < SAVE_HOLD

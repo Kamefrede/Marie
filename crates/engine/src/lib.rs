@@ -5561,6 +5561,18 @@ impl<'a> Engine<'a> {
             sink.event(&Event::Fallback { kind: "mask", name });
         }
     }
+    /// Stands every story layer's SVG at the cell it shows at `at`, as a load does, or runs them on again when `None`:
+    /// `tools engine-sweep` holds a loaded run against one that was never saved, whose SVGs still move.
+    pub fn stand_story_svgs(&mut self, at: Option<Micros>) {
+        for svg in self
+            .stories
+            .values_mut()
+            .filter_map(|story| story.svg.as_mut())
+        {
+            svg.stands_at = at;
+        }
+    }
+
     /// Applies the held commands, starting what they start at `time`; captures still happen on this frame.
     fn apply(&mut self, time: Micros, sink: &mut impl Sink, pictures: &mut impl Pictures) {
         while self.restoring > 0 {
@@ -5584,13 +5596,7 @@ impl<'a> Engine<'a> {
             self.restore_starts.pop_front();
             self.restoring -= 1;
             if self.restoring == 0 {
-                for svg in self
-                    .stories
-                    .values_mut()
-                    .filter_map(|story| story.svg.as_mut())
-                {
-                    svg.stands_at = Some(time);
-                }
+                self.stand_story_svgs(Some(time));
                 self.show_restored(time);
             }
         }
