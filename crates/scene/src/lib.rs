@@ -183,8 +183,8 @@ pub struct Crossfade {
 /// the overlap's two draws. Those weigh by `255 - a + sweep` of the sampled alpha a, so the crossfade's slot holds
 /// the new pictures with `255 - m` in its alpha, and the sweep is negated. `slot` builds that alpha without a second
 /// sampler: cleared to opaque white, the mask's red drawn as alpha over it leaves `255 - m` in its red.
-/// A translucent texel of the new picture shows the old under it at its transparency where the PC shows what lies under
-/// both.
+/// The slot starts from the layers under the change, drawn again into it, as the PC starts its capture from a copy of
+/// the back buffer: a translucent texel of the new picture shows what lies under both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rule {
     pub mask: Mask,
@@ -1086,11 +1086,12 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
     };
     layers
         .iter()
-        .filter_map(|layer| match &layer.content {
-            Content::Crossfade(crossfade) => Some(crossfade),
+        .enumerate()
+        .filter_map(|(index, layer)| match &layer.content {
+            Content::Crossfade(crossfade) => Some((&layers[..index], layer.offset, crossfade)),
             _ => None,
         })
-        .flat_map(|crossfade| {
+        .flat_map(|(under, [left, top], crossfade)| {
             if let Some(rule) = &crossfade.rule {
                 let inverted = Pass {
                     target: Target::Capture(rule.slot),
@@ -1103,7 +1104,16 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
                         1.0,
                     )],
                 };
-                let mut quads = layer_quads(&crossfade.new, white, time, window_drawn);
+                // The PC copies what is drawn so far into the slot before the new pictures go in, so a translucent
+                // new texel shows what lies under the change (main-7 run `layer2`, frame 2559).
+                let mut quads: Vec<Quad> = layer_quads(under, white, time, window_drawn)
+                    .into_iter()
+                    .map(|mut quad| {
+                        quad.corners = quad.corners.map(|[x, y]| [x - left, y - top]);
+                        quad
+                    })
+                    .collect();
+                quads.extend(layer_quads(&crossfade.new, white, time, window_drawn));
                 quads.push(picture_area(
                     Source::Capture(rule.slot),
                     AREA_UV,
@@ -1113,7 +1123,7 @@ fn crossfade_passes(layers: &[Layer], white: TextureId, time: Micros) -> Vec<Pas
                 ));
                 let new = Pass {
                     target: Target::Capture(crossfade.slot),
-                    clear: [0, 0, 0, 0],
+                    clear: [0, 0, 0, 255],
                     quads,
                 };
                 return vec![inverted, new];
