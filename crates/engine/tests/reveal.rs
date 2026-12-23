@@ -445,3 +445,64 @@ fn a_hide_between_segments_hides_at_the_next_segment_and_its_reveal_runs_on() {
     assert!(engine.reveal().progress >= 1.0, "the reveal ended");
     assert!(!engine.message_window.shown(), "it ran on hidden");
 }
+
+/// The frame the second segment starts on when the script waits 3 s between the segments and the reader clicks once
+/// in that wait, the label read once before when `read`.
+fn second_segment_after_a_clicked_wait(read: bool) -> u64 {
+    let mut code = Vec::new();
+    send(&mut code, &[0, 224, 0, 0]);
+    send(&mut code, &[0, 223]);
+    send(&mut code, &[0, 221]);
+    send(&mut code, &[0, 106, 3000]);
+    send(&mut code, &[0, 223]);
+    send(&mut code, &[0, 221]);
+    send(&mut code, &[0, 222]);
+    code.push(0x05);
+    let exec = Exec { code, ..exec() };
+    let mut store = saves::slot::Memory::default();
+    if read {
+        let mut first = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        first.run.mode = Mode::Play;
+        first.load_system(&mut store).unwrap();
+        for frame in 0..300 {
+            if frame % 10 == 0 {
+                first.input(Input::Confirm, &mut Ignore).unwrap();
+            }
+            first.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+        assert!(
+            first.read_mark().is_some(),
+            "the first pass marks its text read"
+        );
+        first.store_system(&mut store).unwrap();
+    }
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.load_system(&mut store).unwrap();
+    for _ in 0..20 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    for _ in 0..5 {
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    while engine.reveal().to == 4 {
+        assert!(engine.frame < 300, "the second segment never starts");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
+    engine.frame
+}
+
+/// The PC's click ends a `<wait>` on read text (its gate `0x61ebf0`: the label's read record past the page), and on
+/// unread text the wait runs out.
+#[test]
+fn a_click_ends_a_wait_on_read_text_only() {
+    let unread = second_segment_after_a_clicked_wait(false);
+    let read = second_segment_after_a_clicked_wait(true);
+    assert!(
+        unread > 25 + 80,
+        "unread: the 3 s wait runs out, frame {unread}"
+    );
+    assert!(read < 25 + 20, "read: the click ends it, frame {read}");
+}

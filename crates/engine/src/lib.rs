@@ -2037,6 +2037,13 @@ impl<'a> Engine<'a> {
         }
         let advances = matches!(input, Input::Confirm | Input::Tap { .. })
             || (input == Input::Forward && self.pad == Pad::Vita);
+        // The PC's click ends a `<wait>` through the gate `0x61ebf0`: where the label's read page record
+        // (`[0x875b98]+0x10`) is past the page it stands on (`[0x875b9c]`). The gate's other passes (`[0x88bfec]`,
+        // `[0x88f9a8]`, no record at all) are unread and left out.
+        if advances && matches!(self.rest, Some(Wait::Time(_))) && self.segment_read() {
+            self.resume_at = Some(self.frame);
+            return Ok(());
+        }
         if advances && self.title.is_none() {
             if !self.advance() && self.between_segments() {
                 self.held_input = Some(input);
