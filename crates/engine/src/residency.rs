@@ -19,8 +19,9 @@ pub const PICTURE_BUDGET: usize = 192 << 20;
 /// The bytes a picture is expected to take before its size is known: a 70-tile picture of 256x256 BC3 tiles, each
 /// with its 128x128 level 1 (5/4 of level 0).
 pub const PICTURE_ESTIMATE: usize = 70 * 256 * 256 * 5 / 4;
-/// Whether pictures get their exact copies. Off, every picture stays the BC pack it loaded as.
-pub const EXACT_PICTURES: bool = true;
+/// Whether pictures get their exact copies. Off, every picture stays the BC pack it loaded as. Off until a `Vita3K` run
+/// with the full-size tiles in `game.dat` measures the swap (exact-2).
+pub const EXACT_PICTURES: bool = false;
 
 /// A key's exact copy.
 enum Exact {
@@ -64,6 +65,8 @@ pub struct Residency {
     /// The last frame [`Residency::end_frame`] ended; keys used on it are still referenced.
     last: Option<u64>,
     skipping: bool,
+    /// Whether keys get exact copies: [`EXACT_PICTURES`] unless [`Residency::with_exact`] says otherwise.
+    exact: bool,
     /// The slots the last frame drew or asked for, so on screen now.
     on_screen: Vec<usize>,
     /// Keys whose exact decode was cancelled or whose exact copy was evicted, since the last
@@ -86,9 +89,17 @@ impl Residency {
             retired: Vec::new(),
             last: None,
             skipping: false,
+            exact: EXACT_PICTURES,
             on_screen: Vec::new(),
             exact_dropped: Vec::new(),
         }
+    }
+
+    /// This residency with exact copies turned on or off, whatever [`EXACT_PICTURES`] says.
+    #[must_use]
+    pub const fn with_exact(mut self, exact: bool) -> Self {
+        self.exact = exact;
+        self
     }
 
     /// The bytes every resident key takes.
@@ -240,10 +251,10 @@ impl Residency {
     }
 
     /// The keys that want an exact copy, in the order to decode them: keys on screen before keys only the
-    /// lookahead names, then the larger picture first. None while skipping or with [`EXACT_PICTURES`] off.
+    /// lookahead names, then the larger picture first. None while skipping or with exact copies off ([`EXACT_PICTURES`]).
     #[must_use]
     pub fn exact_wanted(&self) -> Vec<&str> {
-        if !EXACT_PICTURES || self.skipping {
+        if !self.exact || self.skipping {
             return Vec::new();
         }
         let mut wanted: Vec<(bool, &Entry)> = (0..self.entries.len())
@@ -272,7 +283,7 @@ impl Residency {
     /// and the pinned and loading BC bytes plus every exact copy, held or decoding, plus `bytes` stay within the
     /// budget. Reserves `bytes` when it may.
     pub fn admit_exact(&mut self, key: &str, bytes: usize) -> bool {
-        if !EXACT_PICTURES || self.skipping {
+        if !self.exact || self.skipping {
             return false;
         }
         let Some(&slot) = self.slots.get(key) else {
@@ -322,6 +333,19 @@ impl Residency {
         entry.exact = Exact::Resident { bytes, textures };
         self.resident += bytes;
         true
+    }
+
+    /// Records `key`'s exact decode as failed: its reserved bytes are free again, and the caller asks for no copy of it
+    /// again.
+    pub fn exact_failed(&mut self, key: &str) {
+        let Some(&slot) = self.slots.get(key) else {
+            return;
+        };
+        if let Some(entry) = self.entries[slot].as_mut()
+            && matches!(entry.exact, Exact::Decoding(_))
+        {
+            entry.exact = Exact::None;
+        }
     }
 
     /// Whether `key` shows its exact copy.

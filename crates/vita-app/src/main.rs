@@ -104,6 +104,10 @@ mod vita {
     const IO_PRIORITY: i32 = 140;
     const WORKER_PRIORITY: i32 = 160;
     const SPOOL_PRIORITY: i32 = 180;
+    /// Below every other thread, the mixer and the BC decode worker included: an exact copy only ever waits.
+    const EXACT_PRIORITY: i32 = 190;
+    /// The DZI grid's cell pitch in texels.
+    const DZI_PITCH: u32 = 256;
     const CHUNK: u32 = 256 * 1024;
     /// Hardware showed a movie's first frame 486-613 ms after the open (art-bench session 3).
     const FIRST_FRAME_US: u64 = 2_000_000;
@@ -225,6 +229,8 @@ mod vita {
             picture: [u32; 2],
             scale: [f32; 2],
             offset: [f32; 2],
+            /// The DZI and blur an exact copy decodes from, for a picture whose pack is BC.
+            source: Option<(String, Option<f32>)>,
         },
         /// A picture SVG's fill colour over its rect in the SVG's user units, which `scale` and `offset` place.
         Fill {
@@ -266,6 +272,25 @@ mod vita {
         Vec<u16>,
         u32,
     );
+
+    /// A picture's exact copy decoded into texture memory, and its tiles' layouts, slot for slot its BC pack's.
+    type Exact = (TextureMemory, Vec<(usize, u32, u32, TexelFormat)>);
+
+    /// An exact copy to decode: the picture's key, its DZI and blur.
+    struct ExactJob {
+        key: String,
+        dzi: String,
+        blur: Option<f32>,
+    }
+
+    /// Where a BC picture's exact copy comes from, and the BC textures it replaces, slot for slot.
+    struct ExactSource {
+        dzi: String,
+        blur: Option<f32>,
+        textures: Vec<TextureId>,
+        /// The texture bytes the exact copy will take.
+        bytes: usize,
+    }
 
     enum Slot {
         Loading,
@@ -405,6 +430,14 @@ mod vita {
         /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame
         /// ends.
         freed: Vec<(u64, TextureId)>,
+        exact_jobs: mpsc::Sender<ExactJob>,
+        exact_done: mpsc::Receiver<(String, Result<Exact, String>)>,
+        /// The key the exact worker decodes. One at a time, so a cancel only has to drop the result.
+        exact_busy: Option<String>,
+        /// The BC pictures that can have an exact copy, by key.
+        exact_sources: HashMap<String, ExactSource>,
+        /// The exact textures each key holds, swapped with its BC textures: the BC ids draw the exact texels.
+        exact_shown: HashMap<String, Vec<TextureId>>,
     }
 
     impl Loader {
@@ -503,6 +536,8 @@ mod vita {
         ) -> Result<(), String> {
             for key in self.residency.end_frame(frame, referenced) {
                 self.slots.remove(&key);
+                self.exact_sources.remove(&key);
+                self.exact_shown.remove(&key);
             }
             self.frame = frame + 1;
             self.free_fenced()
@@ -714,10 +749,146 @@ mod vita {
         }
 
         fn upload(&mut self, key: &str, decoded: Decoded) -> Result<Slot, String> {
+            let source = match &decoded {
+                Decoded::Picture {
+                    source: Some(source),
+                    layouts,
+                    ..
+                } if layouts
+                    .iter()
+                    .all(|layout| layout.3 != TexelFormat::A8B8G8R8Swizzled) =>
+                {
+                    Some((source.clone(), exact_bytes(layouts)))
+                }
+                _ => None,
+            };
             let (bytes, slot) = self.make(decoded)?;
+            if let Some(((dzi, blur), exact_bytes)) = source {
+                // A pack's slots are its non-empty cells in order, so the layer's tiles are its textures slot for slot.
+                let textures = slot.textures();
+                let source = ExactSource {
+                    dzi,
+                    blur,
+                    textures,
+                    bytes: exact_bytes,
+                };
+                self.exact_sources.insert(key.to_owned(), source);
+            }
             self.residency
                 .insert(key, bytes, slot.textures(), self.frame);
             Ok(slot)
+        }
+
+        /// Runs the exact copies after the frame's residency settled: drops the cancelled and evicted ones, swaps in
+        /// the decoded ones, and starts the next one the residency wants, only while no BC load waits, so the exact
+        /// worker never holds a picture back. `skipping` cancels them all ([`Residency::set_skipping`]).
+        fn exact(&mut self, skipping: bool) -> Result<(), String> {
+            self.residency.set_skipping(skipping);
+            for key in self.residency.take_exact_dropped() {
+                if let Some(exact) = self.exact_shown.remove(&key) {
+                    self.swap(&key, &exact)?;
+                }
+            }
+            while let Ok((key, decoded)) = self.exact_done.try_recv() {
+                self.exact_busy = None;
+                self.exact_arrived(key, decoded)?;
+            }
+            let loading = self
+                .slots
+                .values()
+                .any(|slot| matches!(slot, Slot::Loading));
+            if self.exact_busy.is_some() || loading {
+                return Ok(());
+            }
+            let wanted: Vec<String> = self
+                .residency
+                .exact_wanted()
+                .into_iter()
+                .filter(|key| self.exact_sources.contains_key(*key))
+                .map(str::to_owned)
+                .collect();
+            for key in wanted {
+                let source = &self.exact_sources[&key];
+                if !self.residency.admit_exact(&key, source.bytes) {
+                    continue;
+                }
+                let job = ExactJob {
+                    key: key.clone(),
+                    dzi: source.dzi.clone(),
+                    blur: source.blur,
+                };
+                if self.exact_jobs.send(job).is_err() {
+                    self.residency.exact_failed(&key);
+                    return Err("the exact worker has stopped".to_owned());
+                }
+                self.exact_busy = Some(key);
+                break;
+            }
+            Ok(())
+        }
+
+        /// Makes textures of `key`'s exact copy and swaps them in whole before the next frame, or frees them when the
+        /// key no longer waits for them.
+        fn exact_arrived(
+            &mut self,
+            key: String,
+            decoded: Result<Exact, String>,
+        ) -> Result<(), String> {
+            let made = decoded.and_then(|(mut memory, layouts)| {
+                let bytes = memory.bytes().len();
+                let textures = self
+                    .renderer
+                    .upload_in(memory, &layouts)
+                    .map_err(|error| error.to_string())?;
+                Ok((bytes, textures))
+            });
+            let (bytes, textures) = match made {
+                Ok(made) => made,
+                Err(error) => {
+                    report_load(&key, &error);
+                    self.exact_sources.remove(&key);
+                    self.residency.exact_failed(&key);
+                    return Ok(());
+                }
+            };
+            let matches = self
+                .exact_sources
+                .get(&key)
+                .is_some_and(|source| source.textures.len() == textures.len());
+            if !matches {
+                report_load(&key, "the exact copy's tiles differ from its pack's");
+                self.exact_sources.remove(&key);
+                self.residency.exact_failed(&key);
+            }
+            if !matches || !self.residency.exact_ready(&key, bytes, textures.clone()) {
+                for texture in textures {
+                    self.renderer
+                        .free(texture)
+                        .map_err(|error| error.to_string())?;
+                }
+                return Ok(());
+            }
+            for &texture in &textures {
+                self.renderer
+                    .sample_levels(texture, PackTile::LEVELS)
+                    .map_err(|error| error.to_string())?;
+            }
+            self.swap(&key, &textures)?;
+            self.exact_shown.insert(key, textures);
+            Ok(())
+        }
+
+        /// Swaps `key`'s BC textures with `exact`, slot for slot; a second swap undoes the first.
+        fn swap(&mut self, key: &str, exact: &[TextureId]) -> Result<(), String> {
+            let Some(source) = self.exact_sources.get(key) else {
+                return Ok(());
+            };
+            for (&bc, &exact) in source.textures.iter().zip(exact) {
+                self.renderer
+                    .swap_textures(bc, exact)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
         }
 
         /// A movie layer over `first`, playing from the layer's clock.
@@ -873,6 +1044,7 @@ mod vita {
                     picture,
                     scale,
                     offset,
+                    source: _,
                 } => {
                     let bytes = memory.bytes().len();
                     let textures = self
@@ -1141,11 +1313,12 @@ mod vita {
                     Kind::Svg => self.svg(&path, &level, false),
                     Kind::Dzi => {
                         let (inflated, width, height) = self.dzi_level(&path, &level)?;
-                        Ok(placed(
+                        let decoded = placed(
                             inflated,
                             [width, height],
                             engine::place_picture(to_f32(width)),
-                        ))
+                        );
+                        Ok(with_source(decoded, &path, Some(amount)))
                     }
                     Kind::Png | Kind::Movie => {
                         Err(format!("picture {name}: {path} has no blurred pack"))
@@ -1157,11 +1330,12 @@ mod vita {
                 Kind::Png => self.png(&path, true),
                 Kind::Dzi => {
                     let (inflated, width, height) = self.dzi(&path)?;
-                    Ok(placed(
+                    let decoded = placed(
                         inflated,
                         [width, height],
                         engine::place_picture(to_f32(width)),
-                    ))
+                    );
+                    Ok(with_source(decoded, &path, None))
                 }
                 Kind::Movie => movie(&path).map_err(|error| format!("{path}: {error}")),
             }
@@ -1458,7 +1632,95 @@ mod vita {
             picture,
             scale,
             offset,
+            source: None,
         }
+    }
+
+    /// `decoded` with the DZI and blur its exact copy decodes from.
+    fn with_source(mut decoded: Decoded, dzi: &str, blur: Option<f32>) -> Decoded {
+        if let Decoded::Picture { source, .. } = &mut decoded {
+            *source = Some((dzi.to_owned(), blur));
+        }
+        decoded
+    }
+
+    /// The DZI at `dzi`'s full-size tiles from `game.dat`, joined, blurred when `blur` asks, and cut as its BC pack is
+    /// cut, into texture memory: slot for slot the texels the installer would write for an exact pack.
+    fn exact_picture(vfs: &Vfs<Archives>, dzi: &str, blur: Option<f32>) -> Result<Exact, String> {
+        let text = read(vfs, dzi)?;
+        let parsed = Dzi::parse(&text).map_err(|error| format!("{dzi}: {error}"))?;
+        let level = parsed
+            .levels
+            .first()
+            .ok_or_else(|| format!("{dzi} has no levels"))?;
+        let mut picture = codec::tiles::Level {
+            width: parsed.width,
+            height: parsed.height,
+            rgba: vec![0; parsed.width as usize * parsed.height as usize * 4],
+        };
+        let mut tile = Vec::new();
+        for (cell, name) in (0..).zip(&level.tiles) {
+            let Some(name) = name else { continue };
+            let stem = format::dzi::tile_stem(dzi, name);
+            let size = decode_tile(vfs, &stem, &mut tile)?;
+            let at = [cell % level.cols, cell / level.cols].map(|at| at * DZI_PITCH);
+            blit(&mut picture, at, &tile, size);
+        }
+        if let Some(amount) = blur {
+            codec::blur(&mut picture.rgba, picture.width as usize, amount);
+        }
+        let (texels, tiles) = codec::tiles::exact_tiles(&picture);
+        drop(picture);
+        let mut memory =
+            TextureMemory::new(texels.len().max(16)).map_err(|error| error.to_string())?;
+        memory.bytes()[..texels.len()].copy_from_slice(&texels);
+        let layouts = tiles
+            .into_iter()
+            .map(|(offset, width, height)| (offset, width, height, TexelFormat::A8B8G8R8Swizzled))
+            .collect();
+        Ok((memory, layouts))
+    }
+
+    /// The tile file at `stem`, WebP or PNG, decoded into `rgba`. Returns its width and height.
+    fn decode_tile(
+        vfs: &Vfs<Archives>,
+        stem: &str,
+        rgba: &mut Vec<u8>,
+    ) -> Result<[u32; 2], String> {
+        let webp = format!("{stem}.webp");
+        let (path, size) = if vfs.lookup(&webp).is_some() {
+            let size = platform_vita::decode_webp(&read(vfs, &webp)?, rgba);
+            (webp, size)
+        } else {
+            let png = format!("{stem}.png");
+            let size = platform_vita::decode_png(&read(vfs, &png)?, rgba);
+            (png, size)
+        };
+        size.map(<[u32; 2]>::from)
+            .map_err(|error| format!("{path}: {error}"))
+    }
+
+    /// Copies the `size` RGBA `tile` into `picture` at `at`, clipped to the picture.
+    fn blit(picture: &mut codec::tiles::Level, at: [u32; 2], tile: &[u8], size: [u32; 2]) {
+        let columns = size[0].min(picture.width.saturating_sub(at[0])) as usize * 4;
+        for row in 0..size[1].min(picture.height.saturating_sub(at[1])) {
+            let from = (row * size[0]) as usize * 4;
+            let to = ((at[1] + row) * picture.width + at[0]) as usize * 4;
+            picture.rgba[to..to + columns].copy_from_slice(&tile[from..from + columns]);
+        }
+    }
+
+    /// The texture bytes an exact copy of the BC tiles `layouts` takes: both levels of each at its RGBA8 stored size.
+    fn exact_bytes(layouts: &[(usize, u32, u32, TexelFormat)]) -> usize {
+        layouts
+            .iter()
+            .map(|&(_, width, height, _)| {
+                let (width, height) = TexelFormat::A8B8G8R8Swizzled.stored_size(width, height);
+                let level0 = width as usize * height as usize * 4;
+                let level1 = (width / 2).max(1) as usize * (height / 2).max(1) as usize * 4;
+                level0.next_multiple_of(16) + level1.next_multiple_of(16)
+            })
+            .sum()
     }
 
     fn mask_path(name: &str) -> String {
@@ -1877,6 +2139,23 @@ mod vita {
                 }
             }
         });
+        let (exact_jobs, exact_receiver) = mpsc::channel::<ExactJob>();
+        let (exact_finished, exact_done) = mpsc::channel();
+        {
+            let vfs = Arc::clone(&vfs);
+            std::thread::spawn(move || {
+                if let Err(error) = place_current_thread(CORE_2, EXACT_PRIORITY) {
+                    log(&format!("marie: exact worker placement: {error}"));
+                }
+                while let Ok(job) = exact_receiver.recv() {
+                    site(c"decode exact picture");
+                    let decoded = exact_picture(&vfs, &job.dzi, job.blur);
+                    if exact_finished.send((job.key, decoded)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
         // A test run's smaller picture budget, to see pictures and their copies evicted.
         let budget = control("budget.txt")
             .and_then(|path| fs::read_to_string(path).ok())
@@ -1898,6 +2177,11 @@ mod vita {
             frames: HashMap::new(),
             opening: HashMap::new(),
             freed: Vec::new(),
+            exact_jobs,
+            exact_done,
+            exact_busy: None,
+            exact_sources: HashMap::new(),
+            exact_shown: HashMap::new(),
         };
         Ok((loader, white, vfs))
     }
@@ -2754,6 +3038,7 @@ mod vita {
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
             loader.end_frame(frame, engine.textures())?;
+            loader.exact(engine.skip.on)?;
             loader.play_movies(&engine.scene, frame, &mut movies)?;
             let stepped = process_time_us();
             worked = stepped - started;

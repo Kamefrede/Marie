@@ -32,7 +32,7 @@ fn make_exact(residency: &mut Residency, key: &str) {
 
 #[test]
 fn shown_pictures_decode_before_the_lookahead_and_the_larger_first() {
-    let mut residency = Residency::new(10_000);
+    let mut residency = Residency::new(10_000).with_exact(true);
     load(&mut residency, "c", 3 * BC, 0);
     load(&mut residency, "b", BC, 0);
     load(&mut residency, "a", 2 * BC, 0);
@@ -52,7 +52,7 @@ fn shown_pictures_decode_before_the_lookahead_and_the_larger_first() {
 
 #[test]
 fn only_shown_or_next_pictures_get_an_exact_copy() {
-    let mut residency = Residency::new(10_000);
+    let mut residency = Residency::new(10_000).with_exact(true);
     load(&mut residency, "a", BC, 0);
     load(&mut residency, "old", BC, 0);
     residency.end_frame(0, [bc("a"), bc("old")]);
@@ -64,7 +64,7 @@ fn only_shown_or_next_pictures_get_an_exact_copy() {
 
 #[test]
 fn the_budget_evicts_every_exact_copy_before_a_bc_picture_and_never_holds_back_a_bc_load() {
-    let mut residency = Residency::new(1000);
+    let mut residency = Residency::new(1000).with_exact(true);
     load(&mut residency, "old", BC, 0);
     residency.end_frame(0, [bc("old")]);
     load(&mut residency, "a", BC, 1);
@@ -92,7 +92,7 @@ fn the_budget_evicts_every_exact_copy_before_a_bc_picture_and_never_holds_back_a
 
 #[test]
 fn an_exact_copy_starts_only_within_the_budget_and_lands_only_if_it_still_fits() {
-    let mut residency = Residency::new(600);
+    let mut residency = Residency::new(600).with_exact(true);
     load(&mut residency, "a", BC, 0);
     load(&mut residency, "b", BC, 0);
     residency.end_frame(0, [bc("a"), bc("b")]);
@@ -114,7 +114,7 @@ fn an_exact_copy_starts_only_within_the_budget_and_lands_only_if_it_still_fits()
 
 #[test]
 fn skipping_cancels_every_decode_and_starts_none() {
-    let mut residency = Residency::new(10_000);
+    let mut residency = Residency::new(10_000).with_exact(true);
     load(&mut residency, "a", BC, 0);
     residency.end_frame(0, [bc("a")]);
     assert!(residency.admit_exact("a", EXACT));
@@ -131,7 +131,7 @@ fn skipping_cancels_every_decode_and_starts_none() {
 
 #[test]
 fn a_picture_leaving_the_screen_cancels_its_decode_and_takes_its_exact_copy_along() {
-    let mut residency = Residency::new(10_000);
+    let mut residency = Residency::new(10_000).with_exact(true);
     load(&mut residency, "a", BC, 0);
     load(&mut residency, "b", BC, 0);
     residency.end_frame(0, [bc("a"), bc("b")]);
@@ -149,4 +149,29 @@ fn a_picture_leaving_the_screen_cancels_its_decode_and_takes_its_exact_copy_alon
     let mut freed = residency.fenced(2);
     freed.sort_by_key(|texture| texture.0);
     assert_eq!(freed, [bc("b"), exact("b")]);
+}
+
+#[test]
+fn exact_copies_off_leave_every_picture_bc() {
+    let mut residency = Residency::new(10_000).with_exact(false);
+    load(&mut residency, "a", BC, 0);
+    residency.end_frame(0, [bc("a")]);
+    assert_eq!(residency.exact_wanted(), [] as [&str; 0]);
+    assert!(!residency.admit_exact("a", EXACT));
+}
+
+#[test]
+fn a_failed_decode_frees_its_reserved_bytes() {
+    let mut residency = Residency::new(BC + EXACT).with_exact(true);
+    load(&mut residency, "a", BC, 0);
+    residency.end_frame(0, [bc("a")]);
+    assert!(residency.admit_exact("a", EXACT));
+    assert!(!residency.admit_exact("a", EXACT), "already decoding");
+
+    residency.exact_failed("a");
+    assert!(!residency.is_exact("a"));
+    assert!(
+        residency.admit_exact("a", EXACT),
+        "the bytes are free again"
+    );
 }
