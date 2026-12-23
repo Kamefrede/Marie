@@ -94,7 +94,11 @@ pub fn run(data_dir: &str, out: &str) -> Result<(), String> {
         let height = rgba.len() / (WIDTH * 4);
         write_png(&out.join(format!("{name}-ab.png")), WIDTH, height, &rgba)?;
     }
-    println!("{} pictures in {}", PAGES.len() * (FACES.len() + 1), out.display());
+    println!(
+        "{} pictures in {}",
+        PAGES.len() * (FACES.len() + 1),
+        out.display()
+    );
     Ok(())
 }
 
