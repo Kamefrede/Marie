@@ -927,6 +927,14 @@ pub enum Input {
     Auto,
     /// Replays the page's voice, as the menu's Voice button: `V` on the PC (`0x41a`), Select on the Vita.
     Voice,
+    /// A menu button's command with no menu opened, at a page wait or a choice: the PC's `S`, `L`, `C`, `T`, `B`, `F8`,
+    /// `F9` and `F10` (research/controls.md).
+    Shortcut(menu::Command),
+    /// One wheel notch away from the player: the backlog's step back.
+    ScrollUp,
+    /// One wheel notch toward the player: turns a shown page, and nothing while the window is hidden (main-15); the
+    /// backlog's step forward.
+    ScrollDown,
 }
 
 impl Input {
@@ -1486,8 +1494,13 @@ pub struct Skip {
     /// press held [`SKIP_HOLD`] or longer turns it off. The PC's skip stops at the first unread segment although Ctrl
     /// is still held, and so does this one until the button is pressed again.
     pub held: bool,
+    /// Whether the held skip passes unread text too, whatever Config's `SkipMode`: Shift with Ctrl on the PC. Set with
+    /// [`Skip::held`].
+    pub unread: bool,
     /// [`Skip::held`] at the last step.
     was_held: bool,
+    /// [`Skip::unread`] at the last step.
+    was_unread: bool,
     /// When the skip button last went down.
     pressed_at: Micros,
     /// Whether the skip runs.
@@ -2083,6 +2096,12 @@ impl<'a> Engine<'a> {
         config::get(&self.run.system, key)
     }
 
+    /// Whether Config's on/off item `key` is on.
+    #[must_use]
+    pub fn config_flag(&self, key: &str) -> bool {
+        config::flag(&self.run.system, key)
+    }
+
     /// Sets Config item `key` to `value` as the Config screen's click does: it applies at once and the system file
     /// carries it from the next write.
     pub fn set_config(&mut self, key: &str, value: String) {
@@ -2471,6 +2490,12 @@ impl<'a> Engine<'a> {
             self.unhide(input, sink);
             return Ok(());
         }
+        if matches!(input, Input::ScrollUp | Input::ScrollDown) {
+            if input == Input::ScrollDown && self.at_page_wait() {
+                self.advance();
+            }
+            return Ok(());
+        }
         self.hover_close_button(input, sink);
         // The PC's cancel (`0x3f2`, Escape; the Vita's Circle) ends a running `<wait>` silently through the gate its skip
         // passes text by, and when the gate holds it does nothing at all (`0x53c5f0`). A click reaches no `<wait>`: only
@@ -2540,6 +2565,13 @@ impl<'a> Engine<'a> {
                 self.play(Audio::System(SystemSe::Check), sink);
                 self.menu = Some(menu::Ahead::open(self.menu_ahead.as_ref()));
                 self.wants_thumbnail = true;
+            }
+            return Ok(());
+        }
+        if let Input::Shortcut(command) = input {
+            if self.at_page_wait() || self.choice().is_some() {
+                self.wants_thumbnail = true;
+                self.run_command(command, frame_time(self.frame), sink);
             }
             return Ok(());
         }
@@ -2885,6 +2917,9 @@ impl<'a> Engine<'a> {
             | Input::Hide
             | Input::Auto
             | Input::Voice
+            | Input::Shortcut(_)
+            | Input::ScrollUp
+            | Input::ScrollDown
             | Input::Press { .. }
             | Input::Cancel
             | Input::Menu
@@ -3016,6 +3051,9 @@ impl<'a> Engine<'a> {
             | Input::Hide
             | Input::Auto
             | Input::Voice
+            | Input::Shortcut(_)
+            | Input::ScrollUp
+            | Input::ScrollDown
             | Input::Press { .. }
             | Input::Cancel
             | Input::Menu
@@ -3556,6 +3594,8 @@ impl<'a> Engine<'a> {
         let pressed = self.skip.held && !self.skip.was_held;
         let released = !self.skip.held && self.skip.was_held;
         self.skip.was_held = self.skip.held;
+        let widened = self.skip.unread && !self.skip.was_unread;
+        self.skip.was_unread = self.skip.unread;
         // A screen's R turns its page, no skip behind it.
         if pressed && !self.in_a_screen() {
             self.skip.pressed_at = time;
@@ -3566,6 +3606,10 @@ impl<'a> Engine<'a> {
             } else {
                 self.skip.on = true;
             }
+        }
+        // Shift joining a Ctrl whose skip stopped at unread text starts it again.
+        if widened && !self.in_a_screen() {
+            self.skip.on = true;
         }
         if released && time.saturating_sub(self.skip.pressed_at) >= SKIP_HOLD {
             self.skip.on = false;
@@ -3723,7 +3767,9 @@ impl<'a> Engine<'a> {
     /// `SkipMode` is `all` (`[0x88bfec]` 1, tested by `0x629720`). The jump to the next choice passes no unread text
     /// either (reader-11 `yes`: on a tree read to page 95 of 167 it ran pages 1 to 95 in 0.7 s and stopped there).
     fn may_pass_segment(&self) -> bool {
-        self.segment_read() || config::get(&self.run.system, "SkipMode") == "all"
+        self.segment_read()
+            || self.skip.unread
+            || config::get(&self.run.system, "SkipMode") == "all"
     }
 
     /// Whether the skip runs several pages a frame: under Config's `SkipSpeedHigh`, and on the jump to the next choice
@@ -3740,7 +3786,7 @@ impl<'a> Engine<'a> {
         if !self.skip.on {
             return false;
         }
-        if config::get(&self.run.system, "SkipMode") == "all" {
+        if self.skip.unread || config::get(&self.run.system, "SkipMode") == "all" {
             return true;
         }
         let next = self.held.iter().find_map(|command| match command {
@@ -3753,7 +3799,8 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether a screen of its own takes the inputs: the logo, the title or one over the story.
-    const fn in_a_screen(&self) -> bool {
+    #[must_use]
+    pub const fn in_a_screen(&self) -> bool {
         self.logo.is_some()
             || self.title.is_some()
             || self.menu.is_some()
@@ -3799,30 +3846,31 @@ impl<'a> Engine<'a> {
             return;
         };
         self.menu = None;
+        if let Some(command) = command {
+            self.run_command(command, time, sink);
+        }
+    }
+
+    /// Does what the menu's button `command` does.
+    fn run_command(&mut self, command: menu::Command, time: Micros, sink: &mut impl Sink) {
         // A scene's replay saves and loads nothing: `0x6486f0`, the replay's flag, fails Save's gate `0x64ec00` (at
         // `0x61ebb9`), the quick save's `0x620280` (at `0x6202a6`) and Load's and the quick load's `0x64f370` (at
         // `0x64f379`), and the command handler then does nothing (extra-14, vita-checks-5).
         let saves_or_loads = matches!(
             command,
-            Some(
-                menu::Command::Save
-                    | menu::Command::Load
-                    | menu::Command::QSave
-                    | menu::Command::QLoad
-            )
+            menu::Command::Save | menu::Command::Load | menu::Command::QSave | menu::Command::QLoad
         );
         if saves_or_loads && self.replaying.is_some() {
             return;
         }
         if matches!(
             command,
-            Some(menu::Command::Save | menu::Command::Load | menu::Command::Config)
+            menu::Command::Save | menu::Command::Load | menu::Command::Config
         ) {
             self.auto.on = false;
         }
         match command {
-            None => {}
-            Some(menu::Command::Title) => {
+            menu::Command::Title => {
                 // In a replay `0x61f4df` plays system sound 0, `SYSTEMSE`'s `OK`, before the box (vita-checks-7).
                 let key = if self.replaying.is_some() {
                     self.play(Audio::System(SystemSe::Ok), sink);
@@ -3834,10 +3882,10 @@ impl<'a> Engine<'a> {
                 self.yes_no = Some(YesNo::new(prompt));
                 self.asking = Ask::Title;
             }
-            Some(menu::Command::Save) => self.open_file(file_screen::Mode::Save, time),
-            Some(menu::Command::Load) => self.open_file(file_screen::Mode::Load, time),
+            menu::Command::Save => self.open_file(file_screen::Mode::Save, time),
+            menu::Command::Load => self.open_file(file_screen::Mode::Load, time),
             // How the PC brings Config in is unread: it shows at once, on the game page, the first the PC reads (dialog-19).
-            Some(menu::Command::Config) => {
+            menu::Command::Config => {
                 let prepared = match self.prepared.take() {
                     Some(Prepared::Config(screen)) => Some(screen),
                     _ => None,
@@ -3846,16 +3894,16 @@ impl<'a> Engine<'a> {
                     config_screen::ConfigScreen::new(config_screen::Page::Game)
                 }));
             }
-            Some(menu::Command::Backlog) => {
+            menu::Command::Backlog => {
                 self.backlog_screen = Some(backlog_screen::Open::Wanted);
             }
-            Some(menu::Command::QSave) => self.quick = Some(Quick::Save(time)),
-            Some(menu::Command::QLoad) => self.quick = Some(Quick::Ask),
+            menu::Command::QSave => self.quick = Some(Quick::Save(time)),
+            menu::Command::QLoad => self.quick = Some(Quick::Ask),
             // The PC's script went on from the page wait 60 ms after the menu's close (screens-11): the turn itself
             // is assumed, as `0x662600` is unread.
-            Some(menu::Command::Skip) => self.switch_skip_on(sink),
+            menu::Command::Skip => self.switch_skip_on(sink),
             // `voice_btn` runs `0x41a`, the `V` key's replay of the slot (research/screens.md, "The menu").
-            Some(menu::Command::Voice) => {
+            menu::Command::Voice => {
                 if let Some(name) = self.voice_slot.clone() {
                     self.play(
                         Audio::Voice {
@@ -3866,7 +3914,7 @@ impl<'a> Engine<'a> {
                     );
                 }
             }
-            Some(menu::Command::Auto) => {
+            menu::Command::Auto => {
                 self.auto.on = true;
                 self.advance();
             }

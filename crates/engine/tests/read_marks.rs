@@ -233,6 +233,19 @@ fn skip_mode_all_turns_unread_pages_too() {
     assert!(engine.skip.on);
 }
 
+/// The PC's Shift joining a held Ctrl whose skip stopped at unread text passes that text too.
+#[test]
+fn shift_with_the_held_skip_turns_unread_pages() {
+    let exec = exec();
+    let mut engine = boot(&exec, &mut saves::slot::Memory::default());
+    engine.skip.held = true;
+    steps(&mut engine, 30);
+    assert_eq!(engine.page, [7], "unread text holds Ctrl's skip");
+    engine.skip.unread = true;
+    steps(&mut engine, 30);
+    assert_eq!(engine.page, [7, 8, 9]);
+}
+
 /// Skip ends a timed wait at once at both speeds, as the PC's does (dialog-26: its `MALIE_WAIT`s take 20 ms).
 #[test]
 fn skip_ends_a_timed_wait_at_both_speeds() {

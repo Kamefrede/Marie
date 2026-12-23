@@ -45,7 +45,7 @@ struct Pending {
     looping: bool,
 }
 
-pub struct Sound {
+pub struct Sound<W> {
     vfs: Arc<Vfs<Archives>>,
     feeder: Feeder,
     mixer: Mixer,
@@ -53,8 +53,8 @@ pub struct Sound {
     /// The track set aside on [`Channel::FadingBgm`], decoded until its fade-out ends.
     fading: Option<Bgm>,
     pending: Vec<Pending>,
-    wav: BufWriter<File>,
-    events: BufWriter<File>,
+    wav: W,
+    events: W,
     frames: u64,
     grain: Vec<i16>,
     missing: Vec<String>,
@@ -64,7 +64,7 @@ pub struct Sound {
     preview: Option<String>,
 }
 
-impl Sound {
+impl Sound<BufWriter<File>> {
     pub fn new(out: &Path, vfs: Arc<Vfs<Archives>>) -> Result<Self, String> {
         let wav_path = out.join("audio.wav");
         let mut wav = BufWriter::new(
@@ -73,9 +73,39 @@ impl Sound {
         wav.write_all(&wav_header(0))
             .map_err(|error| error.to_string())?;
         let csv_path = out.join("audio.csv");
-        let mut events = BufWriter::new(
+        let events = BufWriter::new(
             File::create(&csv_path).map_err(|error| format!("{}: {error}", csv_path.display()))?,
         );
+        Self::start(wav, events, vfs)
+    }
+
+    /// Finishes the WAV header and prints the run's sound summary.
+    pub fn finish(mut self) -> Result<(), String> {
+        let data_bytes = u32::try_from(self.frames * 4).map_err(|error| error.to_string())?;
+        self.wav
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        self.wav
+            .write_all(&wav_header(data_bytes))
+            .map_err(|error| error.to_string())?;
+        self.wav.flush().map_err(|error| error.to_string())?;
+        self.events.flush().map_err(|error| error.to_string())?;
+        for path in &self.missing {
+            println!("sound missing: {path}");
+        }
+        println!(
+            "audio.wav: {} frames at {RATE} Hz, {} underrun frames, {} sound files missing",
+            self.frames,
+            self.feeder.underruns(),
+            self.missing.len()
+        );
+        Ok(())
+    }
+}
+
+impl<W: std::io::Write> Sound<W> {
+    /// Sound mixed into `wav`, its header written already, with `audio.csv`'s lines in `events`.
+    pub fn start(wav: W, mut events: W, vfs: Arc<Vfs<Archives>>) -> Result<Self, String> {
         writeln!(
             events,
             "frame,wav_frame,channel,path,volume,fade_frames,decoded_frames"
@@ -425,29 +455,6 @@ impl Sound {
                 pending.channel = fading;
             }
         }
-    }
-
-    /// Finishes the WAV header and prints the run's sound summary.
-    pub fn finish(mut self) -> Result<(), String> {
-        let data_bytes = u32::try_from(self.frames * 4).map_err(|error| error.to_string())?;
-        self.wav
-            .seek(SeekFrom::Start(0))
-            .map_err(|error| error.to_string())?;
-        self.wav
-            .write_all(&wav_header(data_bytes))
-            .map_err(|error| error.to_string())?;
-        self.wav.flush().map_err(|error| error.to_string())?;
-        self.events.flush().map_err(|error| error.to_string())?;
-        for path in &self.missing {
-            println!("sound missing: {path}");
-        }
-        println!(
-            "audio.wav: {} frames at {RATE} Hz, {} underrun frames, {} sound files missing",
-            self.frames,
-            self.feeder.underruns(),
-            self.missing.len()
-        );
-        Ok(())
     }
 }
 

@@ -52,3 +52,6 @@ harness = false
 [[test]]
 name = "thumbnail"
 harness = false
+[[test]]
+name = "window"
+harness = false

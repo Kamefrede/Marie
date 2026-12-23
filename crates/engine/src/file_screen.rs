@@ -381,7 +381,14 @@ impl FileScreen {
                 self.refocus(time);
                 return (moves.then_some(SystemSe::Focus), None);
             }
-            Input::Skip | Input::Hide | Input::Auto | Input::Voice | Input::Press { .. } => {
+            Input::Skip
+            | Input::Hide
+            | Input::Auto
+            | Input::Voice
+            | Input::Press { .. }
+            | Input::Shortcut(_)
+            | Input::ScrollUp
+            | Input::ScrollDown => {
                 return (None, None);
             }
             Input::PagePrev => Target::Prev,

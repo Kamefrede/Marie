@@ -1,4 +1,4 @@
-//! `marie`: the engine on the desktop. Headless for now: `marie <data4.dat> <out dir> <frames>` runs the 18+ script
+//! `marie`: the engine on the desktop. Headless by default: `marie <data4.dat> <out dir> <frames>` runs the 18+ script
 //! from first boot, advancing every key wait on the next frame, draws each frame through wgpu, and writes the trace
 //! (`trace.jsonl`) and the frame each picture change ends on (`change-N.ppm`). With `--packs <install dir>`, DZI tiles
 //! come from the Vita picture packs `tools vita-install` wrote, BC-decoded as the Vita's GPU samples them, so the
@@ -30,12 +30,16 @@
 //! `_ms_page` and `_ms_pause` call, a `page_key` line keyed as the PC recorder's `page` record and the list of the frame
 //! after the call, for `tools page-fold`; no frame is drawn on the GPU, so a route runs at the engine's own pace.
 //! `--page-times <pc.jsonl>` after it holds each page the PC's records hold as long as the PC did, under the skip.
+//!
+//! `marie --window [--saves <dir>] <game dir>` plays the game in a window instead ([`window`]), from the folder with its
+//! `data1.dat` to `data4.dat`. It writes its saves and nothing else.
 
 mod archives;
 mod drawlist;
 mod movie;
 mod reveal;
 mod sound;
+mod window;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
@@ -149,6 +153,8 @@ struct Loader {
     residency: Residency,
     /// Set while the engine's lookahead asks for pictures.
     ahead: bool,
+    /// Whether an asked load is waited for, so every run draws the same: a window goes on without it, as the Vita does.
+    waits: bool,
     frame: u64,
     /// Every resident movie by the texture it draws into.
     movies: HashMap<TextureId, Player>,
@@ -202,6 +208,7 @@ impl Loader {
             dzis,
             residency: Residency::new(picture_budget()),
             ahead: false,
+            waits: true,
             frame: 0,
             movies: HashMap::new(),
             movie_paths: HashMap::new(),
@@ -210,7 +217,7 @@ impl Loader {
         }
     }
 
-    /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new and waiting for it, so
+    /// Uploads every finished decode, then returns `job`'s slot, queueing it first if it is new and waiting for it when [`Self::waits`], so
     /// a load finishes on the frame that asks and every run of the same engine time draws the same list. None when a
     /// lookahead asks for a new picture past the budget.
     fn poll(&mut self, job: Job) -> Option<&Slot> {
@@ -234,7 +241,7 @@ impl Loader {
             };
             self.slots.insert(key.clone(), slot);
         }
-        while matches!(self.slots.get(&key), Some(Slot::Loading)) {
+        while self.waits && matches!(self.slots.get(&key), Some(Slot::Loading)) {
             let Ok(done) = self.done.recv() else {
                 self.slots.insert(
                     key.clone(),
@@ -1043,6 +1050,12 @@ fn write_ppm(path: &Path, grid: render_wgpu::Grid, rgba: &[u8]) -> Result<(), St
     fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+fn create(path: &Path) -> Result<BufWriter<File>, String> {
+    File::create(path)
+        .map(BufWriter::new)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn frames_csv(out: &Path) -> Result<BufWriter<File>, String> {
     let path = out.join("frames.csv");
     let mut frames = BufWriter::new(
@@ -1091,7 +1104,8 @@ fn run(
     let exec =
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
-    let mut text = TextLog::new(&vfs, out, &mut renderer)?;
+    let text_out = create(&out.join("text.jsonl"))?;
+    let mut text = TextLog::new(&vfs, Box::new(text_out), &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut recorder = options
         .drawlist
@@ -1547,7 +1561,7 @@ struct TextLog {
     pictures: Arc<[Option<Picture>]>,
     /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
     backlog: Option<Backlog>,
-    out: BufWriter<File>,
+    out: Box<dyn std::io::Write>,
     pages: u32,
     logged_name: Option<String>,
     reveal: reveal::RevealLog,
@@ -1558,7 +1572,7 @@ struct TextLog {
 impl TextLog {
     fn new(
         vfs: &Vfs<Archives>,
-        dir: &Path,
+        out: Box<dyn std::io::Write>,
         renderer: &mut render_wgpu::Renderer,
     ) -> Result<Self, String> {
         let font: Arc<[u8]> = read(vfs, FONT)?.into();
@@ -1568,15 +1582,13 @@ impl TextLog {
         window.set_pictures(Arc::clone(&pictures));
         let labels =
             Labels::new(Arc::clone(&font), renderer).map_err(|error| format!("{FONT}: {error}"))?;
-        let path = dir.join("text.jsonl");
-        let file = File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             window,
             labels,
             font,
             pictures,
             backlog: None,
-            out: BufWriter::new(file),
+            out,
             pages: 0,
             logged_name: None,
             font_size: scene::text::FONT_SIZE,
@@ -1938,12 +1950,17 @@ fn take_input(
     Ok(true)
 }
 
-const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
+const USAGE: &str = "usage: marie --window [--saves <dir>] [--packs <install dir>] [--global <save>] [--load <file>] [--label <name>] \
+                     [--config <key>=<value>] [--seen-every <n>] <game dir>\n       marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
                      [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--skip-after-page <ms> [--skip-until <label> <message> <segment>]] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]|--at-frames --page-times <pc.jsonl>] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
+    /// `--window`: play in a window.
+    window: bool,
+    /// `--saves`: the folder the window's saves go to.
+    saves: Option<PathBuf>,
     global: Option<PathBuf>,
     shots: Vec<u64>,
     /// `--at-shots`: draw each `--at-ms` time's list and write the frame.
@@ -2082,10 +2099,31 @@ fn drawlist_flags<'a>(
     }
 }
 
+/// Refuses the headless run's options among `flags` for a window, which the player steers and which writes no records.
+fn refuse_headless(flags: &[String]) -> Result<(), String> {
+    const PLAYERS: [&str; 8] = [
+        "--window",
+        "--saves",
+        "--packs",
+        "--global",
+        "--load",
+        "--label",
+        "--config",
+        "--seen-every",
+    ];
+    flags
+        .iter()
+        .find(|flag| flag.starts_with("--") && !PLAYERS.contains(&flag.as_str()))
+        .map_or(Ok(()), |flag| Err(format!("--window takes no {flag}")))
+}
+
 /// Refuses the options that cannot work together.
 fn check(options: &Options) -> Result<(), String> {
     if options.at_pages.is_some() && !options.play {
         return Err("--at-pages and --at-frames need --play: without it every page record holds the segment before".to_owned());
+    }
+    if options.saves.is_some() {
+        return Err("--saves needs --window: a headless run saves in its out dir".to_owned());
     }
     if options.skip_until.is_some() && options.skip_after_page.is_none() {
         return Err(
@@ -2102,13 +2140,22 @@ fn check(options: &Options) -> Result<(), String> {
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per flag")]
-fn cli(mut args: &[String]) -> Result<(), String> {
+fn cli(all: &[String]) -> Result<(), String> {
+    let mut args = all;
     let mut packs = None;
     let mut pc = None;
     let mut choices = None;
     let mut options = Options::default();
     loop {
         match args {
+            [flag, rest @ ..] if flag == "--window" => {
+                options.window = true;
+                args = rest;
+            }
+            [flag, dir, rest @ ..] if flag == "--saves" => {
+                options.saves = Some(PathBuf::from(dir));
+                args = rest;
+            }
             [flag, dir, rest @ ..] if flag == "--packs" => {
                 packs = Some(PathBuf::from(dir));
                 args = rest;
@@ -2196,6 +2243,14 @@ fn cli(mut args: &[String]) -> Result<(), String> {
             _ => break,
         }
     }
+    if options.window {
+        refuse_headless(&all[..all.len() - args.len()])?;
+        let [game] = args else {
+            return Err(USAGE.to_owned());
+        };
+        let saves = options.saves.take();
+        return window::run(Path::new(game), packs.as_deref(), saves, &options);
+    }
     check(&options)?;
     let [data4, out, frames] = args else {
         return Err(USAGE.to_owned());
@@ -2242,6 +2297,12 @@ mod tests {
             let error = cli(&args(&words)).unwrap_err();
             assert!(error.contains("need --play"), "{at}: {error}");
         }
+    }
+
+    #[test]
+    fn a_window_refuses_the_headless_runs_options() {
+        let args = ["--window", "--shots", "3", "game"].map(str::to_owned);
+        assert_eq!(cli(&args), Err("--window takes no --shots".to_owned()));
     }
 
     #[test]

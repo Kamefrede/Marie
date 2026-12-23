@@ -328,6 +328,9 @@ impl YesNo {
             | Input::Hide
             | Input::Auto
             | Input::Voice
+            | Input::Shortcut(_)
+            | Input::ScrollUp
+            | Input::ScrollDown
             | Input::Press { .. }
             | Input::Menu
             | Input::PagePrev

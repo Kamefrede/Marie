@@ -357,8 +357,8 @@ impl BacklogScreen {
     /// Takes one input in display px: the sound it plays and what it asks of the caller.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         match input {
-            Input::Back | Input::PagePrev => self.step(false),
-            Input::Forward | Input::PageNext => self.step(true),
+            Input::Back | Input::PagePrev | Input::ScrollUp => self.step(false),
+            Input::Forward | Input::PageNext | Input::ScrollDown => self.step(true),
             Input::Confirm => {
                 return (None, self.selected.and_then(|item| self.replay(item)));
             }

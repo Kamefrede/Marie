@@ -4,12 +4,16 @@
 //! The development desktop reaches its GPU through Dozen (Vulkan over D3D12) under WSL, which wgpu hides unless
 //! told to allow a non-conformant adapter. A CPU adapter is refused: llvmpipe misses the float reference.
 
+mod surface;
+
 use std::collections::HashMap;
 use std::task::{Context, Poll, Waker};
 
 use gfx::{
     Blend, CaptureSlot, DrawList, Filter, HEIGHT, Program, Quad, Source, Target, TextureId, WIDTH,
 };
+
+pub use surface::{Surface, letterbox};
 
 /// The pixel grid the renderer draws on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,12 +284,25 @@ impl Renderer {
     /// # Errors
     /// When no adapter or device opens, or the adapter is a CPU.
     pub fn headless(grid: Grid) -> Result<Self, String> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        let instance = Self::instance(wgpu::InstanceDescriptor::new_without_display_handle());
+        Self::open(&instance, grid, None).map(|(_, renderer)| renderer)
+    }
+
+    fn instance(mut descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
         descriptor.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
         descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
-        let instance = wgpu::Instance::new(descriptor);
+        wgpu::Instance::new(descriptor)
+    }
+
+    /// The renderer on the high-performance adapter, one that draws to `surface` when given.
+    fn open(
+        instance: &wgpu::Instance,
+        grid: Grid,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<(wgpu::Adapter, Self), String> {
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface,
             ..Default::default()
         }))
         .map_err(|error| format!("no adapter: {error}"))?;
@@ -299,7 +316,12 @@ impl Renderer {
         }
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .map_err(|error| format!("no device: {error}"))?;
-        let display = target(&device, grid, "display", wgpu::TextureUsages::COPY_SRC);
+        let display = target(
+            &device,
+            grid,
+            "display",
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("bilinear"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -342,7 +364,7 @@ impl Renderer {
                 pipelines.insert((entry, blend), pipeline(&device, &shader, entry, blend));
             }
         }
-        Ok(Self {
+        let renderer = Self {
             device,
             queue,
             grid,
@@ -353,9 +375,51 @@ impl Renderer {
             sampler,
             pictures,
             pipelines,
-        })
+        };
+        Ok((adapter, renderer))
     }
 
+    /// `texture`'s RGBA texels, rows packed.
+    fn read_texture(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, String> {
+        let [width, height] = [texture.width(), texture.height()];
+        let pitch = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(pitch * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            extent(width, height),
+        );
+        self.queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| format!("poll: {error}"))?;
+        let pixels = readback
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| format!("map: {error}"))?
+            .chunks(pitch as usize)
+            .flat_map(|row| &row[..width as usize * 4])
+            .copied()
+            .collect();
+        readback.unmap();
+        Ok(pixels)
+    }
     fn texture(&self, TextureId(index): TextureId) -> Result<&wgpu::Texture, String> {
         usize::try_from(index)
             .ok()
@@ -680,40 +744,7 @@ impl gfx::Renderer for Renderer {
     }
 
     fn read_frame(&mut self) -> Result<Vec<u8>, String> {
-        let [width, height] = self.grid.size();
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: u64::from(width * 4 * height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.copy_texture_to_buffer(
-            self.display.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: None,
-                },
-            },
-            extent(width, height),
-        );
-        self.queue.submit([encoder.finish()]);
-        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| format!("poll: {error}"))?;
-        let pixels = readback
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|error| format!("map: {error}"))?
-            .to_vec();
-        readback.unmap();
-        Ok(pixels)
+        self.read_texture(&self.display)
     }
 }
 

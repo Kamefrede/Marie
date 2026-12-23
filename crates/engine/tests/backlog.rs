@@ -1175,3 +1175,37 @@ fn the_backlogs_replay_obeys_the_characters_voice_box() {
         .any(|audio| matches!(audio, engine::Audio::Voice { .. }));
     assert!(!replayed, "the box off plays no replay");
 }
+
+/// main-15 `whshown`, `whup`, `whdown`: one notch down turns a shown page, and no notch does anything while hidden.
+#[test]
+fn a_notch_down_turns_a_shown_page_and_does_nothing_while_the_window_is_hidden() {
+    let exec = exec(3);
+    let mut engine = at_second_wait(&exec);
+    let run = |engine: &mut Engine<'_>| {
+        for _ in 0..20 {
+            engine.step(&mut Ignore, &mut NoPictures).unwrap();
+        }
+        entries(engine).len()
+    };
+    input(&mut engine, engine::Input::Hide);
+    input(&mut engine, engine::Input::ScrollDown);
+    input(&mut engine, engine::Input::ScrollUp);
+    assert!(!engine.message_window.shown());
+    assert_eq!(run(&mut engine), 1);
+    input(&mut engine, engine::Input::Hide);
+    input(&mut engine, engine::Input::ScrollUp);
+    assert_eq!(run(&mut engine), 1);
+    input(&mut engine, engine::Input::ScrollDown);
+    assert_eq!(run(&mut engine), 2);
+}
+
+/// The PC's `B` opens the backlog at a page wait, no menu opened (research/controls.md).
+#[test]
+fn a_shortcut_does_its_menu_buttons_command_with_no_menu() {
+    let exec = exec(3);
+    let mut engine = at_second_wait(&exec);
+    let backlog = engine::menu::Command::Backlog;
+    input(&mut engine, engine::Input::Shortcut(backlog));
+    assert!(engine.menu.is_none());
+    assert!(engine.backlog_wanted().is_some());
+}

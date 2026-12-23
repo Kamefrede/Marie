@@ -434,6 +434,9 @@ impl ExtraScreen {
             | Input::Auto
             | Input::Voice
             | Input::Press { .. }
+            | Input::Shortcut(_)
+            | Input::ScrollUp
+            | Input::ScrollDown
             | Input::Menu => None,
         };
         let Some(id) = id else {
