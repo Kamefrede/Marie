@@ -1,7 +1,7 @@
 //! `tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt>`: runs marie's engine headless from random labels
 //! and from the title under a seeded stream of the Vita's inputs, and counts what goes wrong: panics (debug assertions
 //! among them, the step's check of a drawn texture [`Engine::textures`] does not hold too), `Err`s, and a stall that
-//! Cancel and Confirm presses do not end. Each find is cut down to its shortest input list. Labels, kinds, counts and
+//! Cancel, Forward and Confirm presses do not end. Each find is cut down to its shortest input list. Labels, kinds, counts and
 //! frame numbers only, never game text.
 
 use std::fmt::Write as _;
@@ -14,7 +14,6 @@ use std::time::Instant;
 
 use engine::{Engine, Input};
 use format::exec::Exec;
-use gfx::TextureId;
 
 use crate::archives::Archives;
 use crate::engine_sweep::{Log, Measure, start};
@@ -23,7 +22,7 @@ use crate::engine_sweep::{Log, Measure, start};
 const FRAMES: u64 = 3_000;
 /// The most frames between two presses.
 const GAP: u64 = 8;
-/// Frames of Cancel and Confirm after the presses in which a script event must come, or the run stalled.
+/// Frames of Cancel, Forward and Confirm after the presses in which a script event must come, or the run stalled.
 const RECOVER: u64 = 1_800;
 /// Runs of the engine one find's cutting down may take.
 const SHRINK_TRIES: usize = 2_000;
@@ -133,7 +132,7 @@ impl std::fmt::Display for Find {
             Self::Err(message) => write!(f, "err {message}"),
             Self::Stall => write!(
                 f,
-                "stall: no script event in {RECOVER} frames of Cancel and Confirm"
+                "stall: no script event in {RECOVER} frames of Cancel, Forward and Confirm"
             ),
         }
     }
@@ -234,8 +233,11 @@ fn play_acts(
                 return Ok(None);
             }
             engine.skip.held = false;
+            // A shown choice with no focus takes no Confirm: Forward focuses its first option, as a player's Down.
             let input = if engine.frame - FRAMES < 300 {
                 Input::Cancel
+            } else if engine.frame % 20 == 0 {
+                Input::Forward
             } else {
                 Input::Confirm
             };
@@ -261,15 +263,6 @@ fn play_acts(
             if state != last_state {
                 eprintln!("{} {state}", engine.frame);
                 last_state = state;
-            }
-            let kept: std::collections::HashSet<_> = engine.textures().collect();
-            if let Some(key) = pictures.keys.get(&TextureId(1_415_169_832)) {
-                eprintln!(
-                    "{} kept {} watched {key} kept {}",
-                    engine.frame,
-                    kept.len(),
-                    kept.contains(&TextureId(1_415_169_832))
-                );
             }
         }
         engine.step(&mut log, &mut pictures)?;

@@ -64,8 +64,6 @@ const SCREEN: [u32; 2] = [1280, 720];
 pub struct Measure<'a> {
     archives: &'a Archives,
     bytes: HashMap<TextureId, usize>,
-    /// Each texture's key, for a find's report.
-    pub keys: HashMap<TextureId, String>,
 }
 
 impl<'a> Measure<'a> {
@@ -73,13 +71,11 @@ impl<'a> Measure<'a> {
         Self {
             archives,
             bytes: HashMap::new(),
-            keys: HashMap::new(),
         }
     }
 
     fn texture(&mut self, key: &str, [width, height]: [u32; 2]) -> TextureId {
         let id = TextureId(fold(trace::fnv1a64(key.as_bytes())));
-        self.keys.insert(id, key.to_owned());
         let texels = u64::from(width.next_multiple_of(8)) * u64::from(height);
         let bytes = usize::try_from(texels * 4).unwrap_or(usize::MAX);
         self.bytes.insert(id, bytes.next_multiple_of(4096));
