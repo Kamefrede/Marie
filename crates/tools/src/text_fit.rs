@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use format::exec::Exec;
 use glyph::raster::Bitmap;
@@ -291,6 +292,78 @@ struct Check {
     backlog: Margins,
     /// Characters drawn from the message font, and how often.
     fallbacks: BTreeMap<u32, usize>,
+    costs: Costs,
+}
+
+/// What splitting the pages costs, and the pages whose earlier cuts a later message moves.
+#[derive(Default)]
+struct Costs {
+    pages: usize,
+    total: Duration,
+    /// The slowest split, its page's letters and the letters its passes walked, a pass a screen.
+    worst: (Duration, usize, usize),
+    /// The page whose passes walk the most letters, and how many.
+    longest: Option<(usize, Page, Column, Style)>,
+    joined: BTreeSet<u32>,
+    moved: BTreeSet<u32>,
+}
+
+impl Costs {
+    /// Times one more split of a page.
+    fn split(&mut self, fonts: &mut Fonts, page: &Page, column: Column, style: Style) {
+        let screens = fonts.split(page, column, style);
+        // The fastest of a few, so another program's turn on the processor does not count.
+        let took = (0..5)
+            .map(|_| {
+                let started = Instant::now();
+                fonts.split(page, column, style);
+                started.elapsed()
+            })
+            .min()
+            .unwrap_or_default();
+        let walked: usize = screens
+            .iter()
+            .map(|screen| page.len() - screen.letters.start)
+            .sum();
+        self.pages += 1;
+        self.total += took;
+        self.worst = self.worst.max((took, page.len(), walked));
+        if self
+            .longest
+            .as_ref()
+            .is_none_or(|(most, ..)| walked > *most)
+        {
+            self.longest = Some((walked, page.clone(), column, style));
+        }
+    }
+
+    /// Whether a message that joins the page of `shown` moves a cut the page had before it, in either box.
+    fn grows(&mut self, fonts: &mut Fonts, exec: &Exec, shown: &Shown) -> Result<bool, String> {
+        if shown.messages.len() == 1 {
+            return Ok(false);
+        }
+        self.joined.extend(shown.messages.first());
+        let style = Style::new(shown.font_size);
+        let mut moved = false;
+        for column in [SHORT, TALL] {
+            let mut before: Vec<usize> = Vec::new();
+            for count in 1..=shown.messages.len() {
+                let part = Shown {
+                    messages: shown.messages[..count].to_vec(),
+                    ..shown.clone()
+                };
+                let page = Page::new(&page_items(exec, &part)?);
+                let starts: Vec<usize> = fonts
+                    .split(&page, column, style)
+                    .iter()
+                    .map(|screen| screen.letters.start)
+                    .collect();
+                moved |= !starts.starts_with(&before);
+                before = starts;
+            }
+        }
+        Ok(moved)
+    }
 }
 
 impl Check {
@@ -316,6 +389,7 @@ impl Check {
             counts: BTreeMap::new(),
             backlog: Margins::default(),
             fallbacks: BTreeMap::new(),
+            costs: Costs::default(),
         })
     }
 
@@ -362,6 +436,8 @@ impl Check {
         let margins = &mut count.margins;
         let (screens, faults) =
             check_page(&mut self.fonts, items, column, room, style, align, margins)?;
+        self.costs
+            .split(&mut self.fonts, &Page::new(items), column, style);
         count.pages += 1;
         count.over += usize::from(screens.len() > 1);
         count.extra += screens.len() - 1;
@@ -432,6 +508,17 @@ impl Check {
             .map(|(code, count)| format!("U+{code:04X} {count}"))
             .collect();
         println!("drawn from the message font: {}", symbols.join(", "));
+        let costs = &self.costs;
+        let (worst, letters, walked) = costs.worst;
+        println!(
+            "splits {}: {:?} in all, the slowest {worst:?} ({letters} letters, {walked} walked)",
+            costs.pages, costs.total
+        );
+        println!(
+            "pages of several messages {}, of them {} where a later message moves an earlier cut",
+            costs.joined.len(),
+            costs.moved.len()
+        );
         for (fault, ids) in &self.faults {
             let listed: Vec<String> = ids.iter().take(LISTED).map(ToString::to_string).collect();
             println!("{fault:?}: {} messages: {}", ids.len(), listed.join(" "));
@@ -454,7 +541,10 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
         let image = codec::decode_png(&file, &mut rgba).ok()?;
         Some(scene::text::picture(image.width, image.height, &rgba))
     });
-    let fonts = Fonts::new(symbols, pictures).map_err(|error| error.to_string())?;
+    let fresh = || {
+        Fonts::new(Arc::clone(&symbols), Arc::clone(&pictures)).map_err(|error| error.to_string())
+    };
+    let fonts = fresh()?;
     let mut check = Check::new(fonts, options)?;
 
     let [all, play] = crate::script_sweep::pages(&exec)?;
@@ -468,6 +558,10 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     for shown in all.iter().chain(&play) {
         let id = *shown.messages.first().ok_or("a page without a message")?;
         let page = page_items(&exec, shown)?;
+        let cuts_move = check.costs.grows(&mut check.fonts, &exec, shown)?;
+        if cuts_move {
+            check.costs.moved.insert(id);
+        }
         if let Some(name) = &shown.speaker {
             names.entry(name).or_insert(id);
         }
@@ -506,6 +600,17 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
         play.len(),
         names.len()
     );
+    if let Some((walked, page, column, style)) = &check.costs.longest {
+        let started = Instant::now();
+        let mut fonts = fresh()?;
+        let opened = started.elapsed();
+        let screens = fonts.split(page, *column, *style).len();
+        println!(
+            "the longest split, {walked} letters walked over {screens} screens of {} letters, on fonts just opened: {:?} after {opened:?} to open them",
+            page.len(),
+            started.elapsed() - opened
+        );
+    }
     check.report()
 }
 
