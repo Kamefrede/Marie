@@ -69,6 +69,17 @@ The PC plays its screen sounds through one function, `malie_fabula.exe` `0x6262a
 - **Mute counter.** `0x6261f0(1)` and `0x6261f0(0)` raise and lower a counter `0x88bba4`; while it is above 0, `0x6262a0` plays nothing. Its callers (10, from `0x5094fa` and the `0x53bf95`-`0x53d804` input code) were not traced.
 - **Callers.** 171 calls to `0x6262a0` (choice-10 `dis.txt`, not kept); the screen behind each was not traced. Indices pushed: 0, 1, 2, 3, 5, 6, and a computed one at `0x53db3c` (`esi != 3`, so 0 or 1).
 
+- **System voices.** `0x6264a0(name)` passes a name to `0x6262a0`; an argument of 12 or more is a name, looked up in
+  `.\data\system\systemvoice.csv` (`0x625f00`). Channel 9 carries them: `0x626f30(ms)` stops it over `ms`
+  (`0x627850(9, ms)`). The exe names 15 at its 18 `0x6264a0` sites: `qsave`, `qload`, `auto`, `skip`, `movie`, `cg`,
+  `music`, `scene`, `save`, `change`, `title1`, `title2`, `end`, `load`, `jump` (`0x765d90` is `title1`, `0x765d0c`
+  `title2`). The menu's Title outside a replay stops channel 9 over 500 ms and names `title1` before its box
+  (`0x61f4c6`-`0x61f4d5`); its Yes does the same with `title2` (`0x61fbd9`-`0x61fbe8`), then the fade `0x61e3c0`. In a
+  replay it plays system SE 0 instead (`0x61f4df`). `0x64d439` and `0x64d477` stop channel 9 at once; `0x64e5c0` stops
+  it over 500 ms (called from `0x626f50`, which fades channels 7, 0 and 1 over 300 ms). Our r18 data's
+  `systemvoice.csv` (179 bytes, 26 rows) has a key column only: no row names a file, so every system voice, these
+  15 included, plays nothing (vita-checks-6, a scratch read of data4). Ours plays none, which matches.
+
 | Event (PC trace) | Sound | Opened after the input |
 |---|---|---|
 | Title: the script's `newgame_btn.focus()` when the title's tweens end | focus | no input; 8.17 s |
