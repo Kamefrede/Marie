@@ -927,8 +927,8 @@ enum Quick {
     /// The question's Yes, and when its black started: the slot loads once the black is whole, as the Load screen's
     /// pick does (files-8: `begin fade out 500` on the frame after the box's close, linear, then `loadgame`).
     Load(saves::slot::Slot, Micros),
-    /// A shown choice's auto save: from the first frame that draws its options, the first [`Engine::file_io`] asks
-    /// for that frame, and the next one, once the platform captured it, saves.
+    /// A shown choice's auto save: once its options' fade in has ended, or a pick came first, the first
+    /// [`Engine::file_io`] asks for the frame, and the next one, once the platform captured it, saves.
     Auto {
         asked: bool,
         /// The choice still open, as a pick made before the save was written left it: the PC's save holds it so
