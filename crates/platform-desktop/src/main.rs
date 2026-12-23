@@ -149,6 +149,8 @@ struct Loader {
     frame: u64,
     /// Every resident movie by the texture it draws into.
     movies: HashMap<TextureId, Player>,
+    /// Every resident movie's file below the archive root, by the texture it draws into.
+    movie_paths: HashMap<TextureId, String>,
     /// Every uploaded texture's [`Pixels::name`] and [`Pixels::cell`].
     names: HashMap<TextureId, trace::drawlist::Named>,
     /// The engine's own uploads it freed, each with the frame it freed it in: the GPU may draw it until that frame ends.
@@ -199,6 +201,7 @@ impl Loader {
             ahead: false,
             frame: 0,
             movies: HashMap::new(),
+            movie_paths: HashMap::new(),
             names: HashMap::new(),
             freed: Vec::new(),
         }
@@ -264,6 +267,7 @@ impl Loader {
     fn free(&mut self, completed: u64) {
         for texture in self.residency.fenced(completed) {
             self.movies.remove(&texture);
+            self.movie_paths.remove(&texture);
             self.names.remove(&texture);
             self.renderer.free(texture);
         }
@@ -302,6 +306,9 @@ impl Loader {
                 .map_err(|_| "a movie's packet table was poisoned")?
                 .length;
             self.movies.insert(texture, Player::start(movie));
+            if let Some(path) = first.name.strip_prefix("movie:") {
+                self.movie_paths.insert(texture, path.to_owned());
+            }
             Content::Movie {
                 tile: Tile {
                     texture,
@@ -355,7 +362,16 @@ impl Loader {
     }
 
     /// Writes the packet each movie shows at its clock in `clocks` into its texture, when the texture holds another.
-    fn play_movies(&mut self, clocks: Vec<(TextureId, u64, bool)>) -> Result<(), String> {
+    /// Returns the first movie's file and clock.
+    fn play_movies(
+        &mut self,
+        clocks: Vec<(TextureId, u64, bool)>,
+    ) -> Result<Option<(String, u64)>, String> {
+        let first = clocks.iter().find_map(|&(texture, clock, _)| {
+            self.movie_paths
+                .get(&texture)
+                .map(|path| (path.clone(), clock))
+        });
         for (texture, clock, once) in clocks {
             let Some(player) = self.movies.get_mut(&texture) else {
                 continue;
@@ -363,7 +379,7 @@ impl Loader {
             let renderer = &mut self.renderer;
             player.show(clock, once, |rgba| renderer.update(texture, rgba))?;
         }
-        Ok(())
+        Ok(first)
     }
 
     fn layer(&mut self, job: Job) -> Result<Option<Layer>, String> {
@@ -1088,8 +1104,8 @@ fn run(
         engine.file_io(&mut store, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();
-        loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
-        engine.sounding = sound.frame(frame, std::mem::take(&mut engine.audio))?;
+        let movie = loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
+        engine.sounding = sound.frame(frame, movie, std::mem::take(&mut engine.audio))?;
         text.pages(&exec, &mut engine.pages)?;
         let texts = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         let at_lists = match &mut recorder {

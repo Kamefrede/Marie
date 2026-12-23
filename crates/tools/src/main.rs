@@ -58,6 +58,8 @@
 //! labels: frames, messages, picture changes, choices, gaps not taken yet, missing pictures, late starts and the peak
 //! Vita picture bytes (`chapter_sweep` module).
 //!
+//! `tools extract <game-dir> <path> <out>` writes one archived file, as `data/picture/event/mv_01e.webm`, to `out`.
+//!
 //! `tools sound-rates <game-dir>` counts the sample rates and channel counts of every BGM, SE and voice file in the
 //! archives found in that directory.
 //!
@@ -198,13 +200,18 @@ fn main() -> ExitCode {
         }
         Some((command, [dir, out])) if command == "line-breaks" => line_breaks::run(dir, out),
         Some((command, args)) if command == "sound-rates" => sound_rates::run(args),
+        Some((command, [dir, path, out])) if command == "extract" => {
+            archives::Archives::open(&PathBuf::from(dir))
+                .and_then(|archives| archives.read(path))
+                .and_then(|file| std::fs::write(out, file).map_err(|error| format!("{out}: {error}")))
+        }
         Some((command, [a, b])) if command == "text-diff" => {
             text_diff::run(&PathBuf::from(a), &PathBuf::from(b))
         }
         Some((command, rest)) if command == "text-timeline" => text_timeline::main(rest),
         Some((command, rest)) if command == "drawlist-diff" => drawlist_diff::main(rest),
         Some((command, rest)) if command == "page-diff" => page_diff::main(rest),
-        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
+        _ => Err("usage: tools bench-prep <out-dir> <picture.dzi | audio.ogg | movie.webm>... | tools extract <game-dir> <path> <out> | tools scene-frame <bench-dir> <picture.dzi> <level> <ext> <out.rgba> | tools global-save [--replace-own] [--g-pro] <path> | tools extra-save <save tree> | tools text-diff <a.jsonl> <b.jsonl> | tools text-timeline [--frames] [--segments] <a.jsonl> [<b.jsonl>] | tools vm-run <data-dir> <out.jsonl> <frames> <inputs.jsonl> | tools trace-align <marie.jsonl> <reference.jsonl> [<reference-b.jsonl>] | tools vita-install [--every <n>] [--picture <dzi>]... [--pictures <list>] [--check] <steam-data-dir> <data4.dat> <out-dir> | tools replay <data4.dat> <out-dir> <frame>... | tools shade <out-dir> <frame>... | tools frame-compare <a.ppm> <b.ppm> [edges.pgm] | tools chapter-sweep <trace.jsonl> --from <label> --to <label> | tools script-sweep <data-dir> <out.txt> | tools engine-sweep <data-dir> <out.txt> | tools engine-sweep --presses <data-dir> <seed> <runs> <out.txt> | tools page-fold <pages.jsonl> <out.jsonl> | tools sound-rates <game-dir> [<name>...] | tools text-codes <data-dir> [<message>...] | tools backlog-atlas <data-dir> | tools line-breaks <data-dir> <out.txt> | tools drawlist-diff [--times] [--trace <marie trace.jsonl>] [--offset-ms <ms>] <pc.jsonl> <marie.jsonl> | tools page-diff <pc.jsonl> <ours.jsonl>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

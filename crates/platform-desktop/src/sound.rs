@@ -51,6 +51,10 @@ pub struct Sound {
     frames: u64,
     grain: Vec<i16>,
     missing: Vec<String>,
+    /// The movie last shown: its file, its clock then, and whether its own track still sounds on the movie lane.
+    movie: Option<(String, u64, bool)>,
+    /// Config's preview playing on the movie lane, by its file: its movie's track is the preview's sound already.
+    preview: Option<String>,
 }
 
 impl Sound {
@@ -90,12 +94,21 @@ impl Sound {
             frames: 0,
             grain: vec![0; FRAMES_PER_FRAME * 2],
             missing,
+            movie: None,
+            preview: None,
         })
     }
 
-    /// Applies `commands`, then mixes one frame of output into the WAV. Returns which channels still sound, for the
-    /// next step: the mixer runs one frame per engine frame, so the answer is the same on every run.
-    pub fn frame(&mut self, frame: u64, commands: Vec<Audio>) -> Result<engine::Sounding, String> {
+    /// Applies `commands` and sounds `movie`, the movie shown ([`Self::movie`]), then mixes one frame of output into
+    /// the WAV. Returns which channels still sound, for the next step: the mixer runs one frame per engine frame, so
+    /// the answer is the same on every run.
+    pub fn frame(
+        &mut self,
+        frame: u64,
+        movie: Option<(String, u64)>,
+        commands: Vec<Audio>,
+    ) -> Result<engine::Sounding, String> {
+        self.movie(frame, movie)?;
         for command in commands {
             if let Audio::Volumes(volumes) = command {
                 self.feeder.set_volumes(volumes);
@@ -135,6 +148,84 @@ impl Sound {
         })
     }
 
+    /// Sounds `shown` (a movie's file and its clock this frame) on the movie lane: the movie's own Vorbis track from
+    /// that clock, as the Vita's player sounds the movie it shows, one at a time. The track stops once the movie leaves
+    /// the scene or its clock stands (its last frame held, or a skip), and does not start again until another shows.
+    fn movie(&mut self, frame: u64, shown: Option<(String, u64)>) -> Result<(), String> {
+        let shown = shown.filter(|(path, _)| self.preview.as_ref() != Some(path));
+        let was = self.movie.take();
+        let was_sounding = was.as_ref().is_some_and(|(_, _, sounding)| *sounding);
+        let Some((path, clock)) = shown else {
+            if was_sounding {
+                self.stop(frame, Channel::Preview, 0)?;
+            }
+            return Ok(());
+        };
+        if let Some((was_path, at, sounding)) = was.filter(|(was_path, ..)| *was_path == path) {
+            let sounding = sounding && clock != at;
+            if was_sounding && !sounding {
+                self.stop(frame, Channel::Preview, 0)?;
+            }
+            self.movie = Some((was_path, clock, sounding));
+            return Ok(());
+        }
+        if was_sounding {
+            self.stop(frame, Channel::Preview, 0)?;
+        }
+        let sounding = self.start_movie(frame, &path, clock)?;
+        self.movie = Some((path, clock, sounding));
+        Ok(())
+    }
+
+    /// Starts movie `path`'s Vorbis track on the movie lane at `clock` (us), whole, looping as the movie loops. A
+    /// movie with no sound track starts nothing. Returns whether the track sounds.
+    fn start_movie(&mut self, frame: u64, path: &str, clock: u64) -> Result<bool, String> {
+        let Some(entry) = self.vfs.lookup(path) else {
+            self.missing.push(path.to_owned());
+            return Ok(false);
+        };
+        let file = whole(&self.vfs, entry)?;
+        let mut pcm = Vec::new();
+        let format = match codec::decode_vorbis(&file, RATE, |samples| {
+            pcm.extend_from_slice(samples);
+        }) {
+            Ok(format) => format,
+            Err(codec::Error::Unsupported(_)) => return Ok(false),
+            Err(error) => return Err(format!("{path}: {error}")),
+        };
+        let width = usize::from(format.channels);
+        let skipped = usize::try_from(clock * u64::from(RATE) / 1_000_000)
+            .map_err(|error| error.to_string())?
+            * width;
+        if skipped >= pcm.len() {
+            return Ok(false);
+        }
+        self.feeder.fade(Channel::Preview, 1.0, 0);
+        self.feeder.start(Channel::Preview);
+        self.pending
+            .retain(|pending| pending.channel != Channel::Preview);
+        self.pending.push(Pending {
+            channel: Channel::Preview,
+            format,
+            samples: pcm,
+            pushed: skipped,
+            looping: false,
+        });
+        writeln!(
+            self.events,
+            "{frame},{},Movie,{path},1,0,{}",
+            self.frames,
+            (self
+                .pending
+                .last()
+                .map_or(0, |pending| pending.samples.len())
+                - skipped)
+                / width
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
     /// Hands the mixer a new voice's `volumes`, setting the cut voice aside first when a file `starts`.
     fn make_way_for_voice(&mut self, starts: bool, volumes: Option<audio::Volumes>) {
         if !starts {
@@ -149,6 +240,9 @@ impl Sound {
     }
 
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
+        if command == Audio::PreviewStop {
+            self.preview = None;
+        }
         if let Some((channel, fade)) = command.stop(RATE) {
             return self.stop(frame, channel, fade);
         }
@@ -185,7 +279,9 @@ impl Sound {
             }
             // Its sound is the `WebM`'s own Vorbis track, read out of the file.
             Audio::Preview { path } => {
-                (Channel::Preview, Some(format!("data/{path}")), Some(1.0), 0)
+                let path = format!("data/{path}");
+                self.preview = Some(path.clone());
+                (Channel::Preview, Some(path), Some(1.0), 0)
             }
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
