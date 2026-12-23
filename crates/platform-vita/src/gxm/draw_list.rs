@@ -589,6 +589,73 @@ impl Renderer {
         Ok(std::mem::take(&mut self.draw_list_state()?.unbaked))
     }
 
+    /// The baked copies made so far, by picture and filter.
+    ///
+    /// # Errors
+    /// When the draw-list state cannot be made.
+    pub fn copies(&mut self) -> Result<Vec<(TextureId, gfx::Filter)>, Error> {
+        Ok(self.draw_list_state()?.baked.keys().copied().collect())
+    }
+
+    /// `picture`'s stored texels and its `filter` copy's, every level, with the picture's format, levels and size: a
+    /// test run's check of the bake on the host. Read it only once the GPU has finished the bake.
+    ///
+    /// # Errors
+    /// When `picture` has no such copy.
+    pub fn copy_texels(
+        &mut self,
+        picture: TextureId,
+        filter: gfx::Filter,
+    ) -> Result<(TexelFormat, u32, u32, u32, Vec<u8>, Vec<u8>), Error> {
+        let state = self.draw_list_state()?;
+        let copy = *state
+            .baked
+            .get(&(picture, filter))
+            .ok_or(Error::Invalid("no such copy"))?;
+        let entry = |id: TextureId| {
+            usize::try_from(id.0)
+                .ok()
+                .and_then(|index| state.textures.get(index + 1))
+                .and_then(Option::as_ref)
+                .ok_or(Error::Invalid("unknown texture"))
+        };
+        let (source, copy) = (entry(picture)?, entry(copy)?);
+        let (format, levels) = source
+            .layout
+            .ok_or(Error::Invalid("a texture that cannot be baked"))?;
+        // SAFETY: both textures are live textures this renderer initialised.
+        let (source_texels, copy_texels, width, height) = unsafe {
+            (
+                sceGxmTextureGetData(&raw const source.texture).cast::<u8>(),
+                sceGxmTextureGetData(&raw const copy.texture).cast::<u8>(),
+                sceGxmTextureGetWidth(&raw const source.texture),
+                sceGxmTextureGetHeight(&raw const source.texture),
+            )
+        };
+        let swizzled = format.is_swizzled();
+        let sum = |format: TexelFormat| -> usize {
+            (0..levels)
+                .map(|level| {
+                    let (width, height) = ((width >> level).max(1), (height >> level).max(1));
+                    let rows = if swizzled {
+                        width
+                    } else {
+                        width.next_multiple_of(8)
+                    };
+                    format.bytes(rows, height)
+                })
+                .sum()
+        };
+        // SAFETY: each texture's memory holds its levels, summed as `bake` laid them out.
+        let (source_bytes, copy_bytes) = unsafe {
+            (
+                core::slice::from_raw_parts(source_texels, sum(format)).to_vec(),
+                core::slice::from_raw_parts(copy_texels, sum(TexelFormat::A8B8G8R8)).to_vec(),
+            )
+        };
+        Ok((format, levels, width, height, source_bytes, copy_bytes))
+    }
+
     /// The bytes `picture`'s baked copy takes ([`Renderer::bake`]); None for a picture that cannot be baked.
     ///
     /// # Errors

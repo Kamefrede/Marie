@@ -78,6 +78,7 @@ mod archives;
 mod backlog_atlas;
 mod bench_prep;
 mod chapter_sweep;
+mod copy_check;
 mod drawlist_diff;
 mod engine_sweep;
 mod extra_lists;
@@ -201,6 +202,7 @@ fn main() -> ExitCode {
         }
         Some((command, [dir, out])) if command == "line-breaks" => line_breaks::run(dir, out),
         Some((command, args)) if command == "sound-rates" => sound_rates::run(args),
+        Some((command, paths)) if command == "copy-check" => copy_check::run(paths),
         Some((command, [dir, path, out])) if command == "extract" => {
             archives::Archives::open(&PathBuf::from(dir))
                 .and_then(|archives| archives.read(path))

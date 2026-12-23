@@ -20,6 +20,7 @@
 //! when present, lists frames to write as `shot-<frame>.ppm`, as `marie --shots` does, or holds `waits`: each key wait's
 //! or choice's first frame, the Nth as `wait-<N>.ppm`. `skips.txt`, when present, holds N:
 //! every Nth frame goes undrawn, as when the clock has passed it, unless a capture, a shot or `compare.txt` needs it.
+//! `dump-copies.txt`, when present, writes the first baked copy of each filter and its picture as `copy-<picture>.bin`.
 //! `load.dat`, when present, is a save (`marie --save-at` writes one) the run starts from instead of first boot.
 //! `save.txt`, when present, holds a frame: the run writes `out/save.dat` at the first key wait or open choice at or
 //! after it. `compare.txt`, when present, turns on the benchmark's change frames: each picture change reads the frame
@@ -1450,6 +1451,31 @@ mod vita {
         ppm.flush().map_err(fail)
     }
 
+    /// Writes `picture`'s stored texels and its `filter` copy's to `copy-<picture>.bin`: a text line `<format> <levels>
+    /// <width> <height> <filter>`, then the source's bytes, then the copy's, every level of each.
+    fn dump_copy(
+        renderer: &mut platform_vita::Renderer,
+        picture: TextureId,
+        filter: gfx::Filter,
+    ) -> Result<(), String> {
+        let (format, levels, width, height, source, copy) = renderer
+            .copy_texels(picture, filter)
+            .map_err(|error| error.to_string())?;
+        let filter = match filter {
+            gfx::Filter::Inv { weight } => format!("inv {weight}"),
+            gfx::Filter::Col {
+                weight,
+                hls: [hue, lightness, saturation],
+            } => {
+                format!("col {weight} {hue} {lightness} {saturation}")
+            }
+        };
+        let mut bytes = format!("{format:?} {levels} {width} {height} {filter}\n").into_bytes();
+        bytes.extend_from_slice(&source);
+        bytes.extend_from_slice(&copy);
+        fs::write(format!("{OUT}/copy-{}.bin", picture.0), bytes).map_err(|error| error.to_string())
+    }
+
     /// The frames `shots.txt` lists (one comma-separated line, as `marie --shots`), written as `shot-<frame>.ppm`. The
     /// line `waits` instead writes the first frame of each key wait or choice, the Nth as `wait-<N>.ppm`: runs are not
     /// frame-deterministic, so only a script event places a shot at the same moment in two runs.
@@ -2354,6 +2380,8 @@ mod vita {
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, &mut loader)?;
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
+        let dump_copies = fs::exists(format!("{DIR}/dump-copies.txt")).unwrap_or(false);
+        let (mut copies_listed, mut copies_dumped) = (Vec::new(), Vec::<gfx::Filter>::new());
         site(c"sound");
         let mut sound = start_sound(&vfs, spool)?;
         site(c"frame loop");
@@ -2416,6 +2444,19 @@ mod vita {
                         ),
                     ));
                 }
+            }
+            if dump_copies {
+                // `submit` waits for the GPU before it draws, so a copy listed at the last submit is baked.
+                for (picture, filter) in std::mem::take(&mut copies_listed) {
+                    if !copies_dumped.contains(&filter) {
+                        dump_copy(&mut loader.renderer, picture, filter)?;
+                        copies_dumped.push(filter);
+                    }
+                }
+                copies_listed = loader
+                    .renderer
+                    .copies()
+                    .map_err(|error| error.to_string())?;
             }
             let submitted = process_time_us();
             let step_us = stepped - started - loader.load_us;
