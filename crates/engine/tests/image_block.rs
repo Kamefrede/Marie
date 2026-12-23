@@ -275,3 +275,19 @@ fn engine_alphas(exec: &Exec) -> Vec<f32> {
         .map(|quad| quad.colour[3])
         .collect()
 }
+
+/// At `0x64c4c4` the PC's `<cg>` handler skips its transition and its wait for a `time` at or under 0.0 (the float at
+/// `0x7a3170`): the picture changes on the frame its tag runs, and the script runs on within that frame.
+#[test]
+fn a_picture_with_time_zero_changes_at_once_and_does_not_wait() {
+    let exec = exec(&[
+        "<cg src='back' time='0' msg-hide='false'>",
+        "<cg src='back' time='0' msg-hide='false'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+
+    let frames = run(&mut engine, &mut tags);
+    assert_eq!(tags.0, ["cg", "cg"]);
+    assert_eq!(frames, [(vec![BACK], None)], "{frames:?}");
+}

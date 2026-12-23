@@ -2143,8 +2143,9 @@ fn new_game_after_a_scenarios_end_types_at_the_players_speed() {
         }
         engine.step(&mut Ignore, &mut Title).unwrap();
     }
-    // The player's default speed, 50 ms x (1 + 0.5 x 3) = 125 ms for four glyphs: three frames part typed.
-    assert_eq!(typing, BTreeMap::from([(8, 3)]), "page: part-typed frames");
+    // The player's default speed, 50 ms x (1 + 0.5 x 3) = 125 ms for four glyphs. The story's `<cg time='0'>` does not
+    // wait (`0x64c4c4`), so the page starts on the title sweep's PC step, between two frames: four frames part typed.
+    assert_eq!(typing, BTreeMap::from([(8, 4)]), "page: part-typed frames");
 }
 
 /// A looping shake a story leaves running ends with it: New Game starts still.

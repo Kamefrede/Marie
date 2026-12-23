@@ -712,22 +712,24 @@ impl<'a> Natives<'a> {
             self.count(Unknown::Tag("cg without src".to_owned()), sink);
             return None;
         };
+        // The `<cg>` time reader (`0x64e610`) goes through the seconds reader `<wait>` uses (`0x655dd0`).
+        let ms = attr("time")
+            .filter(|time| !time.trim().is_empty())
+            .map_or(CG_DEFAULT_MS, tag::seconds);
         self.commands.push(Command::Cg {
             src: src.to_owned(),
             mask: attr("mask")
                 .filter(|mask| !mask.is_empty())
                 .map(str::to_owned),
-            // The `<cg>` time reader (`0x64e610`) goes through the seconds reader `<wait>` uses (`0x655dd0`).
-            ms: attr("time")
-                .filter(|time| !time.trim().is_empty())
-                .map_or(CG_DEFAULT_MS, tag::seconds),
+            ms,
             // `0x64e5d0`: a blank value keeps the default, any other but `true` (any case) is false, so the
             // script's `false` (69 strings) and `flase` (1) keep the window.
             hide: attr("msg-hide")
                 .is_none_or(|hide| hide.trim().is_empty() || hide.eq_ignore_ascii_case("true")),
             shade: attr("wipe") == Some("shade"),
         });
-        Some(Wait::Transition)
+        // At `0x64c4c4` a time at or under 0.0 (`0x7a3170`) skips the transition and its wait: the script runs on.
+        (ms > 0).then_some(Wait::Transition)
     }
 
     /// `<char>`. Without `pl` the character goes back to its own slot (`0x65c6c0`), or stands where it stands (the
