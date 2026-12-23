@@ -2308,7 +2308,9 @@ impl<'a> Engine<'a> {
             }
         }
         // The PC takes no input from a load's start until its fade in has ended (`0x50a990` with 0, then with 1).
-        let loading = matches!(self.quick, Some(Quick::Load(..))) || self.load_black.is_some();
+        let loading = matches!(self.quick, Some(Quick::Load(..)))
+            || self.load_black.is_some()
+            || self.load_rises.is_some();
         if self.dialog_sweep.is_some() || self.quitting.is_some() || loading {
             return Ok(());
         }
@@ -3465,6 +3467,10 @@ impl<'a> Engine<'a> {
                 return;
             }
             self.load_black = None;
+        }
+        // Its pages turn once the saved sounds have started, as the PC's: what the script plays then comes after them.
+        if self.load_rises.is_some() {
+            return;
         }
         // The PC's skip waits at a choice and runs on past its answer (saves-8 run d2: F8 once, the choice's options
         // fade in, Down and Return answer it, 600 more pages pass to the next choice with nothing pressed). The jump to
@@ -6068,7 +6074,7 @@ impl<'a> Engine<'a> {
             .as_ref()
             .is_some_and(|(due, _)| time >= *due)
         {
-            // The saved page still waits: a load takes no input until later, so nothing the script plays comes first.
+            // The saved page still waits: no input and no skip turns it before this, so nothing the script plays comes first.
             for audio in self
                 .load_rises
                 .take()

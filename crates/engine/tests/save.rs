@@ -653,7 +653,8 @@ fn a_skip_held_across_a_load_ends_its_black_and_turns_pages() {
     loaded.step(&mut Log::default(), &mut Fixed).unwrap();
     loaded.step(&mut Log::default(), &mut Fixed).unwrap();
     assert!(black(&loaded) < f32::EPSILON, "{}", black(&loaded));
-    for _ in 0..12 {
+    // Pages turn once the saved sounds have started, 300 ms after the load.
+    for _ in 0..20 {
         loaded.step(&mut Log::default(), &mut Fixed).unwrap();
     }
     assert_ne!(loaded.page, page, "the skip turned the page");
