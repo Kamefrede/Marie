@@ -25,7 +25,8 @@ fn play(file: &[u8], passes: usize) -> Vec<(usize, bool)> {
 
 #[test]
 fn a_track_rewinds_to_play_its_frames_again() {
-    let frames = 11_025;
+    // The page granule less the first packet's 128 frames, as libvorbis ends it (vorbis_end.rs).
+    let frames = 10_897;
     assert_eq!(
         play(include_bytes!("fixtures/tone.ogg"), 3),
         [(frames, true); 3]

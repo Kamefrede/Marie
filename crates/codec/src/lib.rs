@@ -218,10 +218,17 @@ pub fn decode_vorbis(
     let (mut decoder, track_id) = make_vorbis_decoder(format.as_ref())?;
     let mut converter = Converter::new(output);
     let mut source = None;
-    while let Some(packet) = format.next_packet()? {
+    let mut end = EndTrim::default();
+    let mut pages = file;
+    while let Some(len) = page_len(pages) {
+        end.page(&pages[..len]);
+        pages = &pages[len..];
+    }
+    while let Some(mut packet) = format.next_packet()? {
         if packet.track_id != track_id {
             continue;
         }
+        end.trim(&mut packet);
         let frames = decoder.decode(&packet)?;
         let from = *source.get_or_insert(source_format(&frames)?);
         on_packet(converter.convert(&frames, from));
@@ -333,6 +340,64 @@ struct Decoder {
     vorbis: Box<dyn AudioDecoder>,
     setup: Box<[u8]>,
     track_id: u32,
+    /// The first packet's discard, for [`EndTrim`].
+    discard: Option<u64>,
+}
+
+/// Where libvorbis, and so the PC, ends a file whose first audio page is also its last: its count of the samples
+/// so far includes the first packet's, which it never outputs, so it cuts that many more from the end than the page's
+/// granule does (`vorbis_synthesis_blockin`). The PC played `v_rn2153` as ffmpeg's decode, 128 frames short of the
+/// granule, and nothing after (leftovers-28 r1, dsound buffer 13); symphonia ends at the granule.
+#[derive(Default, Clone, Copy)]
+struct EndTrim {
+    first_audio: FirstAudio,
+    discard: Option<u64>,
+}
+
+/// The first Ogg page that ends a packet.
+#[derive(Default, Clone, Copy)]
+enum FirstAudio {
+    #[default]
+    Unseen,
+    /// It is the last page too, with this granule.
+    Last(u64),
+    More,
+}
+
+impl EndTrim {
+    /// Notes one whole Ogg page.
+    fn page(&mut self, page: &[u8]) {
+        const LAST_PAGE: u8 = 4;
+        let (Some(&flags), Some(granule)) = (page.get(5), page.get(6..14)) else {
+            return;
+        };
+        let granule = i64::from_le_bytes(granule.try_into().unwrap_or_default());
+        if !matches!(self.first_audio, FirstAudio::Unseen) || granule <= 0 {
+            return;
+        }
+        self.first_audio = if flags & LAST_PAGE == 0 {
+            FirstAudio::More
+        } else {
+            FirstAudio::Last(granule.unsigned_abs())
+        };
+    }
+
+    /// Trims `packet`'s end to libvorbis's.
+    fn trim(&mut self, packet: &mut symphonia::core::packet::Packet) {
+        let discard = *self.discard.get_or_insert_with(|| packet.trim_start.get());
+        let FirstAudio::Last(granule) = self.first_audio else {
+            return;
+        };
+        let end = i128::from(granule) - i128::from(discard);
+        let start = i128::from(packet.pts.get()) + i128::from(packet.trim_start.get());
+        let over = start + i128::from(packet.dur.get()) - end;
+        let Ok(over) = u64::try_from(over) else {
+            return;
+        };
+        let over = over.min(packet.dur.get());
+        packet.trim_end = (packet.trim_end.get() + over).into();
+        packet.dur = (packet.dur.get() - over).into();
+    }
 }
 
 /// The bytes pushed so far. The demuxer reads from `read` up to `complete`, the end of the last whole page.
@@ -342,6 +407,8 @@ struct Feed {
     read: usize,
     complete: usize,
     finished: bool,
+    /// [`EndTrim`]'s note of the first audio page.
+    first_audio: FirstAudio,
 }
 
 /// The demuxer's view of a [`Feed`]: a reader that runs dry at the last whole page.
@@ -387,6 +454,12 @@ impl Feed {
         }
         self.bytes.extend_from_slice(chunk);
         while let Some(page) = page_len(&self.bytes[self.complete..]) {
+            let mut end = EndTrim {
+                first_audio: self.first_audio,
+                discard: None,
+            };
+            end.page(&self.bytes[self.complete..self.complete + page]);
+            self.first_audio = end.first_audio;
             self.complete += page;
         }
     }
@@ -505,7 +578,7 @@ impl VorbisStream {
         let Some(stream) = self.decoder.as_mut() else {
             return Ok(Decoded::Starved);
         };
-        let packet = loop {
+        let mut packet = loop {
             match stream.format.next_packet() {
                 Ok(Some(packet)) if packet.track_id == stream.track_id => break packet,
                 Ok(Some(_)) => {}
@@ -518,6 +591,16 @@ impl VorbisStream {
                 Err(error) => return Err(error.into()),
             }
         };
+        let mut end = EndTrim {
+            first_audio: self
+                .feed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .first_audio,
+            discard: stream.discard,
+        };
+        end.trim(&mut packet);
+        stream.discard = end.discard;
         let frames = stream.vorbis.decode(&packet)?;
         let from = match self.source {
             Some(source) => source,
@@ -573,6 +656,7 @@ impl VorbisStream {
             vorbis,
             setup,
             track_id,
+            discard: None,
         })
     }
 
