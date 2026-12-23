@@ -1039,7 +1039,8 @@ backlog stay `ffffff` with edge `ff000000`. A choice's options: `ffffff` with ed
 **Sound page (`sound.svg`)**: seven sliders 0-100, step 10, knob `bar` 36, five test buttons and one option. Each channel is a key in the
 store's `Sound` section (`0x676e40` enumerates it with `0x676f70`), a value `<mute>,<volume>` (`%s,%d`, main-42): `0x676f70` takes the number after the
 comma as the volume and the text before it, `True` or `False`, as the mute flag. The value names are `0x7bd69c`'s: `BGM`, `SE`, `Voice`,
-`SystemSE`, `MusicRoom`, `Movie`, `BGV`, `Env`. Defaults: data4's `malie.ini [SOUNDDEFAULTVOLUME]`, the values row 47 measured on the running exe
+`SystemSE`, `MusicRoom`, `Movie`, `BGV`, `Env`. With `BGM` and `Voice` at 30 the PC hands
+DirectSound -1960, at 0 -10000 (20 sounds each, main-42): ours' `pc_gain`. Defaults: data4's `malie.ini [SOUNDDEFAULTVOLUME]`, the values row 47 measured on the running exe
 (data3's file, the other game's, differs).
 
 | Item | Place | New player (`malie.ini`) | Test button |
