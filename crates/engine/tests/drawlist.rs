@@ -231,3 +231,25 @@ fn an_effect_pass_eased_under_zero_draws_at_byte_zero() {
     assert_eq!(added.len(), 1, "{records:?}");
     assert!(added[0].contains("\"fill\":\"0x00ffffff\""), "{}", added[0]);
 }
+
+/// A timed `<cg>` with no mask under a plain skip shows the new picture whole on its first frame: the PC draws its
+/// overlap over it at tfactor `0x00ffffff`, so none of the old picture shows, then the new picture alone (leftovers-23
+/// r1, Ctrl held, `time='1000ms'`, frames 2910 and 2911).
+#[test]
+fn a_skipped_timed_cg_with_no_mask_shows_the_new_picture_whole_on_its_first_frame() {
+    let exec = exec("<cg src='pic' time='1000ms'>");
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    engine.skip.on = true;
+    engine.step(&mut Quiet, &mut Fixed).unwrap();
+    let time = engine::frame_time(0);
+    let list = engine.scene_at(time, time, time).frame(time);
+    let mut out = String::new();
+    trace::drawlist::write(&mut out, 0, time, &list, |_| None);
+    let quads: Vec<_> = out
+        .lines()
+        .filter(|record| record.contains("dl_quad"))
+        .collect();
+    assert_eq!(quads.len(), 1, "{out}");
+    assert!(quads[0].contains("\"texture\":\"tex:1\""), "{out}");
+    assert!(quads[0].contains("\"fill\":\"0xffffffff\""), "{out}");
+}
