@@ -13,6 +13,7 @@ audio = { path = "../audio" }
 codec = { path = "../codec", features = ["mkv"] }
 install = { path = "../install" }
 matroska-demuxer = "0.8.2"
+serde_json = "1"
 engine = { path = "../engine" }
 format = { path = "../format" }
 glyph = { path = "../glyph" }

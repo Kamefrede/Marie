@@ -9,7 +9,8 @@
 //! findings. Our pages in labels the PC never reached, or past its last page, are counted, not findings: the PC's run
 //! stops earlier. A key
 //! ours records more than once is its own finding. Findings are counted by kind; each kind lists its labels and its
-//! first three pages.
+//! first three pages, the pages the PC marks still first: on a page the PC marks `moving` a fade or pan runs under it,
+//! so what stays there is a tween's phase within a PC frame or two.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -40,6 +41,8 @@ struct Page {
     /// `None` where the record lays out no glyphs.
     glyphs: Option<i64>,
     glyph_box: Option<[f64; 4]>,
+    /// The PC's record marks the frame after it folded differently: a fade or pan was running under the page.
+    moving: bool,
 }
 
 impl Page {
@@ -93,6 +96,7 @@ fn page(event: &Value, ordinal: usize) -> Option<Page> {
         pictures,
         glyphs: event["glyphs"].as_i64(),
         glyph_box,
+        moving: event["moving"] == true,
     })
 }
 
@@ -209,9 +213,9 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
             findings.push(("page only in ours", page.clone()));
         }
     }
-    let mut kinds: BTreeMap<&str, Vec<&Page>> = BTreeMap::new();
+    let mut kinds: BTreeMap<(bool, &str), Vec<&Page>> = BTreeMap::new();
     for (kind, page) in &findings {
-        kinds.entry(kind).or_default().push(page);
+        kinds.entry((page.moving, kind)).or_default().push(page);
     }
     let mut out = format!(
         "pages: PC {}, ours {}, paired {paired} by {}\n",
@@ -229,13 +233,14 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
         .collect::<BTreeSet<_>>();
     let _ = writeln!(out, "pages with a finding: {}", with_findings.len());
     let _ = writeln!(out, "our pages past the PC's run: {beyond}");
-    out.push_str("kind\tfindings\tlabels\tfirst pages\n");
-    for (kind, pages) in &kinds {
+    out.push_str("page\tkind\tfindings\tlabels\tfirst pages\n");
+    for ((moving, kind), pages) in &kinds {
+        let page = if *moving { "moving" } else { "still" };
         let labels: BTreeSet<String> = pages.iter().map(|page| page.label()).collect();
         let first: Vec<String> = pages.iter().take(SHOWN).map(|page| page.place()).collect();
         let _ = writeln!(
             out,
-            "{kind}\t{}\t{}\t{}",
+            "{page}\t{kind}\t{}\t{}\t{}",
             pages.len(),
             labels.into_iter().collect::<Vec<_>>().join(","),
             first.join("; ")
@@ -308,5 +313,16 @@ mod tests {
         assert!(found.contains("key repeated in ours\t1"));
         assert!(!found.contains("picture alpha"));
         assert!(!found.contains("glyph"));
+    }
+
+    #[test]
+    fn a_finding_on_a_page_the_pc_marks_moving_is_counted_after_the_still_ones() {
+        let moving = PAGE.replace("\"moving\":false", "\"moving\":true");
+        let pc = parse(&format!("{moving}\n{PAGE}\n"));
+        let faded = PAGE.replace(",255,255,5,6]", ",100,255,5,6]");
+        let found = report(&pc, &parse(&format!("{faded}\n{faded}\n")));
+        let still = found.find("still\tpicture alpha\t1\t").unwrap();
+        let moved = found.find("moving\tpicture alpha\t1\t").unwrap();
+        assert!(still < moved);
     }
 }

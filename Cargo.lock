@@ -874,6 +874,7 @@ dependencies = [
  "res",
  "saves",
  "scene",
+ "serde_json",
  "trace",
  "vp8-decoder",
 ]

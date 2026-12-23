@@ -14,6 +14,7 @@ use std::path::Path;
 
 use gfx::{DrawList, Pass, Quad, Source, Target, TextureId};
 use scene::Mark;
+use scene::Micros;
 use scene::Scene;
 
 /// What a frame drew, and how to draw its scene and its page text at a record's time and two passes before.
@@ -175,8 +176,8 @@ impl Recorder {
 }
 
 /// Where a page call stands in the script: the PC recorder's `page` key.
-#[derive(Clone, Default)]
-struct Key {
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct Key {
     label: Option<String>,
     message: Option<u32>,
     segment: u32,
@@ -185,12 +186,41 @@ struct Key {
 /// `--drawlist <file> --at-pages`: at each `_ms_page` and `_ms_pause` call, one `page_key` line per call keyed as the
 /// PC recorder keys its `page` record (label, message index, segment since that message), then the draw list of the
 /// frame the call ran in, which `tools page-fold` folds into the `page` record.
+///
+/// With `--page-times <pc.jsonl>`, a page whose key the PC's records hold stays on screen as long as the PC's did: the
+/// skip is let go from the call until the engine's clock has moved on as far as the PC's `t_us` did from that page to
+/// its next, then taken up again for the turn, so a fade or pan under the page is caught where the PC caught it.
 pub struct Pages {
     out: BufWriter<File>,
     key: Key,
     calls: Vec<(&'static str, Key)>,
     count: u64,
     lines: String,
+    holds: HashMap<Key, Micros>,
+    held_until: Option<Micros>,
+}
+
+/// Each PC `page` record's key and the `t_us` from it to the record after it.
+pub fn page_holds(records: &str) -> HashMap<Key, Micros> {
+    let pages: Vec<(Key, Micros)> = records
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|record| record["ev"] == "page")
+        .filter_map(|record| {
+            let key = Key {
+                label: record["label"].as_str().map(str::to_owned),
+                message: record["message"]
+                    .as_u64()
+                    .and_then(|message| u32::try_from(message).ok()),
+                segment: u32::try_from(record["segment"].as_u64()?).ok()?,
+            };
+            Some((key, record["t_us"].as_u64()?))
+        })
+        .collect();
+    pages
+        .windows(2)
+        .map(|pair| (pair[0].0.clone(), pair[1].1.saturating_sub(pair[0].1)))
+        .collect()
 }
 
 /// Forwards every event to `inner` and, under `--at-pages`, keeps the frame's page calls.
@@ -230,7 +260,7 @@ impl<S: trace::Sink> trace::Sink for PageSink<'_, S> {
 }
 
 impl Pages {
-    pub fn new(path: &Path) -> Result<Self, String> {
+    pub fn new(path: &Path, holds: HashMap<Key, Micros>) -> Result<Self, String> {
         let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             out: BufWriter::new(file),
@@ -238,7 +268,14 @@ impl Pages {
             calls: Vec::new(),
             count: 0,
             lines: String::new(),
+            holds,
+            held_until: None,
         })
+    }
+
+    /// Whether the page on screen at engine time `now` is still held as long as the PC held it.
+    pub fn holding(&self, now: Micros) -> bool {
+        self.held_until.is_some_and(|until| now < until)
     }
 
     /// Whether the frame just stepped made a page call, so its list is to be written.
@@ -255,6 +292,10 @@ impl Pages {
     ) -> Result<(), String> {
         for (call, key) in self.calls.drain(..) {
             self.count += 1;
+            self.held_until = self
+                .holds
+                .get(&key)
+                .map(|hold| engine::frame_time(frame) + hold);
             let label = key.label.as_deref().map_or_else(
                 || "null".to_owned(),
                 |label| format!("\"{}\"", label.replace('\\', "\\\\").replace('"', "\\\"")),
@@ -290,6 +331,73 @@ impl Pages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Quiet;
+
+    impl trace::Sink for Quiet {
+        fn event(&mut self, _: &trace::Event<'_>) {}
+    }
+
+    #[test]
+    fn a_page_the_pc_held_183_ms_holds_the_skip_back_183_ms_and_an_unknown_page_none() {
+        let records = concat!(
+            r#"{"t_us":1000000,"ev":"page","label":"a","message":7,"segment":0,"frame":1}"#,
+            "\n",
+            r#"{"t_us":1183000,"ev":"page","label":"a","message":7,"segment":1,"frame":null}"#,
+            "\n",
+            r#"{"t_us":9000000,"ev":"page","label":"a","message":8,"segment":0,"frame":3}"#,
+        );
+        let path = std::env::temp_dir().join(format!("marie-pages-{}.jsonl", std::process::id()));
+        let mut pages = Pages::new(&path, page_holds(records)).unwrap();
+        let mut quiet = Quiet;
+        let mut call = |pages: &mut Pages, events: &[trace::Event<'_>], frame: u64| {
+            let mut sink = PageSink {
+                pages: Some(pages),
+                inner: &mut quiet,
+            };
+            for event in events {
+                trace::Sink::event(&mut sink, event);
+            }
+            pages.frame(frame, &DrawList::default(), |_| None).unwrap();
+        };
+        let page = trace::Event::Call {
+            name: "_ms_page",
+            start: None,
+        };
+        call(
+            &mut pages,
+            &[
+                trace::Event::Label { name: "a" },
+                trace::Event::Msg { index: 7, hash: 0 },
+                page,
+            ],
+            30,
+        );
+        let held: Vec<u64> = (30..40)
+            .filter(|&frame| pages.holding(engine::frame_time(frame)))
+            .collect();
+        assert_eq!(held, (30..36).collect::<Vec<_>>(), "183 ms is 5.49 frames");
+        call(
+            &mut pages,
+            &[trace::Event::Msg { index: 8, hash: 0 }, page],
+            40,
+        );
+        assert!(
+            !pages.holding(engine::frame_time(40)),
+            "the PC's last page has no next to time it"
+        );
+        call(
+            &mut pages,
+            &[trace::Event::Msg { index: 9, hash: 0 }, page],
+            41,
+        );
+        assert!(
+            !pages.holding(engine::frame_time(41)),
+            "a page the PC never showed is not held"
+        );
+        drop(pages);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn times_keep_their_fraction_of_a_ms() {

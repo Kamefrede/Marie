@@ -28,6 +28,7 @@
 //! does, so both sides' draw lists of a label compare like for like. `--drawlist <file> --at-pages` writes, for each
 //! `_ms_page` and `_ms_pause` call, a `page_key` line keyed as the PC recorder's `page` record and the list of the frame
 //! the call ran in, for `tools page-fold`; no frame is drawn on the GPU, so a route runs at the engine's own pace.
+//! `--page-times <pc.jsonl>` after it holds each page the PC's records hold as long as the PC did, skip let go.
 
 mod archives;
 mod drawlist;
@@ -1069,11 +1070,7 @@ fn run(
         .as_ref()
         .map(|(path, times)| drawlist::Recorder::new(path, times.clone()))
         .transpose()?;
-    let mut pages = options
-        .at_pages
-        .as_deref()
-        .map(drawlist::Pages::new)
-        .transpose()?;
+    let mut pages = at_pages(options)?;
     let mut writer = trace_writer(&exec, out, &start_point(options))?;
     let mut engine = start(&exec, white, options, &mut loader)?;
     let mut save_at = options.save_at.clone();
@@ -1095,7 +1092,10 @@ fn run(
             break format!("{end:?}");
         }
         try_save(&engine, &mut save_at)?;
-        if !take_input(&mut engine, choices.as_mut(), options, &mut writer)? {
+        let holding = pages
+            .as_ref()
+            .is_some_and(|pages| pages.holding(engine::frame_time(frame)));
+        if !take_input(&mut engine, choices.as_mut(), options, holding, &mut writer)? {
             if let Some((_, path)) = save_at.take() {
                 write_save(&engine, &path)?;
             }
@@ -1153,6 +1153,20 @@ fn run(
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
+}
+
+/// `--at-pages`' writer, holding pages as long as `--page-times`' PC records did.
+fn at_pages(options: &Options) -> Result<Option<drawlist::Pages>, String> {
+    let Some(path) = &options.at_pages else {
+        return Ok(None);
+    };
+    let holds = match &options.page_times {
+        Some(times) => drawlist::page_holds(
+            &fs::read_to_string(times).map_err(|error| format!("{}: {error}", times.display()))?,
+        ),
+        None => HashMap::new(),
+    };
+    drawlist::Pages::new(path, holds).map(Some)
 }
 
 /// The `--at-ms` lists of the times frame `frame`, which drew `list`, shows, written by `recorder`.
@@ -1824,11 +1838,14 @@ fn write_save(engine: &Engine<'_>, path: &Path) -> Result<(), String> {
 
 /// Answers an open choice from `choices`, then takes the frame's scripted inputs. With `choices`, a title waiting
 /// for a press takes the player's confirm on its focused button, New Game, as the title-play run's inputs do. False
-/// when a choice stays open that only an input could answer, outside play mode.
+/// when a choice stays open that only an input could answer, outside play mode. While `holding` a page as long as the
+/// PC did, the skip button is let go and the skip is off: a press shorter than `SKIP_HOLD` would leave it on, and the
+/// press after the hold turns it on again for the turn.
 fn take_input(
     engine: &mut Engine<'_>,
     choices: Option<&mut Choices>,
     options: &Options,
+    holding: bool,
     writer: &mut impl trace::Sink,
 ) -> Result<bool, String> {
     if choices.is_some() && engine.title.is_some() {
@@ -1842,7 +1859,10 @@ fn take_input(
         }
     }
     let frame = engine.frame;
-    engine.skip.held = options.skip_from.is_some_and(|from| frame >= from);
+    engine.skip.held = !holding && options.skip_from.is_some_and(|from| frame >= from);
+    if holding {
+        engine.skip.on = false;
+    }
     for (_, input) in options.inputs.iter().filter(|(at, _)| *at == frame) {
         engine.input(*input, writer)?;
     }
@@ -1854,7 +1874,7 @@ fn take_input(
 
 const USAGE: &str = "usage: marie [--packs <install dir>] [--pc <PC game dir>] [--choices first|<picks file>] \
                      [--global <save>] [--inputs <file>] [--play] [--shots <frame,...>] \
-                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages] <data4.dat> <out dir> <frames>";
+                     [--save-at <frame> <file>] [--load <file>] [--label <name>] [--config <key>=<value>] [--seen-every <n>] [--skip-from <frame>] [--drawlist <file> --at-ms <ms[@prev[@prevprev[@reveal]]],...|from..to[:step]>|--at-ms-file <file> [--at-shots]|--at-pages [--page-times <pc.jsonl>]] <data4.dat> <out dir> <frames>";
 
 #[derive(Default)]
 struct Options {
@@ -1878,6 +1898,8 @@ struct Options {
     drawlist: Option<(PathBuf, Vec<[u64; 4]>)>,
     /// `--drawlist <file> --at-pages`: where each page call's frame goes, drawn by no GPU.
     at_pages: Option<PathBuf>,
+    /// `--at-pages --page-times <pc.jsonl>`: the PC's page records, whose pages ours holds as long as the PC did.
+    page_times: Option<PathBuf>,
     /// `--seen-every <n>`: every nth name the Extra gallery lists marked seen over the system file's, so a desktop run
     /// shows Extra's unlocked tiles; 1 marks them all.
     seen_every: Option<usize>,
@@ -1956,6 +1978,11 @@ fn drawlist_flags<'a>(
     match args {
         [at, times, rest @ ..] if at == "--at-ms" => {
             options.drawlist = Some((path, drawlist::parse_times(times)?));
+            Ok(rest)
+        }
+        [at, times, file, rest @ ..] if at == "--at-pages" && times == "--page-times" => {
+            options.at_pages = Some(path);
+            options.page_times = Some(PathBuf::from(file));
             Ok(rest)
         }
         [at, rest @ ..] if at == "--at-pages" => {
