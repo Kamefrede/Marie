@@ -594,3 +594,35 @@ fn skip_ends_a_layer_tween_at_once() {
     assert_eq!(textures(&skipped), ended);
     assert_eq!(ended[0].2, 1.0, "the fade's end");
 }
+
+/// PC main-14 `clear` (`r_2_2_i1`'s start): `<layerclear id='01' time='300ms'>` and `id='02' time='500ms'` 2 ms
+/// apart, the script on to its wait at once; each fades on its own over its time, linear (the PC's cover over the
+/// layer at 255 x ms / time, 127 of 127 frame values within 3.6 of it). Ours: both fade together, each by its own time.
+#[test]
+fn two_timed_layerclears_fade_together_each_over_its_own_time() {
+    let exec = exec(&[
+        "<layer id='1' src='p' position='50,0'>",
+        "<layer id='2' src='p' position='100,0'>",
+        "<layerclear id='1' time='300ms'>",
+        "<layerclear id='2' time='500ms'>",
+        "<char na='a' dr='d' ex='frown' pl='c' tm='0'>",
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 5, "the clears hold nothing");
+    for _ in 1..3 {
+        engine.step(&mut tags, &mut Fixed).unwrap();
+    }
+    // Frame 3 is 100 ms in: 1 is a third gone (170), 2 a fifth (204).
+    let third = engine.step(&mut tags, &mut Fixed).unwrap();
+    let mut alphas: Vec<f32> = third
+        .passes
+        .iter()
+        .flat_map(pass_textures)
+        .filter(|&(texture, _, _)| texture == STORY)
+        .map(|(_, _, alpha)| (alpha * 255.0).round())
+        .collect();
+    alphas.sort_by(f32::total_cmp);
+    assert_eq!(alphas, [170.0, 204.0]);
+}
