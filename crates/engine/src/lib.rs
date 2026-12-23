@@ -959,6 +959,8 @@ pub struct Engine<'a> {
     pub pad: Pad,
     /// The touch down at the reader under [`Pad::Vita`], for its gestures.
     touch_down: Option<Touch>,
+    /// Where the pointer's last move left it; a touch never moves it.
+    pointer: Option<(f32, f32)>,
     /// The menu over a page wait: the script waits under it, and the story's tweens, sounds and movie run on.
     pub menu: Option<Menu>,
     /// When the screen's fade to black after End's yes started.
@@ -1623,6 +1625,7 @@ impl<'a> Engine<'a> {
             reader_hidden: false,
             pad: Pad::Pc,
             touch_down: None,
+            pointer: None,
             menu: None,
             quitting: None,
             reader_wait: ReaderWait::None,
@@ -1913,13 +1916,19 @@ impl<'a> Engine<'a> {
         self.config_knob(sink);
     }
 
-    /// Config's `mouseover` once a tab switch's new page has drawn, the pointer still on its button.
-    fn config_page_arrival(&mut self, time: Micros, sink: &mut impl Sink) {
-        let arrived = self
+    /// `mouseover` for a button that comes under a pointer standing still: a Config tab switch's new page, the
+    /// comment box's open.
+    fn arrivals(&mut self, time: Micros, sink: &mut impl Sink) {
+        let page = self
             .config
             .as_mut()
             .and_then(|screen| screen.page_arrival(time));
-        if let Some(sound) = arrived {
+        let comment = self
+            .yes_no
+            .as_mut()
+            .zip(self.pointer)
+            .and_then(|(yes_no, (x, y))| yes_no.open_arrival(time, x, y));
+        for sound in page.into_iter().chain(comment) {
             self.play(Audio::System(sound), sink);
         }
     }
@@ -1942,6 +1951,9 @@ impl<'a> Engine<'a> {
     /// # Errors
     /// When a pressed button's label does not exist.
     pub fn input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
+        if let Input::Hover { x, y } = input {
+            self.pointer = Some((x, y));
+        }
         // A lift ends the touch's gestures wherever it goes: a screen's tap or a three-finger hide.
         let touch = if matches!(input, Input::Tap { .. } | Input::Hide) {
             self.touch_down.take()
@@ -2632,7 +2644,7 @@ impl<'a> Engine<'a> {
         }
         let dialogs = Instant::now();
         self.draw_dialogs(time, sink, pictures);
-        self.config_page_arrival(time, sink);
+        self.arrivals(time, sink);
         self.prepare(time, pictures);
         self.times.dialogs_us = micros(dialogs.elapsed());
         self.scene.effect = self.effect_at(time, prevprev);

@@ -247,6 +247,22 @@ impl YesNo {
         Answer::of(id)
     }
 
+    /// `mouseover` on the comment box's first whole frame when the pointer at `x`, `y` already stands on one of its
+    /// buttons (reader-13 `hover` run). The other boxes' open under a standing pointer is unread.
+    pub fn open_arrival(&mut self, time: Micros, x: f32, y: f32) -> Option<SystemSe> {
+        if self.field.is_none() || self.opened != Some(time) {
+            return None;
+        }
+        let over = self
+            .dialog
+            .as_ref()?
+            .hits(ORIGIN, x, y)
+            .find_map(|id| self.stop_of(id))?;
+        self.buttons
+            .hover(time, Some(over))
+            .then_some(SystemSe::Mouseover)
+    }
+
     /// Takes one input at `time`; returns the sound it plays. Input before the file has loaded or after the answer
     /// is dropped.
     pub fn input(&mut self, time: Micros, input: Input) -> Option<SystemSe> {

@@ -556,6 +556,43 @@ fn the_comment_box_saves_its_text_and_escape_keeps_the_slots_own() {
     std::fs::remove_dir_all(&store.path).unwrap();
 }
 
+/// reader-13 `hover` run: the comment box plays `mouseover` as it opens under a pointer already standing on one of its
+/// buttons, once.
+#[test]
+fn the_comment_box_plays_mouseover_as_it_opens_under_the_pointer() {
+    let exec = exec();
+    let mut engine = at_page_wait(&exec);
+    let mut pictures = WithFile::default();
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/menu-comment-hover-{}",
+        std::process::id()
+    ));
+    let mut store = saves::dir::Dir::new(path);
+    input(&mut engine, Input::Menu);
+    engine.wants_thumbnail = false;
+    step(&mut engine, &mut store, &mut pictures, 1);
+    input(&mut engine, Input::Confirm);
+    step(
+        &mut engine,
+        &mut store,
+        &mut pictures,
+        u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+    );
+    let [x, y] = engine::dialog::to_display([480.0 * 0.8, 330.0 * 0.8]);
+    input(&mut engine, Input::Hover { x, y });
+
+    input(&mut engine, Input::Confirm);
+    step(&mut engine, &mut store, &mut pictures, 16);
+    assert!(engine.yes_no.is_some());
+    let mouseovers = engine
+        .audio
+        .iter()
+        .filter(|audio| **audio == Audio::System(SystemSe::Mouseover))
+        .count();
+    assert_eq!(mouseovers, 1);
+    std::fs::remove_dir_all(&store.path).ok();
+}
+
 /// Steps `frames` frames, the store read before and after each as a platform does.
 fn step(
     engine: &mut Engine<'_>,
