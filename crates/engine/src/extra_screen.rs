@@ -184,6 +184,8 @@ pub struct ExtraScreen {
     drawn: Vec<Layer>,
     /// The thumbnails of the shown page's neighbours, asked for ahead and kept resident so a slide never waits.
     ahead: Vec<Layer>,
+    /// The tab and page whose neighbours [`Self::ahead`] holds whole: no draw asks for them again.
+    ahead_whole: Option<(Tab, usize)>,
     reported: Vec<String>,
     /// Each CG row's seen variants, the viewer's steps.
     seen_variants: Vec<Vec<String>>,
@@ -253,6 +255,7 @@ impl ExtraScreen {
             turn: None,
             drawn: Vec::new(),
             ahead: Vec::new(),
+            ahead_whole: None,
             reported: Vec::new(),
             seen_variants,
             viewer: None,
@@ -849,7 +852,7 @@ impl ExtraScreen {
             layers.extend(self.music.draw(time, &mut picture));
         }
         layers.extend(buttons);
-        self.ask_ahead(pictures);
+        self.ask_ahead(loading, pictures);
         for error in failed {
             if !self.reported.contains(&error) {
                 missing.push((frame, format!("extra screen: {error}")));
@@ -863,12 +866,21 @@ impl ExtraScreen {
         layers
     }
 
-    /// Asks for the thumbnails of the pages beside the shown one, so a turn finds them resident.
-    fn ask_ahead(&mut self, pictures: &mut impl Pictures) {
+    /// Asks for the thumbnails of the pages beside the shown one, so a turn finds them resident: not while the shown
+    /// page still `loading`, and not again once they are all in.
+    fn ask_ahead(&mut self, loading: bool, pictures: &mut impl Pictures) {
+        if loading {
+            return;
+        }
         let Some(grid) = self.grid() else {
             self.ahead.clear();
+            self.ahead_whole = None;
             return;
         };
+        let shown = (self.tab, grid.page);
+        if self.ahead_whole == Some(shown) {
+            return;
+        }
         let pages = grid.pages();
         let beside = [(grid.page + 1) % pages, (grid.page + pages - 1) % pages];
         let names: Vec<String> = beside
@@ -880,6 +892,7 @@ impl ExtraScreen {
             .iter()
             .filter_map(|path| pictures.story_picture(path).ok().flatten())
             .collect();
+        self.ahead_whole = (self.ahead.len() == names.len()).then_some(shown);
     }
 }
 
@@ -922,6 +935,7 @@ impl ExtraScreen {
                 .get(viewer.shown + 1)
                 .map(|name| variant(name))
         });
+        self.ahead_whole = None;
         self.ahead = next
             .and_then(|path| pictures.story_picture(&path).ok().flatten())
             .into_iter()
@@ -1135,6 +1149,11 @@ mod tests {
 
     /// 25 CG rows, two pages: the first row seen by its second variant, the 21st locked; three movies, one seen.
     fn screen() -> ExtraScreen {
+        screen_seeing(&[])
+    }
+
+    /// [`screen`] with the CG variants `seen` seen too.
+    fn screen_seeing(seen: &[&str]) -> ExtraScreen {
         let gallery = Gallery {
             cgs: (0..25)
                 .map(|row| vec![format!("c{row}_a"), format!("c{row}_b")])
@@ -1152,6 +1171,9 @@ mod tests {
         system.read.push(("s2".to_owned(), 0));
         system.seen.push("c0_b".to_owned());
         system.seen.push("m2".to_owned());
+        system
+            .seen
+            .extend(seen.iter().map(|name| (*name).to_owned()));
         ExtraScreen::new(PULSE_HALF, &gallery, &system)
     }
 
@@ -1160,6 +1182,41 @@ mod tests {
         let [x, y, w, h] = extra_grid::thumbnail(at);
         let [x, y] = to_display([(x + w / 2.0) * TO_PAGE, (y + h / 2.0) * TO_PAGE]);
         Input::Tap { x, y }
+    }
+
+    /// The beside pages' thumbnails are asked for once they are whole, not again on every draw, and stay counted in
+    /// [`ExtraScreen::drawn`] so [`crate::Engine::textures`] keeps them resident; a page turn asks for its own.
+    #[test]
+    fn the_beside_pages_are_asked_once_and_stay_counted() {
+        let mut screen = screen_seeing(&["c22_a"]);
+        let mut missing = Vec::new();
+        let mut first = Asked(Vec::new());
+        screen.draw(0, 0, &mut first, &mut missing);
+        assert!(
+            first.0.iter().any(|path| path.contains("/c2")),
+            "{:?}",
+            first.0
+        );
+        let counted = screen.drawn().count();
+
+        let mut second = Asked(Vec::new());
+        screen.draw(1, 33_333, &mut second, &mut missing);
+        assert!(
+            second.0.iter().all(|path| !path.contains("/c2")),
+            "{:?}",
+            second.0
+        );
+        assert_eq!(screen.drawn().count(), counted);
+
+        screen.input(100_000, Input::PageNext);
+        let mut turned = Asked(Vec::new());
+        screen.draw(2, 2_000_000, &mut turned, &mut missing);
+        assert!(
+            turned.0.iter().any(|path| path.contains("/c0_")),
+            "{:?}",
+            turned.0
+        );
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     /// The CG tab opens on page 1: black, frame, header, footer, the tiles, the cursor, the page dots and the percent,
