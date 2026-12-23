@@ -40,6 +40,9 @@ fn tag_kind(tag: &str) -> &str {
 }
 
 pub fn line(text: &str) {
+    if crate::drawlist::enabled() {
+        crate::drawlist::page_log_line(text);
+    }
     if is_tag(text) {
         trace::event(&format!(
             "\"ev\":\"tag\",\"source\":\"log\",\"text\":{}",

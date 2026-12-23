@@ -25,6 +25,8 @@ mod texture;
 mod window;
 
 pub use page::call as page_call;
+pub use page::log_line as page_log_line;
+pub use page::message as page_message;
 
 pub use texture::enable as enable_texture_names;
 

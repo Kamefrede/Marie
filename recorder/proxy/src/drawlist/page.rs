@@ -6,6 +6,10 @@
 //! A page is `moving` when the frame after it folds differently: a `<layer>` pan or an animated picture that skip does
 //! not end at once. A second page call before that frame leaves `moving` null; a page call followed by another before
 //! any frame was presented is a record with `frame` null: that page was never on screen.
+//!
+//! Each record carries its key, so pages pair by name across runs: `label`, the last `[MALIE_LABEL]` log line's name
+//! (null before the first); `message`, the last `FrameLayer_SendMessage` 224's message index (`_ms_message`); and
+//! `segment`, the page calls since that message, from 0.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -104,15 +108,40 @@ pub fn project(matrices: &[[f32; 16]; 3], x: f32, y: f32, z: f32) -> (i64, i64) 
     (snap(screen_x), snap(screen_y))
 }
 
+/// Where a page call stands in the script.
+#[derive(Clone, Default)]
+struct Key {
+    label: Option<String>,
+    message: Option<u32>,
+    segment: u32,
+}
+
+impl Key {
+    fn json(&self) -> String {
+        let label = self
+            .label
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), trace::string);
+        let message = self
+            .message
+            .map_or_else(|| "null".to_owned(), |message| message.to_string());
+        format!(
+            "\"label\":{label},\"message\":{message},\"segment\":{}",
+            self.segment
+        )
+    }
+}
+
 struct State {
     /// D3D texture address to picture-file hash, from the loader's `dl_picture`.
     names: HashMap<usize, u64>,
     frame: Fold,
-    /// The page call waiting for its frame: name and the page's ordinal.
-    asked: Option<(&'static str, u32)>,
+    /// The page call waiting for its frame: name, the page's ordinal and key.
+    asked: Option<(&'static str, u32, Key)>,
     /// The page's frame, waiting for the frame after it.
-    shown: Option<(&'static str, u32, u32, Fold)>,
+    shown: Option<(&'static str, u32, Key, u32, Fold)>,
     count: u32,
+    key: Key,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -127,6 +156,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
         asked: None,
         shown: None,
         count: 0,
+        key: Key::default(),
     }))
 }
 
@@ -167,6 +197,22 @@ pub fn picture(
     });
 }
 
+/// An engine log line: a label's start names the pages after it.
+pub fn log_line(text: &str) {
+    let Some((_, label)) = text.split_once("[MALIE_LABEL] : ") else {
+        return;
+    };
+    with_state(|state| state.key.label = Some(label.trim().to_owned()));
+}
+
+/// A `FrameLayer_SendMessage` 224: the script starts message `index`.
+pub fn message(index: u32) {
+    with_state(|state| {
+        state.key.message = Some(index);
+        state.key.segment = 0;
+    });
+}
+
 pub fn glyph(dest: [f32; 4]) {
     with_state(|state| state.frame.glyph(dest));
 }
@@ -176,13 +222,16 @@ pub fn call(name: &'static str) {
     with_state(|state| {
         state.count += 1;
         let count = state.count;
-        if let Some((name, page, frame, fold)) = state.shown.take() {
-            emit(name, page, frame, &fold, None);
+        if let Some((name, page, key, frame, fold)) = state.shown.take() {
+            emit(name, page, &key, frame, &fold, None);
         }
-        if let Some((name, page)) = state.asked.replace((name, count)) {
+        let key = state.key.clone();
+        state.key.segment += 1;
+        if let Some((name, page, key)) = state.asked.replace((name, count, key)) {
             trace::event(&format!(
-                "\"ev\":\"page\",\"call\":{},\"page\":{page},\"frame\":null",
-                trace::string(name)
+                "\"ev\":\"page\",\"call\":{},\"page\":{page},{},\"frame\":null",
+                trace::string(name),
+                key.json()
             ));
         }
     });
@@ -192,21 +241,22 @@ pub fn call(name: &'static str) {
 pub fn frame_end(frame: u32) {
     with_state(|state| {
         let fold = core::mem::take(&mut state.frame);
-        if let Some((name, page, at, shown)) = state.shown.take() {
+        if let Some((name, page, key, at, shown)) = state.shown.take() {
             let moving = shown != fold;
-            emit(name, page, at, &shown, Some(moving));
+            emit(name, page, &key, at, &shown, Some(moving));
         }
-        if let Some((name, page)) = state.asked.take() {
-            state.shown = Some((name, page, frame, fold));
+        if let Some((name, page, key)) = state.asked.take() {
+            state.shown = Some((name, page, key, frame, fold));
         }
     });
 }
 
-fn emit(name: &str, page: u32, frame: u32, fold: &Fold, moving: Option<bool>) {
+fn emit(name: &str, page: u32, key: &Key, frame: u32, fold: &Fold, moving: Option<bool>) {
     let moving = moving.map_or_else(|| "null".to_owned(), |moving| moving.to_string());
     trace::event(&format!(
-        "\"ev\":\"page\",\"call\":{},\"page\":{page},\"frame\":{frame},\"moving\":{moving},{}",
+        "\"ev\":\"page\",\"call\":{},\"page\":{page},{},\"frame\":{frame},\"moving\":{moving},{}",
         trace::string(name),
+        key.json(),
         fold.json()
     ));
 }
@@ -224,6 +274,19 @@ mod tests {
         let matrices = [IDENTITY; 3];
         assert_eq!(project(&matrices, -1.0, 1.0, 0.0), (0, 0));
         assert_eq!(project(&matrices, 1.0, -1.0, 0.0), (1280 * 256, 720 * 256));
+    }
+
+    #[test]
+    fn a_key_counts_segments_from_its_message() {
+        let mut key = Key {
+            label: Some("a0".to_owned()),
+            message: Some(134),
+            segment: 2,
+        };
+        assert_eq!(key.json(), "\"label\":\"a0\",\"message\":134,\"segment\":2");
+        key.label = None;
+        key.message = None;
+        assert_eq!(key.json(), "\"label\":null,\"message\":null,\"segment\":2");
     }
 
     #[test]

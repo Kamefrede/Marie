@@ -45,6 +45,8 @@ const VM_FUNCTIONS: usize = 0x008a_f998;
 const FORMAT: usize = 0x006a_b6fa;
 const TAG_NATIVE: usize = 0x0064_e060;
 const SEND_MESSAGE: &str = "FrameLayer_SendMessage";
+/// `FrameLayer_SendMessage`'s code from `_ms_message`; its fourth word is the message index.
+const MESSAGE_START: u32 = 224;
 
 const OPCODE_CALL: u8 = 0x2d;
 const ENTRY_NAME_WORD: usize = 2;
@@ -202,6 +204,12 @@ extern "C" fn dispatch_hook(functions: u32, id: u32, args: *const u32, count: u3
         && let Some(&code) = words.get(1)
     {
         input::on_message(code);
+        if code == MESSAGE_START
+            && crate::drawlist::enabled()
+            && let Some(&index) = words.get(3)
+        {
+            crate::drawlist::page_message(index);
+        }
     }
     let detour = DISPATCH
         .get()
