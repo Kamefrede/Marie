@@ -190,7 +190,7 @@ fn the_menu_and_its_saves_refuse_while_a_movie_plays() {
 /// (research/pc-reference-hooks.md): a skip running, at either speed, ends the movie on the frame it meets it.
 #[test]
 fn a_running_skip_ends_the_movie_at_once_at_either_speed() {
-    for high in ["low", "high"] {
+    for high in ["FALSE", "TRUE"] {
         let exec = exec();
         let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
         engine.set_config("SkipMode", "all".to_owned());
@@ -201,6 +201,10 @@ fn a_running_skip_ends_the_movie_at_once_at_either_speed() {
             assert!(engine.frame < 100, "the movie wait never ends");
             engine.step(&mut tags, &mut OneMovie).unwrap();
         }
-        assert!(engine.frame <= 2, "{high}: ended on frame {}", engine.frame);
+        assert!(
+            engine.frame <= 2,
+            "SkipSpeedHigh {high}: ended on frame {}",
+            engine.frame
+        );
     }
 }
