@@ -171,7 +171,8 @@ mod vita {
     }
 
     pub fn main() {
-        // Draws nothing: the frame thread may hold the renderer mid-frame.
+        // Draws nothing: the frame thread may hold the renderer mid-frame. Ends the process itself: the abort that
+        // follows a panic is a trap, a system error screen for the player.
         std::panic::set_hook(Box::new(|info| {
             let line = format!("panic {info}");
             report(&line);
@@ -181,6 +182,7 @@ mod vita {
                     format!("marie: {line}"),
                 ));
             }
+            exit_process();
         }));
         log(&format!(
             "marie: {} run from {}",
