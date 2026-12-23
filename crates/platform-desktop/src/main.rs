@@ -1123,6 +1123,10 @@ fn run(
             inner: &mut writer,
         };
         let mut list = engine.step(&mut sink, &mut loader)?;
+        if let Some((texture, filter)) = engine.bake_ahead() {
+            // A tile evicted before its turn is baked, if shown again, by the draw that names it.
+            let _ = loader.renderer.bake_ahead(texture, filter);
+        }
         engine.file_io(&mut store, &mut loader)?;
         loader.end_frame(frame, engine.textures());
         let step_us = started.elapsed().as_micros();

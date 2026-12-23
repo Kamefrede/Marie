@@ -578,6 +578,19 @@ impl gfx::Renderer for Renderer {
         Ok(())
     }
 
+    fn bake_ahead(&mut self, texture: TextureId, filter: Filter) -> Result<(), String> {
+        if self.baked.contains_key(&(texture, filter)) {
+            return Ok(());
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let copy = self.bake(texture, filter, &mut encoder)?;
+        self.baked.insert((texture, filter), copy);
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
     fn submit(&mut self, list: &DrawList) -> Result<(), String> {
         let mut encoder = self
             .device

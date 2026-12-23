@@ -301,6 +301,13 @@ pub trait Renderer {
     /// When the list names an unknown texture, or the backend fails.
     fn submit(&mut self, list: &DrawList) -> Result<(), Self::Error>;
 
+    /// Bakes `texture` through `filter` now, as its first [`Program::Filtered`] draw would, without drawing it, so the
+    /// frame that first draws it bakes nothing. A pair already baked costs nothing.
+    ///
+    /// # Errors
+    /// When the texture is unknown or cannot be baked, or the backend fails.
+    fn bake_ahead(&mut self, texture: TextureId, filter: Filter) -> Result<(), Self::Error>;
+
     /// Waits for the last submitted frame and returns the display as RGBA bytes, row-major.
     ///
     /// # Errors

@@ -2368,6 +2368,10 @@ mod vita {
             }
             let texted = process_time_us();
             if draw {
+                if let Some((texture, filter)) = engine.bake_ahead() {
+                    // A tile evicted before its turn is baked, if shown again, by the draw that names it.
+                    let _ = loader.renderer.bake_ahead(texture, filter);
+                }
                 loader.submit(frame, &list)?;
             }
             let submitted = process_time_us();

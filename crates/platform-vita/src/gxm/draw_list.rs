@@ -131,6 +131,8 @@ pub(super) struct DrawListState {
     /// filtered quad draws its copy through the plain programs, so the filter maps texels before they are blended,
     /// and the filter's arithmetic runs once per texel rather than every frame.
     baked: HashMap<(TextureId, gfx::Filter), TextureId>,
+    /// The levels [`gfx::Renderer::bake_ahead`] made, drawn before the next submit's own.
+    ahead: Vec<BakeLevel>,
     /// One render target per baked level size, kept for the next bake.
     bake_targets: HashMap<(u32, u32), *mut SceGxmRenderTarget>,
     /// Draw lists submitted so far. `submit` waits for the GPU before it draws, so only the latest may still run.
@@ -165,6 +167,8 @@ enum ThumbDue {
 
 /// One level of a copy [`Renderer::bake`] makes, drawn in its own scene before the frame's.
 struct BakeLevel {
+    /// The picture whose level this is: a picture freed before the draw drops its pending levels.
+    picture: TextureId,
     /// The picture's level, point-sampled.
     source: SceGxmTexture,
     surface: SceGxmColorSurface,
@@ -209,6 +213,7 @@ impl Renderer {
             tables: HashMap::new(),
             textures: Vec::new(),
             baked: HashMap::new(),
+            ahead: Vec::new(),
             bake_targets: HashMap::new(),
             submits: 0,
             shared: Vec::new(),
@@ -648,6 +653,7 @@ impl Renderer {
             })?;
             let target = self.bake_target(width, height)?;
             bakes.push(BakeLevel {
+                picture,
                 source,
                 surface,
                 target,
@@ -883,6 +889,22 @@ impl gfx::Renderer for Renderer {
         Ok(())
     }
 
+    fn bake_ahead(&mut self, texture: TextureId, filter: gfx::Filter) -> Result<(), Error> {
+        if self
+            .draw_list_state()?
+            .baked
+            .contains_key(&(texture, filter))
+        {
+            return Ok(());
+        }
+        let mut ahead = core::mem::take(&mut self.draw_list_state()?.ahead);
+        let copy = self.bake(texture, filter, &mut ahead);
+        let state = self.draw_list_state()?;
+        state.ahead = ahead;
+        state.baked.insert((texture, filter), copy?);
+        Ok(())
+    }
+
     fn submit(&mut self, list: &DrawList) -> Result<(), Error> {
         // The GPU may still read the last frame's vertices; this replay waits rather than keeping a ring.
         let started = crate::process_time_us();
@@ -890,7 +912,7 @@ impl gfx::Renderer for Renderer {
         let gpu_done = crate::process_time_us();
         wait_display();
         let display_done = crate::process_time_us();
-        let mut bakes = Vec::new();
+        let mut bakes = core::mem::take(&mut self.draw_list_state()?.ahead);
         let mut passes = Vec::with_capacity(list.passes.len());
         for pass in &list.passes {
             let quads = if pass
@@ -1148,6 +1170,7 @@ impl Renderer {
     /// When the draw-list state cannot be made.
     pub fn free(&mut self, id: TextureId) -> Result<(), Error> {
         let state = self.draw_list_state()?;
+        state.ahead.retain(|bake| bake.picture != id);
         let copies: Vec<TextureId> = state
             .baked
             .extract_if(|&(source, _), _| source == id)

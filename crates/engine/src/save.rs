@@ -565,7 +565,7 @@ impl Engine<'_> {
         if self.restoring == 0 {
             self.show_restored(frame_time(self.frame));
         }
-        self.ahead = self.look_ahead(pictures);
+        self.look_ahead_now(pictures);
         Ok(())
     }
 }

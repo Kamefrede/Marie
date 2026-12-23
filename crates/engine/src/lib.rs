@@ -731,6 +731,14 @@ impl Back {
 
 /// A character on screen; `leaving` holds its previous picture, crossfaded into `shown` by `shown`'s opacity tween.
 /// Without one, `shown` fades in by it.
+/// Picture tiles the lookahead saw coming under a filter, which [`Engine::bake_ahead`] hands out one a frame so the
+/// switch's frame bakes nothing; `offered` holds every pair queued, so none comes twice.
+#[derive(Default)]
+struct BakesAhead {
+    queue: VecDeque<(TextureId, gfx::Filter)>,
+    offered: HashSet<(TextureId, gfx::Filter)>,
+}
+
 struct Chara {
     name: String,
     dress: String,
@@ -1084,6 +1092,7 @@ pub struct Engine<'a> {
     /// The shown `<cg>` picture's script name, which a blur set or clear swaps for its copy.
     cg_src: Option<String>,
     chara_filter: Option<gfx::Filter>,
+    bakes: BakesAhead,
     /// Keyed by `id`, then `parent`, as the PC keys its layers by both (`0x64dfb6`, `0x64dfcb`).
     stories: BTreeMap<(String, Option<String>), Story>,
     /// The story layers made so far, each new layer's [`Story::born`].
@@ -1768,6 +1777,7 @@ impl<'a> Engine<'a> {
             cg_blur: None,
             cg_src: None,
             chara_filter: None,
+            bakes: BakesAhead::default(),
             stories: BTreeMap::new(),
             stories_born: 0,
             charas: Vec::new(),
@@ -2894,7 +2904,7 @@ impl<'a> Engine<'a> {
         // A high skip's passed pages never show, so only the page the frame ends on looks ahead.
         if look_ahead {
             let ahead = Instant::now();
-            self.ahead = self.look_ahead(pictures);
+            self.look_ahead_now(pictures);
             self.times.ahead_us += micros(ahead.elapsed());
         }
         let drawing = Instant::now();
@@ -4560,8 +4570,11 @@ impl<'a> Engine<'a> {
 
     /// At a message wait or the scenario start, requests the pictures the script names over the next messages, and at
     /// a choice over every branch's next messages, so they are resident before the change (architecture §3.4).
-    /// Returns the messages it ran past.
-    fn look_ahead(&self, pictures: &mut impl Pictures) -> Vec<u32> {
+    /// Returns the messages it ran past and the tiles a filter set among them draws ([`Engine::filters_ahead`]).
+    fn look_ahead(
+        &self,
+        pictures: &mut impl Pictures,
+    ) -> (Vec<u32>, Vec<(TextureId, gfx::Filter)>) {
         let (commands, title) = self.ahead_commands();
         let mut dresses = self.held_dresses();
         let (mut shown, mut blur) = self.held_cg();
@@ -4653,18 +4666,98 @@ impl<'a> Engine<'a> {
                 }
             };
         }
+        let bakes = self.filters_ahead(&commands, pictures);
         pictures.look_ahead(false);
-        commands
+        let messages = commands
             .iter()
             .filter_map(|command| match command {
                 Command::Message(index) => Some(*index),
                 _ => None,
             })
-            .collect()
+            .collect();
+        (messages, bakes)
     }
 
     /// The scene commands the script issues over the next messages, every branch's at a choice, and whether one
     /// path returns to the title.
+    /// The picture tiles a filter the script sets over the next messages will draw through: the charas or the `<cg>`
+    /// shown when the set comes, and each chara shown under it once resident.
+    fn filters_ahead(
+        &self,
+        commands: &[Command],
+        pictures: &mut impl Pictures,
+    ) -> Vec<(TextureId, gfx::Filter)> {
+        let tiles = |layer: &Layer| match &layer.content {
+            Content::Picture(tiles) => tiles.iter().map(|tile| tile.texture).collect(),
+            _ => Vec::new(),
+        };
+        let mut dresses = self.held_dresses();
+        let mut chara_filter = self.chara_filter;
+        let mut bakes = Vec::new();
+        for command in commands {
+            match command {
+                Command::Filter { character, text } => {
+                    let scene::filter::Setting::Set(filter) = scene::filter::parse(text) else {
+                        if *character {
+                            chara_filter = None;
+                        }
+                        continue;
+                    };
+                    let shown: Vec<TextureId> = if *character {
+                        chara_filter = Some(filter);
+                        self.charas
+                            .iter()
+                            .flat_map(|chara| tiles(&chara.shown))
+                            .collect()
+                    } else {
+                        self.back
+                            .iter()
+                            .flat_map(|back| back.layers(0, None))
+                            .flat_map(|layer| tiles(&layer))
+                            .collect()
+                    };
+                    bakes.extend(shown.into_iter().map(|texture| (texture, filter)));
+                }
+                Command::Char {
+                    name,
+                    dress,
+                    expression,
+                    ..
+                } => {
+                    if let Some(dress) = dress {
+                        dresses.insert(name, dress);
+                    }
+                    let (Some(filter), Some(dress)) = (chara_filter, dresses.get(name.as_str()))
+                    else {
+                        continue;
+                    };
+                    if let Ok(Some(layer)) = pictures.chara(name, dress, expression) {
+                        bakes.extend(tiles(&layer).into_iter().map(|texture| (texture, filter)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        bakes
+    }
+
+    /// Runs the lookahead: keeps the messages it ran past and queues the tiles not offered before.
+    fn look_ahead_now(&mut self, pictures: &mut impl Pictures) {
+        let bakes;
+        (self.ahead, bakes) = self.look_ahead(pictures);
+        for bake in bakes {
+            if self.bakes.offered.insert(bake) {
+                self.bakes.queue.push_back(bake);
+            }
+        }
+    }
+
+    /// The next picture tile to bake through its filter ahead of the switch that draws it
+    /// ([`gfx::Renderer::bake_ahead`]): one a frame, as the lookahead found them.
+    pub fn bake_ahead(&mut self) -> Option<(TextureId, gfx::Filter)> {
+        self.bakes.queue.pop_front()
+    }
+
     fn ahead_commands(&self) -> (Vec<Command>, bool) {
         let mut commands = Vec::new();
         let mut title = false;

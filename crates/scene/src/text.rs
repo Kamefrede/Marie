@@ -2266,6 +2266,10 @@ mod tests {
             Ok(())
         }
 
+        fn bake_ahead(&mut self, _: gfx::TextureId, _: gfx::Filter) -> Result<(), ()> {
+            Ok(())
+        }
+
         fn submit(&mut self, _: &gfx::DrawList) -> Result<(), ()> {
             Ok(())
         }

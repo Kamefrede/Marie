@@ -1,6 +1,7 @@
 //! Picture filters end to end: `MALIE_CGFILTER` and `MALIE_CHARFILTER` (messages 190 and 191) set, change and clear
 //! the filter on the pictures shown at once and on later ones of their kind; each side of a character's crossfade
-//! keeps its own; a save keeps both filters.
+//! keeps its own; a save keeps both filters; the lookahead hands out each tile a coming filter draws, one a frame,
+//! so the frame that sets it bakes nothing.
 
 mod common;
 
@@ -121,10 +122,10 @@ fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
     code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
 }
 
-fn exec() -> Exec {
+fn exec(script: &[Step]) -> Exec {
     let mut data = Vec::new();
     let mut code = Vec::new();
-    for step in &SCRIPT {
+    for step in script {
         let mut string = |text: &str| {
             let at = u32::try_from(data.len()).unwrap();
             data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
@@ -197,7 +198,7 @@ const fn filtered(filter: Filter, premultiply: bool) -> Program {
 
 #[test]
 fn filters_set_change_clear_and_cross_a_character_change() {
-    let exec = exec();
+    let exec = exec(&SCRIPT);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut frames = Vec::new();
     while engine.frame < FRAMES {
@@ -227,7 +228,7 @@ fn filters_set_change_clear_and_cross_a_character_change() {
 
 #[test]
 fn a_save_keeps_both_filters() {
-    let exec = exec();
+    let exec = exec(&SCRIPT);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut save = None;
     while engine.frame < FRAMES && save.is_none() {
@@ -253,4 +254,39 @@ fn a_save_keeps_both_filters() {
         ]
     );
     common::a_load_starts_clean(&exec, engine, &save, 30, &mut Fixed);
+}
+
+/// `main`: a `<cg>` and a character, a key wait, then a half-second wait before both filters are set.
+const AHEAD: [Step; 7] = [
+    Step::Tag("<cg src='p' time='0'>"),
+    Step::Tag("<char na='a' dr='d' ex='smile' pl='r' tm='0'>"),
+    Step::Pause,
+    Step::Tag("<wait time='0.5'>"),
+    Step::Filter(false, "inv 100"),
+    Step::Filter(true, "col darkslategray 20"),
+    Step::Pause,
+];
+
+#[test]
+fn the_lookahead_bakes_a_coming_filters_tiles_before_the_frame_that_sets_it() {
+    let exec = exec(&AHEAD);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut offered = Vec::new();
+    let mut unbaked = Vec::new();
+    let mut set = None;
+    while engine.frame < FRAMES {
+        let list = engine.step(&mut Quiet, &mut Fixed).unwrap();
+        for (texture, program) in drawn(&list) {
+            if let Program::Filtered { filter, .. } = program {
+                set.get_or_insert(engine.frame);
+                if !offered.contains(&(texture, filter)) {
+                    unbaked.push((engine.frame, texture, filter));
+                }
+            }
+        }
+        offered.extend(engine.bake_ahead());
+    }
+    assert!(set.is_some(), "no filter drawn");
+    assert!(unbaked.is_empty(), "drawn before baked ahead: {unbaked:?}");
+    assert_eq!(offered, [(BACK, INV), (SMILE, SLATE)]);
 }
