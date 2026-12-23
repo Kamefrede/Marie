@@ -46,6 +46,9 @@ pub struct Save {
     pub speaker: Option<String>,
     /// The backlog's entries, oldest first: the PC's save holds its log and a load gives it back (backlog-11).
     pub log: Vec<LogEntry>,
+    /// The voices of the page on show, filed with it, and the one the player's replay plays.
+    pub voices: Vec<String>,
+    pub voice: Option<String>,
     /// `<cg>`, `<layer>`, `<char>`, `<layercamera>`, `<sound>`, messages 104, 105 and 173, `<msgframe>` and `<message color>` commands that rebuild the
     /// screen, the music, the text block's place and the window's look, in order, each with the engine time in µs it
     /// started at; their durations are 0 but a `<layer>` move's, which a load runs on from that start.
@@ -85,11 +88,10 @@ impl Save {
         for entry in &self.log {
             out.u32s(&entry.messages);
             out.option(entry.speaker.as_deref(), Writer::str);
-            out.len(entry.voices.len());
-            for voice in &entry.voices {
-                out.str(voice);
-            }
+            out.strs(&entry.voices);
         }
+        out.strs(&self.voices);
+        out.option(self.voice.as_deref(), Writer::str);
         out.len(self.scene.len());
         for (command, start) in &self.scene {
             out.command(command)?;
@@ -149,6 +151,8 @@ impl Save {
             .map_err(|_| "the reveal is not two record counts".to_string())?;
         let speaker = input.option(Reader::str)?;
         let log = input.log()?;
+        let voices = input.strs()?;
+        let voice = input.option(Reader::str)?;
         let count = input.u32()?;
         let scene = (0..count)
             .map(|_| Ok((input.command()?, input.u64()?)))
@@ -164,6 +168,8 @@ impl Save {
             reveal,
             speaker,
             log,
+            voices,
+            voice,
             scene,
         })
     }
@@ -195,6 +201,13 @@ impl Writer {
 
     fn str(&mut self, text: &str) {
         self.bytes(text.as_bytes());
+    }
+
+    fn strs(&mut self, values: &[String]) {
+        self.len(values.len());
+        for value in values {
+            self.str(value);
+        }
     }
 
     fn u32s(&mut self, values: &[u32]) {

@@ -371,6 +371,8 @@ mod tests {
             reveal: [0, 1],
             speaker: None,
             log: Vec::new(),
+            voices: vec!["v".into()],
+            voice: Some("v".into()),
             scene: Vec::new(),
         }
     }

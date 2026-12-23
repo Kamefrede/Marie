@@ -1437,6 +1437,24 @@ fn save_is_readied_before_it_opens_and_uploads_only_a_changed_thumbnail() {
     std::fs::remove_dir_all(&store.path).unwrap();
 }
 
+/// A save on a voiced page keeps the page's voice: after the load the player's replay plays it.
+#[test]
+fn a_load_keeps_the_shown_pages_voice() {
+    let exec = voiced_exec();
+    let engine = at_page_wait(&exec);
+    let bytes = engine.save().unwrap().to_bytes().unwrap();
+    let mut loaded = at_page_wait(&exec);
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut Menu)
+        .unwrap();
+    steps(&mut loaded, 40);
+    let replay = input(&mut loaded, Input::Voice);
+    assert!(
+        matches!(&replay[..], [Audio::Voice { name, .. }] if name == "v"),
+        "{replay:?}"
+    );
+}
+
 /// reader-8: a character's voice box off silences Select's replay (the `V` key's `0x41a`) and the menu's Voice button
 /// alike, as every voice takes its character's box.
 #[test]

@@ -785,6 +785,25 @@ fn every_open_but_the_first_scrolls_the_last_item_into_view_by_its_rect() {
     assert_eq!(view(&engine), Some(2..12), "a later open");
 }
 
+/// The page on show at a save keeps its voices for the entry filed after the load (engine-sweep: 411 labels' entries came
+/// back a voice short).
+#[test]
+fn the_page_shown_at_a_save_files_its_voice_after_the_load() {
+    let exec = exec(3);
+    let bytes = at_second_wait(&exec).save().unwrap().to_bytes().unwrap();
+    let mut loaded = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    loaded.run.mode = engine::Mode::Play;
+    loaded
+        .load(saves::Save::from_bytes(&bytes).unwrap(), &mut NoPictures)
+        .unwrap();
+    read_to_end(&mut loaded);
+    let voices: Vec<_> = entries(&loaded)
+        .into_iter()
+        .map(|entry| entry.voices)
+        .collect();
+    assert_eq!(voices, [["v"], ["v"], ["v"]]);
+}
+
 /// The PC's reopen after a quick load (backlog-10 f4232) is a later open too: 464, not 466.
 #[test]
 fn a_load_does_not_make_the_next_open_the_first_again() {

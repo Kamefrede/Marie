@@ -38,9 +38,15 @@ impl Backlog {
         });
     }
 
-    /// Gives back the log a save held.
-    pub(crate) fn restore(&mut self, entries: Vec<Entry>) {
+    /// The voices of the page on show, which its entry takes when it is filed.
+    pub(crate) fn page_voices(&self) -> &[String] {
+        &self.voices
+    }
+
+    /// Gives back the log a save held, and the voices of the page it shows.
+    pub(crate) fn restore(&mut self, entries: Vec<Entry>, voices: Vec<String>) {
         self.entries = entries.into();
+        self.voices = voices;
     }
 
     /// A label's start empties the log, as the PC's reset does (`0x61ea00` calls `0x652850`, which clears the ring).

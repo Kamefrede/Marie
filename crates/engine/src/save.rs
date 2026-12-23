@@ -369,6 +369,8 @@ impl Engine<'_> {
                 .map(|records| u32::try_from(records).unwrap_or(u32::MAX)),
             speaker: self.speaker.clone(),
             log: self.run.backlog.entries().cloned().collect(),
+            voices: self.run.backlog.page_voices().to_vec(),
+            voice: self.voice_slot.clone(),
             scene: self.standing.clone(),
         })
     }
@@ -414,7 +416,8 @@ impl Engine<'_> {
             .restore(&save.vm)
             .map_err(|error| error.to_string())?;
         fresh.run = std::mem::take(&mut self.run);
-        fresh.run.backlog.restore(save.log);
+        fresh.run.backlog.restore(save.log, save.voices);
+        fresh.voice_slot = save.voice;
         fresh.run_changes = fresh.run.changes.len();
         fresh.natives = self.natives.fresh();
         fresh.file_page = self.file_page;
