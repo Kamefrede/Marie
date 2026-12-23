@@ -572,7 +572,7 @@ impl<'a, F: Fn(&str) -> (&'static str, f32)> Walk<'_, 'a, F> {
             Kind::Scale(_)
             | Kind::Opacity(_)
             | Kind::Translate { .. }
-            | Kind::Audio(_)
+            | Kind::Audio { .. }
             | Kind::Custom { .. } => {}
             Kind::Scrollbar { .. } | Kind::Button { .. } => self.slot(node, at, opacity, clock),
         }

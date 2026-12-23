@@ -509,6 +509,16 @@ struct StorySvg {
     stands_at: Option<Micros>,
     /// Each image href with its picture in the unit square.
     pictures: BTreeMap<String, Layer>,
+    /// The `<a:audio>`s not yet played: each plays on the first frame whose clock, from `start`, passes its `begin`,
+    /// as the PC plays one on the tick whose clock steps past it (`0x633121`). That clock counts wall time from the
+    /// layer's first drawn frame (`0x62f3f0`; moving-5 s001: each new SVG's first update reads 0 s).
+    sounds: Vec<PictureSound>,
+}
+
+/// A story SVG's `<a:audio>`: its archive path and its `begin` in seconds.
+struct PictureSound {
+    path: String,
+    begin: f32,
 }
 
 /// A story layer: its picture as placed on the page, moved so page point `center` lies at `position`, scaled by
@@ -1656,7 +1666,7 @@ pub enum Audio {
     },
     /// The voice fades to silence over `ms`, then stops.
     VoiceStop { ms: u32 },
-    /// A story SVG's `<a:audio>` at archive path `path` plays once when the picture shows, on the effect channel
+    /// A story SVG's `<a:audio>` at archive path `path` plays once its picture's clock passes its `begin`, on the effect channel
     /// (**assumed**: the PC's channel for it is not read).
     Picture { path: String },
     /// A screen sound plays once over whatever plays, cutting nothing (research/system-screens.md, System sounds).
@@ -2864,6 +2874,30 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    fn play_picture_sounds(&mut self, time: Micros, sink: &mut impl Sink) {
+        let backs = self.back.iter_mut().filter_map(|back| match back {
+            Back::Svg(story) => Some(&mut **story),
+            Back::Flat(_) => None,
+        });
+        let mut due = Vec::new();
+        for svg in self
+            .stories
+            .values_mut()
+            .chain(backs)
+            .filter_map(|story| story.svg.as_mut())
+        {
+            let seconds = to_f32(time.saturating_sub(svg.start) / 1000) / 1000.0;
+            let (now, later) = std::mem::take(&mut svg.sounds)
+                .into_iter()
+                .partition(|sound| seconds > sound.begin);
+            svg.sounds = later;
+            due.extend(now);
+        }
+        for sound in due {
+            self.play(Audio::Picture { path: sound.path }, sink);
+        }
+    }
+
     /// Runs one frame and returns its draw list.
     ///
     /// # Errors
@@ -2881,10 +2915,10 @@ impl<'a> Engine<'a> {
         self.answer_yes_no(time, sink)?;
         self.close_menu(time, sink);
         self.touch_hold(time);
-        let resumed = self.end_dialog_sweep(time);
+        let mut resumed = self.end_dialog_sweep(time);
         self.turn_auto(time);
         self.skip_read(time, sink);
-        let mut resumed = resumed;
+        self.play_picture_sounds(time, sink);
         let mut lap = started;
         let mut look_ahead = false;
         for page in 1..=SKIP_HIGH_PAGES {
@@ -5236,13 +5270,7 @@ impl<'a> Engine<'a> {
     }
 
     /// Applies a `<layer>`; false while its picture is not resident.
-    fn layer(
-        &mut self,
-        command: &Command,
-        time: Micros,
-        pictures: &mut impl Pictures,
-        sink: &mut impl Sink,
-    ) -> bool {
+    fn layer(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
         let Command::Layer {
             parent,
             id,
@@ -5291,11 +5319,6 @@ impl<'a> Engine<'a> {
             }
             None => None,
         };
-        if let Some(Shown::Svg(_, sounds)) = &shown {
-            for path in sounds {
-                self.play(Audio::Picture { path: path.clone() }, sink);
-            }
-        }
         let key = (id.clone(), parent.clone());
         let born = self.next_layer_born();
         let made = || Story::at(center.unwrap_or([0.0, 0.0]), born);
@@ -5303,7 +5326,7 @@ impl<'a> Engine<'a> {
         if let Some(shown) = shown {
             let (base, svg) = match shown {
                 Shown::Flat(layer) => (Some(layer), None),
-                Shown::Svg(svg, _) => (None, Some(svg)),
+                Shown::Svg(svg) => (None, Some(svg)),
             };
             // A change ends the running one first, its new picture becoming the old at full alpha (`0x51ef80`). An
             // empty layer has no old picture, so the new fades in over what lies under it.
@@ -5428,7 +5451,15 @@ impl<'a> Engine<'a> {
             let src = src.to_owned();
             match self.cg_source(&src, blur, time, pictures) {
                 Ok(None) => return false,
-                Ok(Some((back, _))) => self.back = Some(back),
+                Ok(Some(mut back)) => {
+                    // The same picture again, blurred: its sounds played when it first showed.
+                    if let Back::Svg(story) = &mut back
+                        && let Some(svg) = story.svg.as_mut()
+                    {
+                        svg.sounds.clear();
+                    }
+                    self.back = Some(back);
+                }
                 Err(error) => self.run.missing.push((self.frame, error)),
             }
         }
@@ -5444,7 +5475,7 @@ impl<'a> Engine<'a> {
         blur: Option<f32>,
         time: Micros,
         pictures: &mut impl Pictures,
-    ) -> Result<Option<(Back, Vec<String>)>, String> {
+    ) -> Result<Option<Back>, String> {
         let name = cg_name(src, blur);
         match back_source(&name, time, pictures) {
             Err(error) if name != src => {
@@ -5647,13 +5678,7 @@ impl<'a> Engine<'a> {
     /// run 1: capture at frame 659, hide 666-670, sweep from 676). A movie's clock starts at `time`, before the hide:
     /// the PC loads the new layer first and plays it under the old screen's capture (movie-frame-7, `mv_11`). A movie
     /// changes as a `<cg>` with no mask, time or hide.
-    fn cg(
-        &mut self,
-        command: &Command,
-        time: Micros,
-        sink: &mut impl Sink,
-        pictures: &mut impl Pictures,
-    ) -> bool {
+    fn cg(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
         let (src, mask, ms, hide, shade) = match command {
             Command::Cg {
                 src,
@@ -5669,7 +5694,7 @@ impl<'a> Engine<'a> {
         let blur = self
             .cg_blur
             .filter(|_| matches!(command, Command::Cg { .. }));
-        let (mut back, sounds) = match self.cg_source(src, blur, time, pictures) {
+        let mut back = match self.cg_source(src, blur, time, pictures) {
             Ok(Some(found)) => found,
             Ok(None) => return false,
             Err(error) => {
@@ -5723,9 +5748,6 @@ impl<'a> Engine<'a> {
         }
         self.back = Some(back);
         self.cg_src = matches!(command, Command::Cg { .. }).then(|| src.clone());
-        for path in sounds {
-            self.play(Audio::Picture { path }, sink);
-        }
         self.charas.clear();
         self.exits.clear();
         if self.restoring > 0 {
@@ -6118,15 +6140,9 @@ impl<'a> Engine<'a> {
     }
 
     /// Shows movie `src` as the background, to play once; false while it loads.
-    fn movie(
-        &mut self,
-        command: &Command,
-        time: Micros,
-        sink: &mut impl Sink,
-        pictures: &mut impl Pictures,
-    ) -> bool {
+    fn movie(&mut self, command: &Command, time: Micros, pictures: &mut impl Pictures) -> bool {
         let missing = self.run.missing.len();
-        let applied = self.cg(command, time, sink, pictures);
+        let applied = self.cg(command, time, pictures);
         if applied
             && self.run.missing.len() == missing
             && let Some(back) = self.back.as_mut().and_then(Back::flat_mut)
@@ -6209,19 +6225,19 @@ impl<'a> Engine<'a> {
                 self.clear_page();
                 true
             }
-            Command::Layer { .. } => self.layer(&command, time, pictures, sink),
+            Command::Layer { .. } => self.layer(&command, time, pictures),
             Command::Effect { src } => self.effect(src, frame_time(self.frame)),
             Command::Char { .. } => self.chara(&command, time, pictures),
             Command::Cg { .. } => {
                 let changes = self.run.changes.len();
-                let applied = self.cg(&command, time, sink, pictures);
+                let applied = self.cg(&command, time, pictures);
                 if applied {
                     self.camera = Camera::default();
                 }
                 self.trace_sweep(changes, sink);
                 applied
             }
-            Command::Movie { .. } => self.movie(&command, time, sink, pictures),
+            Command::Movie { .. } => self.movie(&command, time, pictures),
             Command::Se { .. }
             | Command::SeStop { .. }
             | Command::Sound { .. }
@@ -6365,8 +6381,7 @@ impl<'a> Engine<'a> {
 /// A story layer's picture once resident.
 enum Shown {
     Flat(Layer),
-    /// The SVG and the archive paths of the sounds it plays when it shows.
-    Svg(StorySvg, Vec<String>),
+    Svg(StorySvg),
 }
 
 /// What a `<layer>`'s source shows: a story picture, or a character's picture in the characters' `filter`, which the
@@ -6427,15 +6442,13 @@ fn story_source(
     if loading {
         return Ok(None);
     }
-    Ok(Some(Shown::Svg(
-        StorySvg {
-            screen: parsed,
-            start: time,
-            stands_at: None,
-            pictures: resident,
-        },
+    Ok(Some(Shown::Svg(StorySvg {
+        screen: parsed,
+        start: time,
+        stands_at: None,
+        pictures: resident,
         sounds,
-    )))
+    })))
 }
 
 /// The `<cg>` picture's blur amount after filter string `text`, from `blur`: an unknown string leaves it.
@@ -6455,13 +6468,12 @@ fn cg_name(src: &str, blur: Option<f32>) -> String {
     }
 }
 
-/// `<cg>` picture `src` once it and every picture it names are resident, with the sounds a story SVG plays when it
-/// shows; a story SVG starts its clock at `time`.
+/// `<cg>` picture `src` once it and every picture it names are resident; a story SVG starts its clock at `time`.
 fn back_source(
     src: &str,
     time: Micros,
     pictures: &mut impl Pictures,
-) -> Result<Option<(Back, Vec<String>)>, String> {
+) -> Result<Option<Back>, String> {
     // The PC's black is the 800x600 page: 1280x960 display px at zoom 1, 3200x2400 at zoom 2.5 (moving-2, page
     // records of l-035, l-061), so a zoomed camera panned near the page's top still shows no edge of it.
     if src == "black" {
@@ -6478,16 +6490,16 @@ fn back_source(
             blend: gfx::Blend::Alpha,
             filter: None,
         };
-        return Ok(Some((Back::Flat(black), Vec::new())));
+        return Ok(Some(Back::Flat(black)));
     }
     let found = story_source(src, time, pictures)?.map(|shown| match shown {
-        Shown::Flat(layer) => (Back::Flat(layer), Vec::new()),
-        Shown::Svg(svg, sounds) => {
+        Shown::Flat(layer) => Back::Flat(layer),
+        Shown::Svg(svg) => {
             let story = Story {
                 svg: Some(svg),
                 ..Story::at([0.0, 0.0], 0)
             };
-            (Back::Svg(Box::new(story)), sounds)
+            Back::Svg(Box::new(story))
         }
     });
     Ok(found)
@@ -6495,10 +6507,10 @@ fn back_source(
 
 /// The archive path of every `<a:audio>` in `nodes`, below `dir`: a `.wav` href stands for the `.ogg` beside it
 /// (**assumed** from the archive, which holds only the `.ogg`).
-fn audio(nodes: &[screen::Node], dir: &str, paths: &mut Vec<String>) {
+fn audio(nodes: &[screen::Node], dir: &str, sounds: &mut Vec<PictureSound>) {
     for node in nodes {
         match &node.kind {
-            screen::Kind::Audio(href) => {
+            screen::Kind::Audio { href, begin } => {
                 let href = href.trim_start_matches("./");
                 let stem = href.strip_suffix(".wav").unwrap_or(href);
                 let ogg = if stem.len() == href.len() {
@@ -6506,9 +6518,12 @@ fn audio(nodes: &[screen::Node], dir: &str, paths: &mut Vec<String>) {
                 } else {
                     format!("{stem}.ogg")
                 };
-                paths.push(format!("{dir}/{ogg}"));
+                sounds.push(PictureSound {
+                    path: format!("{dir}/{ogg}"),
+                    begin: *begin,
+                });
             }
-            screen::Kind::Group { children, .. } => audio(children, dir, paths),
+            screen::Kind::Group { children, .. } => audio(children, dir, sounds),
             _ => {}
         }
     }

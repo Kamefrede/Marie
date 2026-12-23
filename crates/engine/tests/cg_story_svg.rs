@@ -1,7 +1,7 @@
 //! A `<cg>` whose picture is a story SVG draws as a `<layer>` of it does: the image the filled template names draws
 //! through `story_picture` every frame, its group opacity animating from the time the picture showed, through a masked
 //! change and a plain one, the `<cg>` filter and the camera. The lookahead requests its image before the change, its
-//! `<a:audio>` plays when it shows, and a save at the key wait after it restores it by name.
+//! `<a:audio>` plays a frame after it shows, once its clock passes `begin`, and a save at the key wait after it restores it by name.
 
 use engine::{Audio, Engine, Found, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -18,7 +18,7 @@ const SVG: &str = "<svg width='640px' height='360px'>
     <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;1' values='0;1' fill='freeze'/>
     <image x='0' y='0' width='640' height='360' xlink:href='./{$id}.png'/>
   </g>
-  <a:audio xlink:href='./{$id}.wav'/>
+  <a:audio xlink:href='./{$id}.wav' begin='0.02'/>
 </svg>";
 
 /// The story pictures it is asked for while a lookahead runs.
@@ -193,10 +193,16 @@ fn a_story_svg_cg_draws_each_frame_through_changes_the_filter_the_camera_and_a_l
     assert_eq!(engine.run.missing, []);
     assert_eq!(
         std::mem::take(&mut engine.audio),
+        [],
+        "the picture's clock reads 0 on its show frame, short of the sound's begin"
+    );
+    engine.step(&mut Quiet, &mut pictures).unwrap();
+    assert_eq!(
+        std::mem::take(&mut engine.audio),
         [Audio::Picture {
             path: "event/7.ogg".into()
         }],
-        "the picture's sound plays when it shows"
+        "the picture's sound plays on the first frame its clock passes begin"
     );
     let mut opacities = Vec::new();
     let (save, zoomed) = loop {

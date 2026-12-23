@@ -69,8 +69,8 @@ pub enum Kind {
     /// A translate `<animateTransform>` in a group: `x` and `y` over time, after the group's transform when `sum`
     /// (`additive='sum'`), in place of it otherwise.
     Translate { x: Animate, y: Animate, sum: bool },
-    /// `<a:audio>`: a sound the picture plays when it shows.
-    Audio(String),
+    /// `<a:audio>`: a sound the picture plays once its clock passes `begin` seconds (`0x633121`).
+    Audio { href: String, begin: f32 },
     /// An `<animateTransform type='scale' additive='sum'>` in a group: the group's scale over time, after its own
     /// transform. It draws nothing.
     Scale(Animate),
@@ -364,7 +364,10 @@ fn audio(body: &str) -> Result<Kind, String> {
     let href = attribute(body, "xlink:href")
         .or_else(|| attribute(body, "href"))
         .ok_or("an a:audio without href")?;
-    Ok(Kind::Audio(href.to_owned()))
+    Ok(Kind::Audio {
+        href: href.to_owned(),
+        begin: seconds(body, "begin")?,
+    })
 }
 
 /// An image or rect whose transform and opacity its wrapping group carries.

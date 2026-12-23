@@ -1,7 +1,7 @@
 //! A story layer whose picture is an animated SVG template: the `?query` fills the template, the image it names
 //! draws through `story_picture`, its group opacity animates from the time the layer showed, and a save at the key
 //! wait that follows restores the layer by name at the cell it showed at the save, standing there as on the PC
-//! (saves-6). Its `<a:audio>` plays when it shows.
+//! (saves-6). Its `<a:audio>` plays on the first frame whose clock passes its `begin` (`0x633121`).
 
 use engine::{Audio, Engine, Found, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -20,7 +20,7 @@ const SVG: &str = "<svg width='640px' height='360px'>
     <animate attributeName='opacity' begin='0' dur='1' keyTimes='0;1' values='0;1' fill='freeze'/>
     <image x='0' y='0' width='1280' height='720' xlink:href='./{$id}.png'/>
   </g>
-  <a:audio xlink:href='./{$id}.wav'/>
+  <a:audio xlink:href='./{$id}.wav' begin='0.05'/>
 </svg>";
 
 /// `dead3`'s frame: a full-page rect whose fill is empty.
@@ -170,12 +170,24 @@ fn a_story_svg_layer_animates_from_when_it_shows_and_stands_after_a_load() {
     let first = engine.step(&mut log, &mut Fixed).unwrap();
     assert_eq!(engine.run.missing, []);
     assert_eq!(story_opacity(&first), 0.0);
+    let mut heard = Vec::new();
+    for _ in 0..3 {
+        heard.push(std::mem::take(&mut engine.audio));
+        engine.step(&mut log, &mut Fixed).unwrap();
+    }
+    heard.push(std::mem::take(&mut engine.audio));
     assert_eq!(
-        std::mem::take(&mut engine.audio),
-        [Audio::Picture {
-            path: "event/7.ogg".into()
-        }],
-        "the sound plays when the picture shows, its .wav href standing for the .ogg"
+        heard,
+        [
+            Vec::new(),
+            Vec::new(),
+            vec![Audio::Picture {
+                path: "event/7.ogg".into()
+            }],
+            Vec::new()
+        ],
+        "the sound waits for the frame whose clock passes its 0.05 s begin (show + 66.7 ms), its .wav href standing \
+         for the .ogg"
     );
     let mut opacities = Vec::new();
     let save = loop {
