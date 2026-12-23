@@ -260,27 +260,42 @@ impl<R: Read + Seek> Movie<R> {
     }
 }
 
-/// BT.601 limited range, as ffmpeg reads a VP8 stream that names no colour space; each chroma sample covers 2x2 pixels.
+/// The PC's `data/shader/yuv.fx` on each pixel; each chroma sample covers 2x2 pixels.
 fn to_rgba(picture: &vp8_decoder::Picture<'_>, rgba: &mut Vec<u8>) {
     let [width, height] = [picture.width, picture.height].map(|value| value as usize);
     rgba.clear();
     rgba.reserve(width * height * 4);
     for row in 0..height {
         for column in 0..width {
-            let luma = 298 * (i32::from(picture.y[row * picture.y_stride + column]) - 16);
             let chroma = row / 2 * picture.uv_stride + column / 2;
-            let cb = i32::from(picture.u[chroma]) - 128;
-            let cr = i32::from(picture.v[chroma]) - 128;
-            let channel =
-                |value: i32| u8::try_from(((value + 128) >> 8).clamp(0, 255)).unwrap_or(u8::MAX);
-            rgba.extend_from_slice(&[
-                channel(luma + 409 * cr),
-                channel(luma - 100 * cb - 208 * cr),
-                channel(luma + 516 * cb),
-                255,
-            ]);
+            let [red, green, blue] = yuv_to_rgb(
+                picture.y[row * picture.y_stride + column],
+                picture.u[chroma],
+                picture.v[chroma],
+            );
+            rgba.extend_from_slice(&[red, green, blue, 255]);
         }
     }
+}
+
+/// `yuv.fx`'s matrix: BT.709 coefficients on the samples as stored, with no 16-235 range expansion, chroma centred
+/// at 0.5 (127.5 of 255). Fixed point in 1/65,536 of a level, with chroma doubled so 127.5 stays whole; the render
+/// target rounds to the nearest level.
+fn yuv_to_rgb(y: u8, u: u8, v: u8) -> [u8; 3] {
+    const RED_V: i32 = 51_603; // 1.57481 * 32,768
+    const GREEN_U: i32 = -6_138; // -0.18732 * 32,768
+    const GREEN_V: i32 = -15_340; // -0.46813 * 32,768
+    const BLUE_U: i32 = 60_804; // 1.8556 * 32,768
+    let luma = i32::from(y) << 16;
+    let cb = 2 * i32::from(u) - 255;
+    let cr = 2 * i32::from(v) - 255;
+    let channel =
+        |value: i32| u8::try_from(((value + 32_768) >> 16).clamp(0, 255)).unwrap_or(u8::MAX);
+    [
+        channel(luma + RED_V * cr),
+        channel(luma + GREEN_U * cb + GREEN_V * cr),
+        channel(luma + BLUE_U * cb),
+    ]
 }
 
 /// A [`Movie`] decoded on its own thread, one draw ahead of the frame thread, which only uploads.
@@ -387,7 +402,7 @@ mod tests {
     use matroska_demuxer::{Frame, MatroskaFile, TrackType};
     use res::Source as _;
 
-    use super::{EntryReader, Movie, TAIL_US, to_rgba};
+    use super::{EntryReader, Movie, TAIL_US, to_rgba, yuv_to_rgb};
 
     /// Counts the bytes the demuxer reads.
     #[derive(Clone)]
@@ -439,6 +454,29 @@ mod tests {
             }
         }
         (count, rgba)
+    }
+
+    /// Every Y, U and V level converts as `yuv.fx`'s float shader does, rounded to the nearest level.
+    #[test]
+    fn yuv_matches_the_pc_shader() {
+        let mut worst = 0.0f64;
+        for y in (0..=255u8).step_by(3) {
+            for u in 0..=255u8 {
+                for v in (0..=255u8).step_by(5) {
+                    let [yf, uf, vf] = [y, u, v].map(|level| f64::from(level) / 255.0);
+                    let shader = [
+                        1.57481f64.mul_add(vf - 0.5, yf),
+                        (-0.18732f64).mul_add(uf - 0.5, (-0.46813f64).mul_add(vf - 0.5, yf)),
+                        1.8556f64.mul_add(uf - 0.5, yf),
+                    ];
+                    for (ours, exact) in yuv_to_rgb(y, u, v).into_iter().zip(shader) {
+                        worst =
+                            worst.max((f64::from(ours) - (exact * 255.0).clamp(0.0, 255.0)).abs());
+                    }
+                }
+            }
+        }
+        assert!(worst <= 0.5 + 1e-3, "worst {worst}");
     }
 
     /// The bytes of every packet [`Movie::open`] demuxes for the length: those in the last [`TAIL_US`] of the

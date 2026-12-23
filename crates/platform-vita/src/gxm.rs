@@ -992,7 +992,8 @@ fn swizzled_texture(
 
 /// Sets `filter` both ways and clamped edges on an initialised texture.
 /// A texture over decoder frame `frame`, sampled through the hardware's YUV-to-RGB conversion (`YVU420P2_CSC1`)
-/// with bilinear filtering, at the frame's padded size: the chroma plane follows the padded luma plane.
+/// with bilinear filtering, at the frame's padded size: the chroma plane follows the padded luma plane. CSC1 is BT.709
+/// video range, the PC's matrix once the installer's encode (`H264_ARGS`) has mapped the levels into video range.
 fn movie_texture(frame: &VideoFrame) -> Result<SceGxmTexture, Error> {
     // SAFETY: SceGxmTexture is plain words; sceGxmTextureInitLinear fills it before use.
     let mut texture: SceGxmTexture = unsafe { core::mem::zeroed() };

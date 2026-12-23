@@ -23,8 +23,12 @@ pub const SWS_FLAGS: &str = "bilinear+accurate_rnd+full_chroma_int+full_chroma_i
 /// AAC and MP3 bitrate per channel, in kbit/s.
 const KBPS_PER_CHANNEL: u32 = 96;
 /// H.264 High 3.1 at the source's size, 30 fps CFR, AAC-LC stereo: the encode `research/vita-port-lessons.md`
-/// "Movies" records. 800x600 needs level 3.1.
-pub const H264_ARGS: [&str; 22] = [
+/// "Movies" records. 800x600 needs level 3.1. The filter maps each level into 16-235 and chroma 16-240 about 127.5:
+/// the PC's `data/shader/yuv.fx` reads the `WebM`'s levels as full range with chroma centred at 127.5, and the Vita's
+/// `YVU420P2_CSC1` expands BT.709 video range, so CSC1 of the mapped levels is the PC's picture.
+pub const H264_ARGS: [&str; 24] = [
+    "-vf",
+    "lutyuv=y=round(16+val*219/255):u=round(128+(val-127.5)*224/255):v=round(128+(val-127.5)*224/255)",
     "-c:v",
     "libx264",
     "-preset",
