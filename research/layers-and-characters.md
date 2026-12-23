@@ -155,5 +155,15 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     skip's page pace. Neither clock above gives both: the animator at x2 needs 150 ms for the first, the tween's skip
     end gives 0 ms for the second. Unread: what the tween's target is, which value the camera draws, and whether
     `0x5096f0` held on l-061's frames 2465-2481 (the proxy's `watch` event logs its inputs).
+  - moving-3. The trace's `ms` field is the recorder's scaled `timeGetTime` (`recorder/proxy/src/clock.rs`), not
+    `0x7e56fc`, so its x1 rate against the wall says nothing about skip. The camera's view `0x656ca0` reads its
+    animators at `0x7e56fc` (`0x657430` passes `0x657330`'s value). `r_3_3_u`'s `8cd230` widths against wall ms
+    from the tag: progress 0.24 at 596, 0.45 at 1,080, 0.86 at 2,073, 0.98 at 2,386, 1 at 2,794: a linear 5 s zoom
+    on a x2 clock, not easeOutExpo on x1. `ka_13_13_l`: the zoom's tags log at 95,760 ms of wall time, frame 3160
+    starts at 95,776, frame 3161 at 95,787, and the page record shows zoom 1 at 95,900. So guess (a), one frame of
+    150 ms or more, is refuted. A linear 300 ms zoom on a x2 clock gives about zoom 4.7 on that record. The handler
+    `0x657860` calls no skip check (`0x624210`, `0x655dd0`, `0x655960`, `0x65e150`, `0x656af0`, `0x656aa0`,
+    `0x6630f0`). The script tween's `end` is `time` x 1000 x 1000 (300 ms gives 300,000), so outside skip it runs
+    1,000 times the tag's length. Open: what the script tween's target writes into the camera.
 - A bare `<layer time>` is seconds on the PC (trace of `re_10_10_l`, frame 967: `time='60'` moves the layer on a
   straight line at 0.2959 of its path after 18.32 s, a 60 s tween). These animators never reach `tween_build`.
