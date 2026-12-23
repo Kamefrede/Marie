@@ -515,12 +515,11 @@ fn page_picture(device: *mut c_void, data: *const u8, stride: u32, count: u32) {
             })
         })
         .collect();
-    let alpha = if fvf & FVF_DIFFUSE == 0 {
-        u8::MAX
+    let colour = if fvf & FVF_DIFFUSE == 0 {
+        u32::MAX
     } else {
         // SAFETY: as above; the diffuse colour follows the position, normal and point size.
-        let colour = unsafe { data.add(diffuse).cast::<u32>().read_unaligned() };
-        colour.to_be_bytes()[0]
+        unsafe { data.add(diffuse).cast::<u32>().read_unaligned() }
     };
     let factor = render_state(device, D3DRS_TEXTUREFACTOR).to_be_bytes()[0];
     // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
@@ -530,7 +529,7 @@ fn page_picture(device: *mut c_void, data: *const u8, stride: u32, count: u32) {
         render_state(device, BLEND_STATES[1]),
         render_state(device, BLEND_STATES[2]),
     ];
-    page::picture(texture, &corners, &matrices, [alpha, factor], blend);
+    page::picture(texture, &corners, &matrices, colour, factor, blend);
 }
 
 /// Logs one draw call `kind` with its call site and the device state it draws with.

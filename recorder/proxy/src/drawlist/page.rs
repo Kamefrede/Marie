@@ -24,7 +24,7 @@ const FNV_PRIME: u64 = 0x0100_0000_01b3;
 /// One picture quad as the page keeps it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Picture {
-    /// The picture file's hash; 0 for a texture no loader named (capture, blank).
+    /// The picture file's hash, a colour's for no texture; 0 for a texture no loader named (capture, blank).
     pub file: u64,
     /// Left, top, right, bottom in 1/256 px.
     pub rect: [i64; 4],
@@ -176,14 +176,19 @@ pub fn named(texture: usize, name: &str) {
     with_state(|state| state.names.insert(texture, name_hash(name)));
 }
 
-/// A picture quad: `corners` are its untransformed `XYZ` vertices.
+/// A picture quad: `corners` are its untransformed `XYZ` vertices, `colour` its first vertex's ARGB diffuse (white
+/// without one) and `factor` `D3DRS_TEXTUREFACTOR`'s alpha. A quad with no texture is a colour: its file is the hash of
+/// `colour:rrggbb`, as our engine names its fill quads (pages-5: every file-0 quad of the route's pages was an untextured
+/// black `Sprite3D`).
 pub fn picture(
     texture: usize,
     corners: &[[f32; 3]],
     matrices: &[[f32; 16]; 3],
-    [alpha, factor]: [u8; 2],
+    colour: u32,
+    factor: u8,
     blend: [u32; 2],
 ) {
+    let [alpha, ..] = colour.to_be_bytes();
     let mut rect = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
     for &[x, y, z] in corners {
         let (x, y) = project(matrices, x, y, z);
@@ -195,7 +200,11 @@ pub fn picture(
         ];
     }
     with_state(|state| {
-        let file = state.names.get(&texture).copied().unwrap_or(0);
+        let file = if texture == 0 {
+            name_hash(&format!("colour:{:06x}", colour & 0x00ff_ffff))
+        } else {
+            state.names.get(&texture).copied().unwrap_or(0)
+        };
         state.frame.pictures.push(Picture {
             file,
             rect,

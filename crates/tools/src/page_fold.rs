@@ -86,7 +86,11 @@ fn record(page: &PageQuads) -> String {
         .pictures
         .iter()
         .map(|picture| {
-            let file = picture.texture.split_once(':').map_or("", |(_, path)| path);
+            let file = picture
+                .texture
+                .strip_prefix("dzi:")
+                .or_else(|| picture.texture.strip_prefix("png:"))
+                .unwrap_or(&picture.texture);
             let [left, top, right, bottom] = picture.dest.map(|edge| {
                 #[allow(clippy::cast_possible_truncation, reason = "screen pixels times 256")]
                 let snapped = (edge * SUBPIXEL).round() as i64;
@@ -150,7 +154,8 @@ mod tests {
     }
 
     /// Two calls on one frame: both records carry its picture and its glyph, the glyph's fill moved back one unit and
-    /// its edge copy folded away, keyed as the desktop keyed them, and count the crossfade's slot quad they leave out.
+    /// its edge copy folded away, keyed as the desktop keyed them, name the fill by its colour as the recorder names an untextured quad, and count
+    /// the crossfade's slot quad they leave out.
     #[test]
     fn each_page_key_gets_its_frame_folded() {
         let quad = |order: u32, texture: &str, dest: [f64; 4]| {
@@ -175,7 +180,8 @@ mod tests {
             quad(1, "glyph:65", [100.0, 200.0, 120.0, 230.0]),
             quad(2, "glyph:65", [101.0, 201.0, 121.0, 231.0]),
             quad(3, "capture:3", [500.0, 0.0, 900.0, 720.0]),
-            "{\"ev\":\"dl_frame\",\"frame\":5,\"ms\":166.666,\"quads\":4,\"passes\":1}".to_owned(),
+            quad(4, "fill", [0.0, 0.0, 1280.0, 720.0]),
+            "{\"ev\":\"dl_frame\",\"frame\":5,\"ms\":166.666,\"quads\":5,\"passes\":1}".to_owned(),
         ]
         .join("\n");
         let mut out = Vec::new();
@@ -201,6 +207,10 @@ mod tests {
                     5,
                     6
                 ])
+            );
+            assert_eq!(
+                record["pictures"][1][0],
+                format!("{:016x}", picture_hash("colour:ffffff"))
             );
             assert_eq!(record["glyphs"], 1);
             assert_eq!(record["glyph_box"], serde_json::json!([100, 200, 120, 230]));

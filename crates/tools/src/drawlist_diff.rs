@@ -1621,13 +1621,13 @@ fn crossfade_slot(name: &str) -> bool {
 pub struct PageQuads {
     pub pictures: Vec<PagePicture>,
     pub glyphs: Vec<[f64; 4]>,
-    /// The display quads of every other kind, by kind: a page record holds no fill, crossfade or capture quad.
+    /// The display quads of every other kind, by kind: a page record holds no clear, crossfade or capture quad.
     pub left_out: BTreeMap<&'static str, usize>,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct PagePicture {
-    /// The texture name up to its DZI level: `dzi:<file>` or `png:<file>`.
+    /// The texture name up to its DZI level, `dzi:<file>` or `png:<file>`, or a fill's `colour:rrggbb`.
     pub texture: String,
     pub dest: [f64; 4],
     /// ARGB; white where the quad carries no colour.
@@ -1655,6 +1655,16 @@ pub fn page_quads(events: Vec<Value>) -> PageQuads {
                     texture: texture.to_owned(),
                     dest,
                     fill: quad.fill.unwrap_or(u32::MAX),
+                    blend: quad.blend.unwrap_or_default(),
+                });
+            }
+            // The PC draws a colour as a quad with no texture, which its record names `colour:rrggbb`.
+            Kind::Fill => {
+                let fill = quad.fill.unwrap_or(u32::MAX);
+                page.pictures.push(PagePicture {
+                    texture: format!("colour:{:06x}", fill & 0x00ff_ffff),
+                    dest,
+                    fill,
                     blend: quad.blend.unwrap_or_default(),
                 });
             }
