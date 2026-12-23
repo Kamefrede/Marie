@@ -4857,7 +4857,7 @@ impl<'a> Engine<'a> {
             self.exits.clear();
             self.stories.values_mut().for_each(Story::end_tweens);
             // The PC's page records under skip hold the stage at rest 1 to 3 of its passes into a 0.2 s shake
-            // (pages-9, `ka_13_13_l` 31231.0 to 31249.0). A looping shake under skip is unmeasured.
+            // (pages-9, `ka_13_13_l` 31231.0 to 31249.0). A looping one stays, at rest (`shake_moved`).
             self.shake.take_if(|shake| !shake.looping);
         }
         for chara in &mut self.charas {
@@ -5598,6 +5598,11 @@ impl<'a> Engine<'a> {
         let Some(shake) = self.shake else {
             return [0.0; 2];
         };
+        // The PC's tween update `0x642150` sets each tween's now to its end while the skip check `0x5096f0` holds, so
+        // a looping shake's every pass ends on its first step and the stage stays at rest (moving-5).
+        if self.skip.on {
+            return [0.0; 2];
+        }
         let elapsed = time.saturating_sub(shake.start);
         if !shake.looping && elapsed >= shake.duration {
             return [0.0; 2];

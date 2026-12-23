@@ -208,5 +208,10 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     18,834 against 18,832. The hold and the lead stayed 0. Each SVG's seconds are that clock less one fixed start.
     So skip's x2 and a skipped wait's jump never reach an SVG. Ours plays it on frame time, the same rule; the
     white and red keys differ by when each side's page samples it (ours' skip pages are slower), not by the clock.
+- A `<shake>` under skip holds the stage at rest, a looping one too (moving-5). Its tweens (`0x5605c0`: `time`,
+  `delay`, `transition`) run on the tween update: the frame loop's `0x642440` -> `0x641630` sets the time
+  `[0x88f384]` = `timeGetTime()` less the update's start, and `0x642150` sets each tween's now to its end while the
+  skip check `0x5096f0` holds. Hook `tweener` (PC run `s005b`, l-005, `ka_13_13_l` 31229-31251): 47 steps under
+  skip, the time 28 ms at most, where a pass is 200 ms. So skip's x2 and a skipped wait never matter to a shake.
 - A bare `<layer time>` is seconds on the PC (trace of `re_10_10_l`, frame 967: `time='60'` moves the layer on a
   straight line at 0.2959 of its path after 18.32 s, a 60 s tween). These animators never reach `tween_build`.

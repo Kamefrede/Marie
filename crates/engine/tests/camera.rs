@@ -394,6 +394,40 @@ fn skip_shows_no_shake() {
     assert!(furthest(true) < 0.01, "skipped, it does not");
 }
 
+/// Under skip a looping shake holds the stage at rest too, and runs on once the skip ends: the PC's tween update
+/// `0x642150` sets each tween's now to its end while the skip check `0x5096f0` holds, so each pass `shakeloop`
+/// adds ends on its first step (moving-5 hook `tweener`: under skip its time stayed 0 to 8 ms a run).
+#[test]
+fn a_skipped_looping_shake_holds_the_stage_at_rest() {
+    let exec = exec(&[
+        "<cg src='p' time='0'>",
+        "<shake src='shakeloop?amp=20&time=0.5'>",
+    ]);
+    let point = display([200.0, 150.0]);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    let furthest = |engine: &mut Engine<'_>, skip: bool| {
+        engine.skip.on = skip;
+        let mut furthest = 0.0f32;
+        for _ in 0..12 {
+            engine.step(&mut Quiet, &mut Fixed).unwrap();
+            let time = frame_time(engine.frame);
+            if !engine.scene_at(time, time, time).layers.is_empty() {
+                furthest = furthest.max((shown(engine, time, point)[1] - point[1]).abs());
+            }
+        }
+        furthest
+    };
+
+    assert!(
+        furthest(&mut engine, true) < 0.01,
+        "skipped, the loop holds the stage still"
+    );
+    assert!(
+        furthest(&mut engine, false) > 1.0,
+        "after the skip, the loop moves the stage"
+    );
+}
+
 /// The frames from the one a `<layercamera zoom='1' time='{ms}ms'>` after a jump to zoom 5 first shows to the first
 /// at zoom 1, with the zoom that first frame shows, played or skipped at `SkipSpeedHigh` `high`.
 fn zoom_frames(ms: u32, skip: bool, high: &str) -> (u64, f32) {
