@@ -967,10 +967,11 @@ fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
     assert_eq!(auto_slots(&store), [1], "no second auto save");
 }
 
-/// A pick made before the auto save is due drops it: nothing is saved past the choice, and nothing fails. What the PC
-/// does with so fast a pick is unmeasured.
+/// A pick made before the auto save is due still takes it, and the save holds the choice open, as the PC's does
+/// (leftovers-7 run g2: Return 264 ms after message 117, the pick resumed the script, the file came ~330 ms on, and its
+/// boot showed the options again; run b the same with Return at 358 ms).
 #[test]
-fn a_pick_before_the_auto_save_is_due_drops_it() {
+fn a_pick_before_the_auto_save_is_due_saves_the_choice_open() {
     let exec = exec();
     let mut store = saves::slot::Memory::default();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
@@ -978,12 +979,20 @@ fn a_pick_before_the_auto_save_is_due_drops_it() {
     play_to_choice(&mut engine, &mut store, 3);
     engine.answer(PICK, &mut Log::default()).unwrap();
     for _ in 0..40 {
-        // The platform's capture.
-        engine.wants_thumbnail = false;
+        if std::mem::take(&mut engine.wants_thumbnail) {
+            store.frame = Some(saves::slot::Thumbnail(vec![
+                7;
+                usize::from(
+                    saves::slot::THUMB_WIDTH
+                ) * usize::from(
+                    saves::slot::THUMB_HEIGHT
+                ) * 4
+            ]));
+        }
         engine.file_io(&mut store, &mut Fixed).unwrap();
         engine.step(&mut Log::default(), &mut Fixed).unwrap();
     }
-    assert_eq!(auto_slots(&store), Vec::<u32>::new());
+    assert!(engine.choice().is_none(), "the pick resumed the script");
     assert!(
         !engine
             .run
@@ -993,6 +1002,16 @@ fn a_pick_before_the_auto_save_is_due_drops_it() {
         "{:?}",
         engine.run.missing
     );
+    assert_eq!(auto_slots(&store), [1], "the auto save is taken");
+
+    let slot = saves::slot::Slot {
+        kind: saves::slot::Kind::Auto,
+        number: 1,
+    };
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded.load_slot(&store, slot, &mut Fixed).unwrap();
+    loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    assert!(loaded.choice().is_some(), "the save holds the choice open");
 }
 
 #[test]

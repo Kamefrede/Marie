@@ -300,7 +300,17 @@ impl Engine<'_> {
         slot: Slot,
         comment: String,
     ) -> Result<(), String> {
-        let save = self.save()?;
+        self.store_save(store, slot, comment, &self.save()?)
+    }
+
+    /// Writes `save` to `slot` of `store` with `comment`, as [`Engine::save_slot`] does with the engine as it stands.
+    pub(crate) fn store_save(
+        &self,
+        store: &mut impl Store,
+        slot: Slot,
+        comment: String,
+        save: &Save,
+    ) -> Result<(), String> {
         let label = self
             .exec
             .labels
@@ -314,7 +324,7 @@ impl Engine<'_> {
             label,
             thumbnail: store.thumbnail()?,
         };
-        slot::store(store, slot, &head, &save)
+        slot::store(store, slot, &head, save)
     }
 
     /// Continues from `slot` of `store` as [`Engine::load`] does.

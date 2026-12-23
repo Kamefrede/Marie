@@ -1056,6 +1056,10 @@ pub struct Engine<'a> {
     /// The page's voice, the PC's backlog voice slot (`0x890a68`): the last voice started, kept until `_ms_clear`
     /// files the entry. The menu's Voice button replays it.
     voice_slot: Option<String>,
+    /// The open choice as a pick made before its auto save was due left it: the PC's auto save still holds the choice
+    /// open after such a pick (leftovers-7 run g2: Return 264 ms after message 117, the file ~330 ms on, its boot shows
+    /// the options again).
+    auto_held: Option<saves::Save>,
     /// Pages cleared since the platform last took them, each with the alignment and the boxes it showed with.
     pub pages: Vec<(Vec<u32>, scene::text::Align, scene::text::Boxes)>,
     /// The messages the last lookahead ran past, every branch's in order, so the platform can prepare their text.
@@ -1694,6 +1698,7 @@ impl<'a> Engine<'a> {
             reveal_speed: scene::text::MESSAGE_SPEEDS[scene::text::DEFAULT_MESSAGE_SPEED],
             speaker: None,
             voice_slot: None,
+            auto_held: None,
             pages: Vec::new(),
             ahead: Vec::new(),
             audio: Vec::new(),
@@ -1886,6 +1891,9 @@ impl<'a> Engine<'a> {
             .into_iter()
             .map(str::to_owned)
             .collect();
+        if matches!(self.quick, Some(Quick::Auto { .. })) {
+            self.auto_held = self.save().ok();
+        }
         let value = self.natives.answer(picked, sink)?;
         if let Some(index) = index {
             self.choice_screen.answer(texts, index, self.frame);
@@ -3379,9 +3387,9 @@ impl<'a> Engine<'a> {
     }
 
     /// The choice's auto save from when its thumbnail is due: asks for the frame, waits for the platform to capture
-    /// it, then saves. A pick made before then drops it: the choice it would save is gone.
+    /// it, then saves the choice open, even past a pick made before then ([`Engine::answer`] holds it).
     fn auto_io(&mut self, store: &mut impl saves::slot::Store, due: Micros, asked: bool) {
-        if self.choice().is_none() {
+        if self.choice().is_none() && self.auto_held.is_none() {
             return;
         }
         // The display holds the frame the last step drew, one before `self.frame`.
@@ -3429,13 +3437,17 @@ impl<'a> Engine<'a> {
     /// Saves into the auto slot after the newest one, the six in a ring, as the PC's `0x627bc0` picks it (files-9),
     /// with no notice.
     fn auto_save(&mut self, store: &mut impl saves::slot::Store) {
+        let held = self.auto_held.take();
         let saved = saves::slot::newest(store, saves::slot::Kind::Auto).and_then(|newest| {
             let number = newest.map_or(1, |slot| slot.number % file_screen::PER_PAGE + 1);
             let slot = saves::slot::Slot {
                 kind: saves::slot::Kind::Auto,
                 number,
             };
-            self.save_slot(store, slot, String::new())?;
+            match held {
+                Some(save) => self.store_save(store, slot, String::new(), &save)?,
+                None => self.save_slot(store, slot, String::new())?,
+            }
             self.store_system(store)
         });
         if let Err(error) = saved {
