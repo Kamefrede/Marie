@@ -217,7 +217,10 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
 - `re_10_re_10f` 23363 (moving-6, PC run `a080` with `MARIE_RECORDER_ANIMATORS`, skip off on 1,152 of 1,156 reads):
   the bars `bk1`, `bk2` are `<layer src='black'>` with 2 s position tweens (`0,-400` -> `0,-452`). The PC's page shows
   each bar 800x600 page units at the same rect as game-1's skipped page, so it is not a tween's clock. Ours draws them
-  800x453.3 with the same centres. Open: where ours' `black` picture takes that size.
+  800x453.3 with the same centres. Cause: `black` is `data/picture/event/black.svg`, an 800x600 `<svg m:expand>`
+  holding one 800x600 `<rect>`. `format::svg::picture` returns only the rect's colour (`Picture::Fill`), and both
+  platforms make it `Content::fill`, the whole 960x544 display. The PC draws the rect's 800x600 page units. Not fixed
+  yet: the fill needs the rect's size, and where a story layer anchors it (the PC's top edge is the layer's y).
 - The window pictures `72b257` and `aac1f3` (moving-6): the PC draws them with vertex alpha 255 and
   `D3DRS_TEXTUREFACTOR` alpha 178, ours with vertex alpha 178 and factor 255. Shown, both are 178 on every paired page
   of `l-052`, `l-067` and `l-080` (1,871). moving-4's and moving-5's `cmp.py` compared the vertex alpha alone: the
