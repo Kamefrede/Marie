@@ -3823,9 +3823,11 @@ impl<'a> Engine<'a> {
             return Ok(());
         };
         match file.picked {
-            Some((file_screen::Command::Save(slot), _)) if ask_comment => {
+            // The PC builds the comment box's tween on the pick's frame clock: after the overwrite's Yes, on the
+            // frame the slots got the focus back, so the cursor eases from 1 (leftovers-20 i2, both tweens at 510).
+            Some((file_screen::Command::Save(slot), picked)) if ask_comment => {
                 file.picked = None;
-                file.leave(time);
+                file.leave(picked);
                 self.ask_comment(store, slot);
             }
             Some((file_screen::Command::Save(_), _)) if thumbnail_due => {}

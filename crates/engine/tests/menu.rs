@@ -564,7 +564,17 @@ fn the_comment_box_saves_its_text_and_escape_keeps_the_slots_own() {
     input(&mut engine, Input::Confirm);
     step(&mut engine, &mut store, &mut pictures, 16);
     input(&mut engine, Input::Confirm);
-    step(&mut engine, &mut store, &mut pictures, 17);
+    // Under the overwrite box the cursor eases to 1. The PC builds the slots' pulse and the comment box's ease on one
+    // frame clock after Yes, so the cursor never falls between the boxes (leftovers-20 i2, both tweens at 510).
+    let mut last = 0.0;
+    for _ in 0..17 {
+        step(&mut engine, &mut store, &mut pictures, 1);
+        let time = engine::frame_time(engine.frame);
+        let (file, _) = engine.file.as_ref().expect("the save screen");
+        let pulse = file.pulse(time);
+        assert!(pulse >= last, "{pulse} after {last} at {time}");
+        last = pulse;
+    }
     assert!(
         engine.yes_no.is_some(),
         "the overwrite's Yes opens the comment box"
