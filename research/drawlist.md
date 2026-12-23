@@ -152,7 +152,10 @@ One JSON object per line. Both sides write the same fields; the recorder's trace
   pictures (world 0.8 on a 1024x576 view) land on their raw vertices.
 - `dl_draw` also carries `window` (pointer) and `class` (null outside any window callback). A `clear` adds `rects`
   (the count), `rect` (`[[x1,y1,x2,y2],...]`, or null for the whole viewport), `flags`, `color` (ARGB word), `z`,
-  `stencil`.
+  `stencil`. A `stretch` adds `src` and `dst` and `filter`.
+- `dl_draw` also carries `rt`, render target 0 at the draw (main-7): `surf` (surface pointer), `tex` (the texture it
+  is a level of, 0 for the back buffer or a plain surface), `w`, `h`, `format` (D3DFORMAT). `stretch`'s `src` and `dst`
+  are the same objects; traces before main-7 carry them as bare surface pointers.
 - `dl_window`: `frame`, `window`, `class`, `group` (`[window+0x2c]`), `matrix` (16 floats), `alpha`; `Sprite3D` adds
   `node`, `picture`, `color`, `rect`, `mask`. Logged when any of these change for that window.
 - `dl_texture`: `frame`, `tex`, `w`, `h`, `levels`, `usage`, `format`, `pool`, `hr`, `ret`, `stack`.

@@ -33,7 +33,15 @@ pub use texture::enable as enable_texture_names;
 const CREATE_TEXTURE_SLOT: usize = 23;
 const CLEAR_SLOT: usize = 43;
 const STRETCH_RECT_SLOT: usize = 34;
+const GET_RENDER_TARGET_SLOT: usize = 38;
 const GET_TRANSFORM_SLOT: usize = 45;
+/// `IDirect3DSurface9` vtable slots: `GetContainer`, `GetDesc`.
+const SURFACE_GET_CONTAINER_SLOT: usize = 11;
+const SURFACE_GET_DESC_SLOT: usize = 12;
+/// `IID_IDirect3DTexture9`, {85C31227-3DE5-4f00-9B3A-F11AC38C18B5}, as its sixteen bytes.
+static IID_TEXTURE: [u8; 16] = [
+    0x27, 0x12, 0xc3, 0x85, 0xe5, 0x3d, 0x00, 0x4f, 0x9b, 0x3a, 0xf1, 0x1a, 0xc3, 0x8c, 0x18, 0xb5,
+];
 const GET_RENDER_STATE_SLOT: usize = 58;
 const GET_TEXTURE_SLOT: usize = 64;
 const GET_TEXTURE_STAGE_STATE_SLOT: usize = 66;
@@ -105,6 +113,10 @@ type StretchRect = extern "system" fn(
     *const c_void,
     u32,
 ) -> i32;
+type GetRenderTarget = extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+type GetContainer = extern "system" fn(*mut c_void, *const [u8; 16], *mut *mut c_void) -> i32;
+/// `D3DSURFACE_DESC`: format, type, usage, pool, multisample type and quality, width, height.
+type GetDesc = extern "system" fn(*mut c_void, *mut [u32; 8]) -> i32;
 type GetRenderState = extern "system" fn(*mut c_void, u32, *mut u32) -> i32;
 type GetTransform = extern "system" fn(*mut c_void, u32, *mut [f32; 16]) -> i32;
 type GetTextureStageState = extern "system" fn(*mut c_void, u32, u32, *mut u32) -> i32;
@@ -326,6 +338,40 @@ fn interface_address(get: impl FnOnce(*mut *mut c_void) -> i32) -> usize {
     object.expose_provenance()
 }
 
+/// A surface as a JSON object: its address, the texture it is a level of (0 for none) and its size.
+fn surface(surface: *mut c_void) -> String {
+    let address = surface.expose_provenance();
+    if surface.is_null() {
+        return "null".to_owned();
+    }
+    // SAFETY: a live `IDirect3DSurface9`; slot 11 is `GetContainer(this, REFIID, void**)`.
+    let get_container = unsafe { method::<GetContainer>(surface, SURFACE_GET_CONTAINER_SLOT) };
+    let texture = interface_address(|out| get_container(surface, &raw const IID_TEXTURE, out));
+    let mut desc = [0; 8];
+    // SAFETY: slot 12 is `GetDesc(this, D3DSURFACE_DESC*)`, eight DWORDs.
+    let get_desc = unsafe { method::<GetDesc>(surface, SURFACE_GET_DESC_SLOT) };
+    get_desc(surface, &raw mut desc);
+    let [format, .., width, height] = desc;
+    format!(
+        "{{\"surf\":\"{address:#x}\",\"tex\":\"{texture:#x}\",\"w\":{width},\"h\":{height},\"format\":{format}}}"
+    )
+}
+
+/// The device's render target 0 as a `surface` object.
+fn render_target(device: *mut c_void) -> String {
+    // SAFETY: slot 38 is `GetRenderTarget(this, index, IDirect3DSurface9**)`.
+    let get = unsafe { method::<GetRenderTarget>(device, GET_RENDER_TARGET_SLOT) };
+    let mut target = core::ptr::null_mut();
+    if get(device, 0, &raw mut target) < 0 || target.is_null() {
+        return "null".to_owned();
+    }
+    let fields = surface(target);
+    // SAFETY: GetRenderTarget's own reference; Release is slot 2.
+    let release = unsafe { method::<Release>(target, RELEASE_SLOT) };
+    release(target);
+    fields
+}
+
 /// Stage-0 texture, pixel shader, FVF, blend states and every active texture stage (up to the first `DISABLE`), as JSON members.
 fn state_fields(device: *mut c_void) -> String {
     // SAFETY: slot 64 is `GetTexture(this, stage, IDirect3DBaseTexture9**)`.
@@ -385,11 +431,12 @@ fn state_fields(device: *mut c_void) -> String {
     };
     let factor = render_state(device, D3DRS_TEXTUREFACTOR);
     format!(
-        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stages\":[{}],\"ps_samplers\":[{}],\"tfactor\":\"{factor:#010x}\",\"xform\":{}",
+        "\"tex\":\"{texture:#x}\",\"ps\":\"{shader:#x}\",\"fvf\":\"{fvf:#x}\",\"blend\":[{}],\"stages\":[{}],\"ps_samplers\":[{}],\"tfactor\":\"{factor:#010x}\",\"xform\":{},\"rt\":{}",
         blend.join(","),
         stages.join(","),
         samplers.join(","),
-        transform_id(device)
+        transform_id(device),
+        render_target(device)
     )
 }
 
@@ -752,9 +799,9 @@ extern "system" fn stretch_rect_hook(
         "stretch",
         device,
         &format!(
-            "\"src\":\"{:#x}\",\"dst\":\"{:#x}\",\"filter\":{filter}",
-            source.expose_provenance(),
-            dest.expose_provenance()
+            "\"src\":{},\"dst\":{},\"filter\":{filter}",
+            surface(source),
+            surface(dest)
         ),
     );
     let detour = STRETCH_RECT
