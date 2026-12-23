@@ -2145,6 +2145,20 @@ impl<'a> Engine<'a> {
         self.script_variable(name).is_some_and(|value| value != 0)
     }
 
+    /// The lengths of the engine's own lists that live across pages, as `name n` pairs, for a long run's leak check.
+    #[must_use]
+    pub fn list_lengths(&self) -> String {
+        format!(
+            "standing {} held {} stories {} charas {} exits {} system_globals {}",
+            self.standing.len(),
+            self.held.len(),
+            self.stories.len(),
+            self.charas.len(),
+            self.exits.len(),
+            self.run.system.globals.len(),
+        )
+    }
+
     /// The enabled options of the choice the script waits on, until [`Engine::answer`] picks one.
     #[must_use]
     pub fn choice(&self) -> Option<&[u32]> {
