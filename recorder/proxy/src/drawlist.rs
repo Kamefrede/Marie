@@ -150,7 +150,7 @@ fn with_frame<R>(f: impl FnOnce(&mut Frame) -> R) -> R {
 }
 
 /// `MARIE_RECORDER_PAGES=1` with the draw list: only the `page` records, no `dl_draw`, `dl_quad` or `dl_frame`.
-fn pages_only() -> bool {
+pub fn pages_only() -> bool {
     static PAGES_ONLY: OnceLock<bool> = OnceLock::new();
     *PAGES_ONLY
         .get_or_init(|| std::env::var("MARIE_RECORDER_PAGES").is_ok_and(|value| value == "1"))

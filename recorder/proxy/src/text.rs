@@ -344,7 +344,7 @@ extern "C" fn text_tex_hook(text: *const u16, size: i32, font: usize, flags: usi
         unsafe { text.read_unaligned() }
     };
     let texture = detour.original().call(text, size, font, flags);
-    if drawlist::enabled() {
+    if drawlist::enabled() && !drawlist::pages_only() {
         trace::event(&format!(
             "\"ev\":\"dl_glyph\",\"frame\":{},\"texture\":\"{texture:#x}\",\"code_point\":{code},\"size\":{size},\"font\":\"{font:#x}\",\"flags\":\"{flags:#x}\"",
             reveal::frames()
