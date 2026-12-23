@@ -1,4 +1,5 @@
-//! `tools text-codes <data-dir> <message>...`: each message's label and its place in that label, nothing else.
+//! `tools text-codes <data-dir> <message>...`: each message's label, its place in that label and the runs of each code
+//! it holds, nothing else.
 //!
 //! `tools text-codes <data-dir>`: how often each inline text code the scene does not draw yet appears in data4's
 //! exec, and where a run of the PC can meet it soonest.
@@ -133,7 +134,26 @@ pub fn places(data_dir: &Path, messages: &[String]) -> Result<(), String> {
             || "in no label".to_owned(),
             |(label, place)| format!("{label}, its label's message {place}"),
         );
-        println!("message {index}: {place}");
+        let units = exec.message_utf16(index).unwrap_or_default();
+        let mut codes: Vec<String> = CODES
+            .iter()
+            .zip(runs(&units))
+            .filter(|&(_, count)| count > 0)
+            .map(|(code, count)| format!("{code} x{count}"))
+            .collect();
+        let mut unknown: BTreeMap<u16, usize> = BTreeMap::new();
+        for at in 0..units.len() {
+            if units[at] == 0x07 && code_at(&units, at).is_some_and(|(code, _)| code == usize::MAX)
+            {
+                *unknown.entry(units[at + 1]).or_default() += 1;
+            }
+        }
+        codes.extend(
+            unknown
+                .iter()
+                .map(|(second, count)| format!("07 {second:02X} (not named) x{count}")),
+        );
+        println!("message {index}: {place}; codes: {}", codes.join(", "));
     }
     Ok(())
 }
