@@ -2057,13 +2057,7 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
-        // The skip button's own press is [`Skip::held`]'s edge, which turns the skip off in the step.
-        if self.skip.on && !matches!(input, Input::Hover { .. } | Input::Skip) {
-            self.skip.on = false;
-            // Escape leaves skip with sound 6, as it leaves auto (`0x53c5f0`); another press is assumed silent.
-            if input == Input::Cancel {
-                self.play(Audio::System(SystemSe::Check), sink);
-            }
+        if self.press_in_skip(input, sink) {
             return Ok(());
         }
         if input == Input::Cancel && self.auto.on {
@@ -2136,6 +2130,28 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         self.title_input(input, sink)
+    }
+
+    /// What a press does while the skip runs: it stops it and does nothing more. True when the press was the skip's.
+    fn press_in_skip(&mut self, input: Input, sink: &mut impl Sink) -> bool {
+        if !self.skip.on {
+            return false;
+        }
+        // No press stops the jump to the next choice: only its own end does (`0x64f820`'s callers; reader-12 `press`: a
+        // click on page 85 of the 95 it ran left it running).
+        if self.skip.reach == Reach::Choice {
+            return true;
+        }
+        // The skip button's own press is [`Skip::held`]'s edge, which turns the skip off in the step.
+        if matches!(input, Input::Hover { .. } | Input::Skip) {
+            return false;
+        }
+        self.skip.on = false;
+        // Escape leaves skip with sound 6, as it leaves auto (`0x53c5f0`); another press is assumed silent.
+        if input == Input::Cancel {
+            self.play(Audio::System(SystemSe::Check), sink);
+        }
+        true
     }
 
     /// A move onto the frame's `close_btn` plays `mouseover`.

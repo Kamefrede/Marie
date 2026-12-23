@@ -578,21 +578,23 @@ fn skip_mode_autos_jump_turns_several_pages_a_frame() {
     assert!(frames <= 20, "100 pages in {frames} frames after the box");
 }
 
-/// A press during the jump stops it, as it stops a skip, and the next skip passes only read text again.
+/// No press inside the jump stops it (reader-12 `press`: a click on page 85 of the 95 read, and the jump still ran to its
+/// end).
 #[test]
-fn a_press_stops_skip_mode_autos_jump() {
-    let exec = exec_pages(1000, false);
-    let mut store = read_pages(&exec, 500, "auto");
-    let mut engine = boot_unchecked(&exec, &mut store);
-    answer(&mut engine, Input::Confirm);
-    assert!(engine.skip.on, "the jump runs");
-    engine.input(Input::Back, &mut Ignore).unwrap();
-    assert!(!engine.skip.on);
-    steps(&mut engine, 30);
-    let at_press = engine.page.clone();
-    steps(&mut engine, 30);
-    assert_eq!(engine.page, at_press, "no page turned after the press");
-    assert!(engine.end.is_none());
+fn a_press_inside_skip_mode_autos_jump_does_not_stop_it() {
+    for press in [Input::Confirm, Input::Cancel, Input::Back, Input::Hide] {
+        let exec = exec_pages(500, false);
+        let mut store = read_pages(&exec, 300, "auto");
+        let mut engine = boot_unchecked(&exec, &mut store);
+        answer(&mut engine, Input::Confirm);
+        assert!(engine.skip.on, "the jump runs");
+        let at_press = engine.page.clone();
+        engine.input(press, &mut Ignore).unwrap();
+        steps(&mut engine, 60);
+        assert_ne!(engine.page, at_press, "{press:?}: pages turned after it");
+        assert_eq!(engine.page, [307], "{press:?}: the first unread page");
+        assert!(!engine.skip.on);
+    }
 }
 
 /// `auto` set in Config while reading read text: the next read segment asks, as the PC keeps the last gate only
@@ -613,32 +615,6 @@ fn skip_mode_auto_set_while_reading_asks_at_the_next_segment() {
         engine.choice().is_some(),
         "the next read segment jumped to the choice"
     );
-}
-
-/// A press inside the jump does not stop it (reader-12 `press`: a click 0.36 s after Yes, on page 85 of the 95 read,
-/// and the jump still ran to page 95).
-#[test]
-fn a_press_inside_skip_mode_autos_jump_does_not_stop_it() {
-    let exec = exec_out(true);
-    let mut store = read_pages(&exec, 2, "auto");
-    let mut engine = boot_unchecked(&exec, &mut store);
-    let mut frames = 0;
-    while engine.yes_no.is_none() {
-        steps(&mut engine, 1);
-        frames += 1;
-        assert!(frames < 30, "auto asked to jump");
-    }
-    steps(&mut engine, 16);
-    engine.input(Input::Confirm, &mut Ignore).unwrap();
-    let mut frames = 0;
-    while !engine.skip.on {
-        steps(&mut engine, 1);
-        frames += 1;
-        assert!(frames < 30, "the jump started");
-    }
-    engine.input(Input::Confirm, &mut Ignore).unwrap();
-    steps(&mut engine, 30);
-    assert!(engine.choice().is_some(), "the jump ran on to the choice");
 }
 
 /// Under `SkipMode` `auto`, after No, a held skip turns the read pages and stands on the first unread one however long
