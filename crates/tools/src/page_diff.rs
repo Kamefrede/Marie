@@ -706,27 +706,46 @@ fn reordered(pc: &Page, ours: &Page) -> bool {
     })
 }
 
-/// Ours' pages by key, each at its first visit, and how many pages lie past ours' run. The run ends at the first page
+/// Ours' pages by key and visit (0 the first), and how many pages lie past ours' run. The run ends at the first page
 /// that shows the PC's last one: a hub label that ours goes on to visit again (pages-last l-053: `r_3_3_f`'s choices
-/// came back to its page twice after the PC stopped) is past it. A key shown twice within the run is a finding.
-fn first_visits<'a>(
+/// came back to its page twice after the PC stopped) is past it. A key shown within the run more often than the PC
+/// shows it is a finding; a hub the PC also comes back to pairs visit by visit (main-40: l-108's `r_3_3_f`).
+fn visits<'a>(
     ours: &'a [Page],
+    pc: &[Page],
     last: Option<&Key>,
     findings: &mut Vec<Finding>,
-) -> (BTreeMap<Option<Key>, &'a Page>, usize) {
+) -> (BTreeMap<Visit, &'a Page>, usize) {
     let run_end = ours
         .iter()
         .position(|page| page.key.as_ref() == last)
         .map_or(ours.len(), |end| end + 1);
+    let theirs = numbered(pc);
     let mut mine = BTreeMap::new();
-    for page in &ours[..run_end] {
-        if mine.contains_key(&page.key) {
+    for (visit, page) in numbered(&ours[..run_end]) {
+        if visit.1 > 0 && !theirs.iter().any(|(pc_visit, _)| *pc_visit == visit) {
             findings.push(("key repeated in ours", page.clone(), None));
         } else {
-            mine.insert(page.key.clone(), page);
+            mine.insert(visit, page);
         }
     }
     (mine, ours.len() - run_end)
+}
+
+type Visit = (Option<Key>, usize);
+
+/// Each page with its key and how many times that key came before it.
+fn numbered(pages: &[Page]) -> Vec<(Visit, &Page)> {
+    let mut seen: BTreeMap<&Option<Key>, usize> = BTreeMap::new();
+    pages
+        .iter()
+        .map(|page| {
+            let count = seen.entry(&page.key).or_default();
+            let visit = (page.key.clone(), *count);
+            *count += 1;
+            (visit, page)
+        })
+        .collect()
 }
 
 /// Splits the findings the clock explains from the rest: a part of a story SVG instance by the instance's one clock
@@ -776,12 +795,12 @@ fn report(pc: &[Page], ours: &[Page], frames: &[Frame], svgs: &[Svg]) -> String 
     let mut beyond = 0;
     if keyed {
         let last = pc.last().and_then(|page| page.key.clone());
-        let (mine, past) = first_visits(ours, last.as_ref(), &mut findings);
+        let (mine, past) = visits(ours, pc, last.as_ref(), &mut findings);
         beyond += past;
         let theirs: BTreeSet<_> = pc.iter().map(|page| page.key.clone()).collect();
         let reached: BTreeSet<String> = pc.iter().map(Page::label).collect();
-        for page in pc {
-            match mine.get(&page.key) {
+        for (visit, page) in numbered(pc) {
+            match mine.get(&visit) {
                 Some(other) => {
                     paired += 1;
                     compare(page, other, &mut findings);
@@ -984,6 +1003,45 @@ mod tests {
         assert!(found.contains("our pages past the PC's run: 4"));
         assert!(!found.contains("key repeated in ours"));
         assert!(found.contains("pages with a finding: 0"));
+    }
+
+    #[test]
+    fn a_hub_page_the_pc_also_shows_twice_pairs_visit_by_visit() {
+        let page = |label: &str, message: u32, alpha: u32| {
+            PAGE.replace(
+                "\"page\":1,",
+                &format!("\"page\":1,\"label\":\"{label}\",\"message\":{message},\"segment\":0,"),
+            )
+            .replace(",255,255,5,6]", &format!(",255,{alpha},5,6]"))
+        };
+        let pc = parse(&format!(
+            "{}\n{}\n{}\n{}\n",
+            page("f", 10, 255),
+            page("i", 30, 255),
+            page("f", 10, 128),
+            page("g", 11, 255)
+        ));
+        let ours = parse(&format!(
+            "{}\n{}\n{}\n{}\n{}\n",
+            page("f", 10, 255),
+            page("i", 30, 255),
+            page("f", 10, 128),
+            page("g", 11, 255),
+            page("f", 10, 255)
+        ));
+        let found = report(&pc, &ours, &[], &[]);
+        assert!(found.contains("paired 4 by label, message and segment"));
+        assert!(!found.contains("key repeated in ours"));
+        assert!(found.contains("pages with a finding: 0"));
+        let thrice = parse(&format!(
+            "{}\n{}\n{}\n{}\n{}\n",
+            page("f", 10, 255),
+            page("i", 30, 255),
+            page("f", 10, 128),
+            page("f", 10, 128),
+            page("g", 11, 255)
+        ));
+        assert!(report(&pc, &thrice, &[], &[]).contains("key repeated in ours\t1"));
     }
 
     #[test]
