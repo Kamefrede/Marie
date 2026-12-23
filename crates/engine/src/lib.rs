@@ -109,6 +109,10 @@ pub fn place_movie(width: f32, height: f32) -> ([f32; 2], [f32; 2]) {
 }
 /// The page x a character's picture SVG centres it on.
 const CHARA_CENTRE: f32 = 400.0;
+/// A character layer's centre when it is made by a `<char>` whose picture the PC finds no file for: the PC centres a
+/// new layer on half its picture's size, or on half the screen's (`0x65daf1` -> `0x517320`) when `0x65c500` finds none,
+/// 512 against an SVG's 400, and the layer keeps it for every later picture (pages-11, PC run of `ma_11_11_g`).
+const UNFOUND_CHARA_CENTRE: f32 = 512.0;
 /// Message 162 moves the slot's other character out with `<layer time='0.35'>` (`0x65ddcb`).
 const SLOT_LEAVE_MS: u32 = 350;
 /// The PC fades the sounding voice's play volume 100 to 0 over 300 ms as a click ends a key wait, then stops it
@@ -701,6 +705,8 @@ struct Chara {
     depth: Tween,
     shown: Layer,
     leaving: Option<Layer>,
+    /// The page x its layer centres its pictures on, set when the layer is made.
+    centre: f32,
 }
 
 impl Chara {
@@ -5147,13 +5153,11 @@ impl<'a> Engine<'a> {
             return true;
         };
         let at = self.charas.iter().position(|chara| chara.name == *name);
-        let Some(dress) = dress.clone() else {
-            self.run
-                .missing
-                .push((self.frame, format!("character {name}: no dress yet")));
-            return true;
-        };
-        let mut shown = match pictures.chara(name, &dress, expression) {
+        let found = dress.as_ref().map_or_else(
+            || Err(format!("character {name}: no dress yet")),
+            |dress| pictures.chara(name, dress, expression),
+        );
+        let mut shown = match found {
             Ok(Some(layer)) => layer,
             Ok(None) => return false,
             Err(error) => {
@@ -5164,9 +5168,33 @@ impl<'a> Engine<'a> {
                     let chara = &mut self.charas[at];
                     chara.shown.content = Content::Picture(Vec::new());
                     chara.leaving = None;
+                } else {
+                    self.charas.push(Chara {
+                        name: name.clone(),
+                        dress: dress.clone().unwrap_or_default(),
+                        x: place.unwrap_or(CHARA_CENTRE),
+                        slide: Tween::constant(0.0),
+                        depth: Tween::constant(
+                            natives::slot_depth(place.unwrap_or(CHARA_CENTRE)).unwrap_or_default(),
+                        ),
+                        shown: Layer {
+                            content: Content::Picture(Vec::new()),
+                            scale: [1.0; 2],
+                            turn: 0.0,
+                            offset: [0.0; 2],
+                            opacity: Tween::constant(1.0),
+                            blend: gfx::Blend::Alpha,
+                            filter: None,
+                        },
+                        leaving: None,
+                        centre: UNFOUND_CHARA_CENTRE,
+                    });
                 }
                 return true;
             }
+        };
+        let Some(dress) = dress.clone() else {
+            return true;
         };
         shown.opacity = Tween {
             start: time,
@@ -5187,7 +5215,8 @@ impl<'a> Engine<'a> {
             },
             |at| (self.charas[at].slide, self.charas[at].depth),
         );
-        shown.offset[0] = PAGE_SCALE.mul_add(x - CHARA_CENTRE, shown.offset[0]);
+        let centre = at.map_or(CHARA_CENTRE, |at| self.charas[at].centre);
+        shown.offset[0] = PAGE_SCALE.mul_add(x - centre, shown.offset[0]);
         let leaving = at.map(|at| {
             let old = self.charas.remove(at);
             // A change ends the running one first, its new pictures becoming the old at full alpha: `OL3D`'s start
@@ -5205,6 +5234,7 @@ impl<'a> Engine<'a> {
             depth,
             shown,
             leaving,
+            centre,
         });
         true
     }

@@ -435,7 +435,8 @@ fn a_character_whose_picture_has_no_file_draws_nobody_until_its_next_char() {
 
 /// A `<char>` without `dr` whose record holds no dress draws nobody: the PC builds `char-src` from the record's empty
 /// dress (`0x65dc9d`), looks for the picture with no dress folder and finds no file (main-4 run `dress`, `re_8_8_q`
-/// page 20 pause 79: 13 failed opens, no picture loaded). A later `<char>` with `dr` shows the character.
+/// page 20 pause 79: 13 failed opens, no picture loaded). A later `<char>` with `dr` shows the character, on the
+/// layer the first made: centred on the screen's 512, 112 page units left of its SVG's x (pages-11).
 #[test]
 fn a_character_whose_record_holds_no_dress_draws_nobody() {
     let exec = exec(&[
@@ -451,7 +452,7 @@ fn a_character_whose_record_holds_no_dress_draws_nobody() {
     while engine.frame < 90 && shown.is_empty() {
         shown = drawn(&engine.step(&mut Tags::default(), &mut Fixed).unwrap());
     }
-    assert_eq!(shown, [(A, edge(600.0))]);
+    assert_eq!(shown, [(A, edge(600.0 - 112.0))]);
 }
 
 /// A save keeps each character's dress, as the PC's saves keep the character records (`0x65d570`).
@@ -480,4 +481,33 @@ fn a_save_keeps_each_characters_dress() {
         last = Some(loaded.step(&mut Tags::default(), &mut Fixed).unwrap());
     }
     assert_eq!(drawn(&last.unwrap()), [(A, edge(600.0))]);
+}
+
+/// The PC makes a character's layer centred on half its picture's size, or on half the screen's, 512 against the
+/// SVG's 400, when the first `<char>` finds no picture (no dress yet), and the layer keeps that centre: every later
+/// picture stands 112 page units left of its SVG's x (pages-11, PC run of `ma_11_11_g`: 3 of 3 layers made without a
+/// dress centred at 512, 11 of 11 made with one at 400). A cleared character's next layer is made anew.
+#[test]
+fn a_layer_made_without_a_picture_keeps_the_screens_centre() {
+    let exec = exec(&[
+        Step::Tag("<char na='a' ex='e' pl='c' tm='0'>"),
+        Step::Tag("<char na='a' dr='d' ex='e' tm='0'>"),
+        Step::Tag("<char na='b' dr='d' ex='e' pl='r' tm='0'>"),
+        Step::Tag("<wait time='0.1'>"),
+        Step::Tag("<charclear>"),
+        Step::Tag("<char na='a' dr='d' ex='e' pl='c' tm='0'>"),
+        Step::Tag("<wait time='0.1'>"),
+    ]);
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut tags = Tags::default();
+    let first = engine.step(&mut tags, &mut Fixed).unwrap();
+    assert_eq!(tags.0.len(), 4);
+    assert_eq!(drawn(&first), [(B, edge(600.0)), (A, edge(400.0 - 112.0))]);
+
+    let mut again = Vec::new();
+    while engine.frame < 90 {
+        again = drawn(&engine.step(&mut tags, &mut Fixed).unwrap());
+    }
+    assert_eq!(tags.0.len(), 7);
+    assert_eq!(again, [(A, edge(400.0))]);
 }
