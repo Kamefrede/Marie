@@ -296,6 +296,21 @@ impl Pages {
         skip_after_page: Option<u64>,
         skip_until: Option<Key>,
     ) -> Result<Self, String> {
+        // A key no PC page has never lets the skip go: main-40's plans named the run's start label for a page in a
+        // later label, and four runs held the skip through pages the PC read at normal pace (main-41).
+        if let Some(until) = skip_until
+            .as_ref()
+            .filter(|until| !holds.is_empty() && !holds.contains_key(until))
+        {
+            return Err(format!(
+                "--skip-until {} {} {}: the PC's page records hold no such page",
+                until.label.as_deref().unwrap_or("null"),
+                until
+                    .message
+                    .map_or_else(|| "null".to_owned(), |message| message.to_string()),
+                until.segment
+            ));
+        }
         let file = File::create(path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Self {
             out: BufWriter::new(file),
@@ -509,6 +524,39 @@ mod tests {
             "the next page's click"
         );
         drop(pages);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A `--skip-until` page named by the wrong label matches no call, so ours held the skip to the run's end while the
+    /// PC read at normal pace (main-41: `ma_10_m_10f`'s plan named its start label for a page of `ma_10_m_10g`).
+    #[test]
+    fn a_skip_until_page_the_pc_never_recorded_is_refused() {
+        let path =
+            std::env::temp_dir().join(format!("marie-until-key-{}.jsonl", std::process::id()));
+        let records = concat!(
+            "{\"ev\":\"page\",\"label\":\"b\",\"message\":2,\"segment\":0,\"t_us\":1000}\n",
+            "{\"ev\":\"page\",\"label\":\"b\",\"message\":2,\"segment\":1,\"t_us\":2000}\n"
+        );
+        let wrong = Pages::new(
+            &path,
+            page_holds(records),
+            true,
+            Some(300),
+            Some(Key::new("a".to_owned(), 2, 0)),
+        );
+        assert_eq!(
+            wrong.err().as_deref(),
+            Some("--skip-until a 2 0: the PC's page records hold no such page")
+        );
+        let right = Pages::new(
+            &path,
+            page_holds(records),
+            true,
+            Some(300),
+            Some(Key::new("b".to_owned(), 2, 0)),
+        );
+        assert!(right.is_ok());
+        drop(right);
         let _ = std::fs::remove_file(path);
     }
 
