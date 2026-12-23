@@ -88,7 +88,9 @@ pub struct Menu {
 pub struct Ahead {
     dialog: Option<Dialog>,
     held: Vec<(String, Layer)>,
-    /// Every picture is in, or one failed: asked no more.
+    /// The pictures that failed, reported once and asked for no more.
+    failed: Vec<String>,
+    /// Every picture is in or failed: asked no more.
     done: bool,
 }
 
@@ -141,13 +143,16 @@ impl Ahead {
         }
         let mut waiting = false;
         for path in paths {
-            if self.held.iter().any(|(each, _)| *each == path) {
+            if self.failed.contains(&path) || self.held.iter().any(|(each, _)| *each == path) {
                 continue;
             }
             match pictures.screen_picture(&path) {
                 Ok(Some(picture)) => self.held.push((path, picture)),
                 Ok(None) => waiting = true,
-                Err(error) => missing.push((frame, format!("menu ahead: {error}"))),
+                Err(error) => {
+                    missing.push((frame, format!("menu ahead: {error}")));
+                    self.failed.push(path);
+                }
             }
         }
         self.done = !waiting;
@@ -388,6 +393,8 @@ mod tests {
     #[derive(Default)]
     struct Slow {
         asks: Vec<String>,
+        /// The picture no file holds.
+        absent: &'static str,
     }
 
     impl Pictures for Slow {
@@ -418,6 +425,9 @@ mod tests {
         fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
             let before = self.asks.iter().filter(|each| *each == path).count();
             self.asks.push(path.to_owned());
+            if path == self.absent {
+                return Err(format!("no {path}"));
+            }
             let layer = crate::text_layer(Content::fill([0, 0, 0, 255]));
             Ok((before > 0).then_some(layer))
         }
@@ -443,5 +453,21 @@ mod tests {
         assert_eq!(pictures.asks.len(), asked);
         assert_eq!(ahead.layers().count(), 2);
         assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    /// A picture that failed is reported once while the others still load.
+    #[test]
+    fn the_menu_asked_ahead_reports_a_missing_picture_once() {
+        let mut pictures = Slow {
+            absent: "screen/menu/bar.dzi",
+            ..Slow::default()
+        };
+        let mut ahead = Ahead::default();
+        let mut missing = Vec::new();
+        for frame in 0..3 {
+            ahead.ask(frame, &mut pictures, &mut missing);
+        }
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert_eq!(ahead.layers().count(), 1);
     }
 }
