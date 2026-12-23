@@ -10,6 +10,7 @@
 # VITA3K_APPRUN: the Vita3K binary (default the shared build).
 # MARIE_VITA3K_GALLIUM: Mesa's OpenGL driver, d3d12 (default: the host GPU through D3D12, needs Mesa 26.2.6 or newer) or llvmpipe
 # (Mesa's CPU rasteriser). The run fails when Vita3K's logged GPU is not the chosen driver, as Mesa falls back to llvmpipe silently.
+# MARIE_VITA3K_SAVES: a folder copied into ux0:data/marie/saves/ before the run, as a system file `marie` wrote.
 # MARIE_VITA3K_AUDIO=1: record the emulator's mixed output, at full volume, to ROOT/audio.wav through SDL's disk driver. The
 # driver paces itself by the clock, not by a sound card, so the file is the samples in order, not a wall-clock record.
 set -euo pipefail
@@ -35,6 +36,10 @@ mkdir -p "$pref/ux0/app/$title_id" "$bench" "$root/config/Vita3K" "$root/cache/V
 cp -a "$seed/pref/os0" "$seed/pref/vs0" "$seed/pref/sa0" "$pref/"
 unzip -q "$vpk" -d "$pref/ux0/app/$title_id"
 cp -a "$data/." "$bench/"
+if [[ -n "${MARIE_VITA3K_SAVES:-}" ]]; then
+    mkdir -p "$pref/ux0/data/marie/saves"
+    cp -a "$MARIE_VITA3K_SAVES/." "$pref/ux0/data/marie/saves/"
+fi
 
 # Keys from Vita3K's config.h; the rest keep their defaults. Asynchronous compilation is off because Vita3K drops
 # every draw whose shader is still compiling (renderer/src/gl/draw.cpp), which blanks a bench's first frames.
