@@ -5,7 +5,7 @@ All four Acta est Fabula routes are present in the PC release. The 18+ patch is 
 ## Short answers
 
 - **Routes:** every route is in `data3.dat`. The `ka_7`–`ka_13`, `ma_7`–`ma_13`, `ke_8`–`ke_13` and `re_8`–`re_13` routes all exist as scene labels, in both `data3` and `data4`.
-- **exec.dat:** one compiled Malie VM script per edition, stored plain inside the archive (no zlib, no extra cipher). Names and text are UTF-16LE. `data3` holds the Amantes amentes script, `data4` holds a full Acta est Fabula 18+ script. There is no `data/system/patch.dat` in any archive.
+- **exec.dat:** one compiled Malie VM script per edition, stored plain inside the archive (no zlib, no extra cipher). Names and text are UTF-16LE. `data3` holds the Amantes amentes script, `data4` holds a full Acta est Fabula 18+ script. A `data/system/patch.dat` in the 18+ game folder is never loaded (below).
 - **Media:** pictures are DZI tile sets of 256×256 WebP tiles plus SVG wrappers. Screen UI tiles are PNG. Audio is Ogg Vorbis. Movies are WebM, VP8 video at 800×600 (some 800×450) and 30 fps, with Vorbis audio. Nothing is MPEG-1.
 - **18+ CG aspect:** 4:3. The `data4` event CGs are 1600×1200. The PC release's CGs in `data1` are 16:9 at 1600×906.
 - **Route-clear gate:** it lives in `malie_fabula.exe`, not in the script. The exe reads the Amantes amentes global save and refuses to start unless that save has `g_ex` set.
@@ -135,7 +135,7 @@ Both files have the same layout. Every count and size is a little-endian `u32`. 
 
 There is no version field. The layout matches regomne's chinesize `MalieVM` reader except for one thing: the string index comes before the string table. Both files have the same function count and table shapes, so one reader covers both scripts. The opcode set matches chinesize's `Malie_VMParse.cpp`. The scripts were not disassembled in full here.
 
-Neither archive contains `data/system/patch.dat`. The exe also probes `.\data\system\append.dat`, which is absent too.
+The merged index of the 18+ game folder does hold a `data/system/patch.dat`, which names 14 movies no script tag does (movies-4), but `malie_fabula.exe` has no such name in it, so it never loads it. It probes `.\data\system\append.dat`, which is absent.
 
 ## Images
 
