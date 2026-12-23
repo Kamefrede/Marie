@@ -1162,7 +1162,7 @@ is silent" above is wrong: the `page` sound comes from outside `0x57f34b`.
 | Save, Load | none on a slot | screens-9, 57358.7 | none |
 | Extra | `mouseover` on a button | extra-3 | the same |
 | Yes/no box | `mouseover` | 23194.9 | the same |
-| Comment box | `mouseover` on a button, also at open when the pointer already lies on one | screens-8 | on a hover; at open not built |
+| Comment box | `mouseover` on a button, also at open when the pointer already lies on one | screens-8 | the same (reader-14) |
 | Backlog | `mouseover` on the close button and the knob | backlog-10 | the same |
 
 **The movie speaker (reader-13 `hover` run, `evidence/reader-13/movie-picture.txt`).** Its click opens
@@ -1173,6 +1173,17 @@ trace (the draw's world transform is the 0.8 scale alone): the layout's `ui:cust
 assumed. The speaker's own look changes while it plays (one texture of the page swapped). It stops at once, no fade
 (the volume stays -193 to the `Stop`): at a second press (15 ms after it), at a tab change (65 ms), at Config's close
 (323 ms, the close's own fade). It ran 7.3 s unstopped at its longest; the layout's `loop='false'` says it plays once, its end unread.
+**The movie speaker, read (reader-14, `files-8/exe.dis`).** The handler (`0x580040`, case `0x13e0`, `0x580098`) finds
+`sound#moviepreview` (`0x6371f0`, string `0x723364`), takes its rect (`0x6361b0`: x0, y0, x1, y1), and formats
+`<m:movie id='preview' x='%f' y='%f' width='%f' height='%f' xlink:href='preview.webm' loop='false'>` (`0x723390`) with
+x0, y0, x1-x0, y1-y0. That element joins `moviepreview`'s own parent (`0x623b90` on `[ebx+4]`), so the picture lies
+exactly on the layout's `moviepreview` rect, 851,331 192x109 under the page's 0.8 scale, if `0x6361b0` gives the element's
+local bounds (its body not read). The handle goes to `0x84a228` and `0x637910(..., id, 1)` turns the button on; the stop
+(`0x581ab0`) removes and frees the movie, clears `0x84a228` and turns the button off (`0x637910(..., 0)`). Its own end:
+the frame update `0x57fa40` calls `0x581580`, which runs that same stop once `0x582aa0` says the test no longer plays
+(for `0x13e0` it asks the movie's player, `0x670730`). So at its end the picture goes and the button goes off, as at a
+second press. A press on a speaker first stops the test playing (`0x581410`), and a press on the same button ends there.
+
 `playbgv_chk`: not among the sound page's five test buttons in data4's `sound.svg` (table above), so not drawn; its handler case (ebx 6, `BGVTest`) is dead in this game.
 
 ## The backlog, drawn and driven (screens-15, screens-14's kept backlog run, r_6_6_i, clock 1, draw list on)
