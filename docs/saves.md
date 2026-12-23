@@ -1,0 +1,30 @@
+# Saves across releases
+
+A player's saves live in `ux0:data/marie/saves` (Vita) and survive a reinstall. They must also survive an update.
+
+## What is frozen at a release
+
+- **The story save**, `saves::Save::to_bytes`: the `MRSV` magic, `saves::VERSION`, then every field in its order. This covers the scene
+  command tags (0 to 11) and the bytes of each, `LayerSource`'s tags and the camera's `Curve` bytes.
+- **The system file**, `saves::system`: its own `VERSION` and the sections it writes.
+- **The slot file names and the head** that `saves::slot` lists a page from.
+- **What the bytes mean**: script memory and `ip`/`sp`/`fp` index the released scenario. An update that changes the compiled scenario
+  the VM runs strands every save as surely as a layout change does.
+
+Nothing is frozen yet. Until the release, a change bumps `VERSION` and re-records the stored file.
+
+## The rule after the release
+
+1. A change to what a save writes bumps `saves::VERSION`.
+2. The released version's stored file (`crates/saves/tests/layout.bin`, kept as `layout-v<N>.bin`) never changes.
+3. The bump ships a loader that reads version N into today's `Save`, and a test that loads `layout-v<N>.bin` with it.
+4. A save is never written back in an old version: the next save writes the new one.
+
+## The test that catches a missed bump
+
+`crates/saves/tests/layout.rs` writes a made-up save that uses every field and every scene command, and compares the bytes with
+`tests/layout.bin`. Changed bytes under the same `VERSION` fail the test. A new `VERSION` fails it too, until the file is re-recorded:
+
+```
+MARIE_RECORD_SAVE=1 cargo test -p saves --test layout
+```
