@@ -64,6 +64,10 @@ const SCREEN: [u32; 2] = [1280, 720];
 pub struct Measure<'a> {
     archives: &'a Archives,
     bytes: HashMap<TextureId, usize>,
+    /// A picture's bytes on the Vita with exact copies on: its BC tiles, each as BC3, beside their RGBA8 copies, both
+    /// levels of power-of-two tiles (`codec::tiles::cut`). Pictures with no tiles (masks, uploads, SVGs, movies) cost
+    /// their [`Measure::bytes`].
+    exact: HashMap<TextureId, usize>,
 }
 
 impl<'a> Measure<'a> {
@@ -71,6 +75,7 @@ impl<'a> Measure<'a> {
         Self {
             archives,
             bytes: HashMap::new(),
+            exact: HashMap::new(),
         }
     }
 
@@ -106,6 +111,9 @@ impl<'a> Measure<'a> {
     fn layer(&mut self, path: &str, kind: Kind, place: Place) -> Result<Option<Layer>, String> {
         let size = self.size(path, kind)?;
         let texture = self.texture(path, size);
+        if matches!(kind, Kind::Png | Kind::Dzi) {
+            self.exact.insert(texture, exact_bytes(size));
+        }
         let (scale, offset) = place(size);
         Ok(Some(Layer {
             content: Content::Picture(vec![Tile {
@@ -137,6 +145,41 @@ impl<'a> Measure<'a> {
         }
         self.layer(path, kind, place)
     }
+}
+
+/// The Vita's bytes for a `width` x `height` picture with its exact copy shown beside its BC copy, every tile as
+/// BC3 (an upper bound: opaque tiles are BC1, half as large).
+fn exact_bytes([width, height]: [u32; 2]) -> usize {
+    let sides = |extent: u32| {
+        (0..extent)
+            .step_by(codec::tiles::CONTENT as usize)
+            .map(move |at| {
+                ((extent - at).min(codec::tiles::CONTENT) + 2 * codec::tiles::BORDER)
+                    .next_power_of_two()
+                    .max(8)
+            })
+    };
+    let mut bytes = 0;
+    for tile_height in sides(height) {
+        for tile_width in sides(width) {
+            let [width, height] =
+                [tile_width, tile_height].map(|side| side.try_into().unwrap_or(u16::MAX));
+            for format in [
+                format::pack::BlockFormat::Bc3,
+                format::pack::BlockFormat::Rgba8,
+            ] {
+                let tile = format::pack::Tile {
+                    width,
+                    height,
+                    format,
+                    offset: 0,
+                    compressed_len: 0,
+                };
+                bytes += tile.texture_len();
+            }
+        }
+    }
+    bytes
 }
 
 /// Where a picture of a size goes, as `(scale, offset)`.
@@ -371,6 +414,10 @@ struct Outcome {
     late_starts: usize,
     late_layers: usize,
     peak_bytes: usize,
+    /// The peak of [`Measure::exact`]'s bytes over the frames.
+    peak_exact: usize,
+    /// Frames whose [`Measure::exact`] bytes pass [`BUDGET`].
+    frames_over_exact: u64,
     peak_quads: usize,
     peak_layers: usize,
     longest_page: usize,
@@ -489,6 +536,8 @@ fn run_label(exec: &Exec, archives: &Archives, label: &str, picks: &[u32]) -> Ou
         late_starts: 0,
         late_layers: 0,
         peak_bytes: 0,
+        peak_exact: 0,
+        frames_over_exact: 0,
         peak_quads: 0,
         pages: 0,
         peak_layers: 0,
@@ -578,13 +627,23 @@ fn step_label(
         }
         outcome.peak_quads = outcome.peak_quads.max(quads(&list));
         outcome.peak_layers = outcome.peak_layers.max(engine.scene.layers.len());
-        let bytes: usize = engine
-            .textures()
-            .collect::<std::collections::HashSet<_>>()
+        let textures: std::collections::HashSet<_> = engine.textures().collect();
+        let bytes: usize = textures
             .iter()
             .filter_map(|texture| pictures.bytes.get(texture))
             .sum();
         outcome.peak_bytes = outcome.peak_bytes.max(bytes);
+        let exact: usize = textures
+            .iter()
+            .filter_map(|texture| {
+                pictures
+                    .exact
+                    .get(texture)
+                    .or_else(|| pictures.bytes.get(texture))
+            })
+            .sum();
+        outcome.peak_exact = outcome.peak_exact.max(exact);
+        outcome.frames_over_exact += u64::from(exact > BUDGET);
     };
     outcome.late_starts = engine.run.late_starts.len();
     outcome.late_layers = engine.run.late_layers.len();
@@ -1031,6 +1090,8 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
     let mut saves_ok = 0;
     let mut save_faults: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
     let mut peak = (0, "", 0, "", 0, "", 0, "");
+    let mut exact_peak = (0, "");
+    let mut exact_over = (0, 0);
     for (name, label) in done.values() {
         let mut label_peak = 0;
         for (picks, outcome) in &label.runs {
@@ -1069,6 +1130,11 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
                 ));
             }
             label_peak = label_peak.max(outcome.peak_bytes);
+            if outcome.peak_exact > exact_peak.0 {
+                exact_peak = (outcome.peak_exact, name);
+            }
+            exact_over.0 += outcome.frames_over_exact;
+            exact_over.1 += outcome.frames;
             if outcome.peak_bytes > peak.0 {
                 peak.0 = outcome.peak_bytes;
                 peak.1 = name;
@@ -1127,6 +1193,11 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
     );
     let _ = writeln!(
         text,
+        "with exact copies beside BC3: peak bytes {} ({}), frames over {BUDGET} {} of {}",
+        exact_peak.0, exact_peak.1, exact_over.0, exact_over.1
+    );
+    let _ = writeln!(
+        text,
         "choices met {}, labels forking past {LABEL_RUNS} runs {}",
         choices.len(),
         capped.len()
@@ -1172,4 +1243,18 @@ fn table(done: &BTreeMap<usize, (&str, Label)>, seconds: u64) -> String {
     let _ = writeln!(text, "## labels capped at {LABEL_RUNS} runs");
     let _ = writeln!(text, "{capped:?}");
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exact_bytes;
+
+    #[test]
+    fn a_picture_s_exact_bytes_hold_both_copies_of_each_power_of_two_tile() {
+        let tile = (64 * 64 + 32 * 32) * 16 + (256 * 256 + 128 * 128) * 4;
+        assert_eq!(exact_bytes([252, 252]), tile);
+        let wide = (64 * 2 + 32) * 16 + (256 * 8 + 128 * 4) * 4;
+        let edge = (2 * 2 + 1) * 16 + (8 * 8 + 4 * 4) * 4;
+        assert_eq!(exact_bytes([253, 4]), wide + edge);
+    }
 }
