@@ -2411,3 +2411,40 @@ fn a_touch_held_on_the_title_turns_no_auto_on() {
     }
     assert!(!engine.auto.on);
 }
+
+/// PC main-13 `end` (`ma_13_13_ed`): the title's `<sound type='system' src='title'>` came 3,415 ms after `MALIE_END`,
+/// its 0.5 s wipe, 1,887 ms of hold, the dialog's 1,026 ms opening, then `showTitle`. Ours starts the track at the
+/// same step of the same path, not at the end.
+#[test]
+fn a_scenario_end_starts_the_titles_track_after_the_wipe_the_hold_and_the_opening() {
+    let exec = exec();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    while engine.frame < SCENARIO_FRAME {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+    }
+    engine.audio.clear();
+    let mut ended = None;
+    let mut started = None;
+    for _ in 0..SCENARIO_FRAME + 600 {
+        engine.step(&mut Ignore, &mut Title).unwrap();
+        let time = engine::frame_time(engine.frame - 1);
+        if ended.is_none() && engine.audio.contains(&Audio::MusicStop { fade: 0.5 }) {
+            ended = Some(time);
+        }
+        let title_track = engine.audio.iter().any(|audio| {
+            matches!(audio, Audio::Music { src: Some(src), .. } if src.as_str() == title::MUSIC)
+        });
+        if ended.is_some() && title_track {
+            started = Some(time);
+            break;
+        }
+        engine.audio.clear();
+    }
+    let ended = ended.expect("the scenario ends");
+    let started = started.expect("the title's track starts");
+    let after = started - ended;
+    assert!(
+        (3_350_000..3_480_000).contains(&after),
+        "the title's track starts {after} us after the end"
+    );
+}
