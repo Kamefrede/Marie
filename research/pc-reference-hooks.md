@@ -328,10 +328,12 @@ shows on the owner's screen. Three things it needs, each found by a failed run:
 - A fresh wineserver at launch. The code-page query starts one without a display, and the game's `CreateWindowExW`
   then fails with 1400/1406, followed by a fault at `0x50fa77`.
 - A sound device. With none, a worker thread faults at `0x575e8a` (esi = 44100) at 4.6 s. The run gives Wine only ALSA,
-  with a null default device, so nothing plays. That device takes samples faster than real time: DirectSound's play
-  cursor runs about 3.7 times the wall clock (leftovers-20 i3, Unlocked bytes over their span: BGM id 2 41.8 s of
-  PCM in 11.4 s, voice id 9 9.3 s in 2.4 s; a 6,331 ms voice stopped 2,000 ms after its Play). So a Wine run's voices
-  end early, and anything timed by the audio clock (voice waits, auto over a voice, `getbgmtime`) is not the PC's.
+  so nothing plays. ALSA's own `type null` device took samples about 3.7 times faster than real time (leftovers-20 i3:
+  a 6,331 ms voice stopped 2,000 ms after its Play), so Wine runs before leftovers-21 end voices and music early. The
+  default device is now `recorder/alsa-clock`, an ALSA `ioplug` plugin that discards frames at the stream's own rate by
+  `CLOCK_MONOTONIC`, never ahead of what was written. Wine 10's winealsa loads its x86_64 build (wow64). leftovers-21
+  r1, refill bytes over their wall span (`scripts/ds_rate.py`): BGM id 2 0.9993, voices 0.9919-0.9981; the 6,331 ms
+  voice (id 10) stopped 6,400 ms after its Play.
 
 What matches real Windows (recorder-wine, against recorder 16's 1280 run, same input plan, 150 s):
 
