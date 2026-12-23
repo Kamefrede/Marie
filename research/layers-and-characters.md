@@ -179,10 +179,22 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     (`moving-1/o/<entry>/out/trace.jsonl.gz`). With no frame of ours in reach (d 1e9, 18 findings): `3cb18c` (8,
     `ma_13_13_r2` 34076-34077, `re_13_13_p` 35626) under a 5 s `<layercamera>` pan; `6db0bc` and `f2a017`
     (`r_2_2_i` 2882) after 200, 300 and 500 ms ones; `bdd530`, `1ae543` and `36b731` (5, `ma_8_8_c` 15009-15017)
-    after 0.5 s `<layer parent='chara'>` moves; white `4cc02a` (3, 3 labels) unread. Near ones: `47b692`
+    after 0.5 s `<layer parent='chara'>` moves; white `4cc02a` (3, 3 labels). Near ones: `47b692`
     (`ma_8_8_b` 14932-14933) after a 300 ms camera tween; `0f0991` and `3f4494` (`r_2_2_i2` 2992) after a 200 ms
     zoom and a 200 ms `<layer>` scale. Ours ends each tween at once (pages-9); the PC's records hold the pictures
     between. So the layers' tweens likely share the camera's skip clock. Unchecked on a PC frame: the one with a
     layer move alone (`ma_8_8_c`) settles it.
+  - moving-4 measured both. The camera reads its animators on `0x7e56fc`, which runs x2 the wall time under skip,
+    and a skipped `<wait>` sets it to the wait's end (`0x50ef80` -> `0x50eee0`). `ka_13_13_l`'s 300 ms zoom ends
+    when that clock jumps 508 ms within frame 3208. `r_3_3_u`'s 5 s zoom runs 52 frames (2,241 ms of wall time,
+    clock 89,668 to 94,738) with no jump. `ma_8_8_c` reads no animator: `36b731` shows its slide's end on 15009,
+    4 frames after the tag. Ours with both rules matches `ka_13_13_l` and `ma_8_8_c` page for page; on `r_3_3_u`
+    ours' zoom leads by up to 260 px (4581: 1,280 against 1,540 px wide), its skip spending 111 ms of wall time
+    a page against the PC's 86 under Wine. The fix waits in moving-4's `item1-skip-clock.patch`.
+  - White `4cc02a` (`colour:ffffff`) and red `372f24` (`colour:ff0000`) are one cause: the `dead` story SVG's
+    animated rects. Every red key (9 labels) is a white key too (11 labels), each at message N's segments and
+    N+1's first, with alphas that swing page to page (`ka_10_10_z` 20819: 6 to 24 to 7). Ours' trace at that key plays
+    the SVG's `dead` sounds. Both sides sample its animation at different times, as item 3 of moving-3 found for
+    the fading SVG. Which clock the SVG's animation reads is unread.
 - A bare `<layer time>` is seconds on the PC (trace of `re_10_10_l`, frame 967: `time='60'` moves the layer on a
   straight line at 0.2959 of its path after 18.32 s, a 60 s tween). These animators never reach `tween_build`.
