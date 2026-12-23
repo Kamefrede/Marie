@@ -206,6 +206,24 @@ pub const fn passes_before(time: Micros) -> (Micros, Micros) {
     (time.saturating_sub(PASS), time.saturating_sub(2 * PASS))
 }
 
+/// Whether what the first frames wait on has loaded.
+///
+/// That is the default window frame, which the clear's first `<msgframe>` holds for, and the title dialog's two
+/// masks, whose sweeps wait for them. A platform that loads off the frame thread
+/// waits for this before its first frame, so its frames match the desktop's, which reads them on frame 0 (main-24:
+/// the Vita's `setFocus` a frame late and its opening sweep on frame 10, both waiting on these loads). A mask that is
+/// absent or fails counts as done: the sweep reports it.
+///
+/// # Errors
+/// When the window frame's SVG fails to read.
+pub fn boot_ready(pictures: &mut impl Pictures) -> Result<bool, String> {
+    let frame = message_window::svg_path(message_window::DEFAULT_FRAME);
+    let frame_ready = pictures.screen(&frame)?.is_some();
+    let masks_ready =
+        [title::OPEN_MASK, title::CLOSE_MASK].map(|mask| !matches!(pictures.mask(mask), Ok(None)));
+    Ok(frame_ready && masks_ready.iter().all(|&ready| ready))
+}
+
 /// The time of frame `frame`.
 #[must_use]
 pub const fn frame_time(frame: u64) -> Micros {

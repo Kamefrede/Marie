@@ -2591,15 +2591,14 @@ mod vita {
         Ok(engine)
     }
 
-    /// Waits at boot for the default window frame's SVG, which the engine's first command holds for: the desktop reads
-    /// it on frame 0, and a load still in flight there opened the title dialog a frame late (main-24: in the emulator
-    /// `setFocus` ran on frame 1, on the desktop on 0).
-    fn ready_window_frame(loader: &mut Loader) -> Result<(), String> {
-        let path = engine::message_window::svg_path(engine::message_window::DEFAULT_FRAME);
-        while loader.screen(&path)?.is_none() {
+    /// Waits at boot for what the first frames wait on ([`engine::boot_ready`]), before the frame clock starts, and
+    /// answers how long the wait took, in ms.
+    fn ready_boot(loader: &mut Loader) -> Result<u64, String> {
+        let start = process_time_us();
+        while !engine::boot_ready(loader)? {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        Ok(())
+        Ok((process_time_us() - start) / 1000)
     }
 
     /// The frame `save.txt` holds, from which the run saves at the first key wait or choice.
@@ -2716,7 +2715,7 @@ mod vita {
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, loader)?;
-        ready_window_frame(loader)?;
+        let boot_ms = ready_boot(loader)?;
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
         let mut copy_dump = CopyDump::asked();
         site(c"sound");
@@ -2796,7 +2795,7 @@ mod vita {
         write_defects(&mut changes, &engine)?;
         close_memory(memory, engine.frame)?;
         flush([&mut times, &mut underruns, &mut movies, &mut changes])?;
-        Ok(summary(&engine, &end))
+        Ok(summary(&engine, &end, boot_ms))
     }
 
     /// Bakes the next copy the lookahead asked for, draws `frame`, and lists a picture drawn without its copy as missing.
@@ -2841,9 +2840,9 @@ mod vita {
             .map_err(|error| error.to_string())
     }
 
-    fn summary(engine: &Engine<'_>, end: &str) -> String {
+    fn summary(engine: &Engine<'_>, end: &str, boot_ms: u64) -> String {
         format!(
-            "stopped at frame {}: {end}; {} picture changes, {} missing, {} late starts, {} late layers",
+            "stopped at frame {}: {end}; {} picture changes, {} missing, {} late starts, {} late layers; boot loads {boot_ms} ms",
             engine.frame,
             engine.run.changes.len(),
             engine.run.missing.len(),

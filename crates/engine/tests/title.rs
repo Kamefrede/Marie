@@ -2498,3 +2498,65 @@ fn a_scenario_end_switches_the_skip_off() {
     }
     assert!(!engine.skip.on);
 }
+
+/// Loads that answer none until asked `ready_after` times, then the frame's SVG and a blank mask.
+struct Slow {
+    asked: Vec<String>,
+    ready_after: usize,
+}
+
+impl Slow {
+    fn ready(&mut self, name: &str) -> bool {
+        self.asked.push(name.to_owned());
+        self.asked.iter().filter(|asked| *asked == name).count() > self.ready_after
+    }
+}
+
+impl Pictures for Slow {
+    fn picture(&mut self, _: &str) -> Result<Option<Layer>, String> {
+        Ok(None)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Ok(self.ready(name).then_some(scene::Mask {
+            texture: TextureId(9),
+            size: [1, 1],
+        }))
+    }
+
+    fn chara(&mut self, _: &str, _: &str, _: &str) -> Result<Option<Layer>, String> {
+        Ok(None)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .ready(path)
+            .then(|| "<svg width='1280px' height='720px'/>".to_owned()))
+    }
+}
+
+/// The boot waits for the window frame and both title masks, each asked for until it has loaded.
+#[test]
+fn boot_is_ready_once_the_window_frame_and_both_title_masks_have_loaded() {
+    let mut slow = Slow {
+        asked: Vec::new(),
+        ready_after: 2,
+    };
+    let mut polls = 1;
+    while !engine::boot_ready(&mut slow).unwrap() {
+        polls += 1;
+        assert!(polls < 10, "never ready");
+    }
+    assert_eq!(polls, 3);
+    let mut names: Vec<&str> = slow.asked.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(
+        names,
+        [
+            "center1",
+            "center2",
+            engine::message_window::svg_path(engine::message_window::DEFAULT_FRAME).as_str()
+        ]
+    );
+}
