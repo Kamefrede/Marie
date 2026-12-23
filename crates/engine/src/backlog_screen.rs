@@ -9,7 +9,7 @@ use scene::screen::Paint;
 use scene::text::BacklogItem;
 use scene::{Content, Layer, Micros, Tween};
 
-use crate::dialog::{Buttons, Dialog, KnobOver, SCALE, TOP};
+use crate::dialog::{Buttons, Dialog, KnobOver, SCALE, TOP, to_display};
 use crate::title_screen::layer;
 use crate::{Input, Pictures, SystemSe};
 
@@ -324,6 +324,36 @@ impl BacklogScreen {
         on_a_line || between
     }
 
+    /// Every place a tap takes, in display px: the close button, the bar's track and each item in view by its first
+    /// line, `item<voice>` by its place in its entry.
+    #[must_use]
+    pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
+        let display = |[left, top, right, bottom]: [f32; 4]| {
+            let [left, top] = to_display([left, top]);
+            let [right, bottom] = to_display([right, bottom]);
+            [left, top, right, bottom]
+        };
+        let mut targets = vec![
+            (CLOSE_ID.to_owned(), display(CLOSE)),
+            (
+                "bar".to_owned(),
+                display([BAR_X[0], VIEW[0], BAR_X[1], VIEW[1]]),
+            ),
+        ];
+        for (entry, top) in self.in_view() {
+            for item in 0..self.items[entry].len() {
+                let Some(&[left, a, right, b]) = self.item_lines(entry, item).first() else {
+                    continue;
+                };
+                targets.push((
+                    format!("item{item}"),
+                    display([left, top + a, right, top + b]),
+                ));
+            }
+        }
+        targets
+    }
+
     /// Takes one input in display px: the sound it plays and what it asks of the caller.
     pub fn input(&mut self, time: Micros, input: Input) -> (Option<SystemSe>, Option<Command>) {
         match input {
@@ -495,7 +525,7 @@ impl BacklogScreen {
             layers.extend(self.marks(&shown));
             if let Some(&(first, top)) = shown.first() {
                 let entries = first..first + shown.len();
-                let shift = crate::dialog::to_display([0.0, top])[1];
+                let shift = to_display([0.0, top])[1];
                 layers.push(crate::text_layer(Content::Backlog { entries, shift }));
             }
             match pictures.screen_picture(&dialog.picture(KNOB_PICTURE)) {
@@ -583,7 +613,6 @@ fn inside([left, top, right, bottom]: [f32; 4], x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dialog::to_display;
 
     const fn item(lines: [usize; 2], voice: Option<usize>) -> BacklogItem {
         BacklogItem { lines, voice }
@@ -819,6 +848,42 @@ mod tests {
             (None, Some(Command::Replay(10, 0)))
         );
         assert_eq!(screen.selected(), Some((10, 0)));
+    }
+
+    /// leftovers-11: the random presses reach every voice through the targets: a tap at each item's centre replays its
+    /// voice, the close's closes.
+    #[test]
+    fn a_tap_at_each_target_reaches_its_voice() {
+        let line = |top: f32| [275.0, top, 1129.0, top + 25.0];
+        let mut screen = BacklogScreen::new(
+            &[64.0, 101.0],
+            &[vec![line(12.0)], vec![line(12.0), line(49.0)]],
+            &[
+                vec![item([0, 0], Some(0))],
+                vec![item([0, 0], Some(0)), item([1, 1], Some(1))],
+            ],
+            Opening::First,
+        );
+        let targets = screen.tap_targets();
+        let ids: Vec<&str> = targets.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, [CLOSE_ID, "bar", "item0", "item0", "item1"]);
+        let commands: Vec<Option<Command>> = targets
+            .iter()
+            .map(|(_, [left, top, right, bottom])| {
+                let [x, y] = [f32::midpoint(*left, *right), f32::midpoint(*top, *bottom)];
+                screen.input(0, Input::Tap { x, y }).1
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                Some(Command::Close),
+                None,
+                Some(Command::Replay(0, 0)),
+                Some(Command::Replay(1, 0)),
+                Some(Command::Replay(1, 1)),
+            ]
+        );
     }
 
     /// leftovers-3: an entry with two voices (message 6584 on the PC) is two items: each marks, selects and replays

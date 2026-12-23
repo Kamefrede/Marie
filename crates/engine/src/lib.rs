@@ -2069,7 +2069,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The screen a tap goes to and every place on it a tap takes, in the order [`Self::input`] asks the screens: an id
-    /// and its hit box in display pixels. The backlog's entries are the platform's layout and are not here.
+    /// and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> (&'static str, Vec<(String, [f32; 4])>) {
         if let Some(yes_no) = &self.yes_no {
@@ -2081,8 +2081,12 @@ impl<'a> Engine<'a> {
         if let Some(extra) = &self.extra {
             return ("extra", extra.tap_targets());
         }
-        if self.backlog_screen.is_some() {
-            return ("backlog", Vec::new());
+        if let Some(open) = &self.backlog_screen {
+            let targets = match open {
+                backlog_screen::Open::Shown(screen) => screen.tap_targets(),
+                backlog_screen::Open::Wanted => Vec::new(),
+            };
+            return ("backlog", targets);
         }
         if let Some((file, _)) = &self.file {
             return ("file", file.tap_targets());

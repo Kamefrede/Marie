@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use engine::{Engine, Input};
 use format::exec::Exec;
+use scene::text::BacklogItem;
 
 use crate::archives::Archives;
 use crate::engine_sweep::{Log, Measure, start};
@@ -28,7 +29,7 @@ const RECOVER: u64 = 1_800;
 const SHRINK_TRIES: usize = 2_000;
 /// Replays of a cut-down list, to tell a find that always comes back from one that does not.
 const REPLAYS: usize = 4;
-/// The height in SVG px each backlog entry is laid out at.
+/// The height in SVG px each backlog line is laid out at.
 const ENTRY_HEIGHT: f32 = 40.0;
 /// The Vita's display, the space of a tap.
 const DISPLAY: [f32; 2] = [960.0, 544.0];
@@ -330,13 +331,7 @@ fn play_acts(
         }
         engine.step(&mut log, &mut pictures)?;
         engine.file_io(&mut store, &mut pictures)?;
-        // The platform's part, as vita-app plays it without a font: each entry one line high, no keyboard text.
-        if let Some(count) = engine.backlog_wanted().map(|entries| entries.len()) {
-            let heights = vec![ENTRY_HEIGHT; count];
-            let lines = vec![vec![[0.0, 0.0, 1.0, ENTRY_HEIGHT]]; heights.len()];
-            let items = vec![Vec::new(); heights.len()];
-            engine.show_backlog(&heights, &lines, &items);
-        }
+        show_backlog(&mut engine);
         if engine.text_wanted().is_some() {
             let text = KEYBOARD[usize::from(engine.frame % 2 == 1)];
             engine.give_text(text.map(str::to_owned));
@@ -348,6 +343,52 @@ fn play_acts(
         Some(events) if log.events == events && engine.end.is_none() => Some(Find::Stall),
         _ => None,
     })
+}
+
+/// The platform's part, as vita-app plays it without a font: a line a voice in each entry (one with none), so a tap
+/// replays each voice.
+fn show_backlog(engine: &mut Engine) {
+    let Some(voices) = engine
+        .backlog_wanted()
+        .map(|entries| entries.map(|entry| entry.voices.len()).collect::<Vec<_>>())
+    else {
+        return;
+    };
+    let lines: Vec<Vec<[f32; 4]>> = voices.iter().map(|&count| entry_lines(count)).collect();
+    let heights: Vec<f32> = lines
+        .iter()
+        .map(|lines| lines.last().map_or(ENTRY_HEIGHT, |line| line[3]))
+        .collect();
+    let items: Vec<Vec<BacklogItem>> = voices.iter().map(|&count| entry_items(count)).collect();
+    engine.show_backlog(&heights, &lines, &items);
+}
+
+/// An entry's lines, one [`ENTRY_HEIGHT`] high for each of its `voices` (one when it has none).
+fn entry_lines(voices: usize) -> Vec<[f32; 4]> {
+    let mut top = 0.0;
+    (0..voices.max(1))
+        .map(|_| {
+            let line = [0.0, top, 1_000.0, top + ENTRY_HEIGHT];
+            top += ENTRY_HEIGHT;
+            line
+        })
+        .collect()
+}
+
+/// An entry's items: a voice on each of its lines, or one item with no voice.
+fn entry_items(voices: usize) -> Vec<BacklogItem> {
+    if voices == 0 {
+        return vec![BacklogItem {
+            lines: [0, 0],
+            voice: None,
+        }];
+    }
+    (0..voices)
+        .map(|voice| BacklogItem {
+            lines: [voice, voice],
+            voice: Some(voice),
+        })
+        .collect()
 }
 
 /// `acts` cut down, chunk by chunk, to a shorter list that still finds the same kind.
