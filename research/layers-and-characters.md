@@ -29,6 +29,13 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
 
 - 218 of 230 expansions carry no `parent`; 12 use `parent='cutin'`. Attributes seen in the prologue: `id`, `src`,
   `position`, `center`, `scale`, `opacity`, `time`, `rotate`.
+- A picture SVG's `<rect>` fills (moving-3, every `.svg` in the archives, 96 rects; list
+  `evidence/moving-3/rects.txt`, by path hash). Story pictures (`data/picture/event`, 9 rects): each has a `fill`.
+  Two are empty (`dead0`, `dead3`): opaque black, as the PC's (moving-2). Two are the template `{$color}` in one
+  file; the exec passes it only `black`. The rest are `black`, `white` or `red`, all read. Screens: the 74 empty
+  fills are layout templates in `<defs>` that no `<use>` draws. The 2 rects with no `fill` are `clipPath` shapes.
+  The 6 `yellow`/`blue` ones (ours reads neither) are list highlights at opacity 0.5 in a group at 0.5, on
+  `config/file` and `extra/movie`, screens ours does not build yet.
 
 ## What Marie does (slice 3)
 
