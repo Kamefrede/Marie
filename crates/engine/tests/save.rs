@@ -902,11 +902,6 @@ fn a_shown_choice_takes_one_auto_save_into_the_next_auto_slot() {
     assert_eq!(auto_slots(&quiet), Vec::<u32>::new(), "AutoSave off");
 }
 
-/// The choice's auto save takes its thumbnail right after the first frame that draws its options at the end of their
-/// fade in, as the PC starts it in the main loop's pass after that frame (saves-8 run c, nothing held: options first
-/// drawn at alpha 0.210, the save's draw right after the frame at 1.000, its thumbnail byte-equal to one under a held
-/// skip, which draws them whole at once). A load of that save shows the choice again and takes no second auto save,
-/// neither at the load nor at the pick (files-18 run 4, 89805 ms).
 /// A pick during the options' fade in is dropped and the auto save still waits for the faded-in frame (leftovers-10
 /// runs e2, e3).
 #[test]
@@ -955,6 +950,11 @@ fn a_pick_during_the_options_fade_in_is_dropped() {
     );
 }
 
+/// The choice's auto save takes its thumbnail right after the first frame that draws its options at the end of their
+/// fade in, as the PC starts it in the main loop's pass after that frame (saves-8 run c, nothing held: options first
+/// drawn at alpha 0.210, the save's draw right after the frame at 1.000, its thumbnail byte-equal to one under a held
+/// skip, which draws them whole at once). A load of that save shows the choice again and takes no second auto save,
+/// neither at the load nor at the pick (files-18 run 4, 89805 ms).
 #[test]
 fn a_choices_auto_save_shows_its_options_and_its_load_takes_none() {
     let exec = exec();
