@@ -4,7 +4,12 @@
 //! A page is paired by its label, message id and segment when both records carry them, else by its ordinal among
 //! the shown pages (records with a `frame`) of each run: both runs start at one place and take the same picks.
 //! Pictures pair by file hash, in order within one file. A rect edge 1 px or less apart and an alpha 1 of 255 or
-//! less apart pass. Findings are counted by kind; each kind lists its labels and its first three pages.
+//! less apart pass. Alpha compares as the vertex alpha times the texture-factor alpha: our engine has one colour
+//! alpha and writes a factor of 255. A record whose `glyphs` is null (ours, before glyphs are laid out) has no glyph
+//! findings. Our pages in labels the PC never reached, or past its last page, are counted, not findings: the PC's run
+//! stops earlier. A key
+//! ours records more than once is its own finding. Findings are counted by kind; each kind lists its labels and its
+//! first three pages.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -32,7 +37,8 @@ struct Page {
     key: Option<(String, i64, i64)>,
     ordinal: usize,
     pictures: Vec<Picture>,
-    glyphs: i64,
+    /// `None` where the record lays out no glyphs.
+    glyphs: Option<i64>,
     glyph_box: Option<[f64; 4]>,
 }
 
@@ -85,7 +91,7 @@ fn page(event: &Value, ordinal: usize) -> Option<Page> {
         key,
         ordinal,
         pictures,
-        glyphs: event["glyphs"].as_i64()?,
+        glyphs: event["glyphs"].as_i64(),
         glyph_box,
     })
 }
@@ -126,15 +132,17 @@ fn compare(pc: &Page, ours: &Page, findings: &mut Vec<Finding>) {
             {
                 found("picture place or size");
             }
-            if (a.alpha - b.alpha).abs() > ALPHA_TOLERANCE
-                || (a.factor - b.factor).abs() > ALPHA_TOLERANCE
-            {
+            let shown = |picture: &Picture| picture.alpha * picture.factor / 255;
+            if (shown(a) - shown(b)).abs() > ALPHA_TOLERANCE {
                 found("picture alpha");
             }
             if a.blend != b.blend {
                 found("picture blend");
             }
         }
+    }
+    if pc.glyphs.is_none() || ours.glyphs.is_none() {
+        return;
     }
     if pc.glyphs != ours.glyphs {
         found("glyph count");
@@ -152,9 +160,17 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
     let mut findings = Vec::new();
     let keyed = pc.iter().chain(ours).all(|page| page.key.is_some());
     let mut paired = 0;
+    let mut beyond = 0;
     if keyed {
-        let mine: BTreeMap<_, _> = ours.iter().map(|page| (page.key.clone(), page)).collect();
+        let mut mine: BTreeMap<_, _> = BTreeMap::new();
+        for page in ours {
+            if mine.insert(page.key.clone(), page).is_some() {
+                findings.push(("key repeated in ours", page.clone()));
+            }
+        }
         let theirs: BTreeSet<_> = pc.iter().map(|page| page.key.clone()).collect();
+        let reached: BTreeSet<String> = pc.iter().map(Page::label).collect();
+        let last = pc.last().and_then(|page| page.key.clone());
         for page in pc {
             match mine.get(&page.key) {
                 Some(other) => {
@@ -164,8 +180,22 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
                 None => findings.push(("page only on the PC", page.clone())),
             }
         }
-        for page in ours.iter().filter(|page| !theirs.contains(&page.key)) {
-            findings.push(("page only in ours", page.clone()));
+        for page in mine.values().filter(|page| !theirs.contains(&page.key)) {
+            let after_last = match (&last, &page.key) {
+                (
+                    Some((label, message, segment)),
+                    Some((page_label, page_message, page_segment)),
+                ) => {
+                    let further = (page_message, page_segment) > (message, segment);
+                    label == page_label && further
+                }
+                _ => false,
+            };
+            if reached.contains(&page.label()) && !after_last {
+                findings.push(("page only in ours", (*page).clone()));
+            } else {
+                beyond += 1;
+            }
         }
     } else {
         for (a, b) in pc.iter().zip(ours) {
@@ -198,6 +228,7 @@ fn report(pc: &[Page], ours: &[Page]) -> String {
         .map(|(_, page)| page.ordinal)
         .collect::<BTreeSet<_>>();
     let _ = writeln!(out, "pages with a finding: {}", with_findings.len());
+    let _ = writeln!(out, "our pages past the PC's run: {beyond}");
     out.push_str("kind\tfindings\tlabels\tfirst pages\n");
     for (kind, pages) in &kinds {
         let labels: BTreeSet<String> = pages.iter().map(|page| page.label()).collect();
@@ -255,5 +286,27 @@ mod tests {
         let found = report(&pc, &parse(&format!("{PAGE}\n{PAGE}\n")));
         assert!(found.contains("pages: PC 1, ours 2, paired 1"));
         assert!(found.contains("page only in ours\t1"));
+    }
+
+    #[test]
+    fn keys_pair_alpha_compares_shown_and_ours_past_the_pcs_labels_are_counted() {
+        let keyed = PAGE.replace(
+            "\"page\":1,",
+            "\"page\":1,\"label\":\"a\",\"message\":7,\"segment\":0,",
+        );
+        let pc = parse(&keyed.replace(",255,255,5,6]", ",255,128,5,6]"));
+        let ours_page = keyed
+            .replace(",255,255,5,6]", ",128,255,5,6]")
+            .replace("\"glyphs\":2", "\"glyphs\":null");
+        let elsewhere = ours_page.replace("\"label\":\"a\"", "\"label\":\"b\"");
+        let found = report(
+            &pc,
+            &parse(&format!("{ours_page}\n{ours_page}\n{elsewhere}\n")),
+        );
+        assert!(found.contains("paired 1 by label, message and segment"));
+        assert!(found.contains("our pages past the PC's run: 1"));
+        assert!(found.contains("key repeated in ours\t1"));
+        assert!(!found.contains("picture alpha"));
+        assert!(!found.contains("glyph"));
     }
 }

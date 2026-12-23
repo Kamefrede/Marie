@@ -141,7 +141,7 @@ fn pages(exec: &Exec, archives: &Archives, label: &str, picks: &[usize]) -> Resu
         if calls.is_empty() {
             continue;
         }
-        let folded = fold(&list, engine.frame, &pictures.names);
+        let folded = fold(&list, engine.frame, &pictures.names, archives);
         for (call, at) in calls {
             count += 1;
             let _ = writeln!(
@@ -169,14 +169,28 @@ fn key_json(key: &Key) -> String {
     )
 }
 
+/// The file the PC's loader names for picture `path`: a picture `.svg` wraps the `.dzi` of its stem, and the loader
+/// names that (route run 2: ours named 279 `.svg` pictures, the PC's loader none).
+fn loaded(path: &str, archives: &Archives) -> String {
+    path.strip_suffix(".svg")
+        .map(|stem| format!("{stem}.dzi"))
+        .filter(|dzi| archives.exists(dzi))
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// The record's `pictures`, `glyphs`, `glyph_box` and `glyph_hash` for one frame's list.
-fn fold(list: &gfx::DrawList, frame: u64, names: &HashMap<TextureId, String>) -> String {
+fn fold(
+    list: &gfx::DrawList,
+    frame: u64,
+    names: &HashMap<TextureId, String>,
+    archives: &Archives,
+) -> String {
     let mut lines = String::new();
     trace::drawlist::write(&mut lines, frame, 0, list, |quad| {
         let Source::Texture(texture) = quad.source else {
             return None;
         };
-        let path = names.get(&texture)?;
+        let path = loaded(names.get(&texture)?, archives);
         Some(trace::drawlist::Named {
             texture: format!("png:{path}"),
             cell: None,
