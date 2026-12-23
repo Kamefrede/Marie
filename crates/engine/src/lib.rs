@@ -1142,8 +1142,8 @@ pub struct Sounding {
     pub voice: bool,
     /// Whether the music channel sounds. A track sent and not yet open counts as sounding.
     pub music: bool,
-    /// Whether the effect channel sounds. An effect sent and not yet open counts as sounding.
-    pub effect: bool,
+    /// Whether Config's SE test sounds. One sent and not yet open counts as sounding.
+    pub se_test: bool,
 }
 
 /// The two stages of the title's open after a scenario's end.
@@ -1486,6 +1486,10 @@ pub enum Audio {
     MusicMark,
     /// The sound effect fades to silence over `ms`, then stops.
     SeStop { ms: u32 },
+    /// Effect `src` (`se/`) plays once at play volume 1 beside the script's own, which plays on: Config's SE speaker.
+    SeTest { src: String },
+    /// Config's SE test fades to silence over `ms`, then stops.
+    SeTestStop { ms: u32 },
     /// Voice line `name` (`voice/`) plays at play volume 1. The engine sets `volumes`, the kind volumes with this
     /// voice's character, as it plays the line: the mixer takes them as the voice before goes aside, in one step.
     Voice {
@@ -1511,6 +1515,19 @@ impl Audio {
             self,
             Self::Se { looping: true, .. } | Self::Music { looping: true, .. }
         )
+    }
+
+    /// The channel it stops, and over how many output frames at `rate` it fades out first.
+    #[must_use]
+    pub fn stop(&self, rate: u32) -> Option<(audio::Channel, u32)> {
+        use audio::Channel;
+        match self {
+            Self::MusicStop { fade } => Some((Channel::Bgm, audio::fade_frames(*fade, rate))),
+            Self::SeStop { ms } => Some((Channel::Se, audio::millis_frames(*ms, rate))),
+            Self::SeTestStop { ms } => Some((Channel::SeTest, audio::millis_frames(*ms, rate))),
+            Self::VoiceStop { ms } => Some((Channel::Voice, audio::millis_frames(*ms, rate))),
+            _ => None,
+        }
     }
 
     /// Whether it rises from silence rather than fading from where its channel stands.
@@ -1886,16 +1903,7 @@ impl<'a> Engine<'a> {
                 if let Some(screen) = &mut self.config {
                     screen.testing = Some(speaker);
                 }
-                self.play(
-                    Audio::Se {
-                        src,
-                        volume: 1.0,
-                        looping: false,
-                        cut_ms: 0,
-                        rise_ms: 0,
-                    },
-                    sink,
-                );
+                self.play(Audio::SeTest { src }, sink);
             }
             // Sound 0 by `0x6262a0` leaves no handle, so the button never shows on (`0x5801f0`).
             config_screen::Speaker::SystemSe => self.play(Audio::System(SystemSe::Ok), sink),
@@ -1911,14 +1919,14 @@ impl<'a> Engine<'a> {
         };
         let sounds = match screen.testing {
             Some(config_screen::Speaker::Voice) => self.sounding.voice,
-            Some(config_screen::Speaker::Se) => self.sounding.effect,
+            Some(config_screen::Speaker::Se) => self.sounding.se_test,
             _ => return,
         };
         let waiting = self.audio.iter().any(|audio| {
             matches!(
                 (audio, screen.testing),
                 (Audio::Voice { .. }, Some(config_screen::Speaker::Voice))
-                    | (Audio::Se { .. }, Some(config_screen::Speaker::Se))
+                    | (Audio::SeTest { .. }, Some(config_screen::Speaker::Se))
             )
         });
         if !waiting && !sounds {
@@ -1979,7 +1987,7 @@ impl<'a> Engine<'a> {
         let speaker = self.config.as_mut()?.testing.take()?;
         match speaker {
             config_screen::Speaker::Voice => self.play(Audio::VoiceStop { ms: TEST_FADE_MS }, sink),
-            config_screen::Speaker::Se => self.play(Audio::SeStop { ms: TEST_FADE_MS }, sink),
+            config_screen::Speaker::Se => self.play(Audio::SeTestStop { ms: TEST_FADE_MS }, sink),
             _ => {}
         }
         Some(speaker)
@@ -5375,6 +5383,7 @@ impl<'a> Engine<'a> {
     fn play(&mut self, mut audio: Audio, sink: &mut impl Sink) {
         let (channel, src, volume, fade) = match &audio {
             Audio::Se { src, volume, .. } => ("se", Some(src.as_str()), Some(*volume), None),
+            Audio::SeTest { src } => ("se test", Some(src.as_str()), None, None),
             Audio::Music {
                 src, volume, fade, ..
             } => ("music", src.as_deref(), *volume, Some(*fade)),
@@ -5393,6 +5402,11 @@ impl<'a> Engine<'a> {
                 reason = "a voice cut is far below 2^24 ms"
             )]
             Audio::VoiceStop { ms } => ("voice", None, Some(0.0), Some(*ms as f32 / 1000.0)),
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a test's fade is far below 2^24 ms"
+            )]
+            Audio::SeTestStop { ms } => ("se test", None, Some(0.0), Some(*ms as f32 / 1000.0)),
             Audio::Picture { path } => ("se", Some(path.as_str()), None, None),
             Audio::System(sound) => ("system", Some(sound.name()), None, None),
             Audio::Volumes(_) => ("volumes", None, None, None),

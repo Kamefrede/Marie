@@ -18,7 +18,9 @@ pub enum Channel {
     Bgm,
     Se,
     Voice,
-    SystemVoice,
+    /// The effect Config's SE speaker tests, at the effects' kind volume: beside [`Channel::Se`], as the PC plays it on a
+    /// buffer of its own.
+    SeTest,
     /// A music track set aside by [`Feeder::set_music_aside`]: it plays its own fade-out to the end under the new
     /// [`Channel::Bgm`] track, as the PC's play list keeps a fading track while the next one starts.
     FadingBgm,
@@ -34,7 +36,7 @@ pub const CHANNELS: [Channel; LANES] = [
     Channel::Bgm,
     Channel::Se,
     Channel::Voice,
-    Channel::SystemVoice,
+    Channel::SeTest,
     Channel::FadingBgm,
     Channel::FadingSe,
     Channel::FadingVoice,
@@ -121,7 +123,6 @@ pub struct Volumes {
     /// The voice a cut fades out under it ([`Channel::FadingVoice`]): its own character's, as the PC's callback
     /// (`0x626ac0`) asks each buffer's own key.
     pub fading_voice: f32,
-    pub system_voice: f32,
     /// The one-shots'.
     pub system_se: f32,
     /// The movies', taken as linear gain: [`Self::movie_gain`].
@@ -130,14 +131,12 @@ pub struct Volumes {
 
 impl Volumes {
     /// The PC's on a fresh install, measured on the running PC (sound-volume run 1): BGM 45, SE 70, voice 72 (voice 90
-    /// times a character's 80). System SE 40 is read from the exe only. The system voice's is not measured: it takes
-    /// the voice's.
+    /// times a character's 80). System SE 40 is read from the exe only.
     pub const PC: Self = Self {
         bgm: 45.0,
         se: 70.0,
         voice: 72.0,
         fading_voice: 72.0,
-        system_voice: 72.0,
         system_se: 40.0,
         movie: 80.0,
     };
@@ -148,7 +147,6 @@ impl Volumes {
         se: 100.0,
         voice: 100.0,
         fading_voice: 100.0,
-        system_voice: 100.0,
         system_se: 100.0,
         movie: 100.0,
     };
@@ -327,7 +325,7 @@ impl Shared {
             Channel::FadingSe => EFFECT_LANES[0] + EFFECT_LANES[1] - effects,
             Channel::Voice => voices,
             Channel::FadingVoice => VOICE_LANES[0] + VOICE_LANES[1] - voices,
-            Channel::SystemVoice => channel as usize,
+            Channel::SeTest => channel as usize,
         }
     }
 }
@@ -342,7 +340,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Lane::new(volumes.bgm),
             Lane::new(volumes.se),
             Lane::new(volumes.voice),
-            Lane::new(volumes.system_voice),
+            Lane::new(volumes.se),
             Lane::new(volumes.bgm),
             Lane::new(volumes.se),
             Lane::new(volumes.fading_voice),
@@ -364,7 +362,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Track::new(volumes.bgm),
             Track::new(volumes.se),
             Track::new(volumes.voice),
-            Track::new(volumes.system_voice),
+            Track::new(volumes.se),
             Track::new(volumes.bgm),
             Track::new(volumes.se),
             Track::new(volumes.fading_voice),
@@ -595,7 +593,7 @@ impl Feeder {
             (shared.index(Channel::FadingSe), volumes.se),
             (shared.index(Channel::Voice), volumes.voice),
             (shared.index(Channel::FadingVoice), volumes.fading_voice),
-            (shared.index(Channel::SystemVoice), volumes.system_voice),
+            (shared.index(Channel::SeTest), volumes.se),
         ];
         for (lane, kind) in kinds {
             shared.lanes[lane]
@@ -1058,6 +1056,20 @@ mod tests {
         assert_eq!(mix(&mut mixer, 4), [1, -1, 32_767, -32_768, 7, 9, 0, 0]);
         assert_eq!(mixer.position(Channel::Voice), 3);
         assert_eq!(feeder.underruns(), 0);
+    }
+
+    #[test]
+    fn a_se_test_plays_beside_the_effect_and_its_stop_leaves_the_effect() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::FULL);
+        for (channel, samples) in [(Channel::Se, [1; 4]), (Channel::SeTest, [10; 4])] {
+            feeder.start(channel);
+            feeder.push(channel, MONO, &samples).unwrap();
+            feeder.play(channel);
+        }
+        assert_eq!(mix(&mut mixer, 1), [11, 11]);
+        feeder.stop(Channel::SeTest);
+        assert_eq!(mix(&mut mixer, 1), [1, 1]);
+        assert!(feeder.sounds(Channel::Se));
     }
 
     #[test]

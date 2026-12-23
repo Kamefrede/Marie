@@ -132,7 +132,7 @@ impl Sound {
         Ok(engine::Sounding {
             voice: self.feeder.sounds(Channel::Voice),
             music: self.feeder.sounds(Channel::Bgm),
-            effect: self.feeder.sounds(Channel::Se),
+            se_test: self.feeder.sounds(Channel::SeTest),
         })
     }
 
@@ -150,16 +150,21 @@ impl Sound {
     }
 
     fn apply(&mut self, frame: u64, command: Audio) -> Result<(), String> {
-        let stop = matches!(
-            command,
-            Audio::MusicStop { .. } | Audio::SeStop { .. } | Audio::VoiceStop { .. }
-        );
+        if let Some((channel, fade)) = command.stop(RATE) {
+            return self.stop(frame, channel, fade);
+        }
         let (looping, rises) = (command.loops(), command.rises());
         if let Audio::Se { cut_ms, .. } = command {
             self.make_way_for_effect(cut_ms);
         }
         let (channel, path, volume, fade) = match command {
-            Audio::Volumes(_) | Audio::MusicHold { .. } | Audio::MusicMark => return Ok(()),
+            Audio::Volumes(_)
+            | Audio::MusicHold { .. }
+            | Audio::MusicMark
+            | Audio::MusicStop { .. }
+            | Audio::SeStop { .. }
+            | Audio::SeTestStop { .. }
+            | Audio::VoiceStop { .. } => return Ok(()),
             Audio::System(sound) => {
                 self.feeder
                     .one_shot(sound as usize)
@@ -172,7 +177,12 @@ impl Sound {
                 )
                 .map_err(|error| error.to_string());
             }
-            Audio::SeStop { ms } => (Channel::Se, None, Some(0.0), audio::millis_frames(ms, RATE)),
+            Audio::SeTest { src } => (
+                Channel::SeTest,
+                Some(format!("data/se/{src}.ogg")),
+                Some(1.0),
+                0,
+            ),
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
             Audio::Se {
@@ -192,12 +202,6 @@ impl Sound {
                 self.make_way_for_voice(path.is_some(), volumes);
                 (Channel::Voice, path, Some(1.0), 0)
             }
-            Audio::VoiceStop { ms } => (
-                Channel::Voice,
-                None,
-                Some(0.0),
-                audio::millis_frames(ms, RATE),
-            ),
             Audio::Music {
                 src,
                 volume,
@@ -214,23 +218,11 @@ impl Sound {
                     audio::fade_frames(fade, RATE)
                 },
             ),
-            Audio::MusicStop { fade } => (
-                Channel::Bgm,
-                None,
-                Some(0.0),
-                audio::fade_frames(fade, RATE),
-            ),
         };
-        let music = channel == Channel::Bgm;
-        if music && path.is_some() && self.feeder.set_music_aside() {
+        if channel == Channel::Bgm && path.is_some() && self.feeder.set_music_aside() {
             self.fading = self.bgm.take();
         }
-        if stop {
-            self.feeder.fade_out(channel, fade);
-            if music && self.feeder.closed(channel) {
-                self.bgm = None;
-            }
-        } else if let Some(volume) = volume {
+        if let Some(volume) = volume {
             if rises {
                 self.feeder.rise(channel, volume, fade);
             } else {
@@ -247,6 +239,20 @@ impl Sound {
             self.frames,
             path.unwrap_or_default(),
             volume.map_or_else(String::new, |volume| volume.to_string()),
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Fades `channel` to silence over `fade` output frames, then ends it.
+    fn stop(&mut self, frame: u64, channel: Channel, fade: u32) -> Result<(), String> {
+        self.feeder.fade_out(channel, fade);
+        if channel == Channel::Bgm && self.feeder.closed(channel) {
+            self.bgm = None;
+        }
+        writeln!(
+            self.events,
+            "{frame},{},{channel:?},,0,{fade},0",
+            self.frames
         )
         .map_err(|error| error.to_string())
     }

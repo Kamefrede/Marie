@@ -1813,7 +1813,7 @@ mod vita {
         sound.play(frame, audio);
         engine.sounding.voice = sound.voice();
         engine.sounding.music = sound.music();
-        engine.sounding.effect = sound.effect();
+        engine.sounding.se_test = sound.se_test();
         Ok(())
     }
 

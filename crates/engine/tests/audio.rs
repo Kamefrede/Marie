@@ -753,7 +753,6 @@ fn a_character_whose_box_is_off_plays_silent_and_the_voice_sounding_now_goes_qui
         panic!("one volumes command: {:?}", engine.audio);
     };
     assert_eq!(off.voice, 0.0);
-    assert_eq!(off.system_voice, 72.0, "the system voice is no character's");
     feeder.set_volumes(off);
     mixer.mix(&mut out);
     assert_eq!(out[0], 0, "the voice sounding now went quiet at once");

@@ -43,8 +43,8 @@ pub struct Sound {
     voices_to_open: Arc<AtomicU32>,
     /// Tracks sent to the decoder and not yet started on the music channel.
     tracks_to_open: Arc<AtomicU32>,
-    /// Effects sent to the decoder and not yet started on the effect channel.
-    effects_to_open: Arc<AtomicU32>,
+    /// Config's SE tests sent to the decoder and not yet started on their channel.
+    tests_to_open: Arc<AtomicU32>,
     /// Per mixer lane, the starved frames already written to the underrun log.
     logged: [u64; audio::CHANNELS.len()],
 }
@@ -81,7 +81,7 @@ impl Sound {
         let grains_out = Arc::new(AtomicU32::new(0));
         let voices_to_open = Arc::new(AtomicU32::new(0));
         let tracks_to_open = Arc::new(AtomicU32::new(0));
-        let effects_to_open = Arc::new(AtomicU32::new(0));
+        let tests_to_open = Arc::new(AtomicU32::new(0));
         let mut decoder = Decoder {
             vfs,
             feeder,
@@ -89,7 +89,7 @@ impl Sound {
             grains_out: Arc::clone(&grains_out),
             voices_to_open: Arc::clone(&voices_to_open),
             tracks_to_open: Arc::clone(&tracks_to_open),
-            effects_to_open: Arc::clone(&effects_to_open),
+            tests_to_open: Arc::clone(&tests_to_open),
         };
         std::thread::spawn(move || {
             if let Err(error) = place_current_thread(CORE_1, DECODE_PRIORITY) {
@@ -129,7 +129,7 @@ impl Sound {
             meter,
             voices_to_open,
             tracks_to_open,
-            effects_to_open,
+            tests_to_open,
             logged: [0; audio::CHANNELS.len()],
         })
     }
@@ -143,8 +143,8 @@ impl Sound {
             if is_track(&command) {
                 self.tracks_to_open.fetch_add(1, Ordering::Relaxed);
             }
-            if matches!(command, Audio::Se { .. }) {
-                self.effects_to_open.fetch_add(1, Ordering::Relaxed);
+            if matches!(command, Audio::SeTest { .. }) {
+                self.tests_to_open.fetch_add(1, Ordering::Relaxed);
             }
             drop(self.commands.send(command));
         }
@@ -160,9 +160,9 @@ impl Sound {
         self.tracks_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Bgm)
     }
 
-    /// Whether the effect channel sounds, an effect still to open counted as sounding.
-    pub fn effect(&self) -> bool {
-        self.effects_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Se)
+    /// Whether Config's SE test sounds, one still to open counted as sounding.
+    pub fn se_test(&self) -> bool {
+        self.tests_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::SeTest)
     }
 
     /// Output frames where an open channel had no samples ready.
@@ -244,8 +244,8 @@ struct Decoder {
     voices_to_open: Arc<AtomicU32>,
     /// Tracks received and not yet started, shared with [`Sound::music`].
     tracks_to_open: Arc<AtomicU32>,
-    /// Effects received and not yet started, shared with [`Sound::effect`].
-    effects_to_open: Arc<AtomicU32>,
+    /// SE tests received and not yet started, shared with [`Sound::se_test`].
+    tests_to_open: Arc<AtomicU32>,
 }
 
 /// Whether `command` starts a music file.
@@ -258,12 +258,12 @@ impl Decoder {
         loop {
             let mut voice = false;
             let mut track = false;
-            let mut effect = false;
+            let mut se_test = false;
             match commands.recv_timeout(Duration::from_millis(10)) {
                 Ok(command) => {
                     voice = matches!(command, Audio::Voice { .. });
                     track = is_track(&command);
-                    effect = matches!(command, Audio::Se { .. });
+                    se_test = matches!(command, Audio::SeTest { .. });
                     if let Err(error) = self.apply(command) {
                         log(&format!("marie: sound: {error}"));
                     }
@@ -297,13 +297,17 @@ impl Decoder {
             if track {
                 self.tracks_to_open.fetch_sub(1, Ordering::Release);
             }
-            if effect {
-                self.effects_to_open.fetch_sub(1, Ordering::Release);
+            if se_test {
+                self.tests_to_open.fetch_sub(1, Ordering::Release);
             }
         }
     }
 
     fn apply(&mut self, command: Audio) -> Result<(), String> {
+        if let Some((channel, frames)) = command.stop(RATE) {
+            self.fade_stop(channel, frames);
+            return Ok(());
+        }
         let (looping, rises) = (command.loops(), command.rises());
         if let Audio::Se { cut_ms, .. } = command {
             self.make_way_for_effect(cut_ms);
@@ -322,6 +326,10 @@ impl Decoder {
                 self.feeder.mark(Channel::Bgm);
                 return Ok(());
             }
+            Audio::MusicStop { .. }
+            | Audio::SeStop { .. }
+            | Audio::SeTestStop { .. }
+            | Audio::VoiceStop { .. } => return Ok(()),
             Audio::System(sound) => {
                 return self
                     .feeder
@@ -368,18 +376,12 @@ impl Decoder {
                     audio::fade_frames(fade, RATE)
                 },
             ),
-            Audio::MusicStop { fade } => {
-                self.fade_stop(Channel::Bgm, audio::fade_frames(fade, RATE));
-                return Ok(());
-            }
-            Audio::SeStop { ms } => {
-                self.fade_stop(Channel::Se, audio::millis_frames(ms, RATE));
-                return Ok(());
-            }
-            Audio::VoiceStop { ms } => {
-                self.fade_stop(Channel::Voice, audio::millis_frames(ms, RATE));
-                return Ok(());
-            }
+            Audio::SeTest { src } => (
+                Channel::SeTest,
+                Some(format!("data/se/{src}.ogg")),
+                Some(1.0),
+                0,
+            ),
         };
         let set_aside = match channel {
             Channel::Bgm => path.is_some() && self.feeder.set_music_aside(),
