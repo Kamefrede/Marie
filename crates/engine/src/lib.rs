@@ -491,7 +491,7 @@ struct Story {
     /// A `<layer src>` with a time on a layer that showed a picture: the old picture, crossfaded into the new by the
     /// change's own progress, as a character's change (`0x51e2xx` to `0x51ed88`; script-fixes-24).
     change: Option<StoryChange>,
-    /// When the layer was made, counted over the run: the PC draws its layers in the order it made them.
+    /// Above that of every layer standing when it was made: the PC draws its layers in the order it made them.
     born: u64,
 }
 
@@ -1095,8 +1095,6 @@ pub struct Engine<'a> {
     bakes: BakesAhead,
     /// Keyed by `id`, then `parent`, as the PC keys its layers by both (`0x64dfb6`, `0x64dfcb`).
     stories: BTreeMap<(String, Option<String>), Story>,
-    /// The story layers made so far, each new layer's [`Story::born`].
-    stories_born: u64,
     /// Drawn in arrival order.
     charas: Vec<Chara>,
     /// Characters a `<charclear>` took off, fading out over the characters.
@@ -1779,7 +1777,6 @@ impl<'a> Engine<'a> {
             chara_filter: None,
             bakes: BakesAhead::default(),
             stories: BTreeMap::new(),
-            stories_born: 0,
             charas: Vec::new(),
             exits: Vec::new(),
             end: None,
@@ -5031,6 +5028,12 @@ impl<'a> Engine<'a> {
             .take_if(|effect| tail_start >= effect.start + EFFECT_LENGTH);
     }
 
+    /// [`Story::born`] for a layer made now: above every standing one's.
+    fn next_layer_born(&self) -> u64 {
+        let last = self.stories.values().map(|story| story.born).max();
+        last.map_or(0, |last| last + 1)
+    }
+
     /// The stage's layers at `time`, bottom first: the `<cg>` picture, the story layers of a `parent`, the characters,
     /// then the story layers of none, each kind in the order it was made, seen
     /// through the camera, which the running `<shake>` moves. The `<cg>` picture takes the camera as every PC layer
@@ -5259,11 +5262,9 @@ impl<'a> Engine<'a> {
             }
         }
         let key = (id.clone(), parent.clone());
-        let born = &mut self.stories_born;
-        let story = self.stories.entry(key).or_insert_with(|| {
-            *born += 1;
-            Story::at(center.unwrap_or([0.0, 0.0]), *born)
-        });
+        let born = self.next_layer_born();
+        let made = || Story::at(center.unwrap_or([0.0, 0.0]), born);
+        let story = self.stories.entry(key).or_insert_with(made);
         if let Some(shown) = shown {
             let (base, svg) = match shown {
                 Shown::Flat(layer) => (Some(layer), None),
