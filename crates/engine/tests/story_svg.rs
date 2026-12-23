@@ -1,7 +1,7 @@
 //! A story layer whose picture is an animated SVG template: the `?query` fills the template, the image it names
 //! draws through `story_picture`, its group opacity animates from the time the layer showed, and a save at the key
-//! wait that follows restores the layer by name with its clock restarting at the load. Its `<a:audio>` plays when it
-//! shows.
+//! wait that follows restores the layer by name with its clock running on from when it showed. Its `<a:audio>` plays
+//! when it shows.
 
 use engine::{Audio, Engine, Found, MaskError, Pictures};
 use format::exec::{Exec, Function, Label};
@@ -300,5 +300,43 @@ fn layerwait_holds_the_script_until_a_story_svg_s_animations_end() {
         (30..=32).contains(&engine.frame),
         "the 1 s fade holds the script 30 frames: {}",
         engine.frame
+    );
+}
+
+/// `re_12_12_e`'s background is a story SVG shown by `<cg>`: after a load its animation stood a phase apart from the
+/// unbroken run's until the load ran the `<cg>`'s clock on from its start, as it does a `<layer>`'s (coverage-4).
+#[test]
+fn a_story_svg_cg_runs_its_clock_on_through_a_load() {
+    let mut exec = exec(false);
+    exec.data = "<cg src='anim?id=7' ms='0' msg-hide='false'>"
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    let mut log = Log::default();
+    let save = loop {
+        engine.step(&mut log, &mut Fixed).unwrap();
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        assert!(engine.frame < 60, "no key wait reached");
+    };
+    let after_save = story_opacity(&engine.step(&mut log, &mut Fixed).unwrap());
+    assert_eq!(after_save, 1.0, "the 1 s fade has ended by the key wait");
+
+    let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+    loaded
+        .load(
+            saves::Save::from_bytes(&save.to_bytes().unwrap()).unwrap(),
+            &mut Fixed,
+        )
+        .unwrap();
+    let restored = loaded.step(&mut Log::default(), &mut Fixed).unwrap();
+    assert_eq!(loaded.run.missing, []);
+    assert_eq!(
+        story_opacity(&restored),
+        after_save,
+        "the picture's clock runs on from when the <cg> showed it"
     );
 }

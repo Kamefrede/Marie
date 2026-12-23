@@ -395,6 +395,56 @@ pub fn start<'a>(
     Ok(engine)
 }
 
+/// Whether `SWEEP_DEBUG`, a comma-separated label list, names `label`.
+fn debugged(label: &str) -> bool {
+    std::env::var("SWEEP_DEBUG").is_ok_and(|labels| labels.split(',').any(|debug| debug == label))
+}
+
+/// Under `SWEEP_DEBUG`, the standing commands of each checked save with their start times: only stop
+/// `SWEEP_DEBUG_STOP`'s when that is set.
+fn print_standing(label: &str, stop: usize, save: &saves::Save) {
+    if !debugged(label)
+        || std::env::var("SWEEP_DEBUG_STOP").is_ok_and(|debug| debug != stop.to_string())
+    {
+        return;
+    }
+    for (command, start) in &save.scene {
+        eprintln!("{label} stop {stop} standing at {start:?}: {command:?}");
+    }
+}
+
+/// The first quad two draw lists differ at: pass, index, and each side's source, corners and colour.
+fn first_quad_difference(loaded: &DrawList, unbroken: &DrawList) -> String {
+    let quads = |list: &DrawList| -> Vec<(usize, gfx::Quad)> {
+        list.passes
+            .iter()
+            .enumerate()
+            .flat_map(|(pass, drawn)| drawn.quads.iter().map(move |quad| (pass, *quad)))
+            .collect()
+    };
+    let (loaded, unbroken) = (quads(loaded), quads(unbroken));
+    let at = loaded
+        .iter()
+        .zip(&unbroken)
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| loaded.len().min(unbroken.len()));
+    let show = |quad: Option<&(usize, gfx::Quad)>| {
+        quad.map(|(pass, quad)| {
+            format!(
+                "pass {pass} {:?} corners {:?} colour {:?} uv {:?} {:?}",
+                quad.source, quad.corners, quad.colour, quad.uv, quad.program
+            )
+        })
+    };
+    format!(
+        "quad {at} of {} loaded, {} unbroken: loaded {:?}, unbroken {:?}",
+        loaded.len(),
+        unbroken.len(),
+        show(loaded.get(at)),
+        show(unbroken.get(at))
+    )
+}
+
 fn quads(list: &DrawList) -> usize {
     list.passes.iter().map(|pass| pass.quads.len()).sum()
 }
@@ -529,13 +579,54 @@ fn check_save(exec: &Exec, archives: &Archives, label: &str) -> Option<String> {
 struct Rest {
     memory: Vec<u8>,
     log: Vec<saves::LogEntry>,
-    sound: Vec<natives::Command>,
+    /// The standing music and effect, one a channel: the order the save lists them in plays no part.
+    sound: [Option<natives::Command>; 2],
+    playing: Playing,
+}
+
+/// What the mixer plays, folded from the engine's [`engine::Audio`] requests: the music track and the volume it
+/// heads for, and the looping effect. The volume is printed, not compared: the PC's load plays the track at 100
+/// whatever the save holds (`0x6268f0`), and its rise is the PC's rule too.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Playing {
+    music: Option<String>,
+    volume: Option<f32>,
+    looping_se: Option<(String, f32)>,
+}
+
+impl Playing {
+    fn fold(&mut self, audio: &[engine::Audio]) {
+        for request in audio {
+            match request {
+                engine::Audio::Music { src, volume, .. } => {
+                    if let Some(src) = src {
+                        self.music = Some(src.clone());
+                    }
+                    if volume.is_some() {
+                        self.volume = *volume;
+                    }
+                }
+                engine::Audio::MusicStop { .. } => {
+                    self.music = None;
+                    self.volume = None;
+                }
+                engine::Audio::Se {
+                    src,
+                    volume,
+                    looping,
+                    ..
+                } => self.looping_se = looping.then(|| (src.clone(), *volume)),
+                engine::Audio::SeStop { .. } => self.looping_se = None,
+                _ => {}
+            }
+        }
+    }
 }
 
 impl Rest {
     /// The script memory without the globals (class 3): the PC's load keeps the session's, and the sweep's loading
     /// engine never ran the boot that sets them.
-    fn of(save: &saves::Save, exec: &Exec) -> Self {
+    fn of(save: &saves::Save, exec: &Exec, playing: &Playing) -> Self {
         const GLOBAL: u32 = 3;
         let mut memory = save.vm.memory.clone();
         for global in exec
@@ -552,18 +643,18 @@ impl Rest {
         Self {
             memory,
             log: save.log.clone(),
-            sound: save
-                .scene
-                .iter()
-                .map(|(command, _)| command)
-                .filter(|command| {
-                    matches!(
-                        command,
-                        natives::Command::Sound { .. } | natives::Command::Se { .. }
-                    )
-                })
-                .cloned()
-                .collect(),
+            sound: [
+                |command: &natives::Command| matches!(command, natives::Command::Sound { .. }),
+                |command: &natives::Command| matches!(command, natives::Command::Se { .. }),
+            ]
+            .map(|channel| {
+                save.scene
+                    .iter()
+                    .map(|(command, _)| command)
+                    .find(|command| channel(command))
+                    .cloned()
+            }),
+            playing: playing.clone(),
         }
     }
 
@@ -575,7 +666,13 @@ impl Rest {
         if self.log != other.log {
             return Some("backlog");
         }
-        (self.sound != other.sound).then_some("standing sound")
+        if self.sound != other.sound {
+            return Some("standing sound");
+        }
+        if self.playing.music != other.playing.music {
+            return Some("music played");
+        }
+        (self.playing.looping_se != other.playing.looping_se).then_some("looping effect played")
     }
 }
 
@@ -588,6 +685,7 @@ struct Walk<'a> {
     held: usize,
     at_stop: bool,
     stops: usize,
+    playing: Playing,
 }
 
 /// What one frame of a [`Walk`] met.
@@ -624,6 +722,7 @@ impl Walk<'_> {
         }
         let list = engine.step(&mut self.log, &mut self.pictures)?;
         engine.file_io(store, &mut self.pictures)?;
+        self.playing.fold(&engine.audio);
         engine.audio.clear();
         engine.pages.clear();
         Ok((met, list))
@@ -654,6 +753,7 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
         held: 0,
         at_stop: false,
         stops: 0,
+        playing: Playing::default(),
     };
     let mut rests = Vec::new();
     let mut checks: Vec<Check<'_>> = Vec::new();
@@ -669,9 +769,10 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
             }
         }
         if let Step::Stop(save) = met {
-            rests.push(Rest::of(&save, exec));
+            rests.push(Rest::of(&save, exec, &unbroken.playing));
             let at_choice = unbroken.engine.choice().is_some();
             if (unbroken.stops - 1).is_multiple_of(SAVE_EVERY) || at_choice {
+                print_standing(label, unbroken.stops, &save);
                 let bytes = save.to_bytes()?;
                 let mut walk = Walk {
                     engine: start(exec, archives, label, false)?,
@@ -684,6 +785,7 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
                     held: 0,
                     at_stop: true,
                     stops: 1,
+                    playing: Playing::default(),
                 };
                 walk.engine
                     .load(saves::Save::from_bytes(&bytes)?, &mut walk.pictures)?;
@@ -709,6 +811,14 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
                 && list != *expected
                 && differs.is_none()
             {
+                if debugged(label) {
+                    eprintln!(
+                        "{label} stop {} frame {}: {}",
+                        check.stop,
+                        check.frame,
+                        first_quad_difference(&list, expected)
+                    );
+                }
                 differs = Some(format!(
                     "draw list: stop {} frame {}, {} quads loaded, {} unbroken",
                     check.stop,
@@ -719,7 +829,7 @@ fn save_lists(exec: &Exec, archives: &Archives, label: &str) -> Result<Option<St
             }
             check.frame += 1;
             if let Step::Stop(save) = met {
-                check.rests.push(Rest::of(&save, exec));
+                check.rests.push(Rest::of(&save, exec, &check.walk.playing));
             }
         }
     }
@@ -740,7 +850,7 @@ fn rests_differ(exec: &Exec, label: &str, checks: &[Check<'_>], rests: &[Rest]) 
                 break;
             };
             if let Some(part) = rest.differs(expected) {
-                if std::env::var("SWEEP_DEBUG").as_deref() == Ok(label) {
+                if debugged(label) {
                     let bytes: Vec<String> = (0..rest.memory.len().min(expected.memory.len()))
                         .filter(|&at| rest.memory[at] != expected.memory[at])
                         .map(|at| {
@@ -758,7 +868,7 @@ fn rests_differ(exec: &Exec, label: &str, checks: &[Check<'_>], rests: &[Rest]) 
                         })
                         .collect();
                     eprintln!(
-                        "{label} stop {} + {}: memory bytes {bytes:?}, log {} {} first differing {:?}, sound {:?} {:?}",
+                        "{label} stop {} + {}: memory bytes {bytes:?}, log {} {} first differing {:?}, sound {:?} {:?}, played {:?} {:?}",
                         check.stop,
                         index + 1,
                         rest.log.len(),
@@ -777,7 +887,9 @@ fn rests_differ(exec: &Exec, label: &str, checks: &[Check<'_>], rests: &[Rest]) 
                                 expected.log[at].speaker.is_some()
                             )),
                         rest.sound,
-                        expected.sound
+                        expected.sound,
+                        rest.playing,
+                        expected.playing
                     );
                 }
                 return Some(format!("{part}: stop {} + {}", check.stop, index + 1));
