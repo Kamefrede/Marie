@@ -1624,6 +1624,10 @@ fn crossfade_slot(name: &str) -> bool {
 pub struct PageQuads {
     pub pictures: Vec<PagePicture>,
     pub glyphs: Vec<[f64; 4]>,
+    /// Each glyph's ARGB fill and edge, in `glyphs`' order; white and `None` where the quad carries none.
+    pub glyph_colours: Vec<(u32, Option<u32>)>,
+    /// The display clear's ARGB colour.
+    pub clear: Option<u32>,
     /// The display quads of every other kind, by kind: a page record holds no clear, crossfade or capture quad.
     pub left_out: BTreeMap<&'static str, usize>,
 }
@@ -1644,15 +1648,21 @@ pub fn page_quads(events: Vec<Value>) -> PageQuads {
     let frame = marie_frames(events).pop().unwrap_or_default();
     let mut page = PageQuads::default();
     for quad in frame.quads {
+        if quad.kind == Kind::Clear {
+            page.clear = quad.fill;
+        }
         let Some(dest) = quad.dest else {
             continue;
         };
         match quad.kind {
             // The PC's record logs an italic glyph's rect before its world matrix shears it (`0x513c87`); marie's
             // corners carry the shear, whose bottom edge stays where the rect's is (moving-4, `ma_8_8_b` 14831).
-            Kind::Glyph => page
-                .glyphs
-                .push(quad.corners.filter(turned).map_or(dest, unsheared)),
+            Kind::Glyph => {
+                page.glyphs
+                    .push(quad.corners.filter(turned).map_or(dest, unsheared));
+                page.glyph_colours
+                    .push((quad.fill.unwrap_or(u32::MAX), quad.edge));
+            }
             Kind::Picture => {
                 let texture = quad.texture.unwrap_or_default();
                 let texture = texture

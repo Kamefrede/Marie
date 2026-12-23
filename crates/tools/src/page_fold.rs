@@ -4,13 +4,15 @@
 //!
 //! Each frame's `page_key` lines name the page calls it ran, and its `dl_*` lines are read as `drawlist-diff` reads
 //! them ([`crate::drawlist_diff::page_quads`]). A picture is its file's [`picture_hash`], its rect in 1/256 px, its
-//! fill's alpha as the record's `alpha` (`factor` 255) and its blend; the glyphs fold into a count, their box and a
-//! hash of every glyph rect in draw order, as the recorder folds the PC's.
+//! fill's alpha as the record's `alpha` (`factor` 255), its blend and its fill's RGB tint; the glyphs fold into a count,
+//! their box, a hash of every glyph rect in draw order and a count per fill and edge ARGB pair (`glyph_colours`), as the
+//! recorder folds the PC's; `clear` is the display clear's ARGB.
 //!
 //! `tools page-fold --frames <pages.jsonl> <out.jsonl>` reads the lists `marie --at-frames` writes and also folds every
 //! frame into a `frame` record (its frame and ms, then the page record's fields), so a moving picture can be followed
 //! around a page.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, BufWriter, Write as _};
 use std::path::Path;
 
@@ -114,11 +116,12 @@ fn record(page: &PageQuads) -> String {
                 snapped
             });
             format!(
-                "[\"{:016x}\",{left},{top},{right},{bottom},{},255,{},{}]",
+                "[\"{:016x}\",{left},{top},{right},{bottom},{},255,{},{},\"{:06x}\"]",
                 picture_hash(file),
                 picture.fill >> 24,
                 picture.blend[1],
-                picture.blend[2]
+                picture.blend[2],
+                picture.fill & 0x00ff_ffff
             )
         })
         .collect();
@@ -150,10 +153,25 @@ fn record(page: &PageQuads) -> String {
         .iter()
         .map(|(kind, count)| format!("\"{kind}\":{count}"))
         .collect();
+    let mut glyph_colours: BTreeMap<String, usize> = BTreeMap::new();
+    for &(fill, edge) in &page.glyph_colours {
+        let edge = edge.map_or_else(|| "none".to_owned(), |edge| format!("{edge:08x}"));
+        *glyph_colours
+            .entry(format!("{fill:08x}/{edge}"))
+            .or_default() += 1;
+    }
+    let glyph_colours: Vec<String> = glyph_colours
+        .iter()
+        .map(|(colours, count)| format!("\"{colours}\":{count}"))
+        .collect();
+    let clear = page
+        .clear
+        .map_or_else(|| "null".to_owned(), |colour| format!("\"{colour:08x}\""));
     format!(
-        "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{glyph_hash:016x}\",\"left_out\":{{{}}}",
+        "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{glyph_hash:016x}\",\"glyph_colours\":{{{}}},\"clear\":{clear},\"left_out\":{{{}}}",
         pictures.join(","),
         page.glyphs.len(),
+        glyph_colours.join(","),
         left_out.join(",")
     )
 }
@@ -222,7 +240,8 @@ mod tests {
                     128,
                     255,
                     5,
-                    6
+                    6,
+                    "ffffff"
                 ])
             );
             assert_eq!(
@@ -231,6 +250,11 @@ mod tests {
             );
             assert_eq!(record["glyphs"], 1);
             assert_eq!(record["glyph_box"], serde_json::json!([100, 200, 120, 230]));
+            assert_eq!(
+                record["glyph_colours"],
+                serde_json::json!({"80ffffff/80ffffff": 1})
+            );
+            assert_eq!(record["clear"], "ff000000");
             assert_eq!(
                 record["left_out"],
                 serde_json::json!({"clear": 1, "crossfade": 1})

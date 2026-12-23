@@ -1,7 +1,8 @@
 //! The settled page (`page` event): at each `_ms_page` and `_ms_pause` the next presented frame, folded small enough
 //! that a whole route's 30,000 pages fit in a few MB. Each picture quad (`Sprite3D` textured draw outside the glyph
-//! path) is its file's FNV-1a hash ([`name_hash`]), its projected rect in 1280x720 px to 1/256 px, its vertex alpha and its blend;
-//! the glyphs are a count, their box (window units, as `dl_quad.dest`) and a hash of every glyph's rect.
+//! path) is its file's FNV-1a hash ([`name_hash`]), its projected rect in 1280x720 px to 1/256 px, its vertex alpha, its
+//! blend and its vertex RGB; the glyphs are a count, their box (window units, as `dl_quad.dest`), a hash of every
+//! glyph's rect and a count per fill and edge ARGB pair; `clear` is the frame clear's ARGB (moving-9).
 //!
 //! A page is `moving` when the frame after it folds differently: a `<layer>` pan or an animated picture that skip does
 //! not end at once. A second page call before that frame leaves `moving` null; a page call followed by another before
@@ -11,7 +12,7 @@
 //! (null before the first); `message`, the last `FrameLayer_SendMessage` 224's message index (`_ms_message`); and
 //! `segment`, the page calls since that message, from 0.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use crate::trace;
@@ -34,6 +35,8 @@ pub struct Picture {
     pub factor: u8,
     /// `D3DRS_SRCBLEND`, `D3DRS_DESTBLEND`.
     pub blend: [u32; 2],
+    /// The first vertex's diffuse RGB, white without one.
+    pub tint: u32,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -43,15 +46,20 @@ pub struct Fold {
     /// Left, top, right, bottom of every glyph rect.
     pub glyph_box: Option<[f32; 4]>,
     pub glyph_hash: u64,
+    /// Each glyph's fill and edge ARGB pair, with its count.
+    pub glyph_colours: BTreeMap<(u32, u32), u32>,
+    /// The frame clear's (`0x517106`) ARGB.
+    pub clear: Option<u32>,
 }
 
 impl Fold {
     /// A glyph quad with no width is left out: the PC draws a 0x1 px quad for each blank glyph, and nothing shows.
-    pub fn glyph(&mut self, dest: [f32; 4]) {
+    pub fn glyph(&mut self, dest: [f32; 4], fill: u32, edge: u32) {
         if dest[2] <= dest[0] {
             return;
         }
         self.glyphs += 1;
+        *self.glyph_colours.entry((fill, edge)).or_default() += 1;
         self.glyph_box = Some(self.glyph_box.map_or(dest, |held| {
             [
                 held[0].min(dest[0]),
@@ -71,8 +79,13 @@ impl Fold {
             .map(|picture| {
                 let [left, top, right, bottom] = picture.rect;
                 format!(
-                    "[\"{:016x}\",{left},{top},{right},{bottom},{},{},{},{}]",
-                    picture.file, picture.alpha, picture.factor, picture.blend[0], picture.blend[1]
+                    "[\"{:016x}\",{left},{top},{right},{bottom},{},{},{},{},\"{:06x}\"]",
+                    picture.file,
+                    picture.alpha,
+                    picture.factor,
+                    picture.blend[0],
+                    picture.blend[1],
+                    picture.tint
                 )
             })
             .collect();
@@ -80,12 +93,38 @@ impl Fold {
             || "null".to_owned(),
             |held| format!("[{},{},{},{}]", held[0], held[1], held[2], held[3]),
         );
+        let glyph_colours: Vec<String> = self
+            .glyph_colours
+            .iter()
+            .map(|((fill, edge), count)| format!("\"{fill:08x}/{edge:08x}\":{count}"))
+            .collect();
+        let clear = self
+            .clear
+            .map_or_else(|| "null".to_owned(), |colour| format!("\"{colour:08x}\""));
         format!(
-            "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{:016x}\"",
+            "\"pictures\":[{}],\"glyphs\":{},\"glyph_box\":{glyph_box},\"glyph_hash\":\"{:016x}\",\"glyph_colours\":{{{}}},\"clear\":{clear}",
             pictures.join(","),
             self.glyphs,
-            self.glyph_hash
+            self.glyph_hash,
+            glyph_colours.join(","),
         )
+    }
+
+    /// `moving` weighs what moved before moving-9 added the colours and the clear, so a glyph's reveal fade under a
+    /// still page leaves it still, as the records before it.
+    fn moved(&self, after: &Self) -> bool {
+        let tintless = |fold: &Self| -> Vec<Picture> {
+            fold.pictures
+                .iter()
+                .map(|picture| Picture {
+                    tint: 0,
+                    ..picture.clone()
+                })
+                .collect()
+        };
+        tintless(self) != tintless(after)
+            || (self.glyphs, self.glyph_box, self.glyph_hash)
+                != (after.glyphs, after.glyph_box, after.glyph_hash)
     }
 }
 
@@ -211,6 +250,7 @@ pub fn picture(
             alpha,
             factor,
             blend,
+            tint: colour & 0x00ff_ffff,
         });
     });
 }
@@ -231,8 +271,13 @@ pub fn message(index: u32) {
     });
 }
 
-pub fn glyph(dest: [f32; 4]) {
-    with_state(|state| state.frame.glyph(dest));
+pub fn glyph(dest: [f32; 4], fill: u32, edge: u32) {
+    with_state(|state| state.frame.glyph(dest, fill, edge));
+}
+
+/// The frame clear `0x517106` cleared the back buffer to `colour`.
+pub fn clear(colour: u32) {
+    with_state(|state| state.frame.clear = Some(colour));
 }
 
 /// The VM is about to call `name`: a page wait asks for the next frame.
@@ -260,7 +305,7 @@ pub fn frame_end(frame: u32) {
     with_state(|state| {
         let fold = core::mem::take(&mut state.frame);
         if let Some((name, page, key, at, shown)) = state.shown.take() {
-            let moving = shown != fold;
+            let moving = shown.moved(&fold);
             emit(name, page, &key, at, &shown, Some(moving));
         }
         if let Some((name, page, key)) = state.asked.take() {
@@ -317,17 +362,40 @@ mod tests {
     #[test]
     fn glyphs_fold_into_a_count_a_box_and_an_order_sensitive_hash() {
         let mut first = Fold::default();
-        first.glyph([10.0, 20.0, 30.0, 40.0]);
-        first.glyph([30.0, 20.0, 50.0, 41.0]);
+        first.glyph([10.0, 20.0, 30.0, 40.0], 0xff00_0000, 0xffff_ffff);
+        first.glyph([30.0, 20.0, 50.0, 41.0], 0xff00_0000, 0xffff_ffff);
         let mut swapped = Fold::default();
-        swapped.glyph([30.0, 20.0, 50.0, 41.0]);
-        swapped.glyph([10.0, 20.0, 30.0, 40.0]);
+        swapped.glyph([30.0, 20.0, 50.0, 41.0], 0xff00_0000, 0xffff_ffff);
+        swapped.glyph([10.0, 20.0, 30.0, 40.0], 0xff00_0000, 0xffff_ffff);
         assert_eq!(first.glyphs, 2);
         assert_eq!(first.glyph_box, Some([10.0, 20.0, 50.0, 41.0]));
         assert_eq!(first.glyph_box, swapped.glyph_box);
         assert_ne!(first.glyph_hash, swapped.glyph_hash);
         let mut blank = first.clone();
-        blank.glyph([60.0, 20.0, 60.0, 21.0]);
+        blank.glyph([60.0, 20.0, 60.0, 21.0], 0xff00_0000, 0xffff_ffff);
         assert!(blank == first, "a glyph quad with no width is left out");
+        assert!(
+            first
+                .json()
+                .contains("\"glyph_colours\":{\"ff000000/ffffffff\":2},\"clear\":null")
+        );
+    }
+
+    /// A glyph fading in and a clear's colour are recorded but leave a page still, as `moving` read before moving-9.
+    #[test]
+    fn colours_are_recorded_and_do_not_move_a_page() {
+        let mut shown = Fold::default();
+        shown.glyph([10.0, 20.0, 30.0, 40.0], 0x8000_0000, 0x80ff_ffff);
+        let mut after = Fold::default();
+        after.glyph([10.0, 20.0, 30.0, 40.0], 0xff00_0000, 0xffff_ffff);
+        after.clear = Some(0xff00_0000);
+        assert!(!shown.moved(&after));
+        assert!(
+            after
+                .json()
+                .ends_with("\"glyph_colours\":{\"ff000000/ffffffff\":1},\"clear\":\"ff000000\"")
+        );
+        after.glyph([30.0, 20.0, 50.0, 41.0], 0xff00_0000, 0xffff_ffff);
+        assert!(shown.moved(&after));
     }
 }

@@ -136,6 +136,9 @@ static STRETCH_RECT: OnceLock<TypedDetour<StretchRect>> = OnceLock::new();
 static ENABLED: OnceLock<bool> = OnceLock::new();
 /// The return address and caller `ebp` the naked entry saw last. Drawing runs on one thread: a draw from a second
 /// thread between an entry and its hook would mix two calls' sites.
+/// The return address of the PC's frame clear, the back buffer's (`tools drawlist-diff`'s `FRAME_CLEAR`).
+const FRAME_CLEAR_RETURN: usize = 0x0051_7106;
+
 static RETURN: AtomicUsize = AtomicUsize::new(0);
 static CALLER_EBP: AtomicUsize = AtomicUsize::new(0);
 static ENTRY_ESP: AtomicUsize = AtomicUsize::new(0);
@@ -771,6 +774,9 @@ extern "system" fn clear_hook(
     z: f32,
     stencil: u32,
 ) -> i32 {
+    if RETURN.load(Ordering::Relaxed) == FRAME_CLEAR_RETURN {
+        page::clear(color);
+    }
     record(
         "clear",
         device,
@@ -835,15 +841,15 @@ pub fn quad_begin(dest: *const f32, src: *const f32, texture: usize, flags: u32,
                 .join(",")
         )
     };
+    let [fill, fill_2, edge] = colors;
     if !dest.is_null() {
         // SAFETY: as in `rect`.
         let values = unsafe { core::slice::from_raw_parts(dest, 4) };
-        page::glyph([values[0], values[1], values[2], values[3]]);
+        page::glyph([values[0], values[1], values[2], values[3]], fill, edge);
     }
     if pages_only() {
         return;
     }
-    let [fill, fill_2, edge] = colors;
     trace::event(&format!(
         "\"ev\":\"dl_quad\",\"frame\":{},\"order\":{order},\"dest\":{},\"src\":{},\"texture\":\"{texture:#x}\",\"flags\":\"{flags:#x}\",\"fill\":\"{fill:#010x}\",\"fill_2\":\"{fill_2:#010x}\",\"edge\":\"{edge:#010x}\"",
         reveal::frames(),
