@@ -1535,7 +1535,10 @@ fn marie_frames(events: impl IntoIterator<Item = Value>) -> Vec<Frame> {
                                 });
                         next["texture"].as_str() == Some(texture.as_str()) && near
                     });
-                    if kind == Kind::Glyph && same_glyph_next {
+                    // A glyph's edge copies share one colour; the first quad of another colour is its fill, even
+                    // when the next glyph's first copy sits within the spread (a 2 px wide glyph, pages-7).
+                    let still_edge = edge.is_none_or(|edge| fill == Some(edge));
+                    if kind == Kind::Glyph && same_glyph_next && still_edge {
                         edge = edge.or(fill);
                         continue;
                     }
@@ -3528,6 +3531,33 @@ mod tests {
         );
         let pairs = aligned(&pc_frames, &marie_frames, &[], None).unwrap_or_default();
         assert_eq!(pairs, [(1, 0, String::new())]);
+    }
+
+    /// A glyph 2 px wide (pages-7: `r_1_1_d` message 604) has the next glyph's first edge copy within the spread of
+    /// its fill: the fill, red after black copies, still ends its glyph, so both glyphs are counted.
+    #[test]
+    fn a_thin_glyphs_fill_ends_it_though_the_next_copy_is_near() {
+        let quad = |order: usize, x: f64, fill: &str| {
+            serde_json::from_str::<Value>(&format!(
+                r#"{{"ev":"dl_quad","frame":0,"order":{order},"target":"display","dest":[{x},96,{},106],"src":[0,0,1,1],"texture":"glyph:101","fill":"{fill}","blend":[1,5,6,1]}}"#,
+                x + 2.0
+            ))
+            .unwrap_or_default()
+        };
+        let events = vec![
+            quad(0, 385.0, "0xff000000"),
+            quad(1, 387.0, "0xff000000"),
+            quad(2, 386.0, "0xffff0000"),
+            quad(3, 388.0, "0xff000000"),
+            quad(4, 390.0, "0xff000000"),
+            quad(5, 389.0, "0xffff0000"),
+            serde_json::from_str(r#"{"ev":"dl_frame","frame":0,"ms":0,"quads":6}"#)
+                .unwrap_or_default(),
+        ];
+        assert_eq!(
+            page_quads(events).glyphs,
+            [[385.0, 95.0, 387.0, 105.0], [388.0, 95.0, 390.0, 105.0]]
+        );
     }
 
     /// A letter drawn twice in a row ("ee") is two glyphs on one texture: marie's fill of the first is followed by the
