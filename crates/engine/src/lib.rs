@@ -1530,6 +1530,7 @@ impl Audio {
             Self::MusicStop { fade } => Some((Channel::Bgm, audio::fade_frames(*fade, rate))),
             Self::SeStop { ms } => Some((Channel::Se, audio::millis_frames(*ms, rate))),
             Self::VoiceStop { ms } => Some((Channel::Voice, audio::millis_frames(*ms, rate))),
+            Self::PreviewStop => Some((Channel::Preview, 0)),
             _ => None,
         }
     }

@@ -195,6 +195,8 @@ mod vita {
         Svg(String),
         /// A screen's DZI, one unit wide.
         Screen(String),
+        /// A screen's movie: `tools vita-install`'s frames of it, at its own size, with no player.
+        ScreenMovie(String),
         /// A story SVG's image in the unit square.
         Story(String),
         /// How story picture `name` is drawn.
@@ -211,6 +213,7 @@ mod vita {
                 Self::Svg(_) => c"decode screen SVG",
                 Self::Screen(_) => c"decode screen",
                 Self::Story(_) => c"decode story picture",
+                Self::ScreenMovie(_) => c"decode screen movie",
                 Self::StorySvg(_) => c"decode story SVG",
             }
         }
@@ -220,6 +223,7 @@ mod vita {
                 Self::Picture(name) => format!("picture:{name}"),
                 Self::Mask(name) => format!("mask:{name}"),
                 Self::StorySvg(name) => format!("story:{name}"),
+                Self::ScreenMovie(path) => format!("movie:{path}"),
                 Self::Chara(path) | Self::Svg(path) | Self::Screen(path) | Self::Story(path) => {
                     path.clone()
                 }
@@ -829,6 +833,10 @@ mod vita {
             self.layer(Job::Screen(format!("data/{path}")))
         }
 
+        fn screen_movie(&mut self, path: &str) -> Result<Option<Layer>, String> {
+            self.layer(Job::ScreenMovie(format!("data/{path}")))
+        }
+
         fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {
             // Every `<cg>` and `<layer>` asks: a picture that is no SVG takes the flat path at once, so its own load
             // is requested on this call and not one decode round trip later.
@@ -928,6 +936,10 @@ mod vita {
                         [width, height],
                         ([1.0 / to_f32(width); 2], [0.0, 0.0]),
                     ))
+                }
+                Job::ScreenMovie(path) => {
+                    let frames = format!("{DIR}/install/{}.frames", path.trim_end_matches(".webm"));
+                    short_movie(&frames)
                 }
                 Job::Story(path) => self.unit(path),
                 Job::StorySvg(name) => self.story_svg(name),

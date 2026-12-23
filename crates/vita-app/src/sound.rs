@@ -81,6 +81,8 @@ impl Sound {
         let tracks_to_open = Arc::new(AtomicU32::new(0));
         let mut decoder = Decoder {
             vfs,
+            install: format!("{dir}/install"),
+            preview: None,
             feeder,
             streams: Vec::new(),
             grains_out: Arc::clone(&grains_out),
@@ -199,13 +201,30 @@ fn log_grain(out: &mut impl Write, frame: u32, grain: &[i16]) -> io::Result<()> 
 /// stream outlives its file: the next file on the channel restarts it and reuses its decoder's tables.
 struct Stream {
     channel: Channel,
-    entry: Entry,
+    source: Source,
     read: u64,
     vorbis: codec::VorbisStream,
     fill: Fill,
     playing: bool,
     /// Back to the first packet at the end: music always, an effect when the script asks.
     looping: bool,
+}
+
+/// Where a stream's file lies.
+enum Source {
+    /// In the mounted archives.
+    Archive(Entry),
+    /// Read whole from the install: Config's preview sound, `tools vita-install`'s copy of its `WebM`'s track.
+    Memory(Arc<[u8]>),
+}
+
+impl Source {
+    fn size(&self) -> u64 {
+        match self {
+            Self::Archive(entry) => u64::from(entry.size),
+            Self::Memory(bytes) => bytes.len() as u64,
+        }
+    }
 }
 
 /// How far a file's start has come.
@@ -221,6 +240,10 @@ enum Fill {
 
 struct Decoder {
     vfs: Arc<Vfs<Archives>>,
+    /// Where `tools vita-install` wrote its files.
+    install: String,
+    /// Config's preview sound once read.
+    preview: Option<Arc<[u8]>>,
     feeder: Feeder,
     /// At most one per channel: a new file on a channel replaces the one playing there. The two music streams
     /// trade channels when a track is set aside, so its fade decodes on and the new track reuses the other's tables.
@@ -306,14 +329,14 @@ impl Decoder {
                 self.feeder.mark(Channel::Bgm);
                 return Ok(());
             }
-            Audio::MusicStop { .. } | Audio::SeStop { .. } | Audio::VoiceStop { .. } => {
+            Audio::MusicStop { .. }
+            | Audio::SeStop { .. }
+            | Audio::VoiceStop { .. }
+            | Audio::PreviewStop => {
                 return Ok(());
             }
             Audio::System(sound) => {
-                return self
-                    .feeder
-                    .one_shot(sound as usize)
-                    .map_err(|error| error.to_string());
+                return self.one_shot(sound as usize);
             }
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),
@@ -357,10 +380,10 @@ impl Decoder {
             ),
             // The test's clip comes after the screen sounds' (`audio::system_se::load`).
             Audio::SeTest => {
-                return self
-                    .feeder
-                    .one_shot(SystemSe::ALL.len())
-                    .map_err(|error| error.to_string());
+                return self.one_shot(SystemSe::ALL.len());
+            }
+            Audio::Preview { path } => {
+                return self.play_preview(&path);
             }
         };
         let set_aside = match channel {
@@ -388,12 +411,49 @@ impl Decoder {
         self.open(channel, &path, looping)
     }
 
+    fn one_shot(&mut self, clip: usize) -> Result<(), String> {
+        self.feeder
+            .one_shot(clip)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Plays Config's preview `path` once from its start.
+    fn play_preview(&mut self, path: &str) -> Result<(), String> {
+        self.feeder.fade(Channel::Preview, 1.0, 0);
+        let bytes = self.preview(path)?;
+        self.start_stream(Channel::Preview, Source::Memory(bytes), false);
+        Ok(())
+    }
+
+    /// Config's preview `path` (a `WebM` below `data/`): its sound beside it in the install, read whole once.
+    fn preview(&mut self, path: &str) -> Result<Arc<[u8]>, String> {
+        if let Some(bytes) = &self.preview {
+            return Ok(Arc::clone(bytes));
+        }
+        let ogg = format!(
+            "{}/data/{}.ogg",
+            self.install,
+            path.trim_end_matches(".webm")
+        );
+        let bytes: Arc<[u8]> = std::fs::read(&ogg)
+            .map_err(|error| format!("{ogg}: {error}"))?
+            .into();
+        self.preview = Some(Arc::clone(&bytes));
+        Ok(bytes)
+    }
+
     /// Starts file `path` on `channel`, streamed from its first sample.
     fn open(&mut self, channel: Channel, path: &str, looping: bool) -> Result<(), String> {
         let entry = self
             .vfs
             .lookup(path)
             .ok_or_else(|| format!("{path} is not mounted"))?;
+        self.start_stream(channel, Source::Archive(entry), looping);
+        Ok(())
+    }
+
+    /// Starts `source` on `channel`, streamed from its first sample.
+    fn start_stream(&mut self, channel: Channel, source: Source, looping: bool) {
         self.feeder.stop(channel);
         match self
             .streams
@@ -401,7 +461,7 @@ impl Decoder {
             .find(|stream| stream.channel == channel)
         {
             Some(stream) => {
-                stream.entry = entry;
+                stream.source = source;
                 stream.read = 0;
                 stream.vorbis.restart();
                 stream.fill = Fill::Empty;
@@ -410,7 +470,7 @@ impl Decoder {
             }
             None => self.streams.push(Stream {
                 channel,
-                entry,
+                source,
                 read: 0,
                 vorbis: codec::VorbisStream::new(RATE),
                 fill: Fill::Empty,
@@ -418,7 +478,6 @@ impl Decoder {
                 looping,
             }),
         }
-        Ok(())
     }
 
     /// Readies the `<se>` channel for a new effect: when `cut_ms` is set, the playing effect moves to
@@ -480,7 +539,7 @@ fn feed(
     stream: &mut Stream,
     target: usize,
 ) -> Result<bool, String> {
-    let size = u64::from(stream.entry.size);
+    let size = stream.source.size();
     while feeder.queued(stream.channel) < target
         && feeder.free(stream.channel) >= codec::MAX_PACKET_FRAMES
     {
@@ -497,10 +556,7 @@ fn feed(
                         stream.read = 0;
                         continue;
                     }
-                    log(&format!(
-                        "marie: looping file at {} holds no samples, ending it",
-                        stream.entry.offset
-                    ));
+                    log("marie: a looping file holds no samples, ending it");
                 }
                 feeder.end(stream.channel);
                 stream.fill = Fill::Open;
@@ -529,16 +585,30 @@ fn feed(
 }
 
 fn read_chunk(vfs: &Vfs<Archives>, stream: &mut Stream) -> Result<(), String> {
-    let size = u64::from(stream.entry.size);
-    let len = CHUNK.min(stream.entry.read_len() - stream.read);
-    let chunk = vfs.read(
-        stream.entry,
-        stream.read,
-        usize::try_from(len).map_err(|error| error.to_string())?,
-    )?;
-    let real = usize::try_from(len.min(size - stream.read)).map_err(|error| error.to_string())?;
+    let size = stream.source.size();
+    let len = match &stream.source {
+        Source::Archive(entry) => {
+            let len = CHUNK.min(entry.read_len() - stream.read);
+            let chunk = vfs.read(
+                *entry,
+                stream.read,
+                usize::try_from(len).map_err(|error| error.to_string())?,
+            )?;
+            let real =
+                usize::try_from(len.min(size - stream.read)).map_err(|error| error.to_string())?;
+            stream.vorbis.push(&chunk[..real]);
+            len
+        }
+        Source::Memory(bytes) => {
+            let start = usize::try_from(stream.read).map_err(|error| error.to_string())?;
+            let end = bytes
+                .len()
+                .min(start + usize::try_from(CHUNK).unwrap_or(usize::MAX));
+            stream.vorbis.push(&bytes[start..end]);
+            (end - start) as u64
+        }
+    };
     stream.read += len;
-    stream.vorbis.push(&chunk[..real]);
     if stream.read >= size {
         stream.vorbis.finish();
     }

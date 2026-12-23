@@ -102,6 +102,8 @@ enum Job {
     Chara(String),
     /// A screen's DZI, one unit wide.
     Screen(String),
+    /// A screen's movie at its own size.
+    ScreenMovie(String),
     /// A story SVG's image, in the unit square.
     Story(String),
 }
@@ -113,6 +115,7 @@ impl Job {
             Self::Mask(name) => format!("mask:{name}"),
             Self::Chara(path) | Self::Screen(path) => path.clone(),
             Self::Story(path) => format!("story:{path}"),
+            Self::ScreenMovie(path) => format!("movie:{path}"),
         }
     }
 }
@@ -415,6 +418,7 @@ fn decode(
         Job::Picture(name) => decode_picture(vfs, packs, dzis, name, rgba),
         Job::Chara(path) => decode_svg(vfs, packs, dzis, path, rgba),
         Job::Story(path) => decode_unit(vfs, packs, dzis, path, rgba),
+        Job::ScreenMovie(path) => decode_movie(vfs, dzis, path, rgba),
         Job::Screen(path) => {
             let (tiles, vita_bytes, width, _) = decode_dzi(vfs, packs, dzis, path, rgba)?;
             Ok(Decoded {
@@ -512,23 +516,31 @@ fn decode_picture(
             let (tiles, bytes, width, _) = decode_dzi_blurred(vfs, packs, dzis, &path, blur, rgba)?;
             Ok(placed(tiles, bytes, engine::place_picture(to_f32(width))))
         }
-        Kind::Movie => {
-            dzis.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(path.clone());
-            let entry = vfs
-                .lookup(&path)
-                .ok_or_else(|| format!("{path} is not in data4"))?;
-            let movie = Movie::open(EntryReader::new(Arc::clone(vfs), entry), rgba)
-                .map_err(|error| format!("{path}: {error}"))?;
-            let tile = whole(format!("movie:{path}"), rgba, movie.width, movie.height);
-            let bytes = vita_rgba_bytes(movie.width, movie.height);
-            let [width, height] = [movie.width, movie.height].map(to_f32);
-            let mut decoded = placed(vec![tile], bytes, engine::place_movie(width, height));
-            decoded.movie = Some(movie);
-            Ok(decoded)
-        }
+        Kind::Movie => decode_movie(vfs, dzis, &path, rgba),
     }
+}
+
+/// Opens movie `path` and decodes its first frame into `rgba`, placed as a full-screen movie.
+fn decode_movie(
+    vfs: &Arc<Vfs<Archives>>,
+    dzis: &Mutex<BTreeSet<String>>,
+    path: &str,
+    rgba: &mut Vec<u8>,
+) -> Result<Decoded, String> {
+    dzis.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(path.to_owned());
+    let entry = vfs
+        .lookup(path)
+        .ok_or_else(|| format!("{path} is not in data4"))?;
+    let movie = Movie::open(EntryReader::new(Arc::clone(vfs), entry), rgba)
+        .map_err(|error| format!("{path}: {error}"))?;
+    let tile = whole(format!("movie:{path}"), rgba, movie.width, movie.height);
+    let bytes = vita_rgba_bytes(movie.width, movie.height);
+    let [width, height] = [movie.width, movie.height].map(to_f32);
+    let mut decoded = placed(vec![tile], bytes, engine::place_movie(width, height));
+    decoded.movie = Some(movie);
+    Ok(decoded)
 }
 
 fn decode_svg(
@@ -913,6 +925,10 @@ impl Pictures for Loader {
 
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
         self.layer(Job::Screen(format!("data/{path}")))
+    }
+
+    fn screen_movie(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        self.layer(Job::ScreenMovie(format!("data/{path}")))
     }
 
     fn story_svg(&mut self, name: &str) -> Result<Option<Found>, String> {

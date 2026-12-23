@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 image-webp = "0.2.5"
 png = "0.18.1"
-symphonia = { version = "0.6.1", default-features = false, features = ["ogg", "vorbis"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["mkv", "ogg", "vorbis"] }
 
 [lints]
 workspace = true

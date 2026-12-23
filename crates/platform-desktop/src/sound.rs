@@ -162,7 +162,8 @@ impl Sound {
             | Audio::MusicMark
             | Audio::MusicStop { .. }
             | Audio::SeStop { .. }
-            | Audio::VoiceStop { .. } => return Ok(()),
+            | Audio::VoiceStop { .. }
+            | Audio::PreviewStop => return Ok(()),
             Audio::System(sound) => {
                 self.feeder
                     .one_shot(sound as usize)
@@ -181,6 +182,10 @@ impl Sound {
                     .feeder
                     .one_shot(SystemSe::ALL.len())
                     .map_err(|error| error.to_string());
+            }
+            // Its sound is the `WebM`'s own Vorbis track, read out of the file.
+            Audio::Preview { path } => {
+                (Channel::Preview, Some(format!("data/{path}")), Some(1.0), 0)
             }
             // A new effect plays at full volume after a <sestop> faded the channel to 0.
             Audio::Picture { path } => (Channel::Se, Some(path), Some(1.0), 0),

@@ -26,6 +26,8 @@ pub enum Channel {
     /// A voice set aside by [`Feeder::set_voice_aside`]: it plays its cut's fade-out to the end under the new
     /// [`Channel::Voice`].
     FadingVoice,
+    /// Config's movie preview's sound, at the movies' linear gain ([`Volumes::movie_gain`]).
+    Preview,
 }
 
 /// Every channel, in lane order but for the music, effect and voice pairs.
@@ -36,14 +38,16 @@ pub const CHANNELS: [Channel; LANES] = [
     Channel::FadingBgm,
     Channel::FadingSe,
     Channel::FadingVoice,
+    Channel::Preview,
 ];
-const LANES: usize = 6;
+const LANES: usize = 7;
 /// The two music lanes: [`Channel::Bgm`] uses one, [`Channel::FadingBgm`] the other.
 const MUSIC_LANES: [usize; 2] = [0, 3];
 /// The two effect lanes: [`Channel::Se`] uses one, [`Channel::FadingSe`] the other.
 const EFFECT_LANES: [usize; 2] = [1, 4];
 /// The two voice lanes: [`Channel::Voice`] uses one, [`Channel::FadingVoice`] the other.
 const VOICE_LANES: [usize; 2] = [2, 5];
+const PREVIEW_LANE: usize = 6;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -340,6 +344,7 @@ impl Shared {
             Channel::FadingSe => EFFECT_LANES[0] + EFFECT_LANES[1] - effects,
             Channel::Voice => voices,
             Channel::FadingVoice => VOICE_LANES[0] + VOICE_LANES[1] - voices,
+            Channel::Preview => PREVIEW_LANE,
         }
     }
 }
@@ -362,6 +367,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Lane::new(volumes.bgm),
             Lane::new(volumes.se),
             Lane::new(volumes.fading_voice),
+            Lane::new(volumes.movie),
         ],
         music: AtomicUsize::new(MUSIC_LANES[0]),
         effects: AtomicUsize::new(EFFECT_LANES[0]),
@@ -383,6 +389,7 @@ pub fn mixer(rate: u32, clips: Vec<Clip>, volumes: Volumes) -> (Feeder, Mixer) {
             Track::new(volumes.bgm),
             Track::new(volumes.se),
             Track::new(volumes.fading_voice),
+            Track::linear(volumes.movie),
         ],
         voices: [None; ONE_SHOT_LANES],
         shots_started: 0,
@@ -610,6 +617,7 @@ impl Feeder {
             (shared.index(Channel::FadingSe), volumes.se),
             (shared.index(Channel::Voice), volumes.voice),
             (shared.index(Channel::FadingVoice), volumes.fading_voice),
+            (shared.index(Channel::Preview), volumes.movie),
         ];
         for (lane, kind) in kinds {
             shared.lanes[lane]
@@ -759,9 +767,28 @@ struct Track {
     fade_left: u32,
     /// The gain of `play` on the PC's curve.
     gain: f32,
+    /// Whether the gain is `play * kind / 100` itself, as a movie's, and not on the PC's curve.
+    linear: bool,
 }
 
 impl Track {
+    fn linear(kind: f32) -> Self {
+        Self {
+            linear: true,
+            gain: kind / 100.0,
+            ..Self::new(kind)
+        }
+    }
+
+    /// The gain of volume `volume` (0-100): the PC's curve, or the movies' linear gain.
+    fn curve(&self, volume: f32) -> f32 {
+        if self.linear {
+            volume / 100.0
+        } else {
+            pc_gain(volume)
+        }
+    }
+
     fn new(kind: f32) -> Self {
         Self {
             generation: 0,
@@ -773,6 +800,7 @@ impl Track {
             step: 0.0,
             fade_left: 0,
             gain: pc_gain(kind),
+            linear: false,
         }
     }
 
@@ -794,11 +822,11 @@ impl Track {
         self.fade_left = frames;
         if rise {
             self.play = 0.0;
-            self.gain = pc_gain(0.0);
+            self.gain = self.curve(0.0);
         }
         if frames == 0 {
             self.play = target;
-            self.gain = pc_gain(self.play * self.kind);
+            self.gain = self.curve(self.play * self.kind);
             return;
         }
         // Lossy only past 2^24 frames (six minutes), where a step's rounding is inaudible.
@@ -815,7 +843,7 @@ impl Track {
             return;
         }
         self.kind = kind;
-        self.gain = pc_gain(self.play * self.kind);
+        self.gain = self.curve(self.play * self.kind);
     }
 
     /// The frames up to the gain's next corner, at most `frames`: the curve is computed at a grain's end and at a
@@ -845,7 +873,7 @@ impl Track {
             self.step.mul_add(length, self.play)
         };
         let from = self.gain;
-        self.gain = pc_gain(self.play * self.kind);
+        self.gain = self.curve(self.play * self.kind);
         (self.gain - from) / length
     }
 }
@@ -1443,6 +1471,24 @@ mod tests {
         )]
         let hundredths = (2_000.0 * Volumes::PC.movie_gain().log10()) as i32;
         assert_eq!(hundredths, -193);
+    }
+
+    /// Config's preview sounds at the movies' linear gain, and a Movie slider's move reaches it at the next grain.
+    #[test]
+    fn the_preview_plays_at_the_movie_gain_and_takes_the_slider_at_once() {
+        let (mut feeder, mut mixer) = mixer(RATE, Vec::new(), Volumes::PC);
+        feeder.start(Channel::Preview);
+        feeder.push(Channel::Preview, MONO, &[10_000; 4]).unwrap();
+        feeder.play(Channel::Preview);
+        assert_eq!(mix(&mut mixer, 1), [8_000, 8_000]);
+        feeder.set_volumes(Volumes {
+            movie: 50.0,
+            ..Volumes::PC
+        });
+        assert_eq!(mix(&mut mixer, 1), [5_000, 5_000]);
+        feeder.stop(Channel::Preview);
+        assert_eq!(mix(&mut mixer, 1), [0, 0]);
+        assert!(!feeder.sounds(Channel::Preview));
     }
 
     #[test]
