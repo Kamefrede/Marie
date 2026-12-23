@@ -517,22 +517,21 @@ fn kept_rows(width: usize, height: usize) -> usize {
 /// rect's width and height (`0x723390`).
 pub const PREVIEW_BOX: (u16, u16) = (144, 82);
 
-/// Decodes `webm`'s video to `yuv420p` frames, scaled to `size` by ffmpeg's bilinear filter when one is given.
-fn decode_planes(webm: &Path, size: Option<(u16, u16)>) -> Result<Vec<u8>, String> {
-    let scale = size.map(|(width, height)| format!("scale={width}:{height}:flags=bilinear"));
-    let mut args = vec![
+/// Decodes `webm`'s video to `yuv420p` frames at its own size.
+fn decode_planes(webm: &Path) -> Result<Vec<u8>, String> {
+    ffmpeg(&[
         "-i",
         utf8(webm)?,
         "-map",
         "0:v:0",
         "-fps_mode",
         "passthrough",
-    ];
-    if let Some(scale) = &scale {
-        args.extend(["-vf", scale.as_str()]);
-    }
-    args.extend(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"]);
-    ffmpeg(&args)
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "yuv420p",
+        "-",
+    ])
 }
 
 const fn planes_len(width: usize, height: usize) -> usize {
@@ -556,35 +555,30 @@ fn planes_rgba(planes: &[u8], width: usize, height: usize, rgba: &mut Vec<u8>) {
     );
 }
 
-/// `rgba` (`width` x `height`) sampled bilinearly at each pixel centre of a `to_width` x `to_height` picture, edges
-/// clamped: what a GPU's bilinear sampler gives drawing the whole frame into that box with no mipmaps.
-fn bilinear(
+/// `rgba` (`width` x `height`) as the PC draws its movie preview into a `to_width` x `to_height` box: the vertex fill
+/// `0x508db0` maps the texel rect `[0, -1, width, height - 1]` plus half a texel across the quad, and `yuv.fx`'s
+/// sampler minifies with no mipmaps by point sampling (reader-16's draw list: one level, `MINFILTER` point). So pixel
+/// `i` reads texel `floor(0.5 + i * width / to_width)` across and `floor(-0.5 + j * height / to_height)` down, clamped.
+fn pc_point_sample(
     rgba: &[u8],
     width: usize,
     height: usize,
     to_width: usize,
     to_height: usize,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(to_width * to_height * 4);
     #[allow(clippy::cast_precision_loss)]
-    let axis = |at: usize, from: usize, to: usize| {
-        let centre =
-            ((at as f32 + 0.5) * from as f32 / to as f32 - 0.5).clamp(0.0, (from - 1) as f32);
+    let texel = |at: usize, from: usize, to: usize, offset: f64| {
+        let position = (at as f64).mul_add(from as f64 / to as f64, offset).floor();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let low = centre.floor() as usize;
-        (low, (low + 1).min(from - 1), centre - centre.floor())
+        let index = position.max(0.0) as usize;
+        index.min(from - 1)
     };
+    let mut out = Vec::with_capacity(to_width * to_height * 4);
     for row in 0..to_height {
-        let (y0, y1, fy) = axis(row, height, to_height);
+        let y = texel(row, height, to_height, -0.5);
         for column in 0..to_width {
-            let (x0, x1, fx) = axis(column, width, to_width);
-            for channel in 0..4 {
-                let at = |x: usize, y: usize| f32::from(rgba[(y * width + x) * 4 + channel]);
-                let top = (at(x1, y0) - at(x0, y0)).mul_add(fx, at(x0, y0));
-                let bottom = (at(x1, y1) - at(x0, y1)).mul_add(fx, at(x0, y1));
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                out.push((bottom - top).mul_add(fy, top).round() as u8);
-            }
+            let x = texel(column, width, to_width, 0.5);
+            out.extend_from_slice(&rgba[(y * width + x) * 4..][..4]);
         }
     }
     out
@@ -625,9 +619,9 @@ impl Error {
 /// Writes the movie `webm` as [`frames::Frames`]: each frame ffmpeg decodes, through `yuv.fx`'s matrix
 /// ([`codec::yuv`], as the desktop draws it), in swizzled BC1 blocks. A full-screen short movie keeps its
 /// [`kept_rows`]: an 800x600 one keeps 456 rows, 1024x512 stored, 256 KiB a frame, where the whole frame pads to
-/// 1024x1024. With `scaled`, every frame is ffmpeg's bilinear scale to that size, all its rows kept: Config's preview
-/// at [`PREVIEW_BOX`]. Returns the line [`movies`] reports for it: the frame count, the file's bytes, BC1's mean and
-/// worst channel error over all frames and, scaled, the scale's error against [`bilinear`] of the full frame.
+/// 1024x1024. With `scaled`, every frame is [`pc_point_sample`]d to that size, all its rows kept: Config's preview at
+/// [`PREVIEW_BOX`]. Returns the line [`movies`] reports for it: the frame count, the file's bytes, BC1's mean and worst
+/// channel error over all frames.
 fn short_movie(
     webm: &Path,
     probe: &Probe,
@@ -638,8 +632,8 @@ fn short_movie(
     let (width, height) = scaled.map_or(full, |(width, height)| {
         (usize::from(width), usize::from(height))
     });
-    let raw = decode_planes(webm, scaled)?;
-    let frame_len = planes_len(width, height);
+    let raw = decode_planes(webm)?;
+    let frame_len = planes_len(full.0, full.1);
     let decoded = raw.len() / frame_len;
     if raw.len() % frame_len != 0 || decoded != probe.times.len() {
         return Err(format!(
@@ -649,11 +643,6 @@ fn short_movie(
             probe.times.len()
         ));
     }
-    let reference = match scaled {
-        Some(_) => Some(decode_planes(webm, None)?),
-        None => None,
-    };
-    let full_len = planes_len(full.0, full.1);
     let kept = if scaled.is_some() {
         height
     } else {
@@ -671,26 +660,19 @@ fn short_movie(
         frame_bytes: u32::try_from(frame_bytes).map_err(|_| "a frame over 4 GiB")?,
     };
     let mut file = header.header();
-    let (mut bc1, mut scale) = (Error::default(), Error::default());
-    let (mut rgba, mut full_rgba) = (Vec::new(), Vec::new());
-    for (index, planes) in raw.chunks_exact(frame_len).enumerate() {
-        planes_rgba(planes, width, height, &mut rgba);
+    let mut bc1 = Error::default();
+    let mut rgba = Vec::new();
+    for planes in raw.chunks_exact(frame_len) {
+        planes_rgba(planes, full.0, full.1, &mut rgba);
+        if scaled.is_some() {
+            rgba = pc_point_sample(&rgba, full.0, full.1, width, height);
+        }
         let band = first_row * width * 4..(first_row + kept) * width * 4;
         let level = Level {
             width: u32::try_from(width).map_err(|_| "over 4 Gi columns")?,
             height: u32::try_from(kept).map_err(|_| "over 4 Gi rows")?,
             rgba: rgba[band].to_vec(),
         };
-        if let Some(reference) = &reference {
-            let planes = reference
-                .get(index * full_len..(index + 1) * full_len)
-                .ok_or_else(|| format!("{}: full-size frame {index} missing", webm.display()))?;
-            planes_rgba(planes, full.0, full.1, &mut full_rgba);
-            scale.add(
-                &bilinear(&full_rgba, full.0, full.1, width, height),
-                &level.rgba,
-            );
-        }
         let linear = install::level::level_blocks(&level, BlockFormat::Bc1);
         let [shown, _] =
             install::level::reference(&[level.clone(), tiles::box_level(&level)], false);
@@ -698,13 +680,8 @@ fn short_movie(
         file.extend(tiles::swizzle_blocks(&linear, 8, columns, rows));
     }
     fs::write(out, &file).map_err(|error| format!("{}: {error}", out.display()))?;
-    let scale_line = if reference.is_some() {
-        format!(", bilinear scale error {}", scale.line())
-    } else {
-        String::new()
-    };
     Ok(format!(
-        "{} frames {width}x{kept} kept of {}x{}, length {} us, {} B, frame {frame_bytes} B, BC1 error {}{scale_line}",
+        "{} frames {width}x{kept} kept of {}x{}, length {} us, {} B, frame {frame_bytes} B, BC1 error {}",
         probe.times.len(),
         probe.width,
         probe.height,
@@ -756,7 +733,9 @@ fn utf8(path: &Path) -> Result<&str, String> {
 mod tests {
     use format::exec::{Exec, Function};
 
-    use super::{PREVIEW_BOX, blur_pairs, copy_sound, kept_rows, micros, probe, short_movie};
+    use super::{
+        PREVIEW_BOX, blur_pairs, copy_sound, kept_rows, micros, pc_point_sample, probe, short_movie,
+    };
 
     const CG_FILTER: u32 = 61;
 
@@ -869,6 +848,34 @@ mod tests {
         assert_ne!(frame(0), frame(6));
     }
 
+    /// Each preview pixel reads the one texel the PC's quad lands on: half a texel right, one row up, no blending.
+    #[test]
+    fn the_preview_reads_the_texel_the_pcs_quad_lands_on() {
+        let (width, height) = (800, 600);
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let [x_low, x_high] = u16::try_from(x).unwrap().to_le_bytes();
+                let [y_low, y_high] = u16::try_from(y).unwrap().to_le_bytes();
+                rgba.extend([x_low, y_low, x_high * 16 + y_high, 255]);
+            }
+        }
+        let (to_width, to_height) = (usize::from(PREVIEW_BOX.0), usize::from(PREVIEW_BOX.1));
+        let shown = pc_point_sample(&rgba, width, height, to_width, to_height);
+        let texel = |column: usize, row: usize| {
+            let at = (row * to_width + column) * 4;
+            let [x_low, y_low, high] = [shown[at], shown[at + 1], shown[at + 2]];
+            (
+                usize::from(x_low) + usize::from(high / 16) * 256,
+                usize::from(y_low) + usize::from(high % 16) * 256,
+            )
+        };
+        // Row -1 clamps to 0; 0.5 + 800/144 = 6.06 across; -0.5 + 600/82 = 6.82 down.
+        assert_eq!(texel(0, 0), (0, 0));
+        assert_eq!(texel(1, 1), (6, 6));
+        assert_eq!(texel(143, 81), (794, 592));
+    }
+
     /// Config's preview becomes frames at its box on the display, all rows kept, and its sound the `WebM`'s own Vorbis
     /// track in an Ogg file.
     #[test]
@@ -900,8 +907,7 @@ mod tests {
         let probe = probe(&webm).unwrap();
         assert!(probe.audio);
         let out = dir.join("preview.frames");
-        let line = short_movie(&webm, &probe, &out, Some(PREVIEW_BOX)).unwrap();
-        assert!(line.contains("bilinear scale error"), "{line}");
+        short_movie(&webm, &probe, &out, Some(PREVIEW_BOX)).unwrap();
         let file = std::fs::read(&out).unwrap();
         let frames = format::frames::Frames::parse(&file, file.len()).unwrap();
         assert_eq!((frames.width, frames.height), (144, 82));
