@@ -177,7 +177,7 @@ impl Sound {
         Ok(())
     }
 
-    /// Starts movie `path`'s Vorbis track on the movie lane at `clock` (us), whole, looping as the movie loops. A
+    /// Starts movie `path`'s Vorbis track on the movie lane at `clock` (us), played once: a looping movie's second round is silent. A
     /// movie with no sound track starts nothing. Returns whether the track sounds.
     fn start_movie(&mut self, frame: u64, path: &str, clock: u64) -> Result<bool, String> {
         let Some(entry) = self.vfs.lookup(path) else {
