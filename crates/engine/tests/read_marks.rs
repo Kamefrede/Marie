@@ -716,3 +716,45 @@ fn the_jump_to_the_next_choice_restarts_the_standing_track_and_loop_at_its_end()
         ]
     );
 }
+
+/// The jump to the next choice covers the screen with black from its start, the frame Yes's box has faded out, to
+/// its end: the PC sets layer 300's alpha to 0 there and back to 1 in the call that restarts the standing sound
+/// (`0x64f620` -> `0x64ee60`, `0x64f570` -> `0x64ee00`; leftovers-23: only its black clear from then to the jump's
+/// end, the choice page's pictures whole on the next frame). The music's 300 ms fade starts on the cover's first frame,
+/// in the same call.
+#[test]
+fn the_jump_to_the_next_choice_covers_the_screen_from_its_start_to_its_end() {
+    let exec = exec_sounding();
+    let mut store = read_pages(&exec, 2, "auto");
+    let mut engine = boot_unchecked(&exec, &mut store);
+    while engine.yes_no.is_none() {
+        steps(&mut engine, 1);
+    }
+    steps(&mut engine, 16);
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    let mut shown = Vec::new();
+    let mut faded = Vec::new();
+    for _ in 0..40 {
+        steps(&mut engine, 1);
+        let restarted = engine
+            .audio
+            .iter()
+            .any(|sound| matches!(sound, Audio::Music { rise_ms: 1000, .. }));
+        shown.push((
+            engine.yes_no.is_some(),
+            engine.text_alpha() > 0.0,
+            restarted,
+        ));
+        faded.push(engine.audio.contains(&Audio::MusicStop { fade: 0.3 }));
+    }
+    assert!(engine.choice().is_some(), "the jump stopped at the choice");
+    let start = shown.iter().position(|&(asking, ..)| !asking).unwrap();
+    let end = shown.iter().position(|&(.., restarted)| restarted).unwrap();
+    assert!(start < end, "{shown:?}");
+    assert_eq!(faded.iter().position(|&faded| faded), Some(start));
+    assert!(
+        shown[start..end].iter().all(|&(_, text, _)| !text),
+        "{shown:?}"
+    );
+    assert!(shown[end].1, "{shown:?}");
+}

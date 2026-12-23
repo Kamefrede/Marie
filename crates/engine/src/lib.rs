@@ -2986,12 +2986,22 @@ impl<'a> Engine<'a> {
     /// Whether a screen covers the story whole, so none of it is drawn: the PC draws none under the Save and Load
     /// screen (screens-9, frame 2133 on) nor under Config (dialog-19, all four pages).
     /// The backlog covers it once its pictures are in: its crossfades are the sweep's, from the screen before.
+    /// The jump to the next choice covers it too, from its start to its end.
     fn story_covered(&self) -> bool {
         let backlog = matches!(
             &self.backlog_screen,
             Some(backlog_screen::Open::Shown(screen)) if screen.ready()
         );
-        self.file.is_some() || self.config.is_some() || backlog
+        self.file.is_some() || self.config.is_some() || backlog || self.jump_covers()
+    }
+
+    /// Whether the jump to the next choice covers the screen with black. Its start (`0x64f620` -> `0x64ee60`) sets
+    /// layer 300's alpha to 0 at once and fades in `messageframe/nowloading.svg`, which this game ships none of; its
+    /// end (`0x64f570` -> `0x64ee00`) sets the alpha back to 1 at once, in the call that restarts the standing sound
+    /// (leftovers-23: from Yes's box fade to the jump's end the PC drew only its black clear, then the choice page's
+    /// pictures whole on the next frame). A title that ships the cover picture would show it here; ours draws none.
+    fn jump_covers(&self) -> bool {
+        self.skip.reach == Reach::Choice
     }
 
     const fn backlog_open(&self) -> bool {
