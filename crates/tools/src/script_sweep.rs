@@ -716,8 +716,13 @@ fn story_kinds(src: &str, text: &str) -> Vec<String> {
     if text.contains("{$") || src.contains('?') {
         kinds.push("query".to_owned());
     }
-    if text.contains("<a:audio") {
-        kinds.push("audio".to_owned());
+    for (at, _) in text.match_indices("<a:audio") {
+        let tag = text[at..].split('>').next().unwrap_or_default();
+        let begin = tag
+            .split_once("begin=")
+            .and_then(|(_, rest)| rest.get(1..))
+            .and_then(|rest| rest.split(['\'', '"']).next());
+        kinds.push(begin.map_or_else(|| "audio".to_owned(), |begin| format!("audio@{begin}")));
     }
     kinds.dedup();
     kinds
@@ -985,7 +990,7 @@ fn render(
 mod tests {
     use natives::{Command, Wait};
 
-    use super::{BREAK_MS, EffectClock, TrackStart};
+    use super::{BREAK_MS, EffectClock, TrackStart, story_kinds};
 
     fn effect(cut_ms: u32) -> Command {
         Command::Se {
@@ -1003,6 +1008,12 @@ mod tests {
             volume: None,
             fade,
         }
+    }
+
+    #[test]
+    fn a_story_audio_is_listed_with_its_begin() {
+        let svg = "<a:audio xlink:href='./s.wav' begin='0.02'/><a:audio xlink:href='./t.wav'/>";
+        assert_eq!(story_kinds("a", svg), ["audio@0.02", "audio"]);
     }
 
     #[test]
