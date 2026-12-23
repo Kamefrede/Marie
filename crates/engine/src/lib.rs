@@ -5586,6 +5586,11 @@ impl<'a> Engine<'a> {
             Command::Se { looping: false, .. } | Command::Voice { .. }
         );
         if ends_with_its_page && self.passing() {
+            // The PC starts no buffer for a passed `<se>`, yet its handler still stops the effect playing: a looping one
+            // ends there (main-11 run `pro`, `r_0_1_pro` under Ctrl: 3 ms after the tag).
+            if let Command::Se { cut_ms, .. } = command {
+                self.play(Audio::SeStop { ms: *cut_ms }, sink);
+            }
             return true;
         }
         let audio = match command.clone() {

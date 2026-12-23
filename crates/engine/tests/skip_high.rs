@@ -278,6 +278,23 @@ fn a_skip_starts_no_voice_or_se_of_the_pages_it_passes() {
     }
 }
 
+/// A passed `<se>` starts nothing and still stops the effect playing, so a looping one does not sound on through the
+/// skip, as on the PC (main-11 run `pro`).
+#[test]
+fn a_passed_se_stops_the_effect_playing() {
+    let exec = voiced_exec();
+    for high in ["TRUE", "FALSE"] {
+        let mut engine = boot(&exec, high, "all", None);
+        engine.audio.clear();
+        turns(&mut engine, 8);
+        assert!(
+            engine.audio.contains(&Audio::SeStop { ms: 0 }),
+            "{high}: {:?}",
+            engine.audio
+        );
+    }
+}
+
 /// The unread page a skip stops on starts its voice and its `<se>`; the read pages before it start none.
 #[test]
 fn the_unread_page_a_skip_stops_on_sounds() {
