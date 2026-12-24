@@ -43,6 +43,7 @@ struct Stats {
     off4: u64,
     off10: u64,
     max: u32,
+    sum: f64,
     sse: f64,
     memory: u64,
     lz4: u64,
@@ -55,6 +56,7 @@ impl Stats {
         self.off4 += other.off4;
         self.off10 += other.off10;
         self.max = self.max.max(other.max);
+        self.sum += other.sum;
         self.sse += other.sse;
         self.memory += other.memory;
         self.lz4 += other.lz4;
@@ -110,7 +112,7 @@ pub fn run(steam: &Path, data4: &Path, list: &Path, out: &Path) -> Result<(), St
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     lines.sort_by_key(|(n, _)| *n);
     let mut text = String::from(
-        "picture,width,height,class,candidate,tiles,values,off4,off10,max,sse,memory,lz4\n",
+        "picture,width,height,class,candidate,tiles,values,off4,off10,max,sse,memory,lz4,sum\n",
     );
     for (_, line) in lines {
         text.push_str(&line);
@@ -156,7 +158,7 @@ fn picture_lines(dzi: &str, picture: &Level) -> String {
             }
             let _ = writeln!(
                 text,
-                "{dzi},{},{},{class},{name},{},{},{},{},{},{:.0},{},{}",
+                "{dzi},{},{},{class},{name},{},{},{},{},{},{:.0},{},{},{:.0}",
                 picture.width,
                 picture.height,
                 s.tiles,
@@ -166,7 +168,8 @@ fn picture_lines(dzi: &str, picture: &Level) -> String {
                 s.max,
                 s.sse,
                 s.memory,
-                s.lz4
+                s.lz4,
+                s.sum
             );
         }
     }
@@ -197,6 +200,7 @@ fn compare(source: &Level, decoded: &Level, shown: [u32; 2], premultiply: bool) 
                 };
                 let off = (va - vb).abs().round();
                 stats.values += 1;
+                stats.sum += (va - vb).abs();
                 stats.sse = (va - vb).mul_add(va - vb, stats.sse);
                 if off >= 4.0 {
                     stats.off4 += 1;
