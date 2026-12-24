@@ -103,7 +103,8 @@ mod vita {
     /// Past this size the next line starts [`ERROR_LOG`] over, so it never holds more than 64 KiB and one line.
     const ERROR_LOG_CAP: u64 = 64 * 1024;
     const VERSION: &str = env!("CARGO_PKG_VERSION");
-    const FATAL: &str = "The game stopped on an error.\nIts details are in ux0:data/marie/dies-irae/log.txt.";
+    const FATAL: &str =
+        "The game stopped on an error.\nIts details are in ux0:data/marie/dies-irae/log.txt.";
     const LEVEL: usize = 0;
     /// Architecture §3.1: the frame thread on core 0 above every worker, the I/O thread on core 1.
     const CORE_0: i32 = 0x10000;

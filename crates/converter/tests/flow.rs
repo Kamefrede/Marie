@@ -35,9 +35,7 @@ impl Pc {
             pc.archive(name, RotateKey::AMANTES_AMENTES, records);
         }
         for program in ["ffmpeg", "ffprobe"] {
-            let path = pc.programs.join(program);
-            std::fs::write(&path, "#!/bin/sh\necho libx264\n").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            pc.program(program, "echo libx264");
         }
         pc
     }
@@ -53,12 +51,30 @@ impl Pc {
 
     /// Runs the converter with no display and returns whether it succeeded and all it said.
     fn run(&self, args: &[&str]) -> (bool, String) {
+        self.run_with(args, &[])
+    }
+
+    /// As a double-click on a desktop whose windows `zenity`, a shell script, answers.
+    fn double_click(&self, zenity: &str) -> (bool, String) {
+        self.program("zenity", zenity);
+        let no_portal = ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        self.run_with(&[], &[("DISPLAY", ":none"), no_portal])
+    }
+
+    fn program(&self, name: &str, script: &str) {
+        let path = self.programs.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn run_with(&self, args: &[&str], environment: &[(&str, &str)]) -> (bool, String) {
         let output = Command::new(env!("CARGO_BIN_EXE_marie-converter"))
             .args(args)
             .env("HOME", &self.home)
             .env("PATH", &self.programs)
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
+            .envs(environment.iter().copied())
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -123,4 +139,23 @@ fn help_lists_the_options() {
     for option in ["--steam", "--patch", "--out"] {
         assert!(said.contains(option), "{said}");
     }
+}
+
+#[test]
+fn a_double_click_asks_for_the_game_steam_does_not_know() {
+    let pc = Pc::new("asks-game");
+    pc.archive("data4", RotateKey::AMANTES_AMENTES, 2_377);
+    std::fs::remove_dir_all(pc.home.join(".local")).unwrap();
+    let (succeeded, said) = pc.double_click(&format!("echo '{}'", pc.game.display()));
+    assert!(!succeeded);
+    assert!(said.contains("Choose its folder"), "{said}");
+    assert!(said.contains("is Steam's data4.cn.dat"), "{said}");
+}
+
+#[test]
+fn closing_the_window_that_asks_for_the_patch_writes_nothing() {
+    let (succeeded, said) = Pc::new("asks-patch").double_click("exit 1");
+    assert!(succeeded, "{said}");
+    assert!(said.contains("Choose data4.dat"), "{said}");
+    assert!(said.contains("nothing was written"), "{said}");
 }

@@ -3,7 +3,7 @@
 //! DZI's smaller levels) and one per blurred picture ([`blur`]), the movies ([`movie`]), and last a manifest of every
 //! file written, with its SHA-256 and size.
 //!
-//! It lives in its own crate because it ships to players inside the desktop build, and `tools` must not ship.
+//! It lives in its own crate because it ships to players inside the converter, and `tools` must not ship.
 
 pub mod blur;
 pub mod game;
