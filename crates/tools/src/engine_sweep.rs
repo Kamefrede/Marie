@@ -319,6 +319,23 @@ pub struct Log {
     pub digest: u64,
 }
 
+impl Log {
+    /// The log of a run from `target` on through the labels after it.
+    pub fn onward(target: &str) -> Self {
+        Self {
+            target: target.to_owned(),
+            through: true,
+            ..Self::default()
+        }
+    }
+
+    /// The names and pictures the run asked for and did not get.
+    pub fn faults(&self) -> Vec<String> {
+        let names = self.unknown.keys().chain(self.missing.keys());
+        names.map(|(kind, name)| format!("{kind} {name}")).collect()
+    }
+}
+
 impl Sink for Log {
     fn event(&mut self, event: &Event<'_>) {
         self.events += 1;
@@ -787,14 +804,14 @@ struct Rest {
 /// heads for, and the looping effect. The volume is printed, not compared: the PC's load plays the track at 100
 /// whatever the save holds (`0x6268f0`), and its rise is the PC's rule too.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Playing {
+pub struct Playing {
     music: Option<String>,
     volume: Option<f32>,
     looping_se: Option<(String, f32)>,
 }
 
 impl Playing {
-    fn fold(&mut self, audio: &[engine::Audio]) {
+    pub fn fold(&mut self, audio: &[engine::Audio]) {
         for request in audio {
             match request {
                 engine::Audio::Music { src, volume, .. } => {
@@ -940,7 +957,7 @@ struct Check<'a> {
 /// and walk both on: their draw lists over [`SAVE_FRAMES`] after the load's settle, then what a save holds at each of
 /// the next [`SAVE_PAGES`] stops. `None` when all agree, else the first difference.
 #[allow(clippy::too_many_lines, reason = "one walk with its checks")]
-fn save_lists(
+pub fn save_lists(
     exec: &Exec,
     archives: &Archives,
     label: &str,

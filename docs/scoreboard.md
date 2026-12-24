@@ -145,6 +145,7 @@ row is built with evidence or dropped by the owner. Ids in build order; sources,
 | A20 | Uncensored 18+ CGs | dropped | no copy in the game files (research/feature-gaps.md 4) |
 | A21 | Confirm on the title's focused button as an adaptation | dropped | withdrawn at logo-fix-22 (plan log) |
 | A22 | A bundled italic face (Literata Italic) | both draw it, the Vita in Vita3K only | Reopened by the owner with A1: a real italic, not a slant. The cut's `rvrn` shapes (`v`, `w`) are applied, as HarfBuzz does; a test holds an italic and an upright line to HarfBuzz's widths within 0.05 px. Italics are not in the boot's glyphs: they bake two a frame ahead, 0 late after a title load in Vita3K. Next: with A1 |
+| A23 | Optional 18+ scenes: a Config switch, on by default | mapped, each cut proven headless; no switch in Config yet | 17 cuts in `splice` behind the global `g_all_ages` (research/all-ages-scenes.md). Next: Config's row, `data3`'s `h18_a`/`h21_a`/`h21_b`, read marks kept apart, Extra's lists |
 
 ### Release
 

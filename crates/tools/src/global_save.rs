@@ -64,9 +64,15 @@ fn own_flags(g_pro: bool) -> Vec<String> {
 
 /// A global save with each of `names` set to 1.
 pub fn flags(names: &[impl AsRef<str>]) -> Vec<u8> {
-    let records: Vec<Vec<u8>> = names
+    let ones: Vec<(&str, u32)> = names.iter().map(|name| (name.as_ref(), 1)).collect();
+    flags_of(&ones)
+}
+
+/// [`flags`] with a value for each.
+pub fn flags_of(values: &[(&str, u32)]) -> Vec<u8> {
+    let records: Vec<Vec<u8>> = values
         .iter()
-        .map(|name| record(name.as_ref(), &1u32.to_le_bytes()))
+        .map(|(name, value)| record(name, &value.to_le_bytes()))
         .collect();
     let count = u32::try_from(records.len()).expect("a few records");
     [count.to_le_bytes().to_vec(), records.concat()].concat()

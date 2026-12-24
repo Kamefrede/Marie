@@ -120,6 +120,128 @@ const ROUTE_SITES: [RouteSite; 6] = [
     },
 ];
 
+/// While this global is set, each [`Cut`] plays the Amantes amentes script's version. It is this splice's own: neither
+/// script has it.
+pub const ALL_AGES: &str = "g_all_ages";
+/// A global's class in the variable table.
+const GLOBAL: u32 = 3;
+
+/// A run of 18+ code that [`ALL_AGES`] passes (`research/all-ages-scenes.md`).
+struct Cut {
+    /// The 18+ label the run starts in, which the pages of the version played instead count as.
+    label: &'static str,
+    at: u32,
+    /// Where the 18+ script goes on, in both editions' ways.
+    resume: u32,
+    /// The Amantes amentes code that stands there, if any.
+    instead: Option<Range<u32>>,
+}
+
+const CUTS: [Cut; 17] = [
+    Cut {
+        label: "r_3v2",
+        at: 0x0004_2851,
+        resume: 0x0004_18BC,
+        instead: None,
+    },
+    Cut {
+        label: "ka_7_h02",
+        at: 0x0007_BDA9,
+        resume: 0x0007_C7EA,
+        instead: None,
+    },
+    Cut {
+        label: "ka_7_kk_7m",
+        at: 0x0008_92AE,
+        resume: 0x0008_B86C,
+        instead: Some(0x000C_6CE3..0x000C_7B88),
+    },
+    Cut {
+        label: "ma_7_7_b",
+        at: 0x0009_1492,
+        resume: 0x0009_2D6F,
+        instead: Some(0x000C_D956..0x000C_D9CA),
+    },
+    Cut {
+        label: "ma_7_ma_7c",
+        at: 0x0009_3070,
+        resume: 0x0009_5554,
+        instead: Some(0x000C_DCD3..0x000C_E538),
+    },
+    Cut {
+        label: "ma_7_ma_7d",
+        at: 0x0009_5967,
+        resume: 0x0009_5D3B,
+        instead: Some(0x000C_E9B9..0x000C_EC34),
+    },
+    Cut {
+        label: "ka_8_ka_08b",
+        at: 0x000A_0192,
+        resume: 0x000A_01BB,
+        instead: None,
+    },
+    Cut {
+        label: "ka_8_h03",
+        at: 0x000A_951A,
+        resume: 0x000A_9A6E,
+        instead: Some(0x000E_23C0..0x000E_2659),
+    },
+    Cut {
+        label: "ke_8_ke_8a",
+        at: 0x000A_AFB2,
+        resume: 0x000A_B021,
+        instead: Some(0x000E_3C2A..0x000E_3C6A),
+    },
+    Cut {
+        label: "r_ru_h08",
+        at: 0x000B_A2DC,
+        resume: 0x000B_D90A,
+        instead: Some(0x000F_2F8B..0x000F_39F3),
+    },
+    Cut {
+        label: "r_ru_h09",
+        at: 0x000C_7A8E,
+        resume: 0x000C_9977,
+        instead: Some(0x000F_DB56..0x000F_F5C2),
+    },
+    Cut {
+        label: "ka_9_h04",
+        at: 0x000E_ADCA,
+        resume: 0x000E_B790,
+        instead: Some(0x0012_0521..0x0012_0DB6),
+    },
+    Cut {
+        label: "ke_10_ke_10e3",
+        at: 0x0013_7419,
+        resume: 0x0013_7CA2,
+        instead: Some(0x0016_D46C..0x0016_D59A),
+    },
+    Cut {
+        label: "ke_10_ke_10e3",
+        at: 0x0013_8E64,
+        resume: 0x0013_DD62,
+        instead: Some(0x0016_E736..0x0016_E7F7),
+    },
+    Cut {
+        label: "ka_11",
+        at: 0x0016_8981,
+        resume: 0x0016_F76E,
+        instead: Some(0x0019_9993..0x0019_9D4B),
+    },
+    Cut {
+        label: "ma_11_11_j",
+        at: 0x0018_4F44,
+        resume: 0x0018_8A41,
+        instead: Some(0x001A_F755..0x001A_F772),
+    },
+    Cut {
+        label: "re_11_11_b",
+        at: 0x0019_7F0E,
+        resume: 0x0019_991C,
+        instead: Some(0x001B_EF24..0x001B_EF7B),
+    },
+];
+
 /// One instruction: its offset, its opcode, its first operand and its length.
 #[derive(Clone, Copy)]
 struct Op {
@@ -226,6 +348,10 @@ pub fn splice(fabula: Exec, amantes: &Exec) -> Result<Exec, String> {
     splicer.declare(ROUTE)?;
     for site in &ROUTE_SITES {
         splicer.test_route(site)?;
+    }
+    splicer.declare_all_ages();
+    for cut in &CUTS {
+        splicer.cut(cut)?;
     }
     Ok(splicer.out)
 }
@@ -364,9 +490,32 @@ impl<'a> Splicer<'a> {
         function(&self.out, name)
     }
 
-    /// Copies the Amantes amentes code in `range` to the end of the 18+ code, relocated, with its named labels, and
-    /// returns where it starts. Relocated operands take the widest encoding, so none can overflow.
+    /// [`Splicer::copy_code`], with the block's named labels.
     fn copy(&mut self, range: Range<u32>) -> Result<u32, String> {
+        let start = len_u32(&self.out.code)?;
+        let placed = self.copy_code(range)?;
+        for label in &self.amantes.labels {
+            let Some(&offset) = placed.get(&label.offset) else {
+                continue;
+            };
+            // The compiler's own `$L` labels are jump targets, which no code names.
+            if label.name.starts_with('$') {
+                continue;
+            }
+            if self.out.labels.iter().any(|known| known.name == label.name) {
+                return Err(format!("both scripts have label {}", label.name));
+            }
+            self.out.labels.push(Label {
+                name: label.name.clone(),
+                offset,
+            });
+        }
+        Ok(start)
+    }
+
+    /// Copies the Amantes amentes code in `range` to the end of the 18+ code, relocated, and returns where each
+    /// instruction went. Relocated operands take the widest encoding, so none can overflow.
+    fn copy_code(&mut self, range: Range<u32>) -> Result<HashMap<u32, u32>, String> {
         let index = |at: u32| {
             self.amantes_ops
                 .binary_search_by_key(&at, |op| op.at)
@@ -379,7 +528,6 @@ impl<'a> Splicer<'a> {
             .map(|op| op.operand)
             .collect();
 
-        let start = len_u32(&self.out.code)?;
         let mut placed = HashMap::new();
         let mut jumps = Vec::new();
         for (n, &op) in ops.iter().enumerate() {
@@ -419,23 +567,7 @@ impl<'a> Splicer<'a> {
                 .ok_or_else(|| format!("a jump leaves the block for {target:#x}"))?;
             self.out.code[at..at + 4].copy_from_slice(&moved.to_le_bytes());
         }
-        for label in &self.amantes.labels {
-            let Some(&offset) = placed.get(&label.offset) else {
-                continue;
-            };
-            // The compiler's own `$L` labels are jump targets, which no code names.
-            if label.name.starts_with('$') {
-                continue;
-            }
-            if self.out.labels.iter().any(|known| known.name == label.name) {
-                return Err(format!("both scripts have label {}", label.name));
-            }
-            self.out.labels.push(Label {
-                name: label.name.clone(),
-                offset,
-            });
-        }
-        Ok(start)
+        Ok(placed)
     }
 
     /// Puts `stub` at the end of the code and a jump to it over `slot`, whole instructions of the 18+ script that
@@ -460,6 +592,65 @@ impl<'a> Splicer<'a> {
         Ok(())
     }
 
+    /// Makes the pages of the code appended next count as `name`'s. The engine names a page's label, for its read mark
+    /// and a save's title, by the last label before it, which would be the block copied before. The row stands on a byte
+    /// no run reaches, as the VM reports a label each time a run steps on one.
+    fn name_pages(&mut self, name: &str) -> Result<(), String> {
+        self.out.labels.push(Label {
+            name: name.to_owned(),
+            offset: len_u32(&self.out.code)?,
+        });
+        self.out.code.push(POP);
+        Ok(())
+    }
+
+    fn declare_all_ages(&mut self) {
+        self.out.variables.push(Variable {
+            name: ALL_AGES.to_owned(),
+            class: GLOBAL,
+            address: self.out.memory_size,
+            size: 4,
+            convention: 1,
+        });
+        self.out.memory_size += 4;
+    }
+
+    /// Detours the start of `cut` through the test of [`ALL_AGES`]: set, the version it names plays, then the 18+ script
+    /// goes on where the cut ends.
+    fn cut(&mut self, cut: &Cut) -> Result<(), String> {
+        for at in [cut.at, cut.resume] {
+            if !self.starts.contains(&at) {
+                return Err(format!("{at:#x} of {} is inside an instruction", cut.label));
+            }
+        }
+        let mut end = cut.at;
+        while ((end - cut.at) as usize) < JMP_LEN {
+            end += Op::decode(&self.out.code, end as usize)
+                .ok_or_else(|| format!("{} is cut", cut.label))?
+                .len;
+        }
+        let slot = cut.at..end;
+        let instead = match &cut.instead {
+            None => cut.resume,
+            Some(range) => {
+                self.name_pages(cut.label)?;
+                let copy = len_u32(&self.out.code)?;
+                self.copy_code(range.clone())?;
+                push_op(&mut self.out.code, JMP, cut.resume);
+                copy
+            }
+        };
+
+        self.name_pages(cut.label)?;
+        let mut stub = Vec::new();
+        push_op(&mut stub, PUSH_32, self.address(ALL_AGES)?);
+        stub.push(LOAD);
+        push_op(&mut stub, JNZ, instead);
+        stub.extend_from_slice(&self.out.code[slot.start as usize..slot.end as usize]);
+        push_op(&mut stub, JMP, slot.end);
+        self.detour(slot, &stub)
+    }
+
     fn splice_tail(&mut self) -> Result<(), String> {
         let end = label(self.amantes, TAIL_BEFORE)?;
         let start = end
@@ -473,14 +664,7 @@ impl<'a> Splicer<'a> {
         if !held || !(label(&self.out, TAIL_OF)?..resume).contains(&TAIL_HOOK) {
             return Err(format!("{TAIL_OF} does not close at {TAIL_HOOK:#x}"));
         }
-        // The engine names a page's label, for its read mark and a save's title, by the last label before it. So the tail
-        // needs a row of its own, or it would mark the extra copied before it read. The row stands on a byte no run
-        // reaches, as the VM reports a label each time a run steps on one.
-        self.out.labels.push(Label {
-            name: TAIL_OF.to_owned(),
-            offset: len_u32(&self.out.code)?,
-        });
-        self.out.code.push(POP);
+        self.name_pages(TAIL_OF)?;
         let copy = self.copy(start..end)?;
         push_op(&mut self.out.code, JMP, resume);
         let mut stub = Vec::new();
@@ -695,6 +879,14 @@ mod tests {
             self.call(call);
         }
 
+        /// Assembles `write` over the padding at `at`.
+        fn place(&mut self, at: u32, write: impl Fn(&mut Self)) {
+            let end = self.exec.code.len();
+            write(self);
+            let bytes = self.exec.code.split_off(end);
+            self.exec.code[at as usize..][..bytes.len()].copy_from_slice(&bytes);
+        }
+
         fn load(&mut self, name: &str) {
             let address = self.exec.variable(name).unwrap().address;
             self.exec
@@ -745,7 +937,25 @@ mod tests {
         script.wait(TAIL_HOOK_PUSH, "sestop");
         script.label("re_13_13_f");
         script.call("MALIE_END");
+        for cut in &CUTS {
+            script.exec.labels.push(Label {
+                name: cut_start(cut),
+                offset: cut.at,
+            });
+            script.place(cut.at, |script| {
+                script.say("its 18+ way");
+                push_op(&mut script.exec.code, JMP, cut.resume);
+            });
+            script.place(cut.resume, |script| {
+                script.say("both ways");
+                script.call("MALIE_END");
+            });
+        }
         script
+    }
+
+    fn cut_start(cut: &Cut) -> String {
+        format!("cut {:#x}", cut.at)
     }
 
     fn amantes() -> Script {
@@ -783,6 +993,12 @@ mod tests {
         script.say("the branch");
         script.call("MALIE_END");
         script.label("system_onInit");
+        for range in CUTS.iter().filter_map(|cut| cut.instead.as_ref()) {
+            script.exec.code.resize(range.start as usize, POP);
+            script.say("its all-ages way");
+            script.exec.code.resize(range.end as usize, 0x0F);
+        }
+        script.exec.code.push(POP);
         script
     }
 
@@ -807,8 +1023,8 @@ mod tests {
             at += op.len;
             match op.code {
                 JMP => at = op.operand,
-                JZ => {
-                    if stack.pop() == Some(0) {
+                JZ | JNZ => {
+                    if (stack.pop() == Some(0)) == (op.code == JZ) {
                         at = op.operand;
                     }
                 }
@@ -954,6 +1170,38 @@ mod tests {
                 assert_eq!(locked.last().unwrap(), "locked");
             }
         }
+    }
+
+    #[test]
+    fn the_switch_plays_each_scenes_all_ages_way_and_both_ways_meet_again() {
+        let out = spliced();
+        for cut in &CUTS {
+            let start = cut_start(cut);
+            let (adult, _) = play(&out, &start, &[]);
+            assert_eq!(adult, ["its 18+ way", "both ways"], "{start}");
+            let (all_ages, _) = play(&out, &start, &[ALL_AGES]);
+            let instead = cut.instead.iter().map(|_| "its all-ages way");
+            let expected: Vec<&str> = instead.chain(["both ways"]).collect();
+            assert_eq!(all_ages, expected, "{start}");
+        }
+    }
+
+    #[test]
+    fn an_all_ages_page_belongs_to_the_18_plus_label_it_stands_in() {
+        let out = spliced();
+        let named = |cut: &&Cut| {
+            let test = out.code[cut.at as usize + 1..][..4].try_into().unwrap();
+            let target = u32::from_le_bytes(test) + 5 + 1;
+            let version = out.code[target as usize + 1..][..4].try_into().unwrap();
+            let page = u32::from_le_bytes(version);
+            let last = out.labels.iter().filter(|label| label.offset <= page);
+            last.max_by_key(|label| label.offset).unwrap().name == cut.label
+        };
+        assert!(
+            CUTS.iter()
+                .filter(|cut| cut.instead.is_some())
+                .all(|cut| named(&cut))
+        );
     }
 
     #[test]
