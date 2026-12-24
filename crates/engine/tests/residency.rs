@@ -174,7 +174,7 @@ fn room_for_a_refused_load_comes_from_the_longest_undrawn_and_never_from_the_scr
     residency.end_frame(2, [TextureId(4)]);
     assert_eq!(residency.make_room(PICTURE), ["older"]);
     assert_eq!(residency.make_room(PICTURE * 2), ["old", "ahead"]);
-    assert!(residency.make_room(PICTURE).is_empty());
+    assert_eq!(residency.make_room(PICTURE), Vec::<String>::new());
     assert!(residency.is_resident("shown"));
     let mut freed = residency.fenced(1);
     freed.sort_by_key(|texture| texture.0);

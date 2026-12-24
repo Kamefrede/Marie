@@ -16,7 +16,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(main: usize, cdram: usize) -> Self {
+    const fn new(main: usize, cdram: usize) -> Self {
         Self {
             main: AtomicUsize::new(main),
             cdram: AtomicUsize::new(cdram),
@@ -24,7 +24,7 @@ impl Fake {
         }
     }
 
-    fn pool(&self, pool: Pool) -> &AtomicUsize {
+    const fn pool(&self, pool: Pool) -> &AtomicUsize {
         match pool {
             Pool::Main => &self.main,
             Pool::Cdram => &self.cdram,
