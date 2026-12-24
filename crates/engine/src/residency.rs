@@ -79,6 +79,8 @@ pub struct Residency {
     /// Keys whose exact decode was cancelled or whose exact copy was evicted, since the last
     /// [`Residency::take_exact_dropped`].
     exact_dropped: Vec<String>,
+    /// The evicted exact copies' textures the caller still draws under their pictures' ids, as in `retired`.
+    exact_swapped: Vec<(u64, Vec<TextureId>)>,
 }
 
 impl Residency {
@@ -101,6 +103,7 @@ impl Residency {
             shown: BTreeSet::new(),
             appeared: false,
             exact_dropped: Vec::new(),
+            exact_swapped: Vec::new(),
         }
     }
 
@@ -417,8 +420,10 @@ impl Residency {
     }
 
     /// The keys whose exact decode was cancelled (the caller stops it) or whose exact copy was evicted (the caller
-    /// draws the BC pack again from the next frame; [`Residency::fenced`] frees the exact textures).
+    /// draws the BC pack again from the next frame; [`Residency::fenced`] frees the exact textures, never before this
+    /// call: the caller swaps them out first).
     pub fn take_exact_dropped(&mut self) -> Vec<String> {
+        self.retired.append(&mut self.exact_swapped);
         std::mem::take(&mut self.exact_dropped)
     }
 
@@ -509,7 +514,8 @@ impl Residency {
             .collect()
     }
 
-    /// Evicts `slot`'s exact copy, retiring its textures as of the last frame the key was used.
+    /// Evicts `slot`'s exact copy, its textures retired as of the last frame the key was used once
+    /// [`Residency::take_exact_dropped`] hands the key out.
     fn drop_exact(&mut self, slot: usize) {
         let Some(Some(entry)) = self.entries.get_mut(slot) else {
             return;
@@ -518,7 +524,7 @@ impl Residency {
             std::mem::replace(&mut entry.exact, Exact::None)
         {
             self.resident -= bytes;
-            self.retired.push((entry.used, textures));
+            self.exact_swapped.push((entry.used, textures));
             self.exact_dropped.push(entry.key.clone());
         }
     }

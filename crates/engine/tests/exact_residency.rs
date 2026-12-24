@@ -239,3 +239,20 @@ fn a_copy_landing_on_a_still_page_waits_for_the_next_picture_change() {
         "the menu comes up over a picture still in view"
     );
 }
+
+/// The Vita swaps an evicted copy out of its picture's ids by the copy's own ids, so they must still be there. A copy
+/// undrawn for some frames was freed as it was evicted, and the swap ended the game with "unknown texture".
+#[test]
+fn an_evicted_copy_long_undrawn_is_freed_only_once_the_caller_took_its_key() {
+    let mut residency = Residency::new(BC + EXACT).with_exact(true);
+    load(&mut residency, "a", BC, 0);
+    residency.end_frame(0, [bc("a")]);
+    make_exact(&mut residency, "a");
+    residency.end_frame(1, []);
+    load(&mut residency, "b", BC, 9);
+    assert!(residency.end_frame(9, [bc("b")]).is_empty());
+
+    assert_eq!(residency.fenced(8), [], "still swapped in");
+    assert_eq!(residency.take_exact_dropped(), ["a"]);
+    assert_eq!(residency.fenced(8), [exact("a")]);
+}
