@@ -775,6 +775,7 @@ fn a_load_at_a_choice_looks_ahead_down_every_option() {
     loaded.load(save, &mut after).unwrap();
     assert!(after.names.iter().eq(["pa", "pb", "pc"]));
     assert_eq!(after.names, before.names);
-    assert!(!loaded.ahead.is_empty());
+    let mut pages = loaded.ahead.iter().flat_map(|page| &page.messages);
+    assert!(pages.any(|&message| message == 3), "the last option's page");
     assert!(engine.ahead.ends_with(&loaded.ahead));
 }

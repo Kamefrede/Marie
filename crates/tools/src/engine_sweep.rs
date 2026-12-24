@@ -72,6 +72,8 @@ pub struct Measure<'a> {
     /// levels of power-of-two tiles (`codec::tiles::cut`). Pictures with no tiles (masks, uploads, SVGs, movies) cost
     /// their [`Measure::bytes`].
     exact: HashMap<TextureId, usize>,
+    /// How long a film holds the script; at 0 it is one picture and holds nothing.
+    pub film: scene::Micros,
 }
 
 impl<'a> Measure<'a> {
@@ -80,6 +82,7 @@ impl<'a> Measure<'a> {
             archives,
             bytes: HashMap::new(),
             exact: HashMap::new(),
+            film: 0,
         }
     }
 
@@ -119,16 +122,27 @@ impl<'a> Measure<'a> {
             self.exact.insert(texture, exact_bytes(size));
         }
         let (scale, offset) = place(size);
+        let tile = Tile {
+            texture,
+            x: 0,
+            y: 0,
+            width: size[0],
+            height: size[1],
+            shown: size,
+            border: 0,
+        };
+        let content = if matches!(kind, Kind::Movie) && self.film > 0 {
+            Content::Movie {
+                tile,
+                start: 0,
+                length: self.film,
+                once: true,
+            }
+        } else {
+            Content::Picture(vec![tile])
+        };
         Ok(Some(Layer {
-            content: Content::Picture(vec![Tile {
-                texture,
-                x: 0,
-                y: 0,
-                width: size[0],
-                height: size[1],
-                shown: size,
-                border: 0,
-            }]),
+            content,
             scale,
             turn: 0.0,
             offset,

@@ -2565,7 +2565,8 @@ impl<'a> Engine<'a> {
 
     /// The open choice's enabled options as the screen draws them, those picked before marked under Config's
     /// `EnableReadColor`.
-    fn choice_options(&self) -> Vec<ChoiceOption> {
+    #[must_use]
+    pub fn choice_options(&self) -> Vec<ChoiceOption> {
         let place = config::flag(&self.run.system, "EnableReadColor")
             .then(|| self.choice_place())
             .flatten();
@@ -4465,8 +4466,10 @@ impl<'a> Engine<'a> {
     /// Whether the label's read mark covers the message the shown segment ends in. Over a story film it is the message
     /// after the film that counts: with the page before it read and that one not, the PC's running skip and its F8 let
     /// the film play to its end (film-keys `on-41`, `f8-41`), and with that one read they end it (`on-read`, `f8-read`).
+    /// So it is at a wait on a page without a message, as `ka_10_10_z` opens on: the PC tests a page's index in its label.
     fn segment_read(&self) -> bool {
-        if self.rest == Some(Wait::Movie) {
+        let without_message = self.rest == Some(Wait::Key) && self.page.is_empty();
+        if self.rest == Some(Wait::Movie) || without_message {
             let label = self.label().map(|label| label.offset);
             let before = self
                 .page_before
@@ -6397,7 +6400,7 @@ impl<'a> Engine<'a> {
         let open = self.choice().and_then(|_| picks.pop());
         let mut natives = self.natives.speculative(picks);
         if let Some(pick) = open {
-            natives.unanswered = self.natives.unanswered.clone();
+            natives.unanswered.clone_from(&self.natives.unanswered);
             let answered = natives.answer(pick, &mut Silent);
             if answered.is_ok_and(|value| vm.set_result(value).is_err()) {
                 return Ahead::Other;

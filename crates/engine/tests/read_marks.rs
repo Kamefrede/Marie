@@ -834,3 +834,31 @@ fn the_jump_to_the_next_choice_covers_the_screen_from_its_start_to_its_end() {
     );
     assert!(shown[end].1, "{shown:?}");
 }
+
+/// A label may open on a wait with no message on its page, as `ka_10_10_z` does: the skip of read text passes it once a
+/// page after it is read, and stops there while none is.
+#[test]
+fn skip_passes_a_wait_without_a_message_in_read_text_alone() {
+    let mut script = Script::new();
+    script.page(7).label("next").turn().page(8).page(9);
+    let exec = script.choice(&[("a", true)]).build();
+    for read in [false, true] {
+        let mut store = saves::slot::Memory::default();
+        let mut first = boot(&exec, &mut store);
+        turn(&mut first);
+        if read {
+            for _ in 0..4 {
+                turn(&mut first);
+                steps(&mut first, 12);
+            }
+            assert_eq!(first.read_mark(), Some(9));
+        }
+        first.store_system(&mut store).unwrap();
+
+        let mut engine = boot(&exec, &mut store);
+        engine.skip.held = true;
+        steps(&mut engine, 40);
+        assert_eq!(engine.choice().is_some(), read);
+        assert_eq!(engine.read_mark(), read.then_some(9));
+    }
+}

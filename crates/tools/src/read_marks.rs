@@ -13,12 +13,14 @@ use engine::Engine;
 use format::exec::Exec;
 use saves::slot::{Memory, Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
 use saves::system::Found;
-use trace::{Event, Sink};
+use trace::{Arg, Event, Sink};
 
 use crate::archives::Archives;
 use crate::engine_sweep::{Measure, start};
 
-const CAP_FRAMES: u64 = 60_000;
+pub const CAP_FRAMES: u64 = 60_000;
+/// `MALIE_MOVIE`'s message.
+const MOVIE: u32 = 240;
 /// The labels before the story's first are the system scenario's, which play nothing alone.
 const FIRST_STORY_LABEL: &str = "r_0_1_pro";
 /// A label read whole and one left unread, before it in the script but for the first, which opens with a film the skip ends
@@ -34,18 +36,38 @@ const LABEL_RUNS: usize = 64;
 
 /// The script's own word on where it is: each label it enters with the messages it shows there, in order.
 #[derive(Default)]
-struct Told {
-    visits: Vec<(String, Vec<u32>)>,
+pub struct Told {
+    pub visits: Vec<(String, Vec<u32>)>,
+    /// Each film: the visits entered before it and the last message shown before it.
+    pub films: Vec<(usize, Option<u32>)>,
 }
 
 impl Told {
+    /// The messages shown so far, in order.
+    pub fn shown(&self) -> Vec<u32> {
+        let visits = self.visits.iter().flat_map(|(_, messages)| messages);
+        visits.copied().collect()
+    }
+
+    /// The messages around each film that plays between two pages of one label, with that label.
+    fn films_between_pages(&self) -> Vec<(String, u32, u32)> {
+        let between = |&(visits, before): &(usize, Option<u32>)| {
+            let (label, messages) = self.visits.get(visits.checked_sub(1)?)?;
+            let at = messages
+                .iter()
+                .position(|&message| Some(message) == before)?;
+            Some((label.clone(), before?, *messages.get(at + 1)?))
+        };
+        self.films.iter().filter_map(between).collect()
+    }
+
     /// Whether the script went from `label` on to another.
-    fn crossed(&self, label: &str) -> bool {
+    pub fn crossed(&self, label: &str) -> bool {
         let entered = self.visits.iter().position(|(name, _)| name == label);
         entered.is_some_and(|at| at + 1 < self.visits.len())
     }
 
-    fn entered(&self, label: &str) -> bool {
+    pub fn entered(&self, label: &str) -> bool {
         self.visits.iter().any(|(name, _)| name == label)
     }
 }
@@ -54,6 +76,13 @@ impl Sink for Told {
     fn event(&mut self, event: &Event<'_>) {
         match event {
             Event::Label { name } => self.visits.push(((*name).to_owned(), Vec::new())),
+            Event::Native {
+                name: "FrameLayer_SendMessage",
+                args: [_, Arg::Int(MOVIE), ..],
+            } => {
+                let before = self.shown().last().copied();
+                self.films.push((self.visits.len(), before));
+            }
             Event::Msg { index, .. } => {
                 if let Some((_, messages)) = self.visits.last_mut() {
                     messages.push(*index);
@@ -65,7 +94,7 @@ impl Sink for Told {
 }
 
 #[derive(Default)]
-struct Tally {
+pub struct Tally {
     runs: usize,
     messages: usize,
     marks: usize,
@@ -74,7 +103,9 @@ struct Tally {
     loads: usize,
     /// Labels whose messages do not show in the order of their indices.
     unordered: BTreeSet<String>,
-    faults: BTreeSet<String>,
+    pub faults: BTreeSet<String>,
+    /// The films between two pages of a label, by the label and those pages' messages.
+    films: BTreeSet<(String, u32, u32)>,
     /// Each choice, by its label and the message shown before it, with the places picks in it were filed at.
     places: BTreeMap<(String, Option<u32>), BTreeSet<u32>>,
 }
@@ -90,10 +121,15 @@ impl Tally {
         self.unordered.extend(other.unordered);
         self.faults.extend(other.faults);
         self.places.extend(other.places);
+        self.films.extend(other.films);
     }
 }
 
-fn store() -> Memory {
+pub fn workers() -> usize {
+    thread::available_parallelism().map_or(4, |count| count.get().min(6))
+}
+
+pub fn store() -> Memory {
     let blank = usize::from(THUMB_WIDTH) * usize::from(THUMB_HEIGHT) * 4;
     Memory {
         frame: Some(Thumbnail(vec![0; blank])),
@@ -260,6 +296,7 @@ fn walk(
         engine.pages.clear();
     }
     tally.runs += 1;
+    tally.films.extend(told.films_between_pages());
     check_system(&mut engine, &mut store, &told, picked_at, label, tally)?;
     if saved {
         check_load(exec, &mut engine, &mut store, &mut pictures, label, tally)?;
@@ -370,6 +407,12 @@ fn check(exec: &Exec, archives: &Archives, label: &str) -> Tally {
             }
         }
     }
+    match crate::story_guards::stops_in_read_text(exec, archives, label) {
+        Ok(stop) => tally.faults.extend(stop),
+        Err(error) => {
+            tally.faults.insert(format!("{label}: {error}"));
+        }
+    }
     tally
 }
 
@@ -388,9 +431,8 @@ pub fn run(data_dir: &Path, only: &[String], all_ages: bool) -> Result<(), Strin
         .collect();
     let next = AtomicUsize::new(0);
     let all = Mutex::new(Tally::default());
-    let workers = thread::available_parallelism().map_or(4, |count| count.get().min(6));
     thread::scope(|scope| {
-        for _ in 0..workers {
+        for _ in 0..workers() {
             scope.spawn(|| {
                 while let Some(label) = labels.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let tally = check(&exec, &archives, label);
@@ -408,6 +450,9 @@ pub fn run(data_dir: &Path, only: &[String], all_ages: bool) -> Result<(), Strin
         for (read, unread) in SKIPS {
             check_skip(&exec, &archives, read, unread, &mut all)?;
         }
+        let choices = all.places.keys().map(|(label, _)| label.clone()).collect();
+        let found = crate::story_guards::check(&exec, &archives, &choices, &all.films, all_ages)?;
+        all.faults.extend(found);
     }
     for ((label, message), places) in &all.places {
         if places.len() > 1 {

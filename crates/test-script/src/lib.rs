@@ -286,7 +286,8 @@ impl Script {
         self.page = match (message, self.page) {
             (224, Page::Clear) | (221, Page::Out) => Page::Joined,
             (223, Page::Joined) => Page::Out,
-            (220, Page::Out) => Page::Turned,
+            // Two of the real pages hold no message.
+            (220, Page::Out | Page::Clear) => Page::Turned,
             (222, Page::Turned | Page::Clear) => Page::Clear,
             (220..=224, page) => panic!("{name} on a page that is {page:?}"),
             (_, page) => page,

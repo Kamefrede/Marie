@@ -110,6 +110,7 @@ mod script_assets;
 mod script_sweep;
 mod sound_rates;
 mod story_check;
+mod story_guards;
 mod tag_text;
 mod text_atlas;
 mod text_codes;
