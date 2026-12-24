@@ -210,7 +210,9 @@ fn main() -> ExitCode {
         Some((command, [dir, labels @ ..])) if command == "audit-probe" => audit_probe::run(dir.as_ref(), labels),
         Some((command, [dir])) if command == "story-check" => story_check::run(dir.as_ref()),
         Some((command, [dir])) if command == "route-check" => story_check::run_routes(dir.as_ref()),
-        Some((command, [dir, out])) if command == "engine-sweep" => engine_sweep::run(dir.as_ref(), out.as_ref()),
+        Some((command, [dir, out, part @ ..])) if command == "engine-sweep" && part.len() < 2 => {
+            engine_sweep::run(dir.as_ref(), out.as_ref(), part.first().map(String::as_str))
+        }
         Some((command, [dir, start, picks, labels @ ..])) if command == "route-walk" && !labels.is_empty() => {
             route_walk::run(dir.as_ref(), start, picks, labels)
         }

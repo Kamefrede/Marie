@@ -1201,6 +1201,9 @@ fn run(
             loader.residency.resident(),
             engine.times,
         )?;
+        if frame.is_multiple_of(MEMORY_FRAMES) {
+            print_memory(frame, &text, &loader);
+        }
         if pages.is_none() {
             write_changes(&engine, &list, &mut loader.renderer, out, &mut written)?;
         }
@@ -1231,6 +1234,27 @@ fn steer(
         engine.input(Input::Confirm, writer)?;
     }
     Ok(())
+}
+
+/// A headless run says what it holds once a minute of engine time.
+const MEMORY_FRAMES: u64 = 60 * 30;
+
+/// Prints what the run holds after frame `frame`, so a long one shows what grows.
+fn print_memory(frame: u64, text: &TextLog, loader: &Loader) {
+    let resident = fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+            Some(line["VmRSS:".len()..].trim().to_owned())
+        });
+    println!(
+        "frame {frame}: {} pages, process {}, {} textures, {} picture bytes, {:?}",
+        text.pages,
+        resident.as_deref().unwrap_or("unknown"),
+        loader.renderer.textures_alive(),
+        loader.residency.resident(),
+        text.story.bakes
+    );
 }
 
 /// `--at-pages`' writer, holding pages as long as `--page-times`' PC records did.

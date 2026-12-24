@@ -254,6 +254,12 @@ impl Renderer {
         Some(bytes)
     }
 
+    /// The textures uploaded and not freed.
+    #[must_use]
+    pub fn textures_alive(&self) -> usize {
+        self.textures.iter().flatten().count()
+    }
+
     /// Frees texture `id` and its baked copies; a later draw list naming it fails.
     pub fn free(&mut self, id: TextureId) {
         let baked: Vec<TextureId> = self

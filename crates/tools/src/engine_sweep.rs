@@ -1,5 +1,5 @@
-//! `tools engine-sweep <data-dir> <out.txt>`: runs marie's engine itself, headless, from every named label of the
-//! script, and counts what goes wrong; each run's ending goes to `<out>.runs.tsv`. Labels, kinds, counts, ids, hashes and frame numbers only, never game text.
+//! `tools engine-sweep <data-dir> <out.txt> [<part>/<parts>]`: runs marie's engine itself, headless, from every named label of the
+//! script (with `2/6`, every sixth from the second), and counts what goes wrong; each run's ending goes to `<out>.runs.tsv`. Labels, kinds, counts, ids, hashes and frame numbers only, never game text.
 //!
 //! Each label runs in its own [`Engine`] as `marie --play --label <label>` does, with the route-clear flag `g_ex` set,
 //! `SkipMode` `all`, `SkipSpeedHigh` and the skip held, until the code crosses into another label, the script ends, a
@@ -1164,11 +1164,24 @@ pub fn run_through(data_dir: &Path, flags: &str, labels: &[String]) -> Result<()
     Ok(())
 }
 
-pub fn run(data_dir: &Path, out: &Path) -> Result<(), String> {
+/// `2/6` as (2, 6).
+fn parse_part(text: &str) -> Result<(usize, usize), String> {
+    text.split_once('/')
+        .and_then(|(part, parts)| Some((part.parse().ok()?, parts.parse().ok()?)))
+        .filter(|(part, parts)| (1..=*parts).contains(part))
+        .ok_or_else(|| format!("not a part, as 2/6: {text}"))
+}
+
+pub fn run(data_dir: &Path, out: &Path, part: Option<&str>) -> Result<(), String> {
     let started = Instant::now();
+    let (part, parts) = parse_part(part.unwrap_or("1/1"))?;
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
-    let labels = install::walk::named_labels(&exec);
+    let labels: Vec<&str> = install::walk::named_labels(&exec)
+        .into_iter()
+        .skip(part - 1)
+        .step_by(parts)
+        .collect();
     panic::set_hook(Box::new(|_| {}));
     let next = AtomicUsize::new(0);
     let done = Mutex::new(BTreeMap::new());
