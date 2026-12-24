@@ -46,13 +46,13 @@ what is missing or cut short. Then copy the folder `data` again.
 | R | tap: skip on or off. Hold: skip while held. Skips a movie too | page forward |
 | Start | auto mode: pages turn by themselves | |
 | Select | hear the voice line again | |
-| Up / Down | read pages / next page | move |
+| Up / Down | read pages / next page. At a choice: move the mark | move |
 | Left / Right | menu / skip | move |
 
 On a Vita that confirms with Circle, Cross and Circle change places.
 
 By touch, while reading: tap for the next page, flick left for auto, right for skip, up for the pages you have read, down for
-the menu. Touch with three fingers to hide the text.
+the menu. Holding a finger still for a second also starts auto. Touch with three fingers to hide the text.
 
 Skip passes only text you have read, unless you choose otherwise in the settings. The story you have not reached stays locked
 until you get there: the Other Story button, the pictures under Extra, and the list of routes on New Game.
