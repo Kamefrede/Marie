@@ -2768,7 +2768,10 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         if input == Input::Right && self.pad == Pad::Vita && self.title.is_none() {
-            self.switch_skip_on(sink);
+            // As the menu's Skip: none starts over an unread film.
+            if self.rest != Some(Wait::Movie) || self.may_pass_segment() {
+                self.switch_skip_on(sink);
+            }
             return Ok(());
         }
         if self.click_close_button(input) {
@@ -4156,10 +4159,7 @@ impl<'a> Engine<'a> {
                 self.effect = None;
                 self.resume_at = Some(self.frame);
             }
-            // The PC's movie wait ends on the skip check `0x5096f0`, which an unread page fails (film-menu `o3`: the
-            // menu's Skip over the first boot's film, which played on).
-            Some(Wait::Movie) if self.may_pass_segment() => self.skip_movie(),
-            Some(Wait::Movie) => self.skip.on = false,
+            Some(Wait::Movie) => self.skip_movie(),
             _ => {}
         }
         if self.rest != Some(Wait::Key)

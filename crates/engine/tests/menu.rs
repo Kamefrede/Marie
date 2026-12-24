@@ -84,7 +84,7 @@ const FILM_US: u64 = 2_000_000;
 
 struct Menu;
 
-fn film_layer(texture: TextureId, length: u64) -> Layer {
+const fn film_layer(texture: TextureId, length: u64) -> Layer {
     Layer {
         content: Content::Movie {
             tile: Tile {
