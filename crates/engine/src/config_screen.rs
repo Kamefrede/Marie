@@ -291,6 +291,15 @@ fn pill(id: &str, art: &str, left: u32, top: u32) -> String {
     )
 }
 
+/// The label of our own switch on the page whose picture `href` is.
+fn label_beside(href: &str, opacity: f32) -> Option<Layer> {
+    match href {
+        LABELS_PICTURE => Some(switch_label(BRANCH_LABEL, BRANCH_LABEL_BOX, opacity)),
+        VOICE_HEADING => Some(switch_label(ADULT_LABEL, ADULT_LABEL_BOX, opacity)),
+        _ => None,
+    }
+}
+
 /// The game page's labels without the Window Mode one.
 fn without_old_label(mut picture: Layer) -> Layer {
     if let Content::Picture(tiles) = picture.content {
@@ -1007,11 +1016,7 @@ impl ConfigScreen {
                             Tween::constant(opacity),
                             picture,
                         ));
-                        if labels {
-                            layers.push(switch_label(BRANCH_LABEL, BRANCH_LABEL_BOX, opacity));
-                        } else if href == VOICE_HEADING {
-                            layers.push(switch_label(ADULT_LABEL, ADULT_LABEL_BOX, opacity));
-                        }
+                        layers.extend(label_beside(href, opacity));
                     }
                     Ok(None) => loading = true,
                     Err(error) => failed.push(error),

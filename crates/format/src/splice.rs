@@ -328,7 +328,9 @@ const ADULT_LABELS: [&str; 31] = [
 ];
 
 /// The Amantes amentes script's own pictures whose names the 18+ archive gives to others, and the names they are kept
-/// under: the mount adds the files (`res::Vfs::mount_editions`) and the copied code draws them.
+/// under.
+///
+/// The mount adds the files (`res::Vfs::mount_editions`) and the copied code draws them.
 pub const RENAMED_PICTURES: [(&str, &str); 3] = [
     ("h18_a", "h18aa_a"),
     ("h21_a", "h21aa_a"),
