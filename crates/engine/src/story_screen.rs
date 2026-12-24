@@ -319,7 +319,7 @@ fn item(row: usize) -> [f32; 4] {
     clippy::cast_precision_loss,
     reason = "a screen's time stays below 2^24 ms"
 )]
-const fn seconds(micros: Micros) -> f32 {
+pub(crate) const fn seconds(micros: Micros) -> f32 {
     (micros / 1_000) as f32 / 1_000.0
 }
 

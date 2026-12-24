@@ -2811,3 +2811,147 @@ fn the_title_is_data4s_until_the_last_route_is_cleared() {
         assert_eq!(engine.run.missing, []);
     }
 }
+
+/// [`Title`] with a route dialog of plain boxes: `newgame`, the four routes in the file's order, then Close.
+struct Routes;
+
+const ROUTES: [(&str, f32); 4] = [("marie", 1.0), ("kasumi", 2.0), ("kei", 3.0), ("rea", 4.0)];
+
+impl Pictures for Routes {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Title.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Title.mask(name)
+    }
+
+    fn chara(&mut self, name: &str, dress: &str, face: &str) -> Result<Option<Layer>, String> {
+        Title.chara(name, dress, face)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        if path != "screen/route/route.svg" {
+            return Title.screen(path);
+        }
+        let ids = [
+            "newgame_chk",
+            "marie_chk",
+            "kasumi_chk",
+            "kei_chk",
+            "rea_chk",
+            "close_btn",
+        ];
+        let boxes: String = (0..)
+            .zip(ids)
+            .map(|(place, id)| {
+                let stop = if id == "close_btn" { "" } else { "true" };
+                format!("<ui:button tabstop='{stop}' id='{id}' x='{}' y='0' width='100' height='100' on='#n' off='#n'/>", place * 100)
+            })
+            .collect();
+        Ok(Some(format!(
+            "<svg width='640px' height='360px'><g transform='scale(0.8)'>{boxes}</g></svg>"
+        )))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        Title.screen_picture(path)
+    }
+}
+
+/// The title's script with the splice's `route` and `g_ma`, and a title that takes input with `flags` set.
+fn with_routes<'a>(exec: &'a Exec, flags: &[&str]) -> Engine<'a> {
+    let mut save = u32::try_from(flags.len()).unwrap().to_le_bytes().to_vec();
+    for flag in flags {
+        let name: Vec<u8> = flag
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        save.extend((0x8000_0000 | u32::try_from(name.len()).unwrap()).to_le_bytes());
+        save.extend(name);
+        save.extend([4, 0, 0, 0, 1, 0, 0, 0]);
+    }
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = engine::Mode::Play;
+    engine.load_global(&save).unwrap();
+    until_ready(&mut engine, &mut Routes);
+    engine.step(&mut Ignore, &mut Routes).unwrap();
+    engine.audio.clear();
+    engine
+}
+
+fn route_exec() -> Exec {
+    let mut exec = exec();
+    for (name, class, address) in [("route", 0, 16), ("g_ma", 3, 20)] {
+        let mut variable = exec.variables[0].clone();
+        variable.name = name.to_owned();
+        variable.class = class;
+        variable.address = address;
+        exec.variables.push(variable);
+    }
+    exec.memory_size = 24;
+    exec
+}
+
+fn route_of(engine: &Engine<'_>) -> Vec<u8> {
+    let variables = engine.variables();
+    let route = variables.into_iter().find(|(name, ..)| name == "route");
+    route.unwrap().2
+}
+
+#[test]
+fn new_game_starts_at_once_while_no_route_is_open() {
+    let exec = route_exec();
+    let mut engine = with_routes(&exec, &["g_pro"]);
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    assert!(engine.title.is_none() && engine.route_screen.is_none());
+}
+
+#[test]
+fn the_route_dialog_lights_what_the_locks_leave_open_and_starts_the_pick() {
+    let exec = route_exec();
+    for (flags, open) in [
+        (&["g_pro", "g_ex"][..], 3),
+        (&["g_pro", "g_ex", "g_ma"][..], 4),
+    ] {
+        for (value, (name, place)) in [1, 2, 3, 4].into_iter().zip(ROUTES) {
+            let mut engine = with_routes(&exec, flags);
+            engine.input(Input::Confirm, &mut Ignore).unwrap();
+            for _ in 0..40 {
+                engine.step(&mut Ignore, &mut Routes).unwrap();
+            }
+            assert_eq!(engine.audio, [], "silent");
+            let (_, targets) = engine.tap_targets();
+            assert_eq!(targets.len(), 2 + open, "New Game, the open routes, Close");
+            engine
+                .input(tap_at(place.mul_add(100.0, 50.0), 50.0), &mut Ignore)
+                .unwrap();
+            let lit = targets.iter().any(|(id, _)| *id == format!("{name}_chk"));
+            assert_eq!(engine.title.is_none(), lit, "{name}");
+            if !lit {
+                engine.input(Input::Back, &mut Ignore).unwrap();
+                assert_eq!(
+                    engine.audio,
+                    [Audio::System(SystemSe::Focus)],
+                    "wraps past it"
+                );
+                engine.input(Input::Cancel, &mut Ignore).unwrap();
+                assert!(engine.route_screen.is_none() && engine.title.is_some());
+                continue;
+            }
+            assert_eq!(route_of(&engine), u32::to_le_bytes(value));
+            let limit = engine.frame + 6 * SCENARIO_FRAME;
+            while engine.save().is_err() {
+                assert!(engine.frame < limit, "{name} never takes a save");
+                engine.step(&mut Ignore, &mut Routes).unwrap();
+            }
+            let save = engine.save().unwrap();
+            let mut loaded = with_routes(&exec, flags);
+            assert_eq!(route_of(&loaded), [0; 4]);
+            loaded.load(save, &mut Routes).unwrap();
+            assert_eq!(route_of(&loaded), u32::to_le_bytes(value));
+            assert_eq!(loaded.page, engine.page);
+        }
+    }
+}

@@ -65,6 +65,51 @@ impl Button {
     }
 }
 
+/// A route New Game's dialog can start the story on (`route.svg`'s buttons; research/route-select.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Marie,
+    Kasumi,
+    Kei,
+    Rea,
+}
+
+impl Route {
+    pub const ALL: [Self; 4] = [Self::Marie, Self::Kasumi, Self::Kei, Self::Rea];
+
+    /// The SVG id stem of its button.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Marie => "marie",
+            Self::Kasumi => "kasumi",
+            Self::Kei => "kei",
+            Self::Rea => "rea",
+        }
+    }
+
+    /// What the dialog writes in the script's `route` (`0x4f0663`'s table); 0 is New Game's own button.
+    #[must_use]
+    pub const fn value(self) -> u32 {
+        match self {
+            Self::Marie => 1,
+            Self::Kasumi => 2,
+            Self::Kei => 3,
+            Self::Rea => 4,
+        }
+    }
+
+    /// The script's flag its button waits for: the 18+ script's own play-order locks. A route it never locks waits for
+    /// `g_ex`, the first ending's flag, so that a first-time reader is offered New Game alone.
+    #[must_use]
+    pub const fn lock(self) -> &'static str {
+        match self {
+            Self::Marie | Self::Kasumi | Self::Kei => "g_ex",
+            Self::Rea => "g_ma",
+        }
+    }
+}
+
 /// Whose title shows. `data4`'s, until the last route is cleared (`g_ru`); `data3`'s from then on (scoreboard A10).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Edition {

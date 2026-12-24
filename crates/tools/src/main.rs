@@ -207,6 +207,7 @@ fn main() -> ExitCode {
         }
         Some((command, rest)) if command == "page-fold" => page_fold::main(rest),
         Some((command, [dir])) if command == "story-check" => story_check::run(dir.as_ref()),
+        Some((command, [dir])) if command == "route-check" => story_check::run_routes(dir.as_ref()),
         Some((command, [dir, out])) if command == "engine-sweep" => engine_sweep::run(dir.as_ref(), out.as_ref()),
         Some((command, [dir, start, picks, labels @ ..])) if command == "route-walk" && !labels.is_empty() => {
             route_walk::run(dir.as_ref(), start, picks, labels)

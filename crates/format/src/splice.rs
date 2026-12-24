@@ -1,11 +1,12 @@
 //! The Amantes amentes scenes the 18+ script lacks, spliced into it (`research/splice.md`).
 //!
 //! They are the five extra stories, the `re_13_2` branch behind the flag `g_hint`, the tail of `re_13_13_e2`, and the
-//! stores of the flags that unlock them. It lives here because it turns one [`Exec`] into another and reads no file;
+//! stores of the flags that unlock them. Six branches of the 18+ script also test the route picked at New Game
+//! (`research/route-select.md`). It lives here because it turns one [`Exec`] into another and reads no file;
 //! `install` calls it for the Vita's `game.dat` and for the desktop.
 //!
 //! Everything new follows the end of its section, so no offset, index or address of the 18+ script moves. The only
-//! edits in place are jumps out to a stub. With no flag set, an 18+ label therefore plays as before, the closing
+//! edits in place are jumps out to a stub. With no flag set and no route picked, an 18+ label therefore plays as before, the closing
 //! seconds of `re_13_13_e2` apart.
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,7 @@ const JNZ: u8 = 0x01;
 const JZ: u8 = 0x02;
 const CALL_ID_32: u8 = 0x03;
 const CALL_ID_8: u8 = 0x04;
+const EQ: u8 = 0x25;
 const LOAD: u8 = 0x06;
 const STORE: u8 = 0x07;
 const DATA_8: u8 = 0x09;
@@ -61,6 +63,61 @@ const FLAG_STORES: [(&str, &[FlagStore]); 6] = [
         "re_13_13_ed",
         &[("g_amanti", Some("g_re_13_2")), ("g_ru", None)],
     ),
+];
+
+/// The scenario variable the route dialog writes, 0 for New Game's own button, and each route's value in it.
+pub const ROUTE: &str = "route";
+const MARIE: u32 = 1;
+const KASUMI: u32 = 2;
+const KEI: u32 = 3;
+const REA: u32 = 4;
+
+/// A branch the picked route decides once the 18+ script's own locks (`g_ex`, `g_ma`, `kasumi`) have let the reader by.
+struct RouteSite {
+    label: &'static str,
+    /// Where the label's last lock test leads when it holds nothing back: the branch's own compare or choice.
+    at: u32,
+    /// The label each route goes to; any other value takes the branch as it was.
+    picks: &'static [(u32, &'static str)],
+}
+
+/// The old port's six (`git show a9707ce`). `ka_7_kk_7n` needs none: `kasumi` is 0 whenever a pick got to `ka_7_kk_7m`.
+const ROUTE_SITES: [RouteSite; 6] = [
+    RouteSite {
+        label: "r_6_test",
+        at: 0x0007_787D,
+        picks: &[
+            (MARIE, "r_6_6_s"),
+            (KASUMI, "r_6_6_q"),
+            (KEI, "r_6_6_q"),
+            (REA, "r_6_6_s"),
+        ],
+    },
+    RouteSite {
+        label: "ka_7_kk_7k",
+        at: 0x0008_7B71,
+        picks: &[(KASUMI, "ka_7_kk_7k2"), (KEI, "ka_7_kk_7m")],
+    },
+    RouteSite {
+        label: "ma_7_h07",
+        at: 0x0009_3057,
+        picks: &[(MARIE, "ma_7_ma_7d"), (REA, "ma_7_ma_7c")],
+    },
+    RouteSite {
+        label: "ma_7_ma_7i",
+        at: 0x0009_CE02,
+        picks: &[(MARIE, "ma_7_ma_7i3"), (REA, "ma_7_ma_7i2")],
+    },
+    RouteSite {
+        label: "ma_7_ma_7j",
+        at: 0x0009_E40D,
+        picks: &[(MARIE, "ma_7_ma_7k"), (REA, "ma_7_ma_7l")],
+    },
+    RouteSite {
+        label: "ma_7_ma_7m",
+        at: 0x0009_F21D,
+        picks: &[(MARIE, "ma_7_ma_7n"), (REA, "ma_7_ma_7o")],
+    },
 ];
 
 /// One instruction: its offset, its opcode, its first operand and its length.
@@ -166,6 +223,10 @@ pub fn splice(fabula: Exec, amantes: &Exec) -> Result<Exec, String> {
     for (label, stores) in FLAG_STORES {
         splicer.store_flags(label, stores)?;
     }
+    splicer.declare(ROUTE)?;
+    for site in &ROUTE_SITES {
+        splicer.test_route(site)?;
+    }
     Ok(splicer.out)
 }
 
@@ -213,7 +274,7 @@ impl<'a> Splicer<'a> {
         })
     }
 
-    /// Declares an Amantes amentes flag after the 18+ script's variables, unless it has one of that name.
+    /// Declares an Amantes amentes variable after the 18+ script's variables, unless it has one of that name.
     fn declare(&mut self, name: &str) -> Result<(), String> {
         if self.out.variable(name).is_some() {
             return Ok(());
@@ -487,6 +548,43 @@ impl<'a> Splicer<'a> {
         push_op(&mut stub, JMP, slot.end);
         self.detour(slot, &stub)
     }
+
+    /// Puts the route tests of `site` behind its locks, before the branch's own instructions.
+    fn test_route(&mut self, site: &RouteSite) -> Result<(), String> {
+        let mut at = label(&self.out, site.label)?;
+        let mut behind_lock = false;
+        while at < site.at {
+            let op = Op::decode(&self.out.code, at as usize)
+                .ok_or_else(|| format!("{} is cut", site.label))?;
+            behind_lock |= op.code == JZ && op.operand == site.at;
+            at += op.len;
+        }
+        if !behind_lock || at != site.at {
+            return Err(format!("no lock of {} leads to {:#x}", site.label, site.at));
+        }
+        while (at - site.at) < JMP_LEN as u32 {
+            at += Op::decode(&self.out.code, at as usize)
+                .ok_or_else(|| format!("{} is cut", site.label))?
+                .len;
+        }
+        let slot = site.at..at;
+
+        let route = self.address(ROUTE)?;
+        let stub_at = len_u32(&self.out.code)?;
+        let mut stub = Vec::new();
+        for &(value, target) in site.picks {
+            push_op(&mut stub, PUSH_32, route);
+            stub.push(LOAD);
+            push_op(&mut stub, PUSH_32, value);
+            stub.push(EQ);
+            let next = stub_at + len_u32(&stub)? + 2 * JMP_LEN as u32;
+            push_op(&mut stub, JZ, next);
+            push_op(&mut stub, JMP, label(&self.out, target)?);
+        }
+        stub.extend_from_slice(&self.out.code[slot.start as usize..slot.end as usize]);
+        push_op(&mut stub, JMP, slot.end);
+        self.detour(slot, &stub)
+    }
 }
 
 #[cfg(test)]
@@ -620,6 +718,24 @@ mod tests {
         script.wait(BRANCH_WAIT_MS, "MALIE_WAIT");
         script.label("re_13_13_d");
         script.call("MALIE_END");
+        for target in ROUTE_SITES.iter().flat_map(|site| site.picks) {
+            if label(&script.exec, target.1).is_err() {
+                script.label(target.1);
+                script.call("MALIE_END");
+            }
+        }
+        // Each branch: `malie` set is its lock.
+        for site in &ROUTE_SITES {
+            script.exec.code.resize(site.at as usize - 64, POP);
+            script.label(site.label);
+            script.load("malie");
+            push_op(&mut script.exec.code, JZ, site.at);
+            script.say("locked");
+            script.call("MALIE_END");
+            script.exec.code.resize(site.at as usize, POP);
+            script.say("its own branch");
+            script.call("MALIE_END");
+        }
         script.label("re_13_13_e2");
         script.say("the 18+ end");
         push_op(&mut script.exec.code, JMP, TAIL_HOOK);
@@ -641,6 +757,7 @@ mod tests {
             "g_amanti",
             "g_ru",
             "g_re_13_2",
+            "route",
         ];
         let mut script = Script::new(40, &flags);
         script.label("r_we");
@@ -670,9 +787,15 @@ mod tests {
     /// What a run from `label` shows, with the flags `set`: each call by name with what it was given, up to the script's
     /// end; then the flags it left set.
     fn play(exec: &Exec, name: &str, set: &[&str]) -> (Vec<String>, Vec<String>) {
+        let set: Vec<(&str, u32)> = set.iter().map(|flag| (*flag, 1)).collect();
+        play_with(exec, name, &set)
+    }
+
+    /// [`play`] with a value for each variable in `set`.
+    fn play_with(exec: &Exec, name: &str, set: &[(&str, u32)]) -> (Vec<String>, Vec<String>) {
         let mut memory: HashMap<u32, u32> = set
             .iter()
-            .map(|flag| (exec.variable(flag).unwrap().address, 1))
+            .map(|(name, value)| (exec.variable(name).unwrap().address, *value))
             .collect();
         let mut at = label(exec, name).unwrap();
         let mut stack = Vec::new();
@@ -698,6 +821,10 @@ mod tests {
                 }
                 POP => {
                     stack.pop().unwrap();
+                }
+                EQ => {
+                    let [right, left] = [stack.pop().unwrap(), stack.pop().unwrap()];
+                    stack.push(u32::from(left == right));
                 }
                 0x0F => {}
                 CALL | CALL_ID_8 | CALL_ID_32 => {
@@ -804,6 +931,27 @@ mod tests {
         }
         let (_, left) = play(&out, "re_13_13_ed", &["g_re_13_2"]);
         assert_eq!(left, ["g_amanti", "g_re_13_2", "g_ru"]);
+    }
+
+    #[test]
+    fn a_picked_route_decides_each_branch_behind_its_lock() {
+        let out = spliced();
+        for site in &ROUTE_SITES {
+            let own = play(&fabula().exec, site.label, &[]).0;
+            for route in 0..=REA {
+                let target = site.picks.iter().find(|(value, _)| *value == route);
+                let shown = play_with(&out, site.label, &[("route", route)]).0;
+                if let Some((_, target)) = target {
+                    let there = play(&out, target, &[]).0;
+                    assert_eq!(shown[shown.len() - there.len()..], there, "{}", site.label);
+                    assert!(!shown.contains(&"its own branch".to_owned()));
+                } else {
+                    assert_eq!(shown, own, "{} with route {route}", site.label);
+                }
+                let locked = play_with(&out, site.label, &[("route", route), ("malie", 1)]).0;
+                assert_eq!(locked.last().unwrap(), "locked");
+            }
+        }
     }
 
     #[test]

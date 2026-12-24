@@ -356,3 +356,71 @@ fn check(
     }
     Ok((report, clean))
 }
+
+/// Each route's button and the first label only its route enters.
+const ROUTE_LABELS: [(title::Route, &str); 4] = [
+    (title::Route::Marie, "ma_7_ma_7d"),
+    (title::Route::Kasumi, "ka_7_kk_7k2"),
+    (title::Route::Kei, "ka_7_kk_7m"),
+    (title::Route::Rea, "ma_7_ma_7c"),
+];
+
+/// `tools route-check <data-dir>`: starts each route from New Game's dialog with every lock off, skips to its first own
+/// label, and loads a save made there.
+pub fn run_routes(data_dir: &Path) -> Result<(), String> {
+    let archives = Archives::open(data_dir)?;
+    let exec = archives.script()?;
+    let flags = ["g_pro", "g_ex", "g_ma"].map(str::to_owned);
+    let reports: Vec<Result<String, String>> = thread::scope(|scope| {
+        let checks = ROUTE_LABELS.map(|(route, label)| {
+            let (exec, archives, flags) = (&exec, &archives, &flags);
+            scope.spawn(move || check_route(exec, archives, flags, route, label))
+        });
+        checks
+            .into_iter()
+            .map(|check| check.join().unwrap_or_else(|_| Err("panic".to_owned())))
+            .collect()
+    });
+    let mut failed = false;
+    for ((_, label), report) in ROUTE_LABELS.iter().zip(reports) {
+        failed |= report.is_err();
+        println!("{label}: {}", report.unwrap_or_else(|error| error));
+    }
+    if failed {
+        return Err("a route misses its label".to_owned());
+    }
+    Ok(())
+}
+
+fn check_route(
+    exec: &Exec,
+    archives: &Archives,
+    flags: &[String],
+    route: title::Route,
+    label: &str,
+) -> Result<String, String> {
+    let mut run = Run::new(exec, archives, flags)?;
+    run.settled_title()?;
+    run.tap("newgame_btn")?;
+    for _ in 0..OPENING {
+        run.step()?;
+    }
+    run.tap(&format!("{}_chk", route.id()))?;
+    run.engine.skip.held = true;
+    run.pages.clear();
+    run.step_until(label, |run| run.log.labels.iter().any(|name| name == label))?;
+    let pages = run.pages.len();
+    run.engine.skip.held = false;
+    run.step_until("a save", |run| run.engine.save().is_ok())?;
+    let save = run.engine.save()?;
+    let mut loaded = Run::new(exec, archives, flags)?;
+    loaded.settled_title()?;
+    loaded.engine.load(save, &mut loaded.pictures)?;
+    let same = loaded.engine.variables() == run.engine.variables();
+    if !same || loaded.engine.page != run.engine.page {
+        return Err("the loaded save differs".to_owned());
+    }
+    Ok(format!(
+        "reached after {pages} pages, its save loads the same"
+    ))
+}

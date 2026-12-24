@@ -19,6 +19,7 @@ pub mod file_screen;
 pub mod menu;
 pub mod message_window;
 pub mod residency;
+pub mod route_screen;
 mod save;
 mod screens;
 mod skip_landing;
@@ -39,6 +40,7 @@ use choice_screen::ChoiceScreen;
 use file_screen::FileScreen;
 use format::exec::Exec;
 use format::screen::{self, Screen};
+use format::splice::ROUTE;
 use gfx::{CaptureSlot, DrawList, TextureId};
 use menu::Menu;
 use message_window::MessageWindow;
@@ -1168,6 +1170,8 @@ pub struct Engine<'a> {
     pub extra: Option<extra_screen::ExtraScreen>,
     /// The Story screen over the title.
     pub story_screen: Option<story_screen::StoryScreen>,
+    /// The route dialog, over the title.
+    pub route_screen: Option<route_screen::RouteScreen>,
     /// The scene tab's row a replay plays, while it plays: the PC's flag `0x88f3f4`, read by `0x6486f0`.
     pub replaying: Option<usize>,
     /// What the open yes/no box asks.
@@ -2039,6 +2043,7 @@ impl<'a> Engine<'a> {
             menu_ahead: None,
             extra: None,
             story_screen: None,
+            route_screen: None,
             replaying: None,
             asking: Ask::Quit,
             told_unwritten: None,
@@ -2489,6 +2494,9 @@ impl<'a> Engine<'a> {
         if let Some(story) = &self.story_screen {
             return ("story", story.tap_targets());
         }
+        if let Some(route) = &self.route_screen {
+            return ("route", route.tap_targets());
+        }
         if let Some(open) = &self.backlog_screen {
             let targets = match open {
                 backlog_screen::Open::Shown(screen) => screen.tap_targets(),
@@ -2584,6 +2592,9 @@ impl<'a> Engine<'a> {
         }
         if self.story_screen.is_some() {
             return self.story_input(input, sink);
+        }
+        if self.route_screen.is_some() {
+            return self.route_input(input, sink);
         }
         if self.backlog_screen.is_some() {
             self.backlog_input(input, sink);
@@ -3041,6 +3052,71 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
+    /// The routes the script's locks leave open. None for a script without the route tests, as an older install's
+    /// `game.dat` holds.
+    fn open_routes(&self) -> Vec<title::Route> {
+        if self.exec.variable(ROUTE).is_none() {
+            return Vec::new();
+        }
+        let routes = title::Route::ALL.into_iter();
+        routes.filter(|route| self.flag(route.lock())).collect()
+    }
+
+    /// Opens the route dialog as the Story screen opens, silent and with the title's track playing on (`0x4f0bd6`).
+    fn open_route_dialog(&mut self, time: Micros, open: Vec<title::Route>) {
+        self.route_screen = Some(route_screen::RouteScreen::new(time, open));
+        self.dialog_sweep = Some(Sweep::Due {
+            mask: Some(file_screen::OPEN_MASK),
+            ms: route_screen::MASK_MS,
+            at: None,
+        });
+    }
+
+    fn route_input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
+        let time = frame_time(self.frame);
+        let Some(screen) = &mut self.route_screen else {
+            return Ok(());
+        };
+        let (sound, command) = screen.input(time, input);
+        if let Some(sound) = sound {
+            self.play(Audio::System(sound), sink);
+        }
+        match command {
+            Some(route_screen::Command::Close) => {
+                self.route_screen = None;
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: Some(file_screen::CLOSE_MASK),
+                    ms: route_screen::MASK_MS,
+                    at: None,
+                });
+                if let Some(title) = &mut self.title {
+                    title.focus_on(time, title::Button::NewGame);
+                }
+            }
+            Some(route_screen::Command::Start(route)) => {
+                self.set_variable(ROUTE, route.map_or(0, title::Route::value))?;
+                self.start_scenario(title::SCENARIO, 1, sink)?;
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// A start button's `playLabel`: `ok`, the title's track out, the title and a dialog over it closed.
+    fn start_scenario(&mut self, label: &str, f: u32, sink: &mut impl Sink) -> Result<(), String> {
+        self.play(Audio::System(SystemSe::Ok), sink);
+        self.play(
+            Audio::MusicStop {
+                fade: title::MUSIC_OUT_S,
+            },
+            sink,
+        );
+        self.route_screen = None;
+        self.title = None;
+        self.dialog_sweep = Some(Sweep::CLOSE);
+        self.play_label(label, f)
+    }
+
     /// Sets the script's variable `name` to `value`.
     fn set_variable(&mut self, name: &str, value: u32) -> Result<(), String> {
         let address = self
@@ -3152,19 +3228,15 @@ impl<'a> Engine<'a> {
         let Some(button) = pressed else {
             return Ok(());
         };
-        match title::press(button) {
-            title::Action::PlayLabel { label, f } => {
-                self.play(Audio::System(SystemSe::Ok), sink);
-                self.play(
-                    Audio::MusicStop {
-                        fade: title::MUSIC_OUT_S,
-                    },
-                    sink,
-                );
-                self.title = None;
-                self.dialog_sweep = Some(Sweep::CLOSE);
-                self.play_label(label, f)?;
+        if button == title::Button::NewGame {
+            let open = self.open_routes();
+            if !open.is_empty() {
+                self.open_route_dialog(time, open);
+                return Ok(());
             }
+        }
+        match title::press(button) {
+            title::Action::PlayLabel { label, f } => self.start_scenario(label, f, sink)?,
             title::Action::End => {
                 self.play(Audio::System(SystemSe::Ok), sink);
                 let prompt = self.prompt(translation::END);
@@ -4583,10 +4655,14 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// The title and Extra or Story over it: the PC keeps the title's draws under Extra (extra-3, draws 2-9).
+    /// The title and Extra, Story or the route dialog over it: the PC keeps the title's draws under Extra (extra-3, draws 2-9).
     fn draw_title(&mut self, time: Micros, pictures: &mut impl Pictures) {
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, time, pictures, &mut self.run.missing);
+            self.scene.layers.extend_from_slice(shown);
+        }
+        if let Some(screen) = &mut self.route_screen {
+            let shown = screen.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend_from_slice(shown);
         }
         if let Some(screen) = &mut self.story_screen {
@@ -4764,6 +4840,12 @@ impl<'a> Engine<'a> {
         } else {
             WaitSkip::End
         };
+        // No pick outlives its story: `kcsTitle_open` clears it on every title (research/route-select.md).
+        if matches!(stop, Stop::Wait(Wait::Dialog(TITLE_DIALOG)))
+            && self.exec.variable(ROUTE).is_some()
+        {
+            self.set_variable(ROUTE, 0)?;
+        }
         match *stop {
             Stop::Wait(Wait::Layer { ref parent, ref id }) => {
                 let end = self
@@ -5739,6 +5821,11 @@ impl<'a> Engine<'a> {
                 self.story_screen
                     .iter()
                     .flat_map(story_screen::StoryScreen::drawn),
+            )
+            .chain(
+                self.route_screen
+                    .iter()
+                    .flat_map(route_screen::RouteScreen::drawn),
             )
             .chain(self.backlog_screen.iter().flat_map(|open| match open {
                 backlog_screen::Open::Shown(screen) => screen.drawn(),
