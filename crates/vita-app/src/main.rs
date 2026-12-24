@@ -49,6 +49,8 @@ mod message_box;
 #[cfg(any(target_os = "vita", test))]
 mod one_player;
 #[cfg(any(target_os = "vita", test))]
+mod outage;
+#[cfg(any(target_os = "vita", test))]
 mod pad;
 #[cfg(any(target_os = "vita", test))]
 mod r_hold;
@@ -2850,6 +2852,9 @@ mod vita {
         engine.sounding.voice = sound.voice();
         engine.sounding.voice_clock = sound.voice_clock();
         engine.sounding.music = sound.music();
+        if let Some(problem) = sound.problem() {
+            report(&problem);
+        }
         Ok(())
     }
 

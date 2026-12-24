@@ -18,10 +18,13 @@ use format::libp::Entry;
 use platform_vita::{Archives, AudioOut, log, place_current_thread};
 use res::{Source as _, Vfs};
 
+use crate::outage::Outage;
+
 /// The BGM-type port's rate. All SE files and all but 17 BGM and voice files are 44.1 kHz; the rest are resampled.
 const RATE: u32 = 44_100;
 /// Lessons, Sound: 2 x 128-frame grains ran dry under load; 512-frame grains at a higher priority gave 23 ms slack.
 const GRAIN: usize = 512;
+const GRAIN_TIME: Duration = Duration::from_micros(GRAIN as u64 * 1_000_000 / RATE as u64);
 /// Architecture §3.1: the mixer on core 2 at the highest priority of ours, audio decode on core 1 above I/O.
 const CORE_1: i32 = 0x20000;
 const CORE_2: i32 = 0x40000;
@@ -46,6 +49,8 @@ pub struct Sound {
     tracks_to_open: Arc<AtomicU32>,
     /// The length in ms of the voice last started, 0 until it is read.
     voice_ms: Arc<AtomicU32>,
+    /// The output's first error, for the player's log: the mixer thread writes no file.
+    problem: mpsc::Receiver<String>,
     /// Per mixer lane, the starved frames already written to the underrun log.
     logged: [u64; audio::CHANNELS.len()],
 }
@@ -97,7 +102,8 @@ impl Sound {
             platform_vita::site(c"audio decode");
             decoder.run(&received);
         });
-        let output = AudioOut::open(GRAIN, RATE).map_err(|error| error.to_string())?;
+        let mut output = Some(AudioOut::open(GRAIN, RATE).map_err(|error| error.to_string())?);
+        let (tell, problem) = mpsc::channel();
         let frame = Arc::new(AtomicU32::new(0));
         let mixed_frame = Arc::clone(&frame);
         std::thread::spawn(move || {
@@ -106,6 +112,7 @@ impl Sound {
             }
             platform_vita::site(c"audio mixer");
             let mut grain = vec![0; GRAIN * 2];
+            let mut outage = Outage::default();
             loop {
                 mixer.mix(&mut grain);
                 grains_out.fetch_add(1, Ordering::Relaxed);
@@ -116,10 +123,27 @@ impl Sound {
                     log(&format!("marie: grain log: {error}"));
                     grains = None;
                 }
-                if let Err(error) = output.output(&grain) {
-                    log(&format!("marie: audio out: {error}"));
-                    return;
+                let Some(error) = output
+                    .as_ref()
+                    .and_then(|output| output.output(&grain).err())
+                    .map(|error| error.to_string())
+                    .or_else(|| output.is_none().then(|| "no port".to_owned()))
+                else {
+                    outage.passed();
+                    continue;
+                };
+                if outage.tells() {
+                    drop(tell.send(format!("audio out: {error}")));
                 }
+                if outage.failed() {
+                    // The old port goes first: the system has one of this type.
+                    drop(output.take());
+                    output = AudioOut::open(GRAIN, RATE)
+                        .inspect_err(|error| log(&format!("marie: audio port: {error}")))
+                        .ok();
+                }
+                // The time the port would have taken: without it the mixer would run the voices out at once.
+                std::thread::sleep(GRAIN_TIME);
             }
         });
         Ok(Self {
@@ -129,6 +153,7 @@ impl Sound {
             voices_to_open,
             tracks_to_open,
             voice_ms,
+            problem,
             logged: [0; audio::CHANNELS.len()],
         })
     }
@@ -165,6 +190,11 @@ impl Sound {
     /// Whether the music channel sounds, a track still to open counted as sounding.
     pub fn music(&self) -> bool {
         self.tracks_to_open.load(Ordering::Acquire) > 0 || self.meter.sounds(Channel::Bgm)
+    }
+
+    /// The output's first error of the run, once.
+    pub fn problem(&self) -> Option<String> {
+        self.problem.try_recv().ok()
     }
 
     /// Output frames where an open channel had no samples ready.
