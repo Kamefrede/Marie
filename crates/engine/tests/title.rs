@@ -750,6 +750,43 @@ fn a_click_in_the_load_screens_open_is_dropped() {
     assert!(engine.dialog_sweep.is_none(), "no close was started");
 }
 
+/// A boot whose system file and the one before it are both damaged says so in a box over the title, once: a press
+/// closes it, and the title then answers.
+#[test]
+fn a_boot_that_lost_both_system_files_says_so_and_goes_on() {
+    use saves::slot::Store as _;
+
+    let exec = exec();
+    let mut store = saves::slot::Memory::default();
+    for name in [saves::system::FILE_NAME, saves::system::PREVIOUS_NAME] {
+        store.write(name, b"MSYS").unwrap();
+    }
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_system(&mut store).unwrap();
+    let prompt = |engine: &Engine<'_>| {
+        engine
+            .yes_no
+            .as_ref()
+            .map(|yes_no| yes_no.prompt().to_owned())
+    };
+    let mut pictures = WithFile::default();
+    for _ in 0..60 {
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+    }
+    assert_eq!(prompt(&engine).as_deref(), Some(engine::UNREAD_SYSTEM));
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    for _ in 0..60 {
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+    }
+    assert_eq!(prompt(&engine), None, "one press closes it");
+    engine.store_system(&mut store).unwrap();
+
+    let mut next = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    next.load_system(&mut store).unwrap();
+    assert_eq!(prompt(&next), None, "the next boot reads the new file");
+    assert!(next.run.missing.is_empty());
+}
+
 /// A store that cannot list (no folder, a locked card) shows an empty page and logs a line; the system file's failed
 /// write opens our notice once; Back still closes the screen.
 #[test]
@@ -763,6 +800,9 @@ fn a_failing_store_logs_and_back_still_closes_the_screen() {
             Err("locked".into())
         }
         fn write(&mut self, _: &str, _: &[u8]) -> Result<(), String> {
+            Err("locked".into())
+        }
+        fn write_over(&mut self, _: &str, _: &str, _: &[u8]) -> Result<(), String> {
             Err("locked".into())
         }
         fn thumbnail(&mut self) -> Result<saves::slot::Thumbnail, String> {

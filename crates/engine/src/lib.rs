@@ -1078,6 +1078,9 @@ const QUICK_SLOT: saves::slot::Slot = saves::slot::Slot {
 pub const UNWRITTEN: &str =
     "Could not save: the memory card is full or cannot be written. The earlier save is kept.";
 
+/// The notice a boot opens when neither the system file nor the one before it reads: ours, as the PC says nothing.
+pub const UNREAD_SYSTEM: &str = "Your settings and reading progress could not be read and start over. Your saves are not affected.";
+
 /// A screen readied before it opens.
 enum Prepared {
     File(FileScreen),
@@ -2167,7 +2170,8 @@ impl<'a> Engine<'a> {
 
     /// Reads the system file from `store` and fills the script's globals from it by name, so a changed script keeps the
     /// globals it still has. Returns whether the file was missing, when the PC's `global.dat` may load in its place. A
-    /// damaged file is set aside and the game starts as new. A file the store cannot read (a card error, a locked
+    /// damaged file is set aside and the one before it loads. With both damaged the game starts as new, and a notice says
+    /// so. A file the store cannot read (a card error, a locked
     /// folder) starts the game as new too, and is not written over for the rest of the run, so a file unreadable only
     /// for a moment is never lost.
     ///
@@ -2187,12 +2191,19 @@ impl<'a> Engine<'a> {
         };
         let system = match found {
             saves::system::Found::Missing => return Ok(true),
-            saves::system::Found::Damaged { error, set_aside } => {
-                self.run.missing.push((
-                    self.frame,
-                    format!("system file: {error}, set aside as {set_aside}"),
-                ));
+            saves::system::Found::Damaged { error } => {
+                self.run
+                    .missing
+                    .push((self.frame, format!("system file: {error}, starting as new")));
+                self.yes_no = Some(YesNo::notice(UNREAD_SYSTEM.to_owned()));
+                self.asking = Ask::Notice;
                 return Ok(false);
+            }
+            saves::system::Found::Previous { system, error } => {
+                self.run
+                    .missing
+                    .push((self.frame, format!("system file: {error}")));
+                system
             }
             saves::system::Found::Read(system) => system,
         };

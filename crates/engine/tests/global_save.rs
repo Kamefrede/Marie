@@ -313,6 +313,10 @@ impl saves::slot::Store for Locked {
         self.0.write(name, bytes)
     }
 
+    fn write_over(&mut self, name: &str, previous: &str, bytes: &[u8]) -> Result<(), String> {
+        self.0.write_over(name, previous, bytes)
+    }
+
     fn thumbnail(&mut self) -> Result<saves::slot::Thumbnail, String> {
         self.0.thumbnail()
     }

@@ -52,7 +52,13 @@ impl Dir {
         }
     }
 
-    fn write_steps(&self, name: &str, bytes: &[u8], stop: Step) -> Result<(), String> {
+    fn write_steps(
+        &self,
+        name: &str,
+        previous: Option<&str>,
+        bytes: &[u8],
+        stop: Step,
+    ) -> Result<(), String> {
         let path = self.path.join(name);
         let new = self.path.join(format!("{name}.new"));
         let old = self.path.join(format!("{name}.old"));
@@ -81,7 +87,11 @@ impl Dir {
         if stop == Step::Renamed {
             return Ok(());
         }
-        match fs::remove_file(&old) {
+        let cleared = match previous {
+            Some(previous) => fs::rename(&old, self.path.join(previous)),
+            None => fs::remove_file(&old),
+        };
+        match cleared {
             Err(first) if first.kind() == std::io::ErrorKind::NotFound => Ok(()),
             removed => removed.map_err(at(&old)),
         }
@@ -154,7 +164,11 @@ impl Store for Dir {
     }
 
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        self.write_steps(name, bytes, Step::Done)
+        self.write_steps(name, None, bytes, Step::Done)
+    }
+
+    fn write_over(&mut self, name: &str, previous: &str, bytes: &[u8]) -> Result<(), String> {
+        self.write_steps(name, Some(previous), bytes, Step::Done)
     }
 
     fn thumbnail(&mut self) -> Result<Thumbnail, String> {
@@ -217,7 +231,7 @@ mod tests {
             ));
             let mut dir = Dir::new(path);
             dir.write("save-03.msv", b"old").unwrap();
-            dir.write_steps("save-03.msv", b"new", stop).unwrap();
+            dir.write_steps("save-03.msv", None, b"new", stop).unwrap();
             let crashed = Dir::new(dir.path.clone());
             let listed = crashed.list().unwrap();
             assert_eq!(listed.len(), 1, "step {index}");
@@ -266,7 +280,7 @@ mod tests {
             .join(format!("../../target/slots-read-{}", std::process::id()));
         let mut dir = Dir::new(path);
         dir.write("save-04.msv", b"old").unwrap();
-        dir.write_steps("save-04.msv", b"new", Step::OldAside)
+        dir.write_steps("save-04.msv", None, b"new", Step::OldAside)
             .unwrap();
         assert_eq!(dir.read("save-04.msv", usize::MAX).unwrap(), b"old");
         fs::remove_dir_all(&dir.path).unwrap();

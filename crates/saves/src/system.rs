@@ -8,6 +8,8 @@
 use crate::slot::Store;
 
 pub const FILE_NAME: &str = "system.msy";
+/// The system file before its last write, read when [`FILE_NAME`] does not read.
+pub const PREVIOUS_NAME: &str = "system-previous.msy";
 const MAGIC: &[u8; 4] = b"MSYS";
 pub const VERSION: u32 = 1;
 /// The section of the script's class-3 globals: a `u32` count, then each name and its bytes.
@@ -46,10 +48,14 @@ pub struct System {
 pub enum Found {
     Missing,
     Read(System),
-    /// The file could not be read: its bytes went to `set_aside`, and the game starts as new.
+    /// The file is lost, by `error`, and the one before it stands in its place.
+    Previous {
+        system: System,
+        error: String,
+    },
+    /// Neither the file nor the one before it reads: the bytes are kept, by `error`, and the game starts as new.
     Damaged {
         error: String,
-        set_aside: String,
     },
 }
 
@@ -160,36 +166,62 @@ impl System {
     }
 }
 
-/// Reads the system file from `store`. A damaged one is copied whole to a name of its own first, so the next write
-/// cannot lose it.
+/// Reads the system file from `store`, or the one before it when it does not read. A damaged file is copied whole to a
+/// name of its own first, so the next write cannot lose it.
 ///
 /// # Errors
-/// When the store cannot be listed or read, or the damaged file cannot be set aside.
+/// When the store cannot be listed or read, or a damaged file cannot be set aside.
 pub fn load(store: &mut impl Store) -> Result<Found, String> {
     let names: Vec<String> = store.list()?.into_iter().map(|entry| entry.name).collect();
-    if !names.iter().any(|name| name == FILE_NAME) {
+    let mut errors = Vec::new();
+    for name in [FILE_NAME, PREVIOUS_NAME] {
+        if !names.iter().any(|listed| listed == name) {
+            continue;
+        }
+        let bytes = store.read(name, MAX_LEN)?;
+        let error = match System::from_bytes(&bytes) {
+            Ok(system) if name == FILE_NAME => return Ok(Found::Read(system)),
+            Ok(system) => {
+                // The next write keeps the file it replaces as the previous one: that must be this one.
+                store.write(FILE_NAME, &bytes)?;
+                errors.push(format!("{PREVIOUS_NAME} loaded in its place"));
+                return Ok(Found::Previous {
+                    system,
+                    error: errors.join(", "),
+                });
+            }
+            Err(error) => error,
+        };
+        let set_aside = set_aside(store, &bytes)?;
+        errors.push(format!("{name}: {error}, set aside as {set_aside}"));
+    }
+    if errors.is_empty() {
         return Ok(Found::Missing);
     }
-    let bytes = store.read(FILE_NAME, MAX_LEN)?;
-    let error = match System::from_bytes(&bytes) {
-        Ok(system) => return Ok(Found::Read(system)),
-        Err(error) => error,
-    };
+    Ok(Found::Damaged {
+        error: errors.join(", "),
+    })
+}
+
+/// Copies a damaged file's `bytes` to a free name.
+fn set_aside(store: &mut impl Store, bytes: &[u8]) -> Result<String, String> {
+    let names: Vec<String> = store.list()?.into_iter().map(|entry| entry.name).collect();
     // One more name than the store holds always leaves one free.
-    let set_aside = (1..=names.len() + 1)
+    let name = (1..=names.len() + 1)
         .map(|number| format!("system-damaged-{number}.msy"))
         .find(|name| !names.contains(name))
         .ok_or("no name left to set the damaged system file aside")?;
-    store.write(&set_aside, &bytes)?;
-    Ok(Found::Damaged { error, set_aside })
+    store.write(&name, bytes)?;
+    Ok(name)
 }
 
-/// Writes `system` over the store's system file, as a slot's write does: the old file stands until the new one is whole.
+/// Writes `system` over the store's system file, as a slot's write does: the old file stands until the new one is whole,
+/// and is then kept as [`PREVIOUS_NAME`].
 ///
 /// # Errors
 /// When the store cannot write it.
 pub fn store(store: &mut impl Store, system: &System) -> Result<(), String> {
-    store.write(FILE_NAME, &system.to_bytes())
+    store.write_over(FILE_NAME, PREVIOUS_NAME, &system.to_bytes())
 }
 
 fn names(list: &[String]) -> Vec<u8> {
@@ -263,18 +295,58 @@ mod tests {
         assert_eq!(System::from_bytes(&system.to_bytes()).unwrap(), system);
     }
 
-    #[test]
-    fn a_damaged_file_is_set_aside_and_never_written_over() {
-        let mut store = Memory::default();
+    /// [`system`]'s bytes, cut short.
+    fn damaged() -> Vec<u8> {
         let mut bytes = system().to_bytes();
-        bytes.truncate(bytes.len() - 1);
-        store.write(FILE_NAME, &bytes).unwrap();
+        bytes.pop();
+        bytes
+    }
+
+    #[test]
+    fn a_write_keeps_the_file_before_and_a_damaged_one_gives_way_to_it() {
+        let mut store = Memory::default();
+        super::store(&mut store, &system()).unwrap();
+        super::store(&mut store, &System::default()).unwrap();
+        store.write(FILE_NAME, &damaged()).unwrap();
+
         let found = load(&mut store).unwrap();
-        let Found::Damaged { set_aside, .. } = found else {
+        let Found::Previous { system: loaded, .. } = found else {
             panic!("{found:?}");
         };
+        assert_eq!(loaded, system());
+        assert_eq!(
+            store.read("system-damaged-1.msy", usize::MAX).unwrap(),
+            damaged()
+        );
         super::store(&mut store, &System::default()).unwrap();
-        assert_eq!(store.read(&set_aside, usize::MAX).unwrap(), bytes);
+        assert_eq!(
+            store.read(PREVIOUS_NAME, usize::MAX).unwrap(),
+            system().to_bytes(),
+            "the next write keeps the good one, not the damaged one"
+        );
+    }
+
+    #[test]
+    fn a_missing_file_gives_way_to_the_one_before() {
+        let mut store = Memory::default();
+        store.write(PREVIOUS_NAME, &system().to_bytes()).unwrap();
+        assert!(matches!(load(&mut store), Ok(Found::Previous { .. })));
+        assert_eq!(load(&mut store), Ok(Found::Read(system())));
+    }
+
+    #[test]
+    fn two_damaged_files_are_both_kept_and_the_game_starts_as_new() {
+        let mut store = Memory::default();
+        store.write(FILE_NAME, &damaged()).unwrap();
+        store.write(PREVIOUS_NAME, b"MSYS").unwrap();
+        assert!(matches!(load(&mut store), Ok(Found::Damaged { .. })));
+        super::store(&mut store, &System::default()).unwrap();
+        for (name, bytes) in [
+            ("system-damaged-1.msy", damaged()),
+            ("system-damaged-2.msy", b"MSYS".to_vec()),
+        ] {
+            assert_eq!(store.read(name, usize::MAX).unwrap(), bytes);
+        }
         assert_eq!(load(&mut store).unwrap(), Found::Read(System::default()));
     }
 }

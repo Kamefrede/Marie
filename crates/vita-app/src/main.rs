@@ -3081,8 +3081,12 @@ mod vita {
             .run
             .missing
             .extend(errors.into_iter().map(|error| (0, error)));
+        let told = engine.run.missing.len();
         if engine.load_system(&mut saves::dir::Dir::new(SAVES))? {
             load_global(&mut engine)?;
+        }
+        for (_, error) in &engine.run.missing[told..] {
+            report(error);
         }
         if plays(player)? {
             engine.run.mode = engine::Mode::Play;

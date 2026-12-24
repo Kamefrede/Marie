@@ -134,6 +134,10 @@ pub trait Store {
     /// # Errors
     /// When the new file cannot be written or renamed; the old one then stands.
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), String>;
+    /// [`Store::write`], the file it replaces kept as `previous`.
+    /// # Errors
+    /// As [`Store::write`]'s.
+    fn write_over(&mut self, name: &str, previous: &str, bytes: &[u8]) -> Result<(), String>;
     /// The story's frame as it stands without any screen over it, scaled to the thumbnail.
     /// # Errors
     /// When the platform cannot read its frame back.
@@ -334,6 +338,12 @@ impl Store for Memory {
         self.files.retain(|(kept, _)| kept.name != name);
         self.files.push((entry, bytes.to_vec()));
         Ok(())
+    }
+
+    fn write_over(&mut self, name: &str, previous: &str, bytes: &[u8]) -> Result<(), String> {
+        let replaced = self.read(name, usize::MAX);
+        self.write(name, bytes)?;
+        replaced.map_or(Ok(()), |replaced| self.write(previous, &replaced))
     }
 
     fn thumbnail(&mut self) -> Result<Thumbnail, String> {
