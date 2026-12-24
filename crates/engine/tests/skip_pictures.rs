@@ -621,7 +621,7 @@ fn shows_whole_pages(between: &str) {
     }
     assert!(scenes.len() >= 8, "{scenes:?}");
     let let_go = slow[30 + HELD - 1].0;
-    let after = slow[30 + HELD..]
+    let mut after = slow[30 + HELD..]
         .iter()
         .map(|(_, (_, messages))| messages[0]);
     let last_flown = *scenes.last().unwrap();
@@ -631,5 +631,5 @@ fn shows_whole_pages(between: &str) {
             .all(|page| page == last_flown || Some(page) == let_go),
         "a page landed after the stop"
     );
-    assert_eq!(after.last(), let_go);
+    assert_eq!(after.next_back(), let_go);
 }

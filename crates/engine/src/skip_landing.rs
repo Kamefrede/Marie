@@ -184,7 +184,7 @@ impl Engine<'_> {
         }
     }
 
-    fn swap_stage(&mut self, stage: &mut Stage) {
+    const fn swap_stage(&mut self, stage: &mut Stage) {
         swap(&mut self.back, &mut stage.back);
         swap(&mut self.cg_filter, &mut stage.cg_filter);
         swap(&mut self.cg_blur, &mut stage.cg_blur);
