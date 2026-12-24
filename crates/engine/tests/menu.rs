@@ -2227,11 +2227,16 @@ fn the_auto_key_over_a_film_leaves_auto_off() {
 
 /// `main` shows message 7, clears it, plays the story film, then shows message 8.
 fn page_film_page() -> Exec {
+    page_film_page_of(&[&[0, 224, 0, 7], &[0, 221], &[0, 222]])
+}
+
+/// [`page_film_page`] with `page`'s messages as its first page.
+fn page_film_page_of(page: &[&[u32]]) -> Exec {
     let mut exec = film_exec_before(8);
     let mut code = Vec::new();
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
-    call(&mut code, SEND_MESSAGE, &[0, 222]);
+    for message in page {
+        call(&mut code, SEND_MESSAGE, message);
+    }
     code.append(&mut exec.code);
     exec.code = code;
     exec
@@ -2308,6 +2313,57 @@ fn skip_ends_a_film_only_when_the_page_after_it_may_be_passed() {
             }
         }
     }
+}
+
+/// The PC's keys over a story film (film-last `film-a`, `film-l`): `S` and `F9` do nothing, `T` plays `error` and asks
+/// nothing, `L` opens Load, and the film's next page comes once Load closes. `C` opens Config as the menu's button does.
+#[test]
+fn the_shortcut_keys_over_a_film_do_what_the_menus_buttons_do() {
+    use engine::menu::Command;
+    let exec = film_exec();
+    for (command, sounds) in [
+        (Command::Save, NONE),
+        (Command::QSave, NONE),
+        (Command::Title, system(SystemSe::Error)),
+        (Command::Load, NONE),
+        (Command::Config, NONE),
+    ] {
+        let mut engine = in_a_film(&exec, engine::Pad::Pc);
+        assert_eq!(
+            input(&mut engine, Input::Shortcut(command)),
+            sounds,
+            "{command:?}"
+        );
+        steps(&mut engine, 2);
+        assert!(engine.yes_no.is_none(), "{command:?}");
+        assert_eq!(engine.file.is_some(), command == Command::Load);
+        assert_eq!(engine.config.is_some(), command == Command::Config);
+        steps(&mut engine, 150);
+        let waits = matches!(command, Command::Load | Command::Config);
+        assert_eq!(engine.page.is_empty(), waits, "{command:?}");
+    }
+}
+
+/// The jump to the next choice passes a film with an unread page after it, and stops on that page: the PC's skip check
+/// `0x5096f0` holds while the jump runs. Read in the exe, not run.
+#[test]
+fn the_jump_to_the_next_choice_passes_a_film_before_an_unread_page() {
+    let exec = page_film_page_of(&[&[0, 224, 0, 7], &[0, 223], &[0, 221], &[0, 222]]);
+    let mut store = saves::slot::Memory::default();
+    before_the_film(&exec, engine::Pad::Pc, 7, "auto")
+        .store_system(&mut store)
+        .unwrap();
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.load_system(&mut store).unwrap();
+    engine.set_config("SkipMode", "auto".to_owned());
+    steps(&mut engine, 30);
+    assert!(engine.yes_no.is_some(), "read text asks for the jump");
+    input(&mut engine, Input::Confirm);
+    steps(&mut engine, 60);
+    assert_eq!(engine.page, [8], "the film passed");
+    assert!(!engine.skip.on, "the unread page ends the jump");
+    assert!(engine.end.is_none());
 }
 
 /// Under auto the PC's `A` leaves it with `check`, at a page and over a story film, and the page after the film waits for

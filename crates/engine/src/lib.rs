@@ -2893,8 +2893,10 @@ impl<'a> Engine<'a> {
             return true;
         }
         if let Input::Shortcut(command) = input {
-            if self.at_page_wait() || self.choice().is_some() {
-                self.wants_thumbnail = true;
+            let saves = self.at_page_wait() || self.choice().is_some();
+            // Over a film the PC's `T` and `E` play `error` and `L` opens Load (film-last `film-a`, `film-l`).
+            if saves || self.at_film() {
+                self.wants_thumbnail = saves;
                 self.run_command(command, frame_time(self.frame), sink);
             }
             return true;
@@ -4238,9 +4240,11 @@ impl<'a> Engine<'a> {
                 self.effect = None;
                 self.resume_at = Some(self.frame);
             }
-            Some(Wait::Movie) if self.may_pass_segment() => self.skip_movie(),
-            // The jump's black would hide the film.
-            Some(Wait::Movie) if self.skip.reach == Reach::Choice => self.skip.on = false,
+            // A film's wait ends once the skip check `0x5096f0` holds, and the check holds as long as the jump to the next
+            // choice runs (`0x64f560`, called at `0x509749`), whatever the page after the film.
+            Some(Wait::Movie) if self.may_pass_segment() || self.skip.reach == Reach::Choice => {
+                self.skip_movie();
+            }
             _ => {}
         }
         if self.rest != Some(Wait::Key)
