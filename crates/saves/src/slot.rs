@@ -9,9 +9,9 @@ use crate::{Reader, Save, Writer};
 
 const MAGIC: &[u8; 4] = b"MRSH";
 pub const HEAD_VERSION: u32 = 2;
-/// The bytes up to the checksum's end, then those up to the time's.
+/// The bytes up to the checksum's end, then those up to the end of the save's rank.
 const CHECKED_FROM: usize = 12;
-const TIMED: usize = CHECKED_FROM + 8;
+const RANKED: usize = CHECKED_FROM + 8;
 /// Slots the Save and Load screens page through: 8 pages of 6 (`itemMax: 48`, screens-8).
 pub const SLOTS: u32 = 48;
 /// The thumbnail's stored size, the PC's (its config defaults at `0x638ca0`).
@@ -168,7 +168,7 @@ impl State {
 
 /// # Errors
 /// When the head's fields do not fit: a comment over [`COMMENT_MAX`] bytes or a thumbnail of the wrong size.
-pub fn to_bytes(head: &Head, time: u64, save: &Save) -> Result<Vec<u8>, String> {
+fn to_bytes(head: &Head, rank: u64, time: u64, save: &Save) -> Result<Vec<u8>, String> {
     if head.comment.len() > COMMENT_MAX {
         return Err(format!("a comment of {} bytes", head.comment.len()));
     }
@@ -182,7 +182,8 @@ pub fn to_bytes(head: &Head, time: u64, save: &Save) -> Result<Vec<u8>, String> 
     fields.0.extend_from_slice(&head.thumbnail.0);
     let mut out = Writer(MAGIC.to_vec());
     out.u32(HEAD_VERSION);
-    let mut body = Writer(time.to_le_bytes().to_vec());
+    let mut body = Writer(rank.to_le_bytes().to_vec());
+    body.0.extend_from_slice(&time.to_le_bytes());
     body.len(fields.0.len());
     body.0.extend_from_slice(&fields.0);
     body.0.extend_from_slice(&save.to_bytes()?);
@@ -211,6 +212,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed<'_>, String> {
     if input.u32()? != crc32fast::hash(input.0) {
         return Err("damaged: its checksum does not match".into());
     }
+    let _rank = input.u64()?;
     let time = input.u64()?;
     let len = input.u32()? as usize;
     let mut fields = Reader(input.take(len)?);
@@ -270,32 +272,37 @@ pub fn page(
         .collect())
 }
 
-/// The time a slot file of this version carries, read from its first bytes alone.
-fn time(prefix: &[u8]) -> Option<u64> {
+/// The rank a slot file of this version carries, read from its first bytes alone.
+fn rank(prefix: &[u8]) -> Option<u64> {
     let ours = prefix.starts_with(MAGIC) && prefix.get(4..8)? == HEAD_VERSION.to_le_bytes();
     ours.then_some(u64::from_le_bytes(
-        prefix.get(CHECKED_FROM..TIMED)?.try_into().ok()?,
+        prefix.get(CHECKED_FROM..RANKED)?.try_into().ok()?,
     ))
 }
 
-/// The newest slot of `kind` by the time its file carries.
+/// The newest slot of `kind` with its rank, which counts the kind's saves: the clock may go back, at summer time's end
+/// or when the Vita's battery ran empty.
 ///
-/// A file that gives no time is older than any that does, and
+/// A file that gives no rank is older than any that does, and
 /// a damaged one still counts: Quick Load names the newest save rather than load an older one in its place.
-/// # Errors
-/// When the store cannot be listed.
-pub fn newest(store: &impl Store, kind: Kind) -> Result<Option<Slot>, String> {
+fn newest_ranked(store: &impl Store, kind: Kind) -> Result<Option<(Slot, u64)>, String> {
     let entries = store.list()?;
     Ok(entries
         .iter()
         .filter_map(|name| Slot::from_file_name(name))
         .filter(|slot| slot.kind == kind)
         .map(|slot| {
-            let prefix = store.read(&slot.file_name(), TIMED).unwrap_or_default();
-            (slot, time(&prefix).unwrap_or_default())
+            let prefix = store.read(&slot.file_name(), RANKED).unwrap_or_default();
+            (slot, rank(&prefix).unwrap_or_default())
         })
-        .max_by_key(|(slot, time)| (*time, slot.number))
-        .map(|(slot, _)| slot))
+        .max_by_key(|(slot, rank)| (*rank, slot.number)))
+}
+
+/// The slot of `kind` saved last, a damaged one too.
+/// # Errors
+/// When the store cannot be listed.
+pub fn newest(store: &impl Store, kind: Kind) -> Result<Option<Slot>, String> {
+    Ok(newest_ranked(store, kind)?.map(|(slot, _)| slot))
 }
 
 /// # Errors
@@ -317,7 +324,8 @@ pub fn load(store: &impl Store, slot: Slot) -> Result<(Head, Save), String> {
 /// # Errors
 /// When the head does not fit or the store cannot write; the slot's old file then stands.
 pub fn store(store: &mut impl Store, slot: Slot, head: &Head, save: &Save) -> Result<(), String> {
-    let bytes = to_bytes(head, store.now(), save)?;
+    let rank = newest_ranked(store, slot.kind)?.map_or(0, |(_, rank)| rank);
+    let bytes = to_bytes(head, rank.saturating_add(1), store.now(), save)?;
     store.write(&slot.file_name(), &bytes)
 }
 
@@ -478,10 +486,10 @@ mod tests {
     /// One bad byte or a cut anywhere in the file shows the slot as unreadable, and no load takes it.
     #[test]
     fn a_damaged_or_short_file_is_unreadable_wherever_the_damage_is() {
-        let whole = to_bytes(&head(1), 5, &save(1)).unwrap();
+        let whole = to_bytes(&head(1), 1, 5, &save(1)).unwrap();
         let last = whole.len() - 1;
         let mut damaged = Vec::new();
-        for at in [CHECKED_FROM - 1, CHECKED_FROM, TIMED + 40, last - 30, last] {
+        for at in [CHECKED_FROM - 1, CHECKED_FROM, RANKED + 48, last - 30, last] {
             let mut flipped = whole.clone();
             flipped[at] ^= 0x10;
             damaged.push(flipped);
@@ -516,6 +524,19 @@ mod tests {
         );
     }
 
+    /// Summer time ends, or an empty battery resets the clock: the save made last is the newest all the same.
+    #[test]
+    fn the_save_made_last_is_the_newest_though_the_clock_went_back() {
+        let mut memory = Memory {
+            clock: 7200,
+            ..Memory::default()
+        };
+        store(&mut memory, Slot::save(4), &head(1), &save(1)).unwrap();
+        memory.clock = 3600;
+        store(&mut memory, Slot::save(2), &head(1), &save(1)).unwrap();
+        assert_eq!(newest(&memory, Kind::Save).unwrap(), Some(Slot::save(2)));
+    }
+
     /// The newest save with a damaged body is still the newest: an older one does not take its place unsaid.
     #[test]
     fn a_damaged_newest_save_is_still_the_newest() {
@@ -543,7 +564,7 @@ mod tests {
         memory
             .write(&Slot::save(1).file_name(), b"garbage")
             .unwrap();
-        let mut newer = to_bytes(&head(1), 5, &save(1)).unwrap();
+        let mut newer = to_bytes(&head(1), 1, 5, &save(1)).unwrap();
         newer[4..8].copy_from_slice(&(HEAD_VERSION + 1).to_le_bytes());
         memory.write(&Slot::save(2).file_name(), &newer).unwrap();
         let states = page(&memory, Kind::Save, 1..3).unwrap();
@@ -557,7 +578,7 @@ mod tests {
     #[test]
     fn a_save_of_another_build_shows_unreadable_on_the_page() {
         let mut memory = Memory::default();
-        let mut older = to_bytes(&head(1), 5, &save(1)).unwrap();
+        let mut older = to_bytes(&head(1), 1, 5, &save(1)).unwrap();
         let head_len = older.len() - save(1).to_bytes().unwrap().len();
         older[head_len + 4..head_len + 8].copy_from_slice(&(crate::VERSION - 1).to_le_bytes());
         let checksum = crc32fast::hash(&older[CHECKED_FROM..]);
