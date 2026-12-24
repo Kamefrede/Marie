@@ -1275,10 +1275,9 @@ pub struct Engine<'a> {
     pub audio: Vec<Audio>,
     /// A load's rising starts and when they play: see [`save::LOAD_START_MS`].
     load_rises: Option<(Micros, Vec<Audio>)>,
-    /// When a load's fade in from black starts: see [`save::LOAD_FADE_IN`].
-    load_black: Option<Micros>,
-    /// The latest a load's black holds for exact copies: see [`save::LOAD_EXACT_MS`].
-    load_exact_until: Option<Micros>,
+    /// When a load's fade in from black starts ([`save::LOAD_FADE_IN`]), and the latest its black holds for exact
+    /// copies ([`save::LOAD_EXACT_MS`]).
+    load_black: Option<(Micros, Micros)>,
     /// A voice started since the last voice cut: a key wait's end has one to cut.
     voice_uncut: bool,
     /// The message window's look as `<msgframe>` and `<message>` last set it.
@@ -2006,7 +2005,6 @@ impl<'a> Engine<'a> {
             audio: Vec::new(),
             load_rises: None,
             load_black: None,
-            load_exact_until: None,
             voice_uncut: false,
             window: Window::default(),
             message_window: MessageWindow::default(),
@@ -4414,7 +4412,7 @@ impl<'a> Engine<'a> {
     /// Whether a load's black hides the whole scene at `time`, its fade in not begun: what changes under it is unseen.
     #[must_use]
     pub fn load_covers(&self, time: Micros) -> bool {
-        self.load_black.is_some_and(|start| time <= start)
+        self.load_black.is_some_and(|(start, _)| time <= start)
     }
 
     /// The black over everything at `time`: when it starts, how long it fades and from which opacity to the other end.
@@ -4428,20 +4426,19 @@ impl<'a> Engine<'a> {
         // Before it begins it also waits for the restored pictures' exact copies, up to when the PC's began.
         // The previous frame's time or a microsecond before it: a frame lasts 33,333 or 33,334 us.
         let previous = time.saturating_sub(frame_time(1) + 1);
-        let before_fade = self.load_black.is_some_and(|start| previous <= start);
-        let exact = before_fade
-            && self.restoring == 0
-            && self.load_exact_until.is_some_and(|until| time < until)
-            && pictures.exact_pending();
+        let may_hold = self
+            .load_black
+            .is_some_and(|(start, until)| previous <= start && time < until);
+        let exact = may_hold && self.restoring == 0 && pictures.exact_pending();
         let earliest = if self.restoring > 0 || exact { time } else { 0 };
         self.load_black = self
             .load_black
-            .map(|start| start.max(earliest))
-            .filter(|&start| time < start + save::LOAD_FADE_IN);
+            .map(|(start, until)| (start.max(earliest), until))
+            .filter(|&(start, _)| time < start + save::LOAD_FADE_IN);
         match (self.quitting, &self.quick, self.load_black) {
             (Some(start), ..) => Some((start, QUIT_FADE, 0.0)),
             (None, Some(Quick::Load(_, start)), _) => Some((*start, file_screen::LOAD_BLACK, 0.0)),
-            (None, _, Some(start)) => Some((start, save::LOAD_FADE_IN, 1.0)),
+            (None, _, Some((start, _))) => Some((start, save::LOAD_FADE_IN, 1.0)),
             _ => None,
         }
     }

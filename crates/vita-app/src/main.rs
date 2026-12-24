@@ -535,8 +535,8 @@ mod vita {
         freed: Vec<(u64, TextureId)>,
         exact_jobs: mpsc::Sender<ExactJob>,
         exact_done: mpsc::Receiver<(String, Result<Exact, String>)>,
-        /// The key the exact worker decodes. One at a time, so a cancel only has to drop the result.
-        exact_busy: Option<String>,
+        /// The keys sent to the exact worker and not back yet, the one it decodes first. A cancel drops the result.
+        exact_busy: Vec<String>,
         /// The BC pictures that can have an exact copy, by key.
         exact_sources: HashMap<String, ExactSource>,
         /// The exact textures each key holds, swapped with its BC textures: the BC ids draw the exact texels.
@@ -892,8 +892,7 @@ mod vita {
         }
 
         /// Runs the exact copies after the frame's residency settled: drops the cancelled and evicted ones, swaps in
-        /// the decoded ones, and starts the next one the residency wants, only while no BC load waits, so the exact
-        /// worker never holds a picture back. `skipping` cancels them all ([`Residency::set_skipping`]). `covered`: a
+        /// the decoded ones, and starts the next ones. `skipping` cancels them all ([`Residency::set_skipping`]). `covered`: a
         /// load's black hides the scene, so every swap is unseen.
         fn exact(&mut self, skipping: bool, covered: bool) -> Result<(), String> {
             // A lookahead's decodes otherwise wait in `finished` for the change that polls them, so a still page
@@ -910,7 +909,7 @@ mod vita {
                 }
             }
             while let Ok((key, decoded)) = self.exact_done.try_recv() {
-                self.exact_busy = None;
+                self.exact_busy.retain(|busy| *busy != key);
                 self.exact_arrived(key, decoded)?;
             }
             let unseen: Vec<(String, &str)> = self
@@ -935,6 +934,12 @@ mod vita {
                     self.exact_shown.insert(key, textures);
                 }
             }
+            self.start_exact(covered)
+        }
+
+        /// Sends the exact worker the next copies the residency wants, only while no BC load waits, so an exact copy
+        /// never holds a picture back.
+        fn start_exact(&mut self, covered: bool) -> Result<(), String> {
             let wanted: Vec<String> = self
                 .residency
                 .exact_wanted()
@@ -944,7 +949,7 @@ mod vita {
                 .collect();
             let frame = self.frame;
             self.exact_waits
-                .retain(|key, _| wanted.contains(key) || self.exact_busy.as_ref() == Some(key));
+                .retain(|key, _| wanted.contains(key) || self.exact_busy.contains(key));
             for key in &wanted {
                 self.exact_waits.entry(key.clone()).or_insert(ExactWait {
                     since: frame,
@@ -955,10 +960,14 @@ mod vita {
                 .slots
                 .values()
                 .any(|slot| matches!(slot, Slot::Loading));
-            let held = match (&self.exact_busy, loading) {
-                (Some(_), _) => Some("worker"),
-                (None, true) => Some("bc load"),
-                (None, false) => None,
+            // Under a load's black a second copy waits at the worker, which else idles until the next frame sends it.
+            let most_sent = if covered { 2 } else { 1 };
+            let held = if self.exact_busy.len() >= most_sent {
+                Some("worker")
+            } else if loading {
+                Some("bc load")
+            } else {
+                None
             };
             if let Some(held) = held {
                 for key in &wanted {
@@ -969,6 +978,10 @@ mod vita {
                 return Ok(());
             }
             for key in wanted {
+                // A copy cancelled and wanted again is still at the worker: its result comes back first.
+                if self.exact_busy.contains(&key) {
+                    continue;
+                }
                 let source = &self.exact_sources[&key];
                 if !self.residency.admit_exact(&key, source.bytes) {
                     continue;
@@ -989,8 +1002,10 @@ mod vita {
                         "marie: exact start {key} at frame {frame}, wanted since {since}, last held {held:?}"
                     ));
                 }
-                self.exact_busy = Some(key);
-                break;
+                self.exact_busy.push(key);
+                if self.exact_busy.len() >= most_sent {
+                    break;
+                }
             }
             Ok(())
         }
@@ -2419,7 +2434,7 @@ mod vita {
             freed: Vec::new(),
             exact_jobs,
             exact_done,
-            exact_busy: None,
+            exact_busy: Vec::new(),
             exact_sources: HashMap::new(),
             exact_shown: HashMap::new(),
             exact_held: HashMap::new(),

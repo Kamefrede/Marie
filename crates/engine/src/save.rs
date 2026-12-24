@@ -548,8 +548,8 @@ impl Engine<'_> {
         self.natives.restore(save.natives);
         let at_choice = self.choice().is_some();
         self.frame = save.frame;
-        self.load_black = Some(frame_time(self.frame) + Micros::from(LOAD_START_MS) * 1000);
-        self.load_exact_until = Some(frame_time(self.frame) + Micros::from(LOAD_EXACT_MS) * 1000);
+        let from_now = |ms: u32| frame_time(self.frame) + Micros::from(ms) * 1000;
+        self.load_black = Some((from_now(LOAD_START_MS), from_now(LOAD_EXACT_MS)));
         self.reader_wait = if self.run.mode == Mode::Play && !at_choice {
             ReaderWait::Advance
         } else {

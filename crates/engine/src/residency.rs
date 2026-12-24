@@ -19,8 +19,10 @@ pub const PICTURE_BUDGET: usize = 192 << 20;
 /// The bytes a picture is expected to take before its size is known: a 70-tile picture of 256x256 BC3 tiles, each
 /// with its 128x128 level 1 (5/4 of level 0).
 pub const PICTURE_ESTIMATE: usize = 70 * 256 * 256 * 5 / 4;
-/// Whether pictures get their exact copies. Off, every picture stays the BC pack it loaded as. Off until a `Vita3K` run
-/// with the full-size tiles in `game.dat` measures the swap (exact-2).
+/// Whether pictures get their exact copies. Off, every picture stays the BC pack it loaded as.
+///
+/// A copy that lands late leaves its picture BC until the next change, so on never looks worse than off. Off until a
+/// load's copies are seen to land under its black (scoreboard row 101).
 pub const EXACT_PICTURES: bool = false;
 
 /// Where the screens' own pictures are: the message window's, the menu's, the file screen's.
