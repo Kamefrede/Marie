@@ -252,9 +252,8 @@ impl<W: std::io::Write> Sound<W> {
     /// Starts Config's preview `path` (below `data/`): its sound is the `WebM`'s own Vorbis track, on the movie lane.
     fn start_preview(&mut self, frame: u64, path: &str) -> Result<(), String> {
         let path = format!("data/{path}");
-        if let Some((_, _, MovieSound::Playing(track))) = &mut self.movie {
-            *track = None;
-        }
+        // The preview's picture shows from this frame on: left as the movie shown, its end next frame would stop the lane.
+        self.movie = None;
         let sound = self.start_movie(frame, "Preview", &path, 0)?;
         self.preview = Some((path, sound));
         Ok(())
