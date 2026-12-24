@@ -534,6 +534,15 @@ impl ConfigScreen {
         self.pad == Pad::Vita && aspect(id)
     }
 
+    /// The opacity `button`'s picture is drawn at, over its own.
+    fn shade(&self, button: Option<&str>) -> f32 {
+        if button.is_some_and(|id| self.greyed(id)) {
+            title::DISABLED
+        } else {
+            1.0
+        }
+    }
+
     /// Puts the focus on the page's first stop; on none while the page still loads, so its load puts it there.
     fn focus_first(&mut self, time: Micros) {
         let first = self
@@ -864,11 +873,7 @@ impl ConfigScreen {
                 if placed.button.is_some_and(no_character) {
                     continue;
                 }
-                let shade = if placed.button.is_some_and(|id| self.greyed(id)) {
-                    title::DISABLED
-                } else {
-                    1.0
-                };
+                let shade = self.shade(placed.button);
                 let labels = href == LABELS_PICTURE;
                 match pictures.screen_picture(&dialog.picture(href)) {
                     Ok(Some(picture)) => {
