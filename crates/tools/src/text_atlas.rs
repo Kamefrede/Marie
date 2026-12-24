@@ -69,8 +69,8 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
     all.extend(bakes.iter().flat_map(|page| page.entry.iter().copied()));
     let mut sizes = Vec::new();
     for &key in &all {
-        let baked = fonts.bake(key).map_err(|error| error.to_string())?;
-        let texels = [&baked.letter, &baked.shadow].map(|bitmap| bitmap.buffer.len());
+        let glyph = fonts.bake(key).map_err(|error| error.to_string())?;
+        let texels = [&glyph.letter, &glyph.shadow].map(|bitmap| bitmap.buffer.len());
         sizes.push(texels.iter().sum());
     }
     println!(
@@ -115,8 +115,8 @@ fn fill(
         if !held.insert(key) {
             continue;
         }
-        let baked = fonts.bake(key).map_err(|error| error.to_string())?;
-        for bitmap in [&baked.shadow, &baked.letter] {
+        let glyph = fonts.bake(key).map_err(|error| error.to_string())?;
+        for bitmap in [&glyph.shadow, &glyph.letter] {
             if shelves.insert([bitmap.width, bitmap.rows]).is_none() {
                 return Ok(false);
             }

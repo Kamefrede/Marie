@@ -252,7 +252,7 @@ fn a_plain_page_on_the_first_frame_bakes_nothing() {
         .show(&exec, &shown(Some(NAME)), 0..usize::MAX)
         .unwrap();
 
-    assert!(!draw(&mut text, Text::Page, WHOLE).is_empty());
+    assert!(draw(&mut text, Text::Page, WHOLE).len() > 2 * NAME.len());
 
     assert_eq!(text.0.bakes.late, 0);
 }

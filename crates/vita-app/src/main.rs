@@ -3150,13 +3150,21 @@ mod vita {
         Ok(engine)
     }
 
-    /// Waits at boot for what the first frames wait on ([`engine::boot_ready`]), before the frame clock starts, and
-    /// answers how long the wait took, in ms.
-    fn ready_boot(loader: &mut Loader, start: u64) -> Result<u64, String> {
+    /// Makes the story text and waits at boot for what the first frames wait on ([`engine::boot_ready`]), before the frame
+    /// clock starts, and answers how long both took, in ms.
+    fn ready_boot(
+        vfs: &Vfs<Archives>,
+        engine: &mut Engine<'_>,
+        loader: &mut Loader,
+    ) -> Result<(Text, u64), String> {
+        let start = process_time_us();
+        // Asks the worker for the first frame's files, so it decodes them while the text's glyphs bake here.
+        engine::boot_ready(loader)?;
+        let text = Text::new(vfs, engine, &mut loader.renderer)?;
         while !engine::boot_ready(loader)? {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        Ok((process_time_us() - start) / 1000)
+        Ok((text, (process_time_us() - start) / 1000))
     }
 
     /// The frame `save.txt` holds, from which the run saves at the first key wait or choice.
@@ -3272,15 +3280,7 @@ mod vita {
         site(c"engine and load");
         let mut player = Player::start()?;
         let mut engine = start_engine(&exec, white, &player, loader)?;
-        let boot = process_time_us();
-        // Asks the worker for the first frame's files, so it decodes them while the text's glyphs bake here.
-        engine::boot_ready(loader)?;
-        let mut text = Text::new(vfs, &mut engine, &mut loader.renderer)?;
-        log(&format!(
-            "marie: text ready {} us",
-            process_time_us() - boot
-        ));
-        let boot_ms = ready_boot(loader, boot)?;
+        let (mut text, boot_ms) = ready_boot(vfs, &mut engine, loader)?;
         let (mut save_at, mut shots, skips) = (save_at()?, shots()?, skips()?);
         let mut copy_dump = CopyDump::asked();
         site(c"sound");
