@@ -476,7 +476,9 @@ fn whole_pages(exec: &Exec) -> Vec<Drawn> {
 fn fly(exec: &Exec, read: u32, held: usize, delay: usize) -> Vec<(Option<u32>, Drawn)> {
     let mut store = saves::slot::Memory::default();
     let system = saves::system::System {
-        read: vec![("main".to_owned(), read)],
+        read: ["main", "part1", "part2"]
+            .map(|label| (label.to_owned(), read))
+            .to_vec(),
         ..Default::default()
     };
     saves::system::store(&mut store, &system).unwrap();
@@ -529,4 +531,35 @@ fn a_high_skip_let_go_shows_the_page_it_stands_on_whole() {
     }
     let (page, shows) = slow.last().unwrap();
     assert_eq!(*shows, pages[page.unwrap() as usize]);
+}
+
+#[test]
+fn a_high_skip_reaches_a_choice_with_its_page_whole() {
+    let exec = exec();
+    let pages = whole_pages(&exec);
+    let slow = fly(&exec, PAGES, 50, 6);
+    for (frame, (_, shows)) in slow.iter().enumerate().skip(30) {
+        assert!(pages.contains(shows), "frame {frame} shows {shows:?}");
+    }
+    assert_eq!(slow.last().unwrap().1, pages[PAGES as usize - 1]);
+}
+
+/// The movie before page 13 shows alone once it is in, and no frame shows a page's new text over the pictures of another.
+#[test]
+fn a_high_skip_draws_nothing_half_around_filters_and_a_movie() {
+    const MOVIE: u32 = 109_001;
+    let exec = script(true);
+    let pages = whole_pages(&exec);
+    let slow = fly(&exec, PAGES, 50, 6);
+    let mut movies = 0;
+    for (frame, (_, shows)) in slow.iter().enumerate().skip(30) {
+        let movie = shows.0.contains(&MOVIE);
+        movies += usize::from(movie);
+        assert!(
+            movie || pages.contains(shows),
+            "frame {frame} shows {shows:?}"
+        );
+    }
+    assert!(movies > 0, "the movie shows");
+    assert_eq!(slow.last().unwrap().1, pages[PAGES as usize - 1]);
 }
