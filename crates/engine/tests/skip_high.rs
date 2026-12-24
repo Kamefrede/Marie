@@ -381,10 +381,11 @@ impl Pictures for Loading {
     }
 }
 
-/// A picture still loading ends a high skip's run: the page after it waits until it is resident.
+/// A picture still loading does not hold a high skip: the pages after it run on.
 #[test]
-fn a_picture_still_loading_ends_a_high_skip_run() {
+fn a_high_skip_runs_past_a_picture_still_loading() {
     let exec = exec_breaking(3, |code, data| tag(code, data, "<cg src='p'>"));
+    let mut instant = boot(&exec, "TRUE", "all", None);
     let mut engine = boot(&exec, "TRUE", "all", None);
     engine.skip.held = true;
     let turned: Vec<usize> = (0..3)
@@ -394,8 +395,8 @@ fn a_picture_still_loading_ends_a_high_skip_run() {
             engine.page.len() - shown
         })
         .collect();
-    assert_eq!(turned, [2, 0, 0]);
-    assert!(engine.skip.on, "the skip waits on, not stopped");
+    assert_eq!(turned, turns(&mut instant, 3));
+    assert!(engine.skip.on, "the skip runs on");
 }
 
 /// Counts the lookaheads the engine runs.
@@ -416,9 +417,9 @@ impl Pictures for Aheads {
     }
 }
 
-/// A high skip's frame looks ahead once, from the page it ends on: the passed pages never show.
+/// A high skip looks ahead once, from the page it stops on: the card works for the page it stands on until then.
 #[test]
-fn a_high_skip_frame_looks_ahead_once() {
+fn a_high_skip_looks_ahead_from_the_page_it_stops_on() {
     let exec = exec();
     let mut engine = boot(&exec, "TRUE", "all", None);
     engine.skip.held = true;
@@ -427,8 +428,13 @@ fn a_high_skip_frame_looks_ahead_once() {
         let shown = engine.page.len();
         engine.step(&mut Ignore, &mut aheads).unwrap();
         assert_eq!(engine.page.len() - shown, 8);
-        assert_eq!(aheads.0, 1);
+        assert_eq!(aheads.0, 0);
     }
+    engine.skip.on = false;
+    let mut aheads = Aheads::default();
+    engine.step(&mut Ignore, &mut aheads).unwrap();
+    engine.step(&mut Ignore, &mut aheads).unwrap();
+    assert_eq!(aheads.0, 1);
 }
 
 /// Presses the skip button for `frames` steps, releases it for one, and says whether the skip is on.
