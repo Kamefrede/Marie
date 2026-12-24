@@ -40,7 +40,8 @@ the output of `chars.py` (kept at `~/.cache/marie/evidence/proto-3/chars.py`, SH
   (`0x581048`). Only the buttons `tab_save` and `tab_load` (ids 54 and 55, `0x57f4c3`, `0x57f521`) and the
   `tab#prevmenu_btn`/`tab#nextmenu_btn` cycle (75 and 76, `0x5813b0`) set those pages, and `config.svg` holds
   none of them: its tabs are `game`, `text`, `sound` and `voice`. The opener by name (`0x6203a0` ->
-  `0x5821c0`) passes pages 0-3 and 6-10 only. Whether the PC opens `extra/movie` is unread.
+  `0x5821c0`) passes pages 0-3 and 6-10 only. On the PC the movie tab opens `cg.svg` again (extra-2), as ours
+  does (`extra_screen::GRID_SVG`); no run opened `extra/movie`.
 - A story SVG's clock on the PC falls behind wall time when its frames run long (moving-3, l-061 run, `r_3_3_u`
   4529.0-4532.0). The `<layer>` at 58,813 ms of wall time shows a story SVG that fades in 8 `<use>`s, 33.3 ms
   apart, over 0.267 s (`begin='0'`). The PC's records show use 3 (`00ab84`) first at 59,104 ms, use 5 (`5c391c`) at
@@ -220,7 +221,7 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     stands a loaded SVG (`StorySvg::stands_at`).
   - The animators' clock `0x7e56fc` (`0x50ef10`, each frame: wall time since the last frame, x2 under skip, x4 with
     `SkipSpeedHigh`) stands while `[0x7e56f8]` is set. Only `0x4fde30` sets it (`0x50ee60`); `0x61eb4c` also clears
-    it (`0x50eea0`, in a function that resets the screens, unread). `0x4fde30` holds it around `0x4fdf80` on every 100th message (`[0x7c2f94]` mod 100 = 1; `0x64b56b`
+    it (`0x50eea0`, in a function that resets the screens; what calls it is unread, harmless: ours' clock never stands). `0x4fde30` holds it around `0x4fdf80` on every 100th message (`[0x7c2f94]` mod 100 = 1; `0x64b56b`
     -> `0x651f20` counts each message), which stores the backlog's jump snapshot (`QJI1`, `0x4fde70`). Ours' frame
     clock never counts that time either, so the rule needs nothing in ours.
   - The step has no cap (`0x50ef10`): wall ms since the last pass (`[0x7e5700]`), times the multiplier the skip
@@ -266,7 +267,7 @@ picture until its time ends, through its own slot, and `<layerwait>` waits for i
     0.3 s after the tag); a layer tween longer than a skipped page that the PC runs at x2 is unmeasured.
   - A layer's picture change: `0x658900` and `0x659db0` set its start `+0x150`; `0x65a160`, `0x65a4b0`,
     `0x65a5a0`, `0x65b920`, `0x657430`, `0x657fc0` read it. Ours ends a change under skip.
-  - `0x650150`: a progress over `[+0x274] - [+0x270]` steps, its user unread.
+  - `0x650150`: a progress over `[+0x274] - [+0x270]` steps, its user unread. Harmless so far: no run differs by it.
   - Not on it: a story SVG (wall time) and a `<shake>` (the tween update), both below.
 - A `<shake>` under skip holds the stage at rest, a looping one too (moving-5). Its tweens (`0x5605c0`: `time`,
   `delay`, `transition`) run on the tween update: the frame loop's `0x642440` -> `0x641630` sets the time
