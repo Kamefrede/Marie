@@ -34,6 +34,9 @@ The original engine's file layer is described in `research/libmalie.md`, "Storag
 - **Data folder and saves.** A homebrew app reads its data from `ux0:data/<name>/`. Installing or deleting a VPK never touches `ux0:data`, so saves there survive a reinstall. A data update that swaps the whole folder deletes them. **static**.
 - **A path holds at most 10 names after its device.** An eleventh gives 0x80010016 on `sceIoGetstat`, with the file there. `ux0:data/marie/dies-irae/install/data/picture/chara/…/0.mpk` had 11. **Vita3K** (its `io.cpp`, `IO_PATH_NAMES_MAX`), not tried on a Vita by us.
 - **Vita paths accept a double slash** (`ux0:data/marie//savedata/…`). **Vita3K**.
+- **"Unhandled SIGSEGV at rip" in Vita3K's log is no fault.** Dynarmic prints it, then hands the signal to Vita3K's own write
+  watch, which handles it: about 30 lines a second, one a frame, in every run. A fault nobody handled says "Unhandled access
+  to" and traps. **Vita3K**, soak-2.
 - **Symlinked data files open in Vita3K.** **Vita3K**.
 - **Install writes survive an interrupt** when they go to `.<id>.partial` and swap in by rename. **static**.
 - **Space.** The PC `data1.dat` alone is 2.0 GB. `data1` and `data2` together are 3.44 GB (3,441,593,344 B), and a whole converted tree was 4.5 GB. Install instructions must state the space needed on the PC and on the memory card. **static**.
