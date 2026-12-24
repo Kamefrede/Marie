@@ -484,7 +484,7 @@ fn a_save_loads_across_the_aspect_ratios() {
                 .map(|quad| quad.corners)
                 .collect();
         }
-        assert!(!story.is_empty());
+        assert_ne!(story.len(), 0);
         (save, story)
     };
     let (wide_save, wide) = load("16:9", "16:9");

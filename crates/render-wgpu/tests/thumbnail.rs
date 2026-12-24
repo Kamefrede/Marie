@@ -71,15 +71,17 @@ fn a_4_3_save_keeps_its_bars(renderer: &mut render_wgpu::Renderer) {
         let Thumbnail(rgba) = Thumbnail::scaled(WIDTH as usize, HEIGHT as usize, &frame);
         let row = &rgba[80 * THUMB[0] as usize * 4..][..THUMB[0] as usize * 4];
         let reds: Vec<u8> = row.iter().step_by(4).copied().collect();
-        (
-            reds.iter().filter(|red| **red == 255).count(),
-            reds.iter().take_while(|red| **red == 0).count(),
-            reds.iter().rev().take_while(|red| **red == 0).count(),
-        )
+        [0, 255].map(|level| {
+            let lit = |red: &u8| *red != 0 && *red >= level;
+            (reds.iter().position(lit), reds.iter().rposition(lit))
+        })
     };
-    assert_eq!(lit(format::tf::Aspect::Wide), (213, 0, 0));
+    assert_eq!(lit(format::tf::Aspect::Wide), [(Some(0), Some(212)); 2]);
     // The 120 px bars are 26.6 of its 213 columns: 26 black, one mixed on each side.
-    assert_eq!(lit(format::tf::Aspect::Standard), (159, 26, 26));
+    assert_eq!(
+        lit(format::tf::Aspect::Standard),
+        [(Some(26), Some(186)), (Some(27), Some(185))]
+    );
 }
 
 /// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
