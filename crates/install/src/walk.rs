@@ -1,7 +1,7 @@
 //! Walks over the whole script, headless: the pages a player can meet, and whatever else a caller watches them for.
 //!
-//! The label walk starts at every named label with every global at 0 and runs until the code crosses into another named
-//! label. The play walk starts where the title's Prologue and New Game start (`f` 0 and 1) and follows the script across
+//! The label walk starts at every named label with every global at 0, then again with the 18+ scenes off, and runs until
+//! the code crosses into another named label. The play walk starts where the title's Prologue and New Game start (`f` 0 and 1) and follows the script across
 //! labels with its variables as they evolve, up to [`PLAY_PASSES`] scenario ends. Both take every enabled option at each
 //! choice; waits end at once.
 
@@ -342,9 +342,22 @@ pub struct Walks<W> {
 /// When a label or the scenario cannot start.
 pub fn walks<W: Watch>(exec: &Exec) -> Result<Walks<W>, String> {
     let mut labels = Walk::<W>::default();
-    for label in named_labels(exec) {
+    let all_ages = exec
+        .variable(format::splice::ALL_AGES)
+        .map(|variable| variable.address);
+    let ways = std::iter::once(None).chain(all_ages.map(Some));
+    let starts = ways.flat_map(|way| {
+        named_labels(exec)
+            .into_iter()
+            .map(move |label| (label, way))
+    });
+    for (label, way) in starts {
         let mut vm = Vm::new(exec);
         vm.start_label(label).map_err(|error| error.to_string())?;
+        if let Some(address) = way {
+            vm.set_variable(address, 1)
+                .map_err(|error| error.to_string())?;
+        }
         let first = Branch {
             vm,
             natives: Natives::new(exec, Vec::new()),

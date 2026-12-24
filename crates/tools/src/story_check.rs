@@ -1,4 +1,4 @@
-//! `tools story-check <data-dir>`: plays each `story.csv` story from the title's Story screen to its end under skip, and
+//! `tools story-check [--all-ages] <data-dir>`: plays each `story.csv` story from the title's Story screen to its end under skip, and
 //! compares the title it comes back to: the draw list with a main-story ending's title, the music, what still sounds and
 //! every script variable with a fresh start's. A save taken inside each story is then loaded from a title and read to the same end. Labels, names,
 //! counts and hashes only.
@@ -10,6 +10,7 @@ use std::thread;
 
 use engine::{Audio, Engine, Input};
 use format::exec::Exec;
+use format::splice::ALL_AGES;
 use gfx::DrawList;
 
 use crate::archives::Archives;
@@ -250,7 +251,7 @@ fn differences(fresh: &Title, ended: &Title, back: &Title) -> Vec<String> {
     found
 }
 
-pub fn run(data_dir: &Path) -> Result<(), String> {
+pub fn run(data_dir: &Path, all_ages: bool) -> Result<(), String> {
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
     let stories = engine::extra::stories(&String::from_utf8_lossy(
@@ -258,6 +259,7 @@ pub fn run(data_dir: &Path) -> Result<(), String> {
     ));
     let mut flags: Vec<String> = stories.iter().map(|story| story.flag.clone()).collect();
     flags.push("g_pro".to_owned());
+    flags.extend(all_ages.then(|| ALL_AGES.to_owned()));
     let fresh = Run::new(&exec, &archives, &flags)?.settled_title()?;
     println!(
         "fresh title: {} quads, {:?}, {} variables",
@@ -389,15 +391,19 @@ const ROUTE_LABELS: [(title::Route, &str); 4] = [
 /// The ending label whose tail the splice extends with Amantes amentes pages, past every route test.
 const SPLICED_ENDING: &str = "re_13_13_e2";
 
-/// `tools route-check <data-dir>`: starts each route from New Game's dialog with every lock off, skips to its first own
+/// `tools route-check [--all-ages] <data-dir>`: starts each route from New Game's dialog with every lock off, skips to its first own
 /// label, and loads a save made there. Then plays New Game with no route picked to its ending, on each of the first two
 /// options at every choice, beside `data4`'s own script, which has no route test.
-pub fn run_routes(data_dir: &Path) -> Result<(), String> {
+pub fn run_routes(data_dir: &Path, all_ages: bool) -> Result<(), String> {
     let archives = Archives::open(data_dir)?;
     let exec = archives.script()?;
     let unspliced =
         Exec::parse(&archives.read(install::EXEC)?).map_err(|error| error.to_string())?;
-    let flags = ["g_pro", "g_ex", "g_ma"].map(str::to_owned);
+    let flags: Vec<String> = ["g_pro", "g_ex", "g_ma"]
+        .into_iter()
+        .chain(all_ages.then_some(ALL_AGES))
+        .map(str::to_owned)
+        .collect();
     let (exec, unspliced, archives, flags) = (&exec, &unspliced, &archives, &flags);
     let reports: Vec<(String, Result<String, String>)> = thread::scope(|scope| {
         let mut checks = Vec::new();
@@ -409,7 +415,8 @@ pub fn run_routes(data_dir: &Path) -> Result<(), String> {
                 ));
             }
         }
-        for option in 0..2 {
+        // `data4`'s own script has no all-ages way to compare with.
+        for option in (0..2).filter(|_| !all_ages) {
             checks.push((
                 format!("no route option {option}"),
                 scope.spawn(move || check_unpicked([exec, unspliced], archives, flags, option)),

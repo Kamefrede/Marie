@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use engine::Engine;
@@ -13,7 +13,7 @@ use format::exec::Exec;
 use format::splice::{ALL_AGES, Edition, Editions};
 
 use crate::archives::Archives;
-use crate::engine_sweep::{Log, Measure, Playing, save_lists, start};
+use crate::engine_sweep::{Log, Measure, NO_PAGE_WAIT, Playing, save_lists, start};
 
 /// Pages compared after a cut.
 const PAGES_AFTER: usize = 40;
@@ -276,7 +276,17 @@ pub fn reversed(exec: &Exec) -> Result<Exec, String> {
     Ok(exec)
 }
 
-fn check(exec: &Exec, archives: &Archives, reversed: &Exec, case: &Case) -> Result<String, String> {
+/// The kinds every run meets that the engine takes no part in (docs/scoreboard.md's sweep).
+const KNOWN: [&str; 3] = ["message 109", "message 500", "native out_debug"];
+
+/// The report on `case`, and whether it is free of faults: no unknown kind, a page both ways reach again, the same end
+/// with the switch turned inside a cut, and a clean save check where the run has a page to save on.
+fn check(
+    exec: &Exec,
+    archives: &Archives,
+    reversed: &Exec,
+    case: &Case,
+) -> Result<(String, bool), String> {
     let own = message_places(exec, first_copied(exec)?);
     let run = |way| run(exec, archives, &own, case, way);
     let (adult, other) = (run(Way::Adult)?, run(Way::AllAges)?);
@@ -291,6 +301,15 @@ fn check(exec: &Exec, archives: &Archives, reversed: &Exec, case: &Case) -> Resu
         adult.faults,
         other.faults
     );
+    let new_fault = |run: &Run| {
+        let known = |fault: &String| KNOWN.contains(&fault.as_str());
+        !run.faults.iter().all(known)
+    };
+    let meet = adult
+        .pages
+        .keys()
+        .any(|page| other.pages.contains_key(page));
+    let mut sound = meet && !new_fault(&adult) && !new_fault(&other);
     let mut last = Vec::new();
     for (index, page) in &adult.pages {
         let Some(against) = other.pages.get(index) else {
@@ -316,14 +335,16 @@ fn check(exec: &Exec, archives: &Archives, reversed: &Exec, case: &Case) -> Resu
                     .get(index)
                     .is_some_and(|other| differences(page, other).is_empty())
             });
+        sound &= same;
         let _ = writeln!(
             text,
             "  switch turned inside the {name} way: same end {same}"
         );
     }
     let save = save_lists(reversed, archives, case.start, None)?;
+    sound &= save.as_deref().is_none_or(|why| why == NO_PAGE_WAIT);
     let _ = writeln!(text, "  save check, all-ages way: {save:?}");
-    Ok(text)
+    Ok((text, sound))
 }
 
 /// Where the code the splice appended starts: the first label past the script's own last function.
@@ -376,18 +397,28 @@ pub fn run_all(data_dir: &Path, only: &[String]) -> Result<(), String> {
         .collect();
     print!("{}", labels_of_cuts(&exec)?);
     let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
     thread::scope(|scope| {
         for _ in 0..WORKERS {
             scope.spawn(|| {
                 while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
                     match check(&exec, &archives, &reversed, case) {
-                        Ok(text) => print!("{text}"),
-                        Err(error) => println!("{} {:?}: {error}", case.start, case.picks),
+                        Ok((text, sound)) => {
+                            print!("{text}");
+                            failed.fetch_or(!sound, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            println!("{} {:?}: {error}", case.start, case.picks);
+                            failed.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             });
         }
     });
+    if failed.into_inner() {
+        return Err("a cut's check failed".to_owned());
+    }
     Ok(())
 }
 

@@ -54,6 +54,8 @@ const SAVE_EVERY: usize = 10;
 const SAVE_PAGES: usize = 10;
 /// The end of the engine's error for a character whose dress no command has set yet.
 const NO_DRESS: &str = ": no dress yet";
+/// The save check's answer for a run with no page to save on.
+pub const NO_PAGE_WAIT: &str = "no page wait";
 /// The label a finished route returns to.
 const TITLE: &str = "main@title";
 /// The Vita's picture budget.
@@ -1062,7 +1064,7 @@ pub fn save_lists(
         differs = rests_differ(exec, label, &checks, &rests);
     }
     if rests.is_empty() {
-        return Ok(Some("no page wait".to_owned()));
+        return Ok(Some(NO_PAGE_WAIT.to_owned()));
     }
     Ok(differs)
 }

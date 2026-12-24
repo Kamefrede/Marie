@@ -214,8 +214,14 @@ fn main() -> ExitCode {
         Some((command, [dir, amantes, names @ ..])) if command == "all-ages-files" => {
             all_ages::files(dir.as_ref(), amantes.as_ref(), names)
         },
-        Some((command, [dir])) if command == "story-check" => story_check::run(dir.as_ref()),
-        Some((command, [dir])) if command == "route-check" => story_check::run_routes(dir.as_ref()),
+        Some((command, [dir])) if command == "story-check" => story_check::run(dir.as_ref(), false),
+        Some((command, [flag, dir])) if command == "story-check" && flag == "--all-ages" => {
+            story_check::run(dir.as_ref(), true)
+        }
+        Some((command, [dir])) if command == "route-check" => story_check::run_routes(dir.as_ref(), false),
+        Some((command, [flag, dir])) if command == "route-check" && flag == "--all-ages" => {
+            story_check::run_routes(dir.as_ref(), true)
+        }
         Some((command, [flag, dir, out])) if command == "engine-sweep" && flag == "--all-ages" => {
             engine_sweep::run(dir.as_ref(), out.as_ref(), None, true)
         }
@@ -237,7 +243,9 @@ fn main() -> ExitCode {
             &PathBuf::from(list),
             &PathBuf::from(out),
         ),
-        Some((command, [dir, pages, labels @ ..])) if command == "frame-work" => frame_work::run(dir.as_ref(), pages, labels),
+        Some((command, [dir, pages, labels @ ..])) if command == "frame-work" => {
+            frame_work::run(dir.as_ref(), pages, labels)
+        }
         Some((command, [dir])) if command == "text-atlas" => text_atlas::run(dir.as_ref()),
         Some((command, [dir])) if command == "text-codes" => text_codes::run(&PathBuf::from(dir)),
         Some((command, [dir, messages @ ..])) if command == "text-codes" => {

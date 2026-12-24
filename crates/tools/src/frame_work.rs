@@ -2,6 +2,8 @@
 //! and over as many skipped: letters laid out, glyphs baked, commands applied and those with pictures. Fails past
 //! [`BUDGETS`]. Counts only, never game text.
 //!
+//! `--all-ages` before the labels turns the 18+ scenes off.
+//!
 //! Counts are the same on every machine, so a budget on them holds where a time would not. The frame a route starts on
 //! is left out: it lays out the first page with nothing ahead, under the boot's black.
 
@@ -9,6 +11,7 @@ use std::path::Path;
 
 use engine::{Engine, Input};
 use format::exec::Exec;
+use format::splice::ALL_AGES;
 use gfx::{DrawList, TextureId};
 use scene::page::{BAKES_AHEAD, Story};
 use scene::text::Labels;
@@ -140,8 +143,12 @@ fn walk(
     label: &str,
     pages: u64,
     pace: Pace,
+    all_ages: bool,
 ) -> Result<Work, String> {
     let mut engine = start(exec, archives, label, false)?;
+    if all_ages {
+        engine.load_global(&crate::global_save::flags_of(&[(ALL_AGES, 1)]))?;
+    }
     engine.set_config("SkipMode", "all".to_owned());
     let (symbols, inline) = font_files(archives)?;
     let mut story = Story::new(symbols.clone(), inline, &mut Nowhere)?;
@@ -200,10 +207,14 @@ pub fn run(dir: &Path, pages: &str, labels: &[String]) -> Result<(), String> {
         .map_err(|_| format!("bad page count {pages}"))?;
     let archives = Archives::open(dir)?;
     let exec = archives.script()?;
+    let (all_ages, labels) = match labels {
+        [flag, labels @ ..] if flag == "--all-ages" => (true, labels),
+        labels => (false, labels),
+    };
     let mut over = Vec::new();
     for label in labels {
         for (pace, budget) in BUDGETS {
-            let most = walk(&exec, &archives, label, pages, pace)?;
+            let most = walk(&exec, &archives, label, pages, pace, all_ages)?;
             println!("{label} {pace:?} {most:?}");
             if most.most(budget) != budget {
                 over.push(format!("{label} {pace:?}: {most:?} is over {budget:?}"));

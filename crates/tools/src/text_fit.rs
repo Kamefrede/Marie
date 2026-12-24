@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use engine::choice_screen::{ChoiceOption, ChoiceScreen};
 use format::exec::Exec;
+use format::splice::{Edition, Editions};
 use glyph::raster::Bitmap;
 use scene::story::{
     Column, Cut, Fonts, Key, OPTION_STYLE, OptionText, Page, Placed, SHORT, Screen, Source, Style,
@@ -701,6 +702,15 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
             check.entry(id, &page, shown.flags)?;
         }
     }
+    let editions = Editions::of(&exec);
+    let of_edition = |ids: &mut dyn Iterator<Item = u32>| {
+        ids.filter(|&id| editions.edition(id) == Edition::AllAges)
+            .collect::<BTreeSet<u32>>()
+            .len()
+    };
+    let copied = of_edition(&mut frames.keys().flat_map(|page| page.iter().copied()));
+    let copies = of_edition(&mut (0..).take(exec.message_index.len()));
+    println!("all-ages messages {copied} of {copies}");
     let unknown = frames.values().filter(|known| known.is_empty()).count();
     for (name, &id) in &names {
         check.name(id, name);
