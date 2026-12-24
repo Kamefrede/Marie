@@ -24,10 +24,7 @@ fn load(residency: &mut Residency, key: &str, bytes: usize, frame: u64) {
 /// Decodes and swaps in `key`'s exact copy.
 fn make_exact(residency: &mut Residency, key: &str) {
     assert!(residency.admit_exact(key, EXACT), "{key} admitted");
-    assert!(
-        residency.exact_ready(key, EXACT, vec![exact(key)]),
-        "{key} ready"
-    );
+    assert!(residency.exact_ready(key, vec![exact(key)]), "{key} ready");
 }
 
 #[test]
@@ -159,7 +156,7 @@ fn a_copy_ready_on_a_still_page_is_the_picture_s_from_then_on() {
         residency.end_frame(frame, [bc("a")]);
         assert_eq!(residency.exact_missing_on_screen(), ["a"]);
     }
-    assert!(residency.exact_ready("a", EXACT, vec![exact("a")]));
+    assert!(residency.exact_ready("a", vec![exact("a")]));
     for frame in 20..200 {
         residency.end_frame(frame, [bc("a")]);
         assert_eq!(residency.exact_missing_on_screen(), [] as [&str; 0]);
@@ -197,7 +194,7 @@ fn an_exact_copy_starts_only_within_the_budget_and_lands_only_if_it_still_fits()
     load(&mut residency, "c", 2 * BC, 1);
     residency.end_frame(1, [bc("a"), bc("b"), bc("c")]);
     assert!(
-        !residency.exact_ready("a", EXACT, vec![exact("a")]),
+        !residency.exact_ready("a", vec![exact("a")]),
         "400 BC + 400 > 600: the caller frees the upload"
     );
     assert!(!residency.is_exact("a"));
@@ -215,7 +212,7 @@ fn skipping_cancels_every_decode_and_starts_none() {
     assert_eq!(residency.take_exact_dropped(), ["a"]);
     assert_eq!(residency.exact_wanted(), [] as [&str; 0]);
     assert!(!residency.admit_exact("a", EXACT));
-    assert!(!residency.exact_ready("a", EXACT, vec![exact("a")]));
+    assert!(!residency.exact_ready("a", vec![exact("a")]));
 
     residency.set_skipping(false);
     assert_eq!(residency.exact_wanted(), ["a"]);
@@ -232,7 +229,7 @@ fn a_picture_leaving_the_screen_cancels_its_decode_and_takes_its_exact_copy_alon
 
     residency.end_frame(1, [bc("b")]);
     assert_eq!(residency.take_exact_dropped(), ["a"]);
-    assert!(!residency.exact_ready("a", EXACT, vec![exact("a")]));
+    assert!(!residency.exact_ready("a", vec![exact("a")]));
 
     // A key loaded again (a filter change reloads it) drops its exact copy with its BC pack.
     load(&mut residency, "b", BC, 2);
@@ -282,7 +279,7 @@ fn a_shown_or_asked_picture_is_missing_its_exact_copy_until_it_is_swapped_in() {
     assert_eq!(residency.exact_missing_on_screen(), ["a", "b"]);
     assert!(residency.admit_exact("a", EXACT));
     assert_eq!(residency.exact_missing_on_screen(), ["a", "b"]);
-    assert!(residency.exact_ready("a", EXACT, vec![exact("a")]));
+    assert!(residency.exact_ready("a", vec![exact("a")]));
     make_exact(&mut residency, "b");
     assert_eq!(residency.exact_missing_on_screen(), [] as [&str; 0]);
 }

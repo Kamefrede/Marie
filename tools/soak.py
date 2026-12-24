@@ -315,6 +315,8 @@ def measure(root, bench):
         faults.append("log")
     if found["missing"]:
         faults.append("missing")
+    if found["still_inexact"] not in ("-", 0):
+        faults.append("inexact")
     if peak("tex_failed"):
         faults.append("refused")
     return found, faults, lines

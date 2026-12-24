@@ -1180,7 +1180,9 @@ mod vita {
                 if self.exact_busy.contains(&key) {
                     continue;
                 }
-                let bytes = self.exact_sources[&key].bytes;
+                // The kernel's bytes, as the budget counts them: a copy reserved without its block's rounding is made, finds
+                // no room, and is made again.
+                let bytes = platform_vita::texture_block_bytes(self.exact_sources[&key].bytes);
                 let evicted = self.residency.make_exact_room(&key, bytes);
                 if !evicted.is_empty() {
                     log(&format!(
@@ -1224,15 +1226,12 @@ mod vita {
             decoded: Result<Exact, NoCopy>,
             covered: bool,
         ) -> Result<(), String> {
-            let made = decoded.and_then(|(mut memory, layouts)| {
-                let bytes = memory.bytes().len();
-                let textures = self
-                    .renderer
+            let made = decoded.and_then(|(memory, layouts)| {
+                self.renderer
                     .upload_in(memory, &layouts)
-                    .map_err(|error| error.to_string())?;
-                Ok((bytes, textures))
+                    .map_err(|error| NoCopy::Failed(error.to_string()))
             });
-            let (bytes, textures) = match made {
+            let textures = match made {
                 Ok(made) => made,
                 Err(NoCopy::Memory(error)) => {
                     // The key keeps its source: the residency makes room and lets it start again.
@@ -1259,7 +1258,7 @@ mod vita {
                 self.exact_sources.remove(&key);
                 self.residency.exact_failed(&key);
             }
-            if !matches || !self.residency.exact_ready(&key, bytes, textures.clone()) {
+            if !matches || !self.residency.exact_ready(&key, textures.clone()) {
                 for texture in textures {
                     self.renderer
                         .free(texture)

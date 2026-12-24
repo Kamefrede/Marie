@@ -421,21 +421,20 @@ impl Residency {
         self.loading.values().sum::<usize>() + decoding.sum::<usize>()
     }
 
-    /// Records `key`'s exact copy as decoded and uploaded in `textures`, taking `bytes`. False when the key no longer
-    /// waits for it (cancelled, evicted) or it no longer fits the budget: the caller frees `textures`, which no frame
-    /// drew.
-    pub fn exact_ready(&mut self, key: &str, bytes: usize, textures: Vec<TextureId>) -> bool {
+    /// Records `key`'s exact copy as decoded and uploaded in `textures`, taking the bytes [`Residency::admit_exact`]
+    /// reserved. False when the key no longer waits for it (cancelled, evicted) or it no longer fits the budget: the caller
+    /// frees `textures`, which no frame drew.
+    pub fn exact_ready(&mut self, key: &str, textures: Vec<TextureId>) -> bool {
         let Some(&slot) = self.slots.get(key) else {
             return false;
         };
-        let fits = self.resident + bytes <= self.budget;
         let Some(entry) = self.entries[slot].as_mut() else {
             return false;
         };
-        if !matches!(entry.exact, Exact::Decoding(_)) {
+        let Exact::Decoding(bytes) = entry.exact else {
             return false;
-        }
-        if !fits {
+        };
+        if self.resident + bytes > self.budget {
             entry.exact = Exact::None;
             return false;
         }

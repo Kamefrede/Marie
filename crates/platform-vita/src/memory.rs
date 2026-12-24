@@ -144,6 +144,14 @@ pub fn take_wanted_texture_bytes() -> usize {
     TEXTURES.take_wanted()
 }
 
+/// The most the kernel takes for a texture's block of `bytes`, whichever pool it comes from.
+#[must_use]
+pub fn texture_block_bytes(bytes: usize) -> usize {
+    Pool::Main
+        .block_bytes(bytes)
+        .max(Pool::Cdram.block_bytes(bytes))
+}
+
 /// What the textures hold, in the kernel's bytes, with the run's peaks and refusals.
 pub fn texture_stats() -> texture_memory::Stats {
     TEXTURES.stats()
