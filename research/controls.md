@@ -99,6 +99,10 @@ The 18+ `screen/config/shortcut_base` image lists the PC keys:
 - `V` voice replay, `B` backlog, `S`/`L` save/load, `C` config, `A` auto, `M` text during auto.
 - `T`/`E` title, `F8` skip toggle, `F9`/`F10` quick save/load, `F12` the shortcut list.
 
+The exe's own tables (6-byte entries, `malie_fabula.exe` `.data`; aa-7): the reader's `0x7aff90` (26 entries, set at `0x53d25d`), the
+yes/no box's `0x7b002c` (`Y` → 3, `N` → 4, set at `0x53d707` and `0x53d7f7`, as on Android) and the window's `0x7b003c` (7 entries).
+None holds `F12`.
+
 `malie.ini` `[SHORTCUT]` binds `MouseRButtonClick=GameConfig` and leaves every number key empty.
 
 The Android table is the PC table re-cut for Android TV. Esc became "cancel or hide" instead of "menu", the d-pad Left opens the menu, and Right toggles skip. The PC's right-click config and Ctrl hold are gone. `malie.ini` `[SHORTCUT]` has no effect on the Android build: the bindings are the compiled table above.
