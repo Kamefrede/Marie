@@ -5,9 +5,10 @@
 mod common;
 
 use engine::{Audio, Engine, Input, MaskError, Pictures, Shake, frame_time};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
 
 struct NoPictures;
@@ -28,43 +29,9 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `main`: each of `tags` in turn, message 0 joins the page, a key wait, then the end.
+/// Each of `tags` in turn, then message 0's page.
 fn exec(tags: &[&str]) -> Exec {
-    let mut data = Vec::new();
-    let mut code = Vec::new();
-    for tag in tags {
-        let offset = u8::try_from(data.len()).unwrap();
-        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.extend([0x09, offset, 0x04, 0, 1, 0x0E]);
-    }
-    code.extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
-    code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
-    let message: Vec<u8> = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let message_len = u32::try_from(message.len()).unwrap();
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            Function {
-                name: "tag".into(),
-                id: 0,
-                offset: 0,
-            },
-            Function {
-                name: "FrameLayer_SendMessage".into(),
-                id: 1,
-                offset: 0,
-            },
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: std::iter::once(0..message_len).collect(),
-        messages: message,
-    }
+    Script::new().text("Hi").tags(tags).page(0).build()
 }
 
 #[test]
@@ -136,7 +103,11 @@ fn sestop_fades_the_sound_effect_out_over_its_time() {
 
 #[test]
 fn a_hidden_window_shows_none_of_its_page_until_shown_again() {
-    let exec = exec(&["<msgframe visibility='false'>", "<msgframe src='novel'>"]);
+    // `_ms_out` shows the window, so the page stands hidden only until then.
+    let mut script = Script::new();
+    script.text("Hi").tag("<msgframe visibility='false'>");
+    script.tag("<msgframe src='novel'>").message(0).wait(1000);
+    let exec = script.out().turn().build();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     engine.step(&mut Quiet, &mut NoPictures).unwrap();
@@ -398,16 +369,7 @@ fn a_turned_camera_and_layer_are_taken() {
 
 #[test]
 fn the_next_segment_shows_a_window_hidden_by_msgframe_with_a_fade() {
-    let mut exec = exec(&["<msgframe visibility='false'>"]);
-    let message_call = [0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E];
-    let out_call = [0x0F, 0x0F, 0x11, 223, 0x0F, 0x04, 1, 4, 0x0E];
-    let at = exec
-        .code
-        .windows(message_call.len())
-        .position(|window| window == message_call)
-        .unwrap()
-        + message_call.len();
-    exec.code.splice(at..at, out_call);
+    let exec = exec(&["<msgframe visibility='false'>"]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     engine.step(&mut Quiet, &mut NoPictures).unwrap();
@@ -420,14 +382,9 @@ fn the_next_segment_shows_a_window_hidden_by_msgframe_with_a_fade() {
     assert!(engine.natives.unknown.is_empty());
 }
 
-/// A page and its key wait before [`exec`]'s tags, the save point a later load returns to.
+/// A page before [`exec`]'s tags, the save point a later load returns to.
 fn paged(tags: &[&str]) -> Exec {
-    let mut exec = exec(tags);
-    let page_end = exec.code.len() - 1;
-    let page_start = page_end - 16;
-    let page = exec.code[page_start..page_end].to_vec();
-    exec.code.splice(0..0, page);
-    exec
+    Script::new().text("Hi").page(0).tags(tags).page(0).build()
 }
 
 /// A single full-screen picture for `<cg src='p'>`, so a shake moves something drawn.

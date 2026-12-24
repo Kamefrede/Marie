@@ -5,17 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use engine::{Engine, Input, MaskError, Mode, Pictures, extra};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
-const SEND_MESSAGE: u8 = 0;
-const TAG: u8 = 1;
-const GET_RESULT: u8 = 2;
 const PAGES: u32 = 24;
-const ENABLED: u32 = 0x1_0000;
-
 /// The box the jump asks with: `mb_yesno.svg`'s two buttons, as `read_marks.rs` has them.
 const YES_NO_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.8)'>
     <image id='frame' x='0' y='0' width='1280' height='720' xlink:href='./frame.png'/>
@@ -123,14 +119,6 @@ impl Pictures for Slow {
     }
 }
 
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
 /// The tags before page `page`: a background every fourth, a face and a layer each, a second character come and gone,
 /// a layer cleared.
 fn tags(page: u32) -> Vec<String> {
@@ -153,128 +141,66 @@ fn exec() -> Exec {
     script(false)
 }
 
-fn text(data: &mut Vec<u8>, text: &str) -> u32 {
-    let offset = u32::try_from(data.len()).unwrap();
-    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    vm::DATA_BASE + offset
-}
-
 /// What `mixed` puts before page `page`: a label every eight, a script flag, a masked and a blocked `<cg>`, the filters
 /// of the picture and the characters, a camera and a movie.
-fn mix(page: u32, code: &mut Vec<u8>, data: &mut Vec<u8>) {
+fn mix(page: u32, script: &mut Script) {
     if page > 0 && page.is_multiple_of(8) {
-        let name = text(data, &format!("part{}", page / 8));
-        call(code, SEND_MESSAGE, &[0, 250, 0, name]);
+        script.label(&format!("part{}", page / 8));
     }
-    code.push(0x0D);
-    code.extend((page + 1).to_le_bytes());
-    code.push(0x0D);
-    code.extend((4 * (page % 3)).to_le_bytes());
-    code.extend([0x07, 0x0E]);
-    let filter = |on: bool| if on { "inv 100" } else { "" };
-    let mut tag = |text: &str| {
-        let offset = u16::try_from(data.len()).unwrap();
-        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.push(0x0A);
-        code.extend(offset.to_le_bytes());
-        code.extend([0x04, TAG, 1, 0x0E]);
-    };
+    script.set(4 * (page % 3), page + 1);
     match page % 8 {
-        1 => tag(&format!("<cg src='q{page}' mask='m' time='500ms'>")),
+        1 => script.tag(&format!("<cg src='q{page}' mask='m' time='500ms'>")),
         3 => {
-            tag("<imgblk>");
-            tag(&format!("<cg src='q{page}' time='500ms'>"));
-            tag("</imgblk>");
+            script.tag("<imgblk>");
+            script.tag(&format!("<cg src='q{page}' time='500ms'>"));
+            script.tag("</imgblk>")
         }
         // A layer come and gone within one skipped frame, its fade and wait between.
         4 => {
-            tag(&format!("<layer id='f' src='f{page}' opacity='0'>"));
-            tag("<layer id='f' opacity='100' time='300ms'>");
-            tag("<layerwait>");
-            tag("<layerclear id='f'>");
+            script.tag(&format!("<layer id='f' src='f{page}' opacity='0'>"));
+            script.tag("<layer id='f' opacity='100' time='300ms'>");
+            script.tag("<layerwait>").tag("<layerclear id='f'>")
         }
-        5 => tag("<layercamera zoom='2' time='0'>"),
-        6 => tag("<layercamera zoom='1' time='0'>"),
-        _ => {}
-    }
-    match page % 8 {
-        2 | 4 => {
-            let set = text(data, filter(page % 8 == 2));
-            call(code, SEND_MESSAGE, &[0, 190, 0, set]);
-        }
-        5 | 7 => {
-            let set = text(data, filter(page % 8 == 5));
-            call(code, SEND_MESSAGE, &[0, 191, 0, set]);
-        }
-        _ => {}
+        5 => script.tag("<layercamera zoom='2' time='0'>"),
+        6 => script.tag("<layercamera zoom='1' time='0'>"),
+        _ => script,
+    };
+    let filter = match page % 8 {
+        2 => Some((190, "inv 100")),
+        4 => Some((190, "")),
+        5 => Some((191, "inv 100")),
+        7 => Some((191, "")),
+        _ => None,
+    };
+    if let Some((message, filter)) = filter {
+        let filter = script.string(filter);
+        script.send(message, 0, filter);
     }
     if page == 13 {
-        let movie = text(data, "m1");
-        call(code, SEND_MESSAGE, &[0, 240, 0, movie]);
+        script.film("m1");
     }
 }
 
 /// [`PAGES`] pages behind [`tags`], and [`mix`] when `mixed`, then a choice.
 fn script(mixed: bool) -> Exec {
-    paged(PAGES, |page, code, data, labels| {
+    paged(PAGES, |page, script| {
         if mixed {
-            if page > 0 && page.is_multiple_of(8) {
-                labels.push(Label {
-                    name: format!("part{}", page / 8),
-                    offset: u32::try_from(code.len()).unwrap(),
-                });
-            }
-            mix(page, code, data);
+            mix(page, script);
         }
         for tag in tags(page) {
-            let tag = text(data, &tag);
-            call(code, TAG, &[tag]);
+            script.tag(&tag);
         }
     })
 }
 
 /// `pages` pages, each behind what `before` puts there, then a choice.
-fn paged(pages: u32, before: impl Fn(u32, &mut Vec<u8>, &mut Vec<u8>, &mut Vec<Label>)) -> Exec {
-    let mut data: Vec<u8> = "main\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut code = Vec::new();
-    call(&mut code, SEND_MESSAGE, &[0, 250, 0, vm::DATA_BASE]);
-    let mut labels = vec![Label {
-        name: "main".into(),
-        offset: 0,
-    }];
+fn paged(pages: u32, before: impl Fn(u32, &mut Script)) -> Exec {
+    let mut script = Script::new();
     for page in 0..pages {
-        before(page, &mut code, &mut data, &mut labels);
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, page]);
-        call(&mut code, SEND_MESSAGE, &[0, 223]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
-        if page + 1 < pages {
-            call(&mut code, SEND_MESSAGE, &[0, 222]);
-        }
+        before(page, &mut script);
+        script.page(page);
     }
-    call(&mut code, SEND_MESSAGE, &[0, 115]);
-    call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED]);
-    call(&mut code, SEND_MESSAGE, &[0, 117]);
-    call(&mut code, GET_RESULT, &[]);
-    code.push(0x05);
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-            function("tag", TAG),
-            function("System_GetResult", GET_RESULT),
-        ],
-        labels,
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    script.choice(&[("a", true)]).build()
 }
 
 fn boot<'a>(exec: &'a Exec, store: &mut saves::slot::Memory) -> Engine<'a> {
@@ -489,7 +415,7 @@ fn whole_pages(exec: &Exec) -> Vec<Drawn> {
 fn fly(exec: &Exec, read: u32, held: usize, delay: usize) -> Vec<(Option<u32>, Drawn)> {
     let mut store = saves::slot::Memory::default();
     let system = saves::system::System {
-        read: ["main", "part1", "part2"]
+        read: [test_script::STORY, "part1", "part2"]
             .map(|label| (label.to_owned(), read))
             .to_vec(),
         ..Default::default()
@@ -534,16 +460,23 @@ fn a_high_skip_runs_as_fast_with_slow_pictures_and_stops_on_a_whole_page() {
     assert!(whole.unwrap() <= stops + 14, "{whole:?} after {stops}");
 }
 
+/// Whether `shows` is one of `pages`, or its pictures alone once `_ms_clear` took its text before the choice.
+fn whole(pages: &[Drawn], shows: &Drawn) -> bool {
+    let same = |page: &Drawn| page.0 == shows.0 && (shows.1.is_empty() || page.1 == shows.1);
+    pages.iter().any(same)
+}
+
 #[test]
 fn a_high_skip_let_go_shows_the_page_it_stands_on_whole() {
     let exec = exec();
     let pages = whole_pages(&exec);
     let slow = fly(&exec, PAGES, 2, 6);
     for (frame, (_, shows)) in slow.iter().enumerate().skip(30) {
-        assert!(pages.contains(shows), "frame {frame} shows {shows:?}");
+        assert!(whole(&pages, shows), "frame {frame} shows {shows:?}");
     }
     let (page, shows) = slow.last().unwrap();
-    assert_eq!(*shows, pages[page.unwrap() as usize]);
+    let page = page.unwrap_or(PAGES - 1);
+    assert_eq!(shows.0, pages[page as usize].0);
 }
 
 #[test]
@@ -552,9 +485,9 @@ fn a_high_skip_reaches_a_choice_with_its_page_whole() {
     let pages = whole_pages(&exec);
     let slow = fly(&exec, PAGES, 50, 6);
     for (frame, (_, shows)) in slow.iter().enumerate().skip(30) {
-        assert!(pages.contains(shows), "frame {frame} shows {shows:?}");
+        assert!(whole(&pages, shows), "frame {frame} shows {shows:?}");
     }
-    assert_eq!(slow.last().unwrap().1, pages[PAGES as usize - 1]);
+    assert_eq!(slow.last().unwrap().1.0, pages[PAGES as usize - 1].0);
 }
 
 /// The movie before page 13 shows alone once it is in, and no frame shows a page's new text over the pictures of another.
@@ -569,12 +502,12 @@ fn a_high_skip_draws_nothing_half_around_filters_and_a_movie() {
         let movie = shows.0.contains(&MOVIE);
         movies += usize::from(movie);
         assert!(
-            movie || pages.contains(shows),
+            movie || whole(&pages, shows),
             "frame {frame} shows {shows:?}"
         );
     }
     assert!(movies > 0, "the movie shows");
-    assert_eq!(slow.last().unwrap().1, pages[PAGES as usize - 1]);
+    assert_eq!(slow.last().unwrap().1.0, pages[PAGES as usize - 1].0);
 }
 
 /// A picture change on every page, loads of 6 frames: pages show whole one after another as their loads end, and the
@@ -592,7 +525,7 @@ fn a_high_skip_whose_frames_end_between_two_pictures_shows_whole_pages() {
 
 fn shows_whole_pages(between: &str) {
     const HELD: usize = 60;
-    let exec = paged(600, |page, code, data, _| {
+    let exec = paged(600, |page, script| {
         for tag in [
             format!("<cg src='p{page}' time='0'>"),
             between.to_owned(),
@@ -601,8 +534,7 @@ fn shows_whole_pages(between: &str) {
         .iter()
         .filter(|tag| !tag.is_empty())
         {
-            let tag = text(data, tag);
-            call(code, TAG, &[tag]);
+            script.tag(tag);
         }
     });
     let slow = fly(&exec, 600, HELD, 6);
@@ -650,12 +582,8 @@ impl Sink for Fallbacks {
 /// A driver reads a `fallback` as a mask no archive holds: one a skip passed without asking for it is not that.
 #[test]
 fn a_mask_a_skip_passes_is_no_fallback() {
-    let exec = paged(PAGES, |page, code, data, _| {
-        let tag = text(
-            data,
-            &format!("<cg src='p{page}' mask='m{page}' time='300'>"),
-        );
-        call(code, TAG, &[tag]);
+    let exec = paged(PAGES, |page, script| {
+        script.tag(&format!("<cg src='p{page}' mask='m{page}' time='300'>"));
     });
     let mut store = saves::slot::Memory::default();
     let mut engine = boot(&exec, &mut store);
@@ -684,9 +612,8 @@ fn a_mask_a_skip_passes_is_no_fallback() {
 /// its next picture in an empty dress ([`Slow`] refuses one).
 #[test]
 fn an_undressed_character_is_not_looked_ahead_for() {
-    let exec = paged(PAGES, |page, code, data, _| {
-        let tag = text(data, &format!("<char na='a' ex='{page}' pl='l' tm='0'>"));
-        call(code, TAG, &[tag]);
+    let exec = paged(PAGES, |page, script| {
+        script.tag(&format!("<char na='a' ex='{page}' pl='l' tm='0'>"));
     });
     let mut engine = boot(&exec, &mut saves::slot::Memory::default());
     let mut pictures = Slow::new(0);

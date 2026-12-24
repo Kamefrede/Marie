@@ -7,19 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use engine::title_screen::{Sweep, TitleScreen};
 use engine::{Audio, Camera, Engine, Input, MaskError, Pictures, SystemSe};
-use format::exec::{Exec, Function, Label, Variable};
+use format::exec::Exec;
 use gfx::{Blend, TextureId};
 use natives::Curve;
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
-
-const OPEN_DIALOG: u8 = 0;
-const SEND_MESSAGE: u8 = 1;
-const GET_RESULT: u8 = 2;
-const TAG: u8 = 3;
 
 const STORY_CG: &str = "<cg src='p' time='0'>";
 const STORY_CHARA: &str = "<char na='a' dr='d' ex='e' pl='c' tm='0'>";
@@ -254,7 +250,7 @@ impl Pictures for Title {
     }
 
     fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
-        if path == "screen/messageframe/normal.svg" {
+        if path.starts_with("screen/messageframe/") {
             return Ok(Some(NORMAL_FRAME.to_owned()));
         }
         if path == engine::yes_no::SVG || path == engine::yes_no::NOTICE_SVG {
@@ -342,20 +338,6 @@ impl Sink for Sweeps {
     }
 }
 
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-fn jump_if_set(code: &mut Vec<u8>, target: u32) {
-    code.push(0x01);
-    code.extend(target.to_le_bytes());
-}
-
 /// A story label past `r_0`: message 9.
 const LATER: &str = "re_later";
 
@@ -365,130 +347,39 @@ fn exec() -> Exec {
 
 const MESSAGE: &str = "xxxx";
 
-/// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. `maliescenario`'s `r_0`
+/// `main` as `data4`'s: message 157, then the title dialog unless `System_GetResult` is set. The story
 /// tests `f`: 0 runs the prologue (message 7, `g_pro` set, `MALIE_END`), else the story (message 8). With `movie`,
-/// `maliescenario` first plays a message 240 movie. With `overrides`, the prologue sets both picture filters (messages
-/// 190 and 191) and types at once (message 104), the story shows a `<cg>` and a character before its message, and
-/// every message is [`MESSAGE`], revealed by `_ms_out` (message 223).
+/// a film comes first. With `overrides`, the prologue sets both picture filters (messages 190 and 191) and types at once
+/// (message 104), the story shows a `<cg>` and a character before its message, and every message is [`MESSAGE`].
 fn scenario(movie: bool, overrides: bool) -> Exec {
-    let mut data = Vec::new();
-    let mut string = |text: &str| {
-        let at = u32::try_from(data.len()).unwrap();
-        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        at
-    };
-    // The movie's name is the data's first string.
-    string(MOVIE);
-    let filter = string("inv 100") + vm::DATA_BASE;
-    let tags = [STORY_CG, STORY_CHARA].map(|tag| u16::try_from(string(tag)).unwrap());
-    let mut code = Vec::new();
-    call(&mut code, SEND_MESSAGE, &[0, 157, 0, 0]);
-    code.extend([0x04, GET_RESULT, 0]);
-    jump_if_set(&mut code, 0);
-    call(&mut code, OPEN_DIALOG, &[441]);
-    code.push(0x05);
-    let scenario = u32::try_from(code.len()).unwrap();
+    let mut script = Script::behind(|main| {
+        let title = main.here();
+        main.send(157, 0, 0);
+        let opens = main.result().unless();
+        main.back_to(title).land(opens).dialog(441).stop();
+    });
+    script.variable("f", 0, F).variable("g_pro", 3, G_PRO);
+    script.variable("g_ex", 3, G_EX);
+    script.variable("s_scene", 3, S_SCENE);
+    script.label(test_script::STORY);
     if movie {
-        // The movie's name is the data's first string, pushed as the last argument.
-        code.extend([0x0A, 0, 0]);
-        for arg in [0_u32, 240, 0] {
-            code.push(0x0D);
-            code.extend(arg.to_le_bytes());
-        }
-        code.extend([0x04, SEND_MESSAGE, 4, 0x0E]);
+        script.film(MOVIE);
     }
-    code.push(0x0D);
-    code.extend(F.to_le_bytes());
-    code.push(0x06);
-    let branch = code.len();
-    jump_if_set(&mut code, 0);
-    code.extend([0x11, 1, 0x0D]);
-    code.extend(G_PRO.to_le_bytes());
-    code.extend([0x07, 0x0E]);
+    let story = script.load(F).when();
+    script.set(G_PRO, 1);
     if overrides {
-        call(&mut code, SEND_MESSAGE, &[0, 190, 0, filter]);
-        call(&mut code, SEND_MESSAGE, &[0, 191, 0, filter]);
-        call(&mut code, SEND_MESSAGE, &[0, 104, 1, 0]);
-    }
-    show_message(&mut code, 7, overrides);
-    call(&mut code, SEND_MESSAGE, &[0, 1000, 0, 0]);
-    code.push(0x05);
-    let story = u32::try_from(code.len()).unwrap();
-    code[branch + 1..branch + 5].copy_from_slice(&story.to_le_bytes());
-    if overrides {
-        for [low, high] in tags.map(u16::to_le_bytes) {
-            code.extend([0x0A, low, high, 0x04, TAG, 1, 0x0E]);
+        let filter = script.string("inv 100");
+        script.send(190, 0, filter).send(191, 0, filter);
+        script.send(104, 1, 0);
+        for _ in 0..10 {
+            script.text(MESSAGE);
         }
     }
-    show_message(&mut code, 8, overrides);
-    code.push(0x05);
-    let later = u32::try_from(code.len()).unwrap();
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 9]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
-    code.push(0x05);
-    let variable = |name: &str, class: u32, address: u32| Variable {
-        name: name.into(),
-        class,
-        address,
-        size: 4,
-        convention: 0,
-    };
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        variables: vec![
-            variable("f", 0, F),
-            variable("g_pro", 3, G_PRO),
-            variable("g_ex", 3, G_EX),
-            variable("s_scene", 3, S_SCENE),
-        ],
-        memory_size: 16,
-        functions: vec![
-            function("MalieSystem_OpenDialog", OPEN_DIALOG),
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-            function("System_GetResult", GET_RESULT),
-            function("tag", TAG),
-        ],
-        labels: vec![
-            Label {
-                name: "main".into(),
-                offset: 0,
-            },
-            Label {
-                name: "maliescenario".into(),
-                offset: scenario,
-            },
-            Label {
-                name: LATER.into(),
-                offset: later,
-            },
-        ],
-        data,
-        code,
-        message_index: vec![0..message().len().try_into().unwrap(); usize::from(overrides) * 10],
-        messages: message(),
+    script.page(7).scenario_end().land(story);
+    if overrides {
+        script.tag(STORY_CG).tag(STORY_CHARA);
     }
-}
-
-/// [`MESSAGE`] as the messages' UTF-16 with its end.
-fn message() -> Vec<u8> {
-    MESSAGE
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect()
-}
-
-/// Message `id` joins the page, shown by `_ms_out` (message 223) when `reveal`, then a key wait.
-fn show_message(code: &mut Vec<u8>, id: u32, reveal: bool) {
-    call(code, SEND_MESSAGE, &[0, 224, 0, id]);
-    if reveal {
-        call(code, SEND_MESSAGE, &[0, 223]);
-    }
-    call(code, SEND_MESSAGE, &[0, 221]);
+    script.page(8).stop().label(LATER).page(9).build()
 }
 
 fn logo_opacity(engine: &Engine<'_>) -> Option<f32> {
@@ -1322,7 +1213,7 @@ fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&ROUTE_CLEARED).unwrap();
-    engine.run.gallery.scenes = ["s0", "maliescenario"]
+    engine.run.gallery.scenes = ["s0", test_script::STORY]
         .map(|label| engine::extra::Scene {
             label: label.to_owned(),
             picture: "p_a".to_owned(),
@@ -1330,7 +1221,7 @@ fn a_scene_replays_its_label_and_its_end_returns_to_the_scene_tab() {
         .to_vec();
     let mut store = saves::slot::Memory::default();
     let system = saves::system::System {
-        read: vec![("maliescenario".to_owned(), 0)],
+        read: vec![(test_script::STORY.to_owned(), 0)],
         ..saves::system::System::default()
     };
     saves::system::store(&mut store, &system).unwrap();
@@ -1430,7 +1321,7 @@ fn the_menus_title_inside_a_replay_and_yes_return_to_the_scene_tab() {
     let exec = exec();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.load_global(&ROUTE_CLEARED).unwrap();
-    engine.run.gallery.scenes = ["s0", "maliescenario"]
+    engine.run.gallery.scenes = ["s0", test_script::STORY]
         .map(|label| engine::extra::Scene {
             label: label.to_owned(),
             picture: "p_a".to_owned(),
@@ -1438,7 +1329,7 @@ fn the_menus_title_inside_a_replay_and_yes_return_to_the_scene_tab() {
         .to_vec();
     let mut store = saves::slot::Memory::default();
     let system = saves::system::System {
-        read: vec![("maliescenario".to_owned(), 0)],
+        read: vec![(test_script::STORY.to_owned(), 0)],
         ..saves::system::System::default()
     };
     saves::system::store(&mut store, &system).unwrap();
@@ -3088,7 +2979,6 @@ fn route_exec() -> Exec {
         variable.address = address;
         exec.variables.push(variable);
     }
-    exec.memory_size = 24;
     exec
 }
 

@@ -3,10 +3,11 @@
 
 use engine::backlog::{CAP, Entry};
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use saves::slot::{Kind, Memory, Slot, THUMB_HEIGHT, THUMB_WIDTH, Thumbnail};
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
 
 struct NoPictures;
@@ -102,55 +103,14 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-fn send(code: &mut Vec<u8>, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-fn utf16(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
-}
-
-/// `main`: `pages` times: speaker `A`, voice `v`, message 0 (two letters, a click pause between) joins the page, two
-/// segments each shown by `_ms_out` and a key wait, then `_ms_clear`. Then the end.
+/// `pages` times: speaker `A`, voice `v`, message 0 (two letters, a click pause between) as a page of two segments.
 fn exec(pages: usize) -> Exec {
-    let mut data = utf16("A\0");
-    let voice = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
-    data.extend(utf16("v\0"));
-    let mut code = Vec::new();
+    let mut script = Script::new();
+    script.text("x\u{7}\u{6}y");
     for _ in 0..pages {
-        send(&mut code, &[0, 172, 0, vm::DATA_BASE]);
-        send(&mut code, &[0, 142, 0, voice]);
-        send(&mut code, &[0, 224, 0, 0]);
-        for _ in 0..2 {
-            send(&mut code, &[0, 223]);
-            send(&mut code, &[0, 221]);
-        }
-        send(&mut code, &[0, 222]);
+        script.speaker("A").voice("v").segments(0, 2);
     }
-    code.push(0x05);
-    let message: [u8; 10] = [0x78, 0, 0x07, 0, 0x06, 0, 0x79, 0, 0, 0];
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: std::iter::once(0..10).collect(),
-        messages: message.to_vec(),
-    }
+    script.build()
 }
 
 fn entries(engine: &Engine) -> Vec<Entry> {

@@ -4,9 +4,10 @@
 //! (saves-6). Its `<a:audio>` plays on the first frame whose clock passes its `begin` (`0x633121`).
 
 use engine::{Audio, Engine, Found, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
@@ -104,18 +105,6 @@ impl Sink for Log {
     }
 }
 
-const TAG: u8 = 0;
-const SEND_MESSAGE: u8 = 1;
-
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
 /// `main`: the story layer `anim?id=7`, then message 0 revealed by `_ms_out` and a key wait, then the end; with
 /// `layer_last`, the layer comes after the key wait.
 fn exec(layer_last: bool) -> Exec {
@@ -123,44 +112,12 @@ fn exec(layer_last: bool) -> Exec {
 }
 
 fn exec_tag(tag: &str, layer_last: bool) -> Exec {
-    let messages: Vec<u8> = "xx\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let data: Vec<u8> = tag
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let layer = [0x0A, 0, 0, 0x04, TAG, 1, 0x0E];
-    let mut code = Vec::new();
-    if !layer_last {
-        code.extend(layer);
-    }
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 0]);
-    call(&mut code, SEND_MESSAGE, &[0, 223]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
+    let mut script = Script::new();
+    script.text("xx");
     if layer_last {
-        code.extend(layer);
-    }
-    code.push(0x05);
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            function("tag", TAG),
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: std::iter::once(0..u32::try_from(messages.len()).unwrap()).collect(),
-        messages,
+        script.page(0).tag(tag).build()
+    } else {
+        script.tag(tag).page(0).build()
     }
 }
 
@@ -327,27 +284,12 @@ fn the_lookahead_requests_a_story_svg_layers_pictures_before_the_layer_shows() {
     );
 }
 
-/// `main`: the story layer `anim?id=7`, `<layerwait>`, then `<layerclear>`.
+/// The story layer `anim?id=7`, `<layerwait>`, then `<layerclear>`.
 fn exec_layerwait() -> Exec {
-    let tags = [
-        "<layer id='1' src='anim?id=7'>",
-        "<layerwait>",
-        "<layerclear>",
-    ];
-    let mut data = Vec::new();
-    let mut code = Vec::new();
-    for tag in tags {
-        let at = u32::try_from(data.len()).unwrap();
-        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.push(0x0A);
-        code.extend(&at.to_le_bytes()[..2]);
-        code.extend([0x04, TAG, 1, 0x0E]);
-    }
-    code.push(0x05);
-    let mut exec = exec(false);
-    exec.data = data;
-    exec.code = code;
-    exec
+    let layer = "<layer id='1' src='anim?id=7'>";
+    Script::new()
+        .tags(&[layer, "<layerwait>", "<layerclear>"])
+        .build()
 }
 
 /// The PC's `<layerwait>` held `r_1_1_j`'s group until its last fade ended (pictures-6: 838 ms): a story SVG's
@@ -374,12 +316,7 @@ fn layerwait_holds_the_script_until_a_story_svg_s_animations_end() {
 /// all 253 draws over the 20 s after `loadgame` (leftovers-7).
 #[test]
 fn a_story_svg_cg_stands_at_its_saved_cell_after_a_load() {
-    let mut exec = exec(false);
-    exec.data = "<cg src='slow?id=7' ms='0' msg-hide='false'>"
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
+    let exec = exec_tag("<cg src='slow?id=7' ms='0' msg-hide='false'>", false);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut log = Log::default();
     let save = loop {

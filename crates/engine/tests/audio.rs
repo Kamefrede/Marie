@@ -3,10 +3,11 @@
 //! PC starts voices only from message 142 (`0x64d6d0`).
 
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use natives::Command;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
 
 struct NoPictures;
@@ -50,55 +51,14 @@ fn exec() -> Exec {
 
 /// [`exec`] with `first` and `second` in place of its `<se>` and `<sound>`.
 fn exec_with(first: &str, second: &str) -> Exec {
-    let mut data = Vec::new();
-    let mut string = |text: &str| {
-        let offset = u8::try_from(data.len()).unwrap();
-        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        offset
-    };
-    let se = string(first);
-    let sound = string(second);
-    let voice = string("v1");
-    let message: Vec<u8> = [0x07, 0x08]
-        .into_iter()
-        .chain("v1".encode_utf16())
-        .chain([0])
-        .chain("Hi".encode_utf16())
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let message_len = u32::try_from(message.len()).unwrap();
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            Function {
-                name: "tag".into(),
-                id: 0,
-                offset: 0,
-            },
-            Function {
-                name: "FrameLayer_SendMessage".into(),
-                id: 1,
-                offset: 0,
-            },
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        // The stack's last push is a native's first argument.
-        code: vec![
-            0x09, se, 0x04, 0, 1, 0x0E, //
-            0x09, sound, 0x04, 0, 1, 0x0E, //
-            0x09, voice, 0x0F, 0x11, 142, 0x0F, 0x04, 1, 4, 0x0E, //
-            0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E, //
-            0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, //
-            0x05,
-        ],
-        message_index: std::iter::once(0..message_len).collect(),
-        messages: message,
-    }
+    sounds_then_page(first, second).build()
+}
+
+fn sounds_then_page(first: &str, second: &str) -> Script {
+    let mut script = Script::new();
+    script.text("\u{7}\u{8}v1\0Hi").tag(first).tag(second);
+    script.voice("v1").page(0);
+    script
 }
 
 /// The soak's run-0048 (`r_ver`): `<sound src='3'>` is the PC's `03.ogg`, and was silence here.
@@ -163,37 +123,10 @@ fn sound_tags_and_message_142_become_audio_commands_in_script_order() {
 /// starts track 123, then the end.
 #[test]
 fn messages_140_and_141_start_and_fade_out_music_tracks() {
-    let message = |code: u8, first: u8, second: u32| {
-        let mut bytes = vec![0x0D];
-        bytes.extend(second.to_le_bytes());
-        bytes.extend([0x11, first, 0x11, code, 0x0F, 0x04, 0, 4, 0x0E]);
-        bytes
-    };
-    let mut code: Vec<u8> = [
-        message(140, 7, 0),
-        message(140, 7, 0),
-        message(141, 0, 3000),
-        message(140, 123, 0),
-    ]
-    .concat();
-    code.push(0x05);
-    let exec = Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: Vec::new(),
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    };
+    let mut script = Script::new();
+    script.send(140, 7, 0).send(140, 7, 0);
+    script.send(141, 0, 3000).send(140, 123, 0);
+    let exec = script.build();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
 
     engine
@@ -323,15 +256,9 @@ fn a_load_restarts_the_music_at_full_volume_rising_over_a_second() {
 /// the 0 the fade-out left.
 #[test]
 fn a_track_after_a_fade_out_plays_at_full_play_volume() {
-    let exec = exec_with("<sound src='b1'>", "");
-    let mut code = Vec::new();
-    for (message, first, second) in [(140_u8, 7_u8, 0_u32), (141, 0, 3_000)] {
-        code.push(0x0D);
-        code.extend(second.to_le_bytes());
-        code.extend([0x11, first, 0x11, message, 0x0F, 0x04, 1, 4, 0x0E]);
-    }
-    code.extend([0x09, 0, 0x04, 0, 1, 0x0E, 0x05]);
-    let exec = Exec { code, ..exec };
+    let mut script = Script::new();
+    script.send(140, 7, 0).send(141, 0, 3_000);
+    let exec = script.tag("<sound src='b1'>").build();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine
         .step(&mut Sounds::default(), &mut NoPictures)
@@ -470,15 +397,9 @@ fn play_music(feeder: &mut audio::Feeder, commands: &[Audio], frames: usize) {
 /// silence over 1,000 ms (`0x6268f0(0x3e8)`).
 #[test]
 fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() {
-    let exec = exec_with("", "");
-    let mut code = Vec::new();
-    for (message, first, second) in [(140_u8, 7_u8, 0_u32), (141, 0, 3_000), (140, 9, 0)] {
-        code.push(0x0D);
-        code.extend(second.to_le_bytes());
-        code.extend([0x11, first, 0x11, message, 0x0F, 0x04, 1, 4, 0x0E]);
-    }
-    code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
-    let exec = Exec { code, ..exec };
+    let mut script = Script::new();
+    script.send(140, 7, 0).send(141, 0, 3_000).send(140, 9, 0);
+    let exec = script.page(0).build();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let save = loop {
         engine
@@ -554,16 +475,11 @@ fn a_track_started_during_a_fade_out_overlaps_the_old_ones_fade_until_its_end() 
 /// 1,000 ms (`0x627070`) while the effect playing fades over the pre-load's 1,000 ms (leftovers-32 r1).
 #[test]
 fn messages_182_and_143_and_se_loop_play_a_looping_effect_a_load_restarts() {
-    let exec = exec_with("<se src='s1' loop='true'>", "");
-    let mut code = Vec::new();
-    for (message, first) in [(182_u8, 1_u8), (143, 7), (143, 150), (182, 0), (143, 9)] {
-        code.push(0x0D);
-        code.extend(0_u32.to_le_bytes());
-        code.extend([0x11, first, 0x11, message, 0x0F, 0x04, 1, 4, 0x0E]);
+    let mut script = Script::new();
+    for (message, first) in [(182, 1), (143, 7), (143, 150), (182, 0), (143, 9)] {
+        script.send(message, first, 0);
     }
-    code.extend([0x09, 0, 0x04, 0, 1, 0x0E]);
-    code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
-    let exec = Exec { code, ..exec };
+    let exec = script.tag("<se src='s1' loop='true'>").page(0).build();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let save = loop {
         engine
@@ -645,17 +561,8 @@ fn a_load_with_no_looping_effect_fades_the_effect_channel_over_the_pre_load() {
 /// after `loadgame` (leftovers-35 r1): the script's own track replaces the saved one and is not replaced by it.
 #[test]
 fn a_skip_held_over_a_load_plays_the_scripts_track_after_the_saved_one() {
-    let mut exec = exec_with("<se src='s1'>", "<sound src='b1'>");
-    let after_the_wait = u8::try_from(exec.data.len()).unwrap();
-    exec.data.extend(
-        "<sound src='b2'>"
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes),
-    );
-    assert_eq!(exec.code.pop(), Some(0x05));
-    exec.code
-        .extend([0x09, after_the_wait, 0x04, 0, 1, 0x0E, 0x05]);
+    let mut script = sounds_then_page("<se src='s1'>", "<sound src='b1'>");
+    let exec = script.tag("<sound src='b2'>").build();
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let save = loop {
         engine
@@ -756,7 +663,7 @@ fn a_click_that_ends_a_key_wait_fades_the_voice_out_over_300_ms() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;
     let mut sounds = Sounds::default();
-    for _ in 0..10 {
+    for _ in 0..30 {
         engine.step(&mut sounds, &mut NoPictures).unwrap();
     }
     assert_eq!(

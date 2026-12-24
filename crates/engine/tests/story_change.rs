@@ -2,9 +2,10 @@
 //! slot, as a character's change does (script-fixes-24, `0x51e2xx` to `0x51ed88`).
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{CaptureSlot, Source, Target, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
@@ -89,35 +90,9 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `main` running `tags`, then the end.
+/// `tags`, then the end.
 fn exec(tags: &[&str]) -> Exec {
-    let mut data = Vec::new();
-    let mut code = Vec::new();
-    for tag in tags {
-        let offset = u16::try_from(data.len()).unwrap();
-        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.push(0x0A);
-        code.extend(offset.to_le_bytes());
-        code.extend([0x04, 0, 1, 0x0E]);
-    }
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "tag".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    Script::new().tags(tags).build()
 }
 
 /// The display pass's textures with their left edge and alpha.

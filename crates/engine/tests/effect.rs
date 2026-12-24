@@ -4,9 +4,10 @@
 mod common;
 
 use engine::{Engine, Found, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{Blend, CaptureSlot, DrawList, Quad, Source, Target, TextureId};
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
 
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
@@ -40,65 +41,18 @@ struct Messages(usize);
 
 impl Sink for Messages {
     fn event(&mut self, event: &Event<'_>) {
-        if matches!(
-            event,
-            Event::Native {
-                name: "FrameLayer_SendMessage",
-                ..
-            }
-        ) {
+        if matches!(event, Event::Msg { .. }) {
             self.0 += 1;
         }
     }
 }
 
-const TAG: u8 = 0;
-const SEND_MESSAGE: u8 = 1;
-
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main`: `<ef src='effect2'>`, then message 0 revealed by `_ms_out` and a key wait, then the end.
+/// `<ef src='effect2'>`, then message 0's page.
 fn exec() -> Exec {
-    let messages: Vec<u8> = "xx\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let data: Vec<u8> = "<ef src='effect2'>"
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let mut code = vec![0x0A, 0, 0, 0x04, TAG, 1, 0x0E];
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 0]);
-    call(&mut code, SEND_MESSAGE, &[0, 223]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
-    code.push(0x05);
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            function("tag", TAG),
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: std::iter::once(0..u32::try_from(messages.len()).unwrap()).collect(),
-        messages,
-    }
+    Script::new().text("xx").tag(EFFECT).page(0).build()
 }
+
+const EFFECT: &str = "<ef src='effect2'>";
 
 const SLOT: Source = Source::Capture(CaptureSlot(1));
 
@@ -255,9 +209,8 @@ fn an_effects_first_pass_draws_two_passes_past_its_end() {
 /// the effect.
 #[test]
 fn a_load_mid_effect_starts_as_in_a_fresh_engine() {
-    let mut exec = exec();
-    let page = exec.code[7..exec.code.len() - 1].to_vec();
-    exec.code.splice(0..0, page);
+    let mut script = Script::new();
+    let exec = script.text("xx").page(0).tag(EFFECT).page(0).build();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let save = loop {
         if let Ok(save) = engine.save() {

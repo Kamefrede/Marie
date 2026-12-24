@@ -3,10 +3,11 @@
 
 use engine::config_screen::Switch;
 use engine::{Engine, Input, MaskError, Mode, Pictures};
-use format::exec::{Exec, Function, Label, Variable};
+use format::exec::Exec;
 use format::splice::ALL_AGES;
 use gfx::TextureId;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
 
 struct None_;
@@ -43,28 +44,10 @@ const AFTER: [u32; 2] = [10_300, 10_301];
 const MESSAGES: u32 = 11_000;
 const ALL_AGES_PAGES: [u32; 2] = [MESSAGES - 2, MESSAGES - 1];
 
-fn say(code: &mut Vec<u8>, messages: &[u32]) {
-    let mut call = |args: &[u32]| {
-        for arg in args.iter().rev() {
-            code.push(0x0D);
-            code.extend(arg.to_le_bytes());
-        }
-        code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
-    };
+fn say(script: &mut Script, messages: &[u32]) {
     for &message in messages {
-        call(&[0, 224, 0, message]);
-        call(&[0, 221]);
+        script.page(message);
     }
-}
-
-fn jump(code: &mut Vec<u8>, opcode: u8) -> usize {
-    code.push(opcode);
-    code.extend([0; 4]);
-    code.len() - 4
-}
-
-fn land(code: &mut [u8], operand: usize, at: usize) {
-    code[operand..operand + 4].copy_from_slice(&u32::try_from(at).unwrap().to_le_bytes());
 }
 
 fn exec() -> Exec {
@@ -73,56 +56,24 @@ fn exec() -> Exec {
 
 /// [`exec`], whose label starts at the cut itself when `at_cut`.
 fn exec_labelled(at_cut: bool) -> Exec {
-    let mut code = Vec::new();
-    say(&mut code, &[BEFORE]);
-    let cut = if at_cut { code.len() } else { 0 };
+    let mut script = Script::new();
+    script.variable(ALL_AGES, 3, 0);
+    if !at_cut {
+        script.label(LABEL);
+    }
+    script.page(BEFORE);
     if at_cut {
-        // `MALIE_LABLE`, its name at `VM_DATA` 0.
-        for arg in [vm::DATA_BASE, 0, 250, 0] {
-            code.push(0x0D);
-            code.extend(arg.to_le_bytes());
-        }
-        code.extend([0x04, 0, 4, 0x0E]);
+        script.label(LABEL);
     }
-    // Pushes the switch's address, 0, and loads it.
-    code.extend([0x0D, 0, 0, 0, 0, 0x06]);
-    let to_copy = jump(&mut code, 0x01);
-    say(&mut code, &ADULT);
-    let after = code.len();
-    say(&mut code, &AFTER);
-    code.push(0x05);
-    let copy = code.len();
-    land(&mut code, to_copy, copy);
-    say(&mut code, &ALL_AGES_PAGES);
-    let back = jump(&mut code, 0x00);
-    land(&mut code, back, after);
-    let label = |name: &str, offset: usize| Label {
-        name: name.to_owned(),
-        offset: u32::try_from(offset).unwrap(),
-    };
-    Exec {
-        variables: vec![Variable {
-            name: ALL_AGES.to_owned(),
-            class: 3,
-            address: 0,
-            size: 4,
-            convention: 1,
-        }],
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![label("main", 0), label(LABEL, cut), label(LABEL, copy)],
-        data: format!("{LABEL}\0")
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect(),
-        code,
-        message_index: vec![0..0; MESSAGES as usize],
-        messages: Vec::new(),
-    }
+    let to_copy = script.load(0).when();
+    say(&mut script, &ADULT);
+    let after = script.here();
+    say(&mut script, &AFTER);
+    script.stop().land(to_copy).silent_label(LABEL);
+    say(&mut script, &ALL_AGES_PAGES);
+    let mut exec = script.back_to(after).build();
+    exec.message_index = vec![0..0; MESSAGES as usize];
+    exec
 }
 
 fn steps(engine: &mut Engine<'_>, frames: usize) {
@@ -262,43 +213,25 @@ fn auto_asks_no_jump_at_a_cut_read_the_other_way_only() {
     }
 }
 
-/// A page waits inside a function the story calls, as the script's `_ms_page` does. Its read mark, and the label its
-/// slot is covered by, are the story's label and not the function's.
+/// The compiler's own labels (`$L...`) stand inside a story label, after a choice's arms: a page past one still counts
+/// under the story's, and the slot names it. Both pages wait in `_ms_page`, whose label is not the story's either.
 #[test]
-fn a_page_that_waits_in_a_function_counts_under_the_storys_label() {
-    let mut exec = exec();
-    let mut code = Vec::new();
-    let native = |code: &mut Vec<u8>, args: &[u32]| {
-        for arg in args.iter().rev() {
-            code.push(0x0D);
-            code.extend(arg.to_le_bytes());
-        }
-        code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
-    };
-    for message in ADULT {
-        native(&mut code, &[0, 224, 0, message]);
-        code.extend([0x2D, 1, 0, 0, 0, 0, 0x0E]);
-    }
-    code.push(0x05);
-    let helper = u32::try_from(code.len()).unwrap();
-    code.extend([0x31, 0, 0, 0, 0]);
-    native(&mut code, &[0, 221]);
-    code.extend([0x0D, 0, 0, 0, 0, 0x32]);
-    exec.code = code;
-    exec.functions.push(Function {
-        name: "_ms_page".into(),
-        id: 1,
-        offset: helper,
-    });
-    exec.labels[2] = Label {
-        name: "_ms_page".to_owned(),
-        offset: helper,
-    };
-
+fn a_page_past_a_compilers_label_counts_under_the_storys_label() {
+    let mut script = Script::new();
+    script.label(LABEL).choice(&[("a", true)]);
+    say(&mut script, &ADULT);
+    let exec = script.build();
     let mut store = saves::slot::Memory::default();
-    let mut engine = boot(&exec, &mut store, true, false);
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    engine.load_system(&mut store).unwrap();
+    steps(&mut engine, 5);
+    engine.answer(0, &mut Ignore).unwrap();
+    steps(&mut engine, 30);
+    assert_eq!(engine.page, [ADULT[0]]);
     engine.input(Input::Confirm, &mut Ignore).unwrap();
     steps(&mut engine, 3);
+    assert_eq!(engine.page, [ADULT[1]]);
     engine.store_system(&mut store).unwrap();
     let saves::system::Found::Read(system) = saves::system::load(&mut store).unwrap() else {
         panic!("no system file");
@@ -316,61 +249,18 @@ fn a_page_that_waits_in_a_function_counts_under_the_storys_label() {
     assert_eq!(exec.labels[head.label as usize].name, LABEL);
 }
 
-/// The compiler's own labels (`$L...`) stand inside a story label, after a choice's arms: a page past one still counts
-/// under the story's, and the slot names it.
-#[test]
-fn a_page_past_a_compilers_label_counts_under_the_storys_label() {
-    let mut exec = exec();
-    let mut code = Vec::new();
-    say(&mut code, &[BEFORE]);
-    let inside = u32::try_from(code.len()).unwrap();
-    say(&mut code, &ADULT);
-    code.push(0x05);
-    exec.code = code;
-    exec.labels[2] = Label {
-        name: "$L00000168".to_owned(),
-        offset: inside,
-    };
-
-    let mut store = saves::slot::Memory::default();
-    let mut engine = boot(&exec, &mut store, true, false);
-    for _ in 0..2 {
-        engine.input(Input::Confirm, &mut Ignore).unwrap();
-        steps(&mut engine, 3);
-    }
-    engine.store_system(&mut store).unwrap();
-    let saves::system::Found::Read(system) = saves::system::load(&mut store).unwrap() else {
-        panic!("no system file");
-    };
-    let marked: Vec<&str> = system.read.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(marked, [&format!("{LABEL}#shared"), LABEL]);
-}
-
 /// Builds before 2026-12-24 filed every page and pick under a function or a compiler's label. A load drops those and
 /// keeps the story's.
 #[test]
 fn marks_under_no_story_label_are_dropped_at_the_load() {
-    let mut exec = exec();
-    exec.functions.push(Function {
-        name: "_ms_page".into(),
-        id: 1,
-        offset: 0,
-    });
-    exec.labels.push(Label {
-        name: "_ms_page".to_owned(),
-        offset: 0,
-    });
-    exec.labels.push(Label {
-        name: "$L00000168".to_owned(),
-        offset: 0,
-    });
+    let exec = exec();
     let mark = |name: &str| (name.to_owned(), BEFORE);
     let kept = [
         mark(LABEL),
         mark(&format!("{LABEL}#shared")),
         mark(&format!("{LABEL}#all-ages")),
     ];
-    let lost = ["_ms_page", "_ms_page#shared", "$L00000168", "no_label"].map(mark);
+    let lost = ["_ms_page", "_ms_page#shared", "$L00000000", "no_label"].map(mark);
     let mut store = saves::slot::Memory::default();
     let system = saves::system::System {
         read: [kept.as_slice(), &lost].concat(),

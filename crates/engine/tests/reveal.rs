@@ -3,10 +3,11 @@
 //! it whole at once, as on the PC.
 
 use engine::{Engine, Input, MaskError, Mode, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
 use scene::text::{Align, Boxes, MESSAGE, Reveal};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The boxes text lays out in when no frame SVG was read: the `novel` message box.
@@ -33,54 +34,23 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-fn send(code: &mut Vec<u8>, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
 /// `main`: message 0 (4 glyphs, a click pause, 6 glyphs) joins the page; `_ms_out` and a key wait, twice; `_ms_clear`.
 fn exec() -> Exec {
     exec_with_pauses(1)
 }
 
-/// `main`: message 0 (4 glyphs, `pauses` click pauses, 6 glyphs) joins the page; `_ms_out` and a key wait, once per
-/// segment; `_ms_clear`.
+/// Message 0 (4 glyphs, `pauses` click pauses, 6 glyphs) as a page of a segment more than its pauses.
 fn exec_with_pauses(pauses: usize) -> Exec {
-    let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
-    for _ in 0..pauses {
-        text.extend([0x07, 0x06]);
-    }
-    text.extend("yyyyyy\0".encode_utf16());
-    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-    let mut code = Vec::new();
-    send(&mut code, &[0, 224, 0, 0]);
-    for _ in 0..=pauses {
-        send(&mut code, &[0, 223]);
-        send(&mut code, &[0, 221]);
-    }
-    send(&mut code, &[0, 222]);
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: Vec::new(),
-        code,
-        message_index: std::iter::once(0..u32::try_from(messages.len()).unwrap()).collect(),
-        messages,
-    }
+    let text = format!("xxxx{}yyyyyy", "\u{7}\u{6}".repeat(pauses));
+    Script::new().text(&text).segments(0, pauses + 1).build()
+}
+
+/// [`exec`] with `between` after its first segment's click pause.
+fn exec_between(between: impl FnOnce(&mut Script)) -> Exec {
+    let mut script = Script::new();
+    script.text("xxxx\u{7}\u{6}yyyyyy").message(0).out().pause();
+    between(&mut script);
+    script.out().turn().build()
 }
 
 /// Steps until the page clears; returns the frame that cleared it.
@@ -231,37 +201,17 @@ fn a_click_during_the_window_show_fade_shows_the_segment_whole_when_the_fade_end
     assert_eq!(engine.reveal(), whole, "the key wait holds");
 }
 
-/// `main`: message 0 (segments of 4, 6 and 6 glyphs) twice. Message 104 types the first segment at once and the next
+/// Message 0 (segments of 4, 6 and 6 glyphs) twice. Message 104 types the first segment at once and the next
 /// two at 20 ms per glyph; after `104(0)` the second page types at the player's speed. Message 105 sets the first
 /// page's font size to 15 and `105(0)` the second's back to the configured one.
 fn speed_exec() -> Exec {
-    let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
-    text.extend([0x07, 0x06]);
-    text.extend("yyyyyy".encode_utf16());
-    text.extend([0x07, 0x06]);
-    text.extend("zzzzzz\0".encode_utf16());
-    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-    let mut code = Vec::new();
-    for speed in [[1, 0], [0, 0]] {
-        send(&mut code, &[0, 104, speed[0], speed[1]]);
-        send(&mut code, &[0, 105, 15 * speed[0], 0]);
-        send(&mut code, &[0, 224, 0, 0]);
-        for segment in 0..3 {
-            if speed[0] == 1 && segment == 1 {
-                send(&mut code, &[0, 104, 1, 20]);
-            }
-            send(&mut code, &[0, 223]);
-            send(&mut code, &[0, 221]);
-        }
-        send(&mut code, &[0, 222]);
-    }
-    code.push(0x05);
-    Exec {
-        code,
-        message_index: std::iter::once(0..u32::try_from(messages.len()).unwrap()).collect(),
-        messages,
-        ..exec()
-    }
+    let mut script = Script::new();
+    script.text("xxxx\u{7}\u{6}yyyyyy\u{7}\u{6}zzzzzz");
+    script.send(104, 1, 0).send(105, 15, 0).message(0);
+    script.out().pause().send(104, 1, 20).out().pause();
+    script.out().turn();
+    script.send(104, 0, 0).send(105, 0, 0);
+    script.segments(0, 3).build()
 }
 
 /// Steps `engine` until its second page clears: per segment in order, the frames it showed partly typed.
@@ -354,18 +304,15 @@ fn message_105_sets_the_font_size_until_105_0_restores_the_configured_one() {
     assert_eq!(sizes, [15, scene::text::FONT_SIZE]);
 }
 
-/// `main`: message 0's first segment and its key wait, a 200 ms `MALIE_WAIT` (message 106), then its second segment.
+/// [`exec`] with a 200 ms `MALIE_WAIT` between its segments.
 fn waiting_exec() -> Exec {
-    let mut code = Vec::new();
-    send(&mut code, &[0, 224, 0, 0]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 106, 200]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 222]);
-    code.push(0x05);
-    Exec { code, ..exec() }
+    exec_waiting(200)
+}
+
+fn exec_waiting(ms: u32) -> Exec {
+    exec_between(|script| {
+        script.wait(ms);
+    })
 }
 
 /// The second segment's reveal on the frame it starts, after a click at the first segment's key wait and, when
@@ -457,22 +404,16 @@ fn a_hide_between_segments_hides_at_the_next_segment_and_its_reveal_runs_on() {
 /// The frame the second segment starts on when the script waits 3 s between the segments and the reader clicks once
 /// in that wait, the label read once before when `read`, under Config's `skip_mode`.
 fn second_segment_after_a_press_in_a_wait(read: bool, skip_mode: &str, press: Input) -> u64 {
-    let mut code = Vec::new();
-    send(&mut code, &[0, 224, 0, 0]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 106, 3000]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 222]);
-    code.push(0x05);
-    let exec = Exec { code, ..exec() };
+    let exec = exec_waiting(3000);
     let mut store = saves::slot::Memory::default();
     if read {
         let mut first = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
         first.run.mode = Mode::Play;
         first.load_system(&mut store).unwrap();
         for frame in 0..300 {
+            if first.read_mark().is_some() {
+                break;
+            }
             if frame % 10 == 0 {
                 first.input(Input::Confirm, &mut Ignore).unwrap();
             }
@@ -565,16 +506,7 @@ fn of_more_clicks_between_segments_only_one_is_held() {
 /// The frame the second segment starts on and its reveal then, when the script waits `wait_ms` between the segments
 /// and the reader clicks at the first segment's key wait and once more before the script runs on, under `SkipMode` all.
 fn second_segment_after_a_held_click_and_a_wait(wait_ms: u32) -> (u64, Reveal) {
-    let mut code = Vec::new();
-    send(&mut code, &[0, 224, 0, 0]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 106, wait_ms]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 222]);
-    code.push(0x05);
-    let exec = Exec { code, ..exec() };
+    let exec = exec_waiting(wait_ms);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;
     engine.set_config("SkipMode", "all".to_owned());
@@ -613,29 +545,9 @@ fn a_click_held_before_a_wait_leaves_the_wait_whole_and_shows_the_next_segment_w
 /// of `timeGetTime`, 1,008 ms unclicked) and the next page's first segment showed whole on its reveal's first frame.
 #[test]
 fn a_click_held_before_a_cg_leaves_the_cg_whole_and_shows_the_next_segment_whole() {
-    let mut data = Vec::new();
-    data.extend(
-        "<cg src='black' time='1000ms'>"
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes),
-    );
-    let mut code = Vec::new();
-    send(&mut code, &[0, 224, 0, 0]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    code.extend([0x09, 0, 0x04, 1, 1, 0x0E]);
-    send(&mut code, &[0, 223]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 222]);
-    code.push(0x05);
-    let mut exec = exec();
-    exec.functions.push(Function {
-        name: "tag".into(),
-        id: 1,
-        offset: 0,
+    let exec = exec_between(|script| {
+        script.tag("<cg src='black' time='1000ms'>");
     });
-    let exec = Exec { code, data, ..exec };
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     engine.run.mode = Mode::Play;
     engine.set_config("SkipMode", "all".to_owned());

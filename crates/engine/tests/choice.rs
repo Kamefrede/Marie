@@ -2,14 +2,11 @@
 //! takes the picked branch. A disabled option or a pick with no choice open is refused.
 
 use engine::{Audio, Engine, Input, MaskError, Pictures, SystemSe};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
-
-const SEND_MESSAGE: u8 = 1;
-const GET_RESULT: u8 = 2;
-const OPTION_ENABLED: u32 = 0x1_0000;
 
 struct None_;
 
@@ -91,79 +88,22 @@ impl Sink for Log {
     }
 }
 
-/// `FrameLayer_SendMessage(0, code, word)`: arguments are pushed last first.
-fn send(code: &mut Vec<u8>, message: u8, word: u32) {
-    code.push(0x0D);
-    code.extend(word.to_le_bytes());
-    code.extend([0x11, message, 0x0F, 0x04, SEND_MESSAGE, 3, 0x0E]);
-}
-
-/// `FrameLayer_SendMessage(0, 116, word, text)`: an option with its text as a data string.
-fn option(code: &mut Vec<u8>, data: &mut Vec<u8>, word: u32, text: &str) {
-    let offset = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
-    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    code.push(0x0D);
-    code.extend(offset.to_le_bytes());
-    code.push(0x0D);
-    code.extend(word.to_le_bytes());
-    code.extend([0x11, 116, 0x0F, 0x04, SEND_MESSAGE, 4, 0x0E]);
-}
-
-fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
-    let offset = u16::try_from(data.len()).unwrap();
-    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    code.push(0x0A);
-    code.extend(offset.to_le_bytes());
-    code.extend([0x04, 0, 1, 0x0E]);
-}
-
-/// `main`: a three-option choice whose first option is disabled, then `<one>` when option 1 is picked and `<two>`
-/// otherwise.
+/// A three-option choice whose first option is disabled, then `<one>` when option 1 is picked and `<two>` when option
+/// 2 is.
 fn exec() -> Exec {
-    let mut code = Vec::new();
-    let mut data = Vec::new();
-    // main@title's title point, which a return to the title resumes after.
-    send(&mut code, 157, 0);
-    send(&mut code, 115, 0);
-    for (word, text) in [
-        (0, "a"),
-        (OPTION_ENABLED | 1, "b"),
-        (OPTION_ENABLED | 2, "c"),
-    ] {
-        option(&mut code, &mut data, word, text);
-    }
-    send(&mut code, 117, 0);
-    code.extend([0x04, GET_RESULT, 0, 0x11, 1, 0x15, 0x02]);
-    let jump = code.len();
-    code.extend([0; 4]);
-    tag(&mut code, &mut data, "<two>");
-    code.push(0x05);
-    let one = u32::try_from(code.len()).unwrap();
-    code[jump..jump + 4].copy_from_slice(&one.to_le_bytes());
-    tag(&mut code, &mut data, "<one>");
-    code.push(0x05);
-    let function = |name: &str, id| Function {
-        name: name.into(),
-        id,
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            function("tag", 0),
-            function("FrameLayer_SendMessage", SEND_MESSAGE.into()),
-            function("System_GetResult", GET_RESULT.into()),
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    // `main@title`'s title point, which a return to the title resumes after.
+    let mut script = Script::behind(|main| {
+        main.send(157, 0, 0);
+    });
+    script.label(test_script::STORY);
+    script.choice(&[("a", false), ("b", true), ("c", true)]);
+    script.picked(1, |arm| {
+        arm.tag("<one>");
+    });
+    script.picked(2, |arm| {
+        arm.tag("<two>");
+    });
+    script.build()
 }
 
 fn run_to_end(engine: &mut Engine<'_>, log: &mut Log) {
@@ -349,45 +289,11 @@ fn a_hide_at_a_choice_hides_the_options_and_a_click_brings_them_back_without_pic
     assert_eq!([layers[0], layers[1]], [layers[2], layers[3]]);
 }
 
-/// `FrameLayer_SendMessage(0, ...)` with any arguments, the last pushed first.
-fn call(code: &mut Vec<u8>, args: &[u32]) {
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, SEND_MESSAGE, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main`: message 0 (4 glyphs) on a page with its `_ms_out` and key wait, the page cleared, a one-option choice,
-/// then message 1 (8 glyphs) as the next page's first segment.
+/// Message 0's page (4 glyphs), a one-option choice, then message 1's page (8 glyphs).
 fn page_choice_page_exec() -> Exec {
-    let mut text: Vec<u16> = "xxxx\0".encode_utf16().collect();
-    let first = 0..u32::try_from(text.len() * 2).unwrap();
-    text.extend("yyyyyyyy\0".encode_utf16());
-    let second = first.end..u32::try_from(text.len() * 2).unwrap();
-    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-    let mut code = Vec::new();
-    let mut data = Vec::new();
-    for message in [0, 1] {
-        if message == 1 {
-            call(&mut code, &[0, 115, 0]);
-            option(&mut code, &mut data, OPTION_ENABLED | 1, "a");
-            call(&mut code, &[0, 117, 0]);
-            code.extend([0x04, GET_RESULT, 0, 0x0E]);
-        }
-        call(&mut code, &[0, 224, 0, message]);
-        call(&mut code, &[0, 223]);
-        call(&mut code, &[0, 221]);
-        call(&mut code, &[0, 222]);
-    }
-    code.push(0x05);
-    Exec {
-        data,
-        code,
-        message_index: vec![first, second],
-        messages,
-        ..exec()
-    }
+    let mut script = Script::new();
+    script.text("xxxx").text("yyyyyyyy");
+    script.page(0).choice(&[("a", true)]).page(1).build()
 }
 
 /// The reveal of the first segment after the pick, on the frame it starts, when the reader clicked `clicks` times at

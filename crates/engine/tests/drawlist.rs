@@ -3,9 +3,10 @@
 //! quads in the PC's 1280x720 pixels.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 
 const WHITE: TextureId = TextureId(0);
 const TILE: TextureId = TextureId(1);
@@ -48,27 +49,9 @@ impl Pictures for Fixed {
 
 const FADE: &str = "<cg src='pic' time='300ms'>";
 
-/// `main`: `tag(tag)`, then the end.
+/// `tag`, then the end.
 fn exec(tag: &str) -> Exec {
-    let mut data = Vec::new();
-    data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "tag".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code: vec![0x09, 0, 0x04, 0, 1, 0x0E, 0x05],
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    Script::new().tag(tag).build()
 }
 
 fn records_at(time: u64) -> Vec<String> {

@@ -2,10 +2,11 @@
 //! the window shows that name with the page.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
 use scene::text::{Align, Boxes, MESSAGE};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The boxes text lays out in when no frame SVG was read: the `novel` message box.
@@ -45,46 +46,9 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-fn send(code: &mut Vec<u8>, args: &[u32]) {
-    call(code, 0, args);
-}
-
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main`: message 172 names speaker `A`, message 0 joins the page, a key wait, `_ms_clear`, a key wait, the end.
+/// Message 0's page with speaker `A`, then its page again without one.
 fn exec() -> Exec {
-    let data: Vec<u8> = "A\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut code = Vec::new();
-    send(&mut code, &[0, 172, 0, vm::DATA_BASE]);
-    send(&mut code, &[0, 224, 0, 0]);
-    send(&mut code, &[0, 221]);
-    send(&mut code, &[0, 222]);
-    send(&mut code, &[0, 221]);
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: std::iter::once(0..2).collect(),
-        messages: vec![b'x', 0],
-    }
+    Script::new().text("x").speaker("A").page(0).page(0).build()
 }
 
 #[test]
@@ -96,50 +60,20 @@ fn message_172_names_the_speaker_until_the_page_clears() {
     assert_eq!(engine.speaker.as_deref(), Some("A"));
     assert_eq!(engine.page, [0]);
 
-    engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    while engine.pages.is_empty() {
+        assert!(engine.frame < 60, "the page never turns");
+        engine.step(&mut Ignore, &mut NoPictures).unwrap();
+    }
     assert_eq!(engine.speaker, None);
     assert_eq!(engine.pages, [(vec![0], Align::TOP, NOVEL)]);
     assert!(engine.natives.unknown.is_empty());
 }
 
-/// `main` in the `novel` frame, which has a name box: message 172 names speaker `A`, then message 0 shown by `_ms_out`, a
-/// key wait, `_ms_clear`, message 0 again without a speaker shown by `_ms_out`, a key wait, the end.
+/// [`exec`] in the `novel` frame, which has a name box.
 fn framed() -> Exec {
-    let mut data: Vec<u8> = "A\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let tag = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
-    data.extend(
-        "<msgframe src='novel'>\0"
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes),
-    );
-    let mut code = Vec::new();
-    call(&mut code, 1, &[tag]);
-    send(&mut code, &[0, 172, 0, vm::DATA_BASE]);
-    for _ in 0..2 {
-        send(&mut code, &[0, 224, 0, 0]);
-        send(&mut code, &[0, 223]);
-        send(&mut code, &[0, 221]);
-        send(&mut code, &[0, 222]);
-    }
-    code.push(0x05);
-    let function = |name: &str, id: u32| Function {
-        name: name.into(),
-        id,
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![function("FrameLayer_SendMessage", 0), function("tag", 1)],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: std::iter::once(0..2).collect(),
-        messages: vec![b'x', 0],
-    }
+    let mut script = Script::new();
+    script.text("x").tag("<msgframe src='novel'>");
+    script.speaker("A").page(0).page(0).build()
 }
 
 /// choice-4 run 1: the PC draws the speaker's name from the `MALIE_NAME` call's frame, fading in with the window's

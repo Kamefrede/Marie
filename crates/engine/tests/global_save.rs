@@ -3,14 +3,12 @@
 
 use engine::config_screen::{ConfigScreen, Page};
 use engine::{Engine, Input, MaskError, Pictures};
-use format::exec::{Exec, Function, Label, Variable};
+use format::exec::{Exec, Variable};
 use gfx::TextureId;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
 
-const SEND_MESSAGE: u8 = 1;
-const GET_RESULT: u8 = 2;
-const OPTION_ENABLED: u32 = 0x1_0000;
 const G_EX: u32 = 0;
 const S_SCENE: u32 = 4;
 const COUNT: u32 = 8;
@@ -42,79 +40,14 @@ impl Sink for Log {
     }
 }
 
-/// `FrameLayer_SendMessage(0, code, word)`: arguments are pushed last first.
-fn send(code: &mut Vec<u8>, message: u8, word: u32) {
-    code.push(0x0D);
-    code.extend(word.to_le_bytes());
-    code.extend([0x11, message, 0x0F, 0x04, SEND_MESSAGE, 3, 0x0E]);
-}
-
-/// `FrameLayer_SendMessage(0, 116, word, text)`: an option with its text as a data string.
-fn option(code: &mut Vec<u8>, data: &mut Vec<u8>, word: u32, text: &str) {
-    let offset = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
-    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    code.push(0x0D);
-    code.extend(offset.to_le_bytes());
-    code.push(0x0D);
-    code.extend(word.to_le_bytes());
-    code.extend([0x11, 116, 0x0F, 0x04, SEND_MESSAGE, 4, 0x0E]);
-}
-
-fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
-    let offset = u16::try_from(data.len()).unwrap();
-    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    code.push(0x0A);
-    code.extend(offset.to_le_bytes());
-    code.extend([0x04, 0, 1, 0x0E]);
-}
-
-/// `main`: with `g_ex` set a two-option choice, then `<after>` either way.
+/// With `g_ex` set a two-option choice, then `<after>` either way.
 fn exec() -> Exec {
-    let mut code = Vec::new();
-    let mut data = Vec::new();
-    code.push(0x0D);
-    code.extend(G_EX.to_le_bytes());
-    code.extend([0x06, 0x02]);
-    let skip = code.len();
-    code.extend([0; 4]);
-    send(&mut code, 115, 0);
-    option(&mut code, &mut data, OPTION_ENABLED, "a");
-    option(&mut code, &mut data, OPTION_ENABLED | 1, "b");
-    send(&mut code, 117, 0);
-    code.extend([0x04, GET_RESULT, 0, 0x0E]);
-    let after = u32::try_from(code.len()).unwrap();
-    code[skip..skip + 4].copy_from_slice(&after.to_le_bytes());
-    tag(&mut code, &mut data, "<after>");
-    code.push(0x05);
-    let global = |name: &str, address| Variable {
-        name: name.into(),
-        class: 3,
-        address,
-        size: 4,
-        convention: 0,
-    };
-    let function = |name: &str, id| Function {
-        name: name.into(),
-        id,
-        offset: 0,
-    };
-    Exec {
-        variables: vec![global("g_ex", G_EX), global("s_scene", S_SCENE)],
-        memory_size: 16,
-        functions: vec![
-            function("tag", 0),
-            function("FrameLayer_SendMessage", SEND_MESSAGE.into()),
-            function("System_GetResult", GET_RESULT.into()),
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    let mut script = Script::new();
+    script.variable("g_ex", 3, G_EX);
+    script.variable("s_scene", 3, S_SCENE);
+    let after = script.load(G_EX).unless();
+    script.choice(&[("a", true), ("b", true)]);
+    script.land(after).tag("<after>").build()
 }
 
 /// A global save as the PC writes it: UTF-16 names, each value with its size.

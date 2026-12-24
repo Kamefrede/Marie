@@ -1,14 +1,11 @@
 //! Play mode: the reader's advance (Confirm or a tap) resumes a key wait whose page shows whole, and the pad's cursor and confirm answer a choice.
 
 use engine::{Engine, Input, MaskError, Mode, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
-
-const SEND_MESSAGE: u8 = 0;
-const GET_RESULT: u8 = 1;
-const ENABLED: u32 = 0x1_0000;
 
 struct NoPictures;
 
@@ -34,51 +31,12 @@ impl Sink for Picks {
     }
 }
 
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main` appends message 7 and waits for a key, then offers three options with the middle one hidden, then appends
-/// message 8 and waits again.
+/// Message 7's page, a choice of three with the middle one hidden, then message 8's page.
 fn exec() -> Exec {
-    let mut code = Vec::new();
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
-    call(&mut code, SEND_MESSAGE, &[0, 115]);
-    call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED]);
-    call(&mut code, SEND_MESSAGE, &[0, 116, 1]);
-    call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED | 2]);
-    call(&mut code, SEND_MESSAGE, &[0, 117]);
-    call(&mut code, GET_RESULT, &[]);
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 8]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
-    code.push(0x05);
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-            function("System_GetResult", GET_RESULT),
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: Vec::new(),
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    let mut script = Script::new();
+    script.page(7);
+    script.choice(&[("a", true), ("b", false), ("c", true)]);
+    script.page(8).build()
 }
 
 fn steps(engine: &mut Engine<'_>, picks: &mut Picks, frames: u32) {
@@ -142,9 +100,12 @@ fn play_mode_holds_a_key_wait_until_the_reader_advances_and_the_cursor_picks() {
     engine.input(Input::Confirm, &mut picks).unwrap();
     assert_eq!(picks.0, [(3, 2)]);
     steps(&mut engine, &mut picks, 15);
-    assert_eq!(engine.page, [7], "the options' fade out holds the script");
+    assert!(
+        engine.page.is_empty(),
+        "the options' fade out holds the script"
+    );
     steps(&mut engine, &mut picks, 1);
-    assert_eq!(engine.page, [7, 8]);
+    assert_eq!(engine.page, [8]);
 }
 
 #[test]
@@ -153,6 +114,6 @@ fn compare_mode_resumes_a_key_wait_on_the_next_frame() {
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
     let mut picks = Picks::default();
 
-    steps(&mut engine, &mut picks, 3);
+    steps(&mut engine, &mut picks, 12);
     assert_eq!(engine.choice(), Some([0, 2].as_slice()));
 }

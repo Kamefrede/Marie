@@ -2,16 +2,15 @@
 //! scenario, and the platform can rasterise the page's glyphs before it shows.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label, Variable};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
 use scene::page::Shown;
 use scene::story::{SHORT, Style};
 use scene::text::Align;
+use test_script::Script;
 use trace::{Event, Sink};
 
-const OPEN_DIALOG: u8 = 0;
-const SEND_MESSAGE: u8 = 1;
 const FIRST_MESSAGE: u32 = 7;
 
 struct NoPictures;
@@ -36,58 +35,14 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main` opens the title dialog; `maliescenario` appends one message to the page and waits for a key.
+/// `main` opens the title dialog; the story shows one message's page.
 fn exec() -> Exec {
-    let mut code = Vec::new();
-    call(&mut code, OPEN_DIALOG, &[441]);
-    code.push(0x05);
-    let scenario = u32::try_from(code.len()).unwrap();
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, FIRST_MESSAGE]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
-    code.push(0x05);
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        // `title.nut` sets `f` before the scenario starts.
-        variables: vec![Variable {
-            name: "f".into(),
-            class: 0,
-            address: 0,
-            size: 4,
-            convention: 0,
-        }],
-        memory_size: 16,
-        functions: vec![
-            function("MalieSystem_OpenDialog", OPEN_DIALOG),
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-        ],
-        labels: vec![
-            Label {
-                name: "main".into(),
-                offset: 0,
-            },
-            Label {
-                name: "maliescenario".into(),
-                offset: scenario,
-            },
-        ],
-        data: Vec::new(),
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    let mut script = Script::behind(|main| {
+        main.dialog(441).stop();
+    });
+    // `title.nut` sets `f` before the scenario starts.
+    script.variable("f", 0, 0);
+    script.label(test_script::STORY).page(FIRST_MESSAGE).build()
 }
 
 #[test]

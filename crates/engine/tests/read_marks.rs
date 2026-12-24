@@ -4,12 +4,11 @@
 use std::sync::Arc;
 
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, config};
-use format::exec::{Exec, Function, Label, Variable};
+use format::exec::{Exec, Variable};
 use gfx::TextureId;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
-
-const SEND_MESSAGE: u8 = 0;
 
 struct None_;
 
@@ -73,48 +72,19 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main` appends messages 7, 8 and 9 to one page, a page wait after each.
+/// Messages 7, 8 and 9, a page each.
 fn exec() -> Exec {
     exec_waiting(None)
 }
 
-/// [`exec`], with a timed wait of `ms` (`MALIE_WAIT`, message 106) after message 7's page wait when given.
+/// [`exec`], with a timed wait of `ms` (`MALIE_WAIT`, message 106) after message 7's page when given.
 fn exec_waiting(ms: Option<u32>) -> Exec {
-    let mut code = Vec::new();
-    for message in [7, 8, 9] {
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
-        if let Some(ms) = ms.filter(|_| message == 7) {
-            call(&mut code, SEND_MESSAGE, &[0, 106, ms]);
-        }
+    let mut script = Script::new();
+    script.page(7);
+    if let Some(ms) = ms {
+        script.wait(ms);
     }
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: SEND_MESSAGE.into(),
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: Vec::new(),
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    script.page(8).page(9).choice(&[("a", true)]).build()
 }
 
 fn steps(engine: &mut Engine<'_>, frames: u32) {
@@ -144,7 +114,7 @@ fn a_page_passed_stays_read_at_the_next_boot() {
     let mut first = boot(&exec, &mut store);
     assert_eq!(first.read_mark(), None, "nothing read on a first boot");
     turn(&mut first);
-    assert_eq!(first.page, [7, 8]);
+    assert_eq!(first.page, [8]);
     assert_eq!(first.read_mark(), Some(7));
     first.store_system(&mut store).unwrap();
 
@@ -163,7 +133,7 @@ fn a_load_of_an_older_slot_does_not_lower_a_mark() {
     let older = engine.save().unwrap();
     turn(&mut engine);
     turn(&mut engine);
-    assert_eq!(engine.page, [7, 8, 9]);
+    assert_eq!(engine.page, [9]);
     assert_eq!(engine.read_mark(), Some(8));
     engine.load(older, &mut None_).unwrap();
     assert_eq!(engine.page, [7]);
@@ -187,11 +157,11 @@ fn skip_held_turns_the_read_pages_and_stops_at_the_first_unread_one() {
     let mut engine = boot(&exec, &mut store);
     engine.skip.held = true;
     let mut frames = 0;
-    while engine.page != [7, 8, 9] && frames < 30 {
+    while engine.page != [9] && frames < 30 {
         steps(&mut engine, 1);
         frames += 1;
     }
-    assert_eq!(engine.page, [7, 8, 9], "two read pages turned");
+    assert_eq!(engine.page, [9], "two read pages turned");
     assert!(frames >= 2, "one turn a frame at most");
     steps(&mut engine, 1);
     assert!(!engine.skip.on, "the unread page stopped the skip");
@@ -216,7 +186,7 @@ fn a_press_stops_the_skip() {
     let at_press = engine.page.clone();
     steps(&mut engine, 30);
     assert_eq!(engine.page, at_press, "no page turned after the press");
-    assert_ne!(engine.page, [7, 8, 9], "the read page 8 waits for a click");
+    assert_ne!(engine.page, [9], "the read page 8 waits for a click");
 }
 
 /// Config's skip `all` passes unread pages too, and the setting stands at the next boot.
@@ -232,7 +202,7 @@ fn skip_mode_all_turns_unread_pages_too() {
     assert_eq!(engine.read_mark(), None, "nothing read");
     engine.skip.held = true;
     steps(&mut engine, 30);
-    assert_eq!(engine.page, [7, 8, 9], "the unread pages turned");
+    assert_eq!(engine.read_mark(), Some(9), "the unread pages turned");
     assert!(engine.skip.on);
 }
 
@@ -246,14 +216,14 @@ fn shift_with_the_held_skip_turns_unread_pages() {
     assert_eq!(engine.page, [7], "unread text holds Ctrl's skip");
     engine.skip.unread = true;
     steps(&mut engine, 30);
-    assert_eq!(engine.page, [7, 8, 9]);
+    assert_eq!(engine.read_mark(), Some(9));
 }
 
 /// Skip ends a timed wait at once at both speeds, as the PC's does (dialog-26: its `MALIE_WAIT`s take 20 ms).
 #[test]
 fn skip_ends_a_timed_wait_at_both_speeds() {
     let exec = exec_waiting(Some(1000));
-    for (high, after_ten_frames) in [("FALSE", &[7, 8, 9][..]), ("TRUE", &[7, 8, 9][..])] {
+    for high in ["FALSE", "TRUE"] {
         let mut store = saves::slot::Memory::default();
         let mut first = boot(&exec, &mut store);
         first.set_config("SkipMode", "all".to_owned());
@@ -264,40 +234,26 @@ fn skip_ends_a_timed_wait_at_both_speeds() {
         engine.skip.held = true;
         steps(&mut engine, 10);
         assert_eq!(
-            engine.page, after_ten_frames,
+            engine.read_mark(),
+            Some(9),
             "SkipSpeedHigh {high}, a third of the wait gone"
         );
         steps(&mut engine, 30);
         assert_eq!(
-            engine.page,
-            [7, 8, 9],
+            engine.read_mark(),
+            Some(9),
             "SkipSpeedHigh {high}, the wait over"
         );
     }
 }
 
-/// `main` showing messages 7, 8 and 9 of eight letters each, a `_ms_out` and a click pause after each.
+/// [`exec`], its messages eight letters each.
 fn exec_typed() -> Exec {
-    let mut text: Vec<u16> = Vec::new();
-    let mut message_index = Vec::new();
+    let mut script = Script::new();
     for _ in 0..10 {
-        let start = u32::try_from(text.len() * 2).unwrap();
-        text.extend("abcdefgh\0".encode_utf16());
-        message_index.push(start..u32::try_from(text.len() * 2).unwrap());
+        script.text("abcdefgh");
     }
-    let mut code = Vec::new();
-    for message in [7, 8, 9] {
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 223]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
-    }
-    code.push(0x05);
-    Exec {
-        message_index,
-        messages: text.iter().flat_map(|unit| unit.to_le_bytes()).collect(),
-        code,
-        ..exec()
-    }
+    script.page(7).page(8).page(9).build()
 }
 
 /// Skip turns a typed page once its page wait comes and normal skip's 41.6 ms are due: the second page turns two frames
@@ -315,46 +271,25 @@ fn skip_turns_a_typed_page_a_frame() {
     engine.skip.held = true;
     let mut turns = Vec::new();
     for frame in 0..6 {
-        let shown = engine.page.len();
+        let shown = engine.page.clone();
         steps(&mut engine, 1);
-        if engine.page.len() != shown {
+        if engine.page != shown {
             turns.push(frame);
         }
     }
-    assert_eq!(turns, [0, 2], "a page each 41.6 ms");
-    assert_eq!(engine.page, [7, 8, 9]);
+    assert_eq!(turns, [0, 2, 3], "a page each 41.6 ms");
+    assert_eq!(engine.page, [9]);
 }
 
-/// The script function the tags go through.
-const TAG: u8 = 1;
-
-/// `main`: message 7, a story layer fading in over 2 s and `<layerwait>`, then messages 8 and 9.
-/// Pages 7, 8 and 9, the first with tags `tags` after its message.
+/// Pages 7, 8 and 9, the first with tags `tags` after it.
 fn exec_tags(tags: &[&str]) -> Exec {
-    let mut code = Vec::new();
-    let mut data = Vec::new();
-    for message in [7, 8, 9] {
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
-        if message != 7 {
-            continue;
-        }
-        for text in tags {
-            let offset = u16::try_from(data.len()).unwrap();
-            data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-            code.push(0x0A);
-            code.extend(offset.to_le_bytes());
-            code.extend([0x04, TAG, 1, 0x0E]);
-        }
-    }
-    code.push(0x05);
-    let mut exec = exec_waiting(None);
-    exec.functions.push(Function {
-        name: "tag".into(),
-        id: TAG.into(),
-        offset: 0,
-    });
-    Exec { data, code, ..exec }
+    Script::new()
+        .page(7)
+        .tags(tags)
+        .page(8)
+        .page(9)
+        .choice(&[("a", true)])
+        .build()
 }
 
 /// Skip ends a `<layerwait>` at once, as the PC's does (leftovers-3, `ma_11_11_d`: 25 of them in 0.72 s of its frames,
@@ -374,7 +309,7 @@ fn skip_ends_a_layer_wait_at_once() {
     let mut engine = boot(&exec, &mut store);
     engine.skip.held = true;
     steps(&mut engine, 20);
-    assert_eq!(engine.page, [7, 8, 9], "the 2 s layer wait passed");
+    assert_eq!(engine.read_mark(), Some(9), "the 2 s layer wait passed");
 }
 
 /// Skip ends an `<ef>` at once: the effect's update (`0x5420d0`) ends it when its done flag is set or the skip check
@@ -390,7 +325,7 @@ fn skip_ends_an_effect_at_once() {
     let mut engine = boot(&exec, &mut store);
     engine.skip.held = true;
     steps(&mut engine, 20);
-    assert_eq!(engine.page, [7, 8, 9], "the 1 s effect passed");
+    assert_eq!(engine.read_mark(), Some(9), "the 1 s effect passed");
 }
 
 /// Skip passes a timed wait within the frame it starts in: the PC passes 44 `MALIE_WAIT`s in 0.33 s of its 60 Hz
@@ -409,60 +344,38 @@ fn skip_passes_a_timed_wait_within_its_frame() {
     steps(&mut engine, 1);
     assert_eq!(
         engine.page,
-        [7, 8],
+        [8],
         "the page turned and the wait after it passed in one frame"
     );
 }
 
-const GET_RESULT: u8 = 1;
-const ENABLED: u32 = 0x1_0000;
-
-/// `main` shows messages 7 and 8, each its own page with its `_ms_out`, then with `choice` a two-option choice, then
-/// message 9's page.
+/// Pages 7 and 8, with `choice` a two-option choice, then page 9.
 fn exec_out(choice: bool) -> Exec {
     exec_pages(9, choice)
 }
 
 /// [`exec_out`] with its pages from message 7 up to message `last`.
 fn exec_pages(last: u32, choice: bool) -> Exec {
-    let mut code = Vec::new();
-    // `MALIE_LABLE` for `main`, its name at `VM_DATA` 0.
-    call(&mut code, SEND_MESSAGE, &[0, 250, 0, vm::DATA_BASE]);
+    pages(&mut Script::new(), last, choice, |_| {}).build()
+}
+
+/// [`exec_pages`]'s pages on `script`, with `before_8` ahead of message 8.
+fn pages(
+    script: &mut Script,
+    last: u32,
+    choice: bool,
+    before_8: impl Fn(&mut Script),
+) -> &mut Script {
     for message in 7..=last {
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 223]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
-        call(&mut code, SEND_MESSAGE, &[0, 222]);
+        if message == 8 {
+            before_8(script);
+        }
+        script.page(message);
         if choice && message == 8 {
-            call(&mut code, SEND_MESSAGE, &[0, 115]);
-            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED]);
-            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED | 1]);
-            call(&mut code, SEND_MESSAGE, &[0, 117]);
-            call(&mut code, GET_RESULT, &[]);
+            script.choice(&[("a", true), ("b", true)]);
         }
     }
-    code.push(0x05);
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-            function("System_GetResult", GET_RESULT),
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: "main\0".encode_utf16().flat_map(u16::to_le_bytes).collect(),
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    script
 }
 
 /// A store whose run passed `pages` page waits with clicks, under `SkipMode` `mode` from then on.
@@ -781,23 +694,13 @@ fn skip_mode_autos_held_skip_after_no_stops_at_the_first_unread_page() {
 /// [`exec_out`] with the music and a looping effect started before the label (track 7 by message 140, effect 5 by
 /// messages 182 and 143) and track 9 started before message 8, inside the jump.
 fn exec_sounding() -> Exec {
-    let mut code = Vec::new();
-    for args in [[0, 140, 7, 0], [0, 182, 1, 0], [0, 143, 5, 0]] {
-        call(&mut code, SEND_MESSAGE, &args);
-    }
-    let pages = exec_out(true);
-    let page_8 = pages
-        .code
-        .windows(5)
-        .position(|window| window == [0x0D, 8, 0, 0, 0])
-        .expect("message 8's push");
-    let mut rest = pages.code.clone();
-    let mut track_9 = Vec::new();
-    call(&mut track_9, SEND_MESSAGE, &[0, 140, 9, 0]);
-    // A call pushes its last argument first: message 8's push starts its call.
-    rest.splice(page_8..page_8, track_9);
-    code.extend(rest);
-    Exec { code, ..pages }
+    let mut script = Script::behind(|_| {});
+    script.send(140, 7, 0).send(182, 1, 0).send(143, 5, 0);
+    script.label(test_script::STORY);
+    let track_9 = |script: &mut Script| {
+        script.send(140, 9, 0);
+    };
+    pages(&mut script, 9, true, track_9).build()
 }
 
 /// The jump's sounds from `SkipMode` auto's Yes on: what `engine.audio` gained after the answer, up to the choice.
@@ -868,37 +771,13 @@ fn the_jump_to_the_next_choice_restarts_the_standing_track_and_loop_at_its_end()
 /// whose alpha the jump's cover sets to 0.
 #[test]
 fn the_jump_to_the_next_choice_shows_no_effect() {
-    // `System_GetResult` holds id 1, so the tag function takes the next one.
-    const EF_TAG: u8 = 2;
-    let pages = exec_out(true);
-    let text = "<ef src='effect2'>";
-    let offset = u16::try_from(pages.data.len()).unwrap();
-    let mut data = pages.data.clone();
-    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    let mut tag = vec![0x0A];
-    tag.extend(offset.to_le_bytes());
-    tag.extend([0x04, EF_TAG, 1, 0x0E]);
-    let page_8 = pages
-        .code
-        .windows(5)
-        .position(|window| window == [0x0D, 8, 0, 0, 0])
-        .expect("message 8's push");
-    let mut code = pages.code.clone();
-    code.splice(page_8..page_8, tag);
-    let mut functions = pages.functions.clone();
-    functions.push(Function {
-        name: "tag".into(),
-        id: EF_TAG.into(),
-        offset: 0,
-    });
-    // The marks are read on the pages alone: a click does not pass the running effect.
-    let mut store = read_pages(&pages, 2, "auto");
-    let exec = Exec {
-        data,
-        code,
-        functions,
-        ..pages
+    let pages_alone = exec_out(true);
+    let effect = |script: &mut Script| {
+        script.tag("<ef src='effect2'>");
     };
+    let exec = pages(&mut Script::new(), 9, true, effect).build();
+    // The marks are read on the pages alone: a click does not pass the running effect.
+    let mut store = read_pages(&pages_alone, 2, "auto");
     let mut engine = boot_unchecked(&exec, &mut store);
     while engine.yes_no.is_none() {
         steps(&mut engine, 1);

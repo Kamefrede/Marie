@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, SystemSe};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 const CLOSE_N: u32 = 1;
@@ -92,39 +93,7 @@ fn exec() -> Exec {
 
 /// [`exec`] with `text` as its message.
 fn exec_of(text: &str) -> Exec {
-    let mut code = Vec::new();
-    code.extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
-    for _ in 0..2 {
-        code.extend([0x11, 223, 0x0F, 0x04, 1, 2, 0x0E]);
-        code.extend([0x11, 221, 0x0F, 0x04, 1, 2, 0x0E]);
-    }
-    code.push(0x05);
-    let message: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let message_len = u32::try_from(message.len()).unwrap();
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            Function {
-                name: "tag".into(),
-                id: 0,
-                offset: 0,
-            },
-            Function {
-                name: "FrameLayer_SendMessage".into(),
-                id: 1,
-                offset: 0,
-            },
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: Vec::new(),
-        code,
-        message_index: std::iter::once(0..message_len).collect(),
-        messages: message,
-    }
+    Script::new().text(text).segments(0, 2).build()
 }
 
 /// `close_o`'s opacity in the drawn frame, `None` while it is not drawn.

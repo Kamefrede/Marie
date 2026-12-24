@@ -4,10 +4,11 @@
 mod common;
 
 use engine::{Engine, Input, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::text::Align;
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 const WHITE: TextureId = TextureId(0);
@@ -90,21 +91,8 @@ impl Sink for Log {
     }
 }
 
-const TAG: u8 = 0;
-const SEND_MESSAGE: u8 = 1;
-const GET_RESULT: u8 = 2;
-const ENABLED: u32 = 0x1_0000;
 /// The speaker message 172 names on the first page.
 const SPEAKER: &str = "s";
-
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
 
 /// `main`: the window's frame, hidden then shown again in separate `<msgframe>`s, its colour, a `<cg>`, a character at the left changing expression, a story layer faded in over 300 ms, `<layerwait>`, message 173 centring the text
 /// block, message 172 naming speaker [`SPEAKER`], message 0 (4 glyphs, a click pause, 6 glyphs) revealed by `_ms_out` and a key wait twice, message 1 (2 glyphs) the same once, a choice of two,
@@ -125,68 +113,15 @@ fn exec() -> Exec {
     ])
 }
 
-/// `main` running `tags`, with [`exec`]'s messages and choice before the last tag.
+/// `tags`, with [`exec`]'s messages and choice before the last one.
 fn script(tags: &[&str]) -> Exec {
-    let mut text: Vec<u16> = "xxxx".encode_utf16().collect();
-    text.extend([0x07, 0x06]);
-    text.extend("yyyyyy\0".encode_utf16());
-    let first = u32::try_from(text.len() * 2).unwrap();
-    text.extend("zz\0".encode_utf16());
-    let messages: Vec<u8> = text.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-    let mut data = Vec::new();
-    let mut labels = Vec::new();
-    for label in ["left", "right", SPEAKER] {
-        labels.push(u32::try_from(data.len()).unwrap() + vm::DATA_BASE);
-        data.extend(label.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    }
-    let mut code = Vec::new();
-    for (at, tag) in tags.iter().enumerate() {
-        if at + 1 == tags.len() {
-            call(&mut code, SEND_MESSAGE, &[0, 173, 1, 0]);
-            call(&mut code, SEND_MESSAGE, &[0, 172, 0, labels[2]]);
-            call(&mut code, SEND_MESSAGE, &[0, 224, 0, 0]);
-            for message in [None, None, Some(1)] {
-                if let Some(message) = message {
-                    call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-                }
-                call(&mut code, SEND_MESSAGE, &[0, 223]);
-                call(&mut code, SEND_MESSAGE, &[0, 221]);
-            }
-            call(&mut code, SEND_MESSAGE, &[0, 115]);
-            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED, labels[0]]);
-            call(&mut code, SEND_MESSAGE, &[0, 116, ENABLED | 1, labels[1]]);
-            call(&mut code, SEND_MESSAGE, &[0, 117]);
-            call(&mut code, GET_RESULT, &[]);
-        }
-        let offset = u16::try_from(data.len()).unwrap();
-        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.push(0x0A);
-        code.extend(offset.to_le_bytes());
-        code.extend([0x04, TAG, 1, 0x0E]);
-    }
-    code.push(0x05);
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            function("tag", TAG),
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-            function("System_GetResult", GET_RESULT),
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: vec![0..first, first..u32::try_from(messages.len()).unwrap()],
-        messages,
-    }
+    let mut script = Script::new();
+    script.text("xxxx\u{7}\u{6}yyyyyy").text("zz");
+    let (last, first) = tags.split_last().unwrap();
+    script.tags(first).send(173, 1, 0).speaker(SPEAKER);
+    script.segments(0, 2).page(1);
+    script.choice(&[("left", true), ("right", true)]);
+    script.tag(last).build()
 }
 
 /// Long enough for the unbroken run to pass the choice's 0.5 s answer fade and reach the script's end.
@@ -247,7 +182,10 @@ fn round_trip(nth: usize, at_choice: bool) {
         )
         .unwrap();
     assert_eq!(loaded.frame, save.frame);
-    assert_eq!(loaded.ahead, ahead, "the lookahead runs again on a load");
+    // A choice clears the page, and a load there has no page to look ahead from.
+    if !at_choice {
+        assert_eq!(loaded.ahead, ahead, "the lookahead runs again on a load");
+    }
     assert_eq!(
         loaded.reveal(),
         scene::text::Reveal {

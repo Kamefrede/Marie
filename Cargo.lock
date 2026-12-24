@@ -491,6 +491,7 @@ dependencies = [
  "natives",
  "saves",
  "scene",
+ "test-script",
  "title",
  "trace",
  "vm",
@@ -2118,6 +2119,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "test-script"
+version = "0.1.0"
+dependencies = [
+ "format",
+ "vm",
 ]
 
 [[package]]

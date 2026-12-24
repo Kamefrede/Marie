@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use engine::voice_pauses::{self, VoicePauses};
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, VoiceClock};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
 use scene::story::Fonts;
+use test_script::Script;
 use trace::{Event, Sink};
 
 const LITERATA: &[u8] = include_bytes!("../../glyph/fonts/Literata-24.ttf");
@@ -34,70 +35,23 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-fn send(code: &mut Vec<u8>, args: &[u32]) {
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main` shows each of `pages`: its message, an `_ms_out` and a page wait a segment, then `_ms_clear`. In a page's text `|`
-/// is a click pause and `~` starts [`VOICE`], which the script plays before the page's
-/// first `_ms_out`.
+/// Each of `pages` in turn, a segment for each click pause and one more. In a page's text `|` is a click pause and `~`
+/// starts [`VOICE`], which the script plays before the page's first `_ms_out`.
 fn exec(pages: &[String]) -> Exec {
-    let mut code = Vec::new();
-    let mut messages = Vec::new();
-    let mut message_index = Vec::new();
+    let mut script = Script::new();
     for (page, text) in (0..).zip(pages) {
-        let mut units = Vec::new();
-        for unit in text.encode_utf16() {
-            match char::from_u32(unit.into()) {
-                Some('|') => units.extend([0x07, 0x06]),
-                Some('~') => {
-                    units.extend([0x07, 0x08]);
-                    units.extend(VOICE.encode_utf16());
-                    units.push(0);
-                }
-                _ => units.push(unit),
-            }
-        }
-        units.push(0);
-        let start = u32::try_from(messages.len()).unwrap();
-        messages.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
-        message_index.push(start..u32::try_from(messages.len()).unwrap());
-
-        send(&mut code, &[0, 224, 0, page]);
+        let voice = format!("\u{7}\u{8}{VOICE}\0");
+        script.text(&text.replace('|', "\u{7}\u{6}").replace('~', &voice));
+        script.message(page);
         for _ in text.matches('~') {
-            send(&mut code, &[0, 142, 0, vm::DATA_BASE]);
+            script.voice(VOICE);
         }
-        for _ in 0..=text.matches('|').count() {
-            send(&mut code, &[0, 223]);
-            send(&mut code, &[0, 221]);
+        for _ in text.matches('|') {
+            script.out().pause();
         }
-        send(&mut code, &[0, 222]);
+        script.out().turn();
     }
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: format!("{VOICE}\0")
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect(),
-        code,
-        message_index,
-        messages,
-    }
+    script.build()
 }
 
 /// One page of two screens, cut after a sentence, and a short page after it.

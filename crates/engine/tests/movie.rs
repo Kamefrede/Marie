@@ -2,9 +2,10 @@
 //! once as the background, and the script waits until it ends or the reader skips it, then the window shows again.
 
 use engine::{Engine, Input, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
@@ -68,38 +69,10 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: `FrameLayer_SendMessage(0, 240, 0, "m")`, then the end. `MALIE_MOVIE` sends the bare movie name, as on
-/// the real `exec.dat` (movies-gate: message 240 at first boot carries `mv_01e`).
+/// A film, then the end. `MALIE_MOVIE` sends the bare movie name, as on the real `exec.dat` (movies-gate: message 240
+/// at first boot carries `mv_01e`).
 fn exec() -> Exec {
-    let name = "m";
-    let data: Vec<u8> = name
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let mut code = vec![0x0A, 0, 0];
-    for arg in [0_u32, 240, 0] {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, 0, 4, 0x0E, 0x05]);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    Script::new().film("m").build()
 }
 
 /// Steps until the script ends, giving `input` before frame `at`; returns the frame the script ended on and the movie
@@ -244,20 +217,7 @@ fn a_tap_on_r_ends_the_movie_and_leaves_no_skip_running() {
 
 /// `exec`'s film, then a page the reader turns.
 fn film_then_page() -> Exec {
-    let mut exec = exec();
-    exec.code.pop();
-    for args in [&[0_u32, 224, 0, 0][..], &[0, 223], &[0, 221]] {
-        for arg in args.iter().rev() {
-            exec.code.push(0x0D);
-            exec.code.extend(arg.to_le_bytes());
-        }
-        let count = u8::try_from(args.len()).unwrap();
-        exec.code.extend([0x04, 0, count, 0x0E]);
-    }
-    exec.code.push(0x05);
-    exec.messages = "abcd\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    exec.message_index = std::iter::once(0..10).collect();
-    exec
+    Script::new().text("abcd").film("m").page(0).build()
 }
 
 /// A film, auto and a voice go on with the reader's hands off the pad, so the Vita stays awake for them; a page alone

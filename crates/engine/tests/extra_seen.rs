@@ -2,10 +2,11 @@
 //! in the system file's `seen` and `scenes`, once each, and only names the gallery's lists hold.
 
 use engine::{Engine, MaskError, Pictures, extra};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use saves::system::{Found, System};
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
 
 struct NoPictures;
@@ -26,57 +27,14 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `main`: each of `tags` in turn, then the end.
+/// Each of `tags` in turn, then the end.
 fn exec(tags: &[&str]) -> Exec {
-    exec_ending(tags, &[0x05])
+    Script::new().tags(tags).build()
 }
 
-/// [`exec`], with a page wait (message 221) before the end.
+/// [`exec`], with a page before the end.
 fn exec_waiting(tags: &[&str]) -> Exec {
-    let mut end = Vec::new();
-    for arg in [221_u32, 0] {
-        end.push(0x0D);
-        end.extend(arg.to_le_bytes());
-    }
-    end.extend([0x04, 1, 2, 0x0E, 0x05]);
-    exec_ending(tags, &end)
-}
-
-fn exec_ending(tags: &[&str], end: &[u8]) -> Exec {
-    let mut data = Vec::new();
-    let mut code = Vec::new();
-    for tag in tags {
-        let offset = u16::try_from(data.len()).unwrap();
-        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.push(0x0A);
-        code.extend(offset.to_le_bytes());
-        code.extend([0x04, 0, 1, 0x0E]);
-    }
-    code.extend(end);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            Function {
-                name: "tag".into(),
-                id: 0,
-                offset: 0,
-            },
-            Function {
-                name: "FrameLayer_SendMessage".into(),
-                id: 1,
-                offset: 0,
-            },
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    Script::new().tags(tags).page(0).build()
 }
 
 fn gallery() -> extra::Gallery {

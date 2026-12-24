@@ -3,12 +3,12 @@
 
 use engine::file_screen::Mode as FileMode;
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, SystemSe};
-use format::exec::{Exec, Function, Label, Variable};
+use format::exec::Exec;
 use gfx::{Blend, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
-const SEND_MESSAGE: u8 = 0;
 const G_PRO: u32 = 0;
 const FRAME_TEXTURE: u32 = 50;
 const SAVE_FOCUS_TEXTURE: u32 = 51;
@@ -177,45 +177,18 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main` appends message 7 and waits for a key, then message 8 and waits again.
+/// Message 7's page, then message 8's.
 fn exec() -> Exec {
     exec_of(&[7, 8])
 }
 
-/// `main` appends each of `messages` in turn and waits for a key after each.
+/// A page of each of `messages`.
 fn exec_of(messages: &[u32]) -> Exec {
-    let mut code = Vec::new();
+    let mut script = Script::new();
     for &message in messages {
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
+        script.page(message);
     }
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: SEND_MESSAGE.into(),
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: Vec::new(),
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    script.build()
 }
 
 fn steps(engine: &mut Engine<'_>, frames: u32) -> Vec<Audio> {
@@ -322,7 +295,7 @@ fn the_script_waits_under_the_menu_and_escape_closes_it_without_turning_the_page
     assert_eq!(engine.page, [7], "the page stands");
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8], "the next advance turns it");
+    assert_eq!(engine.page, [8], "the next advance turns it");
 }
 
 #[test]
@@ -507,7 +480,7 @@ fn save_from_the_menu_asks_before_an_overwrite_and_loads_as_the_page_stood() {
     assert_eq!(engine.page, [7]);
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8]);
+    assert_eq!(engine.page, [8]);
 
     engine.load_slot(&store, Slot::save(1), &mut Menu).unwrap();
     steps(&mut engine, 15);
@@ -802,7 +775,7 @@ fn title_asks_yes_or_no_and_no_gives_the_page_back() {
     assert_eq!(engine.page, [7]);
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8]);
+    assert_eq!(engine.page, [8]);
 }
 
 #[test]
@@ -819,7 +792,7 @@ fn a_save_under_the_menu_loads_as_the_page_without_it() {
     assert_eq!(engine.page, [7], "the page stands");
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8]);
+    assert_eq!(engine.page, [8]);
 }
 
 /// Every box asks from the platform's prompt table, set once at boot: a load must not empty it.
@@ -857,7 +830,7 @@ fn auto_turns_the_page_once_its_wait_from_the_page_wait_has_run() {
     steps(&mut engine, 3);
     assert_eq!(
         engine.page,
-        [7, 8],
+        [8],
         "turning auto on at a page wait turns it at once"
     );
     steps(&mut engine, AUTO_FRAMES - 6);
@@ -916,11 +889,11 @@ fn a_page_after_a_voice_cut_by_a_click_waits_the_letters_time() {
     let mut engine = auto_on(&exec);
     engine.sounding.voice = true;
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8]);
+    assert_eq!(engine.page, [8]);
     input(&mut engine, Input::Confirm);
     engine.sounding.voice = false;
     steps(&mut engine, AUTO_FRAMES - 6);
-    assert_eq!(engine.page, [7, 8, 9], "the click turned the voiced page");
+    assert_eq!(engine.page, [9], "the click turned the voiced page");
     assert!(
         engine.end.is_none(),
         "the silent page waits out the letters' time"
@@ -1041,7 +1014,7 @@ fn a_quick_load_of_another_scripts_save_says_so_and_keeps_the_page() {
     assert!(store.files == files, "the save is left alone");
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8], "the game goes on");
+    assert_eq!(engine.page, [8], "the game goes on");
 }
 
 fn blank_thumbnail() -> saves::slot::Thumbnail {
@@ -1110,7 +1083,7 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
 
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8]);
+    assert_eq!(engine.page, [8]);
     quick(&mut engine, &mut store, &mut pictures, qload);
     assert!(engine.yes_no.is_some(), "quick load asks first");
     steps(&mut engine, 16);
@@ -1118,7 +1091,7 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     steps(&mut engine, 16);
     engine.file_io(&mut store, &mut pictures);
     assert!(engine.yes_no.is_none());
-    assert_eq!(engine.page, [7, 8], "No keeps the page");
+    assert_eq!(engine.page, [8], "No keeps the page");
 
     quick(&mut engine, &mut store, &mut pictures, qload);
     steps(&mut engine, 16);
@@ -1128,7 +1101,7 @@ fn quick_save_writes_the_quick_slot_with_a_notice_and_quick_load_asks_then_reads
     assert!(engine.yes_no.is_none(), "the box has closed");
     steps(&mut engine, 8);
     engine.file_io(&mut store, &mut pictures);
-    assert_eq!(engine.page, [7, 8], "the 500 ms black runs first");
+    assert_eq!(engine.page, [8], "the 500 ms black runs first");
     let time = engine::frame_time(engine.frame);
     assert!(
         engine.scene.layers.iter().any(|black| {
@@ -1274,7 +1247,7 @@ fn load_turns_to_the_quick_page_and_loads_the_quick_save() {
     assert!(engine.yes_no.is_none());
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8]);
+    assert_eq!(engine.page, [8]);
 
     input(&mut engine, Input::Menu);
     step(&mut engine, &mut store, &mut pictures, 1);
@@ -1460,7 +1433,7 @@ fn config_opens_from_the_menu_an_option_applies_on_its_click_and_close_gives_the
     assert!(engine.config.is_none());
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8], "the next advance turns it");
+    assert_eq!(engine.page, [8], "the next advance turns it");
 }
 
 /// The sound page's voice speaker takes no pointer, as on the PC (reader-12 `box` run: no `mouseover`, no sound at
@@ -1889,21 +1862,9 @@ fn the_menus_backlog_button_opens_the_backlog_after_the_menus_close() {
     assert_eq!(engine.page, [7], "the page stands");
 }
 
-/// `main`: voice `v`, message 7 and a page wait, `_ms_clear`, then message 8 and a page wait: a voiced page, then a
-/// silent one.
+/// Message 7's page with voice `v`, then message 8's silent one.
 fn voiced_exec() -> Exec {
-    let mut exec = exec();
-    let mut code = Vec::new();
-    call(&mut code, SEND_MESSAGE, &[0, 142, 0, vm::DATA_BASE]);
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 7]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
-    call(&mut code, SEND_MESSAGE, &[0, 222]);
-    call(&mut code, SEND_MESSAGE, &[0, 224, 0, 8]);
-    call(&mut code, SEND_MESSAGE, &[0, 221]);
-    code.push(0x05);
-    exec.code = code;
-    exec.data = "v\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    exec
+    Script::new().voice("v").page(7).page(8).build()
 }
 
 fn voice_button(engine: &mut Engine<'_>) -> Vec<Audio> {
@@ -2091,24 +2052,9 @@ fn a_replay_obeys_the_characters_voice_box() {
     assert!(silent(voice_button(&mut engine)), "the menu's Voice button");
 }
 
-/// `main` plays the story film, then shows message 7 and waits for a key.
+/// The story film, then message 7's page.
 fn film_exec() -> Exec {
-    film_exec_before(7)
-}
-
-/// `main` plays the story film, then shows `message` and waits for a key.
-fn film_exec_before(message: u32) -> Exec {
-    let mut exec = exec_of(&[message]);
-    let mut code = vec![0x0A, 0, 0];
-    for arg in [0_u32, 240, 0] {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, SEND_MESSAGE, 4, 0x0E]);
-    code.append(&mut exec.code);
-    exec.code = code;
-    exec.data = "film\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    exec
+    Script::new().film("film").page(7).build()
 }
 
 /// Ten frames into [`film_exec`]'s film.
@@ -2264,21 +2210,9 @@ fn over_a_film_title_asks_and_the_script_waits_for_the_answer() {
 
 /// [`exec`] as the first boot's prologue: `g_pro` is clear at message 7 and the script sets it before message 8.
 fn prologue_exec() -> Exec {
-    let mut exec = exec_of(&[7]);
-    let end = exec.code.pop();
-    exec.code.extend([0x11, 1, 0x0D]);
-    exec.code.extend(G_PRO.to_le_bytes());
-    exec.code.extend([0x07, 0x0E]);
-    exec.code.extend(exec_of(&[8]).code);
-    assert_eq!(exec.code.last().copied(), end);
-    exec.variables.push(Variable {
-        name: "g_pro".into(),
-        class: 3,
-        address: G_PRO,
-        size: 4,
-        convention: 0,
-    });
-    exec
+    let mut script = Script::new();
+    script.variable("g_pro", 3, G_PRO);
+    script.page(7).set(G_PRO, 1).page(8).build()
 }
 
 /// Runs Title by the `T` key and by the menu's button: whether each asked, with No given back.
@@ -2322,7 +2256,7 @@ fn title_plays_error_until_the_script_sets_g_pro_and_a_load_changes_nothing() {
     assert_eq!(title_asks(&mut engine), [false; 2]);
     input(&mut engine, Input::Confirm);
     steps(&mut engine, 3);
-    assert_eq!(engine.page, [7, 8]);
+    assert_eq!(engine.page, [8]);
     let after = engine.save().unwrap();
     assert_eq!(title_asks(&mut engine), [true; 2]);
 
@@ -2334,7 +2268,7 @@ fn title_plays_error_until_the_script_sets_g_pro_and_a_load_changes_nothing() {
     let mut first_boot = at_page_wait(&exec);
     first_boot.load(after, &mut Menu).unwrap();
     steps(&mut first_boot, 60);
-    assert_eq!(first_boot.page, [7, 8]);
+    assert_eq!(first_boot.page, [8]);
     assert_eq!(title_asks(&mut first_boot), [false; 2], "it stays clear");
 }
 
@@ -2372,21 +2306,9 @@ fn the_auto_key_over_a_film_leaves_auto_off() {
     }
 }
 
-/// `main` shows message 7, clears it, plays the story film, then shows message 8.
+/// Message 7's page, the story film, then message 8's page.
 fn page_film_page() -> Exec {
-    page_film_page_of(&[&[0, 224, 0, 7], &[0, 221], &[0, 222]])
-}
-
-/// [`page_film_page`] with `page`'s messages as its first page.
-fn page_film_page_of(page: &[&[u32]]) -> Exec {
-    let mut exec = film_exec_before(8);
-    let mut code = Vec::new();
-    for message in page {
-        call(&mut code, SEND_MESSAGE, message);
-    }
-    code.append(&mut exec.code);
-    exec.code = code;
-    exec
+    Script::new().page(7).film("film").page(8).page(9).build()
 }
 
 /// At [`page_film_page`]'s first page, an earlier play having read up to message `mark`, with Config's skip as `mode`.
@@ -2495,7 +2417,7 @@ fn the_shortcut_keys_over_a_film_do_what_the_menus_buttons_do() {
 /// `0x5096f0` holds while the jump runs. Read in the exe, not run.
 #[test]
 fn the_jump_to_the_next_choice_passes_a_film_before_an_unread_page() {
-    let exec = page_film_page_of(&[&[0, 224, 0, 7], &[0, 223], &[0, 221], &[0, 222]]);
+    let exec = page_film_page();
     let mut store = saves::slot::Memory::default();
     before_the_film(&exec, engine::Pad::Pc, 7, "auto")
         .store_system(&mut store)

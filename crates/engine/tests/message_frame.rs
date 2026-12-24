@@ -2,10 +2,11 @@
 //! `<msgframe src>` names another. A label jump sends none; the prologue sends `novel`.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
 use scene::text::Frame;
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The two frames' `message` boxes, as in `data4`'s `screen/messageframe` SVGs.
@@ -52,56 +53,18 @@ fn exec(tags: &[&str]) -> Exec {
     exec_around(tags, &[])
 }
 
-/// `main`: each of `before` in turn, message 0 joins the page, `_ms_out` shows the window, each of `after`, a click
-/// pause, the end.
+/// Each of `before` in turn, message 0 joins the page, `_ms_out` shows the window, each of `after`, the page's end.
 fn exec_around(before: &[&str], after: &[&str]) -> Exec {
-    let mut data = Vec::new();
-    let mut code = Vec::new();
-    let mut tags = |code: &mut Vec<u8>, tags: &[&str]| {
-        for tag in tags {
-            let offset = u8::try_from(data.len()).unwrap();
-            data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-            code.extend([0x09, offset, 0x04, 0, 1, 0x0E]);
-        }
-    };
-    tags(&mut code, before);
-    code.extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
-    code.extend([0x11, 223, 0x0F, 0x04, 1, 2, 0x0E]);
-    tags(&mut code, after);
-    code.extend([0x11, 221, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
-    let message: Vec<u8> = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let message_len = u32::try_from(message.len()).unwrap();
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            Function {
-                name: "tag".into(),
-                id: 0,
-                offset: 0,
-            },
-            Function {
-                name: "FrameLayer_SendMessage".into(),
-                id: 1,
-                offset: 0,
-            },
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: std::iter::once(0..message_len).collect(),
-        messages: message,
-    }
+    let mut script = Script::new();
+    script.text("Hi").tags(before).message(0).out();
+    script.tags(after).turn().build()
 }
 
 /// The message box the page lays out in once the window has shown.
 fn message_box(tags: &[&str]) -> Frame {
     let exec = exec(tags);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    for _ in 0..30 {
+    for _ in 0..10 {
         engine.step(&mut Quiet, &mut Frames).unwrap();
     }
     assert_eq!(engine.page, [0]);
@@ -125,7 +88,7 @@ fn a_msgframe_src_novel_moves_the_page_to_the_novel_frame() {
 fn the_first_page_lays_out_in_the_normal_frame_on_its_first_frame() {
     let exec = exec(&[]);
     let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    for _ in 0..30 {
+    for _ in 0..10 {
         engine.step(&mut Quiet, &mut Frames).unwrap();
         if !engine.page.is_empty() {
             break;

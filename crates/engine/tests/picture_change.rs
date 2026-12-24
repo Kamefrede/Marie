@@ -3,9 +3,10 @@
 //! transition ends, as the PC does (research/cg-blocking.md).
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{Program, Source, Target, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
@@ -72,49 +73,22 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: `tag(<cg src='pic' mask='m' time='100ms'>)`, then `<msgframe>`, then the end.
+const CG: &str = "<cg src='pic' mask='m' time='100ms'>";
+
+/// [`CG`], then `<msgframe>`, then the end.
 fn exec() -> Exec {
-    exec_with("<cg src='pic' mask='m' time='100ms'>")
+    exec_with(CG)
 }
 
-/// `main`: `tag(cg)`, then `<msgframe>`, then the end.
+/// `cg`, then `<msgframe>`, then the end.
 fn exec_with(cg: &str) -> Exec {
-    let mut data = Vec::new();
-    let mut string = |text: &str| {
-        let offset = u8::try_from(data.len()).unwrap();
-        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        offset
-    };
-    let cg = string(cg);
-    let layer = string("<msgframe id='01'>");
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "tag".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code: vec![
-            0x09, cg, 0x04, 0, 1, 0x0E, 0x09, layer, 0x04, 0, 1, 0x0E, 0x05,
-        ],
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    Script::new().tag(cg).tag("<msgframe id='01'>").build()
 }
 
 #[test]
 fn a_run_of_many_changes_keeps_the_last_and_its_reader_misses_none() {
     const CHANGES: usize = 1_000;
-    let mut exec = exec();
-    let cg = exec.code[..6].to_vec();
-    exec.code = cg.repeat(CHANGES);
-    exec.code.push(0x05);
+    let exec = Script::new().tags(&[CG; CHANGES]).build();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
     let mut read = Vec::new();
@@ -486,18 +460,9 @@ impl Pictures for NextFrame {
     }
 }
 
-/// `main`: a message page (a key wait), then `<cg src='pic' mask='m' time='100ms'>`, then the end.
+/// A page, then `<cg src='pic' mask='m' time='100ms'>`, then the end.
 fn message_then_cg() -> Exec {
-    let mut exec = exec();
-    exec.functions.push(Function {
-        name: "FrameLayer_SendMessage".into(),
-        id: 1,
-        offset: 0,
-    });
-    exec.code = vec![
-        0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x09, 0, 0x04, 0, 1, 0x0E, 0x05,
-    ];
-    exec
+    Script::new().page(0).tag(CG).build()
 }
 
 #[test]
@@ -521,7 +486,10 @@ fn a_message_wait_requests_the_next_messages_pictures_so_the_change_starts_on_ti
     );
 
     pictures.frame = 1;
-    engine.step(&mut tags, &mut pictures).unwrap();
+    while tags.0.is_empty() {
+        assert!(engine.frame < 60, "the page never turns");
+        engine.step(&mut tags, &mut pictures).unwrap();
+    }
     assert_eq!(
         tags.0,
         ["cg"],

@@ -2,9 +2,10 @@
 //! the pan correction while a zoom runs, the `<cg>` reset, a turn, and a save and load keeping the camera.
 
 use engine::{Engine, MaskError, Pictures, frame_time};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::{Content, Layer, Micros, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// A picture at display point (10, 20) of two 100x100 tiles: one at its corner, one over the display's centre.
@@ -48,43 +49,9 @@ impl Sink for Quiet {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-/// `main`: each of `tags` in turn, message 0 joins the page, a key wait, then the end.
+/// Each of `tags` in turn, then message 0's page.
 fn exec(tags: &[&str]) -> Exec {
-    let mut data = Vec::new();
-    let mut code = Vec::new();
-    for tag in tags {
-        let offset = u8::try_from(data.len()).unwrap();
-        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.extend([0x09, offset, 0x04, 0, 1, 0x0E]);
-    }
-    code.extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
-    code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E, 0x05]);
-    let message: Vec<u8> = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let message_len = u32::try_from(message.len()).unwrap();
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            Function {
-                name: "tag".into(),
-                id: 0,
-                offset: 0,
-            },
-            Function {
-                name: "FrameLayer_SendMessage".into(),
-                id: 1,
-                offset: 0,
-            },
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: std::iter::once(0..message_len).collect(),
-        messages: message,
-    }
+    Script::new().text("Hi").tags(tags).page(0).build()
 }
 
 /// The engine once the script rests at its key wait, every tag applied.

@@ -17,6 +17,7 @@ vm = { path = "../vm" }
 
 [dev-dependencies]
 codec = { path = "../codec" }
+test-script = { path = "../test-script" }
 
 [lints]
 workspace = true

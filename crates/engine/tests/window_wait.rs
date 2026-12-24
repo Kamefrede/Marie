@@ -2,9 +2,10 @@
 //! frames until the fade's tween completes): a `<cg>` that hides the window starts its transition when the hide ends.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{Source, Target, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 const WHITE: TextureId = TextureId(0);
@@ -95,51 +96,9 @@ impl Sink for Tags {
     }
 }
 
-/// `main`: `_ms_out` on an empty page and its key wait, then `tag(first)`, `tag(<se src='x'>)` and the end.
+/// A page without letters, then `first`, `<se src='x'>` and the end.
 fn exec(first: &str) -> Exec {
-    let mut data = Vec::new();
-    let mut string = |text: &str| {
-        let offset = u8::try_from(data.len()).unwrap();
-        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        offset
-    };
-    let first = string(first);
-    let se = string("<se src='x'>");
-    let mut code = Vec::new();
-    for message in [223_u32, 221] {
-        for arg in [message, 0] {
-            code.push(0x0D);
-            code.extend(arg.to_le_bytes());
-        }
-        code.extend([0x04, 1, 2, 0x0E]);
-    }
-    code.extend([
-        0x09, first, 0x04, 0, 1, 0x0E, 0x09, se, 0x04, 0, 1, 0x0E, 0x05,
-    ]);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            Function {
-                name: "tag".into(),
-                id: 0,
-                offset: 0,
-            },
-            Function {
-                name: "FrameLayer_SendMessage".into(),
-                id: 1,
-                offset: 0,
-            },
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    Script::new().page(0).tag(first).tag("<se src='x'>").build()
 }
 
 /// Steps until the script runs `<se>`; returns that frame.
@@ -335,20 +294,9 @@ fn skip_shows_and_hides_the_window_at_once() {
 /// (main-43, `ma_10_m_10f` 23013, which never turned).
 #[test]
 fn a_page_called_behind_a_hide_shows_whole_only_once_it_has_typed() {
-    const AFTER_THE_HIDE: usize = 7;
-    let mut exec = exec("<msgframe visibility='false'>");
-    exec.code.truncate(exec.code.len() - AFTER_THE_HIDE);
-    for args in [&[0_u32, 224, 0, 0][..], &[0, 223], &[0, 221]] {
-        for arg in args.iter().rev() {
-            exec.code.push(0x0D);
-            exec.code.extend(arg.to_le_bytes());
-        }
-        exec.code
-            .extend([0x04, 1, u8::try_from(args.len()).unwrap(), 0x0E]);
-    }
-    exec.code.push(0x05);
-    exec.messages = "xxxx\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    exec.message_index = std::iter::once(0..u32::try_from(exec.messages.len()).unwrap()).collect();
+    let mut script = Script::new();
+    script.text("").text("xxxx").page(0);
+    let exec = script.tag("<msgframe visibility='false'>").page(1).build();
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
     run_to_first(&mut engine, &mut tags);

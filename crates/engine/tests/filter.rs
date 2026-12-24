@@ -6,9 +6,10 @@
 mod common;
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{DrawList, Filter, Program, Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 const WHITE: TextureId = TextureId(0);
@@ -83,9 +84,6 @@ impl Sink for Quiet {
     fn event(&mut self, _event: &Event<'_>) {}
 }
 
-const TAG: u8 = 0;
-const SEND_MESSAGE: u8 = 1;
-
 enum Step {
     Tag(&'static str),
     /// Message 190 (false) or 191 (true) with its string.
@@ -114,64 +112,19 @@ const SCRIPT: [Step; 15] = [
     Step::Pause,
 ];
 
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-fn exec(script: &[Step]) -> Exec {
-    let mut data = Vec::new();
-    let mut code = Vec::new();
-    for step in script {
-        let mut string = |text: &str| {
-            let at = u32::try_from(data.len()).unwrap();
-            data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-            at
-        };
+fn exec(steps: &[Step]) -> Exec {
+    let mut script = Script::new();
+    for step in steps {
         match *step {
-            Step::Tag(tag) => {
-                let offset = u16::try_from(string(tag)).unwrap();
-                code.push(0x0A);
-                code.extend(offset.to_le_bytes());
-                code.extend([0x04, TAG, 1, 0x0E]);
-            }
+            Step::Tag(tag) => script.tag(tag),
             Step::Filter(character, text) => {
-                let at = string(text) + vm::DATA_BASE;
-                call(
-                    &mut code,
-                    SEND_MESSAGE,
-                    &[0, 190 + u32::from(character), 0, at],
-                );
+                let filter = script.string(text);
+                script.send(190 + u32::from(character), 0, filter)
             }
-            Step::Pause => call(&mut code, SEND_MESSAGE, &[0, 221]),
-        }
+            Step::Pause => script.page(0),
+        };
     }
-    code.push(0x05);
-    let function = |name: &str, id: u8| Function {
-        name: name.into(),
-        id: id.into(),
-        offset: 0,
-    };
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            function("tag", TAG),
-            function("FrameLayer_SendMessage", SEND_MESSAGE),
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    script.build()
 }
 
 /// Each picture texture the list draws, with the program it is drawn through, in draw order.

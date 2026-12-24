@@ -3,14 +3,12 @@
 //! drawn. Normal skip turns one a frame.
 
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
 
-const SEND_MESSAGE: u8 = 0;
-const TAG: u8 = 1;
-const GET_RESULT: u8 = 2;
 const PAGES: u32 = 30;
 
 struct None_;
@@ -39,107 +37,33 @@ impl Sink for Ignore {
     fn event(&mut self, _: &Event<'_>) {}
 }
 
-fn call(code: &mut Vec<u8>, function: u8, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
+/// Messages 0 to [`PAGES`] - 1, a page each.
+fn exec() -> Exec {
+    exec_behind(|_, _| {})
 }
 
-/// `main` appends messages 0 to [`PAGES`] - 1 to one page, a page wait after each.
-fn exec() -> Exec {
-    let mut code = Vec::new();
+/// [`exec`] with `before` ahead of each message.
+fn exec_behind(before: impl Fn(u32, &mut Script)) -> Exec {
+    let mut script = Script::new();
     for message in 0..PAGES {
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
+        before(message, &mut script);
+        script.page(message);
     }
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: SEND_MESSAGE.into(),
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data: Vec::new(),
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    script.choice(&[("a", true)]).build()
 }
 
 /// [`exec`] with an `<se>` and message 142's voice `v` before each message.
 fn voiced_exec() -> Exec {
-    let mut exec = exec();
-    let mut data = Vec::new();
-    let mut string = |text: &str| {
-        let offset = u8::try_from(data.len()).unwrap();
-        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        offset
-    };
-    let se = string("<se src='s'>");
-    let voice = string("v");
-    let mut code = Vec::new();
-    for message in 0..PAGES {
-        // 0x09 pushes a data string, 0x0F a zero, 0x11 a byte.
-        code.extend([0x09, se, 0x04, TAG, 1, 0x0E]);
-        code.extend([
-            0x09,
-            voice,
-            0x0F,
-            0x11,
-            142,
-            0x0F,
-            0x04,
-            SEND_MESSAGE,
-            4,
-            0x0E,
-        ]);
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
-    }
-    code.push(0x05);
-    exec.code = code;
-    exec.data = data;
-    exec.functions.push(Function {
-        name: "tag".into(),
-        id: TAG.into(),
-        offset: 0,
-    });
-    exec
+    exec_behind(|_, script| {
+        script.tag("<se src='s'>").voice("v");
+    })
 }
 
 /// [`exec`] with a timed `<wait>` before each message.
 fn waiting_exec() -> Exec {
-    let mut exec = exec();
-    let wait: Vec<u8> = "<wait time='0.01'>"
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let mut code = Vec::new();
-    for message in 0..PAGES {
-        // 0x09 pushes a data string.
-        code.extend([0x09, 0, 0x04, TAG, 1, 0x0E]);
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
-    }
-    code.push(0x05);
-    exec.code = code;
-    exec.data = wait;
-    exec.functions.push(Function {
-        name: "tag".into(),
-        id: TAG.into(),
-        offset: 0,
-    });
-    exec
+    exec_behind(|_, script| {
+        script.tag("<wait time='0.01'>");
+    })
 }
 
 /// The voices and `<se>`s the engine started.
@@ -161,7 +85,7 @@ fn boot<'a>(exec: &'a Exec, high: &str, mode: &str, read: Option<u32>) -> Engine
     if let Some(read) = read {
         first.set_config("SkipMode", "all".to_owned());
         first.skip.held = true;
-        while first.page.len() <= usize::try_from(read).unwrap() + 1 {
+        while reached(&first) <= usize::try_from(read).unwrap() + 1 {
             first.step(&mut Ignore, &mut None_).unwrap();
         }
     }
@@ -179,14 +103,22 @@ fn boot<'a>(exec: &'a Exec, high: &str, mode: &str, read: Option<u32>) -> Engine
     engine
 }
 
+/// The pages up to where `engine` stands, the one it shows among them. Between two pages, at a choice or the end, the
+/// next one counts.
+fn reached(engine: &Engine<'_>) -> usize {
+    let passed = || engine.read_mark().map_or(0, |mark| mark + 1);
+    let page = engine.page.last().copied().unwrap_or_else(passed);
+    usize::try_from(page).unwrap() + 1
+}
+
 /// The pages each of the first `frames` frames turned with skip held.
 fn turns(engine: &mut Engine<'_>, frames: usize) -> Vec<usize> {
     engine.skip.held = true;
     (0..frames)
         .map(|_| {
-            let shown = engine.page.len();
+            let shown = reached(engine);
             engine.step(&mut Ignore, &mut None_).unwrap();
-            engine.page.len() - shown
+            reached(engine) - shown
         })
         .collect()
 }
@@ -195,7 +127,7 @@ fn turns(engine: &mut Engine<'_>, frames: usize) -> Vec<usize> {
 fn high_skip_turns_eight_pages_a_frame_and_normal_one() {
     let exec = exec();
     let mut high = boot(&exec, "TRUE", "all", None);
-    assert_eq!(turns(&mut high, 4), [8, 8, 8, 5]);
+    assert_eq!(turns(&mut high, 4), [8, 8, 8, 6]);
     let mut normal = boot(&exec, "FALSE", "all", None);
     assert_eq!(turns(&mut normal, 4).iter().max(), Some(&1));
 }
@@ -227,7 +159,7 @@ fn high_skip_marks_the_pages_it_passes_read() {
     let exec = exec();
     let mut engine = boot(&exec, "TRUE", "all", None);
     turns(&mut engine, 2);
-    assert_eq!(engine.page.len(), 17);
+    assert_eq!(reached(&engine), 17);
     assert_eq!(engine.read_mark(), Some(15));
 }
 
@@ -238,10 +170,10 @@ fn high_skip_stops_at_the_first_unread_page() {
     let mut engine = boot(&exec, "TRUE", "readonly", Some(4));
     assert_eq!(engine.read_mark(), Some(4));
     turns(&mut engine, 1);
-    assert_eq!(engine.page.len(), 6, "messages 0 to 4 read, 5 shown");
+    assert_eq!(reached(&engine), 6, "messages 0 to 4 read, 5 shown");
     turns(&mut engine, 3);
     assert!(!engine.skip.on, "the unread page stopped the skip");
-    assert_eq!(engine.page.len(), 6);
+    assert_eq!(reached(&engine), 6);
 }
 
 /// A press stops the skip, and no page turns after it.
@@ -252,12 +184,12 @@ fn a_press_stops_a_high_skip() {
     turns(&mut engine, 1);
     engine.input(engine::Input::Back, &mut Ignore).unwrap();
     assert!(!engine.skip.on);
-    let at_press = engine.page.len();
+    let at_press = reached(&engine);
     engine.skip.held = false;
     for _ in 0..10 {
         engine.step(&mut Ignore, &mut None_).unwrap();
     }
-    assert_eq!(engine.page.len(), at_press);
+    assert_eq!(reached(&engine), at_press);
 }
 
 /// A page a skip passes starts neither its voice nor its `<se>`, at either speed, as the PC's 239 skipped pages
@@ -273,7 +205,7 @@ fn a_skip_starts_no_voice_or_se_of_the_pages_it_passes() {
             "message 0's page, before the skip, sounds"
         );
         turns(&mut engine, 8);
-        assert!(engine.page.len() > 4);
+        assert!(reached(&engine) > 4);
         assert_eq!(sounds(&engine), 2, "{high}: no passed page sounds");
     }
 }
@@ -304,7 +236,7 @@ fn the_unread_page_a_skip_stops_on_sounds() {
         engine.audio.clear();
         turns(&mut engine, 8);
         assert!(!engine.skip.on);
-        assert_eq!(engine.page.len(), 6, "messages 0 to 4 read, 5 shown");
+        assert_eq!(reached(&engine), 6, "messages 0 to 4 read, 5 shown");
         assert_eq!(
             sounds(&engine),
             2,
@@ -314,39 +246,12 @@ fn the_unread_page_a_skip_stops_on_sounds() {
 }
 
 /// [`exec`] with `before` run ahead of message `at`.
-fn exec_breaking(at: u32, before: impl Fn(&mut Vec<u8>, &mut Vec<u8>)) -> Exec {
-    let mut exec = exec();
-    let mut code = Vec::new();
-    let mut data = Vec::new();
-    for message in 0..PAGES {
+fn exec_breaking(at: u32, before: impl Fn(&mut Script)) -> Exec {
+    exec_behind(|message, script| {
         if message == at {
-            before(&mut code, &mut data);
+            before(script);
         }
-        call(&mut code, SEND_MESSAGE, &[0, 224, 0, message]);
-        call(&mut code, SEND_MESSAGE, &[0, 221]);
-    }
-    code.push(0x05);
-    exec.code = code;
-    exec.data = data;
-    exec.functions.push(Function {
-        name: "tag".into(),
-        id: TAG.into(),
-        offset: 0,
-    });
-    exec.functions.push(Function {
-        name: "System_GetResult".into(),
-        id: GET_RESULT.into(),
-        offset: 0,
-    });
-    exec
-}
-
-fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
-    let offset = u16::try_from(data.len()).unwrap();
-    data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-    code.push(0x0A);
-    code.extend(offset.to_le_bytes());
-    code.extend([0x04, TAG, 1, 0x0E]);
+    })
 }
 
 /// A choice (messages 115, 116, 117) stops a high skip's run within the frame; the skip stays on to run past the answer
@@ -354,16 +259,11 @@ fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
 /// after it).
 #[test]
 fn a_choice_stops_a_high_skip() {
-    let exec = exec_breaking(3, |code, data| {
-        call(code, SEND_MESSAGE, &[0, 115, 0]);
-        let offset = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
-        data.extend("a".encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        call(code, SEND_MESSAGE, &[0, 116, 0x1_0001, offset]);
-        call(code, SEND_MESSAGE, &[0, 117, 0]);
-        call(code, GET_RESULT, &[]);
+    let exec = exec_breaking(3, |script| {
+        script.choice(&[("a", true)]);
     });
     let mut engine = boot(&exec, "TRUE", "all", None);
-    assert_eq!(turns(&mut engine, 3), [2, 0, 0]);
+    assert_eq!(turns(&mut engine, 3), [3, 0, 0]);
     assert!(engine.choice().is_some());
     assert!(engine.skip.on);
 }
@@ -384,15 +284,17 @@ impl Pictures for Loading {
 /// A picture still loading does not hold a high skip: the pages after it run on.
 #[test]
 fn a_high_skip_runs_past_a_picture_still_loading() {
-    let exec = exec_breaking(3, |code, data| tag(code, data, "<cg src='p'>"));
+    let exec = exec_breaking(3, |script| {
+        script.tag("<cg src='p'>");
+    });
     let mut instant = boot(&exec, "TRUE", "all", None);
     let mut engine = boot(&exec, "TRUE", "all", None);
     engine.skip.held = true;
     let turned: Vec<usize> = (0..3)
         .map(|_| {
-            let shown = engine.page.len();
+            let shown = reached(&engine);
             engine.step(&mut Ignore, &mut Loading).unwrap();
-            engine.page.len() - shown
+            reached(&engine) - shown
         })
         .collect();
     assert_eq!(turned, turns(&mut instant, 3));
@@ -425,9 +327,9 @@ fn a_high_skip_looks_ahead_from_the_page_it_stops_on() {
     engine.skip.held = true;
     for _ in 0..3 {
         let mut aheads = Aheads::default();
-        let shown = engine.page.len();
+        let shown = reached(&engine);
         engine.step(&mut Ignore, &mut aheads).unwrap();
-        assert_eq!(engine.page.len() - shown, 8);
+        assert_eq!(reached(&engine) - shown, 8);
         assert_eq!(aheads.0, 0);
     }
     engine.skip.on = false;
@@ -456,11 +358,11 @@ fn the_skip_button_toggles_the_skip_and_a_long_hold_skips_only_while_held() {
     let exec = exec();
     let mut engine = boot(&exec, "FALSE", "all", None);
     assert!(press(&mut engine, 2), "a short press starts the skip");
-    let turned = engine.page.len();
+    let turned = reached(&engine);
     assert!(!press(&mut engine, 2), "the next short press stops it");
-    let stopped = engine.page.len();
+    let stopped = reached(&engine);
     engine.step(&mut Ignore, &mut None_).unwrap();
-    assert!(turned > 1 && engine.page.len() == stopped);
+    assert!(turned > 1 && reached(&engine) == stopped);
     assert!(
         !press(&mut engine, 15),
         "a held press skips only while held"
@@ -507,23 +409,21 @@ impl Pictures for OneMovie {
 /// the next frame and runs on. **Assumed**, as the PC's skip over a movie is unread.
 #[test]
 fn a_movie_ends_a_high_skip_run() {
-    let exec = exec_breaking(3, |code, data| {
-        let offset = u32::try_from(data.len()).unwrap() + vm::DATA_BASE;
-        data.extend("m".encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        call(code, SEND_MESSAGE, &[0, 240, 0, offset]);
+    let exec = exec_breaking(3, |script| {
+        script.film("m");
     });
     let mut engine = boot(&exec, "TRUE", "all", None);
     engine.skip.held = true;
     let turned: Vec<usize> = (0..3)
         .map(|_| {
-            let shown = engine.page.len();
+            let shown = reached(&engine);
             engine.step(&mut Ignore, &mut OneMovie).unwrap();
-            engine.page.len() - shown
+            reached(&engine) - shown
         })
         .collect();
     assert_eq!(
         turned,
-        [2, 8, 8],
+        [3, 7, 8],
         "the run stops at the movie, the next frame skips it"
     );
     assert!(engine.skip.on);

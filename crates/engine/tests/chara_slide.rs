@@ -4,11 +4,11 @@
 //! into a slot another character stands in clears that one and waits for the clear.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{Source, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
-use vm::DATA_BASE;
 
 const NORMAL_FRAME: &str = "<svg width='1280px' height='720px'></svg>";
 const WHITE: TextureId = TextureId(0);
@@ -80,7 +80,9 @@ impl Sink for Tags {
 
 enum Step<'a> {
     Tag(&'a str),
-    Send(&'a [Arg<'a>]),
+    /// A message with its first word.
+    Send(u32, Arg<'a>),
+    Page,
 }
 
 enum Arg<'a> {
@@ -88,60 +90,21 @@ enum Arg<'a> {
     Text(&'a str),
 }
 
-/// `main` running `steps` through `tag` (function 0) and `FrameLayer_SendMessage` (function 1), then the end.
+/// `steps`, then the end.
 fn exec(steps: &[Step<'_>]) -> Exec {
-    let mut data = Vec::new();
-    let mut string = |text: &str| {
-        let at = DATA_BASE + u32::try_from(data.len()).unwrap();
-        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        at
-    };
-    let mut code = Vec::new();
+    let mut script = Script::new();
     for step in steps {
-        let (function, args) = match step {
-            Step::Tag(tag) => (0, vec![string(tag)]),
-            Step::Send(args) => (
-                1,
-                args.iter()
-                    .map(|arg| match arg {
-                        Arg::Int(value) => *value,
-                        Arg::Text(text) => string(text),
-                    })
-                    .collect(),
-            ),
+        match step {
+            Step::Tag(tag) => script.tag(tag),
+            Step::Send(message, Arg::Int(word)) => script.send(*message, *word, 0),
+            Step::Send(message, Arg::Text(text)) => {
+                let text = script.string(text);
+                script.send(*message, text, 0)
+            }
+            Step::Page => script.page(0),
         };
-        // The VM's stack grows down, so the last argument is pushed first.
-        for arg in args.iter().rev() {
-            code.push(0x0D);
-            code.extend(arg.to_le_bytes());
-        }
-        code.extend([0x04, function, u8::try_from(args.len()).unwrap(), 0x0E]);
     }
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![
-            Function {
-                name: "tag".into(),
-                id: 0,
-                offset: 0,
-            },
-            Function {
-                name: "FrameLayer_SendMessage".into(),
-                id: 1,
-                offset: 0,
-            },
-        ],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    script.build()
 }
 
 /// Every texture drawn, in any pass, with its left edge to the display pixel.
@@ -169,11 +132,11 @@ fn message_162_slides_the_character_to_its_slot_and_moves_the_one_there_out() {
     let steps = [
         Step::Tag("<char na='a' dr='d' ex='e' pl='l' tm='0'>"),
         Step::Tag("<char na='b' dr='d' ex='e' pl='c' tm='0'>"),
-        Step::Send(&[Arg::Int(0), Arg::Int(158), Arg::Text("a")]),
-        Step::Send(&[Arg::Int(0), Arg::Int(159), Arg::Int(2)]),
-        Step::Send(&[Arg::Int(0), Arg::Int(160), Arg::Int(2)]),
-        Step::Send(&[Arg::Int(0), Arg::Int(161), Arg::Int(1000)]),
-        Step::Send(&[Arg::Int(0), Arg::Int(162)]),
+        Step::Send(158, Arg::Text("a")),
+        Step::Send(159, Arg::Int(2)),
+        Step::Send(160, Arg::Int(2)),
+        Step::Send(161, Arg::Int(1000)),
+        Step::Send(162, Arg::Int(0)),
         Step::Tag("<wait time='0'>"),
     ];
     let exec = exec(&steps);
@@ -230,8 +193,8 @@ fn message_162_slides_the_character_to_its_slot_and_moves_the_one_there_out() {
 fn message_162_without_a_character_does_nothing() {
     let exec = exec(&[
         Step::Tag("<char na='b' dr='d' ex='e' pl='c' tm='0'>"),
-        Step::Send(&[Arg::Int(0), Arg::Int(159), Arg::Int(2)]),
-        Step::Send(&[Arg::Int(0), Arg::Int(162)]),
+        Step::Send(159, Arg::Int(2)),
+        Step::Send(162, Arg::Int(0)),
     ]);
     let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     let mut tags = Tags::default();
@@ -375,7 +338,7 @@ fn a_save_keeps_each_characters_own_slot() {
     let exec = exec(&[
         Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='0'>"),
         Step::Tag("<charclear na='a' tm='0'>"),
-        Step::Send(&[Arg::Int(0), Arg::Int(220)]),
+        Step::Page,
         Step::Tag("<char na='a' dr='d' ex='f' tm='0'>"),
         Step::Tag("<wait time='1'>"),
     ]);
@@ -463,7 +426,7 @@ fn a_save_keeps_each_characters_dress() {
     let exec = exec(&[
         Step::Tag("<char na='a' dr='d' ex='e' pl='r' tm='0'>"),
         Step::Tag("<charclear na='a' tm='0'>"),
-        Step::Send(&[Arg::Int(0), Arg::Int(220)]),
+        Step::Page,
         Step::Tag("<char na='a' ex='f' tm='0'>"),
         Step::Tag("<wait time='1'>"),
     ]);

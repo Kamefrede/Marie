@@ -3,9 +3,10 @@
 //! in its own capture slot, drawn over the display.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::{CaptureSlot, Source, Target, TextureId};
 use scene::{Content, Layer, Tile, Tween};
+use test_script::Script;
 use trace::{Event, Sink};
 
 /// The engine start's `normal` message frame, read before the first page; no boxes, so pages keep the default box.
@@ -90,35 +91,9 @@ const TAGS: [&str; 5] = [
     "<char na='a' dr='' ex='frown' pl='' tm='100'>",
 ];
 
-/// `main` running `tags`, then the end.
+/// `tags`, then the end.
 fn exec(tags: &[&str]) -> Exec {
-    let mut data = Vec::new();
-    let mut code = Vec::new();
-    for tag in tags {
-        let offset = u16::try_from(data.len()).unwrap();
-        data.extend(tag.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        code.push(0x0A);
-        code.extend(offset.to_le_bytes());
-        code.extend([0x04, 0, 1, 0x0E]);
-    }
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "tag".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    Script::new().tags(tags).build()
 }
 
 /// The display pass's textures with their left edge and alpha.
@@ -700,24 +675,14 @@ fn a_pan_under_a_skip_switched_on_off_and_on_runs_2x_only_under_it() {
     assert_eq!(skipped[0].1, played[0].1, "50 frames, 20 of them at 2x");
 }
 
-/// `tags`, then `pages` pages of one message, each a key wait.
+/// `tags`, then `pages` pages of one message.
 fn paged(tags: &[&str], pages: usize) -> Exec {
-    let mut exec = exec(tags);
-    exec.code.pop();
+    let mut script = Script::new();
+    script.text("Hi").tags(tags);
     for _ in 0..pages {
-        exec.code
-            .extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
-        exec.code.extend([0x11, 220, 0x0F, 0x04, 1, 2, 0x0E]);
+        script.page(0);
     }
-    exec.code.push(0x05);
-    exec.functions.push(Function {
-        name: "FrameLayer_SendMessage".into(),
-        id: 1,
-        offset: 0,
-    });
-    exec.messages = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    exec.message_index = std::iter::once(0..4).collect();
-    exec
+    script.build()
 }
 
 /// A save in the middle of a pan the skip hurried loads with the pan where it stood, on the frame clock. The pan starts

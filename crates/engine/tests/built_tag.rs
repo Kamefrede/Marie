@@ -2,11 +2,11 @@
 //! for `<novel enable='false'>` and `<novel enable='true'>`, which change nothing on the PC's screen.
 
 use engine::{Engine, MaskError, Pictures};
-use format::exec::{Exec, Function, Label};
+use format::exec::Exec;
 use gfx::TextureId;
 use scene::Layer;
+use test_script::Script;
 use trace::{Event, Sink};
-use vm::DATA_BASE;
 
 struct NoPictures;
 
@@ -35,54 +35,17 @@ impl Sink for Tags {
     }
 }
 
-fn send(code: &mut Vec<u8>, args: &[u32]) {
-    // The VM's stack grows down, so the last argument is pushed first.
-    for arg in args.iter().rev() {
-        code.push(0x0D);
-        code.extend(arg.to_le_bytes());
-    }
-    code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
-}
-
-/// `main`: `<novel enable='false'>`, `<novel enable='true'>`, a key wait, the end.
+/// `<novel enable='false'>`, `<novel enable='true'>`, then a page.
 fn exec() -> Exec {
-    let mut data = Vec::new();
-    let mut string = |text: &str| {
-        let at = DATA_BASE + u32::try_from(data.len()).unwrap();
-        data.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
-        at
-    };
-    let (novel, enable, off, on) = (
-        string("novel"),
-        string("enable"),
-        string("false"),
-        string("true"),
-    );
-    let mut code = Vec::new();
-    for value in [off, on] {
-        send(&mut code, &[0, 230, novel, 0]);
-        send(&mut code, &[0, 231, enable, value]);
-        send(&mut code, &[0, 232, 0, 0]);
+    let mut script = Script::new();
+    for value in ["false", "true"] {
+        let [tag, name, value] = ["novel", "enable", value].map(|text| script.string(text));
+        script
+            .send(230, tag, 0)
+            .send(231, name, value)
+            .send(232, 0, 0);
     }
-    send(&mut code, &[0, 221]);
-    code.push(0x05);
-    Exec {
-        variables: Vec::new(),
-        memory_size: 16,
-        functions: vec![Function {
-            name: "FrameLayer_SendMessage".into(),
-            id: 0,
-            offset: 0,
-        }],
-        labels: vec![Label {
-            name: "main".into(),
-            offset: 0,
-        }],
-        data,
-        code,
-        message_index: Vec::new(),
-        messages: Vec::new(),
-    }
+    script.page(0).build()
 }
 
 #[test]
