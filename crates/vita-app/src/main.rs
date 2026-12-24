@@ -45,6 +45,8 @@
 #[cfg(any(target_os = "vita", test))]
 mod error_log;
 #[cfg(any(target_os = "vita", test))]
+mod message_box;
+#[cfg(any(target_os = "vita", test))]
 mod one_player;
 #[cfg(any(target_os = "vita", test))]
 mod pad;
@@ -91,6 +93,7 @@ mod vita {
     use trace::Writer;
 
     use crate::error_log::{self, Repeats};
+    use crate::message_box;
     use crate::one_player::{OnePlayer, Turn};
     use crate::spool::{Spool, Spooled};
 
@@ -2282,6 +2285,20 @@ mod vita {
     /// when every file passes; a failed check leaves no stamp. A check that runs past [`CHECKING_AFTER_US`] shows
     /// [`CHECKING`] until it ends.
     fn check_folder(renderer: &mut Renderer) -> Result<(), Unfit> {
+        let mut busy = None;
+        let checked = check_files(renderer, &mut busy);
+        if let Some(message) = busy {
+            // Gone before the caller opens a box for what the check found.
+            if let Err(error) = message_box::close(&mut OverBlack(renderer), message) {
+                report(&format!("checking box: {error}"));
+            }
+        }
+        renderer.set_dialog(false);
+        checked
+    }
+
+    /// [`check_folder`]'s check, which leaves in `busy` the box it showed.
+    fn check_files(renderer: &mut Renderer, busy: &mut Option<Message>) -> Result<(), Unfit> {
         let dir = dir();
         let missing = |file: &str, from: &str| {
             let message = format!("{file} is missing from {dir}.\n{from}");
@@ -2303,7 +2320,6 @@ mod vita {
         }
         drop(fs::remove_file(&stamp_path));
         let incomplete = |problem: String| (problem, INCOMPLETE.to_owned());
-        let mut busy = None;
         let mut drawn_us = 0;
         let mut files = 0_usize;
         for line in String::from_utf8_lossy(&manifest).lines() {
@@ -2331,18 +2347,15 @@ mod vita {
             }
             drawn_us = now;
             if busy.is_none() {
-                busy = Some(
-                    Message::busy(CHECKING)
-                        .map_err(|error| incomplete(format!("message box: {error:?}")))?,
-                );
+                match Message::busy(CHECKING) {
+                    Ok(message) => *busy = Some(message),
+                    Err(error) => log(&format!("marie: checking box: {error:?}, asked again")),
+                }
                 renderer.set_dialog(true);
             }
             renderer
                 .submit(&black())
                 .map_err(|error| incomplete(format!("check frame: {error:?}")))?;
-        }
-        if busy.take().is_some() {
-            renderer.set_dialog(false);
         }
         if let Err(error) = fs::write(&stamp_path, stamp) {
             report(&format!("{stamp_path}: {error}"));
@@ -2369,29 +2382,38 @@ mod vita {
         Vfs::mount(archives, vec![res::GAME_KEY]).map_err(|error| unreadable(&error))
     }
 
+    /// The system's message box over black frames.
+    struct OverBlack<'a>(&'a mut Renderer);
+
+    impl message_box::System for OverBlack<'_> {
+        type Box = Message;
+
+        fn open(&mut self, text: &str) -> Result<Message, String> {
+            Message::open(text).map_err(|error| format!("{error:?}"))
+        }
+
+        fn close(&mut self, message: &mut Message) -> Result<(), String> {
+            message.close().map_err(|error| format!("{error:?}"))
+        }
+
+        fn gone(&mut self, message: &mut Message) -> Result<bool, String> {
+            message.poll().map_err(|error| format!("{error:?}"))
+        }
+
+        fn frame(&mut self) -> Result<(), String> {
+            self.0
+                .submit(&black())
+                .map_err(|error| format!("{error:?}"))
+        }
+    }
+
     /// Shows `text` in the system's message box over a black frame until the player closes it.
     fn tell(renderer: &mut Renderer, text: &str) {
-        let black = black();
-        let shown = Message::open(text)
-            .map_err(|error| format!("{error:?}"))
-            .and_then(|mut message| {
-                renderer.set_dialog(true);
-                let closed = loop {
-                    if let Err(error) = renderer.submit(&black) {
-                        break Err(format!("{error:?}"));
-                    }
-                    match message.poll() {
-                        Ok(false) => {}
-                        Ok(true) => break Ok(()),
-                        Err(error) => break Err(format!("{error:?}")),
-                    }
-                };
-                renderer.set_dialog(false);
-                closed
-            });
-        if let Err(error) = shown {
+        renderer.set_dialog(true);
+        if let Err(error) = message_box::tell(&mut OverBlack(renderer), text) {
             report(&format!("message box: {error}"));
         }
+        renderer.set_dialog(false);
     }
 
     /// Starts the long-lived I/O thread (core 1, serving the need-by queue) and the decode worker, and returns the
