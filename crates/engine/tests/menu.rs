@@ -32,6 +32,7 @@ const MENU_SVG: &str = "<svg width='640px' height='360px'><g transform='scale(0.
     <ui:button tabstop='' id='qload_btn' x='600' y='0' width='80' height='77'/>
     <ui:button tabstop='' id='voice_btn' x='690' y='0' width='80' height='77'/>
     <ui:button tabstop='' id='backlog_btn' x='780' y='0' width='76' height='77'/>
+    <ui:button tabstop='' id='skip_btn' x='860' y='0' width='36' height='77'/>
     <ui:button tabstop='' id='config_btn' x='900' y='0' width='76' height='77'/>
     <ui:button tabstop='' id='close_btn' x='0' y='77' width='1280' height='643'/>
     </g></svg>";
@@ -76,10 +77,43 @@ const PREVIEW_TEXTURE: TextureId = TextureId(70);
 /// The preview's length in [`Menu`], as the PC's `preview.webm`.
 const PREVIEW_US: u64 = 8_020_000;
 
+/// The story film's texture in [`Menu`].
+const FILM_TEXTURE: TextureId = TextureId(71);
+/// Its length: 60 frames.
+const FILM_US: u64 = 2_000_000;
+
 struct Menu;
+
+fn film_layer(texture: TextureId, length: u64) -> Layer {
+    Layer {
+        content: Content::Movie {
+            tile: Tile {
+                texture,
+                x: 0,
+                y: 0,
+                width: 144,
+                height: 82,
+                shown: [144, 82],
+                border: 0,
+            },
+            start: 0,
+            length,
+            once: true,
+        },
+        scale: [1.0; 2],
+        turn: 0.0,
+        offset: [0.0; 2],
+        opacity: Tween::constant(1.0),
+        blend: Blend::Alpha,
+        filter: None,
+    }
+}
 
 impl Pictures for Menu {
     fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        if name == "film" {
+            return Ok(Some(film_layer(FILM_TEXTURE, FILM_US)));
+        }
         Err(format!("no picture {name}"))
     }
 
@@ -104,29 +138,9 @@ impl Pictures for Menu {
         if path != engine::config_screen::PREVIEW {
             return Err(format!("no screen movie {path}"));
         }
-        Ok(Some(Layer {
-            content: Content::Movie {
-                tile: Tile {
-                    texture: PREVIEW_TEXTURE,
-                    x: 0,
-                    y: 0,
-                    width: 144,
-                    height: 82,
-                    shown: [144, 82],
-                    border: 0,
-                },
-                start: 0,
-                length: PREVIEW_US,
-                once: true,
-            },
-            scale: [1.0; 2],
-            turn: 0.0,
-            offset: [0.0; 2],
-            opacity: Tween::constant(1.0),
-            blend: Blend::Alpha,
-            filter: None,
-        }))
+        Ok(Some(film_layer(PREVIEW_TEXTURE, PREVIEW_US)))
     }
+
     fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
         let texture = match path {
             "screen/menu/frame.dzi" => FRAME_TEXTURE,
@@ -2036,4 +2050,174 @@ fn a_replay_obeys_the_characters_voice_box() {
     };
     assert!(silent(input(&mut engine, Input::Voice)), "Select's replay");
     assert!(silent(voice_button(&mut engine)), "the menu's Voice button");
+}
+
+/// `main` plays the story film, then shows message 7 and waits for a key.
+fn film_exec() -> Exec {
+    let mut exec = exec_of(&[7]);
+    let mut code = vec![0x0A, 0, 0];
+    for arg in [0_u32, 240, 0] {
+        code.push(0x0D);
+        code.extend(arg.to_le_bytes());
+    }
+    code.extend([0x04, SEND_MESSAGE, 4, 0x0E]);
+    code.append(&mut exec.code);
+    exec.code = code;
+    exec.data = "film\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    exec
+}
+
+/// Ten frames into [`film_exec`]'s film.
+fn in_a_film(exec: &Exec, pad: engine::Pad) -> Engine<'_> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.pad = pad;
+    engine.run.mode = Mode::Play;
+    steps(&mut engine, 10);
+    engine.audio.clear();
+    engine
+}
+
+/// The film's packet clock at the engine's frame.
+fn film_clock(engine: &Engine<'_>) -> u64 {
+    let clocks = engine.scene.movie_clocks(engine::frame_time(engine.frame));
+    let film = clocks.iter().find(|(texture, ..)| *texture == FILM_TEXTURE);
+    film.expect("the film shows").1
+}
+
+/// Measured under Wine (film-menu `o1`, `o2`): Escape opens the menu over a story film with `check`, the film plays on
+/// under it, and Escape closes it. The Vita's Triangle opens the same menu.
+#[test]
+fn the_menu_opens_over_a_film_which_plays_on_under_it() {
+    let exec = film_exec();
+    for (pad, press) in [
+        (engine::Pad::Pc, Input::Cancel),
+        (engine::Pad::Vita, Input::Menu),
+    ] {
+        let mut engine = in_a_film(&exec, pad);
+        assert_eq!(input(&mut engine, press), system(SystemSe::Check));
+        assert!(engine.menu.is_some(), "{press:?}");
+        assert!(!engine.wants_thumbnail, "nothing saves here");
+        steps(&mut engine, 1);
+        let opened = film_clock(&engine);
+        steps(&mut engine, 10);
+        assert!(shows(&engine, FRAME_TEXTURE), "the bar draws");
+        assert!(film_clock(&engine) - opened >= 333_333, "the film runs on");
+        assert_eq!(input(&mut engine, Input::Cancel), system(SystemSe::Check));
+        steps(&mut engine, CLOSE_FRAMES);
+        assert!(engine.menu.is_none());
+        assert_eq!(
+            engine.page,
+            [] as [u32; 0],
+            "the film still holds the script"
+        );
+        steps(&mut engine, 60);
+        assert_eq!(engine.page, [7], "the script goes on after the film");
+    }
+}
+
+/// Measured under Wine (film-menu `s1`): a film that ends under the open menu holds its last frame, and the script goes
+/// on once the menu has closed.
+#[test]
+fn a_film_that_ends_under_the_menu_holds_the_script_until_it_closes() {
+    let exec = film_exec();
+    let mut engine = in_a_film(&exec, engine::Pad::Pc);
+    input(&mut engine, Input::Cancel);
+    steps(&mut engine, 100);
+    assert!(engine.menu.is_some());
+    assert_eq!(engine.page, [] as [u32; 0]);
+    film_clock(&engine);
+    input(&mut engine, Input::Cancel);
+    steps(&mut engine, CLOSE_FRAMES + 3);
+    assert_eq!(engine.page, [7]);
+}
+
+/// The menu's buttons' middles on the display.
+const SAVE_X: f32 = 153.0;
+const LOAD_X: f32 = 208.0;
+const QSAVE_X: f32 = 281.0;
+const CONFIG_X: f32 = 704.0;
+const TITLE_X: f32 = 800.0;
+const AUTO_X: f32 = 390.0;
+const BACKLOG_X: f32 = 613.0;
+const SKIP_X: f32 = 655.0;
+
+/// Over a film the PC's save gate refuses Save and the quick save, while Load and Config open, and the film's end
+/// waits for them too (film-menu `o3`, `o5`).
+#[test]
+fn over_a_film_the_menu_saves_nothing_and_its_other_screens_open() {
+    let exec = film_exec();
+    let mut store = saves::slot::Memory::default();
+    for x in [SAVE_X, QSAVE_X] {
+        let mut engine = in_a_film(&exec, engine::Pad::Vita);
+        let mut pictures = WithFile::default();
+        input(&mut engine, Input::Menu);
+        step(&mut engine, &mut store, &mut pictures, 1);
+        input(&mut engine, Input::Tap { x, y: 30.0 });
+        step(
+            &mut engine,
+            &mut store,
+            &mut pictures,
+            u64::from(CLOSE_FRAMES) + MASK_FRAMES,
+        );
+        assert!(engine.menu.is_none(), "{x}: the menu closes");
+        assert!(engine.file.is_none() && engine.yes_no.is_none(), "{x}");
+        assert_eq!(slots(&store), 0, "{x}");
+    }
+    for (x, name) in [(LOAD_X, "file"), (CONFIG_X, "config")] {
+        let mut engine = in_a_film(&exec, engine::Pad::Vita);
+        let mut pictures = WithFile::default();
+        input(&mut engine, Input::Menu);
+        step(&mut engine, &mut store, &mut pictures, 1);
+        input(&mut engine, Input::Tap { x, y: 30.0 });
+        step(&mut engine, &mut store, &mut pictures, 120);
+        assert_eq!(engine.tap_targets().0, name);
+        assert_eq!(engine.page, [] as [u32; 0], "{name}: the film's end waits");
+        input(&mut engine, Input::Cancel);
+        step(&mut engine, &mut store, &mut pictures, 60);
+        assert_eq!(engine.page, [7], "{name}: the script goes on");
+    }
+}
+
+/// Over a film the PC's Title plays `error` and asks nothing, its Auto stays off and its Skip leaves an unread film
+/// playing, as does the backlog with nothing in it (film-menu `o3`, `o5`). Its quick save is silent too.
+#[test]
+fn over_a_film_title_plays_error_and_auto_skip_and_the_empty_backlog_do_nothing() {
+    let exec = film_exec();
+    for (x, clicked, closed) in [
+        (TITLE_X, system(SystemSe::Ok), system(SystemSe::Error)),
+        (QSAVE_X, NONE, NONE),
+        (AUTO_X, NONE, NONE),
+        (BACKLOG_X, NONE, NONE),
+        (SKIP_X, NONE, NONE),
+    ] {
+        let mut engine = in_a_film(&exec, engine::Pad::Vita);
+        input(&mut engine, Input::Menu);
+        steps(&mut engine, 1);
+        assert_eq!(
+            input(&mut engine, Input::Tap { x, y: 30.0 }),
+            clicked,
+            "{x}"
+        );
+        assert_eq!(steps(&mut engine, CLOSE_FRAMES + 2), closed, "{x}");
+        assert_eq!(engine.tap_targets().0, "reader", "{x}: nothing opens");
+        assert!(!engine.auto.on && !engine.skip.on, "{x}");
+        assert_eq!(engine.page, [] as [u32; 0], "{x}: the film plays on");
+    }
+}
+
+/// A right click opens no menu over a film on the PC, and over a hidden one it ends the hide with `check` as Escape
+/// does (film-menu `o1`, `o4`).
+#[test]
+fn a_right_click_opens_no_menu_over_a_film_and_ends_a_hide() {
+    let exec = film_exec();
+    let mut engine = in_a_film(&exec, engine::Pad::Pc);
+    assert_eq!(input(&mut engine, Input::Menu), NONE);
+    assert!(engine.menu.is_none());
+    for press in [Input::Menu, Input::Cancel] {
+        input(&mut engine, Input::Hide);
+        assert_eq!(input(&mut engine, press), system(SystemSe::Check));
+        assert!(engine.menu.is_none(), "{press:?} only ends the hide");
+    }
+    input(&mut engine, Input::Cancel);
+    assert!(engine.menu.is_some());
 }

@@ -165,26 +165,6 @@ fn the_script_waits_for_the_movie_to_end_and_the_window_shows_after() {
     assert_eq!(skipped.0, tags.0);
 }
 
-/// The PC's quick save (40040) under a movie writes nothing: its gate `0x64ed00` needs `0x7bd31c`, set only while the
-/// script waits on the reader (a page or pause wait, `0x61f7a0`; a choice, `0x61f880`) and cleared by the page's
-/// advance (`0x61f330`) (leftovers-9 run m: `window_7bd31c` 0 from the click before the movie to the next pause, the
-/// 40040 1 s into the movie). Ours takes the menu, the only way to a save, at a page wait alone.
-#[test]
-fn the_menu_and_its_saves_refuse_while_a_movie_plays() {
-    let exec = exec();
-    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
-    engine.run.mode = engine::Mode::Play;
-    let mut tags = Tags::default();
-    for _ in 0..3 {
-        engine.step(&mut tags, &mut OneMovie).unwrap();
-    }
-    for press in [Input::Menu, Input::Cancel] {
-        engine.input(press, &mut tags).unwrap();
-        engine.step(&mut tags, &mut OneMovie).unwrap();
-        assert!(engine.menu.is_none(), "no menu under the movie");
-    }
-}
-
 /// The PC's movie wait `0x65b830` holds while the movie plays and the skip check `0x5096f0` fails
 /// (research/pc-reference-hooks.md): a skip running, at either speed, ends the movie on the frame it meets it.
 #[test]

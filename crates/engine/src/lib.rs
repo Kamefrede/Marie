@@ -2676,8 +2676,12 @@ impl<'a> Engine<'a> {
             }
             return Ok(());
         }
+        let over_a_film = self.rest == Some(Wait::Movie);
         if let Some(menu) = &mut self.menu {
-            if let Some(sound) = menu.input(frame_time(self.frame), input) {
+            let sound = menu.input(frame_time(self.frame), input);
+            // The PC's quick save plays its `ok` as it saves: refused over a film, it is silent (film-menu `o3`).
+            let refused = over_a_film && menu.leads_to() == Some(menu::Command::QSave);
+            if let Some(sound) = sound.filter(|_| !refused) {
                 self.play(Audio::System(sound), sink);
             }
             return Ok(());
@@ -2809,10 +2813,13 @@ impl<'a> Engine<'a> {
         if opens_menu {
             // PC main-14 `cescape`: Escape at an open choice played `check` and opened the menu, as at a page wait.
             let at_choice = self.choice().is_some() && input != Input::Left;
-            if self.at_page_wait() || at_choice {
+            let saves = self.at_page_wait() || at_choice;
+            // A right click opens none over a film (film-menu `o1`); the Vita has Triangle alone for it.
+            let right_click = input == Input::Menu && self.pad == Pad::Pc;
+            if saves || (self.at_film() && !right_click) {
                 self.play(Audio::System(SystemSe::Check), sink);
                 self.menu = Some(menu::Ahead::open(self.menu_ahead.as_ref()));
-                self.wants_thumbnail = true;
+                self.wants_thumbnail = saves;
             }
             return true;
         }
@@ -3633,7 +3640,8 @@ impl<'a> Engine<'a> {
             || self.page_comes()
             || self.reader_wait == ReaderWait::Advance;
         // last-points `hfilm4`: a film hidden by H plays to its end, and the script goes on only once the hide ends.
-        let held = self.reader_hidden && self.rest == Some(Wait::Movie);
+        // The menu and what it opens hold it the same way (film-menu `s1`).
+        let held = self.rest == Some(Wait::Movie) && (self.reader_hidden || self.in_a_screen());
         let runs = self.end.is_none() && self.stopped.is_none() && self.restoring == 0;
         if runs && !waiting && due && !held {
             self.resume_at = None;
@@ -4148,7 +4156,10 @@ impl<'a> Engine<'a> {
                 self.effect = None;
                 self.resume_at = Some(self.frame);
             }
-            Some(Wait::Movie) => self.skip_movie(),
+            // The PC's movie wait ends on the skip check `0x5096f0`, which an unread page fails (film-menu `o3`: the
+            // menu's Skip over the first boot's film, which played on).
+            Some(Wait::Movie) if self.may_pass_segment() => self.skip_movie(),
+            Some(Wait::Movie) => self.skip.on = false,
             _ => {}
         }
         if self.rest != Some(Wait::Key)
@@ -4334,6 +4345,14 @@ impl<'a> Engine<'a> {
         self.at_key_wait() && frame_time(self.frame) >= self.reveal_end()
     }
 
+    /// Whether a story film (`<movie>`) holds the script: the menu opens over it, and it plays on under the menu.
+    fn at_film(&self) -> bool {
+        self.rest == Some(Wait::Movie)
+            && self.stopped.is_none()
+            && self.restoring == 0
+            && !self.natives.menu_disabled
+    }
+
     /// Whether the reader's last segment is done and the script runs on toward its next `_ms_out`: an advance or a hide
     /// then is held for that segment (reader-4 `hide4`).
     fn between_segments(&self) -> bool {
@@ -4369,6 +4388,25 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Whether the PC does nothing for the menu's `command` over a story film (film-menu `o3`, `o5`): its save gate
+    /// (`0x64ec00`) needs `0x7bd31c`, set only at a page wait or a choice, auto stays off, Title plays `error` and asks
+    /// nothing, skip passes no film after an unread page, and the backlog needs an entry.
+    fn refused_over_a_film(&mut self, command: menu::Command, sink: &mut impl Sink) -> bool {
+        match command {
+            menu::Command::Save | menu::Command::QSave | menu::Command::Auto => true,
+            menu::Command::Title => {
+                self.play(Audio::System(SystemSe::Error), sink);
+                true
+            }
+            menu::Command::Skip => !self.may_pass_segment(),
+            menu::Command::Backlog => self.run.backlog.entries().next().is_none(),
+            menu::Command::Load
+            | menu::Command::QLoad
+            | menu::Command::Config
+            | menu::Command::Voice => false,
+        }
+    }
+
     /// Does what the menu's button `command` does.
     fn run_command(&mut self, command: menu::Command, time: Micros, sink: &mut impl Sink) {
         // A scene's replay saves and loads nothing: `0x6486f0`, the replay's flag, fails Save's gate `0x64ec00` (at
@@ -4379,6 +4417,9 @@ impl<'a> Engine<'a> {
             menu::Command::Save | menu::Command::Load | menu::Command::QSave | menu::Command::QLoad
         );
         if saves_or_loads && self.replaying.is_some() {
+            return;
+        }
+        if self.rest == Some(Wait::Movie) && self.refused_over_a_film(command, sink) {
             return;
         }
         if matches!(
@@ -4643,7 +4684,7 @@ impl<'a> Engine<'a> {
     /// Readies the screen the closing menu leads to, one part a frame, so that its open frame only draws. A command
     /// that opens nothing, as a replay's Save and Load, readies nothing.
     fn prepare(&mut self, time: Micros, pictures: &mut impl Pictures) {
-        if self.menu_ahead.is_none() && self.at_page_wait() {
+        if self.menu_ahead.is_none() && (self.at_page_wait() || self.at_film()) {
             self.menu_ahead = Some(menu::Ahead::default());
         }
         if let Some(ahead) = &mut self.menu_ahead {
