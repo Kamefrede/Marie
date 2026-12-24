@@ -205,3 +205,56 @@ fn a_holed_picture_draws_nothing_inside_its_hole() {
         ]
     );
 }
+
+/// A part of a picture draws the texels inside it alone, across the tiles it covers.
+#[test]
+fn a_part_of_a_picture_draws_nothing_outside_it() {
+    let tile = |texture, x| Tile {
+        texture: TextureId(texture),
+        x,
+        y: 0,
+        width: 100,
+        height: 100,
+        shown: [100, 100],
+        border: 0,
+    };
+    let scene = Scene {
+        white: TextureId(0),
+        layers: vec![Layer {
+            content: Content::Part {
+                tiles: vec![tile(1, 0), tile(2, 100), tile(3, 200)],
+                part: [50.0, 25.0, 150.0, 75.0],
+            },
+            scale: [1.0; 2],
+            turn: 0.0,
+            offset: [0.0; 2],
+            opacity: Tween::constant(1.0),
+            blend: Blend::Alpha,
+            filter: None,
+        }],
+        window: Vec::new(),
+        overlap: None,
+        effect: None,
+    };
+    let frame = scene.frame(0);
+    let parts: Vec<_> = frame.passes[0]
+        .quads
+        .iter()
+        .map(|quad| (quad.source, quad.corners[0], quad.uv))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (
+                Source::Texture(TextureId(1)),
+                [50.0, 25.0],
+                [0.5, 0.25, 1.0, 0.75]
+            ),
+            (
+                Source::Texture(TextureId(2)),
+                [100.0, 25.0],
+                [0.0, 0.25, 0.5, 0.75]
+            ),
+        ]
+    );
+}

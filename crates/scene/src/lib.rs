@@ -118,6 +118,8 @@ pub enum Content {
     /// A picture's tiles with nothing drawn inside `hole` (left, top, right, bottom in picture pixels): what lies below
     /// shows there.
     Holed { tiles: Vec<Tile>, hole: [f32; 4] },
+    /// The part of a picture's tiles inside `part` (left, top, right, bottom in picture pixels), at its own place.
+    Part { tiles: Vec<Tile>, part: [f32; 4] },
     /// A movie in one texture the platform rewrites each frame with the packet its clock ([`Scene::movie_clocks`])
     /// names ([`movie_packet`]), counted from `start`. A movie `length` long loops, or plays `once` and holds its last
     /// frame.
@@ -316,7 +318,9 @@ impl Layer {
     #[must_use]
     pub fn tiles(&self) -> &[Tile] {
         match &self.content {
-            Content::Picture(tiles) | Content::Holed { tiles, .. } => tiles,
+            Content::Picture(tiles)
+            | Content::Holed { tiles, .. }
+            | Content::Part { tiles, .. } => tiles,
             Content::Movie { tile, .. } => core::slice::from_ref(tile),
             Content::Fill { .. }
             | Content::Capture(_)
@@ -571,6 +575,7 @@ impl Scene {
                 Content::Fill { .. }
                 | Content::Picture(_)
                 | Content::Holed { .. }
+                | Content::Part { .. }
                 | Content::Capture(_)
                 | Content::Crossfade(_)
                 | Content::Window
@@ -976,18 +981,25 @@ fn layer_quads(
             | Content::Backlog { .. } => {}
             Content::Holed { tiles, hole } => {
                 for tile in tiles {
-                    let origin = [tile.x, tile.y].map(|value| to_f32(value.into()));
-                    let shown = tile.shown.map(|value| to_f32(value.into()));
-                    let [u0, v0, u1, v1] = shown_uv(tile);
-                    let [x, y] = origin;
-                    let bounds = [x, y, x + shown[0], y + shown[1]];
-                    quads.extend(around(bounds, *hole).map(|part| {
-                        let u = |x: f32| (u1 - u0).mul_add((x - origin[0]) / shown[0], u0);
-                        let v = |y: f32| (v1 - v0).mul_add((y - origin[1]) / shown[1], v0);
-                        let [left, top, right, bottom] = part;
+                    let parts = around(tile_bounds(tile), *hole);
+                    quads.extend(parts.map(|part| {
                         let quad = quad(
                             Source::Texture(tile.texture),
-                            [u(left), v(top), u(right), v(bottom)],
+                            part_uv(tile, part),
+                            place(part),
+                            [1.0, 1.0, 1.0, pc_alpha(opacity)],
+                        );
+                        picture_quad(quad, tile, layer.filter)
+                    }));
+                }
+            }
+            Content::Part { tiles, part } => {
+                for tile in tiles {
+                    let shared = overlap(tile_bounds(tile), *part);
+                    quads.extend(shared.map(|part| {
+                        let quad = quad(
+                            Source::Texture(tile.texture),
+                            part_uv(tile, part),
                             place(part),
                             [1.0, 1.0, 1.0, pc_alpha(opacity)],
                         );
@@ -1015,6 +1027,34 @@ fn layer_quads(
     }
     quads.retain(on_display);
     quads
+}
+
+/// Where the shown part of `tile` lies: left, top, right, bottom in picture pixels.
+fn tile_bounds(tile: &Tile) -> [f32; 4] {
+    let [x, y] = [tile.x, tile.y].map(|value| to_f32(value.into()));
+    let [width, height] = tile.shown.map(|value| to_f32(value.into()));
+    [x, y, x + width, y + height]
+}
+
+/// The texture coordinates of `part` of `tile`'s bounds, in picture pixels.
+fn part_uv(tile: &Tile, [left, top, right, bottom]: [f32; 4]) -> [f32; 4] {
+    let [x0, y0, ..] = tile_bounds(tile);
+    let [width, height] = tile.shown.map(|value| to_f32(value.into()));
+    let [u0, v0, u1, v1] = shown_uv(tile);
+    let u = |x: f32| (u1 - u0).mul_add((x - x0) / width, u0);
+    let v = |y: f32| (v1 - v0).mul_add((y - y0) / height, v0);
+    [u(left), v(top), u(right), v(bottom)]
+}
+
+/// What `a` and `b` share, each left, top, right, bottom.
+fn overlap(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
+    let shared = [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ];
+    (shared[0] < shared[2] && shared[1] < shared[3]).then_some(shared)
 }
 
 /// What `bounds` keeps outside `hole`, each left, top, right, bottom: the parts above and below it, then those at its

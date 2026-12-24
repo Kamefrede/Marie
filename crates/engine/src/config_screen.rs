@@ -222,18 +222,18 @@ fn with_branch_switch(mut svg: String) -> String {
     svg
 }
 
-/// The 18+ scenes' switch: its label and the label's box, as [`BRANCH_LABEL_BOX`] sits over its row.
+/// The 18+ scenes' switch: its label and the label's box.
 const ADULT_LABEL: &str = "18+ scenes";
-const ADULT_LABEL_BOX: [f32; 4] = [670.0, 498.0, 1176.0, 547.0];
-/// The voice page's heading, drawn whole with the page.
-const VOICE_HEADING: &str = "./voice_text.png";
-/// Where the switch's pills sit: the other pages' right column, over the boxes of the voice page's last row that have
-/// no character.
-const ADULT_PILLS: [(&str, &str, u32); 2] = [("adult_yes", "yes", 696), ("adult_no", "no", 944)];
-const ADULT_PILLS_TOP: u32 = 558;
+const ADULT_LABEL_BOX: [f32; 4] = [74.0, 648.0, 340.0, 697.0];
+/// Its pills, beside the label in the strip under the rows: the left column's second pill, then one more a step right,
+/// clear of the close button at 940.
+const ADULT_PILLS: [(&str, &str, u32); 2] = [("adult_yes", "yes", 352), ("adult_no", "no", 604)];
+const ADULT_PILLS_TOP: u32 = 648;
+/// The Window Mode label's red arrow in [`LABELS_PICTURE`], in the page's units, and how far down the switch's is.
+const ARROW_BOX: [f32; 4] = [44.0, 172.0, 70.0, 206.0];
+const ADULT_ARROW_DOWN: f32 = 488.0;
 
-/// The voice page with the 18+ scenes' switch where its last row has no characters: no tab has a free row, and this
-/// place moves nothing of light's.
+/// The game page with the 18+ scenes' switch after its last row.
 fn with_adult_switch(mut svg: String) -> String {
     let Some(end) = svg.rfind("</svg>").and_then(|end| svg[..end].rfind("</g>")) else {
         return svg;
@@ -291,31 +291,37 @@ fn pill(id: &str, art: &str, left: u32, top: u32) -> String {
     )
 }
 
-/// The label of our own switch on the page whose picture `href` is.
-fn label_beside(href: &str, opacity: f32) -> Option<Layer> {
-    match href {
-        LABELS_PICTURE => Some(switch_label(BRANCH_LABEL, BRANCH_LABEL_BOX, opacity)),
-        VOICE_HEADING => Some(switch_label(ADULT_LABEL, ADULT_LABEL_BOX, opacity)),
-        _ => None,
-    }
+/// `area` of the page's units in the pixels of [`LABELS_PICTURE`], whose layer's scale is `scale`.
+fn label_pixels(area: [f32; 4], [scale_x, scale_y]: [f32; 2]) -> [f32; 4] {
+    let [left, top, right, bottom] = area;
+    let [x, y] = LABELS_AT;
+    // A picture's scale takes its pixels to parts of its width, on both axes.
+    let pixels = |units: f32, scale: f32| units / LABELS_WIDTH / scale;
+    [
+        pixels(left - x, scale_x),
+        pixels(top - y, scale_y),
+        pixels(right - x, scale_x),
+        pixels(bottom - y, scale_y),
+    ]
 }
 
 /// The game page's labels without the Window Mode one.
 fn without_old_label(mut picture: Layer) -> Layer {
     if let Content::Picture(tiles) = picture.content {
-        let [left, top, right, bottom] = OLD_LABEL_BOX;
-        let [x, y] = LABELS_AT;
-        // A picture's scale takes its pixels to parts of its width, on both axes.
-        let pixels = |units: f32, scale: f32| units / LABELS_WIDTH / scale;
-        let [scale_x, scale_y] = picture.scale;
         picture.content = Content::Holed {
             tiles,
-            hole: [
-                pixels(left - x, scale_x),
-                pixels(top - y, scale_y),
-                pixels(right - x, scale_x),
-                pixels(bottom - y, scale_y),
-            ],
+            hole: label_pixels(OLD_LABEL_BOX, picture.scale),
+        };
+    }
+    picture
+}
+
+/// The Window Mode label's arrow alone.
+fn arrow(mut picture: Layer) -> Layer {
+    if let Content::Picture(tiles) = picture.content {
+        picture.content = Content::Part {
+            tiles,
+            part: label_pixels(ARROW_BOX, picture.scale),
         };
     }
     picture
@@ -634,10 +640,12 @@ impl ConfigScreen {
             return Ok(true);
         }
         let svg = self.page.svg();
-        let loaded = match self.page {
-            Page::Game => Dialog::load_edited(pictures, &svg, with_branch_switch)?,
-            Page::Voice => Dialog::load_edited(pictures, &svg, with_adult_switch)?,
-            Page::Text | Page::Sound => Dialog::load(pictures, &svg)?,
+        let loaded = if self.page == Page::Game {
+            Dialog::load_edited(pictures, &svg, |svg| {
+                with_adult_switch(with_branch_switch(svg))
+            })?
+        } else {
+            Dialog::load(pictures, &svg)?
         };
         let Some(page) = loaded else {
             return Ok(false);
@@ -656,11 +664,6 @@ impl ConfigScreen {
         self.pad == Pad::Vita && aspect(id)
     }
 
-    /// Whether `id` takes the focus and the pointer: not a greyed option, nor a box that is not drawn.
-    fn takes_input(&self, id: &str) -> bool {
-        !self.greyed(id) && !no_character(id)
-    }
-
     /// The opacity `button`'s picture is drawn at, over its own.
     fn shade(&self, button: Option<&str>) -> f32 {
         if button.is_some_and(|id| self.greyed(id)) {
@@ -674,7 +677,7 @@ impl ConfigScreen {
     fn focus_first(&mut self, time: Micros) {
         let first = self
             .dialog(self.page)
-            .and_then(|page| page.tab_stops().find(|id| self.takes_input(id)));
+            .and_then(|page| page.tab_stops().find(|id| !self.greyed(id)));
         let focus = first.and_then(|id| self.key(id));
         self.buttons.set(time, focus, self.buttons.over());
     }
@@ -706,7 +709,7 @@ impl ConfigScreen {
             .flat_map(Dialog::tab_stops);
         frame
             .filter(|id| *id != CLOSE)
-            .chain(page.filter(|id| self.takes_input(id)))
+            .chain(page.filter(|id| !self.greyed(id)))
             .chain([CLOSE])
             .filter_map(|id| self.key(id))
             .collect()
@@ -763,7 +766,7 @@ impl ConfigScreen {
         frame
             .hits(ORIGIN, x, y)
             .chain(page.into_iter().flat_map(|page| page.hits(ORIGIN, x, y)))
-            .find(|&id| !inert(id) && self.takes_input(id))
+            .find(|&id| !inert(id) && !self.greyed(id))
             .map(str::to_owned)
     }
 
@@ -1004,19 +1007,29 @@ impl ConfigScreen {
                 let labels = href == LABELS_PICTURE;
                 match pictures.screen_picture(&dialog.picture(href)) {
                     Ok(Some(picture)) => {
+                        let opacity = placed.opacity * shade * alpha;
                         let picture = if labels {
+                            let [left, top, right, bottom] = placed.rect;
+                            // The page's root scales its units by 0.8.
+                            let down = ADULT_ARROW_DOWN * 0.8;
+                            layers.push(layer(
+                                placed,
+                                [left, top + down, right, bottom + down],
+                                Tween::constant(opacity),
+                                arrow(picture.clone()),
+                            ));
+                            layers.push(switch_label(BRANCH_LABEL, BRANCH_LABEL_BOX, opacity));
+                            layers.push(switch_label(ADULT_LABEL, ADULT_LABEL_BOX, opacity));
                             without_old_label(picture)
                         } else {
                             picture
                         };
-                        let opacity = placed.opacity * shade * alpha;
                         layers.push(layer(
                             placed,
                             placed.rect,
                             Tween::constant(opacity),
                             picture,
                         ));
-                        layers.extend(label_beside(href, opacity));
                     }
                     Ok(None) => loading = true,
                     Err(error) => failed.push(error),
@@ -1232,10 +1245,6 @@ mod tests {
                     <use id='knob' xlink:href='#a'/>
                     <ui:button id='chara02_chk' x='50' y='171' width='121' height='151' off='#a'/>"
                 }
-                "screen/config/voice.svg" => {
-                    "<ui:button id='chara22_chk' tabstop='true' x='447' y='495' width='121' height='151' off='#a'/>
-                    <ui:button id='chara24_chk' tabstop='true' x='711' y='495' width='121' height='151' off='#a'/>"
-                }
                 _ => return Err(format!("no screen {path}")),
             };
             Ok(Some(format!(
@@ -1395,7 +1404,8 @@ mod tests {
             let mut missing = Vec::new();
             let layers = screen.draw(0, 0, &system, &mut Svg(false), &mut missing);
             assert!(missing.is_empty(), "{missing:?}");
-            let page = &layers[layers.len() - 3..];
+            // The 18+ switch's two pills draw last.
+            let page = &layers[layers.len() - 5..layers.len() - 2];
             let alphas = page
                 .iter()
                 .map(|layer| layer.opacity.to)
@@ -1693,44 +1703,35 @@ mod tests {
         );
     }
 
-    /// The voice page's switch stands over boxes with no character: its pills take the touch and the pad there, on by
-    /// default, and the boxes under them take neither.
+    /// The game page's 18+ switch, on by default: its pills take the touch, and the pad after the last row.
     #[test]
-    fn the_voice_page_holds_the_18_plus_switch_where_it_has_no_characters() {
+    fn the_game_page_ends_with_the_18_plus_switch() {
         let system = System::default();
-        let mut screen = ConfigScreen::new(Page::Voice, Pad::Vita);
+        let mut screen = ConfigScreen::new(Page::Game, Pad::Vita);
         assert!(screen.load(&mut Svg(false)).unwrap());
         assert!(screen.checked(&system, "adult_yes_opt"));
         assert!(!screen.checked(&system, "adult_no_opt"));
 
-        let off = (
-            Some(SystemSe::Check),
-            Some(Command::Switch(Switch::AdultScenes, false)),
-        );
-        assert_eq!(
-            screen.input(1, centre(947.0, 559.0, 238.0, 55.0), &system),
-            off
-        );
-        let on = (
-            Some(SystemSe::Check),
-            Some(Command::Switch(Switch::AdultScenes, true)),
-        );
-        assert_eq!(
-            screen.input(2, centre(711.0, 559.0, 121.0, 55.0), &system),
-            on,
-            "a touch over box 24"
-        );
-        assert_eq!(
-            screen.input(3, centre(711.0, 497.0, 121.0, 20.0), &system),
-            (None, None),
-            "box 24 beside the pills"
-        );
+        let turned = |on| {
+            (
+                Some(SystemSe::Check),
+                Some(Command::Switch(Switch::AdultScenes, on)),
+            )
+        };
+        let no = centre(607.0, 649.0, 238.0, 55.0);
+        assert_eq!(screen.input(1, no, &system), turned(false));
+        let yes = centre(352.0, 649.0, 238.0, 55.0);
+        assert_eq!(screen.input(2, yes, &system), turned(true));
 
-        screen.focus_first(4);
-        for _ in 0..2 {
-            screen.input(5, Input::Forward, &system);
-        }
-        assert_eq!(screen.input(6, Input::Confirm, &system), off, "by the pad");
+        let stops: Vec<_> = screen
+            .stops()
+            .into_iter()
+            .map(|key| screen.ids[key].clone())
+            .collect();
+        assert!(
+            stops.ends_with(&["adult_yes_opt", "adult_no_opt", CLOSE].map(str::to_owned)),
+            "{stops:?}"
+        );
         screen.switches.adult_scenes = false;
         assert!(screen.checked(&system, "adult_no_opt"));
     }
