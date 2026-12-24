@@ -279,6 +279,17 @@ pub struct DrawList {
     pub passes: Vec<Pass>,
 }
 
+impl DrawList {
+    /// The textures its quads sample, one after another as drawn.
+    pub fn textures(&self) -> impl Iterator<Item = TextureId> + '_ {
+        let quads = self.passes.iter().flat_map(|pass| &pass.quads);
+        quads.filter_map(|quad| match quad.source {
+            Source::Texture(texture) => Some(texture),
+            Source::Capture(_) => None,
+        })
+    }
+}
+
 /// A backend that draws draw lists.
 pub trait Renderer {
     type Error;

@@ -1219,7 +1219,8 @@ fn run(
             loader.bake_ahead(texture, filter);
         }
         engine.file_io(&mut store, &mut loader);
-        loader.end_frame(engine.textures());
+        // `file_io` can load a save after the step built `list`, which still draws what stood before it.
+        loader.end_frame(engine.textures().chain(list.textures()));
         let step_us = started.elapsed().as_micros();
         let movie = loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
         let audio = std::mem::take(&mut engine.audio);

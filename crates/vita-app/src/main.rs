@@ -3683,7 +3683,8 @@ mod vita {
             report_store_errors(&mut engine);
             let shot = shots.take(frame, resting, &engine);
             let draw = draw || shot.is_some() || engine.scene.captures(engine::frame_time(frame));
-            loader.end_frame(engine.textures())?;
+            // `file_io` can load a save after the step built `list`, which still draws what stood before it.
+            loader.end_frame(engine.textures().chain(list.textures()))?;
             loader.exact(
                 engine.skip.on,
                 engine.load_covers(engine::frame_time(frame)),

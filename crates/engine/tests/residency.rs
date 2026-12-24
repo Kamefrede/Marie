@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use engine::residency::Residency;
-use gfx::TextureId;
+use gfx::{Blend, DrawList, Pass, Program, Quad, Source, Target, TextureId};
 
 const PICTURE: usize = 100;
 const BUDGET: usize = 250;
@@ -196,4 +196,35 @@ fn room_for_a_refused_load_comes_from_the_longest_undrawn_and_never_from_the_scr
     freed.sort_by_key(|texture| texture.0);
     assert_eq!(freed, [TextureId(1), TextureId(2)]);
     assert_eq!(residency.fenced(2), [TextureId(3)], "the lookahead's fence");
+}
+
+/// The soak's run-0005: a quick load took a film's scene away after the step had built the frame's list, which still drew
+/// the film. Counted as last used the frame before, the film was freed while the GPU read it.
+#[test]
+fn what_a_loads_frame_still_draws_is_freed_only_after_that_frame() {
+    let film = TextureId(1);
+    let list = DrawList {
+        passes: vec![Pass {
+            target: Target::Display,
+            clear: [0; 4],
+            quads: vec![Quad {
+                source: Source::Texture(film),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                corners: [[0.0; 2]; 4],
+                colour: [1.0; 4],
+                program: Program::Texture,
+                blend: Blend::Alpha,
+                pc_texels: None,
+            }],
+        }],
+    };
+    let mut residency = Residency::new(BUDGET);
+    residency.insert("film", PICTURE, vec![film], 0);
+    residency.end_frame(0, [film]);
+    let after_the_load: [TextureId; 0] = [];
+    residency.end_frame(1, after_the_load.into_iter().chain(list.textures()));
+    residency.end_frame(2, []);
+    assert!(residency.forget("film"));
+    assert_eq!(residency.fenced(0), [], "frame 1 draws it");
+    assert_eq!(residency.fenced(1), [film]);
 }

@@ -6103,13 +6103,7 @@ impl<'a> Engine<'a> {
     /// A texture `list` samples that [`Self::textures`] misses, so the platform may free it while it still shows.
     fn unkept(&self, list: &DrawList) -> Option<TextureId> {
         let kept: HashSet<TextureId> = self.textures().chain([self.scene.white]).collect();
-        list.passes
-            .iter()
-            .flat_map(|pass| &pass.quads)
-            .find_map(|quad| match quad.source {
-                gfx::Source::Texture(texture) if !kept.contains(&texture) => Some(texture),
-                _ => None,
-            })
+        list.textures().find(|texture| !kept.contains(texture))
     }
 
     /// Every texture the engine may still draw: the `<cg>` picture, story layers, characters with their leaving
