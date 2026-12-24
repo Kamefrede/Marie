@@ -1,5 +1,7 @@
 //! The title dialog drawn from `data4`'s `screen/title/title.svg`: its pictures with each button in its state, placed
-//! in the display by architecture §2.5's logical space. A script with the side stories takes Story, Extra and End from
+//! in the display by architecture §2.5's logical space.
+//!
+//! A script with the side stories takes Story, Extra and End from
 //! `data3`'s title, which places them for seven buttons.
 
 use gfx::Blend;

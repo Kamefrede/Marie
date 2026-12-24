@@ -2954,6 +2954,19 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Opens the Story screen: silent as Extra (its `onClick` is the same bare `openDialog`), but the title's track plays
+    /// on: the dialog asks for it (`0x4f250b`), and `0x626250` does nothing for the track already playing.
+    fn open_stories(&mut self, time: Micros) {
+        let stories = self.run.gallery.stories.iter();
+        let open = stories.map(|story| self.flag(&story.flag)).collect();
+        self.story_screen = Some(story_screen::StoryScreen::new(time, open));
+        self.dialog_sweep = Some(Sweep::Due {
+            mask: Some(file_screen::OPEN_MASK),
+            ms: story_screen::MASK_MS,
+            at: None,
+        });
+    }
+
     /// The Story screen's input. A side story is no replay: the PC sets no flag for it (`0x6481e0` against a scene's
     /// `0x648610`), so it saves, loads and leaves to the title as the story does.
     fn story_input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
@@ -3148,18 +3161,7 @@ impl<'a> Engine<'a> {
                     at: None,
                 });
             }
-            // Silent as Extra (its `onClick` is the same bare `openDialog`), but the title's track plays on: the
-            // dialog asks for it (`0x4f250b`), and `0x626250` does nothing for the track already playing.
-            title::Action::Story => {
-                let open = self.run.gallery.stories.iter();
-                let open = open.map(|story| self.flag(&story.flag)).collect();
-                self.story_screen = Some(story_screen::StoryScreen::new(time, open));
-                self.dialog_sweep = Some(Sweep::Due {
-                    mask: Some(file_screen::OPEN_MASK),
-                    ms: story_screen::MASK_MS,
-                    at: None,
-                });
-            }
+            title::Action::Story => self.open_stories(time),
         }
         Ok(())
     }
