@@ -77,9 +77,7 @@ fn remove_abandoned(temporary: &Path) {
 
 /// Makes a folder only this user can open. A name already taken, by whoever, is not used.
 fn new_folder(temporary: &Path) -> Result<PathBuf, String> {
-    let mut builder = DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let builder = private_folder();
     let mut number = 0;
     loop {
         let folder = temporary.join(format!("{PREFIX}{}-{number}", std::process::id()));
@@ -89,6 +87,19 @@ fn new_folder(temporary: &Path) -> Result<PathBuf, String> {
             Err(error) => return Err(failed(&folder, &error)),
         }
     }
+}
+
+#[cfg(unix)]
+fn private_folder() -> DirBuilder {
+    let mut builder = DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+/// Windows' temporary folder is the user's own.
+#[cfg(not(unix))]
+fn private_folder() -> DirBuilder {
+    DirBuilder::new()
 }
 
 fn write_program(path: &Path, packed: &[u8]) -> Result<(), String> {

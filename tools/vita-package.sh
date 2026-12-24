@@ -23,7 +23,8 @@ profile="${PROFILE:-dev}"
 if [[ "$mode" == --release ]]; then
     title="$release_title"
     title_id="$release_id"
-    profile=release
+    # PROFILE=vita3k makes the same package for a run in Vita3K.
+    profile="${PROFILE:-release}"
 fi
 mkdir -p out
 . tools/vita-cargo.sh

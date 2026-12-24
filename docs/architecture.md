@@ -54,7 +54,7 @@ visible and fenced.
 | `platform-vita` | **The platform's unsafe crate.** SDK bindings from `vitasdk-sys`, with our own bindgen run only for what it lacks. `gfx::Renderer` on GXM. sceIo storage, the `audio` mix out through sceAudioOut, pad and touch, sceAvPlayer. Thread creation with priority and core affinity. The compare-mode frame readback (§4.4). The `eboot` binary | `engine`, `gfx`, `codec`, `audio` | expose raw pointers past its API |
 | `tools` | Desktop-only bins: the trace reader, aligner and differ (`trace diff`), `frame compare`, archive lister, the tag sweeps of §7, the draw-list builder of build step 3 (§5) | anything desktop, `serde_json` | ship |
 | `install` | The PC-side install step, shipped in the converter: the player's archives to the Vita install folder. The picture packs ([picture-pack](../research/picture-pack.md)), blurred ones included, their manifest, and the movies through an FFmpeg program the caller names | `format`, `codec`, `res`, `scene`, `natives`, `engine`, texpresso, `lz4_flex`, `sha2` | run on the Vita, bundle an encoder |
-| `converter` | `marie-converter`, the program a player runs: finds the Steam folder and a memory card, asks for the rest in windows, calls `install` |
+| `converter` | `marie-converter`, the program a player runs: finds the Steam folder and a memory card, asks for the rest in windows, calls `install`, and writes the VPK with the home screen's pictures |
 | `art-bench` | The art benchmark Vita app (§5), and the PC glyph check it runs on the Vita and the desktop | `platform-vita`, `format`, `codec`, `glyph`, `res` | — |
 
 The graph, written as "crate <- the crates that depend on it". The reference recorder (§4.1) is its own Rust crate
@@ -563,6 +563,8 @@ FreeType upgrade, hash both fonts' outlines: a change there is the one way the p
 | `install`, later `res` | `lz4_flex` 0.11 (MIT) | LZ4 blocks of the picture packs: pure Rust, decodes at memory speed |
 | `install` | `texpresso` 2.0.2, `sha2` 0.10 | BC1/BC3 encode of the picture packs, and the install manifest's SHA-256s |
 | `converter` | `rfd` 0.17 | the folder windows, on Windows and Linux |
+| `converter` | `flate2` 1.1, `png` 0.18, `crc32fast` 1.5, all in the lock file before | unpacking its own FFmpeg, the home screen's PNGs, and the zip they are added to |
+| build | FFmpeg n9.0.2 and x264 b35605a (GPL-2.0 or later) | the `ffmpeg` and `ffprobe` programs inside a release's converter, built by `tools/build-encoder.sh` with only the parts `install` uses |
 | `install` | `rustix` 1.1 (Unix) | a disk's free bytes, which std does not give |
 | `platform-vita` | `vitasdk-sys` 0.3.3 | Vita SDK bindings. Our own bindgen covers only what it lacks |
 | build | open-shacccg (MIT, **measured (not in repo)**) | compiles the GXM shaders to GXP on the host |

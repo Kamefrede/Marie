@@ -14,16 +14,14 @@ on a PC and copy them to the Vita.
 ## Steps
 
 1. Install the game from Steam. Apply the English 18+ patch to the game's folder.
-2. Get FFmpeg from [ffmpeg.org](https://ffmpeg.org/download.html), and put its `ffmpeg` and `ffprobe` files in the same folder
-   as `marie-converter`. The converter uses them for the movies.
-3. Double-click `marie-converter` (`marie-converter.exe` on Windows). It finds the game in Steam by itself, and asks when it
+2. Double-click `marie-converter` (`marie-converter.exe` on Windows). It finds the game in Steam by itself, and asks when it
    cannot. It shows how far it is and the time left.
-   - With the Vita connected through VitaShell's USB, it offers to write straight to the memory card. Step 4 is then done.
+   - With the Vita connected through VitaShell's USB, it offers to write straight to the memory card. Step 3 is then done.
    - Otherwise it asks for a folder on the PC. You can stop it at any time: the next start goes on from there.
-4. Copy the folder `data` it wrote to the top of the memory card (`ux0:`), with VitaShell's USB or FTP connection. The game is
-   then in `ux0:data/marie/dies-irae/`. The copy takes from 4 to 15 minutes.
-5. Copy `MARIE0001.vpk` to the Vita. In VitaShell, open it and press X to install.
-6. Start Marie from the home screen.
+3. Copy the folder `data` and the file `Dies irae.vpk` it wrote to the top of the memory card (`ux0:`), with VitaShell's USB or
+   FTP connection. The game is then in `ux0:data/marie/dies-irae/`. The copy takes from 4 to 15 minutes.
+4. On the Vita, open `ux0:` in VitaShell and press X on `Dies irae.vpk` to install it. You can delete that file afterwards.
+5. Start Dies irae from the home screen. Its pictures there are made from your own game files.
 
 On Linux the converter needs a desktop and the program zenity to ask for folders. `marie-converter --help` lists the options
 that run it without windows.
@@ -46,3 +44,6 @@ Please do not post screenshots of the story in reports: other readers may not ha
 
 Marie is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). The VPK carries a `NOTICES` file
 with the licences of everything it includes. Dies irae belongs to light; Marie includes none of its files.
+
+The converter carries its own copy of [FFmpeg](https://ffmpeg.org) with x264, both under the GNU General Public License,
+version 2 or later. `marie-converter --licences` shows every licence. The exact source of that FFmpeg comes with each release.
