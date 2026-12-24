@@ -335,6 +335,24 @@ mod vita {
     /// A picture's exact copy decoded into texture memory, and its tiles' layouts, slot for slot its BC pack's.
     type Exact = (TextureMemory, Vec<(usize, u32, u32, TexelFormat)>);
 
+    /// Why a picture got no exact copy: no memory for it now, or an error every try would meet.
+    enum NoCopy {
+        Memory(String),
+        Failed(String),
+    }
+
+    impl From<String> for NoCopy {
+        fn from(error: String) -> Self {
+            Self::Failed(error)
+        }
+    }
+
+    impl From<&str> for NoCopy {
+        fn from(error: &str) -> Self {
+            Self::Failed(error.to_owned())
+        }
+    }
+
     /// When a key first wanted its exact copy, and the frame and cause (the worker or a BC load) that last held it.
     struct ExactWait {
         since: u64,
@@ -625,7 +643,7 @@ mod vita {
         /// ends.
         freed: Vec<(u64, TextureId)>,
         exact_jobs: mpsc::Sender<ExactJob>,
-        exact_done: mpsc::Receiver<(String, Result<Exact, String>)>,
+        exact_done: mpsc::Receiver<(String, Result<Exact, NoCopy>)>,
         /// The keys sent to the exact worker and not back yet, the one it decodes first. A cancel drops the result.
         exact_busy: Vec<String>,
         /// The BC pictures that can have an exact copy, by key.
@@ -776,12 +794,7 @@ mod vita {
             if wanted > 0 {
                 evicted.extend(self.residency.make_room(wanted));
             }
-            for key in evicted {
-                self.slots.remove(&key);
-                self.exact_sources.remove(&key);
-                self.exact_shown.remove(&key);
-                self.exact_held.remove(&key);
-            }
+            self.forget_evicted(evicted);
             // A closed movie the engine left opens anew when the script shows it again.
             let (slots, residency) = (&mut self.slots, &mut self.residency);
             self.closed_movies.retain(|key| {
@@ -793,6 +806,15 @@ mod vita {
             });
             self.frame += 1;
             self.free_fenced()
+        }
+
+        fn forget_evicted(&mut self, evicted: Vec<String>) {
+            for key in evicted {
+                self.slots.remove(&key);
+                self.exact_sources.remove(&key);
+                self.exact_shown.remove(&key);
+                self.exact_held.remove(&key);
+            }
         }
 
         /// Draws the frame last ended, counting each filtered picture's copy with the picture ([`Residency::copy`]).
@@ -1180,10 +1202,19 @@ mod vita {
                 if self.exact_busy.contains(&key) {
                     continue;
                 }
-                let source = &self.exact_sources[&key];
-                if !self.residency.admit_exact(&key, source.bytes) {
+                let bytes = self.exact_sources[&key].bytes;
+                let evicted = self.residency.make_exact_room(&key, bytes);
+                if !evicted.is_empty() {
+                    log(&format!(
+                        "marie: exact room {key} at frame {frame}: {} evicted",
+                        evicted.len()
+                    ));
+                    self.forget_evicted(evicted);
+                }
+                if !self.residency.admit_exact(&key, bytes) {
                     continue;
                 }
+                let source = &self.exact_sources[&key];
                 let job = ExactJob {
                     key: key.clone(),
                     dzi: source.dzi.clone(),
@@ -1213,7 +1244,7 @@ mod vita {
         fn exact_arrived(
             &mut self,
             key: String,
-            decoded: Result<Exact, String>,
+            decoded: Result<Exact, NoCopy>,
         ) -> Result<(), String> {
             let made = decoded.and_then(|(mut memory, layouts)| {
                 let bytes = memory.bytes().len();
@@ -1225,7 +1256,16 @@ mod vita {
             });
             let (bytes, textures) = match made {
                 Ok(made) => made,
-                Err(error) => {
+                Err(NoCopy::Memory(error)) => {
+                    // The key keeps its source: the residency makes room and lets it start again.
+                    log(&format!(
+                        "marie: exact refused {key} at frame {}: {error}",
+                        self.frame
+                    ));
+                    self.residency.exact_refused(&key);
+                    return Ok(());
+                }
+                Err(NoCopy::Failed(error)) => {
                     report_picture(&self.vfs, &key, &error);
                     self.exact_sources.remove(&key);
                     self.residency.exact_failed(&key);
@@ -2069,7 +2109,7 @@ mod vita {
         vfs: &Vfs<Archives>,
         helpers: &ExactHelpers,
         job: &ExactJob,
-    ) -> Result<Exact, String> {
+    ) -> Result<Exact, NoCopy> {
         let dzi = job.dzi.as_str();
         let text = read(vfs, dzi)?;
         let parsed = Dzi::parse(&text).map_err(|error| format!("{dzi}: {error}"))?;
@@ -2077,8 +2117,8 @@ mod vita {
             .levels
             .first()
             .ok_or_else(|| format!("{dzi} has no levels"))?;
-        let mut memory =
-            TextureMemory::spare(job.bytes.max(16)).map_err(|error| error.to_string())?;
+        let mut memory = TextureMemory::spare(job.bytes.max(16))
+            .map_err(|error| NoCopy::Memory(error.to_string()))?;
         let tiles = if let Some(amount) = job.blur {
             // The blur reads across tile edges, so a blurred picture is joined whole first.
             let mut picture = codec::tiles::Level {

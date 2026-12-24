@@ -256,3 +256,114 @@ fn an_evicted_copy_long_undrawn_is_freed_only_once_the_caller_took_its_key() {
     assert_eq!(residency.take_exact_dropped(), ["a"]);
     assert_eq!(residency.fenced(8), [exact("a")]);
 }
+
+/// The kernel can refuse a copy its memory with bytes to spare in the budget (0x80024804, no address range).
+#[test]
+fn a_shown_picture_s_refused_copy_evicts_the_longest_undrawn_and_becomes_exact() {
+    let mut residency = Residency::new(10_000).with_exact(true);
+    for (frame, key) in (0..).zip(["a", "b", "c", "d", "e", "shown"]) {
+        load(&mut residency, key, BC, frame);
+        residency.end_frame(frame, [bc(key)]);
+    }
+    assert!(residency.make_exact_room("shown", EXACT).is_empty());
+    assert!(residency.admit_exact("shown", EXACT));
+    residency.exact_refused("shown");
+
+    assert_eq!(
+        residency.make_exact_room("shown", EXACT),
+        ["a", "b", "c", "d"],
+        "as many bytes as the copy takes"
+    );
+    assert!(
+        !residency.admit_exact("shown", EXACT),
+        "their memory is not back yet"
+    );
+    assert!(
+        residency.make_exact_room("shown", EXACT).is_empty(),
+        "nor does more go while it is on its way"
+    );
+    assert_eq!(residency.end_frame(6, [bc("shown")]), Vec::<String>::new());
+    assert_eq!(residency.fenced(5).len(), 4);
+
+    assert!(residency.make_exact_room("shown", EXACT).is_empty());
+    make_exact(&mut residency, "shown");
+    assert!(residency.is_resident("e"), "one refusal, one copy's bytes");
+}
+
+#[test]
+fn a_refused_copy_with_nothing_left_to_evict_waits_for_memory_to_come_back() {
+    let mut residency = Residency::new(10_000).with_exact(true);
+    load(&mut residency, "shown", BC, 0);
+    load(&mut residency, "leaves", BC, 0);
+    load(&mut residency, "next", BC, 0);
+    residency.begin_look_ahead();
+    assert!(residency.admit_ahead("next", BC));
+    residency.end_frame(0, [bc("shown"), bc("leaves")]);
+    assert!(residency.admit_exact("shown", EXACT));
+    residency.exact_refused("shown");
+    for frame in 1..100 {
+        residency.end_frame(frame, [bc("shown"), bc("leaves")]);
+        assert!(residency.make_exact_room("shown", EXACT).is_empty());
+        assert!(!residency.admit_exact("shown", EXACT), "no try each frame");
+        assert_eq!(residency.fenced(frame), []);
+    }
+    residency.end_frame(100, [bc("shown")]);
+    assert_eq!(residency.make_exact_room("shown", EXACT), ["leaves"]);
+    assert_eq!(residency.fenced(100), [bc("leaves")]);
+    make_exact(&mut residency, "shown");
+    assert!(residency.is_resident("next"), "the lookahead's stays");
+}
+
+#[test]
+fn a_copy_only_the_lookahead_names_evicts_nothing() {
+    let mut residency = Residency::new(10_000).with_exact(true);
+    load(&mut residency, "old", BC, 0);
+    residency.end_frame(0, [bc("old")]);
+    load(&mut residency, "next", BC, 1);
+    residency.begin_look_ahead();
+    assert!(residency.admit_ahead("next", BC));
+    residency.end_frame(1, []);
+    assert!(residency.admit_exact("next", EXACT));
+    residency.exact_refused("next");
+    assert!(residency.make_exact_room("next", EXACT).is_empty());
+    assert!(!residency.admit_exact("next", EXACT));
+
+    residency.end_frame(2, [bc("next")]);
+    assert_eq!(
+        residency.make_exact_room("next", EXACT),
+        ["old"],
+        "on screen, it outranks a picture nobody draws"
+    );
+}
+
+/// Such a copy was decoded, found no room beside pictures nobody drew, was thrown away, and was decoded again.
+#[test]
+fn a_full_budget_makes_room_for_a_shown_picture_s_copy_before_it_decodes() {
+    let keys = ["a", "b", "c", "d", "e", "f", "g", "shown"];
+    let mut residency = Residency::new(keys.len() * BC).with_exact(true);
+    for (frame, key) in (0..).zip(keys) {
+        load(&mut residency, key, BC, frame);
+        residency.end_frame(frame, [bc(key)]);
+    }
+    assert!(
+        !residency.admit_exact("shown", EXACT),
+        "no decode that cannot land"
+    );
+    assert_eq!(
+        residency.make_exact_room("shown", EXACT),
+        ["a", "b", "c", "d"]
+    );
+    make_exact(&mut residency, "shown");
+}
+
+#[test]
+fn a_copy_the_pinned_pictures_leave_no_room_for_evicts_nothing() {
+    let mut residency = Residency::new(6 * BC).with_exact(true);
+    load(&mut residency, "old", BC, 0);
+    residency.end_frame(0, [bc("old")]);
+    load(&mut residency, "a", BC, 1);
+    load(&mut residency, "b", 2 * BC, 1);
+    residency.end_frame(1, [bc("a"), bc("b")]);
+    assert!(residency.make_exact_room("a", EXACT).is_empty());
+    assert!(residency.is_resident("old"));
+}

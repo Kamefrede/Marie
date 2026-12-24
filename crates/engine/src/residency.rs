@@ -8,7 +8,7 @@
 //! A resident key may also hold its exact copy: the PC's uncompressed texels, decoded in the background from the DZI's
 //! own tiles to replace the BC pack shown at the change. The exact copy is extra: only keys on screen or named by the
 //! lookahead get one, it never keeps a BC picture from loading, and the budget evicts every exact copy before any BC
-//! picture. Skipping, or the key leaving the screen and the lookahead, cancels its decode.
+//! picture. A copy for a key on screen takes the room of pictures nobody draws ([`Residency::make_exact_room`]). Skipping, or the key leaving the screen and the lookahead, cancels its decode.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -38,6 +38,16 @@ enum Exact {
     },
 }
 
+impl Exact {
+    /// The bytes of a copy held.
+    const fn resident(&self) -> usize {
+        match self {
+            Self::None | Self::Decoding(_) => 0,
+            Self::Resident { bytes, .. } => *bytes,
+        }
+    }
+}
+
 struct Entry {
     key: String,
     bytes: usize,
@@ -47,6 +57,9 @@ struct Entry {
     /// The last frame the key was pinned on, so the last frame that could have drawn its textures.
     used: u64,
     exact: Exact,
+    /// [`Residency::frees`] as the exact decode started, and whether the platform then had no memory for the copy.
+    tried: u64,
+    refused: bool,
 }
 
 pub struct Residency {
@@ -81,6 +94,8 @@ pub struct Residency {
     exact_dropped: Vec<String>,
     /// The evicted exact copies' textures the caller still draws under their pictures' ids, as in `retired`.
     exact_swapped: Vec<(u64, Vec<TextureId>)>,
+    /// Counts the times retired textures were handed out to free, so a refused copy is tried again only after one.
+    frees: u64,
 }
 
 impl Residency {
@@ -104,6 +119,7 @@ impl Residency {
             appeared: false,
             exact_dropped: Vec::new(),
             exact_swapped: Vec::new(),
+            frees: 0,
         }
     }
 
@@ -210,6 +226,8 @@ impl Residency {
             copies: Vec::new(),
             used: frame,
             exact: Exact::None,
+            tried: 0,
+            refused: false,
         });
     }
 
@@ -328,37 +346,101 @@ impl Residency {
             .collect()
     }
 
-    /// Whether `key`'s exact copy, taking `bytes`, may start decoding: the key wants one ([`Residency::exact_wanted`])
-    /// and the pinned and loading BC bytes plus every exact copy, held or decoding, plus `bytes` stay within the
-    /// budget. Reserves `bytes` when it may.
+    /// Makes room for the exact copy of `key`, taking `bytes`, when the key is on screen: evicts the unpinned keys,
+    /// longest undrawn first, until the copy fits the budget, or `bytes` of them after the platform refused it memory.
+    /// Call it before [`Residency::admit_exact`]. Returns the evicted keys.
+    ///
+    /// A key only the lookahead names evicts nothing, and neither does a copy too large to fit beside the pinned keys, nor
+    /// a refused one while evicted memory is still on its way back. A pinned key never goes, so the copy cannot evict what
+    /// a load brings in for it: a still page's evictions end with its last undrawn picture.
+    pub fn make_exact_room(&mut self, key: &str, bytes: usize) -> Vec<String> {
+        let Some((slot, entry)) = self.wants_exact(key) else {
+            return Vec::new();
+        };
+        if !self.on_screen.contains(&slot) && !self.asked.contains(key) {
+            return Vec::new();
+        }
+        let target = if self.awaits_memory(entry) {
+            if !self.retired.is_empty() {
+                return Vec::new();
+            }
+            self.resident.saturating_sub(bytes)
+        } else {
+            let taken = self.promised() + bytes;
+            let pinned: usize = self
+                .entries
+                .iter()
+                .flatten()
+                .filter(|entry| self.pinned(entry))
+                .map(|entry| entry.bytes + entry.exact.resident())
+                .sum();
+            if pinned + taken > self.budget {
+                return Vec::new();
+            }
+            self.budget - taken
+        };
+        self.evict_keys_to(target, |residency, entry| !residency.pinned(entry))
+    }
+
+    /// Whether `key`'s exact copy, taking `bytes`, may start decoding: the key wants one ([`Residency::exact_wanted`]),
+    /// everything resident, loading or decoding plus `bytes` stay within the budget, and memory came back since the
+    /// platform last refused the copy. Reserves `bytes` when it may.
     pub fn admit_exact(&mut self, key: &str, bytes: usize) -> bool {
-        if !self.exact || self.skipping {
-            return false;
-        }
-        let Some(&slot) = self.slots.get(key) else {
+        let Some((slot, entry)) = self.wants_exact(key) else {
             return false;
         };
-        let Some(entry) = self.entries[slot].as_ref() else {
-            return false;
-        };
-        if !matches!(entry.exact, Exact::None) || !self.pinned(entry) {
-            return false;
-        }
-        let pinned: usize = self
-            .entries
-            .iter()
-            .flatten()
-            .filter(|entry| self.pinned(entry))
-            .map(|entry| entry.bytes)
-            .sum();
-        let loading: usize = self.loading.values().sum();
-        if pinned + loading + self.exact_bytes() + bytes > self.budget {
+        if self.awaits_memory(entry) || self.resident + self.promised() + bytes > self.budget {
             return false;
         }
         if let Some(entry) = self.entries[slot].as_mut() {
             entry.exact = Exact::Decoding(bytes);
+            entry.tried = self.frees;
+            entry.refused = false;
         }
         true
+    }
+
+    /// Records that the platform had no memory for `key`'s exact copy. The key goes on wanting one:
+    /// [`Residency::make_exact_room`] evicts for it, and [`Residency::admit_exact`] lets it start again once memory came
+    /// back.
+    pub fn exact_refused(&mut self, key: &str) {
+        let Some(&slot) = self.slots.get(key) else {
+            return;
+        };
+        if let Some(entry) = self.entries[slot].as_mut()
+            && matches!(entry.exact, Exact::Decoding(_))
+        {
+            entry.exact = Exact::None;
+            entry.refused = true;
+        }
+    }
+
+    /// `key`'s slot and entry, when it is pinned and has no exact copy, held or decoding.
+    fn wants_exact(&self, key: &str) -> Option<(usize, &Entry)> {
+        if !self.exact || self.skipping {
+            return None;
+        }
+        let slot = *self.slots.get(key)?;
+        let entry = self.entries[slot].as_ref()?;
+        (matches!(entry.exact, Exact::None) && self.pinned(entry)).then_some((slot, entry))
+    }
+
+    /// Whether `entry`'s copy was refused memory and none came back since it was tried.
+    const fn awaits_memory(&self, entry: &Entry) -> bool {
+        entry.refused && entry.tried == self.frees
+    }
+
+    /// The bytes that loads and exact decodes on their way will take.
+    fn promised(&self) -> usize {
+        let decoding = self
+            .entries
+            .iter()
+            .flatten()
+            .map(|entry| match entry.exact {
+                Exact::Decoding(bytes) => bytes,
+                Exact::None | Exact::Resident { .. } => 0,
+            });
+        self.loading.values().sum::<usize>() + decoding.sum::<usize>()
     }
 
     /// Records `key`'s exact copy as decoded and uploaded in `textures`, taking `bytes`. False when the key no longer
@@ -510,6 +592,16 @@ impl Residency {
             };
             self.drop_exact(slot);
         }
+        self.evict_keys_to(target, may_go)
+    }
+
+    /// Evicts the keys `may_go` lets go, their exact copies with them, least recently used first, until `target`
+    /// resident bytes are left. Returns the evicted keys.
+    fn evict_keys_to(
+        &mut self,
+        target: usize,
+        may_go: impl Fn(&Self, &Entry) -> bool,
+    ) -> Vec<String> {
         let mut evicted = Vec::new();
         while self.resident > target {
             let Some(slot) = self.oldest(|entry| entry.bytes > 0 && may_go(self, entry)) else {
@@ -535,10 +627,11 @@ impl Residency {
 
     /// The retired textures the GPU no longer reads once it finished frame `completed`; the caller frees them.
     pub fn fenced(&mut self, completed: u64) -> Vec<TextureId> {
-        let (free, keep) = std::mem::take(&mut self.retired)
+        let (free, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired)
             .into_iter()
             .partition(|(fence, _)| *fence <= completed);
         self.retired = keep;
+        self.frees += u64::from(!free.is_empty());
         free.into_iter()
             .flat_map(|(_, textures): (u64, Vec<TextureId>)| textures)
             .collect()
@@ -557,18 +650,6 @@ impl Residency {
             self.exact_swapped.push((entry.used, textures));
             self.exact_dropped.push(entry.key.clone());
         }
-    }
-
-    /// The bytes of every exact copy, held or decoding.
-    fn exact_bytes(&self) -> usize {
-        self.entries
-            .iter()
-            .flatten()
-            .map(|entry| match entry.exact {
-                Exact::None => 0,
-                Exact::Decoding(bytes) | Exact::Resident { bytes, .. } => bytes,
-            })
-            .sum()
     }
 
     /// Removes resident `key`, whatever the budget, unless the last ended frame drew or asked for it; whether it did.
