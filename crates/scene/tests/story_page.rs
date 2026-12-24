@@ -301,6 +301,46 @@ fn the_backlog_stacks_its_entries_by_their_lines() {
 }
 
 #[test]
+fn the_name_keeps_its_size_when_the_script_sets_the_pages() {
+    let exec = exec(&["one"]);
+    let mut text = story();
+    let mut name = |shown: &Shown| {
+        text.0.show(&exec, shown, 0..3).unwrap();
+        let quads = draw(&mut text, Text::Page, WHOLE);
+        quads[quads.len() - NAME.len()..].to_vec()
+    };
+
+    assert_eq!(name(&shown_large(Some(NAME))), name(&shown(Some(NAME))));
+}
+
+#[test]
+fn a_backlog_entry_boxes_each_line_and_centres_a_centred_pages() {
+    let long = "The jolly fjord keeps going by. ".repeat(3);
+    let exec = exec(&[&long, "one"]);
+    let mut text = story();
+    let entry = |messages, flags| Logged {
+        messages,
+        name: None,
+        flags,
+    };
+    let entries = [
+        entry(&[0], 0),
+        entry(&[1], 0),
+        entry(&[1], Align::CENTRED.flags()),
+    ];
+    let laid = text.0.open_log(&exec, entries.into_iter()).unwrap();
+
+    assert_eq!(
+        laid.lines.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 1, 1]
+    );
+    let [[left, _, right, _], [centred_left, _, centred_right, _]] =
+        [laid.lines[1][0], laid.lines[2][0]];
+    assert!(centred_left > left);
+    assert!(((centred_right - centred_left) - (right - left)).abs() < 2.0);
+}
+
+#[test]
 fn a_page_names_its_characters_in_the_reveals_order() {
     let items = scene::text::items(&"a\u{7}\u{1}bc\nxy\0d".encode_utf16().collect::<Vec<_>>());
     let page = scene::story::Page::new(&items.0);
