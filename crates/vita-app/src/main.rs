@@ -335,13 +335,6 @@ mod vita {
     /// A picture's exact copy decoded into texture memory, and its tiles' layouts, slot for slot its BC pack's.
     type Exact = (TextureMemory, Vec<(usize, u32, u32, TexelFormat)>);
 
-    /// The pictures left on screen without their exact copy drawn, and those of them with none decoded either.
-    #[derive(Default)]
-    struct Inexact {
-        undrawn: Still,
-        undecoded: Still,
-    }
-
     /// Why a picture got no exact copy: no memory for it now, or an error every try would meet.
     enum NoCopy {
         Memory(String),
@@ -657,12 +650,11 @@ mod vita {
         exact_sources: HashMap<String, ExactSource>,
         /// The exact textures each key holds, swapped with its BC textures: the BC ids draw the exact texels.
         exact_shown: HashMap<String, Vec<TextureId>>,
-        /// The exact textures of the keys whose swap waits for the next picture change ([`Residency::swap_unseen`]).
-        exact_held: HashMap<String, Vec<TextureId>>,
         /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
         /// kept it waiting: the log names which held a copy back.
         exact_waits: HashMap<String, ExactWait>,
-        inexact: Inexact,
+        /// The pictures left on screen as their BC packs.
+        inexact: Still,
     }
 
     impl Loader {
@@ -818,7 +810,6 @@ mod vita {
                 self.slots.remove(&key);
                 self.exact_sources.remove(&key);
                 self.exact_shown.remove(&key);
-                self.exact_held.remove(&key);
             }
         }
 
@@ -1101,8 +1092,8 @@ mod vita {
         }
 
         /// Runs the exact copies after the frame's residency settled: drops the cancelled and evicted ones, swaps in
-        /// the decoded ones, and starts the next ones. `skipping` cancels them all ([`Residency::set_skipping`]). `covered`: a
-        /// load's black hides the scene, so every swap is unseen.
+        /// the decoded ones for this frame's draw, and starts the next ones. `skipping` cancels them all
+        /// ([`Residency::set_skipping`]). `covered`: a load's black hides the scene.
         fn exact(&mut self, skipping: bool, covered: bool) -> Result<(), String> {
             // A lookahead's decodes otherwise wait in `finished` for the change that polls them, so a still page
             // holds them as loading and no exact copy of them can start before the change (exact-4: 7 loads at
@@ -1112,55 +1103,31 @@ mod vita {
             }
             self.residency.set_skipping(skipping);
             for key in self.residency.take_exact_dropped() {
-                self.exact_held.remove(&key);
                 if let Some(exact) = self.exact_shown.remove(&key) {
                     self.swap(&key, &exact)?;
+                    log(&format!(
+                        "marie: exact back {key} at frame {}, on screen {}",
+                        self.frame,
+                        self.residency.on_screen(&key)
+                    ));
                 }
             }
             while let Ok((key, decoded)) = self.exact_done.try_recv() {
                 self.exact_busy.retain(|busy| *busy != key);
-                self.exact_arrived(key, decoded)?;
-            }
-            let unseen: Vec<(String, &str)> = self
-                .exact_held
-                .keys()
-                .filter_map(|key| {
-                    let under = match (covered, self.residency.swap_unseen(key)) {
-                        (true, _) => "a load's black",
-                        (false, true) => "a change or undrawn",
-                        (false, false) => return None,
-                    };
-                    Some((key.clone(), under))
-                })
-                .collect();
-            for (key, under) in unseen {
-                if let Some(textures) = self.exact_held.remove(&key) {
-                    self.swap(&key, &textures)?;
-                    log(&format!(
-                        "marie: exact swap {key} at frame {}, under {under}",
-                        self.frame
-                    ));
-                    self.exact_shown.insert(key, textures);
-                }
+                self.exact_arrived(key, decoded, covered)?;
             }
             self.count_still();
             self.start_exact(covered)
         }
 
-        /// Counts the pictures this frame leaves on screen as their BC packs: every one, and those with no copy decoded. A
-        /// decoded one waits in `exact_held` for an unseen swap.
+        /// Counts the pictures this frame leaves on screen as their BC packs.
         fn count_still(&mut self) {
-            let undecoded: Vec<&str> = self
+            let missing = self
                 .residency
                 .exact_missing_on_screen()
                 .into_iter()
-                .filter(|key| self.exact_sources.contains_key(*key))
-                .collect();
-            let held = self.exact_held.keys().map(String::as_str);
-            self.inexact
-                .undrawn
-                .frame(self.frame, undecoded.iter().copied().chain(held));
-            self.inexact.undecoded.frame(self.frame, undecoded);
+                .filter(|key| self.exact_sources.contains_key(*key));
+            self.inexact.frame(self.frame, missing);
         }
 
         /// Sends the exact worker the next copies the residency wants, only while no BC load waits, so an exact copy
@@ -1245,12 +1212,12 @@ mod vita {
             Ok(())
         }
 
-        /// Makes textures of `key`'s exact copy, held until their swap is unseen, or frees them when the
-        /// key no longer waits for them.
+        /// Makes textures of `key`'s exact copy and swaps them in, or frees them when the key no longer waits for them.
         fn exact_arrived(
             &mut self,
             key: String,
             decoded: Result<Exact, NoCopy>,
+            covered: bool,
         ) -> Result<(), String> {
             let made = decoded.and_then(|(mut memory, layouts)| {
                 let bytes = memory.bytes().len();
@@ -1300,8 +1267,13 @@ mod vita {
                     .sample_levels(texture, PackTile::LEVELS)
                     .map_err(|error| error.to_string())?;
             }
-            log(&format!("marie: exact ready {key} at frame {}", self.frame));
-            self.exact_held.insert(key, textures);
+            self.swap(&key, &textures)?;
+            log(&format!(
+                "marie: exact swap {key} at frame {}, after {} frames in view, covered {covered}",
+                self.frame,
+                self.inexact.stood(&key)
+            ));
+            self.exact_shown.insert(key, textures);
             Ok(())
         }
 
@@ -2733,9 +2705,8 @@ mod vita {
             exact_busy: Vec::new(),
             exact_sources: HashMap::new(),
             exact_shown: HashMap::new(),
-            exact_held: HashMap::new(),
             exact_waits: HashMap::new(),
-            inexact: Inexact::default(),
+            inexact: Still::default(),
         };
         Ok((loader, white, vfs))
     }
@@ -2788,14 +2759,9 @@ mod vita {
 
     /// Lists the pictures that stood on screen without their exact copy.
     fn write_still(out: &mut impl std::io::Write, loader: &Loader) -> Result<(), String> {
-        for (what, still) in [
-            ("drawn", &loader.inexact.undrawn),
-            ("decoded", &loader.inexact.undecoded),
-        ] {
-            for (key, frame) in &still.over {
-                writeln!(out, "still, exact copy not {what}: {key} at frame {frame}")
-                    .map_err(|error| error.to_string())?;
-            }
+        for (key, frame) in &loader.inexact.over {
+            writeln!(out, "still, no exact copy: {key} at frame {frame}")
+                .map_err(|error| error.to_string())?;
         }
         Ok(())
     }

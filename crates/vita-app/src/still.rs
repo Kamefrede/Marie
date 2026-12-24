@@ -28,6 +28,11 @@ impl Still {
             self.frames.insert(key, stood + 1);
         }
     }
+
+    /// The frames in a row `key` has stood without its copy, up to the last recorded one.
+    pub fn stood(&self, key: &str) -> u32 {
+        self.frames.get(key).copied().unwrap_or(0)
+    }
 }
 
 #[cfg(test)]
@@ -41,6 +46,7 @@ mod tests {
             still.frame(frame, ["a", "b"]);
         }
         assert_eq!(still.over, [], "60 frames are not over 60");
+        assert_eq!((still.stood("a"), still.stood("c")), (60, 0));
         for frame in 60..200 {
             still.frame(frame, ["a"]);
         }

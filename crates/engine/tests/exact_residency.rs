@@ -78,32 +78,108 @@ fn only_shown_or_next_pictures_get_an_exact_copy() {
     assert!(!residency.admit_exact("absent", EXACT));
 }
 
+/// A shown copy that goes turns its picture back to the BC pack in view, so all that nobody draws goes before it.
 #[test]
-fn the_budget_evicts_every_exact_copy_before_a_bc_picture_and_never_holds_back_a_bc_load() {
-    let mut residency = Residency::new(1000).with_exact(true);
+fn a_shown_copy_outlives_undrawn_pictures_and_copies_and_goes_only_for_the_script_s_own_load() {
+    let mut residency = Residency::new(1200).with_exact(true);
     load(&mut residency, "old", BC, 0);
     residency.end_frame(0, [bc("old")]);
     load(&mut residency, "a", BC, 1);
+    load(&mut residency, "next", BC, 1);
+    residency.begin_look_ahead();
+    assert!(residency.admit_ahead("next", BC));
     residency.end_frame(1, [bc("a")]);
     make_exact(&mut residency, "a");
-    load(&mut residency, "b", 3 * BC, 2);
-    residency.end_frame(2, [bc("a")]);
-    assert_eq!(residency.resident(), 900);
+    make_exact(&mut residency, "next");
+    assert_eq!(residency.resident(), 1100);
 
-    // The next picture is admitted on the BC bytes alone: the exact copy never makes it late.
+    residency.ask("b");
+    residency.request("b", 2 * BC);
+    assert_eq!(residency.end_frame(2, [bc("a")]), ["old"]);
+    assert!(residency.is_exact("a") && residency.is_exact("next"));
+
+    residency.ask("b");
+    residency.request("b", 4 * BC);
+    assert!(residency.end_frame(3, [bc("a")]).is_empty());
+    assert!(residency.is_exact("a") && !residency.is_exact("next"));
+
+    residency.ask("b");
+    residency.request("b", 7 * BC);
+    assert_eq!(residency.end_frame(4, [bc("a")]), ["next"]);
+    assert!(residency.is_exact("a"));
+
+    residency.ask("b");
+    residency.request("b", 11 * BC);
+    assert!(residency.end_frame(5, [bc("a")]).is_empty());
+    assert!(!residency.is_exact("a"), "no other room is left");
+    assert!(residency.is_resident("a"));
+    assert_eq!(residency.take_exact_dropped(), ["next", "a"]);
+    // The exact texels were drawn on frame 5; the BC pack takes over from frame 6.
+    assert!(!residency.fenced(4).contains(&exact("a")));
+    assert_eq!(residency.fenced(5), [exact("a")]);
+}
+
+#[test]
+fn a_lookahead_s_load_at_a_full_budget_never_takes_a_shown_copy() {
+    let mut residency = Residency::new(700).with_exact(true);
+    load(&mut residency, "a", BC, 0);
+    residency.end_frame(0, [bc("a")]);
+    make_exact(&mut residency, "a");
     residency.begin_look_ahead();
-    assert!(residency.admit_ahead("c", 3 * BC));
-    load(&mut residency, "c", 3 * BC, 3);
-    let evicted = residency.end_frame(3, [bc("a")]);
+    assert!(
+        !residency.admit_ahead("large", 3 * BC),
+        "500 shown + 300 > 700"
+    );
+    assert!(residency.admit_ahead("next", 2 * BC));
+    residency.request("next", 2 * BC);
+    assert!(residency.end_frame(1, [bc("a")]).is_empty());
 
-    assert!(evicted.is_empty(), "no BC picture goes: {evicted:?}");
-    assert!(residency.is_resident("old"));
-    assert!(!residency.is_exact("a"));
-    assert_eq!(residency.take_exact_dropped(), ["a"]);
-    assert_eq!(residency.resident(), 800);
-    // The exact texels were drawn on frame 3; the BC pack takes over from frame 4.
-    assert_eq!(residency.fenced(2), []);
-    assert_eq!(residency.fenced(3), [exact("a")]);
+    // It takes more than it was expected to, and then the platform refuses another its memory.
+    residency.insert("next", 3 * BC, vec![bc("next")], 2);
+    assert_eq!(residency.end_frame(2, [bc("a")]), ["next"]);
+    residency.request("later", BC);
+    assert!(residency.end_frame(3, [bc("a")]).is_empty());
+    assert!(residency.make_room(BC).is_empty());
+    assert!(residency.is_exact("a"));
+
+    residency.ask("later");
+    assert!(residency.end_frame(4, [bc("a")]).is_empty());
+    assert!(residency.make_room(BC).is_empty());
+    assert!(!residency.is_exact("a"), "the script needs it now");
+}
+
+/// The PC always shows the exact picture, so a copy is not held back until the page changes.
+#[test]
+fn a_copy_ready_on_a_still_page_is_the_picture_s_from_then_on() {
+    let mut residency = Residency::new(10_000).with_exact(true);
+    load(&mut residency, "a", BC, 0);
+    residency.end_frame(0, [bc("a")]);
+    assert!(residency.admit_exact("a", EXACT));
+    for frame in 1..20 {
+        residency.end_frame(frame, [bc("a")]);
+        assert_eq!(residency.exact_missing_on_screen(), ["a"]);
+    }
+    assert!(residency.exact_ready("a", EXACT, vec![exact("a")]));
+    for frame in 20..200 {
+        residency.end_frame(frame, [bc("a")]);
+        assert_eq!(residency.exact_missing_on_screen(), [] as [&str; 0]);
+        assert_eq!(residency.take_exact_dropped(), [] as [&str; 0]);
+    }
+}
+
+#[test]
+fn a_shown_picture_s_copy_takes_the_room_of_the_lookahead_s_copy() {
+    let mut residency = Residency::new(BC + BC + EXACT).with_exact(true);
+    load(&mut residency, "a", BC, 0);
+    load(&mut residency, "next", BC, 0);
+    residency.begin_look_ahead();
+    assert!(residency.admit_ahead("next", BC));
+    residency.end_frame(0, []);
+    make_exact(&mut residency, "next");
+    residency.end_frame(1, [bc("a")]);
+    assert!(residency.make_exact_room("a", EXACT).is_empty());
+    make_exact(&mut residency, "a");
+    assert!(residency.is_resident("next"));
 }
 
 #[test]
@@ -209,35 +285,6 @@ fn a_shown_or_asked_picture_is_missing_its_exact_copy_until_it_is_swapped_in() {
     assert!(residency.exact_ready("a", EXACT, vec![exact("a")]));
     make_exact(&mut residency, "b");
     assert_eq!(residency.exact_missing_on_screen(), [] as [&str; 0]);
-}
-
-/// A copy that lands on a still page would show the picture sharpen, so it waits for the first frame of the next picture
-/// change; a picture no frame draws takes its copy at once.
-#[test]
-fn a_copy_landing_on_a_still_page_waits_for_the_next_picture_change() {
-    let mut residency = Residency::new(10_000).with_exact(true);
-    load(&mut residency, "a", BC, 0);
-    load(&mut residency, "b", BC, 0);
-    residency.end_frame(0, [bc("a")]);
-    assert!(residency.swap_unseen("a"), "its own first frame");
-    residency.end_frame(1, [bc("a")]);
-    assert!(!residency.swap_unseen("a"), "the still page");
-    assert!(residency.swap_unseen("b"), "not drawn");
-    residency.end_frame(2, [bc("a"), bc("b")]);
-    assert!(residency.swap_unseen("a"), "b appears");
-    residency.end_frame(3, [bc("a"), bc("b")]);
-    residency.end_frame(4, [bc("a")]);
-    assert!(
-        !residency.swap_unseen("a"),
-        "b leaving ends a change, on a page still again"
-    );
-    let menu = "data/screen/menu/frame.dzi";
-    load(&mut residency, menu, BC, 5);
-    residency.end_frame(5, [bc("a"), bc(menu)]);
-    assert!(
-        !residency.swap_unseen("a"),
-        "the menu comes up over a picture still in view"
-    );
 }
 
 /// The Vita swaps an evicted copy out of its picture's ids by the copy's own ids, so they must still be there. A copy
