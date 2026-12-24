@@ -3328,8 +3328,6 @@ impl<'a> Engine<'a> {
             }
             if config::flag(&self.run.system, "VoiceCut")
                 && self.rest == Some(Wait::Key)
-                // Ours: a voice plays on over the page's next screen, at a click pause too.
-                && !self.screens.more_after(self.reveal_to)
                 && std::mem::take(&mut self.voice_uncut)
             {
                 self.play(Audio::VoiceStop { ms: VOICE_CUT_MS }, sink);
@@ -3397,7 +3395,7 @@ impl<'a> Engine<'a> {
 
     /// The backlog's entries, oldest first, while it stands open without their heights.
     #[must_use]
-    pub fn backlog_wanted(&self) -> Option<impl ExactSizeIterator<Item = &backlog::Entry>> {
+    pub fn backlog_wanted(&self) -> Option<impl ExactSizeIterator<Item = &backlog::Entry> + Clone> {
         matches!(self.backlog_screen, Some(backlog_screen::Open::Wanted))
             .then(|| self.run.backlog.entries())
     }

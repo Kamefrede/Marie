@@ -227,19 +227,22 @@ fn without_the_fonts_a_long_page_is_one_screen() {
 }
 
 #[test]
-fn the_voice_plays_on_over_a_cut_and_the_pages_last_click_cuts_it() {
+fn a_voice_plays_on_over_a_cut_inside_its_segment_and_a_click_pauses_cut_ends_it() {
     let half = SENTENCE.repeat(6);
-    for text in [format!("~{half}{half}"), format!("~{half}|{half}")] {
+    for (text, stops_at_cut) in [
+        (format!("~{half}{half}"), 0),
+        (format!("~{half}|{half}"), 1),
+    ] {
         let exec = exec(&[text, "Short.".to_owned()]);
         let mut engine = boot(&exec);
         assert_eq!(voice_stops(&mut engine), 0);
         input(&mut engine, Input::Confirm);
         whole(&mut engine);
         assert!(screen(&engine).0 > 0);
-        assert_eq!(voice_stops(&mut engine), 0, "the cut leaves the voice");
+        assert_eq!(voice_stops(&mut engine), stops_at_cut, "Config's VoiceCut");
         input(&mut engine, Input::Confirm);
         steps(&mut engine, 2);
-        assert_eq!(voice_stops(&mut engine), 1, "Config's VoiceCut");
+        assert_eq!(voice_stops(&mut engine), 1 - stops_at_cut, "once a voice");
     }
 }
 

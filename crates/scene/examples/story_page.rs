@@ -155,11 +155,11 @@ impl Studio<'_> {
         letters: std::ops::Range<usize>,
     ) -> Result<(), String> {
         let shown = Shown {
-            messages: message,
+            messages: vec![message],
             column,
             style: Style::new(None),
             align: Align::TOP,
-            name,
+            name: name.map(str::to_owned),
         };
         self.story.show(&self.exec, &shown, letters)?;
         self.draw(file, Text::Page)
@@ -238,8 +238,8 @@ fn main() -> Result<(), String> {
 
     let entries =
         [(&[4], Some("Anna")), (&[5], Some("Old Marten"))].map(|(message, name)| Logged {
-            messages: vec![message],
-            name: name.map(str::to_owned),
+            messages: message,
+            name,
             flags: 0,
         });
     studio.story.open_log(&studio.exec, entries.into_iter())?;

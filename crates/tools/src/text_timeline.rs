@@ -1,7 +1,7 @@
 //! `tools text-timeline [--frames] <a.jsonl> [<b.jsonl>]`: each page's reveal timeline from the recorder's
 //! `text_reveal`, `text_range` and `text_complete` events (`recorder/proxy/src/reveal.rs`): glyphs per reveal frame,
 //! pauses, segments and the complete time, all counted from the page's first segment. With two traces, pages pair up
-//! by code-point sequence, in order (as `text-diff`), and each pair's timelines are diffed: the time each glyph count is
+//! by code-point sequence, in order, and each pair's timelines are diffed: the time each glyph count is
 //! reached, the segments and the complete time. It fails when a pair differs or no page pairs up.
 //!
 //! Times are engine ms (each event's `ms`, the engine's scaled clock) by default. A Wine run renders at 25-33 fps

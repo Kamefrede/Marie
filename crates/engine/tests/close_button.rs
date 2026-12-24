@@ -3,6 +3,8 @@
 //! move onto it plays `mouseover` and fades `close_o` in; a click on it at the page wait turns the page and hides the
 //! window at the next `_ms_out` with `check` (reader-4 `hide4`).
 
+use std::sync::Arc;
+
 use engine::{Audio, Engine, Input, MaskError, Mode, Pictures, SystemSe};
 use format::exec::{Exec, Function, Label};
 use gfx::{Blend, TextureId};
@@ -84,6 +86,11 @@ impl Sink for Ignore {
 
 /// `main`: message 0 joins the page, `_ms_out`, a click pause, `_ms_out` again, a click pause, the end.
 fn exec() -> Exec {
+    exec_of("Hi")
+}
+
+/// [`exec`] with `text` as its message.
+fn exec_of(text: &str) -> Exec {
     let mut code = Vec::new();
     code.extend([0x0F, 0x0F, 0x11, 224, 0x0F, 0x04, 1, 4, 0x0E]);
     for _ in 0..2 {
@@ -91,7 +98,7 @@ fn exec() -> Exec {
         code.extend([0x11, 221, 0x0F, 0x04, 1, 2, 0x0E]);
     }
     code.push(0x05);
-    let message: Vec<u8> = "Hi".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let message: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let message_len = u32::try_from(message.len()).unwrap();
     Exec {
         variables: Vec::new(),
@@ -213,6 +220,33 @@ fn a_click_on_the_close_button_turns_the_page_and_hides_at_the_next_segment() {
         "check at the next `_ms_out`"
     );
     assert!(!engine.message_window.shown(), "hidden");
+}
+
+/// At a cut inside a segment the button turns to the page's next screen, which it hides: the script stands.
+#[test]
+fn a_click_on_the_close_button_at_a_screens_cut_hides_the_next_screen() {
+    let exec = exec_of(&"The jolly fjord keeps going by. ".repeat(12));
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    engine.run.mode = Mode::Play;
+    let literata: &[u8] = include_bytes!("../../glyph/fonts/Literata-24.ttf");
+    engine.run.fonts = Some(scene::story::Fonts::new(literata, Arc::new([])).unwrap());
+    steps(&mut engine, 300);
+    assert_eq!(engine.reveal().progress.to_bits(), 1.0f32.to_bits());
+    let first = engine.screen().expect("the page is split");
+    engine.audio.clear();
+
+    engine.input(ON_CLOSE, &mut Ignore).unwrap();
+    steps(&mut engine, 40);
+
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Check)]);
+    assert!(!engine.message_window.shown(), "hidden");
+    let second = engine.screen().expect("the page is split");
+    assert_eq!(second.start, first.end);
+
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    steps(&mut engine, 40);
+    assert!(engine.message_window.shown(), "a click brings it back");
+    assert_eq!(engine.screen(), Some(second), "on the same screen");
 }
 
 /// Any press stops a running skip and does nothing more, the close button's click too.

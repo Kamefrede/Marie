@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use format::exec::Exec;
 use glyph::raster::Bitmap;
 use scene::story::{Column, Cut, Fonts, Key, Page, Placed, SHORT, Screen, Source, Style, TALL};
-use scene::text::{Align, Item, items};
+use scene::text::{Align, Item, voiced_items};
 
 use crate::script_sweep::Shown;
 
@@ -277,6 +277,8 @@ struct Count {
     over: usize,
     extra: usize,
     cuts: BTreeMap<Cut, usize>,
+    /// Pages with a voice whose text goes on past a cut at a click pause, where `VoiceCut` ends it.
+    voice_cut: usize,
     margins: Margins,
 }
 
@@ -352,7 +354,7 @@ impl Costs {
                     messages: shown.messages[..count].to_vec(),
                     ..shown.clone()
                 };
-                let page = Page::new(&page_items(exec, &part)?);
+                let page = Page::new(&page_items(exec, &part)?.0);
                 let starts: Vec<usize> = fonts
                     .split(&page, column, style)
                     .iter()
@@ -407,11 +409,11 @@ impl Check {
         }
     }
 
-    /// Checks page `id` of `items` in the box of `frame`, [`UNKNOWN`] after its name when the walk could not tell it.
+    /// Checks page `id` of `items`, whose voices start at the items `voices`, in the box of `frame`, [`UNKNOWN`] after its name when the walk could not tell it.
     fn window(
         &mut self,
         id: u32,
-        items: &[Item],
+        (items, voices): (&[Item], &[usize]),
         shown: &Shown,
         frame: &str,
     ) -> Result<(), String> {
@@ -444,6 +446,7 @@ impl Check {
         for cut in screens.iter().filter_map(|screen| screen.cut) {
             *count.cuts.entry(cut).or_default() += 1;
         }
+        count.voice_cut += usize::from(voice_over_pause(items, voices, &screens));
         self.fail(faults, id);
         Ok(())
     }
@@ -489,11 +492,12 @@ impl Check {
     fn report(&self) -> Result<(), String> {
         for (frame, count) in &self.counts {
             println!(
-                "{frame}: pages {}, over {}, extra screens {}, cuts {:?}\n  room to the panel (left, top, right, bottom) {:?}, ink to the box (left, right, bottom) {:?}",
+                "{frame}: pages {}, over {}, extra screens {}, cuts {:?}, a voice over a click pause's cut {}\n  room to the panel (left, top, right, bottom) {:?}, ink to the box (left, right, bottom) {:?}",
                 count.pages,
                 count.over,
                 count.extra,
                 count.cuts,
+                count.voice_cut,
                 count.margins.panel,
                 count.margins.sides
             );
@@ -557,7 +561,7 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     let mut done = BTreeSet::new();
     for shown in all.iter().chain(&play) {
         let id = *shown.messages.first().ok_or("a page without a message")?;
-        let page = page_items(&exec, shown)?;
+        let (page, voices) = page_items(&exec, shown)?;
         let cuts_move = check.costs.grows(&mut check.fonts, &exec, shown)?;
         if cuts_move {
             check.costs.moved.insert(id);
@@ -576,7 +580,7 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
         for frame in tried {
             let key = (&shown.messages, frame.clone(), shown.font_size, shown.flags);
             if done.insert(key) {
-                check.window(id, &page, shown, &frame)?;
+                check.window(id, (&page, &voices), shown, &frame)?;
             }
         }
         let entry = (
@@ -615,15 +619,37 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     check.report()
 }
 
-fn page_items(exec: &Exec, shown: &Shown) -> Result<Vec<Item>, String> {
+/// Whether one of the `voices` starting at those of `items` reads on past a cut of `screens` at a click pause.
+fn voice_over_pause(items: &[Item], voices: &[usize], screens: &[Screen]) -> bool {
+    let letters_before = |item: usize| {
+        items[..item]
+            .iter()
+            .filter(|item| matches!(item, Item::Char(_) | Item::Picture(_)))
+            .count()
+    };
+    let starts: Vec<usize> = voices.iter().map(|&voice| letters_before(voice)).collect();
+    screens
+        .iter()
+        .filter(|screen| screen.cut == Some(Cut::Pause))
+        .any(|screen| {
+            let cut = screen.letters.end;
+            starts.iter().any(|&start| start < cut) && !starts.contains(&cut)
+        })
+}
+
+/// The items of the page `shown`, and those its voices start at.
+fn page_items(exec: &Exec, shown: &Shown) -> Result<(Vec<Item>, Vec<usize>), String> {
     let mut page = Vec::new();
+    let mut voices = Vec::new();
     for &index in &shown.messages {
         let units = exec
             .message_utf16(index)
             .ok_or_else(|| format!("message {index} is not in the table"))?;
-        page.extend(items(&units).0);
+        let (message, starts) = voiced_items(&units);
+        voices.extend(starts.into_iter().map(|start| page.len() + start));
+        page.extend(message);
     }
-    Ok(page)
+    Ok((page, voices))
 }
 
 #[cfg(test)]

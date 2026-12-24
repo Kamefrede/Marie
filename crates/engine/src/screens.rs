@@ -82,13 +82,6 @@ impl Screens {
             .find(|&end| end > from)
     }
 
-    /// Whether a screen ends at record `to` and another follows it.
-    pub fn more_after(&self, to: usize) -> bool {
-        self.all
-            .split_last()
-            .is_some_and(|(_, cut)| cut.iter().any(|screen| screen.end == to))
-    }
-
     /// How much of the page's voice number `voice` the screen up to record `to` has shown: its letters so far over those
     /// up to the next voice or the page's end. A voice the text does not place covers the page. None when the screen
     /// shows none of its letters.
