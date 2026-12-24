@@ -730,6 +730,30 @@ fn a_skip_held_across_a_load_ends_its_black_and_turns_pages() {
     assert_ne!(loaded.page, page, "the skip turned the page");
 }
 
+/// A load kept the PC's pad map on the Vita: Circle then opened the menu instead of hiding the window, and no gesture
+/// worked (soak run-0004).
+#[test]
+fn a_load_keeps_the_platforms_pad() {
+    let exec = exec();
+    let mut engine = load_first_save(&exec, engine::Mode::Play);
+    engine.pad = engine::Pad::Vita;
+    let save = loop {
+        if let Ok(save) = engine.save() {
+            break save;
+        }
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    };
+    engine.load(save, &mut Fixed).unwrap();
+    for _ in 0..60 {
+        engine.step(&mut Log::default(), &mut Fixed).unwrap();
+    }
+    engine
+        .input(engine::Input::Cancel, &mut Log::default())
+        .unwrap();
+    assert!(engine.menu.is_none(), "Circle opens no menu");
+    assert!(!engine.message_window.shown(), "Circle hides the window");
+}
+
 /// The saved page's speaker shows with the page through the load's window fade, as the PC's name glyphs fade in with
 /// the window (choice-4 run 1 frames 1237-1244).
 #[test]
