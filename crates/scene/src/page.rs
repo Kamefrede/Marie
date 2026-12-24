@@ -2,8 +2,8 @@
 //! glyphs ([`crate::story`]) one texel to a pixel, every shadow under every letter.
 //!
 //! The sheet is one texture. A baked glyph goes where the sheet was empty and stays there, so its upload touches no texel a
-//! queued frame reads. `tools text-atlas` counts the whole script's glyphs into it; were it to fill all the same, a second
-//! texture takes over, the first only read by frames already queued.
+//! queued frame reads. Played end to end the script fills the sheet twice (`tools text-atlas`): then a second texture takes
+//! over, the first only read by frames already queued.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use crate::story::{
 };
 use crate::text::{Align, BacklogItem, BacklogText, DISPLAY_SCALE, Item, Picture, Reveal, items};
 
-/// The sheet's side in texels, 4 MiB: every glyph of the script fits (`tools text-atlas`).
+/// The sheet's side in texels, 4 MiB: it fills up twice over the whole script (`tools text-atlas`).
 pub const SHEET_SIZE: u32 = 1024;
 /// Glyphs baked a frame ahead of their page. One costs about a millisecond on the Vita (an estimate from counts), so a
 /// frame's stay within a few.
