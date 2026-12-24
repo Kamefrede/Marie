@@ -34,6 +34,8 @@ TITLE_ID = "MARIE0001"
 PROGRESS = SOAK / "progress.txt"
 FPS = 30
 MODES = ("skip", "auto", "click")
+# A skip passes many labels in a run, auto and clicks a few: skip covers the story, the others a sample of it.
+TURNS = ("skip", "skip", "auto", "skip", "skip", "click")
 BOOT_S = 120  # The longest a boot may take before its first memory row.
 HANG_S = 30
 STILL_S = 150  # The longest films last under this.
@@ -382,7 +384,7 @@ def worker(slot, jobs, labels, seconds, state, plants):
         with LOCK:
             covered, count = done()
             number = state["next"] = max(state["next"], count)
-            turns = [MODES[(number + turn) % len(MODES)] for turn in range(len(MODES))]
+            turns = [TURNS[(number + turn) % len(TURNS)] for turn in range(len(TURNS))]
             lefts = {mode: [each for each in labels if each not in covered[mode] | state["playing"]] for mode in turns}
             mode = next((mode for mode in turns if lefts[mode]), None)
             if mode is None:
