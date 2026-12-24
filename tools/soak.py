@@ -53,12 +53,13 @@ def stamp(folder):
     return f"{fnv:016x} {(folder / 'game.dat').stat().st_size}\n"
 
 
-def menu_visit(rng, at):
+def menu_visit(rng, at, first):
     """One visit to a menu screen or a quick save or load, from frame `at`: its lines, and the frame it is over."""
     def button(name, then=()):
         x, y = MENU[name]
         return [(at, "menu"), (at + 20, f"tap {x} {y}"), *[(at + 20 + after, what) for after, what in then]]
-    kind = rng.choice(["menu", "backlog", "qsave", "qload", "config", "hide", "load"])
+    # The first is a quick save, so that every quick load has one.
+    kind = "qsave" if first else rng.choice(["menu", "backlog", "qsave", "qload", "config", "hide", "load"])
     if kind == "menu":
         return [(at, "menu"), (at + 40, "cancel")], at + 70
     if kind == "hide":
@@ -89,13 +90,17 @@ def inputs(mode, seed, frames):
     due = at + rng.randrange(300, 900)
     choice = at + 300
     arm = at + 900
+    first = True
     while at < frames:
         if at >= due:
             if mode == "skip":
                 lines.append((at, "r up"))
-                at += 15
-            visit, at = menu_visit(rng, at)
+            if mode == "auto":
+                lines += [(at, "cancel"), (at + 10, "confirm")]
+            # The menu opens at a page's wait alone: the page shows whole first.
+            visit, at = menu_visit(rng, at + 100, first)
             lines += visit
+            first = False
             if mode == "skip":
                 lines.append((at, "r down"))
             arm = at if mode == "auto" else arm
@@ -268,6 +273,11 @@ def measure(root, bench):
     lines = log.read_text(errors="replace").splitlines() if log.exists() else []
     whole = (root / "vita3k.log").read_text(errors="replace")
     found["frames"] = frames[-1]["frame"] if frames else 0
+    asked = [int(at) for at in re.findall(r"^(\d+) menu$", (bench / "inputs.txt").read_text(), re.M)]
+    opened = {int(at) for at in re.findall(r"thumbnail asked at frame (\d+)", whole)}
+    found["menus"] = f"{sum(at in opened for at in asked)}/{sum(at <= int(found['frames']) for at in asked)}"
+    saves = root / "pref/ux0/data/marie/dies-irae/saves"
+    found["saves"] = len(list(saves.glob("*.msv")))
     found["log"] = len(lines)
     missing = re.findall(r"^missing at .*", changes, re.M)
     # A run that starts at a label lacks the dress an earlier label sets.
@@ -327,7 +337,7 @@ def run(name, label, mode, seed, seconds, plant, slot):
     found, faults, lines = measure(root, bench)
     if end not in ("limit", "title", "stopped"):
         faults.insert(0, end)
-    if label not in trace.labels:
+    if label not in trace.labels and end != "stopped":
         faults.append("label-not-reached")
     verdict = "FAULT " + "+".join(faults) if faults else "clean"
     entered = [each for each in dict.fromkeys(trace.labels) if each != "main" and "@" not in each]
