@@ -104,7 +104,8 @@ impl Pictures for Slow {
         Err(MaskError::Absent)
     }
 
-    fn chara(&mut self, name: &str, _: &str, face: &str) -> Result<Option<Layer>, String> {
+    fn chara(&mut self, name: &str, dress: &str, face: &str) -> Result<Option<Layer>, String> {
+        assert!(!dress.is_empty(), "{name} {face} asked for undressed");
         Ok(self.get(&format!("{name}{face}")))
     }
 
@@ -676,4 +677,28 @@ fn a_mask_a_skip_passes_is_no_fallback() {
             fallbacks.0
         );
     }
+}
+
+/// The soak's run-0015: a start at a label that sets no dress leaves a character undressed, and the lookahead asked for
+/// its next picture in an empty dress ([`Slow`] refuses one).
+#[test]
+fn an_undressed_character_is_not_looked_ahead_for() {
+    let exec = paged(PAGES, |page, code, data, _| {
+        let tag = text(data, &format!("<char na='a' ex='{page}' pl='l' tm='0'>"));
+        call(code, TAG, &[tag]);
+    });
+    let mut engine = boot(&exec, &mut saves::slot::Memory::default());
+    let mut pictures = Slow::new(0);
+    while engine.choice().is_none() {
+        engine.step(&mut Ignore, &mut pictures).unwrap();
+        pictures.frame += 1;
+        engine.input(Input::Confirm, &mut Ignore).unwrap();
+        assert!(pictures.frame < 4000, "no choice");
+    }
+    let undressed = |error: &str| error == "character a: no dress yet";
+    let missing = engine.run.missing.iter();
+    assert_eq!(
+        missing.filter(|(_, error)| undressed(error)).count(),
+        PAGES as usize
+    );
 }

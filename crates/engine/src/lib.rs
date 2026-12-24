@@ -5887,6 +5887,8 @@ impl<'a> Engine<'a> {
         let mut dresses: BTreeMap<&str, &str> = self
             .charas
             .iter()
+            // One that came before any dress stands undressed: its next `<char>` finds no picture to load.
+            .filter(|chara| !chara.dress.is_empty())
             .map(|chara| (chara.name.as_str(), chara.dress.as_str()))
             .collect();
         for command in &self.held {
