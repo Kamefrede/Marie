@@ -1108,8 +1108,7 @@ fn work(engine: &Engine<'_>, text: &TextLog, loader: &Loader) -> [usize; 5] {
         .run
         .fonts
         .as_ref()
-        .map(|fonts| fonts.work)
-        .unwrap_or_default();
+        .map_or_default(|fonts| fonts.work);
     let bakes = text.story.bakes;
     let [files, bytes] = loader.read;
     [

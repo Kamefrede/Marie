@@ -3110,8 +3110,7 @@ mod vita {
                 .run
                 .fonts
                 .as_ref()
-                .map(|fonts| fonts.work)
-                .unwrap_or_default();
+                .map_or_default(|fonts| fonts.work);
             let bakes = self.story.bakes;
             [
                 drawn.layouts + split.layouts,
