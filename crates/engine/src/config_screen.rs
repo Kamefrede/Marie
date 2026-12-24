@@ -99,6 +99,24 @@ fn option(id: &str) -> Option<(&'static str, &'static str)> {
 
 /// The script's global flag that opens the extra branch (`format::splice`).
 pub const BRANCH_FLAG: &str = "g_hint";
+/// The extra branch's switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Branch {
+    Off,
+    On,
+}
+
+impl Branch {
+    /// The switch's position option `id` sets.
+    fn of(id: &str) -> Option<Self> {
+        Some(match id {
+            "branch_yes_opt" => Self::On,
+            "branch_no_opt" => Self::Off,
+            _ => return None,
+        })
+    }
+}
+
 /// The switch's options: the row's buttons as the game page names them, and as ours.
 const BRANCH_OPTIONS: [(&str, &str); 2] = [
     ("screen_window_opt", "branch_yes_opt"),
@@ -311,7 +329,7 @@ pub enum Command {
         value: &'static str,
     },
     /// The extra branch's switch takes this value now.
-    Branch(bool),
+    Branch(Branch),
     /// A voice page item turns over now.
     Toggle {
         key: &'static str,
@@ -360,8 +378,8 @@ pub struct ConfigScreen {
     preview: Option<Box<Layer>>,
     /// When the preview started; none while it does not play.
     preview_start: Option<Micros>,
-    /// Whether the script's [`BRANCH_FLAG`] is set, as the caller last read it.
-    pub branch: bool,
+    /// The script's [`BRANCH_FLAG`], as the caller last read it.
+    pub branch: Branch,
 }
 
 /// A held track steps again this long after the press (`ScrollBar3D`'s timer, `0x66a52a`)...
@@ -402,7 +420,7 @@ impl ConfigScreen {
             knob_over: KnobOver::default(),
             preview: None,
             preview_start: None,
-            branch: false,
+            branch: Branch::Off,
         }
     }
 
@@ -596,10 +614,8 @@ impl ConfigScreen {
         if let Some(key) = chara(id) {
             return config::flag(system, key);
         }
-        match id {
-            "branch_yes_opt" => return self.branch,
-            "branch_no_opt" => return !self.branch,
-            _ => {}
+        if let Some(branch) = Branch::of(id) {
+            return self.branch == branch;
         }
         option(id).is_some_and(|(key, value)| config::get(system, key) == value)
     }
@@ -1038,9 +1054,8 @@ impl ConfigScreen {
             // The handler flips the character's flag, then plays sound 6, `check` (`0x57d42e`-`0x57d538`).
             return (Some(SystemSe::Check), Some(Command::Toggle { key }));
         }
-        if BRANCH_OPTIONS.iter().any(|(_, ours)| *ours == id) {
-            let on = id == "branch_yes_opt";
-            return (Some(SystemSe::Check), Some(Command::Branch(on)));
+        if let Some(branch) = Branch::of(id) {
+            return (Some(SystemSe::Check), Some(Command::Branch(branch)));
         }
         let Some((key, value)) = option(id) else {
             return (None, None);

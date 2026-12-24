@@ -2296,10 +2296,20 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The extra branch's switch, as the script's flag has it.
+    fn branch(&self) -> config_screen::Branch {
+        if self.flag(config_screen::BRANCH_FLAG) {
+            config_screen::Branch::On
+        } else {
+            config_screen::Branch::Off
+        }
+    }
+
     /// Sets the script's flag that opens the extra branch: a global, so the system file carries it from the next write
     /// and a slot's load leaves it.
-    fn set_branch(&mut self, on: bool) {
+    fn set_branch(&mut self, branch: config_screen::Branch) {
         let flag = config_screen::BRANCH_FLAG;
+        let on = u32::from(branch == config_screen::Branch::On);
         let Some(address) = self.exec.variable(flag).map(|variable| variable.address) else {
             self.run.missing.push((
                 self.frame,
@@ -2307,7 +2317,7 @@ impl<'a> Engine<'a> {
             ));
             return;
         };
-        if let Err(error) = self.vm.set_variable(address, on.into()) {
+        if let Err(error) = self.vm.set_variable(address, on) {
             self.run
                 .missing
                 .push((self.frame, format!("config screen: {flag}: {error}")));
@@ -2541,7 +2551,7 @@ impl<'a> Engine<'a> {
             Some(config_screen::Command::Set { key, value }) => {
                 self.set_config(key, value.to_owned());
             }
-            Some(config_screen::Command::Branch(on)) => self.set_branch(on),
+            Some(config_screen::Command::Branch(branch)) => self.set_branch(branch),
             Some(config_screen::Command::Toggle { key }) => {
                 let value = if config::flag(&self.run.system, key) {
                     "FALSE"
@@ -5031,7 +5041,7 @@ impl<'a> Engine<'a> {
             self.parts.file = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
         }
-        let branch = self.flag(config_screen::BRANCH_FLAG);
+        let branch = self.branch();
         if let Some(screen) = &mut self.config {
             screen.branch = branch;
             let shown = screen.draw(
