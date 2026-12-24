@@ -633,3 +633,47 @@ fn shows_whole_pages(between: &str) {
     );
     assert_eq!(after.next_back(), let_go);
 }
+
+#[derive(Default)]
+struct Fallbacks(Vec<String>);
+
+impl Sink for Fallbacks {
+    fn event(&mut self, event: &Event<'_>) {
+        if let Event::Fallback { name, .. } = event {
+            self.0.push((*name).to_owned());
+        }
+    }
+}
+
+/// A driver reads a `fallback` as a mask no archive holds: one a skip passed without asking for it is not that.
+#[test]
+fn a_mask_a_skip_passes_is_no_fallback() {
+    let exec = paged(PAGES, |page, code, data, _| {
+        let tag = text(
+            data,
+            &format!("<cg src='p{page}' mask='m{page}' time='300'>"),
+        );
+        call(code, TAG, &[tag]);
+    });
+    let mut store = saves::slot::Memory::default();
+    let mut engine = boot(&exec, &mut store);
+    engine.set_config("SkipMode", "all".to_owned());
+    engine.set_config("SkipSpeedHigh", "TRUE".to_owned());
+    engine.skip.held = true;
+    let mut pictures = Slow::new(6);
+    let mut fallbacks = Fallbacks::default();
+    while engine.choice().is_none() {
+        engine.step(&mut fallbacks, &mut pictures).unwrap();
+        pictures.frame += 1;
+        assert!(pictures.frame < 2000, "no choice");
+    }
+    let passed = (0..PAGES).filter(|page| !pictures.asks.contains_key(&format!("p{page}")));
+    assert!(passed.clone().count() > 0);
+    for page in passed {
+        assert!(
+            !fallbacks.0.contains(&format!("m{page}")),
+            "{:?}",
+            fallbacks.0
+        );
+    }
+}

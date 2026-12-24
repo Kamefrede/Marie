@@ -407,6 +407,8 @@ pub enum MaskError {
     Absent,
     /// It exists but could not be read or decoded, and why.
     Failed(String),
+    /// A skip passes the picture it reveals, so the mask was never asked for.
+    Passed,
 }
 
 pub trait Pictures {
@@ -3849,6 +3851,7 @@ impl<'a> Engine<'a> {
             None => None,
             Some((_, Ok(None))) => return,
             Some((_, Ok(Some(mask)))) => Some(mask),
+            Some((_, Err(MaskError::Passed))) => None,
             Some((name, Err(MaskError::Absent))) => {
                 self.run.absent_masks.push((self.frame, name.to_owned()));
                 None
@@ -6334,6 +6337,7 @@ impl<'a> Engine<'a> {
         match pictures.mask(name) {
             Ok(None) => Poll::Pending,
             Ok(Some(mask)) => Poll::Ready(Some(mask)),
+            Err(MaskError::Passed) => Poll::Ready(None),
             Err(MaskError::Absent) => {
                 self.run.absent_masks.push((self.frame, name.to_owned()));
                 Poll::Ready(None)

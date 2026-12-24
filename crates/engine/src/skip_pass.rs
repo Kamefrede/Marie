@@ -25,7 +25,7 @@ impl Pictures for Passed {
     }
 
     fn mask(&mut self, _: &str) -> Result<Option<Mask>, MaskError> {
-        Err(MaskError::Absent)
+        Err(MaskError::Passed)
     }
 
     fn chara(&mut self, _: &str, _: &str, _: &str) -> Result<Option<Layer>, String> {
@@ -426,7 +426,6 @@ impl Engine<'_> {
         if !self.passes_picture(&command) {
             return false;
         }
-        let absent = self.run.absent_masks.len();
         match &command {
             Command::Layer { parent, id, .. } => {
                 let key = (id.clone(), parent.clone());
@@ -454,7 +453,6 @@ impl Engine<'_> {
                 self.back = old;
             }
         }
-        self.run.absent_masks.truncate(absent);
         self.passing.passed.push(command);
         true
     }
