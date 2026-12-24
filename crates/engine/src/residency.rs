@@ -66,9 +66,9 @@ pub struct Residency {
     /// Resident keys by slot; a slot is reused once its key is evicted.
     entries: Vec<Option<Entry>>,
     slots: HashMap<String, usize>,
-    /// The slot owning each resident texture, indexed by texture id, so a frame marks only the keys its textures
-    /// name without hashing.
-    owners: Vec<Option<usize>>,
+    /// The slot owning each resident texture, so a frame marks only the keys its textures name without hashing. Ids are
+    /// never reused, so a table indexed by them would grow all run.
+    owners: BTreeMap<TextureId, usize>,
     resident: usize,
     /// Keys requested and not inserted yet, with the bytes each is expected to take.
     loading: BTreeMap<String, usize>,
@@ -103,7 +103,7 @@ impl Residency {
             budget,
             entries: Vec::new(),
             slots: HashMap::new(),
-            owners: Vec::new(),
+            owners: BTreeMap::new(),
             resident: 0,
             loading: BTreeMap::new(),
             ahead: Vec::new(),
@@ -202,11 +202,7 @@ impl Residency {
         }
         self.resident += bytes;
         for texture in &textures {
-            let index = owner_index(*texture);
-            if index >= self.owners.len() {
-                self.owners.resize(index + 1, None);
-            }
-            self.owners[index] = Some(slot);
+            self.owners.insert(*texture, slot);
         }
         self.slots.insert(key.to_owned(), slot);
         self.entries[slot] = Some(Entry {
@@ -225,7 +221,7 @@ impl Residency {
     /// that bakes a shown picture counts its copy this way; the next [`Residency::end_frame`] evicts unpinned keys
     /// to make room.
     pub fn copy(&mut self, texture: TextureId, filter: gfx::Filter, bytes: usize) {
-        let Some(&Some(slot)) = self.owners.get(owner_index(texture)) else {
+        let Some(&slot) = self.owners.get(&texture) else {
             return;
         };
         let Some(Some(entry)) = self.entries.get_mut(slot) else {
@@ -243,7 +239,7 @@ impl Residency {
     /// pinned and loading bytes, the exact copies on screen and `bytes` stay within the budget, so the copy pushes out
     /// nothing shown. Counts the copy when it may ([`Residency::copy`]).
     pub fn admit_copy(&mut self, texture: TextureId, filter: gfx::Filter, bytes: usize) -> bool {
-        let Some(&Some(slot)) = self.owners.get(owner_index(texture)) else {
+        let Some(&slot) = self.owners.get(&texture) else {
             return false;
         };
         if self.entries[slot]
@@ -503,7 +499,7 @@ impl Residency {
         let mut previous = None;
         self.on_screen.clear();
         for texture in referenced {
-            let Some(&Some(slot)) = self.owners.get(owner_index(texture)) else {
+            let Some(&slot) = self.owners.get(&texture) else {
                 continue;
             };
             if previous == Some(slot) {
@@ -693,9 +689,7 @@ impl Residency {
         self.slots.remove(&entry.key);
         self.resident -= entry.bytes;
         for texture in &entry.textures {
-            if let Some(owner) = self.owners.get_mut(owner_index(*texture)) {
-                *owner = None;
-            }
+            self.owners.remove(texture);
         }
         let fence = fence.unwrap_or(entry.used);
         match entry.exact {
@@ -747,8 +741,4 @@ impl Residency {
             || self.asked.contains(&entry.key)
             || self.ahead.contains(&entry.key)
     }
-}
-
-fn owner_index(texture: TextureId) -> usize {
-    usize::try_from(texture.0).unwrap_or(usize::MAX)
 }

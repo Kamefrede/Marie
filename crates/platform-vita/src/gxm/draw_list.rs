@@ -36,6 +36,7 @@ use crate::memory::{GpuBlock, Kind, Mapping, Patience, UNCACHED_BLOCK};
 use crate::movie::VideoFrame;
 use crate::{Error, check};
 use gfx::{Blend, CaptureSlot, DrawList, Program, Quad, Source, Target, TextureId};
+use texture_memory::IdTable;
 
 const VERTEX_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_v.gxp");
 const TEXTURE_GXP: &[u8] = include_bytes!("../../../vita-app/shaders/shacccg/gfx_texture_f.gxp");
@@ -125,8 +126,8 @@ pub(super) struct DrawListState {
     table_unit: u32,
     /// Each filter's table (`gfx::Filter::table`), 256x1 and point-sampled, made on its first bake.
     tables: HashMap<gfx::Filter, (GpuBlock, SceGxmTexture)>,
-    /// Each texture with its memory; a freed texture's place stays empty, so ids are never reused.
-    textures: Vec<Option<Entry>>,
+    /// Each texture with its memory, the white one first. Ids are never reused.
+    textures: IdTable<Entry>,
     /// Each filtered picture's copy, baked as the PC bakes it before its upload, by source texture and filter: a
     /// filtered quad draws its copy through the plain programs, so the filter maps texels before they are blended,
     /// and the filter's arithmetic runs once per texel rather than every frame.
@@ -141,7 +142,7 @@ pub(super) struct DrawListState {
     /// Draw lists submitted so far. `submit` waits for the GPU before it draws, so only the latest may still run.
     submits: u64,
     /// Texture memory [`Renderer::upload_in`] took, with the number of live textures in it; several textures may
-    /// lie in one block, and the block is freed with its last texture.
+    /// lie in one block, and the block is freed with its last texture, its place then reused.
     shared: Vec<Option<(GpuBlock, usize)>>,
     captures: HashMap<CaptureSlot, Capture>,
     /// The save thumbnail's targets, made on the first thumbnail.
@@ -224,7 +225,7 @@ impl Renderer {
             units: HashMap::new(),
             table_unit: 0,
             tables: HashMap::new(),
-            textures: Vec::new(),
+            textures: IdTable::new(),
             baked: HashMap::new(),
             ahead: Vec::new(),
             unbaked: Vec::new(),
@@ -282,12 +283,12 @@ impl Renderer {
         )?;
         white.write(0, &[255; (WHITE_SIDE * WHITE_SIDE * 4) as usize])?;
         state.white = linear_texture(white.base(), TexelFormat::A8B8G8R8, WHITE_SIDE, WHITE_SIDE)?;
-        state.textures.push(Some(Entry {
+        state.textures.push(Entry {
             texture: state.white,
             backing: Backing::Own { memory: white },
             layout: None,
             drawn: 0,
-        }));
+        });
         Ok(state)
     }
 
@@ -474,7 +475,6 @@ impl Renderer {
                 let entry = usize::try_from(index)
                     .ok()
                     .and_then(|index| state.textures.get_mut(index + 1))
-                    .and_then(Option::as_mut)
                     .ok_or(Error::Invalid("unknown texture"))?;
                 entry.drawn = submits;
                 Ok(entry.texture)
@@ -626,7 +626,6 @@ impl Renderer {
             usize::try_from(id.0)
                 .ok()
                 .and_then(|index| state.textures.get(index + 1))
-                .and_then(Option::as_ref)
                 .ok_or(Error::Invalid("unknown texture"))
         };
         let (source, copy) = (entry(picture)?, entry(copy)?);
@@ -682,7 +681,6 @@ impl Renderer {
         let Some(entry) = usize::try_from(picture.0)
             .ok()
             .and_then(|index| state.textures.get(index + 1))
-            .and_then(Option::as_ref)
         else {
             return Ok(None);
         };
@@ -711,7 +709,6 @@ impl Renderer {
         let entry = usize::try_from(picture.0)
             .ok()
             .and_then(|index| state.textures.get(index + 1))
-            .and_then(Option::as_ref)
             .ok_or(Error::Invalid("unknown texture"))?;
         let (format, levels) = entry
             .layout
@@ -791,13 +788,13 @@ impl Renderer {
         set_sampler(&mut texture, Filter::Linear)?;
         set_levels(&mut texture, levels)?;
         let state = self.draw_list_state()?;
-        state.textures.push(Some(Entry {
+        state.textures.push(Entry {
             texture,
             backing: Backing::Own { memory },
             layout: Some((copy_format, levels)),
             drawn: 0,
-        }));
-        u32::try_from(state.textures.len() - 2)
+        });
+        u32::try_from(state.textures.next_id() - 2)
             .map(TextureId)
             .map_err(|_| Error::Invalid("too many textures"))
     }
@@ -948,13 +945,13 @@ impl gfx::Renderer for Renderer {
         let mut texture = linear_texture(block.base(), TexelFormat::A8B8G8R8, width, height)?;
         set_sampler(&mut texture, Filter::Linear)?;
         let state = self.draw_list_state()?;
-        state.textures.push(Some(Entry {
+        state.textures.push(Entry {
             texture,
             backing: Backing::Own { memory: block },
             layout: Some((TexelFormat::A8B8G8R8, 1)),
             drawn: 0,
-        }));
-        u32::try_from(state.textures.len() - 2)
+        });
+        u32::try_from(state.textures.next_id() - 2)
             .map(TextureId)
             .map_err(|_| Error::Invalid("too many textures"))
     }
@@ -968,7 +965,6 @@ impl gfx::Renderer for Renderer {
         let in_flight = state
             .textures
             .get(index)
-            .and_then(Option::as_ref)
             .is_some_and(|entry| entry.drawn != 0 && entry.drawn == state.submits);
         if in_flight {
             let started = crate::process_time_us();
@@ -983,7 +979,6 @@ impl gfx::Renderer for Renderer {
             .draw_list_state()?
             .textures
             .get_mut(index)
-            .and_then(Option::as_mut)
             .ok_or(Error::Invalid("unknown texture"))?;
         let Backing::Own { memory: block } = backing else {
             return Err(Error::Invalid(
@@ -1027,7 +1022,6 @@ impl gfx::Renderer for Renderer {
             .draw_list_state()?
             .textures
             .get_mut(index)
-            .and_then(Option::as_mut)
             .ok_or(Error::Invalid("unknown texture"))?;
         let Backing::Own { memory: block } = backing else {
             return Err(Error::Invalid(
@@ -1209,23 +1203,28 @@ impl Renderer {
         // Textures enter the state only once every layout succeeded: a texture in the state while `memory` drops
         // on an error would point at freed memory.
         let state = self.draw_list_state()?;
-        let first = state.textures.len() - 1;
+        let first = state.textures.next_id() - 1;
         let ids = (first..first + textures.len())
             .map(|id| u32::try_from(id).map(TextureId))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| Error::Invalid("too many textures"))?;
-        let shared = state.shared.len();
-        state
-            .textures
-            .extend(textures.into_iter().map(|(texture, format)| {
-                Some(Entry {
-                    texture,
-                    backing: Backing::Shared(shared),
-                    layout: Some((format, 1)),
-                    drawn: 0,
-                })
-            }));
-        state.shared.push(Some((memory.block, ids.len())));
+        let shared = state
+            .shared
+            .iter()
+            .position(Option::is_none)
+            .unwrap_or(state.shared.len());
+        if shared == state.shared.len() {
+            state.shared.push(None);
+        }
+        for (texture, format) in textures {
+            state.textures.push(Entry {
+                texture,
+                backing: Backing::Shared(shared),
+                layout: Some((format, 1)),
+                drawn: 0,
+            });
+        }
+        state.shared[shared] = Some((memory.block, ids.len()));
         Ok(ids)
     }
 
@@ -1239,7 +1238,6 @@ impl Renderer {
         let entry = usize::try_from(id.0)
             .ok()
             .and_then(|index| state.textures.get_mut(index + 1))
-            .and_then(Option::as_mut)
             .ok_or(Error::Invalid("unknown texture"))?;
         if let Some((_, count)) = &mut entry.layout {
             *count = levels;
@@ -1267,7 +1265,6 @@ impl Renderer {
         let entry = usize::try_from(id.0)
             .ok()
             .and_then(|index| state.textures.get_mut(index + 1))
-            .and_then(Option::as_mut)
             .ok_or(Error::Invalid("unknown texture"))?;
         let Backing::Shared(block) = entry.backing else {
             return Err(Error::Invalid("not a texture in shared memory"));
@@ -1309,20 +1306,19 @@ impl Renderer {
         let pointed = movie_texture(frame)?;
         let state = self.draw_list_state()?;
         let Some(id) = texture else {
-            state.textures.push(Some(Entry {
+            state.textures.push(Entry {
                 texture: pointed,
                 backing: Backing::Movie,
                 layout: None,
                 drawn: 0,
-            }));
-            return u32::try_from(state.textures.len() - 2)
+            });
+            return u32::try_from(state.textures.next_id() - 2)
                 .map(TextureId)
                 .map_err(|_| Error::Invalid("too many textures"));
         };
         let entry = usize::try_from(id.0)
             .ok()
             .and_then(|index| state.textures.get_mut(index + 1))
-            .and_then(Option::as_mut)
             .ok_or(Error::Invalid("unknown texture"))?;
         if !matches!(entry.backing, Backing::Movie) {
             return Err(Error::Invalid("not a movie texture"));
@@ -1342,7 +1338,6 @@ impl Renderer {
         let in_flight = usize::try_from(id.0)
             .ok()
             .and_then(|index| state.textures.get(index + 1))
-            .and_then(Option::as_ref)
             .is_some_and(|entry| entry.drawn != 0 && entry.drawn == state.submits);
         if in_flight {
             self.wait_gpu();
@@ -1361,8 +1356,7 @@ impl Renderer {
         let state = self.draw_list_state()?;
         let entry = usize::try_from(id.0)
             .ok()
-            .and_then(|index| state.textures.get_mut(index + 1))
-            .and_then(Option::take);
+            .and_then(|index| state.textures.take(index + 1));
         let Some(Entry {
             backing: Backing::Shared(block),
             ..
@@ -1392,7 +1386,7 @@ impl Renderer {
             usize::try_from(id.0)
                 .ok()
                 .map(|index| index + 1)
-                .filter(|&index| state.textures.get(index).is_some_and(Option::is_some))
+                .filter(|&index| state.textures.get(index).is_some())
                 .ok_or(Error::Invalid("unknown texture"))
         };
         let (a_index, b_index) = (index(a)?, index(b)?);

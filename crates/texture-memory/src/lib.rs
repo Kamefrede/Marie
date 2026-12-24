@@ -8,8 +8,12 @@
 //! multiple of the largest power of two in its size, up to 1 MiB. So the kernel can refuse one with physical memory
 //! free (0x80024804, no address range): the reason the policy tries CDRAM on a refusal, not only past the budget.
 
+mod id_table;
+
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+pub use id_table::IdTable;
 
 /// Main memory a texture never takes: films' heaps, thread stacks and the system's libraries need it.
 pub const MAIN_FLOOR: usize = 32 << 20;

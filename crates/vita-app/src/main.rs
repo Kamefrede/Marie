@@ -3664,6 +3664,8 @@ mod vita {
             loader.load_us = 0;
             let started = process_time_us();
             let mut list = engine.step(&mut writer, loader)?;
+            // The cleared pages are for the desktop's log. Left here they would pile up all run.
+            engine.pages.clear();
             engine.file_io(&mut store, loader)?;
             report_store_errors(&mut engine);
             let shot = shots.take(frame, resting, &engine);

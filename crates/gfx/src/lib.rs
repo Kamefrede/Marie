@@ -14,7 +14,7 @@ pub const HEIGHT: u32 = 544;
 pub type Rgba = [u8; 4];
 
 /// A texture a [`Renderer`] holds, from [`Renderer::upload`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TextureId(pub u32);
 
 /// An off-screen target the size of the display, kept for the renderer's life. A pass draws into it, and a later
