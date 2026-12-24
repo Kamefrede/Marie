@@ -1129,6 +1129,8 @@ enum PointerRest {
 
 /// The script variable a replay sets to 1 while it plays (`0x6486c0`).
 const SCENE_FLAG: &str = "s_scene";
+/// How long after the last change Config's items are written while its screen stays open.
+const CONFIG_WRITE_AFTER: Micros = 2_000_000;
 /// Config's crossfade in over the title, in ms (leftovers-13 run w1, `mask_tick` time 0.3).
 const CONFIG_OVER_TITLE_MS: u32 = 300;
 /// A replay's way back to Extra: `<effect class='overlap' mask='center1' time='1.0'>` (`0x571f91`).
@@ -1381,6 +1383,8 @@ pub struct Run {
     pub(crate) system: saves::system::System,
     /// A save, a scenario's end or the title's opening asks the next [`Engine::file_io`] to write the system file.
     pub(crate) system_due: bool,
+    /// When Config last changed an item the system file does not hold yet.
+    config_changed: Option<Micros>,
     /// A gallery mark not yet written: the first page wait outside a skip writes it, so no moving frame pays the write.
     seen_due: bool,
     /// The boot could not read the system file: it is not written this run.
@@ -2240,6 +2244,12 @@ impl<'a> Engine<'a> {
         Ok(false)
     }
 
+    /// The player leaves the app for the home screen or puts the device in standby: a Config change not written yet is
+    /// written at the next [`Engine::file_io`], as the system may end the app there.
+    pub const fn leave_app(&mut self) {
+        self.run.system_due |= self.run.config_changed.is_some();
+    }
+
     /// Config item `key`'s value: the player's, else the PC's default.
     #[must_use]
     pub fn config(&self, key: &str) -> &str {
@@ -2252,11 +2262,12 @@ impl<'a> Engine<'a> {
         config::flag(&self.run.system, key)
     }
 
-    /// Sets Config item `key` to `value` as the Config screen's click does: it applies at once and the system file
-    /// carries it from the next write.
+    /// Sets Config item `key` to `value` as the Config screen's click does. It applies at once. The system file is
+    /// written once Config is closed, or [`CONFIG_WRITE_AFTER`] after the last change: a slider changes at each step,
+    /// and a write a step would stall the frames on a memory card.
     pub fn set_config(&mut self, key: &str, value: String) {
         config::set(&mut self.run.system, key, value);
-        self.run.system_due = true;
+        self.run.config_changed = Some(frame_time(self.frame));
         if key.starts_with("Sound/") || key.starts_with("Voice/") {
             self.audio.push(Audio::Volumes(config::volumes(
                 &self.run.system,
@@ -2273,6 +2284,7 @@ impl<'a> Engine<'a> {
     /// When the store cannot write it; the old file then stands.
     pub fn store_system(&mut self, store: &mut impl saves::slot::Store) -> Result<(), String> {
         self.run.seen_due = false;
+        self.run.config_changed = None;
         if self.run.system_unread {
             return Ok(());
         }
@@ -4668,6 +4680,11 @@ impl<'a> Engine<'a> {
         pictures: &mut impl Pictures,
     ) -> Result<(), String> {
         if self.run.seen_due && self.rest == Some(Wait::Key) && !self.skip.on {
+            self.run.system_due = true;
+        }
+        if let Some(changed) = self.run.config_changed
+            && (self.config.is_none() || frame_time(self.frame) >= changed + CONFIG_WRITE_AFTER)
+        {
             self.run.system_due = true;
         }
         if std::mem::take(&mut self.run.system_due) {

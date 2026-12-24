@@ -1,19 +1,29 @@
-//! Hearing the device come back from a suspend: a power callback served by a thread of its own.
+//! Hearing the player leave the app and the device come back from a suspend: a power callback served by a thread of its own.
 
 use core::ffi::{c_int, c_void};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use vitasdk_sys::{
-    SCE_POWER_CB_APP_RESUME, SCE_POWER_CB_SYSTEM_RESUME, SceSize, sceKernelCreateCallback,
-    sceKernelCreateThread, sceKernelDelayThreadCB, sceKernelStartThread, scePowerRegisterCallback,
+    SCE_POWER_CB_APP_RESUME, SCE_POWER_CB_APP_SUSPEND, SCE_POWER_CB_BUTTON_POWER_PRESS,
+    SCE_POWER_CB_BUTTON_PS_PRESS, SCE_POWER_CB_SYSTEM_RESUME, SCE_POWER_CB_SYSTEM_SUSPEND, SceSize,
+    sceKernelCreateCallback, sceKernelCreateThread, sceKernelDelayThreadCB, sceKernelStartThread,
+    scePowerRegisterCallback,
 };
 
 use crate::{Error, check, log, process_time_us};
 
 static RESUMED: AtomicBool = AtomicBool::new(false);
+static LEFT: AtomicBool = AtomicBool::new(false);
 
 /// A resume from sleep (the power button) or from the PS button's home screen.
 const RESUMES: c_int = (SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME).cast_signed();
+/// The app goes to the background or the device to standby, from the button's press on: the frames before the suspend
+/// are the last sure to run.
+const LEAVES: c_int = (SCE_POWER_CB_BUTTON_PS_PRESS
+    | SCE_POWER_CB_BUTTON_POWER_PRESS
+    | SCE_POWER_CB_APP_SUSPEND
+    | SCE_POWER_CB_SYSTEM_SUSPEND)
+    .cast_signed();
 const STACK_SIZE: u32 = 16 * 1024;
 /// The highest user priority, as the mixer: the callback is short and the clock needs it before the next frame.
 const PRIORITY: c_int = 64;
@@ -32,6 +42,9 @@ unsafe extern "C" fn on_power(
     ));
     if kinds & RESUMES != 0 {
         RESUMED.store(true, Ordering::Release);
+    }
+    if kinds & LEAVES != 0 {
+        LEFT.store(true, Ordering::Release);
     }
     0
 }
@@ -63,7 +76,7 @@ unsafe extern "C" fn listen(_args: SceSize, _argp: *mut c_void) -> c_int {
     }
 }
 
-/// Starts the thread that hears resumes; [`take_resumed`] reports them.
+/// Starts the thread that hears resumes and leaves; [`take_resumed`] and [`take_left`] report them.
 ///
 /// # Errors
 /// The thread could not be created or started.
@@ -92,4 +105,10 @@ pub fn listen_for_resumes() -> Result<(), Error> {
 #[must_use]
 pub fn take_resumed() -> bool {
     RESUMED.swap(false, Ordering::AcqRel)
+}
+
+/// Whether the player began to leave the app or put the device in standby after the last call.
+#[must_use]
+pub fn take_left() -> bool {
+    LEFT.swap(false, Ordering::AcqRel)
 }

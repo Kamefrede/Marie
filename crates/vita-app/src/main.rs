@@ -2939,6 +2939,9 @@ mod vita {
                 ));
             }
         }
+        if platform_vita::take_left() {
+            engine.leave_app();
+        }
         engine.file_io(store, loader)
     }
 

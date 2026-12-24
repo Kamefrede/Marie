@@ -1659,6 +1659,59 @@ fn a_slider_held_still_past_the_pointers_hiding_keeps_its_value() {
     assert!(slid(&dragged), "the knob is held");
 }
 
+/// A slider dragged over many steps writes nothing on the way: the file follows 2 s after the last one, at Config's
+/// close, or as the player leaves the app.
+#[test]
+fn config_writes_the_system_file_after_its_changes_not_at_each() {
+    let exec = exec();
+    let mut engine = on_the_sound_page(&exec);
+    let mut pictures = WithFile::default();
+    let mut store = saves::slot::Memory::default();
+    let Input::Tap { x, y } = at(MOVIE_KNOB.0, MOVIE_KNOB.1) else {
+        panic!("a tap");
+    };
+    input(&mut engine, Input::Press { x, y });
+    let mut drag = |engine: &mut Engine<'_>, store: &mut saves::slot::Memory| {
+        let writes = store.clock;
+        for moved in 1..=90u8 {
+            let x = x - f32::from(moved % 60);
+            input(engine, Input::Hover { x, y });
+            step(engine, store, &mut pictures, 1);
+        }
+        assert_eq!(store.clock, writes, "no write in 3 s of changes");
+    };
+    let written = |engine: &Engine<'_>, store: &mut saves::slot::Memory| {
+        let saves::system::Found::Read(system) = saves::system::load(store).unwrap() else {
+            panic!("no system file");
+        };
+        let movie = system.config.iter().find(|(key, _)| key == "Sound/Movie");
+        assert_eq!(movie.unwrap().1, engine.config("Sound/Movie"));
+    };
+
+    drag(&mut engine, &mut store);
+    step(&mut engine, &mut store, &mut WithFile::default(), 56);
+    assert_eq!(store.clock, 0, "still under 2 s");
+    step(&mut engine, &mut store, &mut WithFile::default(), 6);
+    assert_eq!(store.clock, 1, "written once");
+    written(&engine, &mut store);
+
+    drag(&mut engine, &mut store);
+    engine.leave_app();
+    step(&mut engine, &mut store, &mut WithFile::default(), 90);
+    assert_eq!(store.clock, 3, "once, the file before kept");
+    written(&engine, &mut store);
+    engine.leave_app();
+    step(&mut engine, &mut store, &mut WithFile::default(), 1);
+    assert_eq!(store.clock, 3, "nothing changed, nothing written");
+
+    drag(&mut engine, &mut store);
+    input(&mut engine, at(1000.0, 690.0));
+    assert!(engine.config.is_none());
+    step(&mut engine, &mut store, &mut WithFile::default(), 1);
+    assert_eq!(store.clock, 5, "written at the close");
+    written(&engine, &mut store);
+}
+
 #[test]
 fn configs_close_stops_the_previews_sound_at_its_end_and_config_opened_again_plays_it_again() {
     let exec = exec();
