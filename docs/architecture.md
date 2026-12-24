@@ -246,28 +246,22 @@ interpreter comes only when a later title needs Squirrel.
   [L: [The original engine's behaviour](../research/vita-port-lessons.md#the-original-engines-behaviour)].
 - **Tweens are pure functions of frame time** (start, duration, easing, from, to). A tween starts on its first shown
   frame (§3.3).
-- **Text** lays out in the core: UTF-16 decode, ruby `07 01`, italics `07 0F/10`, and wrapping per
-  [R: [english-text](../research/english-text.md)]. The glyph cache is an atlas fed by `glyph`'s rasteriser. The PC
-  loads AnticCezanne Pro M, unhinted, with stem darkening on. It keeps two sizes apart (**measured (not in repo)**:
-  static reading of `malie_fabula.exe` plus two recorder runs):
-  - **Layout** always uses a 25 px font: `(int)(FontSize 20 × 1.25)`, the 1.25 a constant at `0x7bd62c` that nothing
-    writes. Advances are `(horiAdvance + 63) >> 6`, with no kerning. Wrapping (`0x671290`) and line pitch
-    (`0x672430`, ascent + (ascent + descent) / 2 + descent) run in those integer pixels, so line breaks never depend on
-    the screen.
-  - **Bitmaps** follow the back buffer: `ceil(20 × 1.25 × back-buffer pixels per unit)` ppem (`0x62df4c`), stretched
-    onto the 25 px layout's ink boxes. At the default 1280×720 that is 25 ppem; with `DIRECT3D/BackBufferWidth=960`
-    (960×540) the PC draws 19 ppem. `glyph` matches the PC's captured bitmaps byte for byte at both sizes.
-    Two recorder runs, at 1280×720 and 960×540, laid out the same 20 message pages identically: 116 lines, 5,669
-    glyph records, 0 mismatches in line starts, pen boxes or ink boxes (`tools text-diff`).
-
-  Marie on the Vita does what the PC does at 960×540: layout in 25 px metrics, 19 ppem bitmaps on quads scaled by 0.75.
-  The 28 px of [L: [Glyphs and fonts](../research/vita-port-lessons.md#glyphs-and-fonts)] is the Android engine's
-  hard-coded `FT_Set_Pixel_Sizes(face, 28, 28)` on TsukuGoPro-M, not the PC's. A 19 px glyph fits a 32 px cell. `data4`'s
-  string table holds 142 distinct UTF-16 code units: 19 control units and 123 printable characters outside voice names,
-  83 of them ASCII [R: [english-text "What the text uses"](../research/english-text.md#what-the-text-uses)]. Italics are a
-  draw-time slant of the upright glyph, so they add no atlas entries
-  [R: [italics "How the PC draws bit 0x100"](../research/italics.md#how-the-pc-draws-bit-0x100)]. 123 cells of 32 px fit one 512x256 page, so the atlas is filled at boot. UI
-  strings from `translation.csv` and the SVG screens add their characters to the same fill.
+- **Text** has two drawers, both fed by the core's UTF-16 decode (ruby `07 01`, italics `07 0F/10`)
+  [R: [english-text](../research/english-text.md)].
+  - **The story's own** (`scene::story`, `scene::page`): the page, the speaker's name and the backlog, made for the Vita's
+    display, not copied from the PC. Bundled Literata and Literata Italic at 24 px (`FontSize` 20), light-hinted, with
+    unrounded advances and the font's kerning, lines 35 px apart. Twelve symbols come from the player's AnticCezanne. A
+    glyph stands at a quarter pixel across and a whole pixel down, and is drawn one texel to a pixel with its shadow
+    baked beside it.
+  - A page that does not fit its frame's box splits into screens (`engine::screens`): the script stands while the reader
+    turns them, and the page stays one page to skip, auto, the read marks, the backlog and the saves.
+  - **Baking.** The glyphs plain English draws bake once at boot, while the worker decodes the first frame's files. The rest
+    bake two a frame ahead of the pages the lookahead finds. A glyph still missing on the frame that draws it bakes on that
+    frame, so a letter is never absent. A full sheet starts over on a second texture.
+  - **The screens' labels** (`scene::text::Labels`): AnticCezanne Pro M as the PC draws it. The PC lays out in a 25 px font,
+    `(int)(FontSize 20 × 1.25)`, with advances `(horiAdvance + 63) >> 6` and no kerning, and draws bitmaps at
+    `ceil(20 × 1.25 × back-buffer pixels per unit)` ppem (`0x62df4c`): 25 at 1280×720, 19 at 960×540. `glyph` matches
+    the PC's captured bitmaps byte for byte at both sizes.
 - **Effects and transitions**: blur, break, ef, hana, run, overlap, layers, chip, shake
   [L: [The original engine's behaviour](../research/vita-port-lessons.md#the-original-engines-behaviour)]. The overlap
   transition reads one capture target kept alive for the whole run, not one per change. In one old boot, 134 of 137
