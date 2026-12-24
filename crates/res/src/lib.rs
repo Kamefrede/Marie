@@ -3,6 +3,7 @@
 //! Times are microseconds on the caller's clock.
 
 pub mod file;
+pub mod manifest;
 pub mod pack;
 pub mod picture;
 pub mod reopen;
@@ -15,9 +16,12 @@ use format::cfi::{BLOCK, RotateKey};
 use format::libp::{Entry, Header, IndexBuilder, MergedIndex};
 use format::splice::RENAMED_PICTURES;
 
-/// The one archive the Vita reads, which the converter writes (`install::game`), and its key.
+/// The archive of the game's own files, which the converter writes (`install::game`), and its key.
 pub const GAME: &str = "game.dat";
 pub const GAME_KEY: RotateKey = RotateKey::ACTA_EST_FABULA;
+
+/// The archive of the pictures and movies the converter made (`install::packs`). It has no cipher.
+pub const PACKS: &str = "packs.dat";
 
 /// Positioned reads from the mounted archives, one handle per archive.
 pub trait Storage: Sync {
@@ -46,22 +50,26 @@ pub const AMANTES_CG_LIST: &str = "data/extra/cg.aa.csv";
 /// The folders of the story's CGs and of Extra's tiles.
 const CG_FOLDERS: [&str; 2] = ["data/picture/event/", "data/picture/event/thumbnl/"];
 
-/// The archives mounted in order into one merged index, each with its cipher key.
+/// The archives mounted in order into one merged index, each with its cipher key, if it has one.
 pub struct Vfs<S> {
     storage: S,
-    keys: Vec<RotateKey>,
+    keys: Vec<Option<RotateKey>>,
     index: MergedIndex,
 }
 
 impl<S: Storage> Vfs<S> {
-    /// Reads and mounts each archive's index; `keys[n]` is archive `n`'s key.
+    /// Reads and mounts each archive's index; `keys[n]` is archive `n`'s key, `None` for an archive with no cipher.
     ///
     /// # Errors
     /// When an index cannot be read or is malformed.
-    pub fn mount(storage: S, keys: Vec<RotateKey>) -> Result<Self, String> {
+    pub fn mount(
+        storage: S,
+        keys: impl IntoIterator<Item = impl Into<Option<RotateKey>>>,
+    ) -> Result<Self, String> {
+        let keys: Vec<Option<RotateKey>> = keys.into_iter().map(Into::into).collect();
         let mut builder = IndexBuilder::new();
         for (archive, key) in (0..).zip(&keys) {
-            mount_index(&mut builder, &storage, archive, key)?;
+            mount_index(&mut builder, &storage, archive, key.as_ref())?;
         }
         Ok(Self {
             storage,
@@ -98,11 +106,11 @@ impl<S: Storage> Vfs<S> {
                         .map_err(|error| format!("{kept}: {error}"))?;
                 }
             }
-            mount_index(&mut builder, &storage, archive, key)?;
+            mount_index(&mut builder, &storage, archive, Some(key))?;
         }
         Ok(Self {
             storage,
-            keys,
+            keys: keys.into_iter().map(Some).collect(),
             index: builder.finish(),
         })
     }
@@ -120,12 +128,30 @@ impl<S: Storage> Vfs<S> {
     pub fn hidden_by(&self, entry: Entry, path: &str) -> Result<Option<Entry>, String> {
         for (archive, key) in (0..entry.archive).zip(&self.keys).rev() {
             let mut builder = IndexBuilder::new();
-            mount_index(&mut builder, &self.storage, archive, key)?;
+            mount_index(&mut builder, &self.storage, archive, key.as_ref())?;
             if let Some(found) = builder.finish().lookup(path) {
                 return Ok(Some(Entry { archive, ..found }));
             }
         }
         Ok(None)
+    }
+
+    /// Fills `buf` from `start`, a block-aligned offset within `entry`, decrypted. It may read past the entry's end, into
+    /// the padding of its last block.
+    ///
+    /// # Errors
+    /// When the bytes cannot be read.
+    pub fn read_into(&self, entry: Entry, start: u64, buf: &mut [u8]) -> Result<(), String> {
+        let key = self
+            .keys
+            .get(usize::from(entry.archive))
+            .ok_or("entry of an unmounted archive")?;
+        let offset = entry.offset + start;
+        self.storage.read_at(entry.archive, offset, buf)?;
+        if let Some(key) = key {
+            key.decrypt(offset, buf);
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -138,36 +164,39 @@ fn mount_index(
     builder: &mut IndexBuilder,
     storage: &impl Storage,
     archive: u8,
-    key: &RotateKey,
+    key: Option<&RotateKey>,
 ) -> Result<(), String> {
     builder
         .mount(&read_index(storage, archive, key)?)
         .map_err(|error| format!("archive {archive}: {error}"))
 }
 
-fn read_index(storage: &impl Storage, archive: u8, key: &RotateKey) -> Result<Vec<u8>, String> {
+fn read_index(
+    storage: &impl Storage,
+    archive: u8,
+    key: Option<&RotateKey>,
+) -> Result<Vec<u8>, String> {
+    let decrypt = |bytes: &mut [u8]| {
+        if let Some(key) = key {
+            key.decrypt(0, bytes);
+        }
+    };
     let mut header = [0; Header::LEN];
     storage.read_at(archive, 0, &mut header)?;
-    key.decrypt(0, &mut header);
+    decrypt(&mut header);
     let header = Header::parse(&header).map_err(|error| format!("archive {archive}: {error}"))?;
     let len = usize::try_from(header.index_read_len()).map_err(|_| "index too large")?;
     let mut index = vec![0; len];
     storage.read_at(archive, 0, &mut index)?;
-    key.decrypt(0, &mut index);
+    decrypt(&mut index);
     Ok(index)
 }
 
 impl<S: Storage> Source for Vfs<S> {
     /// Reads and decrypts `len` bytes of `entry` from `start`, a block-aligned offset within it.
     fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String> {
-        let key = self
-            .keys
-            .get(usize::from(entry.archive))
-            .ok_or("entry of an unmounted archive")?;
         let mut bytes = vec![0; len];
-        let offset = entry.offset + start;
-        self.storage.read_at(entry.archive, offset, &mut bytes)?;
-        key.decrypt(offset, &mut bytes);
+        self.read_into(entry, start, &mut bytes)?;
         let end = u64::from(entry.size).saturating_sub(start);
         bytes.truncate(usize::try_from(end).unwrap_or(usize::MAX));
         Ok(bytes)

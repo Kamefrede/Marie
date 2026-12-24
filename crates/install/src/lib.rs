@@ -1,24 +1,27 @@
 //! The PC-side install step: reads the player's Dies irae archives and writes the folder the player copies to the
-//! Vita: [`game::GAME`], the one archive the Vita reads, and, beside it by archive path, the picture packs (`format::pack`), one per DZI from its level 0 (each tile carries its own second level; no draw reads the
-//! DZI's smaller levels) and one per blurred picture ([`blur`]), the movies ([`movie`]), and last a manifest of every
-//! file written, with its SHA-256 and size.
+//! Vita: [`game::GAME`], the archive of the game's own files, [`packs::PACKS`], the archive of what the converter made, and
+//! last [`MANIFEST`], a line for each of the two. The packs hold the pictures (`format::pack`), one per DZI from its level 0
+//! (each tile carries its own second level; no draw reads the DZI's smaller levels) and one per blurred picture ([`blur`]),
+//! and the movies ([`movie`]).
 //!
 //! It lives in its own crate because it ships to players inside the converter, and `tools` must not ship.
 
 pub mod blur;
 pub mod game;
 pub mod level;
+mod libp;
 pub mod movie;
 mod ogg_granules;
+pub mod packs;
 mod run;
 pub mod voice_pauses;
 pub mod walk;
 
 pub use run::{Install, Left, Step, Written, open};
 
-use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::io::Read as _;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -27,31 +30,15 @@ use format::cfi::RotateKey;
 use format::dzi::{self, Dzi};
 use format::exec::Exec;
 use format::libp::{Entry, Header};
+use res::manifest::{END, Line, fnv};
 use res::{Source, Storage, Vfs};
 use sha2::{Digest, Sha256};
 
 use codec::tiles::{self, Level};
 
-pub const MANIFEST: &str = "manifest.sha256";
+use packs::{InOrder, Packs};
 
-/// The most names the Vita takes in a path after its device, and those of `ux0:data/marie/dies-irae` among them.
-const VITA_NAMES: usize = 10;
-const FOLDER_NAMES: usize = 3;
-
-/// Refuses a pack whose path the Vita could not open.
-fn check_depth(jobs: &[Job]) -> Result<(), String> {
-    let deepest = jobs
-        .iter()
-        .map(|job| job.pack_path(Path::new("")))
-        .max_by_key(|path| path.components().count());
-    match deepest {
-        Some(path) if FOLDER_NAMES + path.components().count() > VITA_NAMES => Err(format!(
-            "{} lies too many folders deep for the Vita.",
-            path.display()
-        )),
-        _ => Ok(()),
-    }
-}
+pub use res::manifest::MANIFEST;
 
 pub(crate) struct Files(pub(crate) Vec<File>);
 
@@ -222,15 +209,19 @@ impl Job {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(EXACT))
     }
 
-    /// `<dzi path without .dzi>/<level>.mpk` under the install folder; a blurred copy's `<level>@blur <n>.mpk`, its
-    /// level named as `scene::filter::blurred` names the picture.
+    /// Its pack's path in [`packs::PACKS`], `<dzi path without .dzi>/<level>.mpk`; a blurred copy's `<level>@blur <n>.mpk`,
+    /// its level named as `scene::filter::blurred` names the picture.
     #[must_use]
-    pub fn pack_path(&self, out: &Path) -> PathBuf {
+    pub fn pack_name(&self) -> String {
+        let stem = self
+            .dzi
+            .rsplit_once('.')
+            .map_or(&*self.dzi, |(stem, _)| stem)
+            .to_lowercase();
         let blur = self
             .blur
             .map_or_else(String::new, |amount| format!("@blur {amount}"));
-        let name = format!("{}{blur}.mpk", self.level);
-        out.join(&self.dzi).with_extension("").join(name)
+        format!("{stem}/{}{blur}.mpk", self.level)
     }
 }
 
@@ -284,31 +275,81 @@ pub struct Summary {
     pub failed: Vec<String>,
 }
 
-/// Writes each job's pack on `threads` workers.
-///
-/// A pack already present is skipped. Each pack is written to a temporary name and renamed, so a killed run leaves only whole packs and a rerun
-/// resumes.
+/// Writes each job's pack into `packs` on `threads` workers, in the jobs' order. One it holds already is skipped, and one
+/// that lies in `folder` as a file of its own, as builds before wrote them, is moved.
 #[must_use]
 pub fn convert(
     vfs: &Vfs<impl Storage>,
     jobs: &[Job],
-    out: &Path,
+    folder: &Path,
+    packs: &Packs,
     threads: usize,
     progress: impl Fn(Progress) + Sync,
 ) -> Summary {
-    for_each_job(jobs, threads, progress, |job| {
-        let path = job.pack_path(out);
-        if path.is_file() {
-            return Ok(None);
-        }
-        let (pack, stored) = level::encode(&source_picture(vfs, job)?, job.is_exact())?;
-        let dir = path.parent().ok_or("pack path has no parent")?;
-        fs::create_dir_all(dir).map_err(|error| crate::io_error(dir, &error))?;
-        let partial = path.with_extension("mpk.partial");
-        fs::write(&partial, &pack).map_err(|error| crate::io_error(&partial, &error))?;
-        fs::rename(&partial, &path).map_err(|error| crate::io_error(&path, &error))?;
-        Ok(Some(stored))
+    let order = InOrder::new();
+    for_each_job(jobs, threads, progress, |n, job| {
+        order.wait(n);
+        let name = job.pack_name();
+        let old = folder.join(&name);
+        let made = if packs.holds(&name) {
+            Ok(None)
+        } else if let Some(pack) = whole_pack(&old) {
+            Ok(Some((pack, None)))
+        } else {
+            source_picture(vfs, job)
+                .and_then(|picture| level::encode(&picture, job.is_exact()))
+                .map(|(pack, stored)| Some((pack, Some(stored))))
+        };
+        let (pack, result) = match made {
+            Ok(Some((pack, stored))) => (Some(pack), Ok(stored)),
+            Ok(None) => (None, Ok(None)),
+            Err(error) => (None, Err(error)),
+        };
+        let written = order.put(n, pack.map(|pack| (name, pack)), |made| {
+            let Some((name, pack)) = made else {
+                return Ok(());
+            };
+            packs.append(&name, &pack)?;
+            packs::remove(&folder.join(name))
+        });
+        result.and_then(|stored| written.map(|()| stored))
     })
+}
+
+/// The pack at `path`, when there is one that decodes to its end.
+fn whole_pack(path: &Path) -> Option<Vec<u8>> {
+    let pack = fs::read(path).ok()?;
+    level::decode(&pack).ok()?;
+    Some(pack)
+}
+
+/// The kinds of file builds before wrote under `data/`, one for each picture and movie.
+const OLD_KINDS: [&str; 6] = ["mpk", "mp4", "frames", "ogg", "partial", "part"];
+
+/// Removes what builds before left under `dir`, files of [`OLD_KINDS`] and the folders that empties: what a run took over
+/// is gone from there already. Anything else stays.
+fn clear_old_layout(dir: &Path) -> Result<(), String> {
+    let failed = |error| crate::io_error(dir, &error);
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries.map_err(failed)?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+        let path = entry.path();
+        if entry.file_type().map_err(failed)?.is_dir() {
+            clear_old_layout(&path)?;
+        } else if path
+            .extension()
+            .is_some_and(|kind| OLD_KINDS.iter().any(|old| kind == *old))
+        {
+            packs::remove(&path)?;
+        }
+    }
+    match fs::remove_dir(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::DirectoryNotEmpty => Err(failed(error)),
+        _ => Ok(()),
+    }
 }
 
 /// Decodes each job's pack and compares every slot, byte for byte, with the source picture's tile encoded and decoded
@@ -317,13 +358,16 @@ pub fn convert(
 pub fn check(
     vfs: &Vfs<impl Storage>,
     jobs: &[Job],
-    out: &Path,
+    packs: &Vfs<impl Storage>,
     threads: usize,
     progress: impl Fn(Progress) + Sync,
 ) -> Summary {
-    for_each_job(jobs, threads, progress, |job| {
-        let path = job.pack_path(out);
-        let file = fs::read(&path).map_err(|error| crate::io_error(&path, &error))?;
+    for_each_job(jobs, threads, progress, |_, job| {
+        let name = job.pack_name();
+        let entry = packs
+            .lookup(&name)
+            .ok_or_else(|| format!("{name}: not in {}", packs::PACKS))?;
+        let file = read(packs, entry)?;
         let slots = level::decode(&file)?;
         let cut = tiles::cut(&source_picture(vfs, job)?);
         if slots.len() != cut.len() {
@@ -376,7 +420,7 @@ fn for_each_job(
     jobs: &[Job],
     threads: usize,
     progress: impl Fn(Progress) + Sync,
-    work: impl Fn(&Job) -> Result<Option<usize>, String> + Sync,
+    work: impl Fn(usize, &Job) -> Result<Option<usize>, String> + Sync,
 ) -> Summary {
     let started = Instant::now();
     let finished = AtomicUsize::new(0);
@@ -386,8 +430,10 @@ fn for_each_job(
     std::thread::scope(|scope| {
         for _ in 0..threads.max(1) {
             scope.spawn(|| {
-                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let result = work(job);
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = jobs.get(n) else { break };
+                    let result = work(n, job);
                     if !matches!(result, Ok(None)) {
                         worked.fetch_add(1, Ordering::Relaxed);
                     }
@@ -533,8 +579,8 @@ const PACK_BYTES_PER_TEXEL: [f64; 2] = [0.45, 1.8];
 /// sound, about 261.5 MB, against 551,133,048 B of `WebM`s; rounded up.
 const MOVIE_BYTES_PER_SOURCE: f64 = 0.48;
 
-/// The bytes the run will still write: each pack and movie not yet present, estimated from its size in the
-/// archives.
+/// The bytes the run will still write: each pack and movie of which `is_there` finds no name, estimated from its size in
+/// the archives.
 ///
 /// # Errors
 /// When a DZI cannot be read or parsed.
@@ -542,10 +588,10 @@ pub fn estimate(
     vfs: &Vfs<impl Storage>,
     jobs: &[Job],
     movies: &[String],
-    out: &Path,
+    is_there: impl Fn(&str) -> bool,
 ) -> Result<u64, String> {
     let mut bytes = 0.0;
-    for job in jobs.iter().filter(|job| !job.pack_path(out).is_file()) {
+    for job in jobs.iter().filter(|job| !is_there(&job.pack_name())) {
         let entry = vfs.lookup(&job.dzi).ok_or("DZI vanished from the index")?;
         let text = read(vfs, entry)?;
         let dzi = Dzi::parse(&text).map_err(|error| format!("{}: {error}", job.dzi))?;
@@ -555,7 +601,7 @@ pub fn estimate(
     for path in movies {
         let written = ["mp4", "frames"]
             .iter()
-            .any(|extension| out.join(path).with_extension(extension).is_file());
+            .any(|extension| is_there(&movie::name(path, extension)));
         let Some(entry) = vfs.lookup(path).filter(|_| !written) else {
             continue;
         };
@@ -643,9 +689,9 @@ pub fn begin(folder: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(crate::io_error(&manifest, &error)),
     };
-    for (bytes, relative) in listed.lines().filter_map(size_and_path) {
-        let path = folder.join(relative);
-        let is_cut = fs::metadata(&path).is_ok_and(|file| file.len() != bytes);
+    for line in listed.lines().filter_map(Line::parse) {
+        let path = folder.join(line.path);
+        let is_cut = fs::metadata(&path).is_ok_and(|file| file.len() != line.bytes);
         if is_cut {
             fs::remove_file(&path).map_err(|error| crate::io_error(&path, &error))?;
         }
@@ -653,77 +699,55 @@ pub fn begin(folder: &Path) -> Result<(), String> {
     fs::remove_file(&manifest).map_err(|error| crate::io_error(&manifest, &error))
 }
 
-/// The size and the path a manifest's line gives.
-fn size_and_path(line: &str) -> Option<(u64, &str)> {
-    let (_, rest) = line.split_once("  ")?;
-    let (bytes, path) = rest.split_once("  ")?;
-    Some((bytes.parse().ok()?, path))
-}
-
-/// Writes `folder`'s manifest, for a run in which nothing failed: a line per file the Vita opens in it.
+/// Writes `folder`'s manifest, for a run in which nothing failed: a [`Line`] for [`game::GAME`] and one for
+/// [`packs::PACKS`]. It is written under a temporary name and renamed, so it is whole or absent.
 ///
-/// Each line is `<sha256>  <bytes>  <path>`, sorted by path, `/`-separated, from `folder`: [`game::GAME`], and
-/// each job's pack and each movie's MP4, frames file and sound (whichever its conversion wrote). It is
-/// written under a temporary name and renamed, so it is whole or absent.
+/// `progress` counts the steps of [`HASHED_AT_ONCE`] bytes the two files take to read.
 ///
 /// # Errors
 /// When a file cannot be read or the manifest cannot be written.
-pub fn write_manifest(
-    jobs: &[Job],
-    movies: &[String],
-    folder: &Path,
-    progress: impl Fn(Progress),
-) -> Result<(), String> {
-    let packs = jobs.iter().map(|job| job.pack_path(folder));
-    let movie_files = movies.iter().flat_map(|path| {
-        ["mp4", "frames", "ogg"].map(|extension| folder.join(path).with_extension(extension))
-    });
-    let paths: Vec<PathBuf> = std::iter::once(folder.join(game::GAME))
-        .chain(packs)
-        .chain(movie_files)
-        .collect();
-    let started = Instant::now();
-    let mut lines: Vec<(String, String)> = Vec::new();
-    for (done, path) in paths.iter().enumerate() {
-        progress(Progress::at(done, done, paths.len(), started.elapsed()));
-        let mut file = match File::open(path) {
-            Ok(file) => file,
-            // A movie has one or two of its three possible files.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(crate::io_error(path, &error)),
-        };
-        let mut hash = Sha256::new();
-        let len =
-            std::io::copy(&mut file, &mut hash).map_err(|error| crate::io_error(path, &error))?;
-        let relative = path
-            .strip_prefix(folder)
-            .map_err(|error| error.to_string())?;
-        let relative: Vec<_> = relative
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect();
-        let relative = relative.join("/");
-        let mut line = String::new();
-        for byte in hash.finalize() {
-            write!(line, "{byte:02x}").map_err(|error| error.to_string())?;
-        }
-        write!(line, "  {len}  {relative}").map_err(|error| error.to_string())?;
-        lines.push((relative, line));
+pub fn write_manifest(folder: &Path, progress: impl Fn(Progress)) -> Result<(), String> {
+    let mut files = Vec::new();
+    let mut total = 0;
+    for name in [game::GAME, packs::PACKS] {
+        let path = folder.join(name);
+        let failed = |error| crate::io_error(&path, &error);
+        let file = File::open(&path).map_err(failed)?;
+        let bytes = file.metadata().map_err(failed)?.len();
+        total += bytes.div_ceil(HASHED_AT_ONCE);
+        files.push((name, path, file, bytes));
     }
-    progress(Progress::at(
-        paths.len(),
-        paths.len(),
-        paths.len(),
-        started.elapsed(),
-    ));
-    lines.sort();
-    let text: String = lines.into_iter().map(|(_, line)| line + "\n").collect();
-    fs::create_dir_all(folder).map_err(|error| crate::io_error(folder, &error))?;
+    let total = usize::try_from(total).map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    let mut done = 0;
+    let mut text = String::new();
+    for (name, path, mut file, bytes) in files {
+        let failed = |error| crate::io_error(&path, &error);
+        let mut hash = Sha256::new();
+        for _ in 0..bytes.div_ceil(HASHED_AT_ONCE) {
+            progress(Progress::at(done, done, total, started.elapsed()));
+            std::io::copy(&mut (&mut file).take(HASHED_AT_ONCE), &mut hash).map_err(failed)?;
+            done += 1;
+        }
+        let mut end = vec![0; usize::try_from(bytes.min(END)).map_err(|error| error.to_string())?];
+        res::file::read_exact_at(&file, &mut end, bytes - bytes.min(END)).map_err(failed)?;
+        let line = Line {
+            sha256: &packs::hex(&hash.finalize()),
+            bytes,
+            end: Some(fnv(&end)),
+            path: name,
+        };
+        text += &format!("{line}\n");
+    }
+    progress(Progress::at(total, total, total, started.elapsed()));
     let manifest = folder.join(MANIFEST);
     let partial = manifest.with_extension("sha256.partial");
     fs::write(&partial, text).map_err(|error| crate::io_error(&partial, &error))?;
     fs::rename(&partial, &manifest).map_err(|error| crate::io_error(&manifest, &error))
 }
+
+/// How much of a file is hashed between two calls of the progress.
+const HASHED_AT_ONCE: u64 = 64 << 20;
 
 /// The bytes the memory card must hold for `folder`: those its manifest lists, the manifest's own included.
 ///
@@ -734,9 +758,9 @@ pub fn card_needs(folder: &Path) -> Result<u64, String> {
     let manifest = fs::read_to_string(&path).map_err(|error| crate::io_error(&path, &error))?;
     let mut bytes = manifest.len() as u64;
     for line in manifest.lines() {
-        let (size, _) = size_and_path(line)
-            .ok_or_else(|| format!("{}: malformed line {line}", path.display()))?;
-        bytes += size;
+        bytes += Line::parse(line)
+            .ok_or_else(|| format!("{}: malformed line {line}", path.display()))?
+            .bytes;
     }
     Ok(bytes)
 }
@@ -823,10 +847,27 @@ mod tests {
             &jobs,
             1,
             |progress| seen.lock().unwrap().push(progress.left.is_some()),
-            |job| Ok((!job.dzi.starts_with(['0', '1'])).then_some(1)),
+            |_, job| Ok((!job.dzi.starts_with(['0', '1'])).then_some(1)),
         );
         assert_eq!((summary.skipped, summary.done), (2, 2));
         assert_eq!(seen.into_inner().unwrap(), [false, false, true, true]);
+    }
+
+    /// What the old layout wrote goes with its folders; a file it did not write keeps its own.
+    #[test]
+    fn clearing_the_old_layout_leaves_what_it_did_not_write() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-scratch/install-old-layout");
+        let _ = std::fs::remove_dir_all(&dir);
+        for file in ["a/b/0.mpk", "a/m.mp4", "a/0.mpk.partial", "s/saves/1.msy"] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, [1]).unwrap();
+        }
+        super::clear_old_layout(&dir).unwrap();
+        assert!(!dir.join("a").exists());
+        assert!(dir.join("s/saves/1.msy").exists());
+        super::clear_old_layout(&dir.join("s/none")).unwrap();
     }
 
     #[test]
@@ -926,69 +967,43 @@ mod tests {
         std::fs::remove_dir_all(&out).unwrap();
     }
 
-    /// The Vita refuses a path of more than ten names: `ux0:data/marie/dies-irae/` takes three.
+    /// The manifest lists both files with their sizes and ends, as the Vita checks them, and a rerun's [`super::begin`]
+    /// removes it with a file cut short, one of the old layout too.
     #[test]
-    fn a_pack_too_deep_for_the_vita_is_refused() {
-        let job = |dzi: &str| super::Job {
-            dzi: dzi.to_owned(),
-            level: 0,
-            blur: None,
-        };
-        super::check_depth(&[job("data/a.dzi"), job("data/2/3/4/5/6.dzi")]).unwrap();
-        super::check_depth(&[job("data/a.dzi"), job("data/2/3/4/5/6/7.dzi")]).unwrap_err();
-    }
-
-    /// The manifest lists every file the Vita opens, packs and movies alike, with its size, and a rerun's
-    /// [`super::begin`] removes it.
-    #[test]
-    fn the_manifest_lists_the_game_packs_and_movies_with_their_sizes() {
+    fn the_manifest_passes_the_vitas_check_and_a_rerun_drops_a_cut_file() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-scratch/install-manifest");
         let _ = std::fs::remove_dir_all(&folder);
-        let out = folder.clone();
-        let job = super::Job {
-            dzi: "data/a/b.dzi".to_owned(),
-            level: 0,
-            blur: Some(4.0),
-        };
-        let pack = job.pack_path(&out);
-        std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
-        std::fs::write(&pack, [1; 5]).unwrap();
-        std::fs::create_dir_all(out.join("data/m")).unwrap();
-        std::fs::write(out.join("data/m/long.mp4"), [2; 7]).unwrap();
-        std::fs::write(out.join("data/m/short.frames"), [3; 2]).unwrap();
-        std::fs::write(out.join("data/m/short.ogg"), [4; 3]).unwrap();
-        let movies = [
-            "data/m/long.webm".to_owned(),
-            "data/m/short.webm".to_owned(),
-        ];
-        std::fs::write(folder.join(super::game::GAME), [5; 11]).unwrap();
-        super::write_manifest(&[job], &movies, &folder, |_| {}).unwrap();
-        let manifest = std::fs::read_to_string(folder.join(super::MANIFEST)).unwrap();
-        let listed: Vec<(&str, &str)> = manifest
-            .lines()
-            .map(|line| {
-                let (_, rest) = line.split_once("  ").unwrap();
-                rest.split_once("  ").unwrap()
-            })
-            .collect();
+        std::fs::create_dir_all(folder.join("data/m")).unwrap();
+        let (game, packs) = (folder.join("game.dat"), folder.join("packs.dat"));
+        std::fs::write(&game, [5; 11]).unwrap();
+        std::fs::write(&packs, [6; 3000]).unwrap();
+        super::write_manifest(&folder, |_| {}).unwrap();
+        let manifest = folder.join(super::MANIFEST);
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        res::manifest::check(&text, [11, 3000], |file, at, len| {
+            let bytes = std::fs::read(folder.join(file)).unwrap();
+            Ok(bytes[usize::try_from(at).unwrap()..][..len].to_vec())
+        })
+        .unwrap();
         assert_eq!(
-            listed,
-            [
-                ("5", "data/a/b/0@blur 4.mpk"),
-                ("7", "data/m/long.mp4"),
-                ("2", "data/m/short.frames"),
-                ("3", "data/m/short.ogg"),
-                ("11", "game.dat"),
-            ]
+            super::card_needs(&folder).unwrap(),
+            3011 + text.len() as u64
         );
-        let long = folder.join("data/m/long.mp4");
-        let short = folder.join("data/m/short.frames");
+
+        let (long, short) = (
+            folder.join("data/m/long.mp4"),
+            folder.join("data/m/0@blur 4.mpk"),
+        );
         std::fs::write(&long, [0; 6]).unwrap();
+        std::fs::write(&short, [0; 2]).unwrap();
+        std::fs::write(&packs, [6; 2999]).unwrap();
+        let old = "ab  7  data/m/long.mp4\nab  2  data/m/0@blur 4.mpk\n";
+        std::fs::write(&manifest, text + old).unwrap();
         super::begin(&folder).unwrap();
-        assert!(!long.exists(), "a cut file goes, to be written again");
-        assert!(short.exists(), "a whole file stays");
-        assert!(!folder.join(super::MANIFEST).exists());
+        assert!(!packs.exists() && !long.exists(), "a cut file goes");
+        assert!(game.exists() && short.exists(), "a whole file stays");
+        assert!(!manifest.exists());
         super::begin(&folder).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
     }

@@ -77,10 +77,9 @@ fn show(progress: install::Progress) {
     }
 }
 
-/// Writes into `folder` the folder the player copies to the Vita: `game.dat`, and the packs and movies under `data/`.
+/// Writes into `folder` the folder the player copies to the Vita: `game.dat`, `packs.dat` and the manifest.
 pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> Result<(), String> {
     let started = Instant::now();
-    let out = folder;
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let encoder = Encoder {
         ffmpeg: "ffmpeg".into(),
@@ -89,7 +88,7 @@ pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> 
     if options.list_movies {
         let vfs = install::mount(steam_dir, data4)?;
         let paths = movie::movie_paths(&vfs, &options.pictures)?;
-        return movie::list_movies(&encoder, &vfs, &paths, out);
+        return movie::list_movies(&encoder, &vfs, &paths, folder);
     }
     let install = install::open(steam_dir, data4, options.stride, &options.pictures, threads)?;
     println!(
@@ -110,7 +109,13 @@ pub fn run(steam_dir: &Path, data4: &Path, folder: &Path, options: &Options) -> 
     }
     let started = Instant::now();
     if options.check {
-        let summary = install::check(&install.vfs, &install.pictures, out, threads, show);
+        let summary = install::check(
+            &install.vfs,
+            &install.pictures,
+            &install::packs::mount(folder)?,
+            threads,
+            show,
+        );
         report("checked", &summary, started);
         for failure in &summary.failed {
             eprintln!("{failure}");

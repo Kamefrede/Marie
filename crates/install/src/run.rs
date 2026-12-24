@@ -8,6 +8,7 @@ use res::{Storage, Vfs};
 
 use crate::game::Layout;
 use crate::movie::{self, Encoder};
+use crate::packs::{Packs, Plan};
 use crate::{Job, Progress, Summary};
 
 /// The parts of a run, in order, for the caller to name.
@@ -55,6 +56,7 @@ pub struct Install<S> {
     pub game: Layout,
     pub pictures: Vec<Job>,
     pub movies: Vec<String>,
+    packs: Plan,
 }
 
 /// Opens the archives as [`crate::mount`] does and makes the list of what to convert, over `threads` threads.
@@ -81,9 +83,14 @@ pub fn open(
     let game = Layout::of(vfs.index().iter(), own)?;
     let mut jobs = crate::jobs(&vfs, stride, pictures)?;
     jobs.extend(crate::blur::blurred_jobs(&vfs, pictures)?);
-    crate::check_depth(&jobs)?;
     let movies = movie::movie_paths(&vfs, pictures)?;
+    let names = jobs
+        .iter()
+        .map(Job::pack_name)
+        .chain(movies.iter().flat_map(|path| movie::names(path)));
+    let packs = Plan::new(&vfs, names.collect());
     Ok(Install {
+        packs,
         vfs,
         game,
         pictures: jobs,
@@ -102,15 +109,17 @@ impl<S: Storage + Sync> Install<S> {
         } else {
             self.game.bytes()
         };
+        let held = self.packs.held(folder);
+        let is_there = |name: &str| held.contains(name) || folder.join(name).is_file();
         Ok(Left {
             game,
-            pictures: crate::estimate(&self.vfs, &self.pictures, &[], folder)?,
-            movies: crate::estimate(&self.vfs, &[], &self.movies, folder)?,
+            pictures: crate::estimate(&self.vfs, &self.pictures, &[], is_there)?,
+            movies: crate::estimate(&self.vfs, &[], &self.movies, is_there)?,
         })
     }
 
-    /// Writes into `folder` what the Vita reads: `game.dat`, the packs and movies under `data/` and, last, the
-    /// manifest. The disk is checked for room first. What a stopped run finished is kept.
+    /// Writes into `folder` what the Vita reads: `game.dat`, `packs.dat` and, last, the manifest. The disk is checked for
+    /// room first. What a stopped run finished is kept, and what a build before converted.
     ///
     /// # Errors
     /// When the disk has too little room, or a file cannot be read, converted or written; no manifest is there then.
@@ -123,12 +132,13 @@ impl<S: Storage + Sync> Install<S> {
     ) -> Result<Written, String> {
         fs::create_dir_all(folder).map_err(|error| crate::io_error(folder, &error))?;
         crate::begin(folder)?;
+        let packs = Packs::open(folder, &self.packs)?;
         let left = self.left(folder)?.total();
         crate::reserve(folder, left)?;
         let game = self
             .game
             .write(&self.vfs, folder, |now| progress(Step::Game, now))?;
-        let pictures = crate::convert(&self.vfs, &self.pictures, folder, threads, |now| {
+        let pictures = crate::convert(&self.vfs, &self.pictures, folder, &packs, threads, |now| {
             progress(Step::Pictures, now);
         });
         if let Some(first) = pictures.failed.first() {
@@ -137,10 +147,12 @@ impl<S: Storage + Sync> Install<S> {
                 pictures.failed.len()
             ));
         }
-        let movies = movie::movies(encoder, &self.vfs, &self.movies, folder, |now| {
+        let movies = movie::movies(encoder, &self.vfs, &self.movies, folder, &packs, |now| {
             progress(Step::Movies, now);
         })?;
-        crate::write_manifest(&self.pictures, &self.movies, folder, |now| {
+        packs.finish()?;
+        crate::clear_old_layout(&folder.join("data"))?;
+        crate::write_manifest(folder, |now| {
             progress(Step::Manifest, now);
         })?;
         Ok(Written {

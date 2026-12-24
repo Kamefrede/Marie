@@ -13,6 +13,7 @@ use res::picture::{self, Kind};
 use res::{Source as _, Storage, Vfs};
 
 use crate::ogg_granules::count_granules;
+use crate::packs::Packs;
 
 /// The sound page's movie preview: the exe fills `sound.svg`'s `moviepreview` box with
 /// `<m:movie id='preview' ... xlink:href='preview.webm' loop='false'>`, a path beside the page.
@@ -155,14 +156,29 @@ pub fn movie_paths(vfs: &Vfs<impl Storage>, pictures: &[String]) -> Result<Vec<S
     Ok(paths.into_iter().collect())
 }
 
-/// Converts each listed `.webm` for the Vita.
+/// Movie `path`'s name in [`crate::packs::PACKS`] as a file of `extension`.
+#[must_use]
+pub fn name(path: &str, extension: &str) -> String {
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    format!("{}.{extension}", stem.to_lowercase())
+}
+
+/// The names [`movies`] may give what it makes of `path`: an MP4's stands for a frames file's too, which only a probe
+/// tells apart.
+#[must_use]
+pub fn names(path: &str) -> Vec<String> {
+    let sound = (path == CONFIG_PREVIEW).then(|| name(path, "ogg"));
+    [name(path, "mp4")].into_iter().chain(sound).collect()
+}
+
+/// Converts each listed `.webm` for the Vita into `packs`, under its archive path ([`name`]).
 ///
-/// A silent movie of [`frames::SHORT_US`] or less becomes its frames at
-/// `<out>/<archive path>.frames` ([`short_movie`]), which the Vita shows as a picture; every other one becomes H.264 MP4
-/// at `<out>/<archive path>.mp4`, which `SceAvPlayer` plays: the encode `tools bench-prep` measured on hardware
-/// (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent movie stays video only. Config's preview
-/// becomes its frames at [`engine::config_screen::PREVIEW_BOX`] and its sound the `WebM`'s own Vorbis track at `<out>/<archive path>.ogg`,
-/// which the Vita mixes with no player. Returns the summary lines.
+/// A silent movie of [`frames::SHORT_US`] or less becomes its frames, a `.frames` ([`short_movie`]), which the Vita shows
+/// as a picture; every other one becomes an H.264 `.mp4`, which `SceAvPlayer` plays: the encode `tools bench-prep` measured
+/// on hardware (`research/vita-port-lessons.md`, "Movies"). Audio becomes AAC; a silent movie stays video only. Config's
+/// preview becomes its frames at [`engine::config_screen::PREVIEW_BOX`] and an `.ogg`, the `WebM`'s own Vorbis track, which
+/// the Vita mixes with no player. A file of its own in `folder`, as builds before wrote them, is moved instead. Returns
+/// the summary lines.
 ///
 /// # Errors
 /// When a movie cannot be read, probed or converted, or a file cannot be written.
@@ -170,12 +186,14 @@ pub fn movies(
     encoder: &Encoder,
     vfs: &Vfs<impl Storage>,
     paths: &[String],
-    out: &Path,
+    folder: &Path,
+    packs: &Packs,
     progress: impl Fn(crate::Progress),
 ) -> Result<String, String> {
     let started = Instant::now();
     let (mut converted, mut skipped, mut bytes) = (0, 0, 0);
     let mut short = Vec::new();
+    let webm = folder.join("movie.webm.part");
     for (done, path) in paths.iter().enumerate() {
         progress(crate::Progress::at(
             done,
@@ -183,11 +201,17 @@ pub fn movies(
             paths.len(),
             started.elapsed(),
         ));
-        let mp4 = out.join(path).with_extension("mp4");
-        let frames_path = out.join(path).with_extension("frames");
-        let ogg = out.join(path).with_extension("ogg");
+        let [mp4, frames, ogg] = ["mp4", "frames", "ogg"].map(|extension| name(path, extension));
+        for name in [&mp4, &frames, &ogg] {
+            let old = folder.join(name);
+            if !packs.holds(name) && old.is_file() {
+                let file = fs::read(&old).map_err(|error| crate::io_error(&old, &error))?;
+                packs.append(name, &file)?;
+                crate::packs::remove(&old)?;
+            }
+        }
         let preview = path == CONFIG_PREVIEW;
-        if mp4.exists() || (frames_path.exists() && (!preview || ogg.exists())) {
+        if packs.holds(&mp4) || (packs.holds(&frames) && (!preview || packs.holds(&ogg))) {
             skipped += 1;
             continue;
         }
@@ -195,42 +219,29 @@ pub fn movies(
             .lookup(path)
             .ok_or_else(|| format!("{path}: not in the archives"))?;
         let len = usize::try_from(entry.read_len()).map_err(|_| format!("{path}: too large"))?;
-        let webm = mp4.with_extension("webm.part");
-        if let Some(dir) = mp4.parent() {
-            fs::create_dir_all(dir).map_err(|error| crate::io_error(dir, &error))?;
-        }
-        let mut bytes_read = vfs.read(entry, 0, len)?;
-        bytes_read.truncate(entry.size as usize);
+        let bytes_read = vfs.read(entry, 0, len)?;
         fs::write(&webm, bytes_read).map_err(|error| crate::io_error(&webm, &error))?;
-        let result = probe(encoder, &webm).and_then(|probe| {
-            if preview {
-                let line = short_movie(
-                    encoder,
-                    &webm,
-                    &probe,
-                    &frames_path,
-                    Some(engine::config_screen::PREVIEW_BOX),
-                )?;
-                if probe.audio {
-                    copy_sound(encoder, &webm, &ogg)?;
-                }
-                short.push(format!("{path}: {line}"));
-                Ok(frames_path.clone())
-            } else if probe.is_short() {
-                let line = short_movie(encoder, &webm, &probe, &frames_path, None)?;
-                short.push(format!("{path}: {line}"));
-                Ok(frames_path.clone())
-            } else {
-                encode(encoder, &webm, &mp4, probe.audio).map(|()| mp4.clone())
+        let mut add = |name: &str, file: &[u8]| {
+            bytes += file.len();
+            packs.append(name, file)
+        };
+        let probe = probe(encoder, &webm)?;
+        if preview || probe.is_short() {
+            let scaled = preview.then_some(engine::config_screen::PREVIEW_BOX);
+            let (line, file) = short_movie(encoder, &webm, &probe, scaled)?;
+            short.push(format!("{path}: {line}"));
+            if !packs.holds(&frames) {
+                add(&frames, &file)?;
             }
-        });
-        fs::remove_file(&webm).map_err(|error| crate::io_error(&webm, &error))?;
-        let written = result?;
-        bytes += fs::metadata(&written)
-            .map_err(|error| crate::io_error(&written, &error))?
-            .len();
+            if preview && probe.audio {
+                add(&ogg, &copy_sound(encoder, &webm)?)?;
+            }
+        } else {
+            add(&mp4, &encode(encoder, &webm, probe.audio)?)?;
+        }
         converted += 1;
     }
+    crate::packs::remove(&webm)?;
     progress(crate::Progress::at(
         paths.len(),
         converted,
@@ -479,9 +490,8 @@ fn short_movie(
     encoder: &Encoder,
     webm: &Path,
     probe: &Probe,
-    out: &Path,
     scaled: Option<(u16, u16)>,
-) -> Result<String, String> {
+) -> Result<(String, Vec<u8>), String> {
     let full = (usize::from(probe.width), usize::from(probe.height));
     let (width, height) = scaled.map_or(full, |(width, height)| {
         (usize::from(width), usize::from(height))
@@ -535,11 +545,7 @@ fn short_movie(
         bc1.add(&level.rgba, &shown.rgba);
         file.extend(tiles::swizzle_blocks(&linear, 8, columns, rows));
     }
-    // Written beside the final name, then renamed, so an interrupted run leaves no frames file a rerun would skip.
-    let partial = out.with_extension("frames.part");
-    fs::write(&partial, &file).map_err(|error| crate::io_error(&partial, &error))?;
-    fs::rename(&partial, out).map_err(|error| crate::io_error(out, &error))?;
-    Ok(format!(
+    let line = format!(
         "{} frames {width}x{kept} kept of {}x{}, length {} us, {} B, frame {frame_bytes} B, BC1 error {}",
         probe.times.len(),
         probe.width,
@@ -547,13 +553,14 @@ fn short_movie(
         probe.length,
         file.len(),
         bc1.line(),
-    ))
+    );
+    Ok((line, file))
 }
 
-/// Copies `webm`'s sound track, Vorbis, into an Ogg file at `ogg`, not encoded again, with each page's granule
-/// position counted from its packets so no decoder trims samples mid-stream.
-fn copy_sound(encoder: &Encoder, webm: &Path, ogg: &Path) -> Result<(), String> {
-    let partial = ogg.with_extension("ogg.part");
+/// `webm`'s sound track, Vorbis, as an Ogg file, not encoded again, with each page's granule position counted from its
+/// packets so no decoder trims samples mid-stream.
+fn copy_sound(encoder: &Encoder, webm: &Path) -> Result<Vec<u8>, String> {
+    let ogg = webm.with_extension("ogg.part");
     encoder.ffmpeg(&[
         "-i",
         utf8(webm)?,
@@ -563,29 +570,30 @@ fn copy_sound(encoder: &Encoder, webm: &Path, ogg: &Path) -> Result<(), String> 
         "copy",
         "-f",
         "ogg",
-        utf8(&partial)?,
+        utf8(&ogg)?,
     ])?;
-    let remuxed = fs::read(&partial).map_err(|error| crate::io_error(&partial, &error))?;
-    let counted =
-        count_granules(&remuxed).map_err(|error| format!("{}: {error}", webm.display()))?;
-    fs::write(&partial, counted).map_err(|error| crate::io_error(&partial, &error))?;
-    fs::rename(&partial, ogg).map_err(|error| crate::io_error(ogg, &error))
+    count_granules(&take(&ogg)?).map_err(|error| format!("{}: {error}", webm.display()))
 }
 
-fn encode(encoder: &Encoder, webm: &Path, mp4: &Path, has_audio: bool) -> Result<(), String> {
-    let source = utf8(webm)?;
-    // Written beside the final name, then renamed, so an interrupted run leaves no MP4 a rerun would skip.
-    let partial: PathBuf = mp4.with_extension("mp4.part");
-    let mut args = vec!["-i", source];
+fn encode(encoder: &Encoder, webm: &Path, has_audio: bool) -> Result<Vec<u8>, String> {
+    let mp4 = webm.with_extension("mp4.part");
+    let mut args = vec!["-i", utf8(webm)?];
     args.extend(H264_ARGS);
     if has_audio {
         args.extend(AAC_ARGS);
     } else {
         args.push("-an");
     }
-    args.extend(["-movflags", "+faststart", "-f", "mp4", utf8(&partial)?]);
+    args.extend(["-movflags", "+faststart", "-f", "mp4", utf8(&mp4)?]);
     encoder.ffmpeg(&args)?;
-    fs::rename(&partial, mp4).map_err(|error| crate::io_error(mp4, &error))
+    take(&mp4)
+}
+
+/// Reads the file at `path` and removes it.
+fn take(path: &Path) -> Result<Vec<u8>, String> {
+    let file = fs::read(path).map_err(|error| crate::io_error(path, &error))?;
+    crate::packs::remove(path)?;
+    Ok(file)
 }
 
 fn utf8(path: &Path) -> Result<&str, String> {
@@ -645,9 +653,7 @@ mod tests {
             }
             .is_short()
         );
-        let out = dir.join("short.frames");
-        short_movie(&encoder(), &webm, &probe, &out, None).unwrap();
-        let file = std::fs::read(&out).unwrap();
+        let (_, file) = short_movie(&encoder(), &webm, &probe, None).unwrap();
         let frames = format::frames::Frames::parse(&file, file.len()).unwrap();
         assert_eq!(frames.times, probe.times);
         assert_eq!(frames.times[..3], [0, 33_000, 67_000]);
@@ -694,16 +700,8 @@ mod tests {
             .unwrap();
         let probe = probe(&encoder(), &webm).unwrap();
         assert!(probe.audio);
-        let out = dir.join("preview.frames");
-        short_movie(
-            &encoder(),
-            &webm,
-            &probe,
-            &out,
-            Some(engine::config_screen::PREVIEW_BOX),
-        )
-        .unwrap();
-        let file = std::fs::read(&out).unwrap();
+        let scaled = Some(engine::config_screen::PREVIEW_BOX);
+        let (_, file) = short_movie(&encoder(), &webm, &probe, scaled).unwrap();
         let frames = format::frames::Frames::parse(&file, file.len()).unwrap();
         assert_eq!((frames.width, frames.height), (144, 82));
         assert_eq!(frames.times, probe.times);
@@ -711,7 +709,7 @@ mod tests {
         assert_eq!(frames.frame_bytes, 64 * 32 * 8);
         assert_eq!(file.len(), frames.data_offset() + 12 * 64 * 32 * 8);
         let ogg = dir.join("preview.ogg");
-        copy_sound(&encoder(), &webm, &ogg).unwrap();
+        std::fs::write(&ogg, copy_sound(&encoder(), &webm).unwrap()).unwrap();
         let codec = encoder()
             .ffprobe(&["-show_entries", "stream=codec_name", ogg.to_str().unwrap()])
             .unwrap();
@@ -765,7 +763,7 @@ mod tests {
         ])
         .unwrap();
         let ogg = dir.join("bursts.ogg");
-        copy_sound(&encoder(), &webm, &ogg).unwrap();
+        std::fs::write(&ogg, copy_sound(&encoder(), &webm).unwrap()).unwrap();
 
         let expected = decode_webm(&webm);
         let installed = stream_ogg(&ogg);

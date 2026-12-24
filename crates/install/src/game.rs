@@ -1,29 +1,25 @@
-//! `game.dat`, the one archive the Vita reads: every file of the merged index the Vita opens, once, in the copy the
+//! `game.dat`, the archive of the game's own files: every file of the merged index the Vita opens, once, in the copy the
 //! PC's mount order makes win.
 //!
 //! It is a LIBP archive like the PC's, under [`KEY`], so `res::Vfs` mounts it unchanged. A rerun keeps a whole
 //! `game.dat` written from the same archives: it carries [`SOURCE`], the SHA-256 of what it came from.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
-use format::libp::{Entry, Header};
+use format::libp::Entry;
 use res::{Source, Storage, Vfs};
 use sha2::{Digest, Sha256};
 
 use crate::Progress;
+use crate::libp::{ALIGN, Records};
 
 pub use res::{GAME, GAME_KEY as KEY};
 
 /// The file inside `game.dat` holding the SHA-256 of what it was written from: the merged index and the install step's own files.
-const SOURCE: &str = "marie-source";
-
-const ALIGN: u64 = 1024;
-const RECORD: usize = 32;
-const NAME: usize = 0x16;
+pub(crate) const SOURCE: &str = "marie-source";
 
 /// What `game.dat` holds of an archive file: all of it, its name alone, or nothing.
 ///
@@ -80,22 +76,6 @@ pub struct Layout {
     len: u64,
 }
 
-#[derive(Default)]
-struct Dir<'a> {
-    dirs: BTreeMap<&'a str, Self>,
-    files: BTreeMap<&'a str, usize>,
-}
-
-fn record(name: &str) -> Result<[u8; RECORD], String> {
-    let mut record = [0; RECORD];
-    record
-        .get_mut(..name.len())
-        .filter(|_| name.len() <= NAME)
-        .ok_or_else(|| format!("{name}: longer than an index name holds"))?
-        .copy_from_slice(name.as_bytes());
-    Ok(record)
-}
-
 impl Layout {
     /// `game.dat` for `index`, the merged index's files in path order, and `own`, the path and bytes of each file the
     /// install step made itself: one of an archive's path stands in for the archive's.
@@ -142,62 +122,21 @@ impl Layout {
             });
         }
 
-        let mut root = Dir::default();
-        for (n, file) in files.iter().enumerate() {
-            let mut parts: Vec<&str> = file.path.split('/').collect();
-            let name = parts.pop().ok_or("empty path")?;
-            let mut dir = &mut root;
-            for part in parts {
-                dir = dir.dirs.entry(part).or_default();
-            }
-            dir.files.insert(name, n);
-        }
-        // Breadth first: each folder's children take one run of records after it, as LIBP requires.
-        let mut records: Vec<([u8; RECORD], Option<&Dir>)> = vec![([0; RECORD], Some(&root))];
-        let mut order = Vec::new();
-        let mut at = 0;
-        while at < records.len() {
-            if let Some(dir) = records[at].1 {
-                let first = u32::try_from(records.len()).map_err(|_| "too many records")?;
-                let count = u32::try_from(dir.dirs.len() + dir.files.len())
-                    .map_err(|_| "too many records")?;
-                records[at].0[0x18..0x1c].copy_from_slice(&first.to_le_bytes());
-                records[at].0[0x1c..0x20].copy_from_slice(&count.to_le_bytes());
-                for (name, sub) in &dir.dirs {
-                    records.push((record(name)?, Some(sub)));
-                }
-                for (name, &n) in &dir.files {
-                    let mut file = record(name)?;
-                    file[NAME] = 1;
-                    let slot = u32::try_from(order.len()).map_err(|_| "too many files")?;
-                    file[0x18..0x1c].copy_from_slice(&slot.to_le_bytes());
-                    file[0x1c..0x20].copy_from_slice(&files[n].size.to_le_bytes());
-                    order.push(n);
-                    records.push((file, None));
-                }
-            }
-            at += 1;
-        }
-
-        let index_len = Header::LEN + records.len() * RECORD + order.len() * 4;
-        let base = (index_len as u64).next_multiple_of(ALIGN);
-        let mut index = Vec::with_capacity(usize::try_from(base).map_err(|_| "index too large")?);
-        index.extend_from_slice(b"LIBP");
-        for count in [records.len(), order.len(), 0] {
-            let count = u32::try_from(count).map_err(|_| "too many records")?;
-            index.extend_from_slice(&count.to_le_bytes());
-        }
-        for (record, _) in &records {
-            index.extend_from_slice(record);
-        }
+        let sizes: Vec<(&str, u32)> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.size))
+            .collect();
+        let records = Records::of(&sizes)?;
+        let base = (records.len() as u64).next_multiple_of(ALIGN);
+        let mut offsets = Vec::with_capacity(records.order.len());
         let mut data = 0_u64;
-        for &n in &order {
-            let kib = u32::try_from(data / ALIGN).map_err(|_| "game.dat passes 4 TiB")?;
-            index.extend_from_slice(&kib.to_le_bytes());
+        for &n in &records.order {
+            offsets.push(u32::try_from(data / ALIGN).map_err(|_| "game.dat passes 4 TiB")?);
             files[n].offset = base + data;
             data += u64::from(files[n].size).next_multiple_of(ALIGN);
         }
-        index.resize(index.capacity(), 0);
+        let mut index = records.index(&offsets)?;
+        index.resize(usize::try_from(base).map_err(|_| "index too large")?, 0);
         KEY.encrypt(0, &mut index);
         files.sort_by_key(|file| file.offset);
         Ok(Self {
