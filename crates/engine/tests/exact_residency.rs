@@ -250,7 +250,7 @@ fn an_evicted_copy_long_undrawn_is_freed_only_once_the_caller_took_its_key() {
     make_exact(&mut residency, "a");
     residency.end_frame(1, []);
     load(&mut residency, "b", BC, 9);
-    assert!(residency.end_frame(9, [bc("b")]).is_empty());
+    assert_eq!(residency.end_frame(9, [bc("b")]), Vec::<String>::new());
 
     assert_eq!(residency.fenced(8), [], "still swapped in");
     assert_eq!(residency.take_exact_dropped(), ["a"]);
