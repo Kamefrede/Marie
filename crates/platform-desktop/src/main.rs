@@ -1976,7 +1976,8 @@ struct Options {
     label: Option<String>,
     /// `--config <key>=<value>`: Config items set over the system file's, as Config's click sets them.
     config: Vec<(String, String)>,
-    /// `--skip-from <frame>`: the skip button is held from that frame on.
+    /// `--skip-from <frame>`: the skip button is held from that frame on. Needs `--play`. A press before the story
+    /// shows, in the logo or the title, skips nothing: a screen takes it.
     skip_from: Option<u64>,
     /// `--skip-after-page <ms>`: the skip button is held from that long after the first `_ms_page` or `_ms_pause` call
     /// on, as the PC recordings' plans hold Ctrl (`on-call _ms_page max 1 after 300`, the same for `_ms_pause`). Needs
@@ -2122,6 +2123,12 @@ fn refuse_headless(flags: &[String]) -> Result<(), String> {
 fn check(options: &Options) -> Result<(), String> {
     if options.at_pages.is_some() && !options.play {
         return Err("--at-pages and --at-frames need --play: without it every page record holds the segment before".to_owned());
+    }
+    if options.skip_from.is_some() && !options.play {
+        return Err(
+            "--skip-from needs --play: a compare run turns its own pages, one a frame at most"
+                .to_owned(),
+        );
     }
     if options.saves.is_some() {
         return Err("--saves needs --window: a headless run saves in its out dir".to_owned());
@@ -2299,6 +2306,13 @@ mod tests {
             let error = cli(&args(&words)).unwrap_err();
             assert!(error.contains("need --play"), "{at}: {error}");
         }
+    }
+
+    #[test]
+    fn skip_from_without_play_is_refused() {
+        let args = ["--skip-from", "30", "data4.dat", "out", "1"].map(str::to_owned);
+        let error = cli(&args).unwrap_err();
+        assert!(error.contains("needs --play"), "{error}");
     }
 
     #[test]
