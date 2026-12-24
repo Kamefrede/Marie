@@ -460,10 +460,10 @@ fn a_high_skip_runs_as_fast_with_slow_pictures_and_stops_on_a_whole_page() {
     assert!(whole.unwrap() <= stops + 14, "{whole:?} after {stops}");
 }
 
-/// Whether `shows` is one of `pages`, or its pictures alone once `_ms_clear` took its text before the choice.
+/// Whether `shows` is one of `pages`, or the last one's pictures alone: `_ms_clear` takes its text before the choice.
 fn whole(pages: &[Drawn], shows: &Drawn) -> bool {
-    let same = |page: &Drawn| page.0 == shows.0 && (shows.1.is_empty() || page.1 == shows.1);
-    pages.iter().any(same)
+    let before_the_choice = pages.last().is_some_and(|last| last.0 == shows.0);
+    pages.contains(shows) || (shows.1.is_empty() && before_the_choice)
 }
 
 #[test]
