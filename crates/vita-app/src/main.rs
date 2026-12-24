@@ -205,12 +205,14 @@ mod vita {
         report_once(key, &format!("load {key}: {error}"));
     }
 
-    /// [`report_load`], silent on a mask no archive holds: the script names seven such, and the PC, too, changes plainly
-    /// there.
+    /// [`report_load`], silent on a mask or a character no archive holds: the script misnames a few of each, and the PC, too,
+    /// changes plainly or draws nobody there.
     fn report_picture(vfs: &Vfs<Archives>, key: &str, error: &str) {
-        let absent = key
-            .strip_prefix("mask:")
-            .is_some_and(|name| vfs.lookup(&mask_path(name)).is_none());
+        let lacks = |path: &str| vfs.lookup(path).is_none();
+        let absent = key.strip_prefix("mask:").map_or_else(
+            || key.starts_with("data/picture/chara/") && lacks(key),
+            |name| lacks(&mask_path(name)),
+        );
         if !absent {
             report_load(key, error);
         }
