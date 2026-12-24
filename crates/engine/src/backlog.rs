@@ -5,6 +5,16 @@ use std::collections::VecDeque;
 
 pub use saves::{LOG_CAP as CAP, LogEntry as Entry};
 
+/// `entry` as [`scene::page::Story`] lays it out.
+#[must_use]
+pub fn logged(entry: &Entry) -> scene::page::Logged {
+    scene::page::Logged {
+        messages: entry.messages.clone(),
+        name: entry.speaker.clone(),
+        flags: entry.flags,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Backlog {
     entries: VecDeque<Entry>,

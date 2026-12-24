@@ -1385,7 +1385,7 @@ where
     let (window, reveal, window_alpha) = page;
     let (labels, backlog) = texts;
     let labelled = labels.draw(&label_groups(marks), renderer)?;
-    let drawn = in_marks_order(marks, labelled, backlog);
+    let drawn = in_marks_order(marks, labelled, view(backlog));
     splice(
         list,
         marks,
@@ -1408,10 +1408,17 @@ pub fn quads_at(
     backlog: Option<&Backlog>,
 ) -> Option<Vec<Vec<Quad>>> {
     let labelled = labels.quads(&label_groups(marks))?;
-    Some(in_marks_order(marks, labelled, backlog))
+    Some(in_marks_order(marks, labelled, view(backlog)))
 }
 
-fn label_groups(marks: &[crate::Mark]) -> Vec<&[Label]> {
+/// `backlog`'s entries as [`in_marks_order`] asks for them: none while it is not made.
+fn view(backlog: Option<&Backlog>) -> impl Fn(std::ops::Range<usize>, f32, f32) -> Vec<Quad> + '_ {
+    move |entries, shift, alpha| {
+        backlog.map_or_else(Vec::new, |backlog| backlog.view(entries, shift, alpha))
+    }
+}
+
+pub(crate) fn label_groups(marks: &[crate::Mark]) -> Vec<&[Label]> {
     marks
         .iter()
         .filter_map(|mark| match &mark.text {
@@ -1421,10 +1428,10 @@ fn label_groups(marks: &[crate::Mark]) -> Vec<&[Label]> {
         .collect()
 }
 
-fn in_marks_order(
+pub(crate) fn in_marks_order(
     marks: &[crate::Mark],
     labelled: Vec<Vec<Quad>>,
-    backlog: Option<&Backlog>,
+    view: impl Fn(std::ops::Range<usize>, f32, f32) -> Vec<Quad>,
 ) -> Vec<Vec<Quad>> {
     let mut labelled = labelled.into_iter();
     marks
@@ -1436,9 +1443,7 @@ fn in_marks_order(
                 entries,
                 shift,
                 alpha,
-            } => Some(backlog.map_or_else(Vec::new, |backlog| {
-                backlog.view(entries.clone(), *shift, *alpha)
-            })),
+            } => Some(view(entries.clone(), *shift, *alpha)),
         })
         .collect()
 }

@@ -59,9 +59,9 @@ use format::tf::Transform;
 use gfx::{DrawList, Renderer as _, Target, TextureId};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
-use scene::text::{
-    Align, Backlog, BacklogText, Boxes, FONT, Frame, GLYPHS_AHEAD, Labels, Picture, Record, Window,
-};
+use scene::page::{BAKES_AHEAD, Story};
+use scene::story::Fonts;
+use scene::text::{FONT, Labels, Picture};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -1105,7 +1105,6 @@ fn run(
         Exec::parse(&read(&vfs, "data/system/exec.dat")?).map_err(|error| error.to_string())?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let text_out = create(&out.join("text.jsonl"))?;
-    let mut text = TextLog::new(&vfs, Box::new(text_out), &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
     let mut recorder = options
         .drawlist
@@ -1115,6 +1114,7 @@ fn run(
     let mut pages = at_pages(options)?;
     let mut writer = trace_writer(&exec, out, &start_point(options))?;
     let mut engine = start(&exec, white, options, &mut loader)?;
+    let mut text = TextLog::new(&vfs, Box::new(text_out), &mut engine, &mut loader.renderer)?;
     let mut save_at = options.save_at.clone();
     let mut frames = frames_csv(out)?;
     let mut sound = sound::Sound::new(out, Arc::clone(&vfs))?;
@@ -1142,7 +1142,7 @@ fn run(
         }
         steer(pages.as_mut(), &mut engine, &mut writer)?;
         capture_and_file_io(&mut engine, &mut store, &mut loader)?;
-        text.open_backlog(&exec, &mut engine, &mut loader.renderer)?;
+        text.open_backlog(&exec, &mut engine)?;
         let started = Instant::now();
         let mut sink = drawlist::PageSink {
             pages: pages.as_mut(),
@@ -1158,7 +1158,7 @@ fn run(
         let movie = loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
         let audio = std::mem::take(&mut engine.audio);
         engine.sounding = sound.frame(frame, movie, audio, sound::WAV_FRAME)?;
-        text.pages(&exec, &mut engine.pages)?;
+        text.pages(&mut engine)?;
         let texts = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         let at_lists = match &mut recorder {
             Some(recorder) => record_at(
@@ -1172,7 +1172,7 @@ fn run(
             )?,
             None => Vec::new(),
         };
-        text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
+        text.prepare(&exec, &engine, &mut loader.renderer)?;
         draw_or_record(pages.as_mut(), &engine, &list, &text, &mut loader, white)?;
         write_times(
             &mut frames,
@@ -1188,12 +1188,15 @@ fn run(
     };
     engine.close_system(&mut store);
     keep_last_page(&mut engine);
-    text.pages(&exec, &mut engine.pages)?;
+    text.pages(&mut engine)?;
     writer.finish().map_err(|error| error.to_string())?;
     recorder.map(drawlist::Recorder::finish).transpose()?;
     pages.map(drawlist::Pages::finish).transpose()?;
     frames.flush().map_err(|error| error.to_string())?;
-    println!("{} text pages in text.jsonl", text.pages);
+    println!(
+        "{} text pages in text.jsonl, {:?}",
+        text.pages, text.story.bakes
+    );
     sound.finish()?;
     summarise(&engine, &end);
     write_pictures(out, &loader.stop())
@@ -1555,173 +1558,90 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes each page as the PC recorder's `text_page` event, so `tools text-diff` compares it with a PC run, and
-/// each shown page's drawn glyphs as its `text_quad` events and its reveal as the recorder's reveal events. A newly
-/// shown speaker name is a `text_page` of its own, in the name box, as the PC lays it out.
+/// Draws the story text and the screens' labels, and writes each page's reveal as the PC recorder's reveal events, so
+/// `tools text-timeline` compares it with a PC run.
 struct TextLog {
-    window: Window,
+    story: Story,
     labels: Labels,
-    font: Arc<[u8]>,
-    pictures: Arc<[Option<Picture>]>,
-    /// Made when the backlog first opens and kept: 1 MiB the renderer has no call to free.
-    backlog: Option<Backlog>,
     out: Box<dyn std::io::Write>,
     pages: u32,
-    logged_name: Option<String>,
     reveal: reveal::RevealLog,
-    /// The PC's `FontSize` the window lays out at, as the PC's records carry it.
-    font_size: u32,
 }
 
 impl TextLog {
+    /// Gives `engine` the fonts it splits pages with.
     fn new(
         vfs: &Vfs<Archives>,
         out: Box<dyn std::io::Write>,
+        engine: &mut Engine<'_>,
         renderer: &mut render_wgpu::Renderer,
     ) -> Result<Self, String> {
         let font: Arc<[u8]> = read(vfs, FONT)?.into();
         let pictures = text_pictures(vfs);
-        let mut window = Window::new(Arc::clone(&font), [0.0, scene::AREA_TOP], renderer)
-            .map_err(|error| format!("{FONT}: {error}"))?;
-        window.set_pictures(Arc::clone(&pictures));
-        let labels =
-            Labels::new(Arc::clone(&font), renderer).map_err(|error| format!("{FONT}: {error}"))?;
+        engine.run.fonts = Some(
+            Fonts::new(Arc::clone(&font), Arc::clone(&pictures))
+                .map_err(|error| format!("{FONT}: {error}"))?,
+        );
         Ok(Self {
-            window,
-            labels,
-            font,
-            pictures,
-            backlog: None,
+            story: Story::new(Arc::clone(&font), pictures, renderer)?,
+            labels: Labels::new(font, renderer).map_err(|error| format!("{FONT}: {error}"))?,
             out,
             pages: 0,
-            logged_name: None,
-            font_size: scene::text::FONT_SIZE,
             reveal: reveal::RevealLog::default(),
         })
     }
 
     /// Lays the backlog's entries out when the engine opens it, and hands their heights back before the step.
-    fn open_backlog(
-        &mut self,
-        exec: &Exec,
-        engine: &mut Engine,
-        renderer: &mut render_wgpu::Renderer,
-    ) -> Result<(), String> {
+    fn open_backlog(&mut self, exec: &Exec, engine: &mut Engine) -> Result<(), String> {
         let Some(entries) = engine.backlog_wanted() else {
             return Ok(());
         };
-        let texts = entries
-            .map(|entry| {
-                BacklogText::page(exec, &entry.messages, entry.speaker.as_deref(), entry.flags)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let backlog = match &mut self.backlog {
-            Some(backlog) => backlog,
-            empty => {
-                let mut backlog = Backlog::new(Arc::clone(&self.font), renderer)
-                    .map_err(|error| format!("{FONT}: {error}"))?;
-                backlog.set_pictures(Arc::clone(&self.pictures));
-                empty.insert(backlog)
-            }
-        };
-        let heights = backlog.lay_out(&texts, renderer)?.to_vec();
-        engine.show_backlog(&heights, backlog.lines(), backlog.items());
+        let laid = self
+            .story
+            .open_log(exec, entries.map(engine::backlog::logged))?;
+        engine.show_backlog(&laid.heights, &laid.lines, &laid.items);
         Ok(())
     }
 
-    /// Each atlas the shown text, choice labels and backlog sample: its side in texels and its glyphs by cell origin.
+    /// Bakes a few glyphs of the pages the lookahead found and of the backlog, ahead of the frames that show them.
+    fn prepare(
+        &mut self,
+        exec: &Exec,
+        engine: &Engine<'_>,
+        renderer: &mut render_wgpu::Renderer,
+    ) -> Result<(), String> {
+        let log = engine.run.backlog.entries().map(engine::backlog::logged);
+        self.story
+            .prepare(exec, &engine.ahead, log, BAKES_AHEAD, renderer)
+    }
+
+    /// Each sheet the shown text and labels sample: its side in texels and its glyphs by cell origin.
     fn glyph_codes(&self) -> GlyphCodes {
-        [self.window.atlas(), self.labels.atlas()]
-            .into_iter()
-            .chain(self.backlog.as_ref().map(Backlog::atlas))
-            .map(|(texture, atlas)| {
-                let cells = atlas
-                    .slots()
-                    .map(|(key, slot)| ([slot.x, slot.y], key.code))
-                    .collect();
-                (texture, (atlas.size(), cells))
-            })
-            .collect()
-    }
-
-    fn pages(
-        &mut self,
-        exec: &Exec,
-        pages: &mut Vec<(Vec<u32>, Align, Boxes)>,
-    ) -> Result<(), String> {
-        for (page, align, boxes) in pages.drain(..).filter(|(page, ..)| !page.is_empty()) {
-            self.page(exec, &page, align, boxes.message)?;
-        }
-        Ok(())
-    }
-
-    fn page(
-        &mut self,
-        exec: &Exec,
-        messages: &[u32],
-        align: Align,
-        frame: Frame,
-    ) -> Result<(), String> {
-        let records = self.window.records(exec, messages, align, frame)?;
-        self.pages += 1;
-        self.write_page(self.pages, &records, frame, self.font_size)?;
-        for line in self.reveal.finish(self.pages, records.len()) {
-            writeln!(self.out, "{line}").map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    }
-
-    /// Logs the plate's layout when `name` is newly shown in the name box: the PC lays a name out once per change.
-    fn plate(&mut self, name: Option<&str>, frame: Option<Frame>) -> Result<(), String> {
-        let Some((name, frame)) = name.zip(frame) else {
-            self.logged_name = None;
-            return Ok(());
-        };
-        if self.logged_name.as_deref() == Some(name) {
-            return Ok(());
-        }
-        let records = self.window.name_records(name, frame)?;
-        self.write_page(self.pages, &records, frame, scene::text::FONT_SIZE)?;
-        self.logged_name = Some(name.to_owned());
-        Ok(())
-    }
-
-    fn write_page(
-        &mut self,
-        page: u32,
-        records: &[Record],
-        frame: Frame,
-        font_size: u32,
-    ) -> Result<(), String> {
-        let glyphs: Vec<String> = records
-            .iter()
-            .map(|record| {
-                let [left, top, right, bottom] = record.pen;
-                let [ink_left, ink_top, ink_right, ink_bottom] = record.ink;
-                format!(
-                    "[{},{left},{top},{right},{bottom},{ink_left},{ink_top},{ink_right},{ink_bottom},{}]",
-                    record.code, font_size
-                )
-            })
+        let (texture, size, cells) = self.story.letters();
+        let (labels, atlas) = self.labels.atlas();
+        let label_cells = atlas
+            .slots()
+            .map(|(key, slot)| ([slot.x, slot.y], key.code))
             .collect();
-        // The PC logs the frame's whole `ui:custom` box, 2 px past the container on the right and bottom.
-        let [rect_left, rect_top, rect_right, rect_bottom] = [
-            frame.left,
-            frame.top,
-            frame.left + frame.wrap + 2,
-            frame.top + frame.height + 2,
-        ];
-        writeln!(
-            self.out,
-            "{{\"seq\":{page},\"t_us\":0,\"ev\":\"text_page\",\"page\":{page},\"object\":\"0x0\",\"rect\":[{rect_left},{rect_top},{rect_right},{rect_bottom}],\"count\":{},\"glyphs\":[{}]}}",
-            glyphs.len(),
-            glyphs.join(",")
-        )
-        .map_err(|error| error.to_string())
+        HashMap::from([
+            (texture, (size, cells)),
+            (labels, (atlas.size(), label_cells)),
+        ])
     }
 
-    /// Draws the page `engine` showed on the frame it last stepped and the open screens' texts at their marks, logs the
-    /// page's reveal, and logs its quads when it changed. Returns each screen's label quads, in the marks' order.
+    /// Writes the reveals of the pages `engine` cleared.
+    fn pages(&mut self, engine: &mut Engine<'_>) -> Result<(), String> {
+        for _ in engine.pages.drain(..).filter(|(page, ..)| !page.is_empty()) {
+            self.pages += 1;
+            for line in self.reveal.finish(self.pages) {
+                writeln!(self.out, "{line}").map_err(|error| error.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws the page `engine` showed on the frame it last stepped and the open screens' texts at their marks, and logs
+    /// the page's reveal. Returns each screen's label quads, in the marks' order.
     fn draw(
         &mut self,
         exec: &Exec,
@@ -1729,58 +1649,28 @@ impl TextLog {
         list: &mut DrawList,
         renderer: &mut render_wgpu::Renderer,
     ) -> Result<Vec<Vec<gfx::Quad>>, String> {
-        let (page, reveal) = (&engine.page, engine.reveal());
-        let frame = engine.frame.saturating_sub(1);
-        self.window.colour = engine.text_colour();
-        self.window.open_face = engine.open_face();
-        let name = engine.name();
-        self.plate(name, engine.text_boxes().name)?;
-        self.font_size = engine.font_size;
-        self.window.set_font_size(self.font_size);
-        let changed = self
-            .window
-            .typeset(exec, page, engine.align, engine.text_boxes(), name)?;
-        self.window.upload(renderer)?;
-        let labels = scene::text::place(
-            list,
-            &engine.marks,
-            (&self.window, reveal, engine.text_alpha()),
-            (&mut self.labels, self.backlog.as_ref()),
-            renderer,
+        let reveal = engine.reveal();
+        self.story.colour = engine.text_colour();
+        self.story.open_face = engine.open_face();
+        self.story.show(
+            exec,
+            &engine.shown(),
+            engine.screen().unwrap_or(0..usize::MAX),
         )?;
-        let records = if page.is_empty() {
-            0
-        } else {
-            self.window.records.len()
-        };
-        self.reveal.frame(self.pages + 1, frame, records, reveal);
-        if !changed {
-            return Ok(labels);
-        }
-        for (index, record) in self.window.records.iter().enumerate() {
-            let Some(slot) = self.window.typesetter.atlas.get(scene::text::key(record)) else {
-                continue;
-            };
-            if record.ink[2] <= record.ink[0] || record.ink[3] <= record.ink[1] {
-                continue;
-            }
-            let [left, top, right, bottom] = record.ink;
-            writeln!(
-                self.out,
-                "{{\"ev\":\"text_quad\",\"page\":{},\"index\":{index},\"code_point\":{},\"dest\":[{left},{top},{right},{bottom}],\"texture_size\":[{},{}]}}",
-                self.pages + 1,
-                record.code,
-                slot.width,
-                slot.height
-            )
-            .map_err(|error| error.to_string())?;
-        }
+        let shown = (reveal, engine.text_alpha());
+        let labels = self
+            .story
+            .draw(list, &engine.marks, shown, &mut self.labels, renderer)?;
+        let frame = engine.frame.saturating_sub(1);
+        self.reveal
+            .frame(self.pages + 1, frame, self.story.records(), reveal);
         Ok(labels)
     }
 
     /// Every text's quads but the page's at `marks`, a time inside the frame that drew `drawn`; those when a text changed.
     fn quads_at(&self, marks: &[scene::Mark], drawn: &[Vec<gfx::Quad>]) -> Vec<Vec<gfx::Quad>> {
-        scene::text::quads_at(marks, &self.labels, self.backlog.as_ref())
+        self.story
+            .quads_at(marks, &self.labels)
             .unwrap_or_else(|| drawn.to_vec())
     }
 
@@ -1795,7 +1685,7 @@ impl TextLog {
     ) -> Vec<gfx::Quad> {
         let window_alpha = engine.text_alpha_at(prev, prevprev);
         let mut quads = Vec::new();
-        self.window
+        self.story
             .extend(&mut quads, engine.reveal_at(reveal), window_alpha);
         quads
     }

@@ -233,6 +233,12 @@ impl Page {
         Self::new(&items)
     }
 
+    /// The page's letters and readings, as [`crate::text::Reveal`] counts them.
+    #[must_use]
+    pub fn records(&self) -> usize {
+        self.letters.len() + self.readings.iter().map(Vec::len).sum::<usize>()
+    }
+
     /// Letters in the page.
     #[must_use]
     pub const fn len(&self) -> usize {

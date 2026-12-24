@@ -26,8 +26,8 @@ use winit::window::{Window, WindowId};
 use output::Output;
 
 use crate::{
-    GLYPHS_AHEAD, Loader, Options, TextLog, archives, capture_and_file_io, load_system, read,
-    sound, start, summarise,
+    Loader, Options, TextLog, archives, capture_and_file_io, load_system, read, sound, start,
+    summarise,
 };
 
 const TITLE: &str = "marie";
@@ -101,7 +101,6 @@ pub fn run(
     )?;
 
     let white = renderer.upload(1, 1, &[255; 4])?;
-    let mut text = TextLog::new(&vfs, Box::new(std::io::sink()), &mut renderer)?;
     let mut loader = Loader::start(&vfs, packs, renderer);
     loader.waits = false;
     let mut sound = sound::Sound::start(
@@ -115,6 +114,12 @@ pub fn run(
     let mut store = saves::dir::Dir::new(saves);
     let mut engine = start(&exec, white, options, &mut loader)?;
     engine.run.mode = engine::Mode::Play;
+    let mut text = TextLog::new(
+        &vfs,
+        Box::new(std::io::sink()),
+        &mut engine,
+        &mut loader.renderer,
+    )?;
     load_system(&mut engine, &mut store, options)?;
     while !engine::boot_ready(&mut loader)? {
         std::thread::sleep(Duration::from_millis(1));
@@ -159,7 +164,7 @@ pub fn run(
 
         let started = now();
         capture_and_file_io(&mut engine, &mut store, &mut loader)?;
-        text.open_backlog(&exec, &mut engine, &mut loader.renderer)?;
+        text.open_backlog(&exec, &mut engine)?;
         let mut list = engine.step(&mut Silent, &mut loader)?;
         if let Some((texture, filter)) = engine.bake_ahead() {
             loader.bake_ahead(texture, filter);
@@ -170,9 +175,9 @@ pub fn run(
         let audio = std::mem::take(&mut engine.audio);
         engine.sounding = sound.frame(frame, movie, audio, output.wants())?;
         output.push(sound.mix());
-        text.pages(&exec, &mut engine.pages)?;
+        text.pages(&mut engine)?;
         text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
-        text.window.prepare(&exec, &engine.ahead, GLYPHS_AHEAD)?;
+        text.prepare(&exec, &engine, &mut loader.renderer)?;
         worked = now() - started;
         // A frame a capture is taken on is drawn late too: the next frames sample the capture.
         if draws || engine.scene.captures(time) {

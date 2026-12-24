@@ -17,7 +17,10 @@ use crate::story::{
     BACKLOG, BACKLOG_NAME, BACKLOG_NAME_STYLE, BASELINE_Y, Column, Fonts, Key, NAME, PITCH, Page,
     Placed, Style,
 };
-use crate::text::{Align, BacklogItem, BacklogText, DISPLAY_SCALE, Item, Picture, Reveal, items};
+use crate::text::{
+    Align, BacklogItem, BacklogText, DISPLAY_SCALE, Item, Labels, Picture, Reveal, in_marks_order,
+    items, label_groups, splice,
+};
 
 /// The sheet's side in texels, 4 MiB: it fills up twice over the whole script (`tools text-atlas`).
 pub const SHEET_SIZE: u32 = 1024;
@@ -217,6 +220,8 @@ struct Entry {
     /// Its lines' bars in display pixels, left, top, right, bottom.
     bars: Vec<[i32; 4]>,
     items: Vec<BacklogItem>,
+    /// Whether the sheet holds all its glyphs.
+    baked: bool,
 }
 
 /// What the backlog's screen places its marks by, in SVG px: each entry's height, its lines and its items.
@@ -247,6 +252,7 @@ pub struct Story {
     /// The letters of the screen laid out.
     letters: core::ops::Range<usize>,
     page: Vec<Glyph>,
+    records: usize,
     name: Vec<Glyph>,
     /// The pages whose glyphs are all baked or queued, and the glyphs still to bake.
     laid: Vec<Shown>,
@@ -280,6 +286,7 @@ impl Story {
             shown: None,
             letters: 0..0,
             page: Vec::new(),
+            records: 0,
             name: Vec::new(),
             laid: Vec::new(),
             queue: Vec::new(),
@@ -307,6 +314,7 @@ impl Story {
         });
         if !same_page || letters != self.letters {
             let page = Page::new(&shown.items(exec)?);
+            self.records = page.records();
             let letters = letters.start.min(page.len())..letters.end.min(page.len());
             self.page =
                 glyphs(
@@ -394,6 +402,7 @@ impl Story {
         self.bakes.turns += 1;
         self.laid.clear();
         self.queue.clear();
+        self.log.iter_mut().for_each(|entry| entry.baked = false);
         let entries = self.log.iter_mut().flat_map(|entry| &mut entry.glyphs);
         for glyph in self.page.iter_mut().chain(&mut self.name).chain(entries) {
             glyph.quads = None;
@@ -406,11 +415,11 @@ impl Story {
     ///
     /// # Errors
     /// When a message is not in the table, a glyph fails to draw, or `renderer` to write it.
-    pub fn prepare<'a, R: gfx::Renderer>(
+    pub fn prepare<R: gfx::Renderer>(
         &mut self,
         exec: &Exec,
         coming: &[Shown],
-        log: impl ExactSizeIterator<Item = Logged> + 'a,
+        log: impl ExactSizeIterator<Item = Logged>,
         budget: usize,
         renderer: &mut R,
     ) -> Result<(), String>
@@ -418,9 +427,9 @@ impl Story {
         R::Error: core::fmt::Debug,
     {
         if self.laid.iter().any(|laid| !coming.contains(laid)) {
-            self.laid.retain(|laid| coming.contains(laid));
             // What an earlier page still wanted waits for its turn: the pages now coming go first.
-            self.laid.truncate(0);
+            self.laid.clear();
+            self.log.iter_mut().for_each(|entry| entry.baked = false);
             self.queue.clear();
         }
         let next = coming.iter().find(|page| !self.laid.contains(page));
@@ -433,15 +442,11 @@ impl Story {
             self.laid.push(next.clone());
         } else if self.queue.is_empty() {
             self.file(exec, log, 1)?;
-            let entry = self.log.iter().rev().find_map(|entry| {
-                let keys = missing(entry.glyphs.iter())
-                    .into_iter()
-                    .filter(|key| !self.sheet.cells.contains_key(key))
-                    .collect::<Vec<_>>();
-                (!keys.is_empty()).then_some(keys)
-            });
-            if let Some(keys) = entry {
-                self.queue = keys;
+            let entry = self.log.iter_mut().rev().find(|entry| !entry.baked);
+            if let Some(entry) = entry {
+                entry.baked = true;
+                let keys = missing(entry.glyphs.iter());
+                self.queue = self.unbaked(keys);
             }
         }
         for _ in 0..budget {
@@ -535,7 +540,7 @@ impl Story {
         Ok(out)
     }
 
-    /// Bakes what `entries` of the backlog, the first one's top at display y `shift`, still lack.
+    /// Bakes what `entries` of the backlog still lack.
     ///
     /// # Errors
     /// When a glyph fails to draw, or `renderer` to write it.
@@ -630,12 +635,87 @@ impl Story {
         display
     }
 
-    /// The texture the shown text samples, its side in texels, and each letter's glyph index by its texels' origin.
+    /// The shown page's letters and readings, all its screens', as [`Reveal`] counts them.
+    #[must_use]
+    pub const fn records(&self) -> usize {
+        self.records
+    }
+
+    /// Draws the frame's text at its `marks` in `list`: the page and name as far as `reveal` shows them at the window's
+    /// text alpha `window_alpha`, each screen's `labels` and the backlog's entries. Returns each mark's quads but the
+    /// page's, in the marks' order.
+    ///
+    /// # Errors
+    /// When a text fails to draw, or `renderer` to write it.
+    pub fn draw<R: gfx::Renderer>(
+        &mut self,
+        list: &mut gfx::DrawList,
+        marks: &[crate::Mark],
+        (reveal, window_alpha): (Reveal, f32),
+        labels: &mut Labels,
+        renderer: &mut R,
+    ) -> Result<Vec<Vec<Quad>>, String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        let labelled = labels.draw(&label_groups(marks), renderer)?;
+        let turns = self.bakes.turns;
+        self.bake_marks(marks, reveal, window_alpha, renderer)?;
+        if self.bakes.turns != turns {
+            // A text baked before the sheet started over lost its place on it.
+            self.bake_marks(marks, reveal, window_alpha, renderer)?;
+        }
+        let drawn = in_marks_order(marks, labelled, |entries, shift, alpha| {
+            self.view_log(entries, shift, alpha)
+        });
+        let page = || {
+            let mut quads = Vec::new();
+            self.extend(&mut quads, reveal, window_alpha);
+            quads
+        };
+        splice(list, marks, page, &drawn);
+        Ok(drawn)
+    }
+
+    fn bake_marks<R: gfx::Renderer>(
+        &mut self,
+        marks: &[crate::Mark],
+        reveal: Reveal,
+        window_alpha: f32,
+        renderer: &mut R,
+    ) -> Result<(), String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        for mark in marks {
+            match &mark.text {
+                crate::Text::Page => self.bake_shown(reveal, window_alpha, renderer)?,
+                crate::Text::Backlog { entries, .. } => self.bake_log(entries.clone(), renderer)?,
+                crate::Text::Labels(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Each mark's quads but the page's, in the marks' order, from the last [`Self::draw`]'s layouts: a time inside its
+    /// frame moves the texts without a new layout. None when a label differs from the layout's.
+    #[must_use]
+    pub fn quads_at(&self, marks: &[crate::Mark], labels: &Labels) -> Option<Vec<Vec<Quad>>> {
+        let labelled = labels.quads(&label_groups(marks))?;
+        Some(in_marks_order(marks, labelled, |entries, shift, alpha| {
+            self.view_log(entries, shift, alpha)
+        }))
+    }
+
+    /// The texture the shown text samples, its side in texels, and each glyph's index in its font by its shadow's and its
+    /// letter's texels' origins.
     #[must_use]
     pub fn letters(&self) -> (TextureId, u32, HashMap<[u32; 2], u32>) {
-        let cells = self.sheet.cells.iter().filter_map(|(key, cells)| {
-            let [left, top, ..] = cells.as_ref()?[1].texels;
-            Some(([left, top], key.index))
+        let cells = self.sheet.cells.iter().flat_map(|(key, cells)| {
+            cells.iter().flatten().map(|cell| {
+                let [left, top, ..] = cell.texels;
+                ([left, top], key.index)
+            })
         });
         (self.sheet.texture(), SHEET_SIZE, cells.collect())
     }
@@ -674,7 +754,7 @@ fn entry(fonts: &mut Fonts, text: &BacklogText, logged: Logged) -> Entry {
     let placed = fonts.place(&page, 0..page.len(), BACKLOG, Style::new(None), text.align);
     let right = BACKLOG.left + BACKLOG.width;
     let mut bars: Vec<[i32; 4]> = Vec::new();
-    let mut line_of = vec![0; placed.len()];
+    let mut line_of = vec![0; page.records()];
     for one in &placed {
         line_of[one.record] = one.line;
         let top = i32::try_from(one.line).unwrap_or(0) * PITCH.cast_signed();
@@ -709,6 +789,7 @@ fn entry(fonts: &mut Fonts, text: &BacklogText, logged: Logged) -> Entry {
         glyphs: glyphs(placed.into_iter().chain(name).collect()),
         bars,
         items,
+        baked: false,
     }
 }
 
