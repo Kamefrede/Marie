@@ -335,6 +335,13 @@ mod vita {
     /// A picture's exact copy decoded into texture memory, and its tiles' layouts, slot for slot its BC pack's.
     type Exact = (TextureMemory, Vec<(usize, u32, u32, TexelFormat)>);
 
+    /// The pictures left on screen without their exact copy drawn, and those of them with none decoded either.
+    #[derive(Default)]
+    struct Inexact {
+        undrawn: Still,
+        undecoded: Still,
+    }
+
     /// Why a picture got no exact copy: no memory for it now, or an error every try would meet.
     enum NoCopy {
         Memory(String),
@@ -655,9 +662,7 @@ mod vita {
         /// The frame each waiting key first wanted its exact copy, and the frame a BC load or the busy worker last
         /// kept it waiting: the log names which held a copy back.
         exact_waits: HashMap<String, ExactWait>,
-        /// The pictures left on screen without their exact copy drawn, and those of them with none decoded either.
-        undrawn_exact: Still,
-        undecoded_exact: Still,
+        inexact: Inexact,
     }
 
     impl Loader {
@@ -1152,9 +1157,10 @@ mod vita {
                 .filter(|key| self.exact_sources.contains_key(*key))
                 .collect();
             let held = self.exact_held.keys().map(String::as_str);
-            self.undrawn_exact
+            self.inexact
+                .undrawn
                 .frame(self.frame, undecoded.iter().copied().chain(held));
-            self.undecoded_exact.frame(self.frame, undecoded);
+            self.inexact.undecoded.frame(self.frame, undecoded);
         }
 
         /// Sends the exact worker the next copies the residency wants, only while no BC load waits, so an exact copy
@@ -2729,8 +2735,7 @@ mod vita {
             exact_shown: HashMap::new(),
             exact_held: HashMap::new(),
             exact_waits: HashMap::new(),
-            undrawn_exact: Still::default(),
-            undecoded_exact: Still::default(),
+            inexact: Inexact::default(),
         };
         Ok((loader, white, vfs))
     }
@@ -2753,8 +2758,12 @@ mod vita {
         platform_vita::listen_for_resumes().map_err(|error| error.to_string())
     }
 
-    /// Lists the run's missing pictures, late starts and late layers after its changes.
-    fn write_defects(out: &mut impl std::io::Write, engine: &Engine<'_>) -> Result<(), String> {
+    /// Lists the run's missing pictures, late starts, late layers and pictures left inexact after its changes.
+    fn write_defects(
+        out: &mut impl std::io::Write,
+        engine: &Engine<'_>,
+        loader: &Loader,
+    ) -> Result<(), String> {
         for (frame, error) in &engine.run.missing {
             writeln!(out, "missing at frame {frame}: {error}")
                 .map_err(|error| error.to_string())?;
@@ -2774,14 +2783,14 @@ mod vita {
             )
             .map_err(|error| error.to_string())?;
         }
-        Ok(())
+        write_still(out, loader)
     }
 
-    /// Lists the pictures that stood on screen without their exact copy, after the run's defects.
+    /// Lists the pictures that stood on screen without their exact copy.
     fn write_still(out: &mut impl std::io::Write, loader: &Loader) -> Result<(), String> {
         for (what, still) in [
-            ("drawn", &loader.undrawn_exact),
-            ("decoded", &loader.undecoded_exact),
+            ("drawn", &loader.inexact.undrawn),
+            ("decoded", &loader.inexact.undecoded),
         ] {
             for (key, frame) in &still.over {
                 writeln!(out, "still, exact copy not {what}: {key} at frame {frame}")
@@ -3720,8 +3729,7 @@ mod vita {
         engine.close_system(&mut store);
         report_store_errors(&mut engine);
         finish_trace(writer)?;
-        write_defects(&mut changes, &engine)?;
-        write_still(&mut changes, loader)?;
+        write_defects(&mut changes, &engine, loader)?;
         close_memory(memory, loader.frame)?;
         flush([
             &mut report.times,

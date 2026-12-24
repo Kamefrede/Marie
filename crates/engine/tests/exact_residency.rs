@@ -265,7 +265,7 @@ fn a_shown_picture_s_refused_copy_evicts_the_longest_undrawn_and_becomes_exact()
         load(&mut residency, key, BC, frame);
         residency.end_frame(frame, [bc(key)]);
     }
-    assert!(residency.make_exact_room("shown", EXACT).is_empty());
+    assert_eq!(residency.make_exact_room("shown", EXACT), [] as [String; 0]);
     assert!(residency.admit_exact("shown", EXACT));
     residency.exact_refused("shown");
 
@@ -278,14 +278,15 @@ fn a_shown_picture_s_refused_copy_evicts_the_longest_undrawn_and_becomes_exact()
         !residency.admit_exact("shown", EXACT),
         "their memory is not back yet"
     );
-    assert!(
-        residency.make_exact_room("shown", EXACT).is_empty(),
+    assert_eq!(
+        residency.make_exact_room("shown", EXACT),
+        [] as [String; 0],
         "nor does more go while it is on its way"
     );
     assert_eq!(residency.end_frame(6, [bc("shown")]), Vec::<String>::new());
     assert_eq!(residency.fenced(5).len(), 4);
 
-    assert!(residency.make_exact_room("shown", EXACT).is_empty());
+    assert_eq!(residency.make_exact_room("shown", EXACT), [] as [String; 0]);
     make_exact(&mut residency, "shown");
     assert!(residency.is_resident("e"), "one refusal, one copy's bytes");
 }
@@ -303,7 +304,7 @@ fn a_refused_copy_with_nothing_left_to_evict_waits_for_memory_to_come_back() {
     residency.exact_refused("shown");
     for frame in 1..100 {
         residency.end_frame(frame, [bc("shown"), bc("leaves")]);
-        assert!(residency.make_exact_room("shown", EXACT).is_empty());
+        assert_eq!(residency.make_exact_room("shown", EXACT), [] as [String; 0]);
         assert!(!residency.admit_exact("shown", EXACT), "no try each frame");
         assert_eq!(residency.fenced(frame), []);
     }
@@ -325,7 +326,7 @@ fn a_copy_only_the_lookahead_names_evicts_nothing() {
     residency.end_frame(1, []);
     assert!(residency.admit_exact("next", EXACT));
     residency.exact_refused("next");
-    assert!(residency.make_exact_room("next", EXACT).is_empty());
+    assert_eq!(residency.make_exact_room("next", EXACT), [] as [String; 0]);
     assert!(!residency.admit_exact("next", EXACT));
 
     residency.end_frame(2, [bc("next")]);
@@ -364,6 +365,6 @@ fn a_copy_the_pinned_pictures_leave_no_room_for_evicts_nothing() {
     load(&mut residency, "a", BC, 1);
     load(&mut residency, "b", 2 * BC, 1);
     residency.end_frame(1, [bc("a"), bc("b")]);
-    assert!(residency.make_exact_room("a", EXACT).is_empty());
+    assert_eq!(residency.make_exact_room("a", EXACT), [] as [String; 0]);
     assert!(residency.is_resident("old"));
 }
