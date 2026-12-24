@@ -1196,6 +1196,7 @@ mod tests {
     /// [`screen`] with the CG variants `seen` seen too.
     fn screen_seeing(seen: &[&str]) -> ExtraScreen {
         let gallery = Gallery {
+            stories: Vec::new(),
             cgs: (0..25)
                 .map(|row| vec![format!("c{row}_a"), format!("c{row}_b")])
                 .collect(),
@@ -1500,6 +1501,7 @@ mod tests {
             movies: Vec::new(),
             music: Vec::new(),
             scenes: Vec::new(),
+            stories: Vec::new(),
         };
         let screen = ExtraScreen::new(18_700_000, &gallery, &System::default());
         let cursor = screen
@@ -1564,6 +1566,7 @@ mod tests {
             movies: Vec::new(),
             music: Vec::new(),
             scenes: Vec::new(),
+            stories: Vec::new(),
         };
         let mut system = System::default();
         system.seen.extend(["c0_a".to_owned(), "c0_c".to_owned()]);
@@ -1742,6 +1745,7 @@ mod tests {
             movies: Vec::new(),
             music: Vec::new(),
             scenes: Vec::new(),
+            stories: Vec::new(),
         };
         let mut system = System::default();
         system.seen.extend(["c0_a".to_owned(), "c0_b".to_owned()]);

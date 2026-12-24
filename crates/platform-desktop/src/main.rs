@@ -1473,6 +1473,16 @@ fn start<'a>(
         }
         (Err(error), _) | (_, Err(error)) => engine.run.missing.push((0, error)),
     }
+    // Only `data3` holds the side stories' list: without it the title has no Story button.
+    if loader.vfs.lookup(engine::extra::STORY_LIST).is_some() {
+        match read(&loader.vfs, engine::extra::STORY_LIST) {
+            Ok(stories) => {
+                engine.run.gallery.stories =
+                    engine::extra::stories(&String::from_utf8_lossy(&stories));
+            }
+            Err(error) => engine.run.missing.push((0, error)),
+        }
+    }
     match read(&loader.vfs, engine::extra::MUSIC_LIST) {
         Ok(music) => {
             engine.run.gallery.music =

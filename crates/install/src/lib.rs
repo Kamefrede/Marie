@@ -165,7 +165,7 @@ fn open_inputs(steam_dir: &Path, data4: &Path) -> Result<Vec<File>, String> {
 pub fn mount(steam_dir: &Path, data4: &Path) -> Result<Vfs<impl Storage + use<>>, String> {
     let files = open_inputs(steam_dir, data4)?;
     let steam = RotateKey::AMANTES_AMENTES;
-    Vfs::mount(
+    Vfs::mount_editions(
         Files(files),
         vec![steam, steam, steam, RotateKey::ACTA_EST_FABULA],
     )

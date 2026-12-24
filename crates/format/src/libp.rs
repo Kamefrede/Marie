@@ -152,6 +152,25 @@ impl IndexBuilder {
         walked
     }
 
+    /// Mounts every file below `folder` a second time below `name`, both folded and ending in `/`: a later archive's
+    /// files at `folder` then leave these reachable.
+    ///
+    /// # Errors
+    /// When the paths no longer fit the index.
+    pub fn also_as(&mut self, folder: &str, name: &str) -> Result<(), Error> {
+        for at in 0..self.slots.len() {
+            let slot = &self.slots[at];
+            let path = &self.paths[slot.path_start as usize..][..usize::from(slot.path_len)];
+            let Some(rest) = path.strip_prefix(folder) else {
+                continue;
+            };
+            let path = format!("{name}{rest}");
+            let (archive, offset_kib, size) = (slot.archive, slot.offset_kib, slot.size);
+            self.push_slot(&path, archive, offset_kib, size)?;
+        }
+        Ok(())
+    }
+
     fn walk(&mut self, index: &[u8], header: Header, archive: u8) -> Result<(), Error> {
         let records = &index[Header::LEN..Header::LEN + header.records as usize * RECORD];
         let offset_table = &index[Header::LEN + records.len()..];

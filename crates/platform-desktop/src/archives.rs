@@ -37,5 +37,5 @@ pub fn mount(data4: &Path, pc: Option<&Path>) -> Result<Vfs<Archives>, String> {
         files.push((path, file));
         keys.push(key);
     }
-    Vfs::mount(Archives(files), keys)
+    Vfs::mount_editions(Archives(files), keys)
 }

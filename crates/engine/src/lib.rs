@@ -21,6 +21,7 @@ pub mod message_window;
 pub mod residency;
 mod save;
 mod screens;
+pub mod story_screen;
 pub mod title_screen;
 pub mod translation;
 pub mod yes_no;
@@ -1156,6 +1157,8 @@ pub struct Engine<'a> {
     menu_ahead: Option<menu::Ahead>,
     /// The Extra screen, over the title.
     pub extra: Option<extra_screen::ExtraScreen>,
+    /// The Story screen over the title.
+    pub story_screen: Option<story_screen::StoryScreen>,
     /// The scene tab's row a replay plays, while it plays: the PC's flag `0x88f3f4`, read by `0x6486f0`.
     pub replaying: Option<usize>,
     /// What the open yes/no box asks.
@@ -2017,6 +2020,7 @@ impl<'a> Engine<'a> {
             prepared: None,
             menu_ahead: None,
             extra: None,
+            story_screen: None,
             replaying: None,
             asking: Ask::Quit,
             told_unwritten: None,
@@ -2445,6 +2449,9 @@ impl<'a> Engine<'a> {
         if let Some(extra) = &self.extra {
             return ("extra", extra.tap_targets());
         }
+        if let Some(story) = &self.story_screen {
+            return ("story", story.tap_targets());
+        }
         if let Some(open) = &self.backlog_screen {
             let targets = match open {
                 backlog_screen::Open::Shown(screen) => screen.tap_targets(),
@@ -2537,6 +2544,9 @@ impl<'a> Engine<'a> {
         if self.extra.is_some() {
             self.extra_input(input, sink)?;
             return Ok(());
+        }
+        if self.story_screen.is_some() {
+            return self.story_input(input, sink);
         }
         if self.backlog_screen.is_some() {
             self.backlog_input(input, sink);
@@ -2899,12 +2909,17 @@ impl<'a> Engine<'a> {
             .scenes
             .get(row)
             .map(|scene| scene.label.clone());
-        let Some(label) =
-            label.filter(|label| self.exec.labels.iter().any(|each| each.name == *label))
-        else {
+        let Some(label) = label.filter(|label| self.has_label(label)) else {
             self.play(Audio::System(SystemSe::Error), sink);
             return Ok(());
         };
+        self.replaying = Some(row);
+        self.set_variable(SCENE_FLAG, 1)?;
+        self.start_from_title(&label, sink)
+    }
+
+    /// Starts `label` as New Game starts its own: `ok`, the title's track out, the title and the screen over it closed.
+    fn start_from_title(&mut self, label: &str, sink: &mut impl Sink) -> Result<(), String> {
         self.play(Audio::System(SystemSe::Ok), sink);
         self.play(
             Audio::MusicStop {
@@ -2913,14 +2928,62 @@ impl<'a> Engine<'a> {
             sink,
         );
         self.extra = None;
+        self.story_screen = None;
         self.title = None;
         self.dialog_sweep = Some(Sweep::CLOSE);
-        self.replaying = Some(row);
-        self.set_variable(SCENE_FLAG, 1)?;
         self.reset_game();
         self.vm
-            .start_label(&label)
+            .start_label(label)
             .map_err(|error| error.to_string())
+    }
+
+    fn has_label(&self, label: &str) -> bool {
+        self.exec.labels.iter().any(|each| each.name == label)
+    }
+
+    /// What the title's Extra and Story buttons go by. A script without the side stories (`data4`'s own, as an older
+    /// install's `game.dat` holds) has no Story button.
+    fn unlocked(&self) -> title::Unlocked {
+        let stories = &self.run.gallery.stories;
+        title::Unlocked {
+            extra: self.flag("g_ex"),
+            story: stories
+                .iter()
+                .any(|story| self.has_label(&story.label))
+                .then(|| stories.iter().any(|story| self.flag(&story.flag))),
+        }
+    }
+
+    /// The Story screen's input. A side story is no replay: the PC sets no flag for it (`0x6481e0` against a scene's
+    /// `0x648610`), so it saves, loads and leaves to the title as the story does.
+    fn story_input(&mut self, input: Input, sink: &mut impl Sink) -> Result<(), String> {
+        let time = frame_time(self.frame);
+        let Some(screen) = &mut self.story_screen else {
+            return Ok(());
+        };
+        let (sound, command) = screen.input(time, input);
+        if let Some(sound) = sound {
+            self.play(Audio::System(sound), sink);
+        }
+        match command {
+            Some(story_screen::Command::Close) => {
+                self.story_screen = None;
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: Some(file_screen::CLOSE_MASK),
+                    ms: story_screen::MASK_MS,
+                    at: None,
+                });
+                if let Some(title) = &mut self.title {
+                    title.focus_on(time, title::Button::Story);
+                }
+            }
+            Some(story_screen::Command::Play(row)) => {
+                let label = self.run.gallery.stories[row].label.clone();
+                self.start_from_title(&label, sink)?;
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     /// Sets the script's variable `name` to `value`.
@@ -2944,7 +3007,7 @@ impl<'a> Engine<'a> {
         self.back_to_title = None;
         let time = frame_time(self.frame);
         let settled = time.saturating_sub(Micros::from(title::COMPLETE_MS) * 1_000);
-        self.title = Some(TitleScreen::new(settled, self.flag("g_ex"), false));
+        self.title = Some(TitleScreen::new(settled, self.unlocked(), false));
         if let Some(title) = &mut self.title {
             title.take_first_focus(time);
             title.focus_on(time, title::Button::Extra);
@@ -3082,6 +3145,18 @@ impl<'a> Engine<'a> {
                 self.dialog_sweep = Some(Sweep::Due {
                     mask: Some(file_screen::OPEN_MASK),
                     ms: extra_screen::MASK_MS,
+                    at: None,
+                });
+            }
+            // Silent as Extra (its `onClick` is the same bare `openDialog`), but the title's track plays on: the
+            // dialog asks for it (`0x4f250b`), and `0x626250` does nothing for the track already playing.
+            title::Action::Story => {
+                let open = self.run.gallery.stories.iter();
+                let open = open.map(|story| self.flag(&story.flag)).collect();
+                self.story_screen = Some(story_screen::StoryScreen::new(time, open));
+                self.dialog_sweep = Some(Sweep::Due {
+                    mask: Some(file_screen::OPEN_MASK),
+                    ms: story_screen::MASK_MS,
                     at: None,
                 });
             }
@@ -4400,10 +4475,14 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// The title and Extra over it: the PC keeps the title's draws under Extra (extra-3, draws 2-9).
+    /// The title and Extra or Story over it: the PC keeps the title's draws under Extra (extra-3, draws 2-9).
     fn draw_title(&mut self, time: Micros, pictures: &mut impl Pictures) {
         if let Some(title) = &mut self.title {
             let shown = title.draw(self.frame, time, pictures, &mut self.run.missing);
+            self.scene.layers.extend_from_slice(shown);
+        }
+        if let Some(screen) = &mut self.story_screen {
+            let shown = screen.draw(self.frame, time, pictures, &mut self.run.missing);
             self.scene.layers.extend_from_slice(shown);
         }
         let Some(screen) = &mut self.extra else {
@@ -4634,7 +4713,8 @@ impl<'a> Engine<'a> {
                         title::Action::End
                         | title::Action::Load
                         | title::Action::Config
-                        | title::Action::Extra,
+                        | title::Action::Extra
+                        | title::Action::Story,
                     )
                     | None => false,
                 };
@@ -5506,6 +5586,11 @@ impl<'a> Engine<'a> {
                     .flat_map(|screen| screen.drawn().iter().chain(screen.preview())),
             )
             .chain(self.extra.iter().flat_map(extra_screen::ExtraScreen::drawn))
+            .chain(
+                self.story_screen
+                    .iter()
+                    .flat_map(story_screen::StoryScreen::drawn),
+            )
             .chain(self.backlog_screen.iter().flat_map(|open| match open {
                 backlog_screen::Open::Shown(screen) => screen.drawn(),
                 backlog_screen::Open::Wanted => &[],
@@ -6653,7 +6738,7 @@ impl<'a> Engine<'a> {
                 }
                 self.title = Some(TitleScreen::new(
                     logo.end,
-                    self.flag("g_ex"),
+                    self.unlocked(),
                     logo.shows_logo(),
                 ));
                 self.play_title_music(sink);

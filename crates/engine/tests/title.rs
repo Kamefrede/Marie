@@ -1027,6 +1027,7 @@ fn an_unlocked_cg_tile_opens_the_viewer_and_escape_closes_it() {
         movies: Vec::new(),
         music: Vec::new(),
         scenes: Vec::new(),
+        stories: Vec::new(),
     };
     assert!(engine.mark_gallery_seen("c0_a"));
     until_ready(&mut engine, &mut Title);
@@ -1069,6 +1070,7 @@ fn a_seen_movie_tile_plays_it_and_its_end_returns_to_the_grid() {
         movies: vec![MOVIE.to_owned()],
         music: Vec::new(),
         scenes: Vec::new(),
+        stories: Vec::new(),
     };
     assert!(engine.mark_gallery_seen(MOVIE));
     until_ready(&mut engine, &mut Title);
@@ -2576,4 +2578,135 @@ fn boot_is_ready_once_the_window_frame_and_both_title_masks_have_loaded() {
             engine::message_window::svg_path(engine::message_window::DEFAULT_FRAME).as_str()
         ]
     );
+}
+
+/// [`Title`] with `data3`'s title and the Story screen.
+struct Stories;
+
+impl Pictures for Stories {
+    fn picture(&mut self, name: &str) -> Result<Option<Layer>, String> {
+        Title.picture(name)
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, MaskError> {
+        Title.mask(name)
+    }
+
+    fn chara(&mut self, name: &str, dress: &str, face: &str) -> Result<Option<Layer>, String> {
+        Title.chara(name, dress, face)
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        let button = |id: &str, y: u32| {
+            format!(
+                "<g id='{id}_normal'><image x='524' y='{y}' width='232' height='44' xlink:href='./end_n.png'/></g>
+                <ui:button tabstop='true' id='{id}_btn' x='527' y='{y}' width='226' height='41' off='#{id}_normal'/>"
+            )
+        };
+        let body = match path {
+            "screen/title.aa/title.svg" => {
+                button("story", 560) + &button("extra", 610) + &button("end", 660)
+            }
+            "screen/story/story.svg" => "<image id='other01_n' x='48' y='84' width='228' height='568' xlink:href='./end_n.png'/>
+                <image id='other02_n' x='288' y='84' width='228' height='568' xlink:href='./end_n.png'/>
+                <ui:button tabstop='' id='back_btn' x='941' y='672' width='290' height='48' off='#n'/>"
+                .to_owned(),
+            _ => return Title.screen(path),
+        };
+        Ok(Some(format!(
+            "<svg width='640px' height='360px'><g transform='scale(0.8)'>{body}</g></svg>"
+        )))
+    }
+
+    fn screen_picture(&mut self, path: &str) -> Result<Option<Layer>, String> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        Title.screen_picture(&format!("screen/title/{name}"))
+    }
+}
+
+fn tap_at(x: f32, y: f32) -> Input {
+    Input::Tap {
+        x: x * 0.75,
+        y: y.mul_add(0.75, 2.0),
+    }
+}
+
+fn with_stories<'a>(exec: &'a Exec, global: &[u8]) -> Engine<'a> {
+    let mut engine = Engine::new(exec, Vec::new(), TextureId(0)).unwrap();
+    engine.load_global(global).unwrap();
+    engine.run.gallery.stories = engine::extra::stories("maliescenario,g_ex\nr_x,g_none\n");
+    until_ready(&mut engine, &mut Stories);
+    engine.audio.clear();
+    engine
+}
+
+/// With no flag set Story takes neither a tap nor the focus; Extra and End sit where `data3` puts them.
+#[test]
+fn story_is_greyed_until_a_flag_is_set() {
+    let exec = exec();
+    let mut engine = with_stories(&exec, &PROLOGUE_SEEN);
+    let title = engine.title.as_ref().unwrap();
+    assert!(!title.tab_stops().contains(&title::Button::Story));
+    engine.input(tap_at(640.0, 580.0), &mut Ignore).unwrap();
+    assert!(engine.story_screen.is_none() && engine.audio.is_empty());
+    engine.input(tap_at(640.0, 680.0), &mut Ignore).unwrap();
+    assert!(engine.yes_no.is_some(), "End at data3's place");
+}
+
+/// One flag opens the screen; a locked story plays `error`, an open one runs its label, and its end brings the title
+/// back with nothing of the story on it.
+#[test]
+fn a_story_plays_from_its_label_and_ends_at_the_title() {
+    let exec = exec();
+    let mut engine = with_stories(&exec, &ROUTE_CLEARED);
+    let stops = engine.title.as_ref().unwrap().tab_stops();
+    assert_eq!(
+        stops[3..],
+        [
+            title::Button::Config,
+            title::Button::Story,
+            title::Button::Extra,
+            title::Button::End
+        ]
+    );
+    let steps = |engine: &mut Engine, count: u32| {
+        for _ in 0..count {
+            engine.step(&mut Ignore, &mut Stories).unwrap();
+        }
+    };
+    let open = tap_at(640.0, 580.0);
+    engine.input(open, &mut Ignore).unwrap();
+    steps(&mut engine, 40);
+    assert_eq!(engine.audio, [], "silent, the title's track plays on");
+    engine.input(tap_at(400.0, 300.0), &mut Ignore).unwrap();
+    assert_eq!(engine.audio, [Audio::System(SystemSe::Error)]);
+    engine.input(tap_at(1080.0, 690.0), &mut Ignore).unwrap();
+    assert!(engine.story_screen.is_none(), "Back closes");
+    steps(&mut engine, 40);
+    assert_eq!(
+        engine.title.as_ref().map(TitleScreen::focus),
+        Some(title::Button::Story)
+    );
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    steps(&mut engine, 40);
+    engine.audio.clear();
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    assert_eq!(engine.audio.first(), Some(&Audio::System(SystemSe::Ok)));
+    assert!(engine.title.is_none() && engine.story_screen.is_none());
+    assert_eq!(engine.replaying, None, "a story saves and loads");
+    let mut pages = Vec::new();
+    let limit = engine.frame + 6 * SCENARIO_FRAME;
+    while engine.title.is_none() {
+        assert!(engine.frame < limit, "the story never ends");
+        steps(&mut engine, 1);
+        pages.push(engine.page.clone());
+    }
+    assert!(pages.contains(&vec![7]), "the label's message");
+    assert!(engine.page.is_empty() && engine.story_screen.is_none());
+    let stops = engine
+        .audio
+        .iter()
+        .rposition(|audio| matches!(audio, Audio::MusicStop { .. }));
+    assert!(stops.is_some(), "the story's music stops");
+    assert_eq!(engine.run.missing, []);
 }

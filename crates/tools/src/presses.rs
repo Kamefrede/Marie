@@ -270,6 +270,7 @@ fn start_at<'a>(
     );
     engine.run.gallery.music = engine::extra_music::tracks(&text(engine::extra::MUSIC_LIST)?);
     engine.run.gallery.scenes = engine::extra::scenes(&text(engine::extra::SCENE_LIST)?);
+    engine.run.gallery.stories = engine::extra::stories(&text(engine::extra::STORY_LIST)?);
     if label.is_some() {
         return Ok(engine);
     }

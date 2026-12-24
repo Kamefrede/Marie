@@ -1,7 +1,9 @@
 //! Dies irae's title screen as `data4`'s `screen/title/title.nut` runs it (`research/title-flow.md`). The script
 //! opens it with `MalieSystem_OpenDialog(441)`. Every opening first runs `showLogo`: the brand logo fades in and out over
-//! 6 s. Then a first boot (`g_pro` clear) plays the prologue. Otherwise the title shows six buttons with New Game
+//! 6 s. Then a first boot (`g_pro` clear) plays the prologue. Otherwise the title shows its buttons with New Game
 //! focused, and a press becomes an [`Action`] for the frame step to carry out.
+//!
+//! `data4`'s title has six buttons. Story is `data3`'s, with the scenes spliced in from there (scoreboard A6).
 
 /// The `MalieSystem_OpenDialog` id `main@title` opens the title with.
 pub const DIALOG: u32 = 441;
@@ -16,16 +18,18 @@ pub enum Button {
     Config,
     Extra,
     End,
+    Story,
 }
 
-/// `title.nut`'s `buttons` list, in its order.
-pub const BUTTONS: [Button; 6] = [
+/// `data3`'s `title.nut`'s `buttons` list, in its order: `data4`'s is the same without Story.
+pub const BUTTONS: [Button; 7] = [
     Button::Prologue,
     Button::NewGame,
     Button::Load,
     Button::Config,
     Button::Extra,
     Button::End,
+    Button::Story,
 ];
 
 impl Button {
@@ -39,6 +43,7 @@ impl Button {
             Self::Config => "config",
             Self::Extra => "extra",
             Self::End => "end",
+            Self::Story => "story",
         }
     }
 
@@ -49,11 +54,24 @@ impl Button {
         BUTTONS.into_iter().find(|button| button.id() == stem)
     }
 
-    /// `showButtons`: Extra stays disabled until a route is cleared (`g_ex`).
+    /// `showButtons`: Extra stays disabled until a route is cleared (`g_ex`), Story until a side story is unlocked.
     #[must_use]
-    pub const fn enabled(self, g_ex: bool) -> bool {
-        !matches!(self, Self::Extra) || g_ex
+    pub const fn enabled(self, unlocked: Unlocked) -> bool {
+        match self {
+            Self::Extra => unlocked.extra,
+            Self::Story => matches!(unlocked.story, Some(true)),
+            _ => true,
+        }
     }
+}
+
+/// What the script's flags unlock as the title opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unlocked {
+    /// `g_ex`.
+    pub extra: bool,
+    /// Whether any side story is unlocked; `None` for a script without them, whose title has no Story button.
+    pub story: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +86,8 @@ pub enum Action {
     Config,
     /// Extra's `openDialog("extra")`: the gallery over the title.
     Extra,
+    /// Story's `openDialog("story")`: the side stories over the title.
+    Story,
 }
 
 /// `showLogo`'s end (`showLogo_onComplete`): the prologue plays when `g_pro` is clear; otherwise the title waits for a
@@ -167,6 +187,7 @@ pub const fn press(button: Button) -> Action {
         Button::Load => Action::Load,
         Button::Config => Action::Config,
         Button::Extra => Action::Extra,
+        Button::Story => Action::Story,
     }
 }
 

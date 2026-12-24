@@ -47,7 +47,7 @@ impl Archives {
         if files.is_empty() {
             return Err(format!("no data1.dat..data4.dat in {}", dir.display()));
         }
-        let vfs = Vfs::mount(Files(files), keys)
+        let vfs = Vfs::mount_editions(Files(files), keys)
             .map_err(|error| format!("{}: {error}", dir.display()))?;
         Ok(Self { vfs, mounted })
     }

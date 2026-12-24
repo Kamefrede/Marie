@@ -35,6 +35,10 @@ pub trait Source: Sync {
     fn read(&self, entry: Entry, start: u64, len: usize) -> Result<Vec<u8>, String>;
 }
 
+/// `data3`'s title folder, which `data4`'s own hides, and the name [`Vfs::mount_editions`] keeps it under.
+pub const TITLE_FOLDER: &str = "data/screen/title/";
+pub const AMANTES_TITLE_FOLDER: &str = "data/screen/title.aa/";
+
 /// The archives mounted in order into one merged index, each with its cipher key.
 pub struct Vfs<S> {
     storage: S,
@@ -50,9 +54,29 @@ impl<S: Storage> Vfs<S> {
     pub fn mount(storage: S, keys: Vec<RotateKey>) -> Result<Self, String> {
         let mut builder = IndexBuilder::new();
         for (archive, key) in (0..).zip(&keys) {
-            builder
-                .mount(&read_index(&storage, archive, key)?)
-                .map_err(|error| format!("archive {archive}: {error}"))?;
+            mount_index(&mut builder, &storage, archive, key)?;
+        }
+        Ok(Self {
+            storage,
+            keys,
+            index: builder.finish(),
+        })
+    }
+
+    /// The PC's archives as [`Self::mount`] takes them, `data4`'s last, the title folder it hides kept as
+    /// [`AMANTES_TITLE_FOLDER`]. `game.dat`, written from this index, holds that folder as its own files.
+    ///
+    /// # Errors
+    /// When an index cannot be read or is malformed.
+    pub fn mount_editions(storage: S, keys: Vec<RotateKey>) -> Result<Self, String> {
+        let mut builder = IndexBuilder::new();
+        for (archive, key) in (0..).zip(&keys) {
+            if usize::from(archive) + 1 == keys.len() {
+                builder
+                    .also_as(TITLE_FOLDER, AMANTES_TITLE_FOLDER)
+                    .map_err(|error| format!("{AMANTES_TITLE_FOLDER}: {error}"))?;
+            }
+            mount_index(&mut builder, &storage, archive, key)?;
         }
         Ok(Self {
             storage,
@@ -74,9 +98,7 @@ impl<S: Storage> Vfs<S> {
     pub fn hidden_by(&self, entry: Entry, path: &str) -> Result<Option<Entry>, String> {
         for (archive, key) in (0..entry.archive).zip(&self.keys).rev() {
             let mut builder = IndexBuilder::new();
-            builder
-                .mount(&read_index(&self.storage, archive, key)?)
-                .map_err(|error| format!("archive {archive}: {error}"))?;
+            mount_index(&mut builder, &self.storage, archive, key)?;
             if let Some(found) = builder.finish().lookup(path) {
                 return Ok(Some(Entry { archive, ..found }));
             }
@@ -88,6 +110,17 @@ impl<S: Storage> Vfs<S> {
     pub const fn index(&self) -> &MergedIndex {
         &self.index
     }
+}
+
+fn mount_index(
+    builder: &mut IndexBuilder,
+    storage: &impl Storage,
+    archive: u8,
+    key: &RotateKey,
+) -> Result<(), String> {
+    builder
+        .mount(&read_index(storage, archive, key)?)
+        .map_err(|error| format!("archive {archive}: {error}"))
 }
 
 fn read_index(storage: &impl Storage, archive: u8, key: &RotateKey) -> Result<Vec<u8>, String> {

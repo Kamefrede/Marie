@@ -1,15 +1,18 @@
 //! The title dialog drawn from `data4`'s `screen/title/title.svg`: its pictures with each button in its state, placed
-//! in the display by architecture §2.5's logical space.
+//! in the display by architecture §2.5's logical space. A script with the side stories takes Story, Extra and End from
+//! `data3`'s title, which places them for seven buttons.
 
 use gfx::Blend;
 use scene::screen::{Paint, Placed};
 use scene::{Ease, Layer, Micros, Tween};
-use title::{BUTTONS, Button};
+use title::{BUTTONS, Button, Unlocked};
 
 use crate::Pictures;
 use crate::dialog::{Buttons, Dialog, SCALE, TOP};
 
 const SVG: &str = "screen/title/title.svg";
+/// `data3`'s title, which `data4`'s hides on the PC (`res::AMANTES_TITLE_FOLDER`).
+const AMANTES_SVG: &str = "screen/title.aa/title.svg";
 /// The page point the title dialog sits at.
 const ORIGIN: [f32; 2] = [0.0, 0.0];
 
@@ -121,7 +124,7 @@ impl Logo {
                 reported.push(error);
             }
         };
-        load(&mut self.dialog, pictures, |error| {
+        load(&mut self.dialog, SVG, pictures, |error| {
             report(&mut self.reported, error);
         });
         let Some(dialog) = &self.dialog else {
@@ -151,12 +154,17 @@ impl Logo {
     }
 }
 
-/// Loads `title.svg` into `dialog` once; a failure goes to `report`.
-fn load(dialog: &mut Option<Dialog>, pictures: &mut impl Pictures, report: impl FnOnce(String)) {
+/// Loads title SVG `path` into `dialog` once; a failure goes to `report`.
+fn load(
+    dialog: &mut Option<Dialog>,
+    path: &str,
+    pictures: &mut impl Pictures,
+    report: impl FnOnce(String),
+) {
     if dialog.is_some() {
         return;
     }
-    match Dialog::load(pictures, SVG) {
+    match Dialog::load(pictures, path) {
         Ok(loaded) => *dialog = loaded,
         Err(error) => report(error),
     }
@@ -249,6 +257,8 @@ impl Sweep {
 pub struct TitleScreen {
     /// `title.svg`, parsed once: in `Vita3K` a parse took 544 us against 89 us for a frame's resolve.
     dialog: Option<Dialog>,
+    /// `data3`'s title, whose Story, Extra and End show in place of `data4`'s Extra and End.
+    amantes: Option<Dialog>,
     /// When `showTitle` ran: the entrance's times count from this PC step.
     start: Micros,
     /// The focus, the pad's and Return's button from `onComplete`, and the pointer's button.
@@ -259,8 +269,8 @@ pub struct TitleScreen {
     reported: Vec<String>,
     /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
-    /// The script's `g_ex` as the title opened: Extra is enabled once a route is cleared.
-    g_ex: bool,
+    /// The script's flags as the title opened.
+    unlocked: Unlocked,
     /// `brand_logo`'s alpha: 0 after `showLogo`, `initItem`'s [`title::HIDDEN`] on a return from a scenario.
     brand_logo: f32,
     /// Whether `onComplete`'s first focus has played its sound.
@@ -271,9 +281,12 @@ impl TitleScreen {
     /// Every place a tap takes: an id and its hit box in display pixels.
     #[must_use]
     pub fn tap_targets(&self) -> Vec<(String, [f32; 4])> {
-        self.dialog
-            .iter()
-            .flat_map(|dialog| dialog.boxes(ORIGIN))
+        self.dialogs()
+            .flat_map(|(dialog, amantes)| {
+                dialog
+                    .boxes(ORIGIN)
+                    .filter(move |(id, _)| self.takes(amantes, Some(id)))
+            })
             .map(|(id, rect)| (id.to_owned(), rect))
             .collect()
     }
@@ -281,11 +294,12 @@ impl TitleScreen {
     /// The title as `showTitle` starts it at `start`, after `showLogo` when `logo`: New Game takes the focus at
     /// `onComplete`.
     #[must_use]
-    pub fn new(start: Micros, g_ex: bool, logo: bool) -> Self {
+    pub fn new(start: Micros, unlocked: Unlocked, logo: bool) -> Self {
         Self {
-            g_ex,
+            unlocked,
             brand_logo: if logo { 0.0 } else { title::HIDDEN },
             dialog: None,
+            amantes: None,
             start,
             buttons: Buttons::new(
                 BUTTONS,
@@ -327,17 +341,22 @@ impl TitleScreen {
                 reported.push(error);
             }
         };
-        load(&mut self.dialog, pictures, |error| {
+        load(&mut self.dialog, SVG, pictures, |error| {
             report(&mut self.reported, error);
         });
-        let Some(dialog) = &self.dialog else {
+        if self.unlocked.story.is_some() {
+            load(&mut self.amantes, AMANTES_SVG, pictures, |error| {
+                report(&mut self.reported, error);
+            });
+        }
+        if self.dialog.is_none() {
             self.layers.clear();
             return &self.layers;
-        };
-        let paths: Vec<String> = dialog
-            .resolve(|id| (self.state(id, time).0, 0.0))
+        }
+        let paths: Vec<String> = self
+            .placed(|id| (self.state(id, time).0, 0.0))
             .into_iter()
-            .filter_map(|placed| match placed.paint {
+            .filter_map(|(dialog, placed)| match placed.paint {
                 Paint::Picture(href) => Some(dialog.picture(href)),
                 Paint::Fill(_) | Paint::Text { .. } => None,
             })
@@ -358,13 +377,39 @@ impl TitleScreen {
         &self.layers
     }
 
+    /// The title's files, bottom first, each with whether it is `data3`'s.
+    fn dialogs(&self) -> impl Iterator<Item = (&Dialog, bool)> {
+        let data4 = self.dialog.iter().map(|dialog| (dialog, false));
+        data4.chain(self.amantes.iter().map(|dialog| (dialog, true)))
+    }
+
+    /// Whether what `button` draws and takes comes from `data3`'s file (`amantes`) or from `data4`'s: with the side
+    /// stories Story, Extra and End are `data3`'s, and everything else is `data4`'s.
+    fn takes(&self, amantes: bool, button: Option<&str>) -> bool {
+        let below_config = matches!(
+            button.and_then(Button::from_id),
+            Some(Button::Story | Button::Extra | Button::End)
+        );
+        amantes == (below_config && self.unlocked.story.is_some())
+    }
+
+    /// What the title shows with each button in `state(button id)`, each picture with the file it is from.
+    fn placed(&self, state: impl Fn(&str) -> (&'static str, f32)) -> Vec<(&Dialog, Placed<'_>)> {
+        self.dialogs()
+            .flat_map(|(dialog, amantes)| {
+                dialog
+                    .resolve(&state)
+                    .into_iter()
+                    .filter(move |placed| self.takes(amantes, placed.button))
+                    .map(move |placed| (dialog, placed))
+            })
+            .collect()
+    }
+
     /// The layers the title shows at `time`, top last, from the pictures already loaded: `showTitle`'s tweens, the
     /// buttons' fade-ins and each button state's animates, all at `time` itself.
     #[must_use]
     pub fn layers_at(&self, time: Micros) -> Vec<Layer> {
-        let Some(dialog) = &self.dialog else {
-            return Vec::new();
-        };
         let tween = |from_ms: u32, length_ms: u32, from: f32, to: f32, ease: Ease| {
             Tween {
                 start: self.start + ms(from_ms),
@@ -389,11 +434,11 @@ impl TitleScreen {
             1.0,
             Ease::OutExpo,
         );
-        let placed = dialog.resolve(|id| self.state(id, time));
+        let placed = self.placed(|id| self.state(id, time));
         let Some([left, top, right, bottom]) = placed
             .iter()
-            .find(|placed| placed.paint == Paint::Picture("./title.png"))
-            .map(|placed| placed.rect)
+            .find(|(_, placed)| placed.paint == Paint::Picture("./title.png"))
+            .map(|(_, placed)| placed.rect)
         else {
             return Vec::new();
         };
@@ -415,7 +460,7 @@ impl TitleScreen {
             Ease::Linear,
         );
         let mut layers = Vec::new();
-        for placed in placed {
+        for (dialog, placed) in placed {
             let Paint::Picture(href) = placed.paint else {
                 continue;
             };
@@ -460,7 +505,7 @@ impl TitleScreen {
     /// Button `index`'s alpha at `time`: `initButtonEx`'s [`title::HIDDEN`] until `showButtons` fades it in.
     fn button_alpha(&self, button: Button, time: Micros) -> f32 {
         let index = index_of(button);
-        let to = if button.enabled(self.g_ex) {
+        let to = if button.enabled(self.unlocked) {
             1.0
         } else {
             title::DISABLED
@@ -489,11 +534,14 @@ impl TitleScreen {
     /// The enabled button at display point `x`, `y`; none before `title.svg` has loaded.
     #[must_use]
     pub fn at(&self, x: f32, y: f32) -> Option<Button> {
-        self.dialog
-            .as_ref()?
-            .hits(ORIGIN, x, y)
+        self.dialogs()
+            .flat_map(|(dialog, amantes)| {
+                dialog
+                    .hits(ORIGIN, x, y)
+                    .filter(move |id| self.takes(amantes, Some(id)))
+            })
             .filter_map(Button::from_id)
-            .find(|button| button.enabled(self.g_ex))
+            .find(|button| button.enabled(self.unlocked))
     }
 
     /// The button the pad and Return act on.
@@ -523,11 +571,14 @@ impl TitleScreen {
     /// Prologue focuses End, Down from End focuses Prologue).
     #[must_use]
     pub fn tab_stops(&self) -> Vec<Button> {
-        self.dialog
-            .iter()
-            .flat_map(Dialog::tab_stops)
+        self.dialogs()
+            .flat_map(|(dialog, amantes)| {
+                dialog
+                    .tab_stops()
+                    .filter(move |id| self.takes(amantes, Some(id)))
+            })
             .filter_map(Button::from_id)
-            .filter(|button| button.enabled(self.g_ex))
+            .filter(|button| button.enabled(self.unlocked))
             .collect()
     }
 }
@@ -569,8 +620,9 @@ mod tests {
         }
     }
 
-    fn title(g_ex: bool) -> TitleScreen {
-        let mut title = TitleScreen::new(0, g_ex, true);
+    fn title(extra: bool) -> TitleScreen {
+        let unlocked = Unlocked { extra, story: None };
+        let mut title = TitleScreen::new(0, unlocked, true);
         title.draw(0, 0, &mut Svg, &mut Vec::new());
         title
     }

@@ -10,6 +10,7 @@ pub const CG_LIST: &str = "data/extra/cg.csv";
 pub const MOVIE_LIST: &str = "data/extra/movie.csv";
 pub const MUSIC_LIST: &str = "data/extra/music.csv";
 pub const SCENE_LIST: &str = "data/extra/scene.csv";
+pub const STORY_LIST: &str = "data/extra/story.csv";
 /// The movie the title's opening marks (`openDialog("title")` -> `0x571eb0`).
 pub const TITLE_MOVIE: &str = "mv_101";
 /// The second opening, in `data1` but not in `movie.csv`: listed after the CSV's rows and marked at the title once
@@ -28,6 +29,26 @@ pub struct Gallery {
     pub music: Vec<String>,
     /// The scene tab's rows, `scene.csv`'s in order.
     pub scenes: Vec<Scene>,
+    /// The Story screen's rows, `story.csv`'s in order.
+    pub stories: Vec<Story>,
+}
+
+/// A `story.csv` row: a side story's label and the global flag that unlocks it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Story {
+    pub label: String,
+    pub flag: String,
+}
+
+/// The Story screen's rows from the text of `story.csv`.
+#[must_use]
+pub fn stories(csv: &str) -> Vec<Story> {
+    rows(csv)
+        .filter_map(|row| {
+            let [label, flag] = row.try_into().ok()?;
+            Some(Story { label, flag })
+        })
+        .collect()
 }
 
 /// A `scene.csv` row: the label a pick replays and the tile's picture, `event/<id>_a`, by its thumbnail's name.
@@ -89,6 +110,7 @@ impl Gallery {
             movies,
             music: Vec::new(),
             scenes: Vec::new(),
+            stories: Vec::new(),
         }
     }
 
