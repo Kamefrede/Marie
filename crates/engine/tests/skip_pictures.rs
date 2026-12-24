@@ -184,6 +184,13 @@ fn mix(page: u32, code: &mut Vec<u8>, data: &mut Vec<u8>) {
             tag(&format!("<cg src='q{page}' time='500ms'>"));
             tag("</imgblk>");
         }
+        // A layer come and gone within one skipped frame, its fade and wait between.
+        4 => {
+            tag(&format!("<layer id='f' src='f{page}' opacity='0'>"));
+            tag("<layer id='f' opacity='100' time='300ms'>");
+            tag("<layerwait>");
+            tag("<layerclear id='f'>");
+        }
         5 => tag("<layercamera zoom='2' time='0'>"),
         6 => tag("<layercamera zoom='1' time='0'>"),
         _ => {}

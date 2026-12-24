@@ -272,7 +272,7 @@ impl Engine<'_> {
     /// Whether the first held command waits for the passed pictures still standing: it belongs to the page the skip
     /// stops on, or starts a movie.
     pub fn waits_for_passed(&mut self) -> bool {
-        if !self.passing.standing() || self.jump_covers() {
+        if self.passing.frozen.is_none() || !self.passing.standing() {
             return false;
         }
         let Some(first) = self.held.front() else {
@@ -288,9 +288,9 @@ impl Engine<'_> {
     }
 
     /// Whether `stop` waits for the passed pictures still standing: the skip ends there.
-    pub fn stops_for_passed(&self, stop: &Stop<Wait>) -> bool {
-        self.passing.standing()
-            && !self.jump_covers()
+    pub const fn stops_for_passed(&self, stop: &Stop<Wait>) -> bool {
+        self.passing.frozen.is_some()
+            && self.passing.standing()
             && !matches!(
                 stop,
                 Stop::Wait(
@@ -327,9 +327,9 @@ impl Engine<'_> {
         });
     }
 
-    /// Shows the page the script stands on once it is whole.
+    /// Shows the page the script stands on once it is whole, or the black of the jump to the next choice.
     pub fn thaw(&mut self) {
-        if !self.passing.standing() && self.held.is_empty() {
+        if self.jump_covers() || !self.passing.standing() && self.held.is_empty() {
             self.passing.frozen = None;
         }
     }
@@ -466,7 +466,7 @@ impl Engine<'_> {
     /// on, and those of a skip that stopped short of where [`Engine::frame_ahead`] saw it go.
     pub fn fetch_passed(&mut self, time: Micros, pictures: &mut impl Pictures) {
         let hidden = self.skip.on && self.skip.reach == Reach::Choice;
-        if self.passing.frozen.is_some() {
+        if self.passing.frozen.is_some() && !self.jump_covers() {
             self.fetch_newest(time, pictures);
             return;
         }
