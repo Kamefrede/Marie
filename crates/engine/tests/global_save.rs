@@ -450,3 +450,39 @@ fn configs_switch_opens_the_scripts_extra_branch_from_then_on() {
         }
     }
 }
+
+/// The script reads the switch only where the branch starts. A save made inside the branch goes on inside it with the
+/// switch off, and loading that save does not turn the switch on again.
+#[test]
+fn a_save_inside_the_extra_branch_loads_there_with_the_switch_off() {
+    let mut exec = exec();
+    exec.variables[0].name = "g_hint".into();
+    let mut store = saves::slot::Memory::default();
+    let set = |store: &mut saves::slot::Memory, place: (f32, f32)| {
+        let (x, y) = place;
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.load_system(store).unwrap();
+        engine.config = Some(ConfigScreen::new(Page::Game));
+        engine.step(&mut Log::default(), &mut GamePage).unwrap();
+        engine
+            .input(Input::Tap { x, y }, &mut Log::default())
+            .unwrap();
+        engine.step(&mut Log::default(), &mut GamePage).unwrap();
+        engine.store_system(store).unwrap();
+    };
+    set(&mut store, (165.0, 188.0));
+    let mut inside = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    inside.load_system(&mut store).unwrap();
+    run(&mut inside);
+    assert!(inside.choice().is_some(), "the branch is open");
+    let save = inside.save().unwrap().to_bytes().unwrap();
+
+    set(&mut store, (354.0, 188.0));
+    let mut next = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    next.load_system(&mut store).unwrap();
+    next.load(saves::Save::from_bytes(&save).unwrap(), &mut None_)
+        .unwrap();
+    run(&mut next);
+    assert_eq!(next.choice(), inside.choice(), "still inside the branch");
+    assert_eq!(next.script_variable("g_hint"), Some(0), "still off");
+}

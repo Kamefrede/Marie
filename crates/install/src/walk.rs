@@ -75,9 +75,9 @@ pub trait Watch: Sink + Default {
     fn wait(&mut self, branch: &mut Self::Branch, wait: &Wait);
 }
 
-/// Watches for nothing: the pages alone.
+/// Watches for nothing: the pages and the choices alone.
 #[derive(Default)]
-struct Pages;
+pub struct Pages;
 
 impl Sink for Pages {
     fn event(&mut self, _: &Event<'_>) {}
@@ -113,6 +113,8 @@ impl<W: Sink> Sink for Listener<'_, W> {
 pub struct Walk<W> {
     pub watch: W,
     pub pages: BTreeSet<Shown>,
+    /// The enabled options' texts of each choice met.
+    pub choices: BTreeSet<Vec<String>>,
     pub cuts: Cuts,
 }
 
@@ -175,6 +177,9 @@ fn step<W: Watch>(branch: &mut Branch<'_, W>, seen: &mut Walk<W>) -> (Next, Opti
             Next::Go
         }
         Ok(Stop::Wait(Wait::Unanswered)) => {
+            let texts = natives.unanswered_texts();
+            let texts = texts.into_iter().map(str::to_owned).collect();
+            seen.choices.insert(texts);
             Next::Fork(natives.unanswered.clone().unwrap_or_default())
         }
         Ok(Stop::Wait(Wait::ScenarioEnd)) => Next::ScenarioEnd,

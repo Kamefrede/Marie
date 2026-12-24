@@ -137,6 +137,8 @@ pub enum Content {
     /// A screen's richtexts, which the platform draws at this place ([`Mark`]): over the screen's own layers, under the
     /// next screen's, and inside a sweep's capture with the screen they belong to.
     Labels(Vec<text::Label>),
+    /// A choice's option texts, drawn as the story text is.
+    Options(Vec<story::OptionText>),
     /// The backlog's entries `entries`, laid out by the platform ([`text::Backlog`]), the first one's top at display y
     /// `shift`.
     Backlog {
@@ -151,6 +153,7 @@ pub enum Text {
     /// The page and the speaker's name.
     Page,
     Labels(Vec<text::Label>),
+    Options(Vec<story::OptionText>),
     /// [`Content::Backlog`] at its layer's opacity `alpha`.
     Backlog {
         entries: core::ops::Range<usize>,
@@ -320,6 +323,7 @@ impl Layer {
             | Content::Crossfade(_)
             | Content::Window
             | Content::Labels(_)
+            | Content::Options(_)
             | Content::Backlog { .. } => &[],
         }
     }
@@ -571,6 +575,7 @@ impl Scene {
                 | Content::Crossfade(_)
                 | Content::Window
                 | Content::Labels(_)
+                | Content::Options(_)
                 | Content::Backlog { .. } => None,
             })
             .collect()
@@ -653,6 +658,7 @@ impl Scene {
                     mark(&quads, Text::Page);
                 }
                 Content::Labels(labels) => mark(&quads, Text::Labels(labels.clone())),
+                Content::Options(options) => mark(&quads, Text::Options(options.clone())),
                 Content::Backlog { entries, shift } => mark(
                     &quads,
                     Text::Backlog {
@@ -848,7 +854,12 @@ fn screened(layers: &[Layer]) -> bool {
         .iter()
         .skip_while(|layer| layer.content != Content::Window)
         .skip(1)
-        .any(|layer| !matches!(layer.content, Content::Labels(_) | Content::Backlog { .. }))
+        .any(|layer| {
+            !matches!(
+                layer.content,
+                Content::Labels(_) | Content::Options(_) | Content::Backlog { .. }
+            )
+        })
 }
 
 /// [`Tile::shown`] for a `size` tile at `at` in a `picture`-sized picture: the tile clipped to the picture.
@@ -959,7 +970,10 @@ fn layer_quads(
             Content::Crossfade(crossfade) => {
                 quads.extend(crossfade_quads(crossfade, white, time, [left, top]));
             }
-            Content::Window | Content::Labels(_) | Content::Backlog { .. } => {}
+            Content::Window
+            | Content::Labels(_)
+            | Content::Options(_)
+            | Content::Backlog { .. } => {}
             Content::Holed { tiles, hole } => {
                 for tile in tiles {
                     let origin = [tile.x, tile.y].map(|value| to_f32(value.into()));

@@ -236,7 +236,7 @@ fn round_trip(nth: usize, at_choice: bool) {
     assert_eq!(unbroken.align, Align::from_flags(0x10));
     let (save, events, ahead, reveal) = saves.swap_remove(nth);
     assert_eq!(save.natives.unanswered.is_some(), at_choice);
-    assert!(at_choice || !ahead.is_empty());
+    assert!(at_choice || !ahead.pages.is_empty());
 
     let mut loaded = Engine::new(&exec, Vec::new(), WHITE).unwrap();
     loaded
@@ -246,7 +246,11 @@ fn round_trip(nth: usize, at_choice: bool) {
         )
         .unwrap();
     assert_eq!(loaded.frame, save.frame);
-    assert_eq!(loaded.ahead, ahead, "the lookahead runs again on a load");
+    assert_eq!(
+        (&loaded.ahead.pages, loaded.ahead.before_choice),
+        (&ahead.pages, ahead.before_choice),
+        "the lookahead runs again on a load"
+    );
     assert_eq!(
         loaded.reveal(),
         scene::text::Reveal {
@@ -1614,9 +1618,9 @@ fn a_held_skip_into_a_choice_shows_its_options_whole_at_once() {
             engine.skip.held = held || engine.frame == 2;
             engine.step(&mut Log::default(), &mut Fixed).unwrap();
             engine.file_io(&mut store, &mut Fixed).unwrap();
-            if first.is_none() && !engine.choice_screen.labels.is_empty() {
+            if first.is_none() && !engine.choice_screen.texts.is_empty() {
                 first = Some(engine.frame);
-                let opacity = engine.choice_screen.labels[0].opacity;
+                let opacity = engine.choice_screen.texts[0].opacity;
                 let whole = (opacity - 1.0).abs() < 1e-6;
                 assert_eq!(
                     whole, held,

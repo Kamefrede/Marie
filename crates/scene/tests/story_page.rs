@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use format::exec::Exec;
 use gfx::{DrawList, Pass, Quad, Target, TextureId};
-use scene::page::{BAKES_AHEAD, Logged, Shown, Story};
-use scene::story::{SHORT, Style};
+use scene::page::{BAKES_AHEAD, Coming, Logged, Shown, Story};
+use scene::story::{OptionText, SHORT, Style};
 use scene::text::{Align, FONT_SIZE, Labels, Reveal};
 use scene::{Mark, Text};
 
@@ -93,6 +93,14 @@ fn story() -> (Story, Labels) {
         Story::new(Arc::clone(&font), Arc::new([]), &mut Writes::default()).unwrap(),
         Labels::new(font, &mut Writes::default()).unwrap(),
     )
+}
+
+fn coming(pages: &[Shown]) -> Coming {
+    Coming {
+        pages: pages.to_vec(),
+        before_choice: pages.len(),
+        options: Vec::new(),
+    }
 }
 
 /// The quads `text` draws on a frame.
@@ -225,7 +233,7 @@ fn a_page_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
         text.0
             .prepare(
                 &exec,
-                std::slice::from_ref(&page),
+                &coming(std::slice::from_ref(&page)),
                 std::iter::empty(),
                 BAKES_AHEAD,
                 &mut renderer,
@@ -254,7 +262,7 @@ fn a_turned_page_leaves_the_pages_after_it_laid_out() {
     let prepare = |text: &mut Story, coming: &[Shown]| {
         text.prepare(
             &exec,
-            coming,
+            &self::coming(coming),
             std::iter::empty(),
             BAKES_AHEAD,
             &mut Writes::default(),
@@ -286,7 +294,7 @@ fn a_page_of_italics_skipped_to_after_idle_frames_bakes_nothing() {
         text.0
             .prepare(
                 &exec,
-                &[],
+                &Coming::default(),
                 std::iter::empty(),
                 BAKES_AHEAD,
                 &mut Writes::default(),
@@ -318,7 +326,7 @@ fn a_turn_keeps_what_a_coming_page_still_has_to_bake() {
         text.0
             .prepare(
                 &exec,
-                &coming[from..],
+                &self::coming(&coming[from..]),
                 std::iter::empty(),
                 BAKES_AHEAD,
                 &mut Writes::default(),
@@ -328,6 +336,74 @@ fn a_turn_keeps_what_a_coming_page_still_has_to_bake() {
 
     text.0.show(&exec, &coming[1], 0..usize::MAX).unwrap();
     assert_eq!(draw(&mut text, Text::Page, WHOLE).len(), 2 * 12);
+    assert_eq!(text.0.bakes.late, 0);
+}
+
+fn option(text: &str, colour: [f32; 3]) -> OptionText {
+    OptionText {
+        text: text.to_owned(),
+        button: [100.5, 200.25, 800.5, 254.625],
+        colour,
+        opacity: 1.0,
+    }
+}
+
+/// A choice's options stand as the page's glyphs do: one texel to a pixel, on whole pixels, one line in the middle of the
+/// button, each in its own colour over the shadow, which `OpenFace` does not take away.
+#[test]
+fn a_choices_options_are_drawn_with_the_story_texts_glyphs() {
+    let purple = [0.75, 0.5, 1.0];
+    let mut text = story();
+    text.0.open_face = false;
+    let options = Text::Options(vec![option("go left", [1.0; 3]), option("stay", purple)]);
+    let quads = draw(&mut text, options, WHOLE);
+
+    let (left, stay) = ("goleft".len(), "stay".len());
+    assert_eq!(quads.len(), 2 * (left + stay));
+    let colours: Vec<_> = quads.iter().map(|quad| bits(quad.colour)).collect();
+    let [black, white, read] =
+        [[0.0; 3], [1.0; 3], purple].map(|[red, green, blue]| bits([red, green, blue, 1.0]));
+    let expected = [(black, left), (white, left), (black, stay), (read, stay)];
+    let expected = expected.map(|(colour, count)| vec![colour; count]).concat();
+    assert_eq!(colours, expected);
+    let (_, side, _) = text.0.letters();
+    #[expect(clippy::cast_precision_loss, reason = "a sheet's side")]
+    let side = side as f32;
+    for quad in &quads {
+        let ([left, top], [right, bottom]) = (quad.corners[0], quad.corners[3]);
+        let [from_x, from_y, to_x, to_y] = quad.uv.map(|part| part * side);
+        assert_eq!([left.fract(), top.fract()].map(f32::to_bits), [0; 2]);
+        assert_eq!((right - left).to_bits(), (to_x - from_x).to_bits());
+        assert_eq!((bottom - top).to_bits(), (to_y - from_y).to_bits());
+    }
+    let letters = &quads[left..2 * left];
+    let ink = letters.iter().fold([f32::MAX, f32::MIN], |ink, quad| {
+        [
+            ink[0].min(quad.corners[0][0]),
+            ink[1].max(quad.corners[3][0]),
+        ]
+    });
+    let middle = f32::midpoint(ink[0], ink[1]);
+    assert!((middle - 450.5).abs() <= 1.5, "{middle}");
+}
+
+#[test]
+fn a_choice_prepared_ahead_bakes_nothing_on_the_frame_that_shows_it() {
+    let exec = exec(&["one two"]);
+    let options = vec![option("Quiet, zebra!", [1.0; 3]), option("Jump?", [1.0; 3])];
+    let coming = Coming {
+        options: options.clone(),
+        ..coming(&[shown(None)])
+    };
+    let mut text = story();
+    for _ in 0..60 {
+        let log = std::iter::empty();
+        text.0
+            .prepare(&exec, &coming, log, BAKES_AHEAD, &mut Writes::default())
+            .unwrap();
+    }
+    let quads = draw(&mut text, Text::Options(options), WHOLE);
+    assert_eq!(quads.len(), 2 * "Quiet,zebra!Jump?".len());
     assert_eq!(text.0.bakes.late, 0);
 }
 

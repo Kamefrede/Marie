@@ -1,10 +1,11 @@
 //! A script choice drawn as the PC draws it.
 //!
 //! One `screen/select/select.svg` per enabled option, stacked to end at page y 400, each button in its state, and the
-//! option's text over it for the platform to typeset (`research/system-screens.md`, "The choice screen").
+//! option's text over it for the platform to typeset (`research/system-screens.md`, "The choice screen"), in the story
+//! text's font and not the PC's.
 
 use gfx::Blend;
-use scene::text::Label;
+use scene::story::OptionText;
 use scene::{Layer, Tween};
 
 use crate::Pictures;
@@ -59,7 +60,7 @@ pub struct ChoiceScreen {
     /// The layers last drawn, so their textures stay resident.
     pub layers: Vec<Layer>,
     /// The option texts last drawn, for the platform to typeset.
-    pub labels: Vec<Label>,
+    pub texts: Vec<OptionText>,
 }
 
 impl Default for ChoiceScreen {
@@ -74,7 +75,7 @@ impl Default for ChoiceScreen {
             answered: None,
             reported: Vec::new(),
             layers: Vec::new(),
-            labels: Vec::new(),
+            texts: Vec::new(),
         }
     }
 }
@@ -96,6 +97,32 @@ impl ChoiceScreen {
             .collect()
     }
 
+    /// The option texts of the choice ahead, `texts`, where [`Self::draw`] will place them: `None` while `select.svg`
+    /// loads.
+    ///
+    /// # Errors
+    /// When `select.svg` failed to load.
+    pub fn ahead(
+        &mut self,
+        texts: &[String],
+        pictures: &mut impl Pictures,
+    ) -> Result<Option<Vec<OptionText>>, String> {
+        if self.dialog.is_none() {
+            self.dialog = Dialog::load(pictures, SVG)?;
+        }
+        let Some(dialog) = &self.dialog else {
+            return Ok(None);
+        };
+        let placed = texts.iter().zip(buttons(dialog, texts.len()));
+        let placed = placed.map(|(text, button)| OptionText {
+            text: text.clone(),
+            button,
+            colour: [1.0; 3],
+            opacity: 1.0,
+        });
+        Ok(Some(placed.collect()))
+    }
+
     /// The layers frame `frame` shows for a choice of `options` with option `focus` focused, if any, top last. Pictures still
     /// loading are left out; failures join `missing` once.
     pub fn draw(
@@ -107,7 +134,7 @@ impl ChoiceScreen {
         missing: &mut Vec<(u64, String)>,
     ) -> &[Layer] {
         self.layers.clear();
-        self.labels.clear();
+        self.texts.clear();
         self.buttons.resize(0..options.len(), frame);
         self.buttons.set(frame, focus, self.over);
         let mut report = |reported: &mut Vec<String>, error: String| {
@@ -146,19 +173,14 @@ impl ChoiceScreen {
             for placed in dialog.resolve(|_| (state, seconds)) {
                 let href = match placed.paint {
                     scene::screen::Paint::Picture(href) => href,
-                    scene::screen::Paint::Text {
-                        colour: text, size, ..
-                    } => {
-                        colour = text.map(|text| {
-                            let own = text.map(|value| f32::from(value) / 255.0);
-                            let [red, green, blue] = READ_COLOUR;
-                            let marked = option.marked && !focused;
-                            let colour = if marked {
-                                [red, green, blue, own[3]]
+                    scene::screen::Paint::Text { colour: text, .. } => {
+                        colour = text.map(|own| {
+                            let [red, green, blue, _] = own.map(|value| f32::from(value) / 255.0);
+                            if option.marked && !focused {
+                                READ_COLOUR
                             } else {
-                                own
-                            };
-                            (colour, size)
+                                [red, green, blue]
+                            }
                         });
                         continue;
                     }
@@ -189,17 +211,12 @@ impl ChoiceScreen {
                 });
             }
             self.shown.get_or_insert(frame);
-            if let (Some((colour, size)), Some(rect)) = (colour, dialog.button_box([x, y], 0)) {
-                self.labels.push(Label {
+            if let (Some(colour), Some(button)) = (colour, dialog.button_box([x, y], 0)) {
+                self.texts.push(OptionText {
                     text: option.text.clone(),
-                    size,
-                    rect,
-                    shift: [0.0; 2],
-                    slant: 0.0,
+                    button,
                     colour,
                     opacity,
-                    centred: true,
-                    caret: None,
                 });
             }
         }
@@ -242,7 +259,7 @@ impl ChoiceScreen {
         self.shown = None;
         self.whole = false;
         self.answered = None;
-        self.labels.clear();
+        self.texts.clear();
     }
 
     /// Starts the fade out of a choice of `options` answered with option `picked` on `frame`.
@@ -279,6 +296,11 @@ impl ChoiceScreen {
                 .is_some()
         })
     }
+}
+
+/// The buttons of a choice of `count` options, each its box in display pixels.
+fn buttons(dialog: &Dialog, count: usize) -> impl Iterator<Item = [f32; 4]> {
+    (0..count).filter_map(move |index| dialog.button_box(place(dialog.size(), index, count), 0))
 }
 
 /// The options' alpha `seconds` into their fade in.

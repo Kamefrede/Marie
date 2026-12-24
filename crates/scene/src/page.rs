@@ -14,8 +14,8 @@ use glyph::Shelves;
 use glyph::raster::Bitmap;
 
 use crate::story::{
-    BACKLOG, BACKLOG_NAME, BACKLOG_NAME_STYLE, BASELINE_Y, Column, Fonts, Key, NAME, PITCH, Page,
-    Placed, Style, Work,
+    BACKLOG, BACKLOG_NAME, BACKLOG_NAME_STYLE, BASELINE_Y, Column, Fonts, Key, NAME, OPTION_STYLE,
+    OptionText, PITCH, Page, Placed, Style, Work,
 };
 use crate::text::{
     Align, BacklogItem, BacklogText, DISPLAY_SCALE, Item, Labels, Picture, Reveal, in_marks_order,
@@ -253,6 +253,38 @@ struct Entry {
     baked: bool,
 }
 
+/// A choice's option texts laid out: their glyphs, option after option, each option's end among them.
+#[derive(Default)]
+struct Options {
+    texts: Vec<(String, [f32; 4])>,
+    glyphs: Vec<Vec<Glyph>>,
+    /// The glyphs still to bake, the next one last.
+    queue: Vec<Key>,
+}
+
+impl Options {
+    fn hold(&self, options: &[OptionText]) -> bool {
+        self.texts.len() == options.len()
+            && self
+                .texts
+                .iter()
+                .zip(options)
+                .all(|((text, button), option)| *text == option.text && *button == option.button)
+    }
+}
+
+/// The pages and the choice the script comes to, as the engine's lookahead found them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coming {
+    /// The page on show, then the pages after it, every branch's in order. A page stands once for each segment that adds
+    /// messages to it.
+    pub pages: Vec<Shown>,
+    /// The option texts of the choice ahead, none without one.
+    pub options: Vec<OptionText>,
+    /// How many of `pages` come before the choice.
+    pub before_choice: usize,
+}
+
 /// A coming page laid out ahead.
 struct Laid {
     shown: Shown,
@@ -306,6 +338,7 @@ pub struct Story {
     name: Vec<Glyph>,
     /// The coming pages laid out so far.
     laid: Vec<Laid>,
+    options: Options,
     log: Vec<Entry>,
     /// The backlog's glyphs still to bake.
     queue: Vec<Key>,
@@ -348,6 +381,7 @@ impl Story {
             records: 0,
             name: Vec::new(),
             laid: Vec::new(),
+            options: Options::default(),
             queue: Vec::new(),
             spare,
             log: Vec::new(),
@@ -481,22 +515,25 @@ impl Story {
         self.laid.clear();
         self.queue.clear();
         self.log.iter_mut().for_each(|entry| entry.baked = false);
+        self.options.queue.clear();
         let entries = self.log.iter_mut().flat_map(|entry| &mut entry.glyphs);
-        for glyph in self.page.iter_mut().chain(&mut self.name).chain(entries) {
+        let options = self.options.glyphs.iter_mut().flatten();
+        let texts = self.page.iter_mut().chain(&mut self.name);
+        for glyph in texts.chain(entries).chain(options) {
             glyph.ink = Ink::Unbaked;
         }
         Ok(())
     }
 
-    /// One frame's work ahead of the pages `coming`, the shown one first: lays out at most one, or one backlog entry of
-    /// `log`, and bakes up to `budget` glyphs.
+    /// One frame's work ahead of what is `coming`, in the script's order: lays out at most one page, the choice's options
+    /// or one backlog entry of `log`, and bakes up to `budget` glyphs.
     ///
     /// # Errors
     /// When a message is not in the table, a glyph fails to draw, or `renderer` to write it.
     pub fn prepare<'a, R: gfx::Renderer>(
         &mut self,
         exec: &Exec,
-        coming: &[Shown],
+        coming: &Coming,
         log: impl ExactSizeIterator<Item = Logged<'a>> + Clone,
         budget: usize,
         renderer: &mut R,
@@ -504,25 +541,14 @@ impl Story {
     where
         R::Error: core::fmt::Debug,
     {
-        self.laid.retain(|laid| coming.contains(&laid.shown));
-        for shown in coming {
-            match self.laid.iter().position(|laid| laid.shown == *shown) {
-                Some(at) if self.laid[at].queue.is_empty() => {}
-                Some(at) => {
-                    let mut queue = core::mem::take(&mut self.laid[at].queue);
-                    let fits = self.bake_ahead(&mut queue, budget, renderer)?;
-                    if fits {
-                        self.laid[at].queue = queue;
-                    }
-                    return Ok(());
-                }
-                None => {
-                    let mut laid = self.lay(exec, shown)?;
-                    self.bake_ahead(&mut laid.queue, budget, renderer)?;
-                    self.laid.push(laid);
-                    return Ok(());
-                }
-            }
+        self.laid.retain(|laid| coming.pages.contains(&laid.shown));
+        let before_choice = coming.before_choice.min(coming.pages.len());
+        let (before, after) = coming.pages.split_at(before_choice);
+        if self.prepare_pages(exec, before, budget, renderer)?
+            || self.prepare_options(&coming.options, budget, renderer)?
+            || self.prepare_pages(exec, after, budget, renderer)?
+        {
+            return Ok(());
         }
         if self.queue.is_empty() {
             self.file(exec, log, 1)?;
@@ -543,6 +569,121 @@ impl Story {
         self.bake_ahead(&mut spare, budget, renderer)?;
         self.spare = spare;
         Ok(())
+    }
+
+    /// [`Self::prepare`]'s frame on `pages`. False when they need nothing more.
+    fn prepare_pages<R: gfx::Renderer>(
+        &mut self,
+        exec: &Exec,
+        pages: &[Shown],
+        budget: usize,
+        renderer: &mut R,
+    ) -> Result<bool, String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        for shown in pages {
+            match self.laid.iter().position(|laid| laid.shown == *shown) {
+                Some(at) if self.laid[at].queue.is_empty() => {}
+                Some(at) => {
+                    let mut queue = core::mem::take(&mut self.laid[at].queue);
+                    let fits = self.bake_ahead(&mut queue, budget, renderer)?;
+                    if fits {
+                        self.laid[at].queue = queue;
+                    }
+                    return Ok(true);
+                }
+                None => {
+                    let mut laid = self.lay(exec, shown)?;
+                    self.bake_ahead(&mut laid.queue, budget, renderer)?;
+                    self.laid.push(laid);
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// [`Self::prepare`]'s frame on a choice's `options`. False when they need nothing more.
+    fn prepare_options<R: gfx::Renderer>(
+        &mut self,
+        options: &[OptionText],
+        budget: usize,
+        renderer: &mut R,
+    ) -> Result<bool, String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        if options.is_empty() {
+            return Ok(false);
+        }
+        self.lay_options(options);
+        let mut queue = core::mem::take(&mut self.options.queue);
+        let bakes = !queue.is_empty();
+        self.bake_ahead(&mut queue, budget, renderer)?;
+        self.options.queue = queue;
+        Ok(bakes)
+    }
+
+    /// Lays out `options`, unless they stand already.
+    fn lay_options(&mut self, options: &[OptionText]) {
+        if self.options.hold(options) {
+            return;
+        }
+        let placed: Vec<Vec<Placed>> = options
+            .iter()
+            .map(|option| {
+                self.fonts
+                    .place_option(&option.text, option.button, OPTION_STYLE)
+            })
+            .collect();
+        let mut queue = self.unbaked(placed.iter().flatten().map(|one| one.key).collect());
+        queue.reverse();
+        self.options = Options {
+            texts: options
+                .iter()
+                .map(|option| (option.text.clone(), option.button))
+                .collect(),
+            glyphs: placed.into_iter().map(glyphs).collect(),
+            queue,
+        };
+    }
+
+    fn bake_options<R: gfx::Renderer>(
+        &mut self,
+        options: &[OptionText],
+        renderer: &mut R,
+    ) -> Result<(), String>
+    where
+        R::Error: core::fmt::Debug,
+    {
+        self.lay_options(options);
+        let needed = missing(self.options.glyphs.iter().flatten());
+        self.bake_late(&needed, renderer)?;
+        for glyph in self.options.glyphs.iter_mut().flatten() {
+            if glyph.unbaked() {
+                glyph.ink = self.sheet.ink(&glyph.placed);
+            }
+        }
+        Ok(())
+    }
+
+    /// The quads of `options` as laid out last, with their shadow whatever `OpenFace` says: the PC reads that flag for the
+    /// message window alone.
+    fn view_options(&self, options: &[OptionText]) -> Vec<Quad> {
+        let mut display = Vec::new();
+        for (option, glyphs) in options.iter().zip(&self.options.glyphs) {
+            let alpha = crate::pc_alpha(option.opacity);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let quads: Vec<([Quad; 2], f32)> = glyphs
+                .iter()
+                .filter_map(|glyph| Some((glyph.ink.quads()?, alpha)))
+                .collect();
+            push(&mut display, &quads, option.colour, true);
+        }
+        display
     }
 
     /// Bakes up to `budget` glyphs off the end of `queue`. False when the sheet is full, `queue` then emptied: the next
@@ -695,25 +836,7 @@ impl Story {
                     .map(|quads| (quads, alpha))
             })
             .collect();
-        self.push(display, &glyphs, self.colour);
-    }
-
-    fn push(
-        &self,
-        display: &mut Vec<Quad>,
-        glyphs: &[([Quad; 2], f32)],
-        [red, green, blue]: [f32; 3],
-    ) {
-        if self.open_face {
-            display.extend(glyphs.iter().map(|&([shadow, _], alpha)| Quad {
-                colour: [0.0, 0.0, 0.0, alpha],
-                ..shadow
-            }));
-        }
-        display.extend(glyphs.iter().map(|&([_, letter], alpha)| Quad {
-            colour: [red, green, blue, alpha],
-            ..letter
-        }));
+        push(display, &glyphs, self.colour, self.open_face);
     }
 
     /// The glyphs of the backlog's `entries`, stacked from the first one's top at display y `shift`, white at opacity
@@ -741,7 +864,7 @@ impl Story {
             }
             top += pixels(entry.height(false));
         }
-        self.push(&mut display, &glyphs, [1.0; 3]);
+        push(&mut display, &glyphs, [1.0; 3], self.open_face);
         display
     }
 
@@ -775,9 +898,7 @@ impl Story {
             // A text baked before the sheet started over lost its place on it.
             self.bake_marks(marks, reveal, window_alpha, renderer)?;
         }
-        let drawn = in_marks_order(marks, labelled, |entries, shift, alpha| {
-            self.view_log(entries, shift, alpha)
-        });
+        let drawn = self.texts(marks, labelled);
         let page = || {
             let mut quads = Vec::new();
             self.extend(&mut quads, reveal, window_alpha);
@@ -801,6 +922,7 @@ impl Story {
             match &mark.text {
                 crate::Text::Page => self.bake_shown(reveal, window_alpha, renderer)?,
                 crate::Text::Backlog { entries, .. } => self.bake_log(entries.clone(), renderer)?,
+                crate::Text::Options(options) => self.bake_options(options, renderer)?,
                 crate::Text::Labels(_) => {}
             }
         }
@@ -812,9 +934,21 @@ impl Story {
     #[must_use]
     pub fn quads_at(&self, marks: &[crate::Mark], labels: &Labels) -> Option<Vec<Vec<Quad>>> {
         let labelled = labels.quads(&label_groups(marks))?;
-        Some(in_marks_order(marks, labelled, |entries, shift, alpha| {
-            self.view_log(entries, shift, alpha)
-        }))
+        let laid = marks.iter().all(|mark| match &mark.text {
+            crate::Text::Options(options) => self.options.hold(options),
+            _ => true,
+        });
+        laid.then(|| self.texts(marks, labelled))
+    }
+
+    /// Each mark's quads but the page's, the labels' from `labelled`.
+    fn texts(&self, marks: &[crate::Mark], labelled: Vec<Vec<Quad>>) -> Vec<Vec<Quad>> {
+        in_marks_order(
+            marks,
+            labelled,
+            |options| self.view_options(options),
+            |entries, shift, alpha| self.view_log(entries, shift, alpha),
+        )
     }
 
     /// The texture the shown text samples, its side in texels, and each glyph's index in its font by its shadow's and its
@@ -829,6 +963,25 @@ impl Story {
         });
         (self.sheet.texture(), SHEET_SIZE, cells.collect())
     }
+}
+
+/// Adds `glyphs`, each at its opacity: every shadow when `shadowed`, then every letter.
+fn push(
+    display: &mut Vec<Quad>,
+    glyphs: &[([Quad; 2], f32)],
+    [red, green, blue]: [f32; 3],
+    shadowed: bool,
+) {
+    if shadowed {
+        display.extend(glyphs.iter().map(|&([shadow, _], alpha)| Quad {
+            colour: [0.0, 0.0, 0.0, alpha],
+            ..shadow
+        }));
+    }
+    display.extend(glyphs.iter().map(|&([_, letter], alpha)| Quad {
+        colour: [red, green, blue, alpha],
+        ..letter
+    }));
 }
 
 /// The glyphs of `glyphs` with no quads yet.

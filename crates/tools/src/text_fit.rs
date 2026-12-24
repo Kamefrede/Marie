@@ -4,7 +4,8 @@
 //!
 //! The pages come from [`crate::script_sweep`]'s two walks, each with its frame, font size, alignment and speaker. A page
 //! whose frame neither walk knows is laid out in both boxes. Each speaker is checked against the name box, and each page
-//! and speaker against the backlog's columns.
+//! and speaker against the backlog's columns. Each choice's options are checked against their buttons, where the choice
+//! screen itself places them.
 //!
 //! The two options show that the check fails: `--short-box` checks against boxes one line shorter than the layout fills,
 //! `--ppem` draws the text at `n` px on the same lines.
@@ -14,9 +15,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use engine::choice_screen::ChoiceScreen;
 use format::exec::Exec;
 use glyph::raster::Bitmap;
-use scene::story::{Column, Cut, Fonts, Key, Page, Placed, SHORT, Screen, Source, Style, TALL};
+use scene::story::{
+    Column, Cut, Fonts, Key, OPTION_STYLE, OptionText, Page, Placed, SHORT, Screen, Source, Style,
+    TALL,
+};
 use scene::text::{Align, Item, voiced_items};
 
 use install::walk::Shown;
@@ -60,6 +65,10 @@ const RUN_OVER: f32 = 6.0;
 const INKED: u8 = 64;
 /// After a frame's name: the walk could not tell which frame shows the page.
 const UNKNOWN: &str = " ?";
+/// How far a choice's button is not plain art, from each side and from its top and bottom: `select.svg`'s picture.
+const BUTTON_PLAIN: [f32; 2] = [0.0, 0.0];
+/// Room no option's line runs out of, on either side of its button.
+const LINE: f32 = 2000.0;
 /// Ids a failure lists.
 const LISTED: usize = 20;
 
@@ -75,6 +84,43 @@ enum Fault {
     UnknownFrame,
     NameTooWide,
     BacklogNameTooWide,
+    /// By the choice's place among those met, as an option's text has no message id.
+    OptionLeavesButton,
+    OptionLacksGlyph,
+}
+
+/// The script's choices as the check met them.
+#[derive(Default)]
+struct Choices {
+    /// Choices by their number of enabled options.
+    counts: BTreeMap<usize, usize>,
+    options: usize,
+    /// Options that do not fit, and the most pixels one lacks.
+    over: usize,
+    lacks: f32,
+    /// The widest option's ink and the smallest room from the ink to the art's plain part, left or right.
+    widest: f32,
+    room: f32,
+}
+
+/// The game's screens for [`engine::choice_screen::ChoiceScreen`], and nothing else.
+struct Screens<'a>(&'a crate::archives::Archives);
+
+impl engine::Pictures for Screens<'_> {
+    fn picture(&mut self, name: &str) -> Result<Option<scene::Layer>, String> {
+        Err(format!("no picture {name}"))
+    }
+
+    fn mask(&mut self, name: &str) -> Result<Option<scene::Mask>, engine::MaskError> {
+        Err(engine::MaskError::Failed(format!("no mask {name}")))
+    }
+
+    fn screen(&mut self, path: &str) -> Result<Option<String>, String> {
+        let file = self.0.read(&format!("data/{path}"))?;
+        String::from_utf8(file)
+            .map(Some)
+            .map_err(|error| format!("{path}: {error}"))
+    }
 }
 
 /// The smallest room left to each edge, in display pixels.
@@ -295,6 +341,7 @@ struct Check {
     /// Characters drawn from the message font, and how often.
     fallbacks: BTreeMap<u32, usize>,
     costs: Costs,
+    choices: Choices,
 }
 
 /// What splitting the pages costs, and the pages whose earlier cuts a later message moves.
@@ -392,6 +439,10 @@ impl Check {
             backlog: Margins::default(),
             fallbacks: BTreeMap::new(),
             costs: Costs::default(),
+            choices: Choices {
+                room: f32::MAX,
+                ..Choices::default()
+            },
         })
     }
 
@@ -488,6 +539,53 @@ impl Check {
         }
     }
 
+    /// Checks choice `id`, whose options the choice screen places as `options`: each on one line, its ink inside
+    /// [`BUTTON_PLAIN`] of its button.
+    fn choice(&mut self, id: u32, options: &[OptionText]) -> Result<(), String> {
+        *self.choices.counts.entry(options.len()).or_default() += 1;
+        let style = Style {
+            ppem: self.ppem.unwrap_or(OPTION_STYLE.ppem),
+            ..OPTION_STYLE
+        };
+        for option in options {
+            let [left, top, right, bottom] = option.button;
+            // Unbroken, so a text too wide says by how much.
+            let line = [left - LINE, top, right + LINE, bottom];
+            let mut ink = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for one in self.fonts.place_option(&option.text, line, style) {
+                if one.missing {
+                    self.fail([Fault::OptionLacksGlyph], id);
+                }
+                let baked = self
+                    .fonts
+                    .bake(one.key)
+                    .map_err(|error| error.to_string())?;
+                if let Some(edges) = rect(one.origin, &baked.letter) {
+                    ink = [
+                        ink[0].min(edges[0]),
+                        ink[1].min(edges[1]),
+                        ink[2].max(edges[2]),
+                        ink[3].max(edges[3]),
+                    ];
+                }
+            }
+            let [aside, above] = BUTTON_PLAIN;
+            let across = (ink[0] - left - aside).min(right - aside - ink[2]);
+            let down = (ink[1] - top - above).min(bottom - above - ink[3]);
+            let choices = &mut self.choices;
+            choices.options += 1;
+            choices.widest = choices.widest.max(ink[2] - ink[0]);
+            choices.room = choices.room.min(across);
+            let room = across.min(down);
+            if room < 0.0 {
+                choices.over += 1;
+                choices.lacks = choices.lacks.max(-room);
+                self.fail([Fault::OptionLeavesButton], id);
+            }
+        }
+        Ok(())
+    }
+
     /// Prints the counts, and fails when anything did not fit.
     fn report(&self) -> Result<(), String> {
         for (frame, count) in &self.counts {
@@ -505,6 +603,16 @@ impl Check {
         println!(
             "backlog: ink to the column (left, right) {:?}",
             &self.backlog.sides[..2]
+        );
+        let choices = &self.choices;
+        println!(
+            "choices by their number of options {:?}: {} options, the widest {} px, {} px left beside it; {} do not fit, by up to {} px",
+            choices.counts,
+            choices.options,
+            choices.widest,
+            choices.room,
+            choices.over,
+            choices.lacks
         );
         let symbols: Vec<String> = self
             .fallbacks
@@ -525,7 +633,7 @@ impl Check {
         );
         for (fault, ids) in &self.faults {
             let listed: Vec<String> = ids.iter().take(LISTED).map(ToString::to_string).collect();
-            println!("{fault:?}: {} messages: {}", ids.len(), listed.join(" "));
+            println!("{fault:?}: {} ids: {}", ids.len(), listed.join(" "));
         }
         if self.faults.is_empty() {
             return Ok(());
@@ -550,15 +658,16 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     let fonts = fresh()?;
     let mut check = Check::new(fonts, options)?;
 
-    let [all, play] = install::walk::pages(&exec)?;
+    let walks = install::walk::walks::<install::walk::Pages>(&exec)?;
+    let (all, play) = (&walks.labels.pages, &walks.play.pages);
     let mut frames: BTreeMap<&[u32], BTreeSet<&str>> = BTreeMap::new();
-    for page in all.iter().chain(&play) {
+    for page in all.iter().chain(play) {
         let known = frames.entry(&page.messages).or_default();
         known.extend(page.frame.as_deref());
     }
     let mut names: BTreeMap<&str, u32> = BTreeMap::new();
     let mut done = BTreeSet::new();
-    for shown in all.iter().chain(&play) {
+    for shown in all.iter().chain(play) {
         let id = *shown.messages.first().ok_or("a page without a message")?;
         let (page, voices) = page_items(&exec, shown)?;
         let cuts_move = check.costs.grows(&mut check.fonts, &exec, shown)?;
@@ -595,6 +704,14 @@ pub fn run(data_dir: &Path, options: &[String]) -> Result<(), String> {
     let unknown = frames.values().filter(|known| known.is_empty()).count();
     for (name, &id) in &names {
         check.name(id, name);
+    }
+    let choices: BTreeSet<_> = walks.labels.choices.union(&walks.play.choices).collect();
+    let mut screen = ChoiceScreen::default();
+    for (id, texts) in (0..).zip(choices) {
+        let options = screen
+            .ahead(texts, &mut Screens(&archives))?
+            .ok_or("the choice screen did not load")?;
+        check.choice(id, &options)?;
     }
     println!(
         "pages {} (label walk {}, play walk {}), frame unknown {unknown}, speakers {}",

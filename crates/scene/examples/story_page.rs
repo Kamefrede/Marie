@@ -13,7 +13,7 @@ use scene::{Mark, Text};
 const WIDTH: usize = 960;
 const HEIGHT: usize = 544;
 const GROUND: [f32; 3] = [30.0, 30.0, 36.0];
-const READ: [f32; 3] = [174.0 / 255.0, 29.0 / 255.0, 172.0 / 255.0];
+const READ: [f32; 3] = [214.0 / 255.0, 150.0 / 255.0, 1.0];
 
 const MESSAGES: [&str; 6] = [
     "\u{201c}All day the lily lay by the valley wall,\u{201d} she said. \u{7}\u{f}Finally, a really lovely day, they say.\u{7}\u{10} \

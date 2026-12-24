@@ -119,10 +119,16 @@ fn tag(code: &mut Vec<u8>, data: &mut Vec<u8>, text: &str) {
 /// `main`: a three-option choice whose first option is disabled, then `<one>` when option 1 is picked and `<two>`
 /// otherwise.
 fn exec() -> Exec {
+    exec_with(|_| {})
+}
+
+/// [`exec`] with `before` the choice.
+fn exec_with(before: impl FnOnce(&mut Vec<u8>)) -> Exec {
     let mut code = Vec::new();
     let mut data = Vec::new();
     // main@title's title point, which a return to the title resumes after.
     send(&mut code, 157, 0);
+    before(&mut code);
     send(&mut code, 115, 0);
     for (word, text) in [
         (0, "a"),
@@ -492,7 +498,7 @@ fn the_picks_frame_draws_the_answer_fade_one_pc_pass_in() {
     for _ in 0..20 {
         engine.step(&mut Log::default(), &mut None_).unwrap();
     }
-    let shown = engine.choice_screen.labels[0].opacity;
+    let shown = engine.choice_screen.texts[0].opacity;
     assert!(
         (shown - 1.0).abs() < 1e-3,
         "the options have faded in: {shown}"
@@ -501,7 +507,7 @@ fn the_picks_frame_draws_the_answer_fade_one_pc_pass_in() {
     let mut drawn = Vec::new();
     for _ in 0..2 {
         engine.step(&mut Log::default(), &mut None_).unwrap();
-        drawn.push(engine.choice_screen.labels[0].opacity);
+        drawn.push(engine.choice_screen.texts[0].opacity);
     }
     let out_expo = |seconds: f32| 1.0 - (-10.0 * seconds / 0.5).exp2();
     for (at, (got, seconds)) in drawn
@@ -645,7 +651,7 @@ fn escape_while_the_options_fade_in_opens_the_menu_over_them_and_a_lone_return_a
         .scene
         .layers
         .iter()
-        .position(|layer| matches!(layer.content, scene::Content::Labels(_)));
+        .position(|layer| matches!(layer.content, scene::Content::Options(_)));
     let bar = engine.scene.layers.iter().position(|layer| {
         matches!(&layer.content, scene::Content::Picture(tiles) if tiles[0].texture == MENU_BAR)
     });
@@ -741,18 +747,15 @@ fn the_menus_title_at_an_open_choice_clears_it() {
 
 /// Steps to the open choice's first drawn frame.
 fn open_choice(engine: &mut Engine<'_>) {
-    while engine.choice_screen.labels.is_empty() {
+    while engine.choice_screen.texts.is_empty() {
         engine.step(&mut Log::default(), &mut None_).unwrap();
         assert!(engine.frame < 30, "the choice shows");
     }
 }
 
 fn option_colours(engine: &Engine<'_>) -> Vec<[f32; 3]> {
-    let labels = &engine.choice_screen.labels;
-    labels
-        .iter()
-        .map(|label| [label.colour[0], label.colour[1], label.colour[2]])
-        .collect()
+    let texts = engine.choice_screen.texts.iter();
+    texts.map(|text| text.colour).collect()
 }
 
 /// Under Config's `EnableReadColor` an option picked in an earlier playthrough shows in the read colour at rest, and
@@ -781,11 +784,59 @@ fn an_option_picked_before_is_marked_in_a_new_game_and_after_a_load() {
 
     next.load(saves::Save::from_bytes(&before).unwrap(), &mut None_)
         .unwrap();
-    next.choice_screen.labels.clear();
+    next.choice_screen.texts.clear();
     open_choice(&mut next);
     assert_eq!(option_colours(&next), [WHITE, engine::config::READ_COLOUR]);
 
     next.set_config("EnableReadColor", "FALSE".to_owned());
     next.step(&mut Log::default(), &mut None_).unwrap();
     assert_eq!(option_colours(&next), [WHITE, WHITE], "off");
+}
+
+/// The lookahead hands the platform the options' texts where the choice will draw them, so none is baked late.
+#[test]
+fn the_lookahead_places_the_options_where_the_choice_draws_them() {
+    let exec = exec_with(|code| send(code, 220, 0));
+    let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+    while engine.ahead.options.is_empty() {
+        engine.step(&mut Log::default(), &mut None_).unwrap();
+        assert!(engine.frame < 30, "the lookahead places the options");
+    }
+    assert_eq!(engine.choice(), None, "the page before still waits");
+    engine.input(Input::Confirm, &mut Log::default()).unwrap();
+    let ahead = engine.ahead.options.clone();
+    open_choice(&mut engine);
+    let places = |texts: &[scene::story::OptionText]| -> Vec<_> {
+        let places = texts.iter().map(|one| (one.text.clone(), one.button));
+        places.collect()
+    };
+    assert_eq!(ahead.len(), 2);
+    assert_eq!(places(&ahead), places(&engine.choice_screen.texts));
+}
+
+/// Skip and auto stop at a choice, so neither picks nor marks an option.
+#[test]
+fn a_skip_or_auto_at_a_choice_marks_nothing() {
+    let exec = exec();
+    for auto in [false, true] {
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        engine.set_config("EnableReadColor", "TRUE".to_owned());
+        if auto {
+            engine.input(Input::Auto, &mut Log::default()).unwrap();
+        } else {
+            engine.skip.held = true;
+        }
+        open_choice(&mut engine);
+        for _ in 0..300 {
+            engine.step(&mut Log::default(), &mut None_).unwrap();
+        }
+        assert!(engine.choice().is_some(), "auto {auto}: the choice waits");
+        let mut store = saves::slot::Memory::default();
+        engine.store_system(&mut store).unwrap();
+
+        let mut next = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        next.load_system(&mut store).unwrap();
+        open_choice(&mut next);
+        assert_eq!(option_colours(&next), [[1.0; 3]; 2], "auto {auto}");
+    }
 }

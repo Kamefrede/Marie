@@ -85,6 +85,23 @@ pub const BACKLOG_NAME_STYLE: Style = Style {
     pitch: PITCH,
 };
 
+/// A choice option's size: the owner's pick. `tools text-fit` holds every option of the script to one line on its button.
+pub const OPTION_STYLE: Style = Style {
+    ppem: 22,
+    pitch: PITCH,
+};
+
+/// A choice option's text, one line centred on its button.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionText {
+    pub text: String,
+    /// The button in display pixels: left, top, right, bottom.
+    pub button: [f32; 4],
+    /// The letters' fill, red, green and blue 0 to 1.
+    pub colour: [f32; 3],
+    pub opacity: f32,
+}
+
 /// The text's size and line pitch in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Style {
@@ -679,6 +696,25 @@ impl Fonts {
                 (letters, placed)
             })
             .collect()
+    }
+
+    /// Places a choice option's `text` in the middle of its `button`.
+    pub fn place_option(
+        &mut self,
+        text: &str,
+        [left, top, right, bottom]: [f32; 4],
+        style: Style,
+    ) -> Vec<Placed> {
+        #[expect(clippy::cast_possible_truncation, reason = "a place on the display")]
+        let [top, bottom] = [top, bottom].map(|edge| edge.round() as i32);
+        let column = Column {
+            left,
+            top,
+            width: right - left,
+            height: bottom - top,
+        };
+        let page = Page::line(text);
+        self.place(&page, 0..page.len(), column, style, Align::CENTRED)
     }
 
     fn screens(page: &Page, column: Column, style: Style, pens: &[f32]) -> Vec<Screen> {

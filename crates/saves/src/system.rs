@@ -326,6 +326,30 @@ mod tests {
         assert_eq!(System::from_bytes(&system.to_bytes()).unwrap(), system);
     }
 
+    /// A file from before the picked options were kept has no section of them.
+    #[test]
+    fn a_system_file_without_picked_options_loads_with_none() {
+        let system = system();
+        let bytes = system.to_bytes();
+        let mut section = Vec::new();
+        put_name(&mut section, PICKED);
+        let at = bytes
+            .windows(section.len())
+            .position(|window| window == section)
+            .unwrap();
+        // The section's count, then its one option: a name of 5 bytes and its length, and two numbers.
+        let body = 4 + (2 + 5) + 4 + 4;
+        let sections = [&bytes[12..at], &bytes[at + section.len() + 4 + body..]].concat();
+        let checksum = crc32fast::hash(&sections).to_le_bytes();
+        let older = [&bytes[..8], &checksum, &sections].concat();
+
+        let expected = System {
+            picked: Vec::new(),
+            ..system
+        };
+        assert_eq!(System::from_bytes(&older).unwrap(), expected);
+    }
+
     /// [`system`]'s bytes, cut short.
     fn damaged() -> Vec<u8> {
         let mut bytes = system().to_bytes();

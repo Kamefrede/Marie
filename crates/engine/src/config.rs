@@ -36,8 +36,9 @@ const DEFAULTS: [(&str, &str); 25] = [
     ("SystemVoice", "0"),
 ];
 
-/// The colour of text read before under `EnableReadColor`: data4's `malie.ini [SYSTEM] ReadColor`, `#ae1dac`.
-pub const READ_COLOUR: [f32; 3] = [174.0 / 255.0, 29.0 / 255.0, 172.0 / 255.0];
+/// The colour of text read and options picked before under `EnableReadColor`: the owner's pick, lighter than data4's
+/// `malie.ini [SYSTEM] ReadColor`, `#ae1dac`, which is hard to read on a choice's button.
+pub const READ_COLOUR: [f32; 3] = [214.0 / 255.0, 150.0 / 255.0, 1.0];
 
 /// The voice page's boxes with a character, `chara01_chk` on.
 ///

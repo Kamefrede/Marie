@@ -249,7 +249,7 @@ pub(crate) fn label_groups(marks: &[crate::Mark]) -> Vec<&[Label]> {
         .iter()
         .filter_map(|mark| match &mark.text {
             crate::Text::Labels(group) => Some(group.as_slice()),
-            crate::Text::Page | crate::Text::Backlog { .. } => None,
+            crate::Text::Page | crate::Text::Options(_) | crate::Text::Backlog { .. } => None,
         })
         .collect()
 }
@@ -257,6 +257,7 @@ pub(crate) fn label_groups(marks: &[crate::Mark]) -> Vec<&[Label]> {
 pub(crate) fn in_marks_order(
     marks: &[crate::Mark],
     labelled: Vec<Vec<Quad>>,
+    options: impl Fn(&[crate::story::OptionText]) -> Vec<Quad>,
     view: impl Fn(std::ops::Range<usize>, f32, f32) -> Vec<Quad>,
 ) -> Vec<Vec<Quad>> {
     let mut labelled = labelled.into_iter();
@@ -265,6 +266,7 @@ pub(crate) fn in_marks_order(
         .filter_map(|mark| match &mark.text {
             crate::Text::Page => None,
             crate::Text::Labels(_) => Some(labelled.next().unwrap_or_default()),
+            crate::Text::Options(texts) => Some(options(texts)),
             crate::Text::Backlog {
                 entries,
                 shift,
@@ -290,7 +292,7 @@ pub fn splice(
         };
         let quads = match mark.text {
             crate::Text::Page => page(),
-            crate::Text::Labels(_) | crate::Text::Backlog { .. } => {
+            crate::Text::Labels(_) | crate::Text::Options(_) | crate::Text::Backlog { .. } => {
                 drawn.next_back().cloned().unwrap_or_default()
             }
         };
