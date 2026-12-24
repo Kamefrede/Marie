@@ -272,7 +272,7 @@ def measure(root, bench):
     log = root / "pref/ux0/data/marie/dies-irae/log.txt"
     lines = log.read_text(errors="replace").splitlines() if log.exists() else []
     whole = (root / "vita3k.log").read_text(errors="replace")
-    found["frames"] = frames[-1]["frame"] if frames else 0
+    found["frames"] = len(frames)  # A load sets the frame column back to its save's.
     asked = [int(at) for at in re.findall(r"^(\d+) menu$", (bench / "inputs.txt").read_text(), re.M)]
     opened = {int(at) for at in re.findall(r"thumbnail asked at frame (\d+)", whole)}
     found["menus"] = f"{sum(at in opened for at in asked)}/{sum(at <= int(found['frames']) for at in asked)}"
@@ -303,6 +303,9 @@ def measure(root, bench):
     mib = lambda count: f"{count / 2**20:.1f}"
     found["heap"] = mib(peak("heap_arena"))
     found["textures"] = mib(peak("tex_main_peak") + peak("tex_cdram_peak"))
+    # A texture the GPU could still read: the renderer waits it out, but our count of finished frames was wrong.
+    if "freed while drawn" in whole:
+        faults.append("early-free")
     if lines:
         faults.append("log")
     if found["missing"]:
