@@ -171,7 +171,7 @@ pub fn run(
         let audio = std::mem::take(&mut engine.audio);
         engine.sounding = sound.frame(frame, movie, audio, output.wants())?;
         output.push(sound.mix());
-        text.pages(&mut engine)?;
+        text.pages(&exec, &mut engine)?;
         text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         text.prepare(&exec, &engine, &mut loader.renderer)?;
         worked = now() - started;

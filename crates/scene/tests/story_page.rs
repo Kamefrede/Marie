@@ -272,3 +272,13 @@ fn the_backlog_stacks_its_entries_by_their_lines() {
     let lower = quads.last().unwrap().corners[0][1] - second.last().unwrap().corners[0][1];
     assert_eq!(lower.to_bits(), 55.0f32.to_bits());
 }
+
+#[test]
+fn a_page_names_its_characters_in_the_reveals_order() {
+    let items = scene::text::items(&"a\u{7}\u{1}bc\nxy\0d".encode_utf16().collect::<Vec<_>>());
+    let page = scene::story::Page::new(&items.0);
+
+    let codes: Vec<u32> = "abcxyd".chars().map(u32::from).collect();
+    assert_eq!(page.codes(), codes);
+    assert_eq!(page.records(), codes.len());
+}

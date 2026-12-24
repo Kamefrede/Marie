@@ -242,6 +242,18 @@ impl Page {
         self.letters.len() + self.readings.iter().map(Vec::len).sum::<usize>()
     }
 
+    /// Each record's character, in the order [`crate::text::Reveal`] counts them.
+    #[must_use]
+    pub fn codes(&self) -> Vec<u32> {
+        let mut letters: Vec<&Letter> = self
+            .letters
+            .iter()
+            .chain(self.readings.iter().flatten())
+            .collect();
+        letters.sort_by_key(|letter| letter.record);
+        letters.into_iter().map(|letter| letter.code).collect()
+    }
+
     /// Letters in the page.
     #[must_use]
     pub const fn len(&self) -> usize {

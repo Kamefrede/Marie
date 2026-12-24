@@ -60,8 +60,8 @@ use gfx::{DrawList, Renderer as _, Target, TextureId};
 use res::picture::{self, Kind};
 use res::{Source as _, Vfs};
 use scene::page::{BAKES_AHEAD, Story};
-use scene::story::Fonts;
-use scene::text::{FONT, Labels, Picture};
+use scene::story::{Fonts, Page};
+use scene::text::{FONT, Item, Labels, Picture};
 use scene::{Content, Layer, Tile, Tween};
 use trace::Writer;
 
@@ -1158,7 +1158,7 @@ fn run(
         let movie = loader.play_movies(engine.scene.movie_clocks(engine::frame_time(frame)))?;
         let audio = std::mem::take(&mut engine.audio);
         engine.sounding = sound.frame(frame, movie, audio, sound::WAV_FRAME)?;
-        text.pages(&mut engine)?;
+        text.pages(&exec, &mut engine)?;
         let texts = text.draw(&exec, &engine, &mut list, &mut loader.renderer)?;
         let at_lists = match &mut recorder {
             Some(recorder) => record_at(
@@ -1188,7 +1188,7 @@ fn run(
     };
     engine.close_system(&mut store);
     keep_last_page(&mut engine);
-    text.pages(&mut engine)?;
+    text.pages(&exec, &mut engine)?;
     writer.finish().map_err(|error| error.to_string())?;
     recorder.map(drawlist::Recorder::finish).transpose()?;
     pages.map(drawlist::Pages::finish).transpose()?;
@@ -1556,7 +1556,7 @@ fn write_pictures(out: &Path, dzis: &BTreeSet<String>) -> Result<(), String> {
 }
 
 /// Draws the story text and the screens' labels, and writes each page's reveal as the PC recorder's reveal events, so
-/// `tools text-timeline` compares it with a PC run.
+/// `tools text-timeline` compares it with a PC run's.
 struct TextLog {
     story: Story,
     labels: Labels,
@@ -1633,11 +1633,25 @@ impl TextLog {
         ])
     }
 
-    /// Writes the reveals of the pages `engine` cleared.
-    fn pages(&mut self, engine: &mut Engine<'_>) -> Result<(), String> {
-        for _ in engine.pages.drain(..).filter(|(page, ..)| !page.is_empty()) {
+    /// Writes the pages `engine` cleared: each one's characters, by which `tools text-timeline` finds the PC's page, and its
+    /// reveal.
+    fn pages(&mut self, exec: &Exec, engine: &mut Engine<'_>) -> Result<(), String> {
+        for (messages, ..) in engine.pages.drain(..) {
+            if messages.is_empty() {
+                continue;
+            }
+            let items: Vec<Item> = messages
+                .iter()
+                .filter_map(|&index| exec.message_utf16(index))
+                .flat_map(|units| scene::text::items(&units).0)
+                .collect();
+            let codes = Page::new(&items).codes();
             self.pages += 1;
-            for line in self.reveal.finish(self.pages) {
+            let page = self.pages;
+            let glyphs: Vec<String> = codes.iter().map(|code| format!("[{code}]")).collect();
+            let glyphs = glyphs.join(",");
+            let shown = format!("{{\"ev\":\"text_page\",\"page\":{page},\"glyphs\":[{glyphs}]}}");
+            for line in std::iter::once(shown).chain(self.reveal.finish(page, codes.len())) {
                 writeln!(self.out, "{line}").map_err(|error| error.to_string())?;
             }
         }
