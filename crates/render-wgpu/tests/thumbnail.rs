@@ -4,7 +4,8 @@
 //! the hardest case for a one-level upload (max 136 of 255 off there).
 
 use codec::tiles::{Level, whole};
-use gfx::{Renderer as _, WIDTH};
+use gfx::{HEIGHT, Renderer as _, WIDTH};
+use saves::slot::Thumbnail;
 use scene::{Content, Layer, Scene, Tile, Tween};
 
 const THUMB: [u32; 2] = [213, 160];
@@ -44,9 +45,47 @@ fn bilinear(level: &Level, at: [f64; 2]) -> f64 {
     upper.mul_add(1.0 - down, lower * down)
 }
 
+/// A save made in 4:3 lists the stage between its bars: the capture is the whole display, and the slot is 16:9.
+fn a_4_3_save_keeps_its_bars(renderer: &mut render_wgpu::Renderer) {
+    let white = renderer.upload(1, 1, &[255; 4]).unwrap();
+    let page = Layer {
+        content: Content::Fill {
+            colour: [255; 4],
+            rect: [0.0, 0.0, 800.0, 600.0],
+        },
+        scale: [1.2; 2],
+        turn: 0.0,
+        offset: [0.0, -88.0],
+        opacity: Tween::constant(1.0),
+        blend: gfx::Blend::Alpha,
+        filter: None,
+        standard: None,
+    };
+    let mut scene = Scene::new(white);
+    scene.layers = vec![page];
+    scene.staged = 1;
+    let mut lit = |aspect| {
+        scene.aspect = aspect;
+        renderer.submit(&scene.frame(0)).unwrap();
+        let frame = renderer.read_frame().unwrap();
+        let Thumbnail(rgba) = Thumbnail::scaled(WIDTH as usize, HEIGHT as usize, &frame);
+        let row = &rgba[80 * THUMB[0] as usize * 4..][..THUMB[0] as usize * 4];
+        let reds: Vec<u8> = row.iter().step_by(4).copied().collect();
+        (
+            reds.iter().filter(|red| **red == 255).count(),
+            reds.iter().take_while(|red| **red == 0).count(),
+            reds.iter().rev().take_while(|red| **red == 0).count(),
+        )
+    };
+    assert_eq!(lit(format::tf::Aspect::Wide), (213, 0, 0));
+    // The 120 px bars are 26.6 of its 213 columns: 26 black, one mixed on each side.
+    assert_eq!(lit(format::tf::Aspect::Standard), (159, 26, 26));
+}
+
 /// Runs on the main thread (`harness = false`), as `mask` does: Dozen faults at exit when opened from a harness thread.
 fn main() {
     let mut renderer = render_wgpu::Renderer::headless(render_wgpu::Grid::Display).unwrap();
+    a_4_3_save_keeps_its_bars(&mut renderer);
     let rgba = noise();
     let levels = whole(THUMB[0], THUMB[1], &rgba).unwrap();
     let [level, boxed] = &levels;

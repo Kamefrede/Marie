@@ -456,6 +456,46 @@ fn load_first_save(exec: &Exec, mode: engine::Mode) -> Engine<'_> {
     loaded
 }
 
+/// A save holds no aspect ratio: one made in either mode loads into the mode Config has, where its story picture lies as
+/// that mode's own save puts it.
+#[test]
+fn a_save_loads_across_the_aspect_ratios() {
+    let exec = exec();
+    let load = |saved: &str, loaded: &str| {
+        let mut engine = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        engine.set_config("AspectRatio", saved.to_owned());
+        let save = loop {
+            engine.step(&mut Log::default(), &mut Fixed).unwrap();
+            if let Ok(save) = engine.save() {
+                break save.to_bytes().unwrap();
+            }
+        };
+        let mut fresh = Engine::new(&exec, Vec::new(), WHITE).unwrap();
+        fresh.set_config("AspectRatio", loaded.to_owned());
+        fresh
+            .load(saves::Save::from_bytes(&save).unwrap(), &mut Fixed)
+            .unwrap();
+        let mut story = Vec::new();
+        for _ in 0..30 {
+            let list = fresh.step(&mut Log::default(), &mut Fixed).unwrap();
+            let quads = list.passes.last().unwrap().quads.iter();
+            story = quads
+                .filter(|quad| quad.source == gfx::Source::Texture(STORY))
+                .map(|quad| quad.corners)
+                .collect();
+        }
+        assert!(!story.is_empty());
+        (save, story)
+    };
+    let (wide_save, wide) = load("16:9", "16:9");
+    let (standard_save, standard) = load("4:3", "4:3");
+    assert_eq!(wide_save, standard_save);
+    assert_eq!(load("4:3", "16:9").1, wide);
+    assert_eq!(load("16:9", "4:3").1, standard);
+    let width = |story: &[[[f32; 2]; 4]]| story[0][3][0] - story[0][0][0];
+    assert_eq!([width(&wide), width(&standard)], [100.0, 75.0]);
+}
+
 /// Loads the first save `exec` takes in `mode` and steps on: each frame's reveal until the page shows, the frame it
 /// shows on included. `tap` advances on every frame of the window's fade but its last.
 fn load_until_readable(mode: engine::Mode, tap: bool) -> Vec<scene::text::Reveal> {

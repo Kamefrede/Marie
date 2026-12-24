@@ -166,6 +166,41 @@ fn the_script_waits_for_the_movie_to_end_and_the_window_shows_after() {
     assert_eq!(skipped.0, tags.0);
 }
 
+/// Display Aspect Ratio switched twice inside a film: each frame shows it at that frame's shape, and its clock and its
+/// end stay those of a film left alone.
+#[test]
+fn a_film_runs_on_through_a_switch_of_the_aspect_ratio() {
+    let play = |switches: &[(u64, &str)]| {
+        let exec = exec();
+        let mut engine = Engine::new(&exec, Vec::new(), TextureId(0)).unwrap();
+        let mut frames = Vec::new();
+        while engine.end.is_none() {
+            assert!(engine.frame < 100, "the movie wait never ends");
+            if let Some((_, value)) = switches.iter().find(|(at, _)| *at == engine.frame) {
+                engine.set_config("AspectRatio", (*value).to_owned());
+            }
+            let list = engine.step(&mut Tags::default(), &mut OneMovie).unwrap();
+            let film = list.passes.last().unwrap().quads.iter();
+            let film = film.filter(|quad| quad.source == gfx::Source::Texture(MOVIE));
+            let widths: Vec<f32> = film
+                .map(|quad| quad.corners[3][0] - quad.corners[0][0])
+                .collect();
+            let clocks = engine.scene.movie_clocks(engine::frame_time(engine.frame));
+            frames.push((widths, clocks));
+        }
+        frames
+    };
+    let alone = play(&[]);
+    let switched = play(&[(3, "4:3"), (7, "16:9")]);
+    assert_eq!(alone.len(), switched.len());
+    for (at, (alone, switched)) in alone.iter().zip(&switched).enumerate() {
+        let width = if (3..7).contains(&at) { 600.0 } else { 800.0 };
+        assert_eq!(alone.0, [800.0]);
+        assert_eq!(switched.0, [width], "frame {at}");
+        assert_eq!(alone.1, switched.1, "frame {at}");
+    }
+}
+
 /// The PC's movie wait `0x65b830` holds while the movie plays and the skip check `0x5096f0` fails
 /// (research/pc-reference-hooks.md): a skip running, at either speed, ends the movie on the frame it meets it.
 #[test]
