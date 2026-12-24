@@ -41,12 +41,6 @@ impl Buttons {
     pub const fn has(self, buttons: Self) -> bool {
         self.0 & buttons.0 == buttons.0
     }
-
-    /// The buttons held now that `before` did not hold.
-    #[must_use]
-    pub const fn pressed_since(self, before: Self) -> Self {
-        Self(self.0 & !before.0)
-    }
 }
 
 /// One sample: the held buttons, the first finger on the front panel, in display pixels, and how many fingers are on it.

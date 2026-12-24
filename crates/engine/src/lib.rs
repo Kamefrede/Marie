@@ -1538,8 +1538,8 @@ struct SkipButtons {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Skip {
     /// Whether the skip button is down (R on the Vita, Ctrl on the desktop), set by the platform before each
-    /// [`Engine::step`]. A press turns the skip on or off (research/controls.md: R toggles skip), and the release of a
-    /// press held [`SKIP_HOLD`] or longer turns it off. The PC's skip stops at the first unread segment although Ctrl
+    /// [`Engine::step`]. A press turns the skip on or off (research/controls.md: R toggles skip). Held [`SKIP_HOLD`] or
+    /// longer it skips until its release, a press that stopped the skip too. A press in a screen is the screen's. The PC's skip stops at the first unread segment although Ctrl
     /// is still held, and so does this one until the button is pressed again.
     pub held: bool,
     /// Whether the held skip passes unread text too, whatever Config's `SkipMode`: Shift with Ctrl on the PC. Set with
@@ -1547,8 +1547,10 @@ pub struct Skip {
     pub unread: bool,
     /// The buttons at the last step.
     was: SkipButtons,
-    /// When the skip button last went down.
-    pressed_at: Micros,
+    /// When the skip button went down at the reader: none once it is up, and none for a press in a screen.
+    pressed_at: Option<Micros>,
+    /// Whether that press stopped the skip, so holding it on starts it again.
+    press_stopped: bool,
     /// Whether the skip runs.
     pub on: bool,
     /// When normal skip's next page turn is due.
@@ -2775,11 +2777,18 @@ impl<'a> Engine<'a> {
         if self.skip.reach == Reach::Choice {
             return true;
         }
-        // The skip button's own press is [`Skip::held`]'s edge, which turns the skip off in the step.
-        if matches!(input, Input::Hover { .. } | Input::Skip) {
+        // The skip button's own press is [`Skip::held`]'s edge, which turns the skip off in the step. The Vita's R
+        // sends a screen's `PageNext` with it, no press of its own at the reader.
+        let skip_button =
+            input == Input::Skip || (input == Input::PageNext && self.pad == Pad::Vita);
+        if skip_button || matches!(input, Input::Hover { .. }) {
             return false;
         }
         self.skip.on = false;
+        // The touch or click that stopped it does nothing more as it lifts.
+        if matches!(input, Input::Press { .. }) {
+            self.touch_down = Some(Touch::Held);
+        }
         // Escape leaves skip with sound 6, as it leaves auto (`0x53c5f0`); another press is assumed silent.
         if input == Input::Cancel {
             self.play(Audio::System(SystemSe::Check), sink);
@@ -3971,7 +3980,8 @@ impl<'a> Engine<'a> {
         let widened = unread && !was.unread;
         // A screen's R turns its page, no skip behind it.
         if pressed && !self.in_a_screen() {
-            self.skip.pressed_at = time;
+            self.skip.pressed_at = Some(time);
+            self.skip.press_stopped = self.skip.on;
             if self.skip.on {
                 self.skip.on = false;
             } else if self.pad == Pad::Vita {
@@ -3984,8 +3994,16 @@ impl<'a> Engine<'a> {
         if widened && !self.in_a_screen() {
             self.skip.on = true;
         }
-        if released && time.saturating_sub(self.skip.pressed_at) >= SKIP_HOLD {
-            self.skip.on = false;
+        let long = self
+            .skip
+            .pressed_at
+            .is_some_and(|at| time.saturating_sub(at) >= SKIP_HOLD);
+        if long && held && !self.in_a_screen() && std::mem::take(&mut self.skip.press_stopped) {
+            self.switch_skip_on(sink);
+        }
+        if released {
+            self.skip.on &= !long;
+            self.skip.pressed_at = None;
         }
         if !self.skip.on {
             if self.skip.reach == Reach::Choice {
@@ -4194,6 +4212,13 @@ impl<'a> Engine<'a> {
             || self.file.is_some()
             || self.config.is_some()
             || self.backlog_open()
+    }
+
+    /// Whether the reader's own commands take the pad: no screen is open over the story and no choice waits. A held
+    /// button's repeat starts none of them.
+    #[must_use]
+    pub fn reading(&self) -> bool {
+        !self.in_a_screen() && self.choice().is_none()
     }
 
     /// Whether the menu may open: at a page wait whose segment shows whole, with no screen over it and the script's

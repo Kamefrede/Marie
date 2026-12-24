@@ -16,5 +16,12 @@ saves = { path = "../saves" }
 scene = { path = "../scene" }
 trace = { path = "../trace" }
 
+[dev-dependencies]
+engine = { path = "../engine" }
+format = { path = "../format" }
+gfx = { path = "../gfx" }
+scene = { path = "../scene" }
+trace = { path = "../trace" }
+
 [lints]
 workspace = true

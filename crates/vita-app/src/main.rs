@@ -45,6 +45,8 @@
 #[cfg(any(target_os = "vita", test))]
 mod one_player;
 #[cfg(any(target_os = "vita", test))]
+mod pad;
+#[cfg(any(target_os = "vita", test))]
 mod r_hold;
 #[cfg(any(target_os = "vita", test))]
 mod repeat;
@@ -2702,13 +2704,9 @@ mod vita {
         script_r: Vec<(u64, bool)>,
         /// Whether the script holds R down.
         scripted_r: bool,
-        /// The held D-pad button's repeat, timed from `started`.
-        repeat: crate::repeat::Repeat,
+        /// What the pad and the panel send, timed from `started`.
+        pad: crate::pad::Pad,
         started: std::time::Instant,
-        /// Whether the system confirms on Circle, as a Japanese Vita does: Cross and Circle swap.
-        circle_confirms: bool,
-        /// The most fingers on the front panel since the touch went down.
-        fingers: u32,
     }
 
     impl Player {
@@ -2747,10 +2745,8 @@ mod vita {
                 script,
                 script_r,
                 scripted_r: false,
-                repeat: crate::repeat::Repeat::default(),
+                pad: crate::pad::Pad::new(circle_confirms),
                 started: std::time::Instant::now(),
-                circle_confirms,
-                fingers: 0,
             })
         }
 
@@ -2767,17 +2763,14 @@ mod vita {
                 self.scripted_r = down;
             }
             if !held_before && self.scripted_r {
-                inputs.push(Input::Skip);
-                inputs.push(Input::PageNext);
+                inputs.extend(crate::pad::R_PRESS);
             }
             inputs
         }
 
-        /// The inputs before frame `frame`'s step. The pad follows research/controls.md's map: Cross confirms and
-        /// advances, Circle cancels (the two swap where the system confirms on Circle), Up and Left move the focus or
-        /// choice cursor back, Down and Right forward, and a held D-pad button repeats as the PC's pad poller does. A
-        /// finger on the front panel hovers, so the button under it lights, and lifting it taps where it last was.
-        fn inputs(&mut self, frame: u64) -> Vec<Input> {
+        /// The inputs before frame `frame`'s step: the script's, then what the pad and the panel newly report.
+        /// `reading` is [`Engine::reading`].
+        fn inputs(&mut self, frame: u64, reading: bool) -> Vec<Input> {
             let mut inputs = self.scripted(frame);
             let Some(controls) = &self.controls else {
                 return inputs;
@@ -2789,93 +2782,16 @@ mod vita {
                     return inputs;
                 }
             };
-            let pressed = now.buttons.pressed_since(self.last.buttons);
-            let (confirm, cancel) = if self.circle_confirms {
-                (Buttons::CIRCLE, Buttons::CROSS)
-            } else {
-                (Buttons::CROSS, Buttons::CIRCLE)
-            };
-            if pressed.has(confirm) {
-                inputs.push(Input::Confirm);
-            }
-            if pressed.has(cancel) {
-                inputs.push(Input::Cancel);
-            }
-            if pressed.has(Buttons::TRIANGLE) {
-                inputs.push(Input::Menu);
-            }
-            // Square hides the window and brings it back (research/controls.md), the PC's `H`.
-            if pressed.has(Buttons::SQUARE) {
-                inputs.push(Input::Hide);
-            }
-            if pressed.has(Buttons::START) {
-                inputs.push(Input::Auto);
-            }
-            if pressed.has(Buttons::SELECT) {
-                inputs.push(Input::Voice);
-            }
-            if pressed.has(Buttons::UP) {
-                inputs.push(Input::Back);
-            }
-            if pressed.has(Buttons::DOWN) {
-                inputs.push(Input::Forward);
-            }
-            if pressed.has(Buttons::LEFT) {
-                inputs.push(Input::Left);
-            }
-            if pressed.has(Buttons::RIGHT) {
-                inputs.push(Input::Right);
-            }
-            let dpad = Buttons::UP.0 | Buttons::DOWN.0 | Buttons::LEFT.0 | Buttons::RIGHT.0;
             let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let repeated = self
-                .repeat
-                .sample(now_ms, now.buttons.0 & dpad, pressed.0 & dpad)
-                .map(Buttons);
-            match repeated {
-                Some(Buttons::UP) => inputs.push(Input::Back),
-                Some(Buttons::DOWN) => inputs.push(Input::Forward),
-                Some(Buttons::LEFT) => inputs.push(Input::Left),
-                Some(Buttons::RIGHT) => inputs.push(Input::Right),
-                _ => {}
-            }
-            // R is the Vita's skip button (research/controls.md), standing in for the PC's Shift+Ctrl.
-            // L and R also turn a paged screen's page, and L opens the backlog at a page wait; each screen takes only
-            // the inputs it knows.
-            if pressed.has(Buttons::R) {
-                inputs.push(Input::Skip);
-                inputs.push(Input::PageNext);
-            }
-            if pressed.has(Buttons::L) {
-                inputs.push(Input::PagePrev);
-            }
-            self.fingers = if now.touch.is_some() {
-                self.fingers.max(now.fingers)
-            } else {
-                self.fingers
-            };
-            match (self.last.touch, now.touch) {
-                // A three-finger tap hides the window (research/controls.md).
-                (Some(_), None) if self.fingers >= 3 => {
-                    inputs.push(Input::Hide);
-                    inputs.push(Input::Hover { x: -1.0, y: -1.0 });
-                }
-                (None, Some([x, y])) => {
-                    inputs.push(Input::Hover { x, y });
-                    inputs.push(Input::Press { x, y });
-                }
-                (_, Some([x, y])) if self.last.touch != now.touch => {
-                    inputs.push(Input::Hover { x, y });
-                }
-                (Some([x, y]), None) => {
-                    inputs.push(Input::Tap { x, y });
-                    inputs.push(Input::Hover { x: -1.0, y: -1.0 });
-                }
-                _ => {}
-            }
-            if now.touch.is_none() {
-                self.fingers = 0;
-            }
+            inputs.extend(self.pad.inputs(
+                now_ms,
+                crate::pad::Sample {
+                    buttons: now.buttons.0,
+                    touch: now.touch,
+                    fingers: now.fingers,
+                },
+                reading,
+            ));
             self.last = now;
             inputs
         }
@@ -3357,7 +3273,7 @@ mod vita {
             let resting = shots.resting(&engine);
             sample_memory(&mut memory, frame, loader)?;
             try_save(&engine, &mut save_at)?;
-            let inputs = player.inputs(frame);
+            let inputs = player.inputs(frame, engine.reading());
             for input in type_text(inputs, &mut keyboard, &mut engine, &mut loader.renderer) {
                 engine.input(input, &mut writer)?;
             }
