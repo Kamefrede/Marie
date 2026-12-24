@@ -101,6 +101,21 @@ pub struct State {
     pub fp: u32,
 }
 
+impl State {
+    /// Where the script runs, then where each call it is in returns to, innermost first.
+    pub fn call_ips(&self) -> impl Iterator<Item = u32> + '_ {
+        call_ips(&self.stack, self.ip, self.fp)
+    }
+}
+
+fn call_ips(stack: &[u32], ip: u32, fp: u32) -> impl Iterator<Item = u32> + '_ {
+    let slot = move |address: u32| stack.get((address / 4) as usize).copied();
+    let returns = core::iter::successors(Some(fp), move |&fp| slot(fp).filter(|&outer| outer > fp))
+        .map_while(move |fp| slot(fp.checked_add(4)?))
+        .take_while(|&ip| ip != END);
+    core::iter::once(ip).chain(returns)
+}
+
 #[derive(Clone)]
 pub struct Vm<'a> {
     exec: &'a Exec,
@@ -182,6 +197,11 @@ impl<'a> Vm<'a> {
     #[must_use]
     pub const fn ip(&self) -> u32 {
         self.ip
+    }
+
+    /// [`State::call_ips`] of the running script.
+    pub fn call_ips(&self) -> impl Iterator<Item = u32> + '_ {
+        call_ips(&self.stack, self.ip, self.fp)
     }
 
     #[must_use]

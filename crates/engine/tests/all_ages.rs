@@ -261,3 +261,57 @@ fn auto_asks_no_jump_at_a_cut_read_the_other_way_only() {
         assert_eq!(engine.yes_no.is_some(), asks);
     }
 }
+
+/// A page waits inside a function the story calls, as the script's `_ms_page` does. Its read mark, and the label its
+/// slot is covered by, are the story's label and not the function's.
+#[test]
+fn a_page_that_waits_in_a_function_counts_under_the_storys_label() {
+    let mut exec = exec();
+    let mut code = Vec::new();
+    let native = |code: &mut Vec<u8>, args: &[u32]| {
+        for arg in args.iter().rev() {
+            code.push(0x0D);
+            code.extend(arg.to_le_bytes());
+        }
+        code.extend([0x04, 0, u8::try_from(args.len()).unwrap(), 0x0E]);
+    };
+    for message in ADULT {
+        native(&mut code, &[0, 224, 0, message]);
+        code.extend([0x2D, 1, 0, 0, 0, 0, 0x0E]);
+    }
+    code.push(0x05);
+    let helper = u32::try_from(code.len()).unwrap();
+    code.extend([0x31, 0, 0, 0, 0]);
+    native(&mut code, &[0, 221]);
+    code.extend([0x0D, 0, 0, 0, 0, 0x32]);
+    exec.code = code;
+    exec.functions.push(Function {
+        name: "_ms_page".into(),
+        id: 1,
+        offset: helper,
+    });
+    exec.labels[2] = Label {
+        name: "_ms_page".to_owned(),
+        offset: helper,
+    };
+
+    let mut store = saves::slot::Memory::default();
+    let mut engine = boot(&exec, &mut store, true, false);
+    engine.input(Input::Confirm, &mut Ignore).unwrap();
+    steps(&mut engine, 3);
+    engine.store_system(&mut store).unwrap();
+    let saves::system::Found::Read(system) = saves::system::load(&mut store).unwrap() else {
+        panic!("no system file");
+    };
+    let marked: Vec<&str> = system.read.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(marked, [LABEL]);
+
+    let slot = saves::slot::Slot {
+        kind: saves::slot::Kind::Save,
+        number: 1,
+    };
+    store.frame = Some(saves::slot::Thumbnail(vec![0; 213 * 160 * 4]));
+    engine.save_slot(&mut store, slot, String::new()).unwrap();
+    let (head, _) = saves::slot::load(&store, slot).unwrap();
+    assert_eq!(exec.labels[head.label as usize].name, LABEL);
+}

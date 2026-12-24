@@ -206,7 +206,8 @@ impl Engine<'_> {
         for _ in 0..runs {
             let passes = match at {
                 Some(Wait::Key) => {
-                    self.skips_high() && self.passes_message(page, self.label_at(vm.ip()))
+                    self.skips_high()
+                        && self.passes_message(page, self.label_at(self.story_ip(vm.call_ips())))
                 }
                 Some(
                     Wait::Time(_)

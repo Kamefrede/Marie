@@ -2534,7 +2534,10 @@ impl<'a> Engine<'a> {
     /// moves the label.
     fn choice_place(&self) -> Option<(String, u32)> {
         let label = self.label()?;
-        Some((label.name.clone(), self.vm.ip() - label.offset))
+        Some((
+            label.name.clone(),
+            self.story_ip(self.vm.call_ips()) - label.offset,
+        ))
     }
 
     /// The open choice's enabled options as the screen draws them, those picked before marked under Config's
@@ -5494,7 +5497,26 @@ impl<'a> Engine<'a> {
 
     /// The label the script runs in, as a slot's head names it.
     fn label(&self) -> Option<&format::exec::Label> {
-        self.label_at(self.vm.ip())
+        self.label_at(self.story_ip(self.vm.call_ips()))
+    }
+
+    /// Where the story stands, given `ips`, where its script runs and each caller, innermost first. A page waits inside
+    /// a function the story calls (`_ms_page`), whose own name must not stand for the story's label.
+    fn story_ip(&self, ips: impl Iterator<Item = u32>) -> u32 {
+        let mut innermost = None;
+        for ip in ips {
+            innermost.get_or_insert(ip);
+            let named = self
+                .exec
+                .labels
+                .iter()
+                .filter(|label| label.offset <= ip && !label.name.starts_with('$'));
+            let nearest = named.max_by_key(|label| label.offset);
+            if nearest.is_some_and(|label| self.exec.function(&label.name).is_none()) {
+                return ip;
+            }
+        }
+        innermost.unwrap_or(0)
     }
 
     fn label_at(&self, ip: u32) -> Option<&format::exec::Label> {

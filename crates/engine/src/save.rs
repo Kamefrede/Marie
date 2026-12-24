@@ -393,12 +393,13 @@ impl Engine<'_> {
         comment: String,
         save: &Save,
     ) -> Result<(), String> {
+        let ip = self.story_ip(save.vm.call_ips());
         let label = self
             .exec
             .labels
             .iter()
             .enumerate()
-            .filter(|(_, label)| label.offset <= save.vm.ip)
+            .filter(|(_, label)| label.offset <= ip)
             .max_by_key(|(_, label)| label.offset)
             .map_or(0, |(index, _)| u32::try_from(index).unwrap_or(u32::MAX));
         let head = Head {
