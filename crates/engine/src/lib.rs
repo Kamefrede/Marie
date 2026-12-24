@@ -4777,9 +4777,7 @@ impl<'a> Engine<'a> {
             return false;
         }
         self.reader_wait = ReaderWait::None;
-        if !self.cut_by_screen() {
-            self.mark_read();
-        }
+        self.mark_read();
         true
     }
 
