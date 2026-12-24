@@ -3,8 +3,12 @@
 //! Started with no option, as by a double-click, it finds the game in Steam, asks for what it cannot find in windows,
 //! and waits for Enter before its own window closes. With options it opens no window. The work is `install`'s.
 
+mod art;
 mod card;
+mod embedded;
 mod steam;
+mod unpacked;
+mod vpk;
 
 use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -14,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use install::movie::Encoder;
 use install::{Progress, Step};
+use res::{Storage, Vfs};
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
+use unpacked::Unpacked;
 
 const TITLE: &str = "Marie converter";
 
@@ -27,10 +33,23 @@ Options, for running it without windows:
   --steam <folder>  The game's folder, the one with data1.dat. Without it, Steam's libraries are searched.
   --patch <file>    data4.dat of the free English 18+ patch. Without it, the one in the game's folder is used.
   --out <folder>    Where to write. The memory card's own drive works too. Needed with the other options.
+  --licences        Shows the licences of this program and of what it carries.
   --help            Shows this text.";
 
 /// The game's own folder on the memory card, under `ux0:` as under the folder the player picks.
 const ON_CARD: &str = "data/marie/dies-irae";
+
+/// What the player installs, written beside [`ON_CARD`]'s `data`.
+const VPK: &str = "Dies irae.vpk";
+
+/// The `LiveArea`'s layout: the background, and the gate with its picture.
+const LIVE_AREA: (&str, &[u8]) = (
+    "sce_sys/livearea/contents/template.xml",
+    include_bytes!("template.xml"),
+);
+
+const NO_VPK: &str = "This is a developer's build of the converter: it holds no VPK, so it wrote none. \
+     tools/vita-package.sh --release makes one.";
 
 const NO_WINDOWS: &str = "The converter cannot open a window to ask for folders here. On Linux that needs a desktop \
      and the program zenity. Or start it with options: --help lists them.";
@@ -50,6 +69,8 @@ fn main() -> ExitCode {
     let asks = args.is_empty();
     let result = if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         Ok(HELP.to_owned())
+    } else if args.iter().any(|arg| arg == "--licences") {
+        Ok(licences())
     } else {
         run(&args)
     };
@@ -66,6 +87,15 @@ fn main() -> ExitCode {
         wait_to_close(&message);
     }
     code
+}
+
+fn licences() -> String {
+    embedded::NOTICES.map_or_else(
+        || "Marie is under the GNU General Public License, version 3. This is a developer's build: only a release's \
+            carries the licences of its parts."
+            .to_owned(),
+        |notices| String::from_utf8_lossy(notices).into_owned(),
+    )
 }
 
 /// Keeps the last message in sight: a double-clicked program's window closes as it ends, and on Linux it may have had
@@ -93,7 +123,14 @@ struct Choices {
 /// Runs the converter and returns what to tell the player at the end.
 fn run(args: &[String]) -> Result<String, String> {
     let options = Options::parse(args)?;
-    let encoder = encoder();
+    let unpacked = own_encoder()?;
+    let found;
+    let encoder = if let Some(unpacked) = &unpacked {
+        &unpacked.encoder
+    } else {
+        found = found_encoder();
+        &found
+    };
     if !encoder.works() {
         return Err(NO_FFMPEG.to_owned());
     }
@@ -105,7 +142,7 @@ fn run(args: &[String]) -> Result<String, String> {
     let Some(choices) = choices else {
         return Ok("Nothing was chosen, so nothing was written.".to_owned());
     };
-    convert(&choices, &options.pictures, &encoder)
+    convert(&choices, &options.pictures, encoder)
 }
 
 #[derive(Default)]
@@ -268,8 +305,18 @@ fn on_path(program: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The `FFmpeg` programs this one carries, unpacked; `None` when it carries none or they do not start here, as where
+/// the temporary folder may hold no programs.
+fn own_encoder() -> Result<Option<Unpacked>, String> {
+    let (Some(ffmpeg), Some(ffprobe)) = (embedded::FFMPEG, embedded::FFPROBE) else {
+        return Ok(None);
+    };
+    let unpacked = Unpacked::new(&std::env::temp_dir(), ffmpeg, ffprobe)?;
+    Ok(Some(unpacked).filter(|unpacked| unpacked.encoder.works()))
+}
+
 /// `FFmpeg`'s programs beside this one, else those on `PATH`.
-fn encoder() -> Encoder {
+fn found_encoder() -> Encoder {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|own| own.parent().map(Path::to_owned));
@@ -303,21 +350,58 @@ fn convert(choices: &Choices, pictures: &[String], encoder: &Encoder) -> Result<
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .show(step, progress);
     })?;
-    Ok(if choices.is_card {
-        "\nDone. The game is on the memory card.\n\nWhat to do next:\n1. Close the USB connection in VitaShell.\n\
-             2. Install MARIE0001.vpk with VitaShell, if you have not yet.\n3. Start Marie from the home screen."
-            .to_owned()
+    let vpk = embedded::VPK
+        .map(|own| write_vpk(own, &install.vfs, &choices.out))
+        .transpose()?;
+    Ok(done(choices, vpk.as_deref(), written.card_bytes))
+}
+
+/// Writes the game's VPK into `out` and returns its path.
+fn write_vpk(own: &[u8], vfs: &Vfs<impl Storage>, out: &Path) -> Result<PathBuf, String> {
+    let mut files = art::pictures(vfs)?;
+    files.push((LIVE_AREA.0, LIVE_AREA.1.to_vec()));
+    let path = out.join(VPK);
+    std::fs::write(&path, vpk::with_files(own, &files)?)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(path)
+}
+
+/// What to tell the player at the end.
+fn done(choices: &Choices, vpk: Option<&Path>, card_bytes: u64) -> String {
+    let mut steps = Vec::new();
+    let head = if choices.is_card {
+        steps.push("Close the USB connection in VitaShell.".to_owned());
+        "The game is on the memory card.".to_owned()
     } else {
-        format!(
-            "\nDone. The converted game takes {}.\n\nWhat to do next:\n1. Connect the Vita with VitaShell, by USB or \
-             FTP. Its memory card needs {} free.\n2. Copy the folder {} to the top of the memory card (ux0:). If it \
-             asks, let it join the folder already there.\n3. Install MARIE0001.vpk with VitaShell, if you have not \
-             yet.\n4. Start Marie from the home screen.",
-            gigabytes(written.card_bytes),
-            gigabytes(written.card_bytes),
+        let size = gigabytes(card_bytes);
+        steps.push(format!(
+            "Connect the Vita with VitaShell, by USB or FTP. Its memory card needs {size} free."
+        ));
+        steps.push(format!(
+            "Copy the folder {} to the top of the memory card (ux0:). If it asks, let it join the folder already there.",
             choices.out.join("data").display()
-        )
-    })
+        ));
+        if let Some(vpk) = vpk {
+            steps.push(format!(
+                "Copy {} to the top of the memory card too.",
+                vpk.display()
+            ));
+        }
+        format!("The converted game takes {size}.")
+    };
+    if vpk.is_some() {
+        steps.push(format!(
+            "On the Vita, open ux0: in VitaShell and choose {VPK} to install it. You can delete that file afterwards."
+        ));
+        steps.push("Start Dies irae from the home screen.".to_owned());
+    } else {
+        steps.push(NO_VPK.to_owned());
+    }
+    let steps: Vec<String> = (1..)
+        .zip(steps)
+        .map(|(number, step)| format!("{number}. {step}"))
+        .collect();
+    format!("\nDone. {head}\n\nWhat to do next:\n{}", steps.join("\n"))
 }
 
 /// Rounded up to a tenth, so what the player frees is enough.
@@ -396,6 +480,28 @@ mod tests {
             "Part 2 of 4, pictures: 9 of 10, under a minute left"
         );
         assert_eq!(at(10, Some(0)), "Part 2 of 4, pictures: 10 of 10");
+    }
+
+    #[test]
+    fn the_last_message_names_the_vpk_only_when_there_is_one() {
+        let choices = |is_card| super::Choices {
+            steam: "steam".into(),
+            patch: "patch".into(),
+            out: "out".into(),
+            is_card,
+        };
+        let vpk = std::path::Path::new("out").join(super::VPK);
+        let folder = super::done(&choices(false), Some(&vpk), 1);
+        assert!(
+            folder.contains(&format!("3. Copy {}", vpk.display())),
+            "{folder}"
+        );
+        assert!(folder.contains("5. Start Dies irae"), "{folder}");
+        let card = super::done(&choices(true), Some(&vpk), 1);
+        assert!(card.contains("2. On the Vita, open ux0:"), "{card}");
+        let none = super::done(&choices(false), None, 1);
+        assert!(none.ends_with(super::NO_VPK), "{none}");
+        assert!(!none.contains(super::VPK), "{none}");
     }
 
     #[test]

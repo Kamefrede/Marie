@@ -31,6 +31,10 @@ debug = false
 [profile.dev.package.codec]
 opt-level = 2
 
+# The same for the converter's palettes: 1.2 million texels, each against 256 colours.
+[profile.dev.package.converter]
+opt-level = 2
+
 [profile.release]
 panic = "abort"
 

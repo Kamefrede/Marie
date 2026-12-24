@@ -274,8 +274,13 @@ dependencies = [
 name = "converter"
 version = "0.1.0"
 dependencies = [
+ "codec",
+ "crc32fast",
+ "flate2",
  "format",
  "install",
+ "png",
+ "res",
  "rfd",
 ]
 
