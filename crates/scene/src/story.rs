@@ -568,16 +568,30 @@ impl Fonts {
 
     /// The upright letters, figures and marks of plain English at the text's size, at each place across a pixel.
     pub(crate) fn stock(&mut self) -> Vec<Key> {
-        let marks = "QZXJ#$%&*+/<=>@[]^_`{|}~\\0123456789()KVUqzjxNLRFDGPOCEYBMSHAWIT:;!?\"-\u{2014}\u{2018}\u{2026}\u{201d}\u{201c}\u{2019}'kvbpgywcfmuldhrsinoat,.e ";
-        let page = Page::line(marks);
-        let metrics = self.pens(&page.letters, PPEM).0;
+        let characters = "QZXJ#$%&*+/<=>@[]^_`{|}~\\0123456789()KVUqzjxNLRFDGPOCEYBMSHAWIT:;!?\"-\u{2014}\u{2018}\u{2026}\u{201d}\u{201c}\u{2019}'kvbpgywcfmuldhrsinoat,.e ";
+        self.each_place(characters, PPEM, false)
+    }
+
+    /// The small letters in italics and at the readings' size, which the pages past [`Self::stock`] take most of. No more:
+    /// both whole alphabets fill the sheet, and a sheet started over bakes a page's 100 glyphs in one frame.
+    pub(crate) fn spare(&mut self) -> Vec<Key> {
+        let characters = "etaoinshrdlcumwfgypbvk,.'x ";
+        let mut keys = self.each_place(characters, PPEM, true);
+        keys.extend(self.each_place(characters, Style::new(None).reading(), false));
+        keys
+    }
+
+    fn each_place(&mut self, characters: &str, ppem: u32, italic: bool) -> Vec<Key> {
+        let mut letters = Page::line(characters).letters;
+        letters.iter_mut().for_each(|letter| letter.italic = italic);
+        let metrics = self.pens(&letters, ppem).0;
         metrics
             .iter()
             .flat_map(|one| {
                 (0..PLACES).map(|quarter| Key {
                     source: one.source,
                     index: one.index,
-                    ppem: PPEM,
+                    ppem,
                     quarter,
                 })
             })
@@ -643,6 +657,29 @@ impl Fonts {
     /// Splits `page` into the screens it takes at `style` in `column`.
     pub fn split(&mut self, page: &Page, column: Column, style: Style) -> Vec<Screen> {
         let (_, pens) = self.pens(&page.letters, style.ppem);
+        Self::screens(page, column, style, &pens)
+    }
+
+    /// Splits `page` as [`Self::split`] and places each screen as [`Self::place`], its letters measured once for all.
+    pub fn lay(
+        &mut self,
+        page: &Page,
+        column: Column,
+        style: Style,
+        align: Align,
+    ) -> Vec<(Range<usize>, Vec<Placed>)> {
+        let measured = self.pens(&page.letters, style.ppem);
+        Self::screens(page, column, style, &measured.1)
+            .into_iter()
+            .map(|Screen { letters, .. }| {
+                let placed =
+                    self.place_measured(page, letters.clone(), column, style, align, &measured);
+                (letters, placed)
+            })
+            .collect()
+    }
+
+    fn screens(page: &Page, column: Column, style: Style, pens: &[f32]) -> Vec<Screen> {
         let fit = usize::try_from(column.height / style.pitch.cast_signed())
             .unwrap_or(0)
             .max(1);
@@ -675,7 +712,20 @@ impl Fonts {
         style: Style,
         align: Align,
     ) -> Vec<Placed> {
-        let (metrics, pens) = self.pens(&page.letters, style.ppem);
+        let measured = self.pens(&page.letters, style.ppem);
+        self.place_measured(page, letters, column, style, align, &measured)
+    }
+
+    /// [`Self::place`] with the whole page's letters measured.
+    fn place_measured(
+        &mut self,
+        page: &Page,
+        letters: Range<usize>,
+        column: Column,
+        style: Style,
+        align: Align,
+        (metrics, pens): &(Vec<Metrics>, Vec<f32>),
+    ) -> Vec<Placed> {
         let lines = Self::lines(page, letters.clone(), &pens[letters.start..], column.width);
         let pitch = style.pitch.cast_signed();
         let count = i32::try_from(lines.len()).unwrap_or(i32::MAX);

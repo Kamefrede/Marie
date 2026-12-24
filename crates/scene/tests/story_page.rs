@@ -264,16 +264,41 @@ fn a_turned_page_leaves_the_pages_after_it_laid_out() {
     for _ in 0..60 {
         prepare(&mut text.0, &pages);
     }
-    let (work, bakes) = (text.0.work(), text.0.bakes);
+    let work = text.0.work();
 
     text.0.show(&exec, &pages[1], 0..usize::MAX).unwrap();
     for _ in 0..60 {
         prepare(&mut text.0, &pages[1..]);
     }
 
-    assert_eq!((text.0.work(), text.0.bakes), (work, bakes));
+    assert_eq!(text.0.work(), work);
     let glyphs = "Threefour.".len() + NAME.len();
     assert_eq!(draw(&mut text, Text::Page, WHOLE).len(), 2 * glyphs);
+    assert_eq!(text.0.bakes.late, 0);
+}
+
+/// A skip turns pages faster than the frames ahead of them bake, so idle frames bake the italics' letters beforehand.
+#[test]
+fn a_page_of_italics_skipped_to_after_idle_frames_bakes_nothing() {
+    let exec = exec(&["\u{7}\u{f}slanted words"]);
+    let mut text = story();
+    for _ in 0..150 {
+        text.0
+            .prepare(
+                &exec,
+                &[],
+                std::iter::empty(),
+                BAKES_AHEAD,
+                &mut Writes::default(),
+            )
+            .unwrap();
+    }
+
+    text.0.show(&exec, &shown(None), 0..usize::MAX).unwrap();
+    assert_eq!(
+        draw(&mut text, Text::Page, WHOLE).len(),
+        2 * "slantedwords".len()
+    );
     assert_eq!(text.0.bakes.late, 0);
 }
 

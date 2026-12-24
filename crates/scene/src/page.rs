@@ -309,6 +309,9 @@ pub struct Story {
     log: Vec<Entry>,
     /// The backlog's glyphs still to bake.
     queue: Vec<Key>,
+    /// Glyphs no page asked for yet and many will, the next one last: baked on frames with nothing else to bake, so a
+    /// skip, which turns pages faster than the frames ahead of them bake, finds them.
+    spare: Vec<Key>,
     /// The letters' fill, red, green and blue 0 to 1.
     pub colour: [f32; 3],
     /// Whether the letters have their shadow: Config's `OpenFace`.
@@ -334,6 +337,8 @@ impl Story {
         for key in fonts.stock() {
             sheet.bake(&mut fonts, key, renderer)?;
         }
+        let mut spare = fonts.spare();
+        spare.reverse();
         Ok(Self {
             fonts,
             sheet,
@@ -344,6 +349,7 @@ impl Story {
             name: Vec::new(),
             laid: Vec::new(),
             queue: Vec::new(),
+            spare,
             log: Vec::new(),
             colour: [1.0; 3],
             open_face: true,
@@ -457,6 +463,7 @@ impl Story {
             for &key in needed {
                 self.sheet.bake(&mut self.fonts, key, renderer)?;
             }
+            late += needed.len();
             break;
         }
         self.bakes.late += late;
@@ -526,9 +533,15 @@ impl Story {
                 self.queue = self.unbaked(keys);
             }
         }
-        let mut queue = core::mem::take(&mut self.queue);
-        self.bake_ahead(&mut queue, budget, renderer)?;
-        self.queue = queue;
+        if !self.queue.is_empty() {
+            let mut queue = core::mem::take(&mut self.queue);
+            self.bake_ahead(&mut queue, budget, renderer)?;
+            self.queue = queue;
+            return Ok(());
+        }
+        let mut spare = core::mem::take(&mut self.spare);
+        self.bake_ahead(&mut spare, budget, renderer)?;
+        self.spare = spare;
         Ok(())
     }
 
@@ -563,21 +576,9 @@ impl Story {
     fn lay(&mut self, exec: &Exec, shown: &Shown) -> Result<Laid, String> {
         let page = Page::new(&shown.items(exec)?);
         let name = plate(&mut self.fonts, shown.name.as_deref());
-        let screens: Vec<_> = self
+        let screens = self
             .fonts
-            .split(&page, shown.column, shown.style)
-            .into_iter()
-            .map(|screen| {
-                let placed = self.fonts.place(
-                    &page,
-                    screen.letters.clone(),
-                    shown.column,
-                    shown.style,
-                    shown.align,
-                );
-                (screen.letters, placed)
-            })
-            .collect();
+            .lay(&page, shown.column, shown.style, shown.align);
         let placed = screens.iter().flat_map(|(_, placed)| placed);
         let keys = name.iter().chain(placed).map(|one| one.key).collect();
         let mut queue = self.unbaked(keys);
