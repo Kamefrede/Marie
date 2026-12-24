@@ -7074,8 +7074,14 @@ impl<'a> Engine<'a> {
         match (block, shade) {
             (true, _) => {}
             (false, true) => {
-                self.scene
-                    .begin_shade(captured, start, duration, OVERLAP_SLOT, SHADE_SLOT);
+                self.scene.begin_shade(
+                    captured,
+                    start,
+                    duration,
+                    OVERLAP_SLOT,
+                    SHADE_SLOT,
+                    self.aspect,
+                );
             }
             (false, false) => {
                 self.scene

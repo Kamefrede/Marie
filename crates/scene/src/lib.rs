@@ -514,6 +514,8 @@ pub struct Overlap {
     /// `shade`: the capture blurs once each 60 Hz step from `captured`, ping-ponging between `slot` and this slot, and
     /// shows evenly faded, unmasked (research/scoreboard row 85).
     pub blur: Option<CaptureSlot>,
+    /// The stage a `shade` covers. The capture holds the stage's bars too, so the blur runs over them.
+    pub stage: Aspect,
     /// A screen's sweep: the page and its message window go with the pictures both ways, the old as the last frame
     /// showed them, this window included. `None` for a story change, which sweeps the pictures under the page.
     pub window: Option<Vec<Layer>>,
@@ -576,6 +578,7 @@ impl Scene {
             },
             old: core::mem::take(&mut self.layers),
             blur: None,
+            stage: Aspect::Wide,
             window: None,
         });
     }
@@ -597,7 +600,7 @@ impl Scene {
         }
     }
 
-    /// Schedules a `shade`: an even overlap whose capture blurs each 60 Hz step, between `slot` and `blur`.
+    /// Schedules a `shade` of the `stage`: an even overlap whose capture blurs each 60 Hz step, between `slot` and `blur`.
     pub fn begin_shade(
         &mut self,
         captured: Micros,
@@ -605,10 +608,12 @@ impl Scene {
         duration: Micros,
         slot: CaptureSlot,
         blur: CaptureSlot,
+        stage: Aspect,
     ) {
         self.begin_overlap(captured, start, duration, slot, None);
         if let Some(overlap) = &mut self.overlap {
             overlap.blur = Some(blur);
+            overlap.stage = stage;
         }
     }
 
@@ -837,6 +842,10 @@ impl Scene {
                 pc_alpha(1.0 - progress),
             )),
         }
+        let edges: Vec<Layer> = bars(overlap.stage).collect();
+        display
+            .quads
+            .extend(layer_quads(&edges, self.white, time, window_drawn));
         let shown = passes.len();
         if overlap.window.is_none() {
             for mark in marks

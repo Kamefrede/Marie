@@ -74,7 +74,14 @@ pub fn scene<R: Renderer>(renderer: &mut R) -> Result<Scene, R::Error> {
         overlap: None,
         effect: None,
     };
-    scene.begin_shade(0, 0, DURATION, CaptureSlot(0), CaptureSlot(2));
+    scene.begin_shade(
+        0,
+        0,
+        DURATION,
+        CaptureSlot(0),
+        CaptureSlot(2),
+        format::tf::Aspect::Wide,
+    );
     scene.layers = vec![picture(new)];
     Ok(scene)
 }

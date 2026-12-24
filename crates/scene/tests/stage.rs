@@ -61,6 +61,27 @@ fn the_whole_page_shows_between_two_bars_in_4_3_and_16_9_is_untouched() {
     }
 }
 
+/// The blur mixes the captured bars and the stage, so the bars go over it again, last.
+#[test]
+fn a_shade_leaves_the_bars_beside_the_4_3_stage_black() {
+    let last_quads = |stage| {
+        let mut scene = Scene::new(TextureId(0));
+        scene.begin_shade(0, 0, 1000 * MS, CaptureSlot(0), CaptureSlot(2), stage);
+        let mut list = scene.frame(500 * MS);
+        list.passes.pop().unwrap().quads
+    };
+    let wide = last_quads(Aspect::Wide);
+    let shown = last_quads(Aspect::Standard);
+    let (stage, bars) = shown.split_at(wide.len());
+    assert_eq!(stage, wide);
+    let spans: Vec<_> = bars
+        .iter()
+        .map(|quad| [quad.corners[0][0], quad.corners[3][0]])
+        .collect();
+    assert_eq!(spans, [[0.0, 120.0], [840.0, 960.0]]);
+    assert!(bars.iter().all(|quad| quad.colour == [0.0, 0.0, 0.0, 1.0]));
+}
+
 /// The mask's own left and right edges fall on the stage's, 120 px inside the display's.
 #[test]
 fn a_mask_covers_the_4_3_stage_as_it_covers_the_16_9_one() {

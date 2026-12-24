@@ -1,5 +1,6 @@
 //! A `<cg wipe='shade'>` over 1 s: the old screen captured, blurred once each 60 Hz step, faded linearly over the new.
 
+use format::tf::Aspect;
 use gfx::{Blend, CaptureSlot, Program, Source, Target, TextureId};
 use scene::{Content, Layer, Scene, Tween};
 
@@ -27,7 +28,7 @@ fn shade() -> Scene {
         overlap: None,
         effect: None,
     };
-    scene.begin_shade(FRAME, FRAME, 30 * FRAME, SLOT, BLUR);
+    scene.begin_shade(FRAME, FRAME, 30 * FRAME, SLOT, BLUR, Aspect::Wide);
     scene.layers.push(fill([0, 0, 255, 255]));
     scene
 }
