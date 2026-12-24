@@ -1409,6 +1409,57 @@ mod vita {
             Ok((bytes, layer_slot(content, scale, offset)))
         }
 
+        /// A picture's tiles as a layer, each texture sampled at its pack's levels.
+        fn make_picture(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
+            let Decoded::Picture {
+                mut memory,
+                layouts,
+                grid,
+                cols,
+                picture,
+                scale,
+                offset,
+                standard,
+                source: _,
+            } = decoded
+            else {
+                return Err("only a picture has tiles".to_owned());
+            };
+            let bytes = memory.bytes().len();
+            let textures = self
+                .renderer
+                .upload_in(memory, &layouts)
+                .map_err(|error| error.to_string())?;
+            for &texture in &textures {
+                self.renderer
+                    .sample_levels(texture, PackTile::LEVELS)
+                    .map_err(|error| error.to_string())?;
+            }
+            let mut tiles = Vec::new();
+            for (cell, &slot) in (0..).zip(&grid) {
+                if slot == EMPTY {
+                    continue;
+                }
+                let slot = usize::from(slot);
+                let (_, width, height, _) = layouts[slot];
+                let at = [cell % cols, cell / cols].map(|at| at * codec::tiles::CONTENT);
+                tiles.push(Tile {
+                    texture: textures[slot],
+                    x: at[0],
+                    y: at[1],
+                    width,
+                    height,
+                    shown: [0, 1].map(|axis| (picture[axis] - at[axis]).min(codec::tiles::CONTENT)),
+                    border: codec::tiles::BORDER,
+                });
+            }
+            let layer = Layer {
+                standard,
+                ..whole_layer(Content::Picture(tiles), scale, offset)
+            };
+            Ok((bytes, Slot::Layer(layer)))
+        }
+
         /// The textures of `decoded` as a slot, with the bytes of texture memory they take.
         fn make(&mut self, decoded: Decoded) -> Result<(usize, Slot), String> {
             match decoded {
@@ -1468,52 +1519,7 @@ mod vita {
                         layer_slot(Content::Picture(vec![tile]), scale, offset),
                     ))
                 }
-                Decoded::Picture {
-                    mut memory,
-                    layouts,
-                    grid,
-                    cols,
-                    picture,
-                    scale,
-                    offset,
-                    standard,
-                    source: _,
-                } => {
-                    let bytes = memory.bytes().len();
-                    let textures = self
-                        .renderer
-                        .upload_in(memory, &layouts)
-                        .map_err(|error| error.to_string())?;
-                    for &texture in &textures {
-                        self.renderer
-                            .sample_levels(texture, PackTile::LEVELS)
-                            .map_err(|error| error.to_string())?;
-                    }
-                    let mut tiles = Vec::new();
-                    for (cell, &slot) in (0..).zip(&grid) {
-                        if slot == EMPTY {
-                            continue;
-                        }
-                        let slot = usize::from(slot);
-                        let (_, width, height, _) = layouts[slot];
-                        let at = [cell % cols, cell / cols].map(|at| at * codec::tiles::CONTENT);
-                        tiles.push(Tile {
-                            texture: textures[slot],
-                            x: at[0],
-                            y: at[1],
-                            width,
-                            height,
-                            shown: [0, 1]
-                                .map(|axis| (picture[axis] - at[axis]).min(codec::tiles::CONTENT)),
-                            border: codec::tiles::BORDER,
-                        });
-                    }
-                    let layer = Layer {
-                        standard,
-                        ..whole_layer(Content::Picture(tiles), scale, offset)
-                    };
-                    Ok((bytes, Slot::Layer(layer)))
-                }
+                picture @ Decoded::Picture { .. } => self.make_picture(picture),
             }
         }
     }

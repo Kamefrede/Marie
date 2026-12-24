@@ -1407,7 +1407,7 @@ mod tests {
 
         let tap = centre(947.0, 221.0, 238.0, 55.0);
         let tapped = screen.input(3, tap, &system);
-        assert_eq!(tapped, (Some(SystemSe::Check), Some(standard.clone())));
+        assert_eq!(tapped, (Some(SystemSe::Check), Some(standard)));
         config::set(&mut system, "AspectRatio", "4:3".to_owned());
         assert!(screen.checked(&system, "aspect_4_3_opt"));
     }

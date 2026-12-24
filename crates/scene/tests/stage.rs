@@ -86,7 +86,10 @@ fn a_picture_takes_its_4_3_line_under_the_place_it_has() {
     let turned = |(scale, offset): ([f32; 2], [f32; 2])| Layer {
         scale: scale.map(|scale| 2.0 * scale),
         turn: std::f32::consts::FRAC_PI_2,
-        offset: [2.0f32.mul_add(-offset[1], 100.0), 2.0f32.mul_add(offset[0], 50.0)],
+        offset: [
+            2.0f32.mul_add(-offset[1], 100.0),
+            2.0f32.mul_add(offset[0], 50.0),
+        ],
         ..page()
     };
     let wide = ([1.2; 2], [30.0, -40.0]);
