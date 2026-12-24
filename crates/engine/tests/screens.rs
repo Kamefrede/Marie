@@ -281,20 +281,43 @@ fn skip_passes_the_screens_of_a_read_page() {
         engine.set_config("SkipSpeedHigh", high.to_owned());
         whole(&mut engine);
         assert_eq!(engine.page, [0]);
-        let colour = engine.text_colour();
         let cut = screen(&engine).1;
         engine.skip.on = true;
-        let mut seen_second = false;
         for _ in 0..10 {
             steps(&mut engine, 1);
-            if engine.page == [0] && screen(&engine).0 == cut {
-                seen_second = true;
-                assert_eq!(engine.text_colour(), colour, "one page, one read colour");
-            }
+            assert!(
+                engine.page == [1] || screen(&engine).1 == cut,
+                "its second screen shows"
+            );
         }
         assert_eq!(engine.page, [1], "SkipSpeedHigh {high}");
         assert!(!engine.skip.on, "the unread page stops it");
-        assert_eq!(seen_second, high == "FALSE", "high shows no passed screen");
+    }
+}
+
+/// A frame that ends a skip on a page of two screens shows its last.
+#[test]
+fn a_page_of_two_screens_costs_a_skip_what_a_short_one_does() {
+    const PAGES: usize = 40;
+    let passed = |text: &str, high: &str| {
+        let exec = exec(&vec![text.to_owned(); PAGES]);
+        let mut engine = boot(&exec);
+        engine.set_config("SkipMode", "all".to_owned());
+        engine.set_config("SkipSpeedHigh", high.to_owned());
+        engine.skip.on = true;
+        let mut pages = Vec::new();
+        for _ in 0..PAGES {
+            steps(&mut engine, 1);
+            if engine.page != [0] && engine.screen().is_some() {
+                assert_eq!(engine.reveal().progress.to_bits(), 1.0_f32.to_bits());
+                assert_eq!(screen(&engine).1, text.chars().count(), "its last screen");
+            }
+            pages.push(engine.page.clone());
+        }
+        pages
+    };
+    for high in ["FALSE", "TRUE"] {
+        assert_eq!(passed(&SENTENCE.repeat(12), high), passed("Short.", high));
     }
 }
 
