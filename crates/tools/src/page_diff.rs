@@ -706,21 +706,22 @@ fn reordered(pc: &Page, ours: &Page) -> bool {
     })
 }
 
-/// Ours' pages by key and visit (0 the first), and how many pages lie past ours' run. The run ends at the first page
-/// that shows the PC's last one: a hub label that ours goes on to visit again (pages-last l-053: `r_3_3_f`'s choices
-/// came back to its page twice after the PC stopped) is past it. A key shown within the run more often than the PC
+/// Ours' pages by key and visit (0 the first), and how many pages lie past ours' run. The run ends at the PC's last
+/// page, at the visit the PC ended on: a hub label that ours goes on to visit again (pages-last l-053: `r_3_3_f`'s
+/// choices came back to its page twice after the PC stopped) is past it, and one the PC ended on at its fourth visit
+/// (l-057) is not past it before the fourth. A key shown within the run more often than the PC
 /// shows it is a finding; a hub the PC also comes back to pairs visit by visit (main-40: l-108's `r_3_3_f`).
 fn visits<'a>(
     ours: &'a [Page],
     pc: &[Page],
-    last: Option<&Key>,
     findings: &mut Vec<Finding>,
 ) -> (BTreeMap<Visit, &'a Page>, usize) {
-    let run_end = ours
-        .iter()
-        .position(|page| page.key.as_ref() == last)
-        .map_or(ours.len(), |end| end + 1);
     let theirs = numbered(pc);
+    let last = theirs.last().map(|(visit, _)| visit);
+    let run_end = numbered(ours)
+        .iter()
+        .position(|(visit, _)| Some(visit) == last)
+        .map_or(ours.len(), |end| end + 1);
     let mut mine = BTreeMap::new();
     for (visit, page) in numbered(&ours[..run_end]) {
         if visit.1 > 0 && !theirs.iter().any(|(pc_visit, _)| *pc_visit == visit) {
@@ -790,12 +791,15 @@ fn split_clock(
 
 fn report(pc: &[Page], ours: &[Page], frames: &[Frame], svgs: &[Svg]) -> String {
     let mut findings = Vec::new();
-    let keyed = pc.iter().chain(ours).all(|page| page.key.is_some());
+    // A page before the label's first message has no key (l-001's first). It pairs as its own key, and the rest keep theirs.
+    let keyed = [pc, ours]
+        .iter()
+        .all(|pages| pages.iter().any(|page| page.key.is_some()));
     let mut paired = 0;
     let mut beyond = 0;
     if keyed {
         let last = pc.last().and_then(|page| page.key.clone());
-        let (mine, past) = visits(ours, pc, last.as_ref(), &mut findings);
+        let (mine, past) = visits(ours, pc, &mut findings);
         beyond += past;
         let theirs: BTreeSet<_> = pc.iter().map(|page| page.key.clone()).collect();
         let reached: BTreeSet<String> = pc.iter().map(Page::label).collect();
@@ -1002,6 +1006,24 @@ mod tests {
         assert!(found.contains("paired 2 by label, message and segment"));
         assert!(found.contains("our pages past the PC's run: 4"));
         assert!(!found.contains("key repeated in ours"));
+        assert!(found.contains("pages with a finding: 0"));
+    }
+
+    #[test]
+    fn a_run_ends_at_the_visit_the_pc_ended_on_and_a_page_before_the_first_message_keeps_the_keys()
+    {
+        let page = |message: u32| {
+            PAGE.replace(
+                "\"page\":1,",
+                &format!("\"page\":1,\"label\":\"f\",\"message\":{message},\"segment\":0,"),
+            )
+        };
+        let (hub, branch, after) = (page(10), page(11), page(12));
+        let pc = parse(&format!("{PAGE}\n{hub}\n{branch}\n{hub}\n"));
+        let ours = parse(&format!("{PAGE}\n{hub}\n{branch}\n{hub}\n{after}\n"));
+        let found = report(&pc, &ours, &[], &[]);
+        assert!(found.contains("paired 4 by label, message and segment"));
+        assert!(found.contains("our pages past the PC's run: 1"));
         assert!(found.contains("pages with a finding: 0"));
     }
 
