@@ -247,10 +247,13 @@ fn a_part_of_a_picture_draws_nothing_outside_it() {
             opacity: Tween::constant(1.0),
             blend: Blend::Alpha,
             filter: None,
+            standard: None,
         }],
         window: Vec::new(),
         overlap: None,
         effect: None,
+        aspect: format::tf::Aspect::Wide,
+        staged: 0,
     };
     let frame = scene.frame(0);
     let parts: Vec<_> = frame.passes[0]

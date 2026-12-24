@@ -3960,6 +3960,24 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn draw_config(&mut self, time: Micros, pictures: &mut impl Pictures) {
+        let switches = config_screen::Switches {
+            branch: self.switched_on(config_screen::Switch::Branch),
+            adult_scenes: self.switched_on(config_screen::Switch::AdultScenes),
+        };
+        if let Some(screen) = &mut self.config {
+            screen.switches = switches;
+            let shown = screen.draw(
+                self.frame,
+                time,
+                &self.run.system,
+                pictures,
+                &mut self.run.missing,
+            );
+            self.scene.layers.extend(shown);
+        }
+    }
+
     /// Lays the open backlog over the scene's layers. The frame its pictures are all in still shows the story, which
     /// the next frame's sweep captures and blends out over the backlog.
     fn draw_backlog(&mut self, time: Micros, pictures: &mut impl Pictures) {
@@ -5170,21 +5188,7 @@ impl<'a> Engine<'a> {
             self.parts.file = (self.scene.layers.len(), shown.len());
             self.scene.layers.extend(shown);
         }
-        let switches = config_screen::Switches {
-            branch: self.switched_on(config_screen::Switch::Branch),
-            adult_scenes: self.switched_on(config_screen::Switch::AdultScenes),
-        };
-        if let Some(screen) = &mut self.config {
-            screen.switches = switches;
-            let shown = screen.draw(
-                self.frame,
-                time,
-                &self.run.system,
-                pictures,
-                &mut self.run.missing,
-            );
-            self.scene.layers.extend(shown);
-        }
+        self.draw_config(time, pictures);
         self.draw_backlog(time, pictures);
         if let Some(yes_no) = &mut self.yes_no {
             let shown = yes_no.draw(self.frame, time, pictures, &mut self.run.missing);
